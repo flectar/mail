@@ -14,6 +14,7 @@ export component SelectableText {
     // Copy and Select all still take all of the text. 0 shows every line.
     in property <int> max-lines: 0;
     in property <string> accessible-text: root.text;
+    in property <bool> compact: false;
     out property <bool> focused: input.has-focus;
 
     private property <length> line-height: input.font-metrics.ascent - input.font-metrics.descent;
@@ -21,7 +22,10 @@ export component SelectableText {
     // A TextInput can't elide, so cut text shows as an elided Text until
     // it's selected. The Text takes no input: a press still reaches the
     // TextInput below and starts a selection.
-    private property <bool> elided: root.cut && !input.has-focus;
+    private property <bool> elided: root.cut && (!input.has-focus || root.compact);
+    private property <bool> touch-pending: false;
+    private property <length> touch-x: 0px;
+    private property <length> touch-y: 0px;
     preferred-height: root.max-lines > 0
         ? min(input.preferred-height, root.max-lines * root.line-height)
         : input.preferred-height;
@@ -37,11 +41,35 @@ export component SelectableText {
         }
     }
 
-    // The text takes left presses and lets right ones through to this.
-    TouchArea {
+    Timer {
+        interval: 550ms;
+        running: root.touch-pending;
+        triggered => {
+            root.touch-pending = false;
+            menu.open-at(hit.absolute-position.x + root.touch-x, hit.absolute-position.y + root.touch-y, false);
+        }
+    }
+
+    // The text takes left presses on desktop and lets right ones through to
+    // this. On compact touch layouts the TextInput is disabled so Android's
+    // native ActionMode doesn't appear at (0, 0), and a long press opens the
+    // copy menu here instead.
+    hit := TouchArea {
         pointer-event(event) => {
             if event.button == PointerEventButton.right && event.kind == PointerEventKind.down {
                 menu.open-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y, false);
+            } else if root.compact {
+                if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                    root.touch-x = self.mouse-x;
+                    root.touch-y = self.mouse-y;
+                    root.touch-pending = true;
+                } else if event.kind == PointerEventKind.move && root.touch-pending
+                    && (abs(self.mouse-x - root.touch-x) > 8px || abs(self.mouse-y - root.touch-y) > 8px)
+                {
+                    root.touch-pending = false;
+                } else if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
+                    root.touch-pending = false;
+                }
             }
         }
     }
@@ -49,7 +77,7 @@ export component SelectableText {
     menu := PopupMenu {
         entries: [
             { id: "copy", title: @tr("Copy") },
-            { id: "select-all", title: @tr("Select all") },
+            { id: "select-all", title: @tr("Select all"), hidden: root.compact },
         ];
         activated(id, index) => {
             if id == "copy" {
@@ -73,6 +101,7 @@ export component SelectableText {
             font-size: root.font-size;
             font-weight: root.font-weight;
             letter-spacing: root.letter-spacing;
+            enabled: !root.compact;
             read-only: true;
             single-line: false;
             wrap: word-wrap;
@@ -81,6 +110,9 @@ export component SelectableText {
             selection-background-color: AppTheme.accent;
             selection-foreground-color: white;
             accessible-label: root.accessible-text;
+            // Slint would take this from `enabled`, which compact layouts
+            // turn off, and screen readers would call the text unavailable.
+            accessible-enabled: true;
             opacity: root.elided ? 0 : 1;
         }
 

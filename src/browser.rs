@@ -188,6 +188,10 @@ mod dispatch_tests {
             "data:text/html,hello",
             "file:///tmp/message.html",
             "intent://example.com",
+            "https://bank.example@phish.example/",
+            "https://user:secret@phish.example/login",
+            "http://:secret@phish.example/",
+            "https://bank.example@phish.example:99999/",
         ] {
             assert!(open_email_link(&opener, url).is_err(), "{url}");
         }

@@ -153,6 +153,7 @@ pub(super) fn clear_reader_projection(host: &ReaderRef) {
     reader.set_images(ModelRc::default());
     reader.set_selection_start(Default::default());
     reader.set_selection_end(Default::default());
+    reader.set_selection_rects(ModelRc::default());
     ui.set_email_tiles(ModelRc::default());
     ui.set_email_links(ModelRc::default());
     ui.set_selected_text("".into());
@@ -428,8 +429,9 @@ pub(super) fn slint_email_link(link: renderer::EmailLink) -> EmailLink {
         y: link.y,
         width: link.width,
         height: link.height,
-        url: link.url.into(),
+        url: crate::link_cleaning::shown(&link.url).as_ref().into(),
         name: link.name.into(),
+        text: link.text.into(),
     }
 }
 
@@ -500,14 +502,18 @@ pub(super) fn open_email_link(opener: &ExternalUrlOpener, url: &str) -> Result<(
 
 /// `url` without the blanks around it, if it is a kind of link the app has
 /// the system open: a web page, an address to write to or a number to call.
+/// Not a web address that hides its site (see [`renderer::hides_its_site`]),
+/// or one that can't be read to tell.
 pub(crate) fn external_link(url: &str) -> Option<&str> {
     let url = url.trim();
     let (scheme, _) = url.split_once(':')?;
-    matches!(
-        scheme.to_ascii_lowercase().as_str(),
-        "http" | "https" | "mailto" | "tel"
-    )
-    .then_some(url)
+    match scheme.to_ascii_lowercase().as_str() {
+        "http" | "https" => url::Url::parse(url)
+            .is_ok_and(|parsed| !renderer::hides_its_site(&parsed))
+            .then_some(url),
+        "mailto" | "tel" => Some(url),
+        _ => None,
+    }
 }
 
 pub(super) fn sync_reader_metadata(host: &ReaderRef, renderer: &Rc<RefCell<GpuEmailRenderer>>) {
@@ -533,6 +539,11 @@ pub(super) fn sync_reader_metadata(host: &ReaderRef, renderer: &Rc<RefCell<GpuEm
     let (start, end) = renderer.selection_carets();
     reader.set_selection_start(start);
     reader.set_selection_end(end);
+    if renderer.overlay_selection() {
+        reader.set_selection_rects(ModelRc::new(VecModel::from(renderer.selection_rects())));
+    } else {
+        reader.set_selection_rects(ModelRc::default());
+    }
     if reader.get_revision() == renderer.metadata_revision as i32 {
         return;
     }

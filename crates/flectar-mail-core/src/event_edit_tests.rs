@@ -1382,6 +1382,7 @@ async fn unchanged_outlook_month_end_rule_does_not_block_metadata_saves() {
 
 #[test]
 fn mode_changes_keep_moved_exception_identities_and_exdates_on_both_clocks() {
+    use chrono::{Local, TimeZone};
     const CHILD: &str = "FLECTAR_TEST_EXCEPTION_MODE_CLOCK";
     if std::env::var_os(CHILD).is_none() {
         for zone in ["UTC", "Europe/Copenhagen"] {
@@ -1560,11 +1561,15 @@ fn mode_changes_keep_moved_exception_identities_and_exdates_on_both_clocks() {
                                 assert!(raw.contains("EXDATE;VALUE=DATE:20261213\r\n"), "{raw}");
                                 assert!(raw.contains("DTSTART;VALUE=DATE:20261213\r\n"), "{raw}");
                             } else {
+                                // On this device's time zone, which a series
+                                // given a time of day goes on.
+                                let zone = std::env::var("TZ").unwrap();
+                                let wall = Local
+                                    .timestamp_millis_opt(original)
+                                    .unwrap()
+                                    .format("%Y%m%dT%H%M%S");
                                 assert!(
-                                    raw.contains(&format!(
-                                        "RECURRENCE-ID:{}\r\n",
-                                        calendar::fmt_utc(original)
-                                    )),
+                                    raw.contains(&format!("RECURRENCE-ID;TZID={zone}:{wall}\r\n")),
                                     "{raw}"
                                 );
                                 assert!(!raw.contains("RECURRENCE-ID;VALUE=DATE:"), "{raw}");
@@ -1746,6 +1751,7 @@ async fn save_all_moves_the_series_to_another_day_only_with_an_explicit_rule_cha
 #[tokio::test]
 async fn switching_event_mode_converts_unchanged_until_and_rejects_invalid_explicit_ends_atomically()
  {
+    use chrono::{Local, TimeZone};
     let timed = EVENT.replace(
         "SUMMARY:Appointment",
         "SUMMARY:Appointment\r\nRRULE:FREQ=DAILY;UNTIL=20261220T090000Z",
@@ -1837,10 +1843,19 @@ async fn switching_event_mode_converts_unchanged_until_and_rejects_invalid_expli
             core.event_reminder_choice(id, None).await.unwrap().minutes,
             vec![15]
         );
+        // A series given a time of day goes on this device's time zone,
+        // where its last day ends.
         let rule = if saved.all_day {
-            "FREQ=DAILY;UNTIL=20261220"
+            "FREQ=DAILY;UNTIL=20261220".to_owned()
         } else {
-            "FREQ=DAILY;UNTIL=20261220T235959Z"
+            let end = Local
+                .with_ymd_and_hms(2026, 12, 20, 23, 59, 59)
+                .earliest()
+                .unwrap();
+            format!(
+                "FREQ=DAILY;UNTIL={}",
+                calendar::fmt_utc(end.timestamp_millis())
+            )
         };
         let changed = core.update_event_with_details(saved, patch).await.unwrap();
         assert_ne!(changed.all_day, before.all_day);
@@ -1850,7 +1865,7 @@ async fn switching_event_mode_converts_unchanged_until_and_rejects_invalid_expli
                 .unwrap()
                 .rrule
                 .as_deref(),
-            Some(rule)
+            Some(rule.as_str())
         );
     }
 }

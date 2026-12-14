@@ -7,6 +7,7 @@ use mail_parser::MimeHeaders;
 use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 
+mod calendar_files;
 mod embedded;
 pub mod flowed;
 mod html_text;
@@ -15,6 +16,7 @@ mod seven_bit;
 
 pub use seven_bit::{seven_bit, seven_bit_for_signing};
 
+pub(crate) use calendar_files::{CalendarPart, Calendars, calendar_part};
 pub use embedded::{EmbeddedHeaders, is_message_type, message_file_name, message_file_stem};
 pub(crate) use embedded::{planned_messages, shows_in_body, with_messages};
 pub(crate) use html_text::{html_description, html_to_text};
@@ -32,7 +34,13 @@ pub struct ParsedHeaders {
     pub cc: Vec<Address>,
     pub bcc: Vec<Address>,
     pub date_ms: Option<i64>,
+    /// The Message-IDs of In-Reply-To, then those of References it lacks, in
+    /// the order threading looks for them.
     pub references: Vec<String>,
+    /// The same Message-IDs in the order a reply passes them on: References
+    /// as written, oldest first, then those only In-Reply-To has (RFC 5322
+    /// section 3.6.4).
+    pub reference_chain: Vec<String>,
     pub is_automated: bool,
     /// Raw List-Unsubscribe header value, e.g. "<https://…>, <mailto:…>".
     pub list_unsubscribe: Option<String>,
@@ -83,11 +91,13 @@ pub struct ParsedAttachment {
 /// Schema version written into `messages.mime_plan_json`.
 /// Bumped to 3 when `is_inline` stopped treating a bare Content-ID as proof of
 /// an embedded part, to 4 when the body began showing the messages it
-/// carries (#455), and to 5 when a part that is all of its message's body
-/// began to be read through that message, and a message that is all a
-/// forwarded message began to number that message's parts below 1: plans
+/// carries (#455), to 5 when a part that is all of its message's body began
+/// to be read through that message, and a message that is all a forwarded
+/// message began to number that message's parts below 1, and to 6 when
+/// calendar files of other types than text/calendar, such as tickets sent as
+/// application/octet-stream, began to be read for their events (#260): plans
 /// stored under an older rule are rebuilt on demand.
-pub const MIME_PLAN_VERSION: u8 = 5;
+pub const MIME_PLAN_VERSION: u8 = 6;
 
 /// A compact, serializable description of the IMAP sections needed to make a
 /// message readable without downloading unrelated attachment bytes.
@@ -422,7 +432,9 @@ impl PlannedAttachment {
 /// Only readable body parts (plain text, HTML, and calendars) enter
 /// `text_sections`; PDFs, images, and other files are descriptors only.
 pub fn plan_bodystructure(bs: &async_imap::imap_proto::BodyStructure<'_>) -> MimePlan {
-    use async_imap::imap_proto::{BodyContentCommon, BodyContentSinglePart, BodyStructure};
+    use async_imap::imap_proto::{
+        BodyContentCommon, BodyContentSinglePart, BodyStructure, ContentEncoding,
+    };
 
     fn param<'a>(params: &'a async_imap::imap_proto::BodyParams<'_>, key: &str) -> Option<&'a str> {
         params.as_ref().and_then(|items| {
@@ -433,8 +445,7 @@ pub fn plan_bodystructure(bs: &async_imap::imap_proto::BodyStructure<'_>) -> Mim
         })
     }
 
-    fn encoding(value: &async_imap::imap_proto::ContentEncoding<'_>) -> String {
-        use async_imap::imap_proto::ContentEncoding;
+    fn encoding(value: &ContentEncoding<'_>) -> String {
         match value {
             ContentEncoding::SevenBit => "7bit".into(),
             ContentEncoding::EightBit => "8bit".into(),
@@ -490,21 +501,29 @@ pub fn plan_bodystructure(bs: &async_imap::imap_proto::BodyStructure<'_>) -> Mim
         let content_id = other.id.as_ref().map(|value| normalize_cid(value));
         let is_inline = part_is_inline(disposition, content_id.is_some());
 
+        // The size of the part decoded: Base64 takes four characters for
+        // every three bytes.
+        let decoded_size = match other.transfer_encoding {
+            ContentEncoding::Base64 => u64::from(other.octets) / 4 * 3,
+            _ => u64::from(other.octets),
+        };
+        // A calendar inside a message the body shows is that message's, not
+        // an invitation to the user: it stays a file.
+        let calendar = calendar_part(&mime_type, filename.as_deref())
+            .filter(|part| message.is_none() && part.reads(decoded_size));
         let kind = if mime_type == "text/plain" {
             Some(TextSectionKind::Plain)
         } else if mime_type == "text/html" {
             Some(TextSectionKind::Html)
-        } else if mime_type == "text/calendar" && message.is_none() {
-            // A calendar inside a message the body shows is that message's,
-            // not an invitation to the user: it stays a file.
+        } else if calendar.is_some() {
             Some(TextSectionKind::Calendar)
         } else {
             None
         };
 
         // A named text file is an attachment, not the message body. Calendar
-        // files are the exception: they are fetched for event extraction and
-        // also remain visible as an attachment.
+        // files are the exception: they are fetched for their events and also
+        // remain visible as an attachment.
         if let Some(kind) =
             kind.filter(|kind| !explicit_attachment || matches!(kind, TextSectionKind::Calendar))
         {
@@ -1201,6 +1220,72 @@ mod selective_section_tests {
         let json = serde_json::to_string(&plan).unwrap();
         assert_eq!(serde_json::from_str::<MimePlan>(&json).unwrap(), plan);
         assert!(!json.contains("whole_body"), "{json}");
+    }
+
+    #[test]
+    fn calendar_files_are_fetched_for_their_events_while_small() {
+        // The most Base64 a file can take and still be read, and four
+        // characters more.
+        let most = u32::try_from(calendar_files::CALENDAR_FILE_LIMIT / 3 * 4).unwrap();
+        let file = |subtype, name, octets| {
+            basic(
+                "application",
+                subtype,
+                Some(("attachment", name)),
+                None,
+                octets,
+            )
+        };
+        let structure = BodyStructure::Multipart {
+            common: common("multipart", "mixed", &[], None),
+            bodies: vec![
+                text("plain", &[], None, ContentEncoding::SevenBit, 20),
+                // A ticket of a type that says nothing, and Google's copy of
+                // an invitation.
+                file("octet-stream", "Ticket.ICS", 900),
+                file("ics", "invite.ics", 900),
+                file("octet-stream", "season.ics", most),
+                file("octet-stream", "seasons.ics", most + 4),
+                // Files that only have a calendar's name.
+                text(
+                    "plain",
+                    &[],
+                    Some(("attachment", "notes.ics")),
+                    ContentEncoding::SevenBit,
+                    40,
+                ),
+                basic(
+                    "application",
+                    "pdf",
+                    Some(("attachment", "ticket.ics")),
+                    None,
+                    900,
+                ),
+                file("octet-stream", "data.bin", 900),
+            ],
+            extension: None,
+        };
+        let plan = plan_bodystructure(&structure);
+        assert_eq!(
+            plan.text_sections
+                .iter()
+                .map(|part| (part.section.as_str(), part.kind))
+                .collect::<Vec<_>>(),
+            [
+                ("1", TextSectionKind::Plain),
+                ("2", TextSectionKind::Calendar),
+                ("3", TextSectionKind::Calendar),
+                ("4", TextSectionKind::Calendar),
+            ]
+        );
+        // They stay files the message lists.
+        assert_eq!(
+            plan.attachments
+                .iter()
+                .map(|part| part.section.as_str())
+                .collect::<Vec<_>>(),
+            ["2", "3", "4", "5", "6", "7", "8"]
+        );
     }
 
     #[test]
@@ -3432,18 +3517,22 @@ impl DkimSignature {
     }
 }
 
-fn parse_headers(msg: &mail_parser::Message) -> ParsedHeaders {
-    let mut refs: Vec<String> = Vec::new();
-    if let Some(irt) = msg.in_reply_to().as_text_list() {
-        refs.extend(irt.iter().map(|s| s.to_string()));
-    }
-    if let Some(r) = msg.references().as_text_list() {
-        for s in r {
-            if !refs.iter().any(|reference| reference == s.as_ref()) {
-                refs.push(s.to_string());
-            }
+/// The Message-IDs of `fields` in order, each once.
+fn message_ids(fields: [&[std::borrow::Cow<'_, str>]; 2]) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    for id in fields.into_iter().flatten() {
+        if !ids.iter().any(|known| known == id.as_ref()) {
+            ids.push(id.to_string());
         }
     }
+    ids
+}
+
+fn parse_headers(msg: &mail_parser::Message) -> ParsedHeaders {
+    let in_reply_to = msg.in_reply_to().as_text_list().unwrap_or_default();
+    let references = msg.references().as_text_list().unwrap_or_default();
+    let refs = message_ids([in_reply_to, references]);
+    let reference_chain = message_ids([references, in_reply_to]);
 
     let from = msg.from().and_then(|f| f.first()).and_then(addr_from);
     let via = resolve_via(msg, from.as_ref());
@@ -3513,6 +3602,7 @@ fn parse_headers(msg: &mail_parser::Message) -> ParsedHeaders {
         bcc: collect_addrs(msg.bcc()),
         date_ms: msg.date().map(|d| d.to_timestamp() * 1000),
         references: refs,
+        reference_chain,
         is_automated,
         // mail-parser types List-Unsubscribe as an Address header, so as_text()
         // is always None; read the raw value and unfold it ourselves.
@@ -3905,8 +3995,8 @@ pub fn parse_message(raw: &[u8]) -> Result<ParsedBody> {
     let snippet = make_body_snippet(text.as_deref(), html.as_deref());
 
     let mut attachments = Vec::new();
-    let mut calendar_parts = Vec::new();
-    collect_attachments(&msg, "", 0, &mut attachments, Some(&mut calendar_parts));
+    let mut calendars = Calendars::default();
+    collect_attachments(&msg, "", 0, &mut attachments, Some(&mut calendars));
     let disposition_report = returned_receipt(&msg, &headers);
     // Invites are often an *alternative* body part rather than an attachment.
     for part in msg.text_bodies() {
@@ -3915,7 +4005,10 @@ pub fn parse_message(raw: &[u8]) -> Result<ParsedBody> {
                 .is_some_and(|s| s.eq_ignore_ascii_case("calendar"))
         });
         if is_cal {
-            calendar_parts.push(String::from_utf8_lossy(part.contents()).into_owned());
+            calendars.add(
+                CalendarPart::Declared,
+                String::from_utf8_lossy(part.contents()).into_owned(),
+            );
         }
     }
 
@@ -3925,35 +4018,48 @@ pub fn parse_message(raw: &[u8]) -> Result<ParsedBody> {
         html,
         snippet,
         attachments,
-        calendar_parts,
+        calendar_parts: calendars.into_vec(),
         disposition_report,
     })
+}
+
+/// The files of a whole message as [`parse_message`] lists them, without
+/// reading its text. Sending stores these for the message it sent.
+pub(crate) fn attachments_of(raw: &[u8]) -> Result<Vec<ParsedAttachment>> {
+    let msg = mail_parser::MessageParser::default()
+        .parse(raw)
+        .ok_or_else(|| CoreError::Mime("unparseable message".into()))?;
+    let mut attachments = Vec::new();
+    collect_attachments(&msg, "", 0, &mut attachments, None);
+    Ok(attachments)
 }
 
 /// The files of `message`, each by its index among the message's
 /// attachments after `prefix`, the ids of the messages it is inside of: part
 /// `2.0` is the first file of the message that is the third. A message the
 /// body shows lists its files with the message's own, as mail apps list them
-/// (#455). The text/calendar parts of the message itself join `calendars`;
-/// one inside a message it carries is that message's, not an invitation.
+/// (#455). The calendars of the message itself join `calendars`; one inside
+/// a message it carries is that message's, not an invitation.
 fn collect_attachments(
     message: &mail_parser::Message,
     prefix: &str,
     depth: usize,
     attachments: &mut Vec<ParsedAttachment>,
-    mut calendars: Option<&mut Vec<String>>,
+    mut calendars: Option<&mut Calendars>,
 ) {
     for (i, part) in message.attachments().enumerate() {
         let part_id = format!("{prefix}{i}");
         let media_type = embedded::part_media_type(part);
-        let mime_type = (!media_type.is_empty()).then_some(media_type);
         if let Some(calendars) = calendars.as_deref_mut()
-            && mime_type
-                .as_deref()
-                .is_some_and(|m| m.eq_ignore_ascii_case("text/calendar"))
+            && let Some(calendar) = calendar_part(&media_type, part.attachment_name())
+            && calendar.reads(part.contents().len() as u64)
         {
-            calendars.push(String::from_utf8_lossy(part.contents()).into_owned());
+            calendars.add(
+                calendar,
+                String::from_utf8_lossy(part.contents()).into_owned(),
+            );
         }
+        let mime_type = (!media_type.is_empty()).then_some(media_type);
         let content_id = part.content_id().map(|s| s.to_string());
         let is_inline = part_is_inline(embedded::disposition(part), content_id.is_some());
         let inner = part.message();
@@ -4946,34 +5052,25 @@ pub fn quote_body(original_text: &str, from: &Address, date_ms: i64) -> String {
     quoted
 }
 
-/// The key subject threading matches threads by, from `base_subject`.
-pub fn normalize_subject(subject: &str) -> String {
-    base_subject(subject).0
-}
-
 /// A subject's base subject as RFC 5256 section 2.1 defines it, in lower
-/// case, and whether finding it removed a reply or forward marker.
+/// case.
 ///
-/// Markers are Re:, Fwd: and Fw: prefixes, a "(fwd)" ending and a
+/// Re:, Fwd: and Fw: prefixes go, and so do a "(fwd)" ending and a
 /// "[Fwd: ...]" wrapper. The prefixes mail apps write in other languages,
-/// such as AW: and WG: in German, count too. A prefix may have a counter or
-/// tag before its colon, as in Re[2]:, and a full-width colon, as in 回复：.
+/// such as AW: and WG: in German, go too. A prefix may have a counter or tag
+/// before its colon, as in Re[2]:, and a full-width colon, as in 回复：.
 /// Leading tags in brackets go as well, before the prefixes or after them,
-/// unless nothing would be left. They mark nothing, since new mail starts
-/// with them too. Runs of whitespace become single spaces.
+/// unless nothing would be left. Runs of whitespace become single spaces.
 ///
-/// Both answers come from one pass, so the markers that make a subject a
-/// reply are exactly the ones its key leaves out. The pass reads each
-/// character a bounded number of times, however many tags a subject has.
-pub(crate) fn base_subject(subject: &str) -> (String, bool) {
+/// The pass reads each character a bounded number of times, however many
+/// tags a subject has.
+pub(crate) fn base_subject(subject: &str) -> String {
     let spaced = subject.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut base = spaced.as_str();
-    let mut marked = false;
     loop {
         base = base.trim_end();
         while let Some(rest) = strip_suffix_ignore_case(base, "(fwd)") {
             base = rest.trim_end();
-            marked = true;
         }
         loop {
             base = base.trim_start();
@@ -4986,7 +5083,6 @@ pub(crate) fn base_subject(subject: &str) -> (String, bool) {
             if let Some(rest) = strip_reply_prefix(untagged) {
                 // The prefix goes with the tags before it.
                 base = rest;
-                marked = true;
                 continue;
             }
             // Without a prefix after them the tags go too, but the last stays
@@ -4999,14 +5095,11 @@ pub(crate) fn base_subject(subject: &str) -> (String, bool) {
         }
         // A whole "[Fwd: ...]", then the same steps again inside it.
         match strip_prefix_ignore_case(base, "[fwd:").and_then(|inner| inner.strip_suffix(']')) {
-            Some(inner) => {
-                base = inner;
-                marked = true;
-            }
+            Some(inner) => base = inner,
             None => break,
         }
     }
-    (base.to_lowercase(), marked)
+    base.to_lowercase()
 }
 
 /// What a subject is about, to tell whether a reply kept to the topic of the
@@ -5023,7 +5116,7 @@ pub(crate) fn subject_topic(subject: &str) -> String {
     if subject.contains(char::REPLACEMENT_CHARACTER) {
         return String::new();
     }
-    let untagged = without_tags(&base_subject(subject).0);
+    let untagged = without_tags(&base_subject(subject));
     let mut topic = untagged.trim_start();
     while let Some(rest) = strip_label(topic) {
         topic = rest.trim_start();
@@ -5297,6 +5390,26 @@ mod tests {
     }
 
     #[test]
+    fn a_reply_chain_keeps_the_references_order_then_adds_in_reply_to() {
+        let chain = |raw: &[u8]| parse_message(raw).unwrap().headers.reference_chain;
+        assert_eq!(
+            chain(b"From: a@example.com\r\nIn-Reply-To: <latest@example.com>\r\nReferences: <root@example.com> <latest@example.com> <root@example.com> <middle@example.com>\r\n\r\nbody"),
+            ["root@example.com", "latest@example.com", "middle@example.com"]
+        );
+        // Without References, In-Reply-To stands for them (RFC 5322 section
+        // 3.6.4), and what only In-Reply-To names comes after them.
+        assert_eq!(
+            chain(b"From: a@example.com\r\nIn-Reply-To: <parent@example.com>\r\n\r\nbody"),
+            ["parent@example.com"]
+        );
+        assert_eq!(
+            chain(b"From: a@example.com\r\nIn-Reply-To: <other@example.com>\r\nReferences: <root@example.com> <parent@example.com>\r\n\r\nbody"),
+            ["root@example.com", "parent@example.com", "other@example.com"]
+        );
+        assert!(chain(b"From: a@example.com\r\n\r\nbody").is_empty());
+    }
+
+    #[test]
     fn thread_references_preserve_reply_order_and_skip_repeated_ancestors() {
         let raw = b"From: a@example.com\r\nIn-Reply-To: <latest@example.com>\r\nReferences: <root@example.com> <latest@example.com> <root@example.com> <middle@example.com>\r\n\r\nbody";
         assert_eq!(
@@ -5387,109 +5500,98 @@ mod tests {
     }
 
     #[test]
-    fn normalizes_subjects() {
-        assert_eq!(normalize_subject("Re: Re: Hello World"), "hello world");
-        assert_eq!(normalize_subject("Fwd: [team] Standup"), "standup");
-        assert_eq!(normalize_subject("FW: RE: x"), "x");
-    }
-
-    #[test]
-    fn a_subject_gives_its_base_and_whether_it_marks_a_reply() {
-        for (subject, base, marked) in [
+    fn a_subject_gives_its_base_subject() {
+        for (subject, base) in [
             // New mail, with tags or without.
-            ("", "", false),
-            (" \t", "", false),
-            ("Hello World", "hello world", false),
-            ("[team] Standup", "standup", false),
-            ("[Shop A] [#42] Shipped", "shipped", false),
-            ("[team][ops] Standup", "standup", false),
-            ("  [team]\u{a0}\u{3000}Standup", "standup", false),
-            ("[a\nb] across lines", "across lines", false),
-            ("[] empty", "empty", false),
-            ("[日本] x", "x", false),
+            ("", ""),
+            (" \t", ""),
+            ("Hello World", "hello world"),
+            ("[team] Standup", "standup"),
+            ("[Shop A] [#42] Shipped", "shipped"),
+            ("[team][ops] Standup", "standup"),
+            ("  [team]\u{a0}\u{3000}Standup", "standup"),
+            ("[a\nb] across lines", "across lines"),
+            ("[] empty", "empty"),
+            ("[日本] x", "x"),
             // A tag stays when nothing would be left, or when it isn't one.
-            ("[team]", "[team]", false),
-            ("[a] [b]", "[b]", false),
-            ("[team", "[team", false),
-            ("[a [b] x", "[a [b] x", false),
-            ("] [team] x", "] [team] x", false),
-            ("x [team] later", "x [team] later", false),
+            ("[team]", "[team]"),
+            ("[a] [b]", "[b]"),
+            ("[team", "[team"),
+            ("[a [b] x", "[a [b] x"),
+            ("] [team] x", "] [team] x"),
+            ("x [team] later", "x [team] later"),
             // Prefixes, in any case, with counters and spaces.
-            ("Re: Re: Hello World", "hello world", true),
-            ("FW: RE: x", "x", true),
-            ("Fwd: [team] Standup", "standup", true),
-            ("RE[2]: x", "x", true),
-            ("Re [list] : x", "x", true),
-            ("re :x", "x", true),
-            ("AW: Hallo", "hallo", true),
-            ("Sv:Hej", "hej", true),
-            ("Re：x", "x", true),
+            ("Re: Re: Hello World", "hello world"),
+            ("FW: RE: x", "x"),
+            ("Fwd: [team] Standup", "standup"),
+            ("RE[2]: x", "x"),
+            ("Re [list] : x", "x"),
+            ("re :x", "x"),
+            ("AW: Hallo", "hallo"),
+            ("Sv:Hej", "hej"),
+            ("Re：x", "x"),
             // Prefixes in other languages, as mail apps write them.
-            ("WG: AW: Angebot", "angebot", true),
-            ("Antwort: Re: x", "x", true),
-            ("Antw: x", "x", true),
-            ("VS: SV: x", "x", true),
-            ("VB: Sv: x", "x", true),
-            ("Videresend: x", "x", true),
-            ("VL: VS: x", "x", true),
-            ("RV: x", "x", true),
-            ("TR : RE : x", "x", true),
-            ("Re\u{a0}: x", "x", true),
-            ("R: I: x", "x", true),
-            ("RIF: Rif: x", "x", true),
-            ("ENC: RES: x", "x", true),
-            ("Res: Enc: x", "x", true),
-            ("PD: ODP: Odp.: x", "x", true),
-            ("Redir.: x", "x", true),
-            ("İLT: YNT: x", "x", true),
-            ("İlt: Ynt: x", "x", true),
-            ("ILT: x", "x", true),
-            ("ΑΠ: Απ: x", "x", true),
-            ("答复: x", "x", true),
-            ("回复：回复：[DISCUSS] x", "x", true),
-            ("Re:回复：[ANN] x", "x", true),
-            ("转发: x", "x", true),
-            ("回覆︰ 轉寄︰ x", "x", true),
-            ("回覆： x", "x", true),
+            ("WG: AW: Angebot", "angebot"),
+            ("Antwort: Re: x", "x"),
+            ("Antw: x", "x"),
+            ("VS: SV: x", "x"),
+            ("VB: Sv: x", "x"),
+            ("Videresend: x", "x"),
+            ("VL: VS: x", "x"),
+            ("RV: x", "x"),
+            ("TR : RE : x", "x"),
+            ("Re\u{a0}: x", "x"),
+            ("R: I: x", "x"),
+            ("RIF: Rif: x", "x"),
+            ("ENC: RES: x", "x"),
+            ("Res: Enc: x", "x"),
+            ("PD: ODP: Odp.: x", "x"),
+            ("Redir.: x", "x"),
+            ("İLT: YNT: x", "x"),
+            ("İlt: Ynt: x", "x"),
+            ("ILT: x", "x"),
+            ("ΑΠ: Απ: x", "x"),
+            ("答复: x", "x"),
+            ("回复：回复：[DISCUSS] x", "x"),
+            ("Re:回复：[ANN] x", "x"),
+            ("转发: x", "x"),
+            ("回覆︰ 轉寄︰ x", "x"),
+            ("回覆： x", "x"),
             // Tags before a prefix, as some lists write them.
-            ("[team] Re: Standup", "standup", true),
-            ("[lists] [team] Fwd: Standup", "standup", true),
-            ("Re: [team] Re: Standup", "standup", true),
-            ("[team] Re:", "", true),
-            ("Re: [team]", "[team]", true),
+            ("[team] Re: Standup", "standup"),
+            ("[lists] [team] Fwd: Standup", "standup"),
+            ("Re: [team] Re: Standup", "standup"),
+            ("[team] Re:", ""),
+            ("Re: [team]", "[team]"),
             // Older forward markers.
-            ("Lunch (fwd)", "lunch", true),
-            ("Lunch (FWD) (fwd)", "lunch", true),
-            ("é(fwd)", "é", true),
-            ("[Fwd: Re: Lunch]", "lunch", true),
-            ("[team] [Fwd: Lunch ]", "lunch", true),
+            ("Lunch (fwd)", "lunch"),
+            ("Lunch (FWD) (fwd)", "lunch"),
+            ("é(fwd)", "é"),
+            ("[Fwd: Re: Lunch]", "lunch"),
+            ("[team] [Fwd: Lunch ]", "lunch"),
             // Whitespace runs count as one space.
-            ("Re:  Lunch \t at  noon ", "lunch at noon", true),
+            ("Re:  Lunch \t at  noon ", "lunch at noon"),
             // Words that only start like a prefix.
-            ("Reply: x", "reply: x", false),
-            ("Awesome: news", "awesome: news", false),
-            ("Fwd x", "fwd x", false),
-            ("Re[2 x", "re[2 x", false),
-            ("Ré: x", "ré: x", false),
-            ("(fwd)é", "(fwd)é", false),
-            ("Antworten: x", "antworten: x", false),
-            ("Trip: x", "trip: x", false),
-            ("Pdf: x", "pdf: x", false),
-            ("Odp.x: y", "odp.x: y", false),
-            ("Video: x", "video: x", false),
-            ("Info: x", "info: x", false),
-            ("回复 x", "回复 x", false),
+            ("Reply: x", "reply: x"),
+            ("Awesome: news", "awesome: news"),
+            ("Fwd x", "fwd x"),
+            ("Re[2 x", "re[2 x"),
+            ("Ré: x", "ré: x"),
+            ("(fwd)é", "(fwd)é"),
+            ("Antworten: x", "antworten: x"),
+            ("Trip: x", "trip: x"),
+            ("Pdf: x", "pdf: x"),
+            ("Odp.x: y", "odp.x: y"),
+            ("Video: x", "video: x"),
+            ("Info: x", "info: x"),
+            ("回复 x", "回复 x"),
             // The one-letter prefixes count only as written.
-            ("r: x", "r: x", false),
-            ("i: x", "i: x", false),
-            ("R : x", "r : x", false),
-            ("I[2]: x", "i[2]: x", false),
+            ("r: x", "r: x"),
+            ("i: x", "i: x"),
+            ("R : x", "r : x"),
+            ("I[2]: x", "i[2]: x"),
         ] {
-            assert_eq!(
-                base_subject(subject),
-                (base.to_owned(), marked),
-                "{subject:?}"
-            );
+            assert_eq!(base_subject(subject), base, "{subject:?}");
         }
     }
 
@@ -5498,23 +5600,20 @@ mod tests {
         // Read in a pass per tag, these would take minutes, not milliseconds.
         let tags = "[a] ".repeat(100_000);
         let started = std::time::Instant::now();
-        assert_eq!(base_subject(&format!("{tags}x")), ("x".to_owned(), false));
-        assert_eq!(
-            base_subject(&format!("{tags}Re: x")),
-            ("x".to_owned(), true)
-        );
-        assert_eq!(base_subject(&tags), ("[a]".to_owned(), false));
+        assert_eq!(base_subject(&format!("{tags}x")), "x");
+        assert_eq!(base_subject(&format!("{tags}Re: x")), "x");
+        assert_eq!(base_subject(&tags), "[a]");
         assert_eq!(
             base_subject(&format!(
                 "{}x{}",
                 "[Fwd: ".repeat(100_000),
                 "]".repeat(100_000)
             )),
-            ("x".to_owned(), true)
+            "x"
         );
         assert_eq!(
             base_subject(&format!("{}x", "Antwort: 回复：R: ".repeat(100_000))),
-            ("x".to_owned(), true)
+            "x"
         );
         assert!(started.elapsed() < std::time::Duration::from_secs(10));
     }
@@ -5523,12 +5622,9 @@ mod tests {
     fn a_tag_of_any_length_goes() {
         for fill in ["a", "é", "日", "😀"] {
             let tag = format!("[{}]", fill.repeat(80));
-            assert_eq!(base_subject(&format!("{tag} x")), ("x".to_owned(), false));
-            assert_eq!(
-                base_subject(&format!("{tag} Re: x")),
-                ("x".to_owned(), true)
-            );
-            assert_eq!(base_subject(&tag), (tag.to_lowercase(), false));
+            assert_eq!(base_subject(&format!("{tag} x")), "x");
+            assert_eq!(base_subject(&format!("{tag} Re: x")), "x");
+            assert_eq!(base_subject(&tag), tag.to_lowercase());
         }
     }
 
@@ -6572,6 +6668,82 @@ mod tests {
             without_bcc(lf),
             b"From: me@example.com\nSubject: Plans\n\nBody\n"
         );
+    }
+
+    /// A message from a ticket shop: its text, then `files`, each a
+    /// Content-Type, a file name and the file's content in Base64.
+    fn order_with(files: &[(&str, &str, &str)]) -> String {
+        let mut raw = String::from(
+            "From: tickets@example.com\r\nTo: me@example.com\r\nSubject: Your tickets\r\n\
+             MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b\"\r\n\r\n\
+             --b\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nYour order.\r\n",
+        );
+        for (media_type, name, content) in files {
+            raw.push_str(&format!(
+                "--b\r\nContent-Type: {media_type}; name=\"{name}\"\r\n\
+                 Content-Disposition: attachment; filename=\"{name}\"\r\n\
+                 Content-Transfer-Encoding: base64\r\n\r\n{content}\r\n"
+            ));
+        }
+        raw.push_str("--b--\r\n");
+        raw
+    }
+
+    fn base64(text: &str) -> String {
+        use base64::Engine;
+        base64::engine::general_purpose::STANDARD.encode(text)
+    }
+
+    const TICKET: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Tickets//EN\r\n\
+                          BEGIN:VEVENT\r\nUID:ticket-1@example.com\r\n\
+                          DTSTART:20270115T190000Z\r\nSUMMARY:Concert\r\nEND:VEVENT\r\n\
+                          END:VCALENDAR\r\n";
+
+    #[test]
+    fn tickets_attached_as_calendar_files_are_read_for_their_events() {
+        let booking = TICKET.replace("ticket-1", "booking-1");
+        let raw = order_with(&[
+            ("application/octet-stream", "Ticket.ics", &base64(TICKET)),
+            ("application/ics", "booking.ics", &base64(&booking)),
+            // Not a calendar, whatever its name, and a calendar sent as
+            // plain text, which RFC 6047 section 2.6 has read by its type.
+            (
+                "application/octet-stream",
+                "seat.ics",
+                &base64("PK\u{3}\u{4}"),
+            ),
+            (
+                "text/plain",
+                "copy.ics",
+                &base64(&TICKET.replace("ticket-1", "copy-1")),
+            ),
+        ]);
+        let parsed = parse_message(raw.as_bytes()).unwrap();
+        assert_eq!(parsed.calendar_parts, [TICKET.to_owned(), booking]);
+        assert_eq!(
+            parsed
+                .attachments
+                .iter()
+                .map(|file| file.filename.as_deref().unwrap_or_default())
+                .collect::<Vec<_>>(),
+            ["Ticket.ics", "booking.ics", "seat.ics", "copy.ics"]
+        );
+    }
+
+    #[test]
+    fn a_calendar_file_past_the_limit_stays_only_a_file() {
+        let big = TICKET.replace(
+            "SUMMARY:Concert",
+            &format!(
+                "SUMMARY:Concert\r\nDESCRIPTION:{}",
+                "x".repeat(calendar_files::CALENDAR_FILE_LIMIT as usize)
+            ),
+        );
+        let parsed =
+            parse_message(order_with(&[("application/ics", "big.ics", &base64(&big))]).as_bytes())
+                .unwrap();
+        assert!(parsed.calendar_parts.is_empty());
+        assert_eq!(parsed.attachments.len(), 1);
     }
 
     #[test]

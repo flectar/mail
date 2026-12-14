@@ -411,6 +411,9 @@ impl crate::Core {
     }
 
     async fn fetch_from_imap(&self, run: &mut Run, source: &Source) -> Result<Vec<u8>> {
+        if source.size.is_some_and(imap::too_large_to_fetch) {
+            return Err(CoreError::Other("the message is too large".into()));
+        }
         let folder_id = source
             .folder_id
             .ok_or_else(|| CoreError::NotFound("the message's folder".into()))?;

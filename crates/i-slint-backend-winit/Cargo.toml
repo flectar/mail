@@ -13,7 +13,7 @@
 edition = "2024"
 rust-version = "1.95"
 name = "i-slint-backend-winit"
-version = "1.19.0"
+version = "1.19.1"
 authors = ["Slint Developers <info@slint.dev>"]
 build = "build.rs"
 autolib = false
@@ -182,38 +182,38 @@ features = ["derive"]
 optional = true
 
 [dependencies.i-slint-common]
-version = "=1.19.0"
+version = "=1.19.1"
 features = ["default"]
 default-features = false
 
 [dependencies.i-slint-core]
-version = "=1.19.0"
+version = "=1.19.1"
 features = ["default"]
 default-features = false
 
 [dependencies.i-slint-core-macros]
-version = "=1.19.0"
+version = "=1.19.1"
 features = ["default"]
 default-features = false
 
 [dependencies.i-slint-renderer-anyrender]
-version = "=1.19.0"
+version = "=1.19.1"
 optional = true
 default-features = false
 
 [dependencies.i-slint-renderer-femtovg]
-version = "=1.19.0"
+version = "=1.19.1"
 features = ["default"]
 optional = true
 default-features = false
 
 [dependencies.i-slint-renderer-skia]
-version = "=1.19.0"
+version = "=1.19.1"
 optional = true
 default-features = false
 
 [dependencies.i-slint-renderer-software]
-version = "=1.19.0"
+version = "=1.19.1"
 optional = true
 default-features = false
 
@@ -288,7 +288,7 @@ optional = true
 default-features = false
 
 [target.'cfg(all(target_vendor = "apple", not(target_os = "macos")))'.dependencies.i-slint-renderer-skia]
-version = "=1.19.0"
+version = "=1.19.1"
 features = ["default"]
 default-features = false
 
@@ -332,7 +332,7 @@ optional = true
 default-features = false
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies.i-slint-core]
-version = "=1.19.0"
+version = "=1.19.1"
 features = [
     "image-decoders",
     "svg",
@@ -447,6 +447,27 @@ features = [
 ]
 default-features = false
 
+[target.'cfg(target_os = "macos")'.dependencies.objc2-core-foundation]
+version = "0.3.2"
+features = [
+    "std",
+    "objc2",
+    "CFCGTypes",
+    "CFDictionary",
+    "CFNumber",
+    "CFString",
+]
+default-features = false
+
+[target.'cfg(target_os = "macos")'.dependencies.objc2-core-graphics]
+version = "0.3.2"
+features = [
+    "std",
+    "objc2",
+    "CGColorSpace",
+]
+default-features = false
+
 [target.'cfg(target_os = "macos")'.dependencies.objc2-foundation]
 version = "0.3.2"
 features = [
@@ -461,9 +482,25 @@ features = [
 ]
 default-features = false
 
+[target.'cfg(target_os = "macos")'.dependencies.objc2-io-surface]
+version = "0.3.2"
+features = [
+    "std",
+    "libc",
+    "objc2-core-foundation",
+    "IOSurfaceRef",
+    "IOSurfaceTypes",
+]
+default-features = false
+
 [target.'cfg(target_os = "macos")'.dependencies.objc2-quartz-core]
 version = "0.3.2"
-features = ["CADisplayLink"]
+features = [
+    "CADisplayLink",
+    "CALayer",
+    "CATransaction",
+    "objc2-core-foundation",
+]
 default-features = false
 
 [target.'cfg(target_os = "windows")'.dependencies.arboard]

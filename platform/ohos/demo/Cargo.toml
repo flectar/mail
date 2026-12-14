@@ -17,7 +17,7 @@ slint.workspace = true
 slint-ohos-backend = { path = "../backend" }
 
 [build-dependencies]
-slint-build = "=1.19.0"
+slint-build = "=1.19.1"
 
 # cargo-machete's metadata mode does not see build-script usage.
 [package.metadata.cargo-machete]

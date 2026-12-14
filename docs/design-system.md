@@ -173,7 +173,7 @@ a line between groups, and destructive entries in red.
   disabled entry can be highlighted but not chosen.
 
 **Badge** (`badge.slint`) shows a short status or count beside what it
-describes, such as a folder's unread count, This device or Coming soon. As
+describes, such as a folder's unread count, This device or Paid. As
 shadcn's Badge, it has the control corners and 12 px medium text, and it's
 20 px tall. `neutral` is a count or a plain fact, `accent` what's current or
 new, `solid` a strong label such as a calendar's provider, and `destructive` a

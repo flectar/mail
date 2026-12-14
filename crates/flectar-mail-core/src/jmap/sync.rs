@@ -1721,7 +1721,7 @@ async fn persist_emails(
                             &tx,
                             account_id,
                             &remote_thread,
-                            &crate::mime::normalize_subject(&subject),
+                            &crate::mime::base_subject(&subject),
                         )?,
                     },
                 };
@@ -1742,7 +1742,14 @@ async fn persist_emails(
                     );
                 let is_outgoing = primary_folder.role.as_deref() == Some(roles::SENT);
                 let is_automated = automated_email(&email);
-                let references = email.references().unwrap_or_default().to_vec();
+                // In the order a reply passes them on: References, then what
+                // only In-Reply-To names.
+                let mut references = email.references().unwrap_or_default().to_vec();
+                for id in email.in_reply_to().unwrap_or_default() {
+                    if !references.contains(id) {
+                        references.push(id.clone());
+                    }
+                }
                 let from = addresses(email.from()).into_iter().next();
                 let to = addresses(email.to());
                 let cc = addresses(email.cc());
@@ -1902,12 +1909,7 @@ async fn persist_emails(
                         changed_threads.insert(old_thread_id);
                     }
                     tx.execute("DELETE FROM message_refs WHERE message_id=?1", params![local_id])?;
-                    for reference in &references {
-                        tx.execute(
-                            "INSERT OR IGNORE INTO message_refs(message_id,ref_message_id) VALUES(?1,?2)",
-                            params![local_id, reference],
-                        )?;
-                    }
+                    repo::messages::insert_references(&tx, local_id, &references)?;
                 } else {
                     let from_email = from
                         .as_ref()
@@ -2636,24 +2638,30 @@ async fn store_bodies(
             whole.push(message.message_id);
             continue;
         };
-        // Invitations are read from their calendar parts, each its own blob.
-        let mut calendar_parts = Vec::new();
+        // Invitations and calendar files are read from their parts, each its
+        // own blob. The parts of a message this one carries aren't among
+        // them (RFC 8621 section 4.1.4).
+        let mut calendars = crate::mime::Calendars::default();
         let mut calendars_failed = None;
-        for part in attachments.iter().filter(|part| {
-            part.content_type()
-                .is_some_and(|value| value.eq_ignore_ascii_case("text/calendar"))
+        for (part, calendar) in attachments.iter().filter_map(|part| {
+            let calendar =
+                crate::mime::calendar_part(part.content_type().unwrap_or_default(), part.name())?;
+            calendar
+                .reads(part.size() as u64)
+                .then_some((part, calendar))
         }) {
             let Some(blob) = part.blob_id() else {
                 continue;
             };
             match download_message_bounded(c, blob).await {
-                Ok(bytes) => calendar_parts.push(String::from_utf8_lossy(&bytes).into_owned()),
+                Ok(bytes) => calendars.add(calendar, String::from_utf8_lossy(&bytes).into_owned()),
                 Err(error) => {
                     calendars_failed = Some(error);
                     break;
                 }
             }
         }
+        let calendar_parts = calendars.into_vec();
         if let Some(error) = calendars_failed {
             failed.push((message.message_id, error.to_string()));
             continue;
@@ -3438,7 +3446,7 @@ async fn build_draft_message(
     c: &ConnectedClient,
     draft_id: i64,
 ) -> Result<(String, Vec<u8>)> {
-    let (detail, reply_to, bcc, mut references, in_reply_to, stored_message_id, attachments) = ctx
+    let (detail, reply_to, bcc, references, in_reply_to, stored_message_id, attachments) = ctx
         .db
         .read(move |conn| {
             let detail = repo::messages::detail(conn, draft_id)?;
@@ -3475,8 +3483,6 @@ async fn build_draft_message(
             ))
         })
         .await?;
-    references.sort();
-    references.dedup();
 
     let server_max_upload = c
         .client

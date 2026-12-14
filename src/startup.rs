@@ -1169,6 +1169,7 @@ pub(crate) fn apply_settings(
     app.set_mark_read(settings.mark_read.as_str().into());
     app.global::<crate::ReadReceipts>()
         .set_policy(settings.read_receipts.as_str().into());
+    crate::settings_controller::apply_link_tracking(app, settings.remove_link_tracking);
     app.set_collect_outgoing_contacts(settings.collect_outgoing_contacts);
     app.set_collect_incoming_contacts(settings.collect_incoming_contacts);
     app.set_contact_suggest_all_accounts(settings.contact_suggest_all_accounts);
@@ -1208,7 +1209,7 @@ pub(crate) fn apply_settings(
 }
 
 /// The choices that stay on each device: its window and tray, notifications,
-/// updates, spelling and the app keys for signing in.
+/// updates, spelling, single-key shortcuts and the app keys for signing in.
 fn apply_device_settings(app: &AppWindow, settings: &Settings) {
     crate::settings_controller::apply_event_reminders(app, settings);
     refresh_oauth_availability(app);
@@ -1226,6 +1227,7 @@ fn apply_device_settings(app: &AppWindow, settings: &Settings) {
     app.set_notifications_enabled(settings.notifications_enabled);
     app.set_notification_sound_enabled(settings.sound_enabled);
     app.set_unread_badge_enabled(settings.unread_badge_enabled);
+    crate::settings_controller::apply_single_keys(app, settings.single_key_shortcuts);
     app.global::<Updates>()
         .set_enabled(settings.check_for_updates);
     crate::updates::set_enabled(settings.check_for_updates);
@@ -1898,9 +1900,11 @@ mod warm_start_tests {
             undo_send_seconds: 30,
             group_mail_by_date: false,
             add_invitations: AddInvitations::Answered,
+            remove_link_tracking: false,
             sync_sign_ins: false,
             reduce_motion: ReduceMotion::On,
             notifications_enabled: false,
+            single_key_shortcuts: false,
             sync_interval_minutes: 15,
             ..Settings::default()
         };
@@ -1917,9 +1921,11 @@ mod warm_start_tests {
         assert_eq!(app.get_undo_send_seconds(), 30);
         assert!(!app.get_group_mail_by_date());
         assert_eq!(app.global::<InvitationSettings>().get_add(), "answered");
+        assert!(!app.global::<crate::LinkTracking>().get_remove());
         assert!(!app.global::<SyncUi>().get_sync_sign_ins());
         assert_eq!(app.global::<crate::MotionSettings>().get_preference(), "on");
         assert!(!app.get_notifications_enabled());
+        assert!(!app.global::<crate::Shortcuts>().get_single_keys());
         assert_eq!(app.get_sync_interval_minutes(), 15);
 
         // A data reset deletes the saved settings.
@@ -1934,12 +1940,14 @@ mod warm_start_tests {
         assert_eq!(app.get_undo_send_seconds(), 10);
         assert!(app.get_group_mail_by_date());
         assert_eq!(app.global::<InvitationSettings>().get_add(), "known");
+        assert!(app.global::<crate::LinkTracking>().get_remove());
         assert!(app.global::<SyncUi>().get_sync_sign_ins());
         assert_eq!(
             app.global::<crate::MotionSettings>().get_preference(),
             "system"
         );
         assert!(app.get_notifications_enabled());
+        assert!(app.global::<crate::Shortcuts>().get_single_keys());
         assert_eq!(app.get_sync_interval_minutes(), 5);
     }
 
@@ -1954,6 +1962,7 @@ mod warm_start_tests {
             reduce_motion: ReduceMotion::On,
             interface_text_size: InterfaceTextSize::Large,
             notifications_enabled: false,
+            single_key_shortcuts: false,
             plain_text_fixed_width: !Settings::default().plain_text_fixed_width,
             workspace_list_pane_width: 500,
             ..Settings::default()
@@ -1963,6 +1972,7 @@ mod warm_start_tests {
             theme_preset: "purple".into(),
             keep_messages_open: true,
             undo_send_seconds: 0,
+            remove_link_tracking: false,
             ..Settings::default()
         };
 
@@ -1971,9 +1981,11 @@ mod warm_start_tests {
         assert_eq!(app.global::<AppTheme>().get_preset(), "purple");
         assert!(app.get_keep_messages_open());
         assert_eq!(app.get_undo_send_seconds(), 0);
+        assert!(!app.global::<crate::LinkTracking>().get_remove());
         assert_eq!(app.global::<crate::MotionSettings>().get_preference(), "on");
         assert_eq!(app.global::<crate::InterfaceText>().get_size(), "large");
         assert!(!app.get_notifications_enabled());
+        assert!(!app.global::<crate::Shortcuts>().get_single_keys());
         assert_eq!(
             app.get_plain_text_fixed_width(),
             here.plain_text_fixed_width

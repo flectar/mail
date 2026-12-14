@@ -30,6 +30,7 @@ export { AndroidSigning } from "android-signing.slint";
 export { DefaultEmailApp } from "default-email-app.slint";
 export { SystemNotifications } from "system-notifications.slint";
 export { Updates } from "updates.slint";
+export { Shortcuts } from "shortcuts.slint";
 export { AgentAccess, AgentAccount, AgentActivityEntry, AgentFolder } from "agent-access.slint";
 export { Notice } from "notice.slint";
 export { Unsubscribe } from "unsubscribe.slint";
@@ -40,6 +41,9 @@ export { MailRules, RuleActionRow, RuleConditionRow, RuleRow } from "rules.slint
 import { MailRules } from "rules.slint";
 export { Invitation } from "invitation.slint";
 export { InvitationSettings } from "invitation-settings.slint";
+export { LinkTracking } from "link-tracking.slint";
+export { LinkWarning } from "link-warning.slint";
+import { LinkWarning } from "link-warning.slint";
 export { EventReminderChoice, EventReminders } from "event-reminders.slint";
 import { AppIcon, AppIconVariant } from "app-icon.slint";
 import { AgentAccess } from "agent-access.slint";
@@ -78,6 +82,7 @@ import { ComposeDialog } from "dialogs/compose-dialog.slint";
 import { NoticeToast } from "components/notice-toast.slint";
 import { Notice } from "notice.slint";
 import { UnsubscribeDialog } from "dialogs/unsubscribe-dialog.slint";
+import { LinkWarningDialog } from "dialogs/link-warning-dialog.slint";
 import { Unsubscribe } from "unsubscribe.slint";
 import { BlockSenderDialog } from "dialogs/block-sender-dialog.slint";
 import { ContactImportDialog } from "dialogs/contact-import-dialog.slint";
@@ -398,6 +403,8 @@ export global I18n {
         if (key == "Notification preferences are active for this session.") { return @tr("Notification preferences are active for this session."); }
         if (key == "Notification preferences saved.") { return @tr("Notification preferences saved."); }
         if (key == "Update preference saved.") { return @tr("Update preference saved."); }
+        if (key == "Link preference saved.") { return @tr("Link preference saved."); }
+        if (key == "Shortcut preference saved.") { return @tr("Shortcut preference saved."); }
         if (key == "AI agents can be set up once an account is added.") { return @tr("AI agents can be set up once an account is added."); }
         if (key == "No folders") { return @tr("No folders"); }
         if (key == "All folders") { return @tr("All folders"); }
@@ -451,6 +458,8 @@ export global I18n {
         if (key == "New message preference saved.") { return @tr("New message preference saved."); }
         if (key == "Could not save notifications: {}") { return @tr("Could not save notifications: {}", argument); }
         if (key == "Could not save the update preference: {}") { return @tr("Could not save the update preference: {}", argument); }
+        if (key == "Could not save the link preference: {}") { return @tr("Could not save the link preference: {}", argument); }
+        if (key == "Could not save the shortcut preference: {}") { return @tr("Could not save the shortcut preference: {}", argument); }
         if (key == "Could not save the undo send preference: {}") { return @tr("Could not save the undo send preference: {}", argument); }
         if (key == "Could not save the text style preference: {}") { return @tr("Could not save the text style preference: {}", argument); }
         if (key == "Could not save the writing window preference: {}") { return @tr("Could not save the writing window preference: {}", argument); }
@@ -1572,6 +1581,14 @@ export component AppWindow inherits Window {
     // The Rust renderer reads these bindings during Slint's WGPU rendering
     // callback and reflows Blitz at the current logical viewport size.
     private property <bool> settings-open: root.active_view == "settings";
+    // Mail opens on the rows kept from the last run. The other screens load
+    // from the store as they appear and an empty one says nothing is in it,
+    // so a screen kept from the last run holds its place until the store is
+    // open.
+    private property <bool> settings-pages-shown: root.settings-open && root.startup_ready;
+    // Set once a start has taken long enough for the held screen to say what
+    // it is waiting for.
+    private property <bool> startup-slow;
     // The join dialog was opened from the welcome screen, which has no
     // Settings to show it in.
     private property <bool> welcome-join;
@@ -1635,6 +1652,8 @@ export component AppWindow inherits Window {
         TabsUi.navigated();
     }
     in-out property <string> settings_tab: "General";
+    // The tab of Settings' General page, kept while Settings is closed.
+    in-out property <int> settings-general-tab: 0;
     // Set by the host when first-use consent can be withdrawn from About.
     in property <bool> privacy_consent_withdrawable: false;
     // An account the sidebar asked to sign in again, until Settings shows it.
@@ -1659,9 +1678,9 @@ export component AppWindow inherits Window {
     // close, so its own change handlers cannot reliably cancel a running scan.
     // Settings → AI agents lists the accounts, folders and activity as
     // they are when it's shown.
-    private property <bool> agents-page-open: root.settings-open && root.settings_tab == "Agents";
+    private property <bool> agents-page-open: root.settings-pages-shown && root.settings_tab == "Agents";
     changed agents-page-open => { AgentAccess.page-shown(root.agents-page-open); }
-    private property <bool> storage-page-open: root.settings-open && root.settings_tab == "Data";
+    private property <bool> storage-page-open: root.settings-pages-shown && root.settings_tab == "Data";
     changed storage-page-open => {
         if root.storage-page-open { root.load_storage_usage(); }
         else { root.cancel_storage_usage(); }
@@ -2476,7 +2495,6 @@ export component AppWindow inherits Window {
             print_message => { root.print_message(); }
             open_message_in_browser => { root.open_message_in_browser(); }
             open_compose => { root.open_compose(""); }
-            open_email_link(url) => { root.open_email_link(url); }
             report_rendering_issue => { root.report_rendering_issue(); }
             load-remote-images-for-message => { root.load-remote-images-for-message(); }
         }
@@ -2484,7 +2502,7 @@ export component AppWindow inherits Window {
 
         // The phone's navigation goes over the calendar, contacts and files
         // too, which keep clear of it and slide it away with their bars.
-        if root.active_view == "calendar" : WorkspaceFrame {
+        if root.active_view == "calendar" && root.startup_ready : WorkspaceFrame {
             compact: root.compact-layout;
             available-width: parent.width;
             available-height: parent.height;
@@ -2562,7 +2580,7 @@ export component AppWindow inherits Window {
         }
         }
 
-        if root.active_view == "contacts" : WorkspaceFrame {
+        if root.active_view == "contacts" && root.startup_ready : WorkspaceFrame {
             compact: root.compact-layout;
             available-width: parent.width;
             available-height: parent.height;
@@ -2673,7 +2691,7 @@ export component AppWindow inherits Window {
         }
         }
 
-        if root.active_view == "files" : WorkspaceFrame {
+        if root.active_view == "files" && root.startup_ready : WorkspaceFrame {
             compact: root.compact-layout;
             available-width: parent.width;
             available-height: parent.height;
@@ -2703,7 +2721,35 @@ export component AppWindow inherits Window {
             }
         }
 
-        if root.settings-open : WorkspaceFrame {
+        if root.startup-slow && !root.startup_ready && root.active_view != "mail" : Rectangle {
+            x: root.compact-layout ? 0px : LayoutMetrics.product-rail-width;
+            width: parent.width - self.x;
+            height: parent.height;
+            accessible-role: groupbox;
+            accessible-label: I18n.loading-local-data();
+
+            VerticalLayout {
+                width: max(240px, self.preferred-width).min(parent.width - 32px);
+                height: self.preferred-height;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                spacing: 12px;
+                Text {
+                    text: I18n.loading-local-data();
+                    color: root.muted-text;
+                    font-size: TypeScale.body;
+                    horizontal-alignment: center;
+                }
+                LoadingSkeletonBlock {
+                    height: 4px;
+                    radius: self.height / 2;
+                    base-color: root.border;
+                    highlight-color: root.accent;
+                }
+            }
+        }
+
+        if root.settings-pages-shown : WorkspaceFrame {
             compact: root.compact-layout;
             reserve-compact-navigation: root.compact-primary-nav-visible;
             available-width: parent.width;
@@ -2761,6 +2807,7 @@ export component AppWindow inherits Window {
             title-color: root.title-color;
             close-requested => { root.close-settings(); }
             settings_tab <=> root.settings_tab;
+            general-tab <=> root.settings-general-tab;
             sign-in-account <=> root.settings-sign-in-account;
             open-account <=> root.settings-open-account;
             add-shared-account <=> root.settings-add-shared-account;
@@ -3138,6 +3185,14 @@ export component AppWindow inherits Window {
         z: 16000;
     }
 
+    if LinkWarning.open : LinkWarningDialog {
+        x: root.content-x;
+        y: root.content-y;
+        width: root.content-width;
+        height: root.content-height;
+        z: 16000;
+    }
+
     if BlockSender.stage != "" : BlockSenderDialog {
         x: root.content-x;
         y: root.content-y;
@@ -3482,6 +3537,12 @@ export component AppWindow inherits Window {
             SyncUi.dialog = "";
             SyncUi.cancel-pairing();
         }
+    }
+
+    Timer {
+        interval: 1s;
+        running: !root.startup_ready && !root.startup-slow;
+        triggered => { root.startup-slow = true; }
     }
 
     // Keep the progressively painted shell inert until its callbacks have a

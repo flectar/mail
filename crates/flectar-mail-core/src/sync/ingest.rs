@@ -131,7 +131,7 @@ impl Importer {
         }
         let sender_verification =
             repo::messages::vouched(conn, self.account_id, headers.sender_verification)?;
-        let thread_id = super::threading::resolve_thread(conn, self.account_id, headers, date_ms)?;
+        let thread_id = super::threading::resolve_thread(conn, self.account_id, headers)?;
         let message = NewMessage {
             account_id: self.account_id,
             folder_id: delivery.folder_id,
@@ -154,7 +154,7 @@ impl Importer {
             has_attachments: delivery.has_attachments,
             size: delivery.size,
             snippet: String::new(),
-            references: headers.references.clone(),
+            references: headers.reference_chain.clone(),
             list_unsubscribe: headers.list_unsubscribe.clone(),
             list_unsubscribe_post: headers.list_unsubscribe_post.clone(),
             list_id: headers.list_id.clone(),

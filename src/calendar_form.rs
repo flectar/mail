@@ -13,6 +13,22 @@ use std::{cell::RefCell, rc::Rc};
 const LEADS: [i64; 10] = [0, 5, 10, 15, 30, 60, 120, 1440, 2880, 10080];
 const WEEKDAYS: [&str; 7] = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"];
 
+/// The day the weekday boxes start on, as the calendar's weeks do: 0 for
+/// Monday.
+fn first_weekday(app: &AppWindow) -> usize {
+    usize::try_from(app.global::<crate::DateTimeFields>().get_first_weekday()).unwrap_or(0) % 7
+}
+
+/// The weekday boxes' model, from the first day of the week, for days kept
+/// from Monday.
+fn shown_weekdays(days: [bool; 7], first: usize) -> ModelRc<bool> {
+    ModelRc::new(VecModel::from(
+        (0..7)
+            .map(|shown| days[(shown + first) % 7])
+            .collect::<Vec<_>>(),
+    ))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct RepeatForm {
     index: i32,
@@ -132,8 +148,16 @@ impl RepeatForm {
         };
         form.index = index;
         form.interval = fields.get("INTERVAL").copied().unwrap_or("1").into();
-        if index == 2 && form.interval == "2" {
-            form.index = 4;
+        // Every weekday repeats every week and every two weeks every second
+        // one. The interval field, which neither shows, stays at 1 for them.
+        match (index, form.interval.parse::<u32>()) {
+            (3, Ok(1)) => {}
+            (2 | 3, Ok(2)) => {
+                form.index = 4;
+                form.interval = "1".into();
+            }
+            (3, _) => form.index = 2,
+            _ => {}
         }
         if let Some(count) = fields.get("COUNT") {
             form.end = 1;
@@ -164,6 +188,7 @@ impl RepeatForm {
 
     fn read(app: &AppWindow) -> Self {
         let ui = app.global::<CalendarEditorForm>();
+        let first = first_weekday(app);
         Self {
             index: ui.get_repeat_index(),
             interval: ui.get_interval().to_string(),
@@ -171,8 +196,10 @@ impl RepeatForm {
             count: ui.get_count().to_string(),
             until: ui.get_until().to_string(),
             custom: ui.get_custom_rule().to_string(),
-            weekdays: std::array::from_fn(|index| {
-                ui.get_weekdays().row_data(index).unwrap_or(false)
+            weekdays: std::array::from_fn(|day| {
+                ui.get_weekdays()
+                    .row_data((day + 7 - first) % 7)
+                    .unwrap_or(false)
             }),
             monthly_mode: ui.get_monthly_mode(),
             month_day: ui.get_month_day().to_string(),
@@ -190,17 +217,18 @@ impl RepeatForm {
                 .map_err(|_| "rule")?;
             return Ok(self.custom.clone());
         }
-        // "Every two weeks" is a preset, not a second multiplier on the
-        // interval field. Changing to Weekly exposes that same interval of 2.
-        let interval = if self.index == 4 {
-            2
-        } else {
-            self.interval
+        // Every weekday and every two weeks are presets, not multipliers on
+        // the interval field, which shows for neither.
+        let interval = match self.index {
+            3 => 1,
+            4 => 2,
+            _ => self
+                .interval
                 .trim()
                 .parse::<u32>()
                 .ok()
                 .filter(|n| (1..=10_000).contains(n))
-                .ok_or("interval")?
+                .ok_or("interval")?,
         };
         let mut rule = match self.index {
             1 => "FREQ=DAILY".to_owned(),
@@ -364,6 +392,10 @@ pub(crate) struct CalendarForm {
     floating: bool,
     opened_reminders: Vec<i64>,
     reminders: Vec<i64>,
+    // The reminder rows and their choices, changed in place, so a row being
+    // changed keeps its controls and their keyboard focus.
+    reminder_rows: Rc<VecModel<i32>>,
+    reminder_labels: Rc<VecModel<slint::SharedString>>,
     choices: Vec<i64>,
     creating: bool,
 }
@@ -408,7 +440,7 @@ impl CalendarForm {
         ui.set_count(repeat.count.into());
         ui.set_end_index(repeat.end);
         ui.set_until(repeat.until.into());
-        ui.set_weekdays(ModelRc::new(VecModel::from(repeat.weekdays.to_vec())));
+        ui.set_weekdays(shown_weekdays(repeat.weekdays, first_weekday(app)));
         ui.set_monthly_mode(repeat.monthly_mode);
         ui.set_month_day(repeat.month_day.into());
         ui.set_month_ordinal(repeat.month_ordinal);
@@ -491,7 +523,7 @@ impl CalendarForm {
             ui.set_categories_error(error.clone());
             return Err(error.to_string());
         }
-        if self.reminders != self.opened_reminders
+        if self.reminders_changed()
             && self.reminders.len() > ui.get_most_reminders().max(0) as usize
         {
             let error = ui.invoke_validation_error("reminder-limit".into());
@@ -580,7 +612,7 @@ impl CalendarForm {
             categories: (categories != self.opened_categories).then_some(parsed_categories),
             html,
             rrule,
-            reminders: (self.reminders != self.opened_reminders).then(|| self.reminders.clone()),
+            reminders: self.reminders_changed().then(|| self.sorted_reminders()),
         })
     }
 
@@ -601,13 +633,24 @@ impl CalendarForm {
                 .get_current_index()
                 == self.opened_calendar
             && ui.get_categories().as_str() == self.opened_categories
-            && self.reminders == self.opened_reminders
+            && !self.reminders_changed()
             && ui.get_custom_reminder().trim().is_empty()
             && !self.description_changed()
             && self
                 .opened_repeat
                 .as_ref()
                 .is_none_or(|opened| *opened == RepeatForm::read(app))
+    }
+
+    /// The reminders in order. Their rows keep the order they're changed in.
+    fn sorted_reminders(&self) -> Vec<i64> {
+        let mut reminders = self.reminders.clone();
+        reminders.sort_unstable();
+        reminders
+    }
+
+    fn reminders_changed(&self) -> bool {
+        self.sorted_reminders() != self.opened_reminders
     }
 
     pub(crate) fn changed_description(&self) -> Option<String> {
@@ -714,14 +757,30 @@ impl CalendarForm {
             .iter()
             .filter_map(|m| self.choices.iter().position(|v| v == m).map(|i| i as i32))
             .collect::<Vec<_>>();
-        let ui = app.global::<CalendarEditorForm>();
-        ui.set_reminder_choices(ModelRc::new(VecModel::from(labels)));
-        ui.set_reminders(ModelRc::new(VecModel::from(chosen)));
+        if self.reminder_labels.iter().ne(labels.iter().cloned()) {
+            self.reminder_labels.set_vec(labels);
+        }
+        for (row, choice) in chosen.iter().enumerate() {
+            match self.reminder_rows.row_data(row) {
+                Some(shown) if shown == *choice => {}
+                Some(_) => self.reminder_rows.set_row_data(row, *choice),
+                None => self.reminder_rows.push(*choice),
+            }
+        }
+        while self.reminder_rows.row_count() > chosen.len() {
+            self.reminder_rows.remove(chosen.len());
+        }
     }
 }
 
 pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
     let state = Rc::new(RefCell::new(CalendarForm::default()));
+    {
+        let form = state.borrow();
+        let ui = app.global::<CalendarEditorForm>();
+        ui.set_reminder_choices(ModelRc::from(form.reminder_labels.clone()));
+        ui.set_reminders(ModelRc::from(form.reminder_rows.clone()));
+    }
     let weak = app.as_weak();
     let kept = state.clone();
     app.global::<CalendarEditorForm>()
@@ -729,7 +788,7 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
             if let Some(app) = weak.upgrade()
                 && let Ok(mut state) = kept.try_borrow_mut()
                 && state.creating
-                && state.reminders == state.opened_reminders
+                && !state.reminders_changed()
             {
                 state.reminders = CalendarForm::defaults(&app);
                 state.opened_reminders = state.reminders.clone();
@@ -743,7 +802,7 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
                 let ui = app.global::<CalendarEditorForm>();
                 if !ui.get_repeat_days_changed() {
                     let defaults = RepeatForm::from_rule(None, &date);
-                    ui.set_weekdays(ModelRc::new(VecModel::from(defaults.weekdays.to_vec())));
+                    ui.set_weekdays(shown_weekdays(defaults.weekdays, first_weekday(&app)));
                     ui.set_month_day(defaults.month_day.into());
                     ui.set_month_ordinal(defaults.month_ordinal);
                     ui.set_month_weekday(defaults.month_weekday);
@@ -932,12 +991,18 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
                 let mut state = kept.borrow_mut();
                 if let (Ok(row), Ok(index)) = (usize::try_from(row), usize::try_from(index))
                     && let Some(value) = state.choices.get(index).copied()
-                    && let Some(chosen) = state.reminders.get_mut(row)
+                    && row < state.reminders.len()
                 {
-                    *chosen = value;
+                    state.reminders[row] = value;
+                    // The same reminder twice is one. The other row goes, so
+                    // the one just changed keeps its place and focus.
+                    if let Some(other) = (0..state.reminders.len())
+                        .find(|&i| i != row && state.reminders[i] == value)
+                    {
+                        state.reminders.remove(other);
+                        state.reminder_rows.remove(other);
+                    }
                 }
-                state.reminders.sort_unstable();
-                state.reminders.dedup();
                 app.global::<CalendarEditorForm>()
                     .set_reminder_error("".into());
                 state.apply_reminders(&app);
@@ -1084,6 +1149,41 @@ mod tests {
         let raw = "FREQ=YEARLY;BYMONTH=3;BYMONTHDAY=10";
         assert_eq!(RepeatForm::from_rule(Some(raw), "2026-12-10").index, 7);
         assert_eq!(RepeatForm::from_rule(Some(raw), "2026-12-10").custom, raw);
+    }
+
+    #[test]
+    fn every_weekday_and_every_two_weeks_keep_their_own_interval() {
+        let open = |rule| RepeatForm::from_rule(Some(rule), "2026-12-10");
+        let every = open("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR");
+        assert_eq!((every.index, every.interval.as_str()), (3, "1"));
+        let mut second = open("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;INTERVAL=2");
+        assert_eq!((second.index, second.interval.as_str()), (4, "1"));
+        assert_eq!(
+            second.rule(false).unwrap(),
+            "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;INTERVAL=2"
+        );
+        let third = open("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;INTERVAL=3");
+        assert_eq!((third.index, third.interval.as_str()), (2, "3"));
+        assert_eq!(
+            third.rule(false).unwrap(),
+            "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;INTERVAL=3"
+        );
+        // The interval field shows for neither preset, so it can't change them.
+        second.interval = "5".into();
+        assert_eq!(
+            second.rule(false).unwrap(),
+            "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;INTERVAL=2"
+        );
+        second.index = 3;
+        assert_eq!(
+            second.rule(false).unwrap(),
+            "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR"
+        );
+        assert_eq!(
+            open("FREQ=WEEKLY;INTERVAL=2").interval,
+            "1",
+            "another pattern doesn't start from the preset's 2"
+        );
     }
 
     #[test]
@@ -1418,6 +1518,84 @@ mod tests {
             "{context} {width}x{height}: expected native description text pixels, found {ink}: {}",
             scroll_diagnostics(app)
         );
+    }
+
+    #[test]
+    fn a_changed_reminder_keeps_its_row_in_the_same_model() {
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+        let app = AppWindow::new().unwrap();
+        crate::date_fields_ui::install(&app, crate::date_format::current);
+        app.global::<crate::CalendarEditorTimes>()
+            .set_start_date("2026-12-10".into());
+        let form = install(&app);
+        form.borrow_mut().open(
+            &app,
+            EventEditorDetails::default(),
+            "",
+            vec![15, 60],
+            false,
+            false,
+        );
+        let ui = app.global::<CalendarEditorForm>();
+        let rows = ui.get_reminders();
+        let shown = || rows.iter().collect::<Vec<_>>();
+        let choice = |minutes: i64| LEADS.iter().position(|m| *m == minutes).unwrap() as i32;
+        ui.invoke_change_reminder(0, choice(1440));
+        assert_eq!(shown(), [choice(1440), choice(60)]);
+        assert_eq!(
+            form.borrow().patch(&app).unwrap().reminders,
+            Some(vec![60, 1440])
+        );
+        ui.invoke_change_reminder(1, choice(15));
+        ui.invoke_change_reminder(0, choice(60));
+        assert_eq!(shown(), [choice(60), choice(15)]);
+        assert!(
+            form.borrow().patch(&app).unwrap().reminders.is_none(),
+            "the reminders it opened with, in another order, are no change"
+        );
+        ui.invoke_change_reminder(1, choice(60));
+        assert_eq!(shown(), [choice(60)], "the same reminder twice is one");
+    }
+
+    #[test]
+    fn weekday_boxes_start_on_the_first_day_of_the_week() {
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+        let app = AppWindow::new().unwrap();
+        crate::date_fields_ui::install(&app, crate::date_format::current);
+        app.global::<crate::DateTimeFields>().set_first_weekday(6);
+        app.global::<crate::CalendarEditorTimes>()
+            .set_start_date("2026-12-10".into());
+        let form = install(&app);
+        form.borrow_mut().open(
+            &app,
+            EventEditorDetails {
+                rrule: Some("FREQ=WEEKLY;BYDAY=MO,WE".into()),
+                ..Default::default()
+            },
+            "",
+            Vec::new(),
+            false,
+            false,
+        );
+        let ui = app.global::<CalendarEditorForm>();
+        let weekdays = || ui.get_weekdays().iter().collect::<Vec<_>>();
+        assert_eq!(
+            weekdays(),
+            [false, true, false, true, false, false, false],
+            "the boxes start on Sunday, as the calendar's weeks do"
+        );
+        ui.get_weekdays().set_row_data(0, true);
+        assert_eq!(
+            form.borrow().patch(&app).unwrap().rrule.as_deref(),
+            Some("FREQ=WEEKLY;BYDAY=MO,WE,SU")
+        );
+        ui.set_repeat_days_changed(false);
+        ui.invoke_start_date_changed("2026-12-13".into());
+        assert_eq!(weekdays(), [true, false, false, false, false, false, false]);
     }
 
     #[test]
