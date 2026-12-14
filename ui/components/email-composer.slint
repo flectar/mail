@@ -615,6 +615,7 @@ export component EmailComposer inherits Rectangle {
                 root.font-selection-start = root.selection-start;
                 root.font-selection-end = root.selection-end;
                 InstalledFonts.query = "";
+                InstalledFonts.current = root.active-family;
                 InstalledFonts.search("");
                 root.font-picker-open = true;
             }

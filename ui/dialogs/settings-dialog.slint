@@ -2350,6 +2350,7 @@ export component SettingsDialog inherits Rectangle {
                                             init => { InstalledFonts.wanted(); }
                                             clicked => {
                                                 InstalledFonts.query = "";
+                                                InstalledFonts.current = root.compose_font;
                                                 InstalledFonts.search("");
                                                 root.font-picker-open = true;
                                             }

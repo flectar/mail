@@ -412,16 +412,20 @@ fn composing_offers_the_installed_fonts() {
     let weak = app.as_weak();
     fonts.on_search(move |query| {
         log.borrow_mut().push(query.to_string());
-        let row = |index: i32, label: &str| SearchChoice {
+        let app = weak.unwrap();
+        let fonts = app.global::<InstalledFonts>();
+        let names = ["Arial", "Comic Sans MS"];
+        // Before a search, the picker starts on the font in use.
+        let in_use = fonts.get_current();
+        let current = names
+            .iter()
+            .position(|name| query.is_empty() && in_use == *name);
+        fonts.set_current_row(current.map_or(-1, |row| row as i32));
+        let rows = names.iter().zip(0..).map(|(name, index)| SearchChoice {
             index,
-            label: label.into(),
-        };
-        weak.unwrap()
-            .global::<InstalledFonts>()
-            .set_matches(ModelRc::new(VecModel::from(vec![
-                row(0, "Arial"),
-                row(1, "Comic Sans MS"),
-            ])));
+            label: (*name).into(),
+        });
+        fonts.set_matches(ModelRc::new(VecModel::from_iter(rows)));
     });
     let saved = Rc::new(RefCell::new(Vec::<String>::new()));
     let log = saved.clone();
@@ -442,15 +446,26 @@ fn composing_offers_the_installed_fonts() {
     let row = select_showing(&app, "Comic Sans MS").expect("the installed font's row");
     assert_eq!(asked.get(), 1);
 
-    // The picker lists every font, and choosing one saves it.
+    // The picker lists every font and opens on the one in use, which Return
+    // chooses.
     let picker_open = || with_role(&app, AccessibleRole::Groupbox, "Installed fonts");
     click(&app, centre(&row));
     draw();
     assert_eq!(searches.borrow().as_slice(), [""]);
+    assert_eq!(fonts.get_current(), "Comic Sans MS");
+    assert!(picker_open());
+    key(&app, Key::Return);
+    draw();
+    assert_eq!(saved.borrow().as_slice(), ["Comic Sans MS"]);
+    assert!(!picker_open());
+
+    // Choosing another font saves it.
+    click(&app, centre(&row));
+    draw();
     assert!(picker_open());
     click(&app, centre(&labelled(&app, "Arial")));
     draw();
-    assert_eq!(saved.borrow().as_slice(), ["Arial"]);
+    assert_eq!(saved.borrow().as_slice(), ["Comic Sans MS", "Arial"]);
     assert!(!picker_open());
     assert!(select_showing(&app, "Arial").is_some());
 
@@ -459,7 +474,7 @@ fn composing_offers_the_installed_fonts() {
     draw();
     assert!(select_showing(&app, "Serif").is_some());
     assert!(select_showing(&app, "Arial").is_none());
-    assert_eq!(saved.borrow().len(), 1);
+    assert_eq!(saved.borrow().len(), 2);
     app.hide().unwrap();
 }
 

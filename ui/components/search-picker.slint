@@ -24,6 +24,9 @@ export component SearchPicker inherits Rectangle {
     in property <[SearchChoice]> rows;
     // How many choices match in all, of which `rows` shows the first.
     in property <int> matches;
+    // The row to start on while the search is empty, such as the choice in
+    // use, or -1 for the first.
+    in property <int> current-row: -1;
     in-out property <string> query;
     callback search(string);
     callback choose(int);
@@ -45,8 +48,12 @@ export component SearchPicker inherits Rectangle {
     accessible-label: root.title;
 
     function reset() {
-        root.scroll-y = 0px;
-        root.highlighted = root.rows.length > 0 ? 0 : -1;
+        root.highlighted = root.current-row >= 0 && root.current-row < root.rows.length ? root.current-row
+            : root.rows.length > 0 ? 0 : -1;
+        // The row mid-list, as far as the list scrolls.
+        let item-y = 4px + max(0, root.highlighted) * root.row-height;
+        let scroll-end = max(0px, root.rows.length * root.row-height + 8px - choice-list.visible-height);
+        root.scroll-y = -max(0px, min(scroll-end, item-y - (choice-list.visible-height - root.row-height) / 2));
     }
 
     function move-highlight(steps: int) {

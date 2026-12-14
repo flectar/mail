@@ -1,6 +1,7 @@
 //! The font families installed on the device, which the composer offers by name after its
 //! default, serif and fixed-width fonts (`rich_compose::FontFamily`, #840). A picker finds one
-//! by searching their names, as the sender picker finds an address.
+//! by searching their names, as the sender picker finds an address, and opens on the font in
+//! use.
 //!
 //! Desktops list them. Phones don't: Android's and iOS's fonts aren't files the composer
 //! reads, and HarmonyOS's are the system's own.
@@ -72,14 +73,31 @@ fn matches(families: &[SharedString], query: &str) -> Vec<crate::SearchChoice> {
         .collect()
 }
 
+/// The row of `current`, the font in use, among the `rows` that `query` matches, for the
+/// picker to start on: only before a search, which starts on its best match instead.
+fn current_row(rows: &[crate::SearchChoice], query: &str, current: &str) -> i32 {
+    let Some(FontFamily::Named(current)) = FontFamily::from_name(current) else {
+        return -1;
+    };
+    if !query.trim().is_empty() {
+        return -1;
+    }
+    let current = current.to_lowercase();
+    rows.iter()
+        .position(|row| row.label.to_lowercase() == current)
+        .and_then(|row| i32::try_from(row).ok())
+        .unwrap_or(-1)
+}
+
 fn show_matches<T>(window: &T, families: &[SharedString], query: &str)
 where
     T: ComponentHandle,
     for<'a> InstalledFonts<'a>: slint::Global<'a, T>,
 {
-    window
-        .global::<InstalledFonts>()
-        .set_matches(ModelRc::new(VecModel::from(matches(families, query))));
+    let fonts = window.global::<InstalledFonts>();
+    let rows = matches(families, query);
+    fonts.set_current_row(current_row(&rows, query, &fonts.get_current()));
+    fonts.set_matches(ModelRc::new(VecModel::from(rows)));
 }
 
 /// Gives `window` the families, and the picker the ones its search matches.
@@ -230,5 +248,22 @@ mod tests {
         );
         assert_eq!(found("org"), [(3, "Georgia".to_owned())]);
         assert!(found("Helvetica").is_empty());
+    }
+
+    #[test]
+    fn the_picker_starts_on_the_font_in_use_until_a_search() {
+        let families = ["Arial", "Comic Sans MS", "Georgia"].map(SharedString::from);
+        let start =
+            |query: &str, current: &str| current_row(&matches(&families, query), query, current);
+        // Names match whatever their case, as the list holds each family once.
+        assert_eq!(start("", "Comic Sans MS"), 1);
+        assert_eq!(start(" ", "comic sans ms"), 1);
+        // A search starts on its best match.
+        assert_eq!(start("geo", "Georgia"), -1);
+        // The built-in fonts and fonts this device lacks aren't in the list.
+        assert_eq!(start("", "serif"), -1);
+        assert_eq!(start("", "default"), -1);
+        assert_eq!(start("", "Helvetica"), -1);
+        assert_eq!(start("", ""), -1);
     }
 }
