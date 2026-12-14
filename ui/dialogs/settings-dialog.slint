@@ -1291,7 +1291,7 @@ export component SettingsDialog inherits Rectangle {
     function select-compose-font(index: int) {
         // An installed font is saved once it's chosen in the picker its row opens. On a
         // phone the fourth choice is the font already set.
-        root.choosing-installed-font = index == 3;
+        root.choosing-installed-font = index == 3 && InstalledFonts.offered;
         if index == 3 {
             return;
         }
