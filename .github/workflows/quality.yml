@@ -108,10 +108,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # The checkout is the pull request's merge commit; its first parent
-          # is the base branch.
-          git fetch --quiet --deepen=1 origin "$GITHUB_SHA"
-          changed=$(git diff --name-only HEAD^1 HEAD -- 'lang/*/LC_MESSAGES/*.po')
+          # The checkout is the pull request's merge commit, and its first
+          # parent is the base branch. Fetch that parent by its own SHA. A run
+          # approved after the base branch moved checks out a merge commit that
+          # GitHub has since replaced, and deepening that commit doesn't fetch
+          # its parents (#905).
+          commit=$(git cat-file commit HEAD)
+          base=$(sed -n 's/^parent //p' <<<"$commit")
+          base=${base%%$'\n'*}
+          git fetch --quiet --depth=1 origin "$base"
+          changed=$(git diff --name-only "$base" HEAD -- 'lang/*/LC_MESSAGES/*.po')
           if [[ -n $changed ]]; then
             printf '%s\n' "$changed"
             echo "::error::Only Weblate edits lang/*/LC_MESSAGES. Commit lang/flectar-mail.pot alone (scripts/update-translation-template.sh) and translate on https://translate.flectar.com/."
