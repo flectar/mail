@@ -1114,8 +1114,9 @@ pub(super) fn filtered_messages<'a>(
 }
 
 /// The open conversation's thread when mail in it changed while another view
-/// hid mail. The core tells of a change once, with no reader to take it
-/// then, so the reader reads the conversation again when mail shows.
+/// hid mail, or when hiding mail stopped a read of it. The core tells of a
+/// change once, with no reader to take it then, so the reader reads the
+/// conversation again when mail shows.
 #[derive(Default)]
 pub(super) struct ChangedUnseen(Cell<Option<i64>>);
 
@@ -1132,6 +1133,13 @@ impl ChangedUnseen {
         // A conversation opened since then was read as it opened.
         let unseen = self.0.take();
         changed || (thread.is_some() && unseen == thread)
+    }
+
+    /// Hiding mail stopped a read of the open conversation, of `thread`.
+    pub(super) fn read_stopped(&self, thread: Option<i64>) {
+        if thread.is_some() {
+            self.0.set(thread);
+        }
     }
 }
 
@@ -2291,6 +2299,13 @@ mod tests {
         assert!(!unseen.read_again(None, true, false));
         assert!(!unseen.read_again(None, false, true));
         assert!(!unseen.read_again(Some(7), false, true));
+        // A read that hiding mail stopped is asked again when mail shows.
+        unseen.read_stopped(Some(7));
+        assert!(!unseen.read_again(Some(7), false, false));
+        assert!(unseen.read_again(Some(7), false, true));
+        assert!(!unseen.read_again(Some(7), false, true));
+        unseen.read_stopped(None);
+        assert!(!unseen.read_again(None, false, true));
     }
 
     #[test]
