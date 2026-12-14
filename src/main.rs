@@ -4982,7 +4982,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     state.query.clone(),
                     state.window_start,
                     mail_work::refresh_limit(mail_work::loaded_rows(&state), &state.query),
-                    state.rendered_id,
+                    kept_conversation(&state),
                 )
             };
             if using_core && let Some(core) = core {

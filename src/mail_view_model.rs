@@ -190,7 +190,7 @@ pub(super) fn apply_background_mail_page(
         // then missing from these rows without having left the list, which
         // the store tells apart: the row stays, listed on its own after rows
         // that load as the list is scrolled.
-        let pushed_down = state.rendered_id.filter(|id| {
+        let pushed_down = kept_conversation(&state).filter(|id| {
             next_cursor.is_some()
                 && !acted_on_ids.contains(id)
                 && !state.messages.iter().any(|row| row.id == *id)
@@ -301,7 +301,7 @@ fn add_server_only_note(entries: &mut Vec<MailListEntry>, count: u32, order: Lis
 /// conversation below it. Each read is twice as long, up to one store read;
 /// a conversation further down than that stays listed on its own.
 fn deeper_refresh(state: &InboxState, page: &mail::MailPage) -> Option<usize> {
-    let open = state.rendered_id?;
+    let open = kept_conversation(state)?;
     let read = page.messages.len();
     let most = usize::try_from(mail_work::refresh_limit(usize::MAX, &state.query)).ok()?;
     let loaded = state
@@ -1188,6 +1188,13 @@ pub(super) fn filtered_messages<'a>(
 /// `filtered_messages`.
 pub(super) fn open_conversation(state: &InboxState) -> Option<i32> {
     state.selected_id.filter(|_| !state.preview_closed)
+}
+
+/// The conversation whose row a refresh keeps in the list: the one the reader
+/// shows, or the one it is to show when it has yet to show any, as in a tab
+/// that returned behind Settings.
+pub(super) fn kept_conversation(state: &InboxState) -> Option<i32> {
+    state.rendered_id.or_else(|| open_conversation(state))
 }
 
 /// Take a row listed on its own off the list once the reader shows another

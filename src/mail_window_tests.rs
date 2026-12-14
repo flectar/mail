@@ -358,4 +358,14 @@ fn much_new_mail_keeps_the_open_conversation() {
     refresh();
     assert_eq!(row_ids(&state), rows(2401..=2500));
     assert_eq!(open(), (None, None, true));
+
+    // A tab that returns behind Settings has yet to show its conversation,
+    // which is kept all the same.
+    mail_view_model::select_message(&app, &state, runtime.handle(), 2450).unwrap();
+    state.borrow_mut().rendered_id = None;
+    add_conversations(&runtime, &core, 2501..=2700);
+    refresh();
+    assert_eq!(row_ids(&state), [rows(2601..=2700), vec![2450]].concat());
+    assert_eq!(on_its_own(), [2450]);
+    assert_eq!(open(), (Some(2450), None, false));
 }

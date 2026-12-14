@@ -860,7 +860,7 @@ fn load_from(
             query: state.query.clone(),
             limit: refresh_limit(rows.unwrap_or(loaded_rows(&state)), &state.query),
             from,
-            open: state.rendered_id.filter(|_| preserve),
+            open: kept_conversation(&state).filter(|_| preserve),
         };
         let selection_waits = state.pending_selection.is_some();
         let work = state
