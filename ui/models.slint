@@ -740,11 +740,13 @@ export struct ContactSidebarRow {
 export struct ReaderItem { name: string, url: string, kind: string, y: float, section: int, open: bool }
 export struct ReaderImage { x: float, y: float, width: float, height: float, alt: string, state: string }
 export struct ReaderCaret { x: float, y: float, height: float, valid: bool }
+export struct ReaderRect { x: float, y: float, width: float, height: float }
 export global EmailReader {
     in-out property <bool> available: false;
     in-out property <bool> body-pending: false;
     in-out property <ReaderCaret> selection-start;
     in-out property <ReaderCaret> selection-end;
+    in-out property <[ReaderRect]> selection-rects;
     in-out property <[ReaderImage]> images;
     in-out property <int> revision: -1;
     in-out property <int> message-id: -1;
