@@ -1655,6 +1655,8 @@ export component AppWindow inherits Window {
         TabsUi.navigated();
     }
     in-out property <string> settings_tab: "General";
+    // The tab of Settings' General page, kept while Settings is closed.
+    in-out property <int> settings-general-tab: 0;
     // Set by the host when first-use consent can be withdrawn from About.
     in property <bool> privacy_consent_withdrawable: false;
     // An account the sidebar asked to sign in again, until Settings shows it.
@@ -2812,6 +2814,7 @@ export component AppWindow inherits Window {
             title-color: root.title-color;
             close-requested => { root.close-settings(); }
             settings_tab <=> root.settings_tab;
+            general-tab <=> root.settings-general-tab;
             sign-in-account <=> root.settings-sign-in-account;
             open-account <=> root.settings-open-account;
             add-shared-account <=> root.settings-add-shared-account;

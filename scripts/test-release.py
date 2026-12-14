@@ -317,7 +317,8 @@ class ReleaseTests(unittest.TestCase):
                     names.add(line.split(":")[0].strip())
 
         # Both build the same modules the same way, PDFium included; Flathub
-        # only leaves out the GitHub update check.
+        # only leaves out the GitHub update check and the sign-in registrations
+        # that the release job passes to the bundle.
         def modules(text):
             return [line for line in text.split("\nmodules:\n")[1].splitlines() if line.startswith("  - ")]
 
@@ -355,6 +356,26 @@ class ReleaseTests(unittest.TestCase):
                     (Path(directory) / name).read_bytes(),
                     (SCRIPTS.parent / "packaging/flatpak" / name).read_bytes(),
                 )
+
+    def test_flatpak_bundle_takes_the_desktop_sign_in_registrations(self):
+        # flatpak-builder runs the build in a sandbox that sees only the host
+        # variables the manifest names, so the bundle must name every
+        # registration the core bundles, and its release job must provide each.
+        build_rs = (SCRIPTS.parent / "crates/flectar-mail-core/build.rs").read_text()
+        names = re.findall(r'"(FLECTAR_\w+)"', build_rs.split("const DESKTOP_OAUTH_ENV")[1].split("];")[0])
+        self.assertIn("FLECTAR_MICROSOFT_DESKTOP_CLIENT_ID", names)
+        bundle = (SCRIPTS.parent / "packaging/flatpak/com.flectar.mail.yml").read_text()
+        passed = bundle.split("      secret-env:\n")[1].split("    build-commands:\n")[0]
+        self.assertEqual(re.findall(r"^        - (\S+)$", passed, re.MULTILINE), names)
+        workflow = (SCRIPTS.parent / ".github/workflows/native-platforms.yml").read_text()
+        job = workflow.split("\n  flatpak:\n")[1].split("\n  flathub:\n")[0]
+        checked = job.split("for name in ")[1].split("; do\n")[0].split()
+        self.assertEqual(checked, names)
+        for name in names:
+            with self.subTest(name=name):
+                # Once for the build and once for the check that it reached
+                # the binary.
+                self.assertEqual(job.count(f"{name}: ${{{{ secrets.{name} }}}}"), 2)
 
     def test_flatpak_cargo_sources_match_lockfile(self):
         project = SCRIPTS.parent
