@@ -802,6 +802,10 @@ fn a_bare_quoted_printable_parameter_still_decodes() {
     .unwrap();
     assert_eq!(card["notes"], json!({ "NOTE-1": { "note": "Café" } }));
     assert!(!card.contains_key("vCardProps"), "{card:?}");
+    assert_eq!(
+        address_text("ADR;HOME;QUOTED-PRINTABLE;CHARSET=UTF-8:;;Stra=C3=9Fe 1;Berlin;;;"),
+        "Straße 1, Berlin"
+    );
 }
 
 #[test]
@@ -1349,6 +1353,97 @@ fn addresses_that_only_locate_become_geo_and_tz() {
 }
 
 #[test]
+fn addresses_read_as_one_line_of_text() {
+    // Written without the RFC 9554 components, as the app always read them.
+    assert_eq!(
+        address_text("ADR:;;12 St James Sq;London;;;UK"),
+        "12 St James Sq, London, UK"
+    );
+    assert_eq!(
+        address_text("item1.ADR;TYPE=home:;;a,b;Town;;;"),
+        "a,b, Town"
+    );
+    // The RFC 9554 components rather than the street that repeats them,
+    // however the repeated values are written.
+    assert_eq!(
+        address_text(
+            "ADR;GEO=\"geo:12.3457,78.910\":;;123 Main Street;Any Town;CA;91921-1234;U.S.A;;;;123;Main Street;;;;;;"
+        ),
+        "123 Main Street, Any Town, CA, 91921-1234, U.S.A"
+    );
+    assert_eq!(
+        address_text(
+            "ADR:;Apt 4,Floor 2;123,Main Street;Town;;12345;;;Apt 4;Floor 2;123;Main Street;;;;;;"
+        ),
+        "Floor 2 Apt 4, 123 Main Street, Town, 12345"
+    );
+    // JSCOMPS orders the values and separates them, with a space where it
+    // names no separator.
+    assert_eq!(
+        address_text(
+            "ADR;JSCOMPS=\";11;s, ;10;s,\\, ;5;s, ;3\":;;Hauptstraße 5;Berlin;;10115;;;;;5;Hauptstraße;;;;;;"
+        ),
+        "Hauptstraße 5, 10115 Berlin"
+    );
+    assert_eq!(
+        address_text("ADR;JSCOMPS=\"s,\\, ;2;3\":;;1 Main St;Town;;;"),
+        "1 Main St, Town"
+    );
+    assert_eq!(
+        address_text("ADR;JSCOMPS=\";3;2\":;;Main St;Town;;;"),
+        "Town Main St"
+    );
+    // One that does not fit the value says nothing.
+    assert_eq!(
+        address_text("ADR;JSCOMPS=\";3;2\":;;Main St;;;;"),
+        "Main St"
+    );
+    // An address without values reads as its LABEL, else as nothing.
+    assert_eq!(
+        address_text("ADR;LABEL=\"1 Main St^nTown\":;;;;;;"),
+        "1 Main St\nTown"
+    );
+    assert_eq!(address_text("ADR;GEO=\"geo:1,2\";CC=US:;;;;;;"), "");
+    // The addresses this module writes read as their components.
+    let vcard = round_trip(&json!({
+        "addresses": {
+            "a": {
+                "components": [
+                    { "kind": "name", "value": "Oak St" },
+                    { "kind": "number", "value": "54321" },
+                    { "kind": "locality", "value": "Reston" }
+                ],
+                "isOrdered": true,
+                "defaultSeparator": ", ",
+                "coordinates": "geo:38.96,-77.36"
+            },
+            "b": {
+                "components": [
+                    { "kind": "locality", "value": "Reston" },
+                    { "kind": "number", "value": "54321" },
+                    { "kind": "name", "value": "Oak St" }
+                ]
+            },
+            "c": { "full": "54321 Oak St\nReston" }
+        }
+    }));
+    let shown: Vec<String> = lines(&vcard)
+        .iter()
+        .filter(|line| line.starts_with("ADR"))
+        .map(|line| address_text(line))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            "Oak St, 54321, Reston",
+            "54321 Oak St, Reston",
+            "54321 Oak St\nReston"
+        ],
+        "{vcard}"
+    );
+}
+
+#[test]
 fn cards_without_a_name_get_an_empty_fn() {
     let vcard = round_trip(&json!({ "emails": { "e": { "address": "a@example.com" } } }));
     assert_eq!(lines(&vcard)[0], "FN:");
@@ -1814,6 +1909,7 @@ fn mangled_vcards_convert_without_panics_and_come_back() {
         "SCRIPT=Latn",
         "JSCOMPS=\";1;0\"",
         "JSCOMPS=\"s,-;3;s,\\,;2\"",
+        "JSCOMPS=\";0;s, ;2\"",
         "JSPTR=\"name/full\"",
         "JSPTR=\"example.com:x\"",
         "JSPTR=\"emails/x/label\"",
@@ -1876,16 +1972,19 @@ fn mangled_vcards_convert_without_panics_and_come_back() {
     for _ in 0..4000 {
         let mut input = String::from("BEGIN:VCARD\r\nVERSION:4.0\r\n");
         for _ in 0..=random(10) {
-            input.push_str(groups[random(groups.len())]);
-            input.push_str(names[random(names.len())]);
+            let mut line = String::from(groups[random(groups.len())]);
+            line.push_str(names[random(names.len())]);
             for _ in 0..random(4) {
-                input.push(';');
-                input.push_str(params[random(params.len())]);
+                line.push(';');
+                line.push_str(params[random(params.len())]);
             }
-            input.push(':');
+            line.push(':');
             for _ in 0..random(6) {
-                input.push_str(values[random(values.len())]);
+                line.push_str(values[random(values.len())]);
             }
+            // Contacts show any line as an address without panicking.
+            address_text(&line);
+            input.push_str(&line);
             input.push_str("\r\n");
         }
         input.push_str("END:VCARD\r\n");

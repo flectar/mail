@@ -312,6 +312,89 @@ fn uses_new_adr(components: &[Vec<String>]) -> bool {
         .any(|values| values.iter().any(|value| !value.is_empty()))
 }
 
+/// The positions of an ADR in the RFC 9554 format in the order RFC 9555
+/// Figure 15 reads them, grouped as the extended and street address
+/// components group them for older readers.
+const ADR_GROUPS: [&[usize]; 7] = [
+    &[0],
+    &[7, 9, 8, 12],
+    &[10, 11, 13, 17, 16, 14, 15],
+    &[3],
+    &[4],
+    &[5],
+    &[6],
+];
+
+/// The text of an unfolded ADR line as one postal address, empty when the
+/// line has none. A valid JSCOMPS orders the values and separates them
+/// (RFC 9555 section 3.3.1), with a space where it names no separator
+/// (RFC 9553 section 2.5.1.1). Without one, the RFC 9554 components stand
+/// in for the extended and street address that repeat them, as when they
+/// convert (Table 2). An address without values reads as its LABEL.
+pub(crate) fn address_text(line: &str) -> String {
+    let Some(line) = super::line::parse_line(line) else {
+        return String::new();
+    };
+    let parts = values::structured(&line.value);
+    let ordered = line
+        .param("JSCOMPS")
+        .and_then(|param| parse_jscomps(&param.text()))
+        .filter(|(_, entries)| jscomps_valid(entries, &parts, Structure::Adr));
+    let text = if let Some((default, entries)) = ordered {
+        let mut text = String::new();
+        let mut after_value = false;
+        for entry in &entries {
+            match entry {
+                Jscomp::Separator(separator) => {
+                    text.push_str(separator);
+                    after_value = false;
+                }
+                Jscomp::Position(position, index) => {
+                    if after_value {
+                        text.push_str(default.as_deref().unwrap_or(" "));
+                    }
+                    text.push_str(&parts[*position][*index]);
+                    after_value = true;
+                }
+            }
+        }
+        text
+    } else if uses_new_adr(&parts) {
+        let groups = ADR_GROUPS.iter().map(|positions| {
+            positions
+                .iter()
+                .flat_map(|position| parts.get(*position).into_iter().flatten())
+                .map(|value| value.trim())
+                .filter(|value| !value.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ")
+        });
+        let unknown = parts
+            .iter()
+            .skip(ADR_KINDS.len())
+            .map(|values| values.join(",").trim().to_owned());
+        groups
+            .chain(unknown)
+            .filter(|group| !group.is_empty())
+            .collect::<Vec<_>>()
+            .join(", ")
+    } else {
+        parts
+            .iter()
+            .map(|values| values.join(",").trim().to_owned())
+            .filter(|component| !component.is_empty())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let text = text.trim();
+    if !text.is_empty() {
+        return text.to_owned();
+    }
+    line.param("LABEL")
+        .map(|label| label.text().trim().to_owned())
+        .unwrap_or_default()
+}
+
 /// The vCard position (component and value index) each JSContact
 /// component came from; separators have none.
 type Origins = Vec<Option<(usize, usize)>>;

@@ -467,17 +467,12 @@ pub fn parse(input: &str) -> Result<ContactRecord> {
             "TITLE" => record.job_title = value,
             "URL" if record.website.is_empty() => record.website = value,
             "BDAY" => record.birthday = value,
+            // The last address shows. An ADR without one, such as a GEO
+            // parameter alone, leaves the one before it.
             "ADR" => {
-                record.postal_address.clear();
-                for part in split_escaped(decoded.trim(), ';') {
-                    let unescaped = unescape(part);
-                    let value = unescaped.trim();
-                    if !value.is_empty() {
-                        if !record.postal_address.is_empty() {
-                            record.postal_address.push_str(", ");
-                        }
-                        record.postal_address.push_str(value);
-                    }
+                let address = crate::jscontact::address_text(&line);
+                if !address.is_empty() {
+                    record.postal_address = address;
                 }
             }
             "NOTE" => record.notes = value,
@@ -724,6 +719,8 @@ pub fn update(existing: &str, record: &ContactRecord) -> Result<String> {
             .iter()
             .enumerate()
             .filter(|(_, line)| property_name(line).is_some_and(|n| n.eq_ignore_ascii_case(name)))
+            // The ADR that parse shows.
+            .filter(|(_, line)| name != "ADR" || !crate::jscontact::address_text(line).is_empty())
             .collect();
         let selected = if name == "URL" {
             candidates.first().copied()
@@ -1069,5 +1066,36 @@ mod tests {
         let reread = parse(&edited).unwrap();
         assert_eq!(reread.postal_address, "1 New Rd");
         assert_eq!(reread.email, "new@example.test");
+    }
+
+    #[test]
+    fn an_address_without_a_value_leaves_the_one_before() {
+        let card = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:p\r\nFN:Person\r\nADR;TYPE=home:;;1 Main St;Town;;;\r\nADR;GEO=\"geo:1,2\":;;;;;;\r\nEND:VCARD\r\n";
+        let mut record = parse(card).unwrap();
+        assert_eq!(record.postal_address, "1 Main St, Town");
+        // Edits change the address shown.
+        record.postal_address = "2 High St".into();
+        let edited = update(card, &record).unwrap();
+        assert!(
+            edited.contains("ADR;TYPE=home:;;2 High St;;;;\r\nADR;GEO=\"geo:1,2\":;;;;;;\r\n"),
+            "{edited}"
+        );
+        record.postal_address.clear();
+        let cleared = update(card, &record).unwrap();
+        assert!(
+            !cleared.contains("Main St") && cleared.contains("ADR;GEO=\"geo:1,2\":;;;;;;\r\n"),
+            "{cleared}"
+        );
+        assert_eq!(parse(&cleared).unwrap().postal_address, "");
+        // Without an address shown, an edit adds one.
+        let card = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:p\r\nFN:Person\r\nADR;GEO=\"geo:1,2\":;;;;;;\r\nEND:VCARD\r\n";
+        let mut record = parse(card).unwrap();
+        assert_eq!(record.postal_address, "");
+        record.postal_address = "3 Low St".into();
+        let added = update(card, &record).unwrap();
+        assert!(
+            added.contains("ADR;GEO=\"geo:1,2\":;;;;;;\r\nADR:;;3 Low St;;;;\r\nEND:VCARD"),
+            "{added}"
+        );
     }
 }

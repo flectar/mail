@@ -816,6 +816,83 @@ pub fn migrate(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Rewrite the fields of each entry whose card reads differently now that
+/// cards are read another way (migration 91). An editor saves the fields it
+/// was shown, so a field that no longer matches its card would look edited
+/// and replace the card's value. A card that no longer reads keeps its
+/// fields.
+pub fn read_again(conn: &Connection) -> Result<()> {
+    type Value = (i64, String, String, String, u8);
+    let entries = conn
+        .prepare(
+            "SELECT id, document, name, email, phone, company, job_title, website, birthday,
+                    postal_address, notes, tags
+             FROM contact_entries",
+        )?
+        .query_map([], |row| {
+            let mut fields = Vec::with_capacity(10);
+            for column in 2..12 {
+                fields.push(row.get::<_, String>(column)?);
+            }
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, fields))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut stored_values = conn.prepare(
+        "SELECT line, kind, value, label, preference FROM contact_values
+         WHERE contact_id = ?1 ORDER BY line, kind",
+    )?;
+    for (id, document, fields) in entries {
+        let Ok(card) = Card::parse(document) else {
+            continue;
+        };
+        let record = card.record();
+        let read = [
+            &record.name,
+            &record.email,
+            &record.phone,
+            &record.company,
+            &record.job_title,
+            &record.website,
+            &record.birthday,
+            &record.postal_address,
+            &record.notes,
+            &record.tags,
+        ];
+        let mut values = Vec::<Value>::new();
+        for (kind, list) in [
+            ("EMAIL", &record.details.emails),
+            ("TEL", &record.details.phones),
+        ] {
+            for value in list {
+                values.push((
+                    value.key.parse().unwrap_or(-1),
+                    kind.to_owned(),
+                    value.value.clone(),
+                    value.label.clone(),
+                    value.preference,
+                ));
+            }
+        }
+        values.sort();
+        let stored = stored_values
+            .query_map([id], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<Value>>>()?;
+        if fields.iter().eq(read) && stored == values {
+            continue;
+        }
+        store(conn, Some(id), &card)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1413,5 +1490,39 @@ mod tests {
             .unwrap();
         assert_eq!(detached_from, None);
         assert_eq!(contacts::list_records(&conn, "", 20).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn cards_read_again_rewrite_only_the_entries_that_read_differently() {
+        let (conn, book) = setup();
+        let components = import(
+            &conn,
+            book,
+            "components",
+            "ADR:;;123 Main Street;Town;;;;;;;123;Main Street;;;;;;\r\n",
+        );
+        let plain = import(&conn, book, "plain", "ADR:;;1 Main St;Town;;;\r\n");
+        // The fields an older version stored, which an editor would save.
+        conn.execute(
+            "UPDATE contact_entries SET postal_address = ?2, folded = 'stale' WHERE id = ?1",
+            params![components.id, "123 Main Street, Town, 123, Main Street"],
+        )
+        .unwrap();
+
+        read_again(&conn).unwrap();
+        let reread = contacts::get_record(&conn, components.id).unwrap().unwrap();
+        assert_eq!(reread.postal_address, "123 Main Street, Town");
+        assert_eq!(reread.details.revision, components.details.revision + 1);
+        let folded: String = conn
+            .query_row(
+                "SELECT folded FROM contact_entries WHERE id = ?1",
+                [components.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_ne!(folded, "stale");
+        let untouched = contacts::get_record(&conn, plain.id).unwrap().unwrap();
+        assert_eq!(untouched.details.revision, plain.details.revision);
+        assert_eq!(untouched.postal_address, "1 Main St, Town");
     }
 }
