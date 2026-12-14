@@ -154,9 +154,8 @@ pub fn create_jmap(
 
 /// Thread of the first message whose subject `accepts` takes, among those
 /// that share a Message-ID in `refs`: the message with that ID, then the
-/// messages that referenced it too (sibling replies), for each ID in turn.
-/// Message `besides`, the one to place when it is stored already, counts
-/// for none.
+/// messages that refer to it, for each ID in turn. Message `besides`, the one
+/// to place when it is stored already, counts for none.
 pub fn by_references(
     conn: &Connection,
     account_id: i64,
@@ -186,27 +185,6 @@ pub fn by_references(
         }
     }
     Ok(None)
-}
-
-/// Subject fallback: same normalized subject, activity within the window.
-pub fn by_subject(
-    conn: &Connection,
-    account_id: i64,
-    subject_norm: &str,
-    since_ms: i64,
-) -> Result<Option<i64>> {
-    if subject_norm.is_empty() {
-        return Ok(None);
-    }
-    Ok(conn
-        .query_row(
-            "SELECT id FROM threads
-             WHERE account_id = ?1 AND subject_norm = ?2 AND last_message_at >= ?3
-             ORDER BY last_message_at DESC LIMIT 1",
-            params![account_id, subject_norm, since_ms],
-            |r| r.get(0),
-        )
-        .optional()?)
 }
 
 /// Bring a conversation back to the top of its lists, as if its newest

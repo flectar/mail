@@ -131,7 +131,7 @@ impl Importer {
         }
         let sender_verification =
             repo::messages::vouched(conn, self.account_id, headers.sender_verification)?;
-        let thread_id = super::threading::resolve_thread(conn, self.account_id, headers, date_ms)?;
+        let thread_id = super::threading::resolve_thread(conn, self.account_id, headers)?;
         let message = NewMessage {
             account_id: self.account_id,
             folder_id: delivery.folder_id,

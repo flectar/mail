@@ -1,6 +1,8 @@
-//! Thread resolution: References/In-Reply-To first (JWZ-lite) for mail that
-//! keeps to the topic, then a normalized-subject fallback within a 14-day
-//! window, else a new thread.
+//! Thread resolution, as RFC 8621 section 3 suggests: a message joins the
+//! thread of a message it shares a Message-ID with when the two keep to one
+//! topic. That is a message it refers to in In-Reply-To or References, one
+//! that refers to the same message, or a reply to it that synced first. Any
+//! other message starts a thread, since a subject alone joins nothing.
 
 use crate::db::repo;
 use crate::db::repo::messages::MessageRow;
@@ -8,25 +10,18 @@ use crate::error::Result;
 use crate::mime::{ParsedHeaders, base_subject, subject_topic};
 use rusqlite::{Connection, OptionalExtension, params};
 
-const SUBJECT_WINDOW_MS: i64 = 14 * 24 * 3600 * 1000;
-
-pub fn resolve_thread(
-    conn: &Connection,
-    account_id: i64,
-    headers: &ParsedHeaders,
-    date_ms: i64,
-) -> Result<i64> {
-    let found = existing_thread(
-        conn,
-        account_id,
-        &headers.subject,
-        &headers.references,
-        date_ms,
-        None,
-    )?;
+pub fn resolve_thread(conn: &Connection, account_id: i64, headers: &ParsedHeaders) -> Result<i64> {
+    // Its own Message-ID last, for the replies to it that synced before it.
+    let mut ids = headers.references.clone();
+    if let Some(own) = headers.message_id.as_ref().filter(|own| !own.is_empty())
+        && !ids.contains(own)
+    {
+        ids.push(own.clone());
+    }
+    let found = existing_thread(conn, account_id, &headers.subject, &ids, None)?;
     match found {
         Some(tid) => Ok(tid),
-        None => repo::threads::create(conn, account_id, None, &base_subject(&headers.subject).0),
+        None => repo::threads::create(conn, account_id, None, &base_subject(&headers.subject)),
     }
 }
 
@@ -37,7 +32,6 @@ pub(crate) fn reply_thread(
     conn: &Connection,
     parent: &MessageRow,
     subject: &str,
-    date_ms: i64,
     draft: Option<i64>,
 ) -> Result<Option<i64>> {
     if let Some(tid) = parent.thread_id
@@ -52,18 +46,14 @@ pub(crate) fn reply_thread(
             ids.push(id);
         }
     }
-    existing_thread(conn, parent.account_id, subject, &ids, date_ms, draft)
+    existing_thread(conn, parent.account_id, subject, &ids, draft)
 }
 
 /// Move reply draft `draft_id` to the thread its subject belongs in now, see
 /// [`reply_thread`]: out of the conversation when it turns to a new topic,
 /// back when it turns back. A draft with a thread to itself keeps it. Gives
 /// the thread the draft left.
-pub(crate) fn place_reply_draft(
-    conn: &Connection,
-    draft_id: i64,
-    date_ms: i64,
-) -> Result<Option<i64>> {
+pub(crate) fn place_reply_draft(conn: &Connection, draft_id: i64) -> Result<Option<i64>> {
     let Some(draft) = repo::messages::get_row(conn, draft_id)? else {
         return Ok(None);
     };
@@ -83,16 +73,13 @@ pub(crate) fn place_reply_draft(
     else {
         return Ok(None);
     };
-    let target = match reply_thread(conn, &parent, &draft.subject, date_ms, Some(draft_id))? {
+    let target = match reply_thread(conn, &parent, &draft.subject, Some(draft_id))? {
         Some(tid) => tid,
         None => match draft.thread_id {
             Some(tid) if !shared(conn, tid, draft_id)? => tid,
-            _ => repo::threads::create(
-                conn,
-                draft.account_id,
-                None,
-                &base_subject(&draft.subject).0,
-            )?,
+            _ => {
+                repo::threads::create(conn, draft.account_id, None, &base_subject(&draft.subject))?
+            }
         },
     };
     if draft.thread_id == Some(target) {
@@ -117,38 +104,30 @@ fn shared(conn: &Connection, thread_id: i64, message_id: i64) -> Result<bool> {
     )?)
 }
 
-/// The thread a message with `subject` that refers to the Message-IDs in
-/// `references`, In-Reply-To first, joins, if one is here already. Message
-/// `besides` is the one to place, when it is stored already.
+/// The thread a message with `subject` joins, if one is here already, from
+/// the Message-IDs in `ids` in turn: those it refers to, In-Reply-To first,
+/// then its own, which its replies refer to. Message `besides` is the one to
+/// place, when it is stored already.
+///
+/// A message joins the thread of a message it shares an ID with only when
+/// the two keep to one topic, so a reply to an old message that starts
+/// something new gets a thread of its own. Without an ID in common it joins
+/// none, even when its subject reads as a reply, as two customers who each
+/// answer a different "Invoice" share only the subject (RFC 8621 section 3).
 fn existing_thread(
     conn: &Connection,
     account_id: i64,
     subject: &str,
-    references: &[String],
-    date_ms: i64,
+    ids: &[String],
     besides: Option<i64>,
 ) -> Result<Option<i64>> {
-    // A message joins the thread of a message it shares an ID with only when
-    // the two keep to one topic, as RFC 8621 section 3 suggests. So a reply
-    // to an old message that starts something new gets a thread of its own.
-    if !references.is_empty() {
-        let topic = subject_topic(subject);
-        let on_topic = |other: &str| keeps_to(&topic, other);
-        if let Some(tid) =
-            repo::threads::by_references(conn, account_id, references, besides, on_topic)?
-        {
-            return Ok(Some(tid));
-        }
-    }
-
-    // Subject fallback only for replies (has a Re:-style prefix) or when
-    // references exist but matched nothing on topic.
-    let (subject_norm, subject_marks_reply) = base_subject(subject);
-    let looks_like_reply = subject_marks_reply || !references.is_empty();
-    if !looks_like_reply || subject_norm.is_empty() {
+    if ids.is_empty() {
         return Ok(None);
     }
-    repo::threads::by_subject(conn, account_id, &subject_norm, date_ms - SUBJECT_WINDOW_MS)
+    let topic = subject_topic(subject);
+    repo::threads::by_references(conn, account_id, ids, besides, |other| {
+        keeps_to(&topic, other)
+    })
 }
 
 /// Whether a message about `topic`, as [`subject_topic`] gives it, keeps to
@@ -217,61 +196,31 @@ mod tests {
     }
 
     #[test]
-    fn a_tag_alone_does_not_make_mail_a_reply() {
+    fn the_subject_alone_joins_no_mail() {
         let conn = testutil::conn();
         testutil::seed_account(&conn);
-        // Two shops name themselves in a tag and say the same after it.
-        let first = arrive(
-            &conn,
-            1,
-            "orders@shop-a.example",
-            "[Shop A] Your order has shipped",
-        );
-        let second = arrive(
-            &conn,
-            2,
-            "orders@shop-b.example",
-            "[Shop B] Your order has shipped",
-        );
-        assert_ne!(first, second);
-        // Nor does the same subject twice, with a tag as without one.
-        let third = arrive(
-            &conn,
-            3,
-            "orders@shop-a.example",
-            "[Shop A] Your order has shipped",
-        );
-        assert_ne!(first, third);
-        let plain = arrive(&conn, 4, "orders@shop-c.example", "Your invoice");
-        assert_ne!(
-            plain,
-            arrive(&conn, 5, "orders@shop-c.example", "Your invoice")
-        );
-    }
-
-    #[test]
-    fn a_reply_without_references_joins_its_thread_by_subject() {
-        let conn = testutil::conn();
-        testutil::seed_account(&conn);
-        let thread = arrive(&conn, 1, "ana@example.com", "[team] Standup");
-        for (day, subject) in [
-            (2, "Re: [team] Standup"),
-            (3, "Fwd: Standup"),
-            // Lists that write their tags before the prefix.
-            (4, "[team] Re: Standup"),
-            (5, "[lists] [team] Re: Standup"),
-            (6, "Re: [team] Re: Standup"),
+        // Customers who each answer a different invoice, a shop that sends
+        // the same notice twice and a reply to mail that isn't here share no
+        // Message-ID, so each starts a thread.
+        let mut threads = vec![arrive(&conn, 1, "billing@shop.example", "Invoice")];
+        for (day, from, subject, answers) in [
+            (2, "ana@example.com", "Re: Invoice", &[][..]),
+            (3, "bob@example.com", "RE: Invoice", &[]),
+            (4, "bob@example.com", "AW: Invoice", &[]),
+            (5, "carl@example.com", "Fwd: [billing] Invoice", &[]),
+            (6, "dana@example.com", "[billing] Re: Invoice", &[]),
+            (7, "orders@shop.example", "[Shop] Order shipped", &[]),
+            (8, "orders@shop.example", "[Shop] Order shipped", &[]),
+            (9, "erin@example.com", "Re: Invoice", &[30]),
         ] {
-            assert_eq!(
-                arrive(&conn, day, "bob@example.com", subject),
-                thread,
-                "{subject}"
-            );
+            let thread = answer(&conn, day, from, subject, answers);
+            assert!(!threads.contains(&thread), "{subject}");
+            threads.push(thread);
         }
     }
 
     #[test]
-    fn a_reply_or_forward_in_another_language_joins_its_thread_by_subject() {
+    fn a_reply_or_forward_in_another_language_keeps_its_thread() {
         let conn = testutil::conn();
         testutil::seed_account(&conn);
         let thread = arrive(&conn, 1, "ana@example.com", "Budget 2027");
@@ -291,16 +240,11 @@ mod tests {
             (13, "=?ISO-8859-9?Q?=DDLT=3A_Budget_2027?="),
         ] {
             assert_eq!(
-                arrive(&conn, day, "bob@example.com", subject),
+                answer(&conn, day, "bob@example.com", subject, &[1]),
                 thread,
                 "{subject}"
             );
         }
-        // A lone lower-case letter is no prefix, so this is new mail.
-        assert_ne!(
-            arrive(&conn, 14, "bob@example.com", "r: Budget 2027"),
-            thread
-        );
     }
 
     #[test]
@@ -377,6 +321,34 @@ mod tests {
         assert_eq!(
             answer(&conn, 2, "bob@example.com", "Lunch on Friday?", &[1]),
             lunch
+        );
+    }
+
+    #[test]
+    fn a_message_joins_the_replies_that_synced_before_it() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        // The replies sync first, from a folder that syncs earlier or from a
+        // newer part of the mailbox.
+        let budget = answer(&conn, 2, "bob@example.com", "Re: Budget 2027", &[1]);
+        assert_eq!(
+            answer(&conn, 3, "ana@example.com", "Re: Budget 2027", &[1, 2]),
+            budget
+        );
+        assert_eq!(arrive(&conn, 1, "ana@example.com", "Budget 2027"), budget);
+
+        // A reply that turned to a new topic keeps its thread to itself.
+        let lunch = answer(&conn, 5, "bob@example.com", "Lunch on Friday?", &[4]);
+        assert_ne!(arrive(&conn, 4, "ana@example.com", "Office move"), lunch);
+
+        // A message that answers one here joins that one's thread, even when
+        // a reply to it synced first.
+        let report = arrive(&conn, 6, "ana@example.com", "Report");
+        let early = answer(&conn, 8, "ana@example.com", "Re: Report", &[7]);
+        assert_ne!(early, report);
+        assert_eq!(
+            answer(&conn, 7, "bob@example.com", "Re: Report", &[6]),
+            report
         );
     }
 }

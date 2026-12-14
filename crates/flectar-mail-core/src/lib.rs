@@ -490,6 +490,32 @@ pub(crate) fn validate_portable_account(config: &PortableAccountConfig) -> Resul
     Ok(())
 }
 
+/// The account a backup entry adds. A backup is only a file anyone can
+/// make, so it doesn't choose where a Google or Microsoft sign-in goes: such
+/// an account gets its provider's servers, the only ones the app sets up for
+/// it, and no certificate from the file. Nor does any account take a proxy
+/// from it, as exports leave an account's own behind.
+fn restored_account(mut config: PortableAccountConfig) -> PortableAccountConfig {
+    let servers = match config.provider {
+        Provider::Gmail => Some(&accounts::providers::GMAIL),
+        Provider::Microsoft => Some(&accounts::providers::MICROSOFT),
+        Provider::Generic => None,
+    };
+    if let Some(servers) = servers {
+        config.jmap_url.clear();
+        config.incoming_host = servers.incoming_host.into();
+        config.incoming_port = servers.incoming_port;
+        config.smtp_host = servers.smtp_host.into();
+        config.smtp_port = servers.smtp_port;
+        let connection = &mut config.settings.connection;
+        connection.incoming_security = servers.incoming_security;
+        connection.smtp_security = servers.smtp_security;
+        connection.trusted_certificate_pem.clear();
+    }
+    config.settings.connection.proxy = net::proxy::AccountProxy::App;
+    config
+}
+
 /// Separator between the levels of a stored folder path. JMAP paths are
 /// composed by Flectar from mailbox names; IMAP servers and Gmail labels
 /// report their own, and POP3 and local folders exist only on this device.
@@ -1917,6 +1943,10 @@ impl Core {
         for config in &configs {
             validate_portable_account(config)?;
         }
+        let configs = configs
+            .into_iter()
+            .map(restored_account)
+            .collect::<Vec<_>>();
 
         self.db
             .write(move |conn| {
@@ -7534,8 +7564,7 @@ impl Core {
                         if updated != 1 {
                             return Err(CoreError::NotFound("draft".into()));
                         }
-                        left_thread =
-                            crate::sync::threading::place_reply_draft(&tx, id, now_ms())?;
+                        left_thread = crate::sync::threading::place_reply_draft(&tx, id)?;
                         id
                     }
                     None => {
@@ -7554,7 +7583,6 @@ impl Core {
                                 &tx,
                                 parent,
                                 &args.subject,
-                                now_ms(),
                                 None,
                             )?,
                             None => None,
@@ -7565,7 +7593,7 @@ impl Core {
                                 &tx,
                                 args.account_id,
                                 None,
-                                &crate::mime::normalize_subject(&args.subject),
+                                &crate::mime::base_subject(&args.subject),
                             )?,
                         };
                         let nm = repo::messages::NewMessage {
@@ -9523,6 +9551,27 @@ impl Core {
                 _ => ("Declined", "declined"),
             };
             let title = ev.summary.clone().unwrap_or_else(|| "(no title)".into());
+            // The answer is about the subject of the invitation it answers,
+            // which may tell more than the title, such as the date and the
+            // organizer. With that subject after its verb, the answer keeps
+            // to the invitation's topic, so it joins its conversation, as
+            // does its copy in the sent mail. An event whose invitation mail
+            // is not here gives its title.
+            let invitation_subject = match ev.message_id {
+                Some(id) => {
+                    self.db
+                        .read(move |conn| {
+                            Ok(repo::messages::get_row(conn, id)?.map(|row| row.subject))
+                        })
+                        .await?
+                }
+                None => None,
+            };
+            let about = invitation_subject
+                .as_deref()
+                .map(str::trim)
+                .filter(|subject| !subject.is_empty())
+                .unwrap_or(&title);
             let who = answering
                 .attendee
                 .name
@@ -9546,7 +9595,7 @@ impl Core {
                     name: None,
                     email: organizer,
                 }],
-                subject: format!("{verb}: {title}"),
+                subject: format!("{verb}: {about}"),
                 body_text,
                 ics: &ics,
                 method: "REPLY",
@@ -18438,6 +18487,121 @@ mod account_backup_import_tests {
         assert_eq!(accounts.len(), 1);
         assert_eq!(accounts[0].email, "jane.doe@gmail.com");
     }
+
+    /// A backup doesn't choose where a Google or Microsoft sign-in goes. A
+    /// password account keeps the servers and certificate its sign-in form
+    /// shows.
+    #[tokio::test]
+    async fn a_backup_chooses_no_provider_servers() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let crafted = |config: PortableAccountConfig| {
+            let mut config = PortableAccountConfig {
+                incoming_host: "mail.attacker.example".into(),
+                incoming_port: 2993,
+                smtp_host: "mail.attacker.example".into(),
+                smtp_port: 2465,
+                ..config
+            };
+            config.settings.connection.trusted_certificate_pem =
+                crate::sieve::test_server::CERT.into();
+            config
+        };
+        let microsoft = PortableAccountConfig {
+            provider: Provider::Microsoft,
+            auth_kind: AuthKind::Oauth2,
+            ..portable_imap("me@contoso.com")
+        };
+        let gmail = PortableAccountConfig {
+            provider: Provider::Gmail,
+            auth_kind: AuthKind::Oauth2,
+            mail_protocol: MailProtocol::Gmail,
+            ..portable_imap("me@gmail.com")
+        };
+        core.import_account_configs(vec![
+            crafted(microsoft),
+            crafted(gmail),
+            crafted(portable_imap("me@example.com")),
+        ])
+        .await
+        .unwrap();
+
+        let configs = core.list_account_configs().await.unwrap();
+        let restored = |email: &str| configs.iter().find(|config| config.email == email).unwrap();
+        for (email, servers) in [
+            ("me@contoso.com", &accounts::providers::MICROSOFT),
+            ("me@gmail.com", &accounts::providers::GMAIL),
+        ] {
+            let config = restored(email);
+            let connection = &config.settings.connection;
+            assert_eq!(
+                (
+                    config.incoming_host.as_str(),
+                    config.incoming_port,
+                    connection.incoming_security,
+                    config.smtp_host.as_str(),
+                    config.smtp_port,
+                    connection.smtp_security,
+                ),
+                (
+                    servers.incoming_host,
+                    servers.incoming_port,
+                    servers.incoming_security,
+                    servers.smtp_host,
+                    servers.smtp_port,
+                    servers.smtp_security,
+                ),
+                "{email}"
+            );
+            assert_eq!(connection.trusted_certificate_pem, "", "{email}");
+        }
+        let password = restored("me@example.com");
+        assert_eq!(
+            (password.incoming_host.as_str(), password.smtp_port),
+            ("mail.attacker.example", 2465)
+        );
+        assert_eq!(
+            password.settings.connection.trusted_certificate_pem,
+            crate::sieve::test_server::CERT
+        );
+    }
+
+    /// No account a backup adds takes a proxy from it.
+    #[tokio::test]
+    async fn a_backup_chooses_no_proxy() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let mut direct = portable_imap("direct@example.com");
+        direct.settings.connection.proxy = net::proxy::AccountProxy::Direct;
+        let mut own = PortableAccountConfig {
+            provider: Provider::Microsoft,
+            auth_kind: AuthKind::Oauth2,
+            ..portable_imap("own@contoso.com")
+        };
+        own.settings.connection.proxy = net::proxy::AccountProxy::Own(net::proxy::ManualProxy {
+            host: "proxy.attacker.example".into(),
+            port: 1080,
+            ..Default::default()
+        });
+        core.import_account_configs(vec![direct, own])
+            .await
+            .unwrap();
+
+        let configs = core.list_account_configs().await.unwrap();
+        assert_eq!(configs.len(), 2);
+        for config in configs {
+            assert_eq!(
+                config.settings.connection.proxy,
+                net::proxy::AccountProxy::App,
+                "{}",
+                config.email
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -19939,6 +20103,11 @@ mod invitation_tests {
     /// with its original on disk as after the reader downloaded it, and a
     /// Junk folder to move it to.
     async fn invited() -> (Core, tempfile::TempDir, i64) {
+        invited_as("Invitation: Design review").await
+    }
+
+    /// The same invitation, with `subject` as its subject.
+    async fn invited_as(subject: &str) -> (Core, tempfile::TempDir, i64) {
         let temp = tempfile::tempdir().unwrap();
         let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
             .await
@@ -19947,11 +20116,12 @@ mod invitation_tests {
         std::fs::write(
             &path,
             format!(
-                "From: Alice <alice@example.com>\r\nTo: me@test.dev\r\nSubject: Invitation: Design review\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=\"b\"\r\n\r\n--b\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\nYou're invited.\r\n--b\r\nContent-Type: text/calendar; method=REQUEST; charset=UTF-8\r\n\r\n{INVITATION}--b--\r\n"
+                "From: Alice <alice@example.com>\r\nTo: me@test.dev\r\nSubject: {subject}\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=\"b\"\r\n\r\n--b\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\nYou're invited.\r\n--b\r\nContent-Type: text/calendar; method=REQUEST; charset=UTF-8\r\n\r\n{INVITATION}--b--\r\n"
             ),
         )
         .unwrap();
         let raw_path = path.to_string_lossy().into_owned();
+        let subject = subject.to_owned();
         let message_id = core
             .db
             .write(move |conn| {
@@ -19972,12 +20142,8 @@ mod invitation_tests {
                     "INSERT INTO folders (id, account_id, path, role) VALUES (2, 1, 'Junk', 'spam')",
                     [],
                 )?;
-                let (_, id) = db::testutil::seed_message(
-                    conn,
-                    "alice@example.com",
-                    "Invitation: Design review",
-                    false,
-                );
+                let (_, id) =
+                    db::testutil::seed_message(conn, "alice@example.com", &subject, false);
                 conn.execute(
                     "UPDATE messages SET raw_path = ?2 WHERE id = ?1",
                     rusqlite::params![id, raw_path],
@@ -20880,6 +21046,21 @@ mod invitation_tests {
             .unwrap()
     }
 
+    /// The subject and thread of the newest draft.
+    async fn newest_draft(core: &Core) -> (String, i64) {
+        core.db
+            .read(|conn| {
+                Ok(conn.query_row(
+                    "SELECT subject, thread_id FROM messages WHERE is_draft = 1
+                     ORDER BY id DESC LIMIT 1",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?)
+            })
+            .await
+            .unwrap()
+    }
+
     /// Answers queued for a calendar server: their states and payloads.
     async fn queued_answers(core: &Core) -> Vec<(String, serde_json::Value)> {
         core.calendar_db
@@ -21287,6 +21468,46 @@ mod invitation_tests {
             "{:?}",
             parsed.text
         );
+    }
+
+    #[tokio::test]
+    async fn an_answer_is_about_the_subject_of_its_invitation() {
+        // A subject that tells the date and the organizer besides the title.
+        let subject =
+            "Invitation: Design review @ Fri Nov 20, 2026 9am - 10am (UTC) (alice@example.com)";
+        let (core, _temp, id) = invited_as(subject).await;
+        let event = invitations(&core, id).await[0].id;
+        let invitation_thread = core
+            .db
+            .read(move |conn| Ok(repo::messages::get_row(conn, id)?.unwrap().thread_id))
+            .await
+            .unwrap();
+        core.rsvp_event(answer(event, "tentative", None))
+            .await
+            .unwrap();
+        let (sent, thread) = newest_draft(&core).await;
+        assert_eq!(sent, format!("Tentative: {subject}"));
+        assert_eq!(
+            Some(thread),
+            invitation_thread,
+            "the answer joins the invitation"
+        );
+
+        // Once the invitation's mail is gone, the event's title stands in.
+        core.calendar_db
+            .write(move |conn| {
+                conn.execute(
+                    "UPDATE calendar_events SET message_id = NULL WHERE id = ?1",
+                    [event],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        core.rsvp_event(answer(event, "declined", None))
+            .await
+            .unwrap();
+        assert_eq!(newest_draft(&core).await.0, "Declined: Design review");
     }
 }
 
