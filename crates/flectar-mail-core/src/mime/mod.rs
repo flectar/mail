@@ -4023,6 +4023,17 @@ pub fn parse_message(raw: &[u8]) -> Result<ParsedBody> {
     })
 }
 
+/// The files of a whole message as [`parse_message`] lists them, without
+/// reading its text. Sending stores these for the message it sent.
+pub(crate) fn attachments_of(raw: &[u8]) -> Result<Vec<ParsedAttachment>> {
+    let msg = mail_parser::MessageParser::default()
+        .parse(raw)
+        .ok_or_else(|| CoreError::Mime("unparseable message".into()))?;
+    let mut attachments = Vec::new();
+    collect_attachments(&msg, "", 0, &mut attachments, None);
+    Ok(attachments)
+}
+
 /// The files of `message`, each by its index among the message's
 /// attachments after `prefix`, the ids of the messages it is inside of: part
 /// `2.0` is the first file of the message that is the third. A message the
@@ -5041,34 +5052,25 @@ pub fn quote_body(original_text: &str, from: &Address, date_ms: i64) -> String {
     quoted
 }
 
-/// The key subject threading matches threads by, from `base_subject`.
-pub fn normalize_subject(subject: &str) -> String {
-    base_subject(subject).0
-}
-
 /// A subject's base subject as RFC 5256 section 2.1 defines it, in lower
-/// case, and whether finding it removed a reply or forward marker.
+/// case.
 ///
-/// Markers are Re:, Fwd: and Fw: prefixes, a "(fwd)" ending and a
+/// Re:, Fwd: and Fw: prefixes go, and so do a "(fwd)" ending and a
 /// "[Fwd: ...]" wrapper. The prefixes mail apps write in other languages,
-/// such as AW: and WG: in German, count too. A prefix may have a counter or
-/// tag before its colon, as in Re[2]:, and a full-width colon, as in 回复：.
+/// such as AW: and WG: in German, go too. A prefix may have a counter or tag
+/// before its colon, as in Re[2]:, and a full-width colon, as in 回复：.
 /// Leading tags in brackets go as well, before the prefixes or after them,
-/// unless nothing would be left. They mark nothing, since new mail starts
-/// with them too. Runs of whitespace become single spaces.
+/// unless nothing would be left. Runs of whitespace become single spaces.
 ///
-/// Both answers come from one pass, so the markers that make a subject a
-/// reply are exactly the ones its key leaves out. The pass reads each
-/// character a bounded number of times, however many tags a subject has.
-pub(crate) fn base_subject(subject: &str) -> (String, bool) {
+/// The pass reads each character a bounded number of times, however many
+/// tags a subject has.
+pub(crate) fn base_subject(subject: &str) -> String {
     let spaced = subject.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut base = spaced.as_str();
-    let mut marked = false;
     loop {
         base = base.trim_end();
         while let Some(rest) = strip_suffix_ignore_case(base, "(fwd)") {
             base = rest.trim_end();
-            marked = true;
         }
         loop {
             base = base.trim_start();
@@ -5081,7 +5083,6 @@ pub(crate) fn base_subject(subject: &str) -> (String, bool) {
             if let Some(rest) = strip_reply_prefix(untagged) {
                 // The prefix goes with the tags before it.
                 base = rest;
-                marked = true;
                 continue;
             }
             // Without a prefix after them the tags go too, but the last stays
@@ -5094,14 +5095,11 @@ pub(crate) fn base_subject(subject: &str) -> (String, bool) {
         }
         // A whole "[Fwd: ...]", then the same steps again inside it.
         match strip_prefix_ignore_case(base, "[fwd:").and_then(|inner| inner.strip_suffix(']')) {
-            Some(inner) => {
-                base = inner;
-                marked = true;
-            }
+            Some(inner) => base = inner,
             None => break,
         }
     }
-    (base.to_lowercase(), marked)
+    base.to_lowercase()
 }
 
 /// What a subject is about, to tell whether a reply kept to the topic of the
@@ -5118,7 +5116,7 @@ pub(crate) fn subject_topic(subject: &str) -> String {
     if subject.contains(char::REPLACEMENT_CHARACTER) {
         return String::new();
     }
-    let untagged = without_tags(&base_subject(subject).0);
+    let untagged = without_tags(&base_subject(subject));
     let mut topic = untagged.trim_start();
     while let Some(rest) = strip_label(topic) {
         topic = rest.trim_start();
@@ -5502,109 +5500,98 @@ mod tests {
     }
 
     #[test]
-    fn normalizes_subjects() {
-        assert_eq!(normalize_subject("Re: Re: Hello World"), "hello world");
-        assert_eq!(normalize_subject("Fwd: [team] Standup"), "standup");
-        assert_eq!(normalize_subject("FW: RE: x"), "x");
-    }
-
-    #[test]
-    fn a_subject_gives_its_base_and_whether_it_marks_a_reply() {
-        for (subject, base, marked) in [
+    fn a_subject_gives_its_base_subject() {
+        for (subject, base) in [
             // New mail, with tags or without.
-            ("", "", false),
-            (" \t", "", false),
-            ("Hello World", "hello world", false),
-            ("[team] Standup", "standup", false),
-            ("[Shop A] [#42] Shipped", "shipped", false),
-            ("[team][ops] Standup", "standup", false),
-            ("  [team]\u{a0}\u{3000}Standup", "standup", false),
-            ("[a\nb] across lines", "across lines", false),
-            ("[] empty", "empty", false),
-            ("[日本] x", "x", false),
+            ("", ""),
+            (" \t", ""),
+            ("Hello World", "hello world"),
+            ("[team] Standup", "standup"),
+            ("[Shop A] [#42] Shipped", "shipped"),
+            ("[team][ops] Standup", "standup"),
+            ("  [team]\u{a0}\u{3000}Standup", "standup"),
+            ("[a\nb] across lines", "across lines"),
+            ("[] empty", "empty"),
+            ("[日本] x", "x"),
             // A tag stays when nothing would be left, or when it isn't one.
-            ("[team]", "[team]", false),
-            ("[a] [b]", "[b]", false),
-            ("[team", "[team", false),
-            ("[a [b] x", "[a [b] x", false),
-            ("] [team] x", "] [team] x", false),
-            ("x [team] later", "x [team] later", false),
+            ("[team]", "[team]"),
+            ("[a] [b]", "[b]"),
+            ("[team", "[team"),
+            ("[a [b] x", "[a [b] x"),
+            ("] [team] x", "] [team] x"),
+            ("x [team] later", "x [team] later"),
             // Prefixes, in any case, with counters and spaces.
-            ("Re: Re: Hello World", "hello world", true),
-            ("FW: RE: x", "x", true),
-            ("Fwd: [team] Standup", "standup", true),
-            ("RE[2]: x", "x", true),
-            ("Re [list] : x", "x", true),
-            ("re :x", "x", true),
-            ("AW: Hallo", "hallo", true),
-            ("Sv:Hej", "hej", true),
-            ("Re：x", "x", true),
+            ("Re: Re: Hello World", "hello world"),
+            ("FW: RE: x", "x"),
+            ("Fwd: [team] Standup", "standup"),
+            ("RE[2]: x", "x"),
+            ("Re [list] : x", "x"),
+            ("re :x", "x"),
+            ("AW: Hallo", "hallo"),
+            ("Sv:Hej", "hej"),
+            ("Re：x", "x"),
             // Prefixes in other languages, as mail apps write them.
-            ("WG: AW: Angebot", "angebot", true),
-            ("Antwort: Re: x", "x", true),
-            ("Antw: x", "x", true),
-            ("VS: SV: x", "x", true),
-            ("VB: Sv: x", "x", true),
-            ("Videresend: x", "x", true),
-            ("VL: VS: x", "x", true),
-            ("RV: x", "x", true),
-            ("TR : RE : x", "x", true),
-            ("Re\u{a0}: x", "x", true),
-            ("R: I: x", "x", true),
-            ("RIF: Rif: x", "x", true),
-            ("ENC: RES: x", "x", true),
-            ("Res: Enc: x", "x", true),
-            ("PD: ODP: Odp.: x", "x", true),
-            ("Redir.: x", "x", true),
-            ("İLT: YNT: x", "x", true),
-            ("İlt: Ynt: x", "x", true),
-            ("ILT: x", "x", true),
-            ("ΑΠ: Απ: x", "x", true),
-            ("答复: x", "x", true),
-            ("回复：回复：[DISCUSS] x", "x", true),
-            ("Re:回复：[ANN] x", "x", true),
-            ("转发: x", "x", true),
-            ("回覆︰ 轉寄︰ x", "x", true),
-            ("回覆： x", "x", true),
+            ("WG: AW: Angebot", "angebot"),
+            ("Antwort: Re: x", "x"),
+            ("Antw: x", "x"),
+            ("VS: SV: x", "x"),
+            ("VB: Sv: x", "x"),
+            ("Videresend: x", "x"),
+            ("VL: VS: x", "x"),
+            ("RV: x", "x"),
+            ("TR : RE : x", "x"),
+            ("Re\u{a0}: x", "x"),
+            ("R: I: x", "x"),
+            ("RIF: Rif: x", "x"),
+            ("ENC: RES: x", "x"),
+            ("Res: Enc: x", "x"),
+            ("PD: ODP: Odp.: x", "x"),
+            ("Redir.: x", "x"),
+            ("İLT: YNT: x", "x"),
+            ("İlt: Ynt: x", "x"),
+            ("ILT: x", "x"),
+            ("ΑΠ: Απ: x", "x"),
+            ("答复: x", "x"),
+            ("回复：回复：[DISCUSS] x", "x"),
+            ("Re:回复：[ANN] x", "x"),
+            ("转发: x", "x"),
+            ("回覆︰ 轉寄︰ x", "x"),
+            ("回覆： x", "x"),
             // Tags before a prefix, as some lists write them.
-            ("[team] Re: Standup", "standup", true),
-            ("[lists] [team] Fwd: Standup", "standup", true),
-            ("Re: [team] Re: Standup", "standup", true),
-            ("[team] Re:", "", true),
-            ("Re: [team]", "[team]", true),
+            ("[team] Re: Standup", "standup"),
+            ("[lists] [team] Fwd: Standup", "standup"),
+            ("Re: [team] Re: Standup", "standup"),
+            ("[team] Re:", ""),
+            ("Re: [team]", "[team]"),
             // Older forward markers.
-            ("Lunch (fwd)", "lunch", true),
-            ("Lunch (FWD) (fwd)", "lunch", true),
-            ("é(fwd)", "é", true),
-            ("[Fwd: Re: Lunch]", "lunch", true),
-            ("[team] [Fwd: Lunch ]", "lunch", true),
+            ("Lunch (fwd)", "lunch"),
+            ("Lunch (FWD) (fwd)", "lunch"),
+            ("é(fwd)", "é"),
+            ("[Fwd: Re: Lunch]", "lunch"),
+            ("[team] [Fwd: Lunch ]", "lunch"),
             // Whitespace runs count as one space.
-            ("Re:  Lunch \t at  noon ", "lunch at noon", true),
+            ("Re:  Lunch \t at  noon ", "lunch at noon"),
             // Words that only start like a prefix.
-            ("Reply: x", "reply: x", false),
-            ("Awesome: news", "awesome: news", false),
-            ("Fwd x", "fwd x", false),
-            ("Re[2 x", "re[2 x", false),
-            ("Ré: x", "ré: x", false),
-            ("(fwd)é", "(fwd)é", false),
-            ("Antworten: x", "antworten: x", false),
-            ("Trip: x", "trip: x", false),
-            ("Pdf: x", "pdf: x", false),
-            ("Odp.x: y", "odp.x: y", false),
-            ("Video: x", "video: x", false),
-            ("Info: x", "info: x", false),
-            ("回复 x", "回复 x", false),
+            ("Reply: x", "reply: x"),
+            ("Awesome: news", "awesome: news"),
+            ("Fwd x", "fwd x"),
+            ("Re[2 x", "re[2 x"),
+            ("Ré: x", "ré: x"),
+            ("(fwd)é", "(fwd)é"),
+            ("Antworten: x", "antworten: x"),
+            ("Trip: x", "trip: x"),
+            ("Pdf: x", "pdf: x"),
+            ("Odp.x: y", "odp.x: y"),
+            ("Video: x", "video: x"),
+            ("Info: x", "info: x"),
+            ("回复 x", "回复 x"),
             // The one-letter prefixes count only as written.
-            ("r: x", "r: x", false),
-            ("i: x", "i: x", false),
-            ("R : x", "r : x", false),
-            ("I[2]: x", "i[2]: x", false),
+            ("r: x", "r: x"),
+            ("i: x", "i: x"),
+            ("R : x", "r : x"),
+            ("I[2]: x", "i[2]: x"),
         ] {
-            assert_eq!(
-                base_subject(subject),
-                (base.to_owned(), marked),
-                "{subject:?}"
-            );
+            assert_eq!(base_subject(subject), base, "{subject:?}");
         }
     }
 
@@ -5613,23 +5600,20 @@ mod tests {
         // Read in a pass per tag, these would take minutes, not milliseconds.
         let tags = "[a] ".repeat(100_000);
         let started = std::time::Instant::now();
-        assert_eq!(base_subject(&format!("{tags}x")), ("x".to_owned(), false));
-        assert_eq!(
-            base_subject(&format!("{tags}Re: x")),
-            ("x".to_owned(), true)
-        );
-        assert_eq!(base_subject(&tags), ("[a]".to_owned(), false));
+        assert_eq!(base_subject(&format!("{tags}x")), "x");
+        assert_eq!(base_subject(&format!("{tags}Re: x")), "x");
+        assert_eq!(base_subject(&tags), "[a]");
         assert_eq!(
             base_subject(&format!(
                 "{}x{}",
                 "[Fwd: ".repeat(100_000),
                 "]".repeat(100_000)
             )),
-            ("x".to_owned(), true)
+            "x"
         );
         assert_eq!(
             base_subject(&format!("{}x", "Antwort: 回复：R: ".repeat(100_000))),
-            ("x".to_owned(), true)
+            "x"
         );
         assert!(started.elapsed() < std::time::Duration::from_secs(10));
     }
@@ -5638,12 +5622,9 @@ mod tests {
     fn a_tag_of_any_length_goes() {
         for fill in ["a", "é", "日", "😀"] {
             let tag = format!("[{}]", fill.repeat(80));
-            assert_eq!(base_subject(&format!("{tag} x")), ("x".to_owned(), false));
-            assert_eq!(
-                base_subject(&format!("{tag} Re: x")),
-                ("x".to_owned(), true)
-            );
-            assert_eq!(base_subject(&tag), (tag.to_lowercase(), false));
+            assert_eq!(base_subject(&format!("{tag} x")), "x");
+            assert_eq!(base_subject(&format!("{tag} Re: x")), "x");
+            assert_eq!(base_subject(&tag), tag.to_lowercase());
         }
     }
 
