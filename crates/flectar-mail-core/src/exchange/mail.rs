@@ -50,6 +50,14 @@ const HIDDEN_TAG: u32 = 0x10F4;
 /// in Sent Items and Drafts, has none.
 const TRANSPORT_HEADERS_TAG: u32 = 0x007D;
 
+/// PidTagMessageFlags ([MS-OXPROPS] 2.784), and two of its bits
+/// ([MS-OXCMSG] 2.2.1.6): mfSubmitted, a message waiting to be sent, and
+/// mfNotifyRead, the sender asked for a read receipt that no client sent or
+/// took back yet.
+const MESSAGE_FLAGS_TAG: u32 = 0x0E07;
+const SUBMITTED: u32 = 0x0004;
+const NOTIFY_READ: u32 = 0x0100;
+
 /// The outcome of one response message: what it read, or the problem the
 /// server reported for it.
 pub(crate) type Outcome<T> = std::result::Result<T, Problem>;
@@ -185,11 +193,29 @@ pub(crate) struct Item {
     pub(crate) references: Option<String>,
     /// The header block the message was delivered with.
     pub(crate) transport_headers: Option<String>,
+    /// Its PidTagMessageFlags, when the server gave them.
+    pub(crate) message_flags: Option<u32>,
 }
 
 impl Item {
     pub(crate) fn flagged(&self) -> bool {
         self.flag == Some(FlagStatus::Flagged)
+    }
+
+    /// Whether the read receipt the sender asked for was answered: sent or
+    /// taken back by a client, as Outlook does once it asked the user, or
+    /// never asked for. Unknown when the server didn't say, as an answer
+    /// waits then.
+    pub(crate) fn receipt_answered(&self) -> bool {
+        self.message_flags
+            .is_some_and(|flags| flags & NOTIFY_READ == 0)
+    }
+
+    /// Whether it's a message on its way out, which waits in Drafts or the
+    /// Outbox until the server files it in Sent Items.
+    pub(crate) fn submitted(&self) -> bool {
+        self.message_flags
+            .is_some_and(|flags| flags & SUBMITTED != 0)
     }
 
     /// The message's headers: those it was delivered with, which carry
@@ -482,7 +508,10 @@ impl Client {
                 r#"<t:FieldURI FieldURI="message:BccRecipients"/>"#,
             ));
         }
-        properties.push_str(r#"<t:ExtendedFieldURI PropertyTag="0x007D" PropertyType="String"/>"#);
+        properties.push_str(concat!(
+            r#"<t:ExtendedFieldURI PropertyTag="0x007D" PropertyType="String"/>"#,
+            r#"<t:ExtendedFieldURI PropertyTag="0x0E07" PropertyType="Integer"/>"#,
+        ));
         let operation = format!(
             concat!(
                 "<m:GetItem>",
@@ -522,7 +551,7 @@ impl Client {
 
     /// The response messages of an answer, which has one for each of the
     /// `expected` folders or items asked for.
-    fn response_messages(&self, answer: &str, expected: usize) -> Result<Vec<Element>> {
+    pub(super) fn response_messages(&self, answer: &str, expected: usize) -> Result<Vec<Element>> {
         let messages = xml::parse(answer)
             .and_then(|envelope| {
                 let body = envelope.child("Body")?;
@@ -543,7 +572,7 @@ impl Client {
 
 /// `Ok` for a response message whose class is Success, or the problem it
 /// reports. A Warning means the request wasn't run either.
-fn outcome(message: &Element) -> Outcome<()> {
+pub(super) fn outcome(message: &Element) -> Outcome<()> {
     let details = message
         .child("MessageXml")
         .into_iter()
@@ -601,7 +630,7 @@ fn folder_element(message: &Element) -> Option<&Element> {
     message.child("Folders")?.children.first()
 }
 
-fn id_of(element: &Element, name: &str) -> Option<String> {
+pub(super) fn id_of(element: &Element, name: &str) -> Option<String> {
     element
         .child(name)?
         .attribute("Id")
@@ -800,6 +829,10 @@ fn item(message: &Element) -> Outcome<Item> {
         transport_headers: extended(item, TRANSPORT_HEADERS_TAG)
             .filter(|headers| !headers.is_empty())
             .map(str::to_owned),
+        // A PT_LONG, which EWS writes signed.
+        message_flags: extended(item, MESSAGE_FLAGS_TAG)
+            .and_then(|flags| flags.parse::<i32>().ok())
+            .map(|flags| flags as u32),
         id,
     })
 }
@@ -851,7 +884,7 @@ fn folder_ids(ids: &[String]) -> String {
         .collect()
 }
 
-fn item_ids(ids: &[String]) -> String {
+pub(super) fn item_ids(ids: &[String]) -> String {
     ids.iter()
         .map(|id| format!(r#"<t:ItemId Id="{}"/>"#, xml::escape(id)))
         .collect()
