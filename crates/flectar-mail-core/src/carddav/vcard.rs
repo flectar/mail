@@ -671,21 +671,33 @@ fn param_name(parameter: &str) -> &str {
 
 /// Whether a parameter describes the value it came with rather than its
 /// property, so that an edit replacing the value drops it: the value is
-/// UTF-8 text now, not in a legacy transfer encoding or charset.
+/// UTF-8 text now, not in a legacy transfer encoding or charset, and typed
+/// rather than derived from other properties (DERIVED, RFC 9554 section
+/// 4.4). JSCOMPS orders the old value's components (RFC 9555 section
+/// 3.3.1), LABEL is the old address as text (RFC 9554 section 4.5), and
+/// SORT-AS is how the old value sorts (RFC 6350 section 5.9).
 fn describes_value(parameter: &str) -> bool {
     let name = param_name(parameter);
-    ["ENCODING", "CHARSET"]
-        .iter()
-        .any(|known| name.eq_ignore_ascii_case(known))
+    [
+        "ENCODING", "CHARSET", "DERIVED", "JSCOMPS", "LABEL", "SORT-AS",
+    ]
+    .iter()
+    .any(|known| name.eq_ignore_ascii_case(known))
         || (!parameter.contains('=') && name.eq_ignore_ascii_case("QUOTED-PRINTABLE"))
 }
 
-/// A line's head for an edited value that replaces its own.
-fn edited_head(head: &str) -> String {
+/// A line's head for an edited value that replaces its own. DERIVED stays
+/// when the new value is still derived: a name edit rewrites FN and N
+/// together, and RFC 9554 section 4.4 has clients edit the properties a
+/// derived one comes from rather than the derived one.
+fn edited_head(head: &str, still_derived: bool) -> String {
     let mut parts = head_parts(head).into_iter();
     let property = parts.next().unwrap_or_default();
     std::iter::once(property)
-        .chain(parts.filter(|part| !describes_value(part)))
+        .chain(parts.filter(|part| {
+            !describes_value(part)
+                || (still_derived && param_name(part).eq_ignore_ascii_case("DERIVED"))
+        }))
         .collect::<Vec<_>>()
         .join(";")
 }
@@ -699,6 +711,9 @@ pub fn update(existing: &str, record: &ContactRecord) -> Result<String> {
         .map(|s| s.into_owned())
         .collect();
     let version3 = lines.iter().any(|l| l.eq_ignore_ascii_case("VERSION:3.0"));
+    let has_n = lines
+        .iter()
+        .any(|line| property_name(line).is_some_and(|n| n.eq_ignore_ascii_case("N")));
     // Work with original occurrence indexes until every replacement is applied.
     let mut replacements = std::collections::HashMap::<usize, Option<String>>::new();
     let mut additions = Vec::new();
@@ -749,7 +764,11 @@ pub fn update(existing: &str, record: &ContactRecord) -> Result<String> {
             escape(new)
         };
         if let Some((index, line)) = selected {
-            let head = edited_head(split_line(line).map_or(name, |(head, _)| head));
+            // An FN without an N to derive from is the name as typed.
+            let head = edited_head(
+                split_line(line).map_or(name, |(head, _)| head),
+                name == "FN" && has_n,
+            );
             replacements.insert(
                 index,
                 (!new.is_empty() || name == "FN").then(|| format!("{head}:{value}")),
@@ -815,7 +834,7 @@ pub fn update(existing: &str, record: &ContactRecord) -> Result<String> {
             .enumerate()
             .find(|(_, line)| property_name(line).is_some_and(|n| n.eq_ignore_ascii_case("N")))
     {
-        let head = edited_head(split_line(line).map_or("N", |(head, _)| head));
+        let head = edited_head(split_line(line).map_or("N", |(head, _)| head), true);
         replacements.insert(
             index,
             Some(format!("{head}:{}", structured_name(&record.name))),
@@ -1097,5 +1116,39 @@ mod tests {
             added.contains("ADR;GEO=\"geo:1,2\":;;;;;;\r\nADR:;;3 Low St;;;;\r\nEND:VCARD"),
             "{added}"
         );
+    }
+
+    #[test]
+    fn edits_drop_parameters_that_described_the_old_value() {
+        let card = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:p\r\nFN;DERIVED=TRUE:Ada Lovelace\r\nN;SORT-AS=\"Lovelace,Ada\";JSCOMPS=\";1;0\":Lovelace;Ada;;;\r\nORG;SORT-AS=\"Engines\":Analytical Engines\r\nADR;LABEL=\"12 St James Sq^nLondon\";JSCOMPS=\";10;s, ;11;s,\\, ;3\";GEO=\"geo:51.5,-0.13\";TYPE=home:;;12 St James Sq;London;;;;;;;12;St James Sq;;;;;;\r\nNOTE;QUOTED-PRINTABLE:a=3Db\r\nEND:VCARD\r\n";
+        let mut record = parse(card).unwrap();
+        assert_eq!(record.postal_address, "12 St James Sq, London");
+        assert_eq!(record.notes, "a=b");
+        record.name = "Ada King".into();
+        record.company = "Engines Ltd".into();
+        record.postal_address = "1 New Rd, London".into();
+        record.notes = "c=3Dd".into();
+        let edited = update(card, &record).unwrap();
+        let lines = unfold(&edited);
+        for line in [
+            // FN stays derived from the N that changes with it.
+            "FN;DERIVED=TRUE:Ada King",
+            "N:;Ada King;;;",
+            "ORG:Engines Ltd",
+            "ADR;GEO=\"geo:51.5,-0.13\";TYPE=home:;;1 New Rd\\, London;;;;",
+            "NOTE:c=3Dd",
+        ] {
+            assert!(lines.iter().any(|v| v == line), "{line} in\n{edited}");
+        }
+        let reread = parse(&edited).unwrap();
+        assert_eq!(reread.name, "Ada King");
+        assert_eq!(reread.postal_address, "1 New Rd, London");
+        assert_eq!(reread.notes, "c=3Dd");
+        // Without an N, a derived FN becomes the name as typed.
+        let card = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:p\r\nFN;DERIVED=TRUE:Analytical Engines\r\nEND:VCARD\r\n";
+        let mut record = parse(card).unwrap();
+        record.name = "Engines Ltd".into();
+        let edited = update(card, &record).unwrap();
+        assert!(edited.contains("\r\nFN:Engines Ltd\r\n"), "{edited}");
     }
 }
