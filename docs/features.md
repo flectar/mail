@@ -182,6 +182,8 @@ Operators narrow a search, as in Gmail:
   (`y`).
 - `larger:5M` and `smaller:100K` keep mail of at least, or under, that many
   bytes, with `K`, `M` and `G` for thousands, millions and billions.
+- `rfc822msgid:` finds the message with that Message-ID, written with or
+  without its angle brackets.
 
 `OR` in capitals finds either part, as in `from:ana OR from:ben`, and binds
 tighter than the space between parts, so `invoice OR receipt 2026` finds either
@@ -793,6 +795,22 @@ Weeks start on the day your region starts them on, in the calendar, the date
 pickers and the message list's **This week** and **Last week** sections. To
 start them on Monday, Sunday or Saturday instead, choose it under **First day
 of week** in Settings → General → System.
+
+**Create event…** in a message's **More** menu opens the event editor with the
+message's subject as the title, the sender and the other people it went to as
+attendees, and what the sender wrote, without the messages it quotes, as the
+description. A day or time the message gives, such as "Friday at 3 pm" or
+"March 3–5", becomes the event's, read in English and in the language Flectar
+Mail is shown in, counting from the day the message was sent. Days alone make
+an all-day event, a time without an end lasts an hour, and with no day in the
+message the event starts at the next full hour. Automated mail, such as a
+newsletter, adds no attendees. The editor picks a calendar of the message's
+account, and **Send** saves the event and emails each attendee an invitation.
+The attendees field suggests your contacts as you type, and an event only on
+this device has no attendees. The event keeps a link to the message, so its
+details have **Open email**, which shows the message in whatever folder it's
+in, or says it's no longer on this device.
+
 The Files view browses JMAP and WebDAV storage, searches mail attachments, keeps
 files offline, and previews PDFs, images and text.
 [Contacts and CardDAV](carddav-contacts.md) describes how contacts are stored

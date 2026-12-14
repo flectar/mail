@@ -1563,7 +1563,7 @@ mod tests {
                 SUMMARY:Weekly\r\nRRULE:FREQ=WEEKLY;COUNT=4\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
             let start = crate::calendar::parse_dt("20261207T090000Z").unwrap().0;
             let master = repo::calendar::insert_local(
-                conn, 1, Some(calendar), "local@test", "Weekly", None, None, None,
+                conn, 1, Some(calendar), "local@test", "Weekly", None, None, None, None,
                 "me@test.dev", &[], start, start + 3_600_000, false,
             )?;
             conn.execute(
@@ -2436,7 +2436,7 @@ mod tests {
                 SUMMARY:Weekly\r\nRRULE:FREQ=WEEKLY;COUNT=4\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
             let start = crate::calendar::parse_dt("20261207T090000Z").unwrap().0;
             let master = repo::calendar::insert_local(
-                conn, 1, Some(calendar), "local@test", "Weekly", None, None, None,
+                conn, 1, Some(calendar), "local@test", "Weekly", None, None, None, None,
                 "me@test.dev", &[], start, start + 3_600_000, false,
             )?;
             conn.execute(

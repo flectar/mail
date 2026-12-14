@@ -531,6 +531,9 @@ export struct CalendarEventRow {
     join_url: string,
     // The event's web page, when it has one.
     url: string,
+    // The email the event was made from, as a mid: address (RFC 2392),
+    // when it links to one. Its url is empty then.
+    message_link: string,
     rsvp_status: string,
     recurrence: string,
     status: string,
