@@ -95,9 +95,10 @@ pub struct ParsedAttachment {
 /// to be read through that message, and a message that is all a forwarded
 /// message began to number that message's parts below 1, and to 6 when
 /// calendar files of other types than text/calendar, such as tickets sent as
-/// application/octet-stream, began to be read for their events (#260): plans
-/// stored under an older rule are rebuilt on demand.
-pub const MIME_PLAN_VERSION: u8 = 6;
+/// application/octet-stream, began to be read for their events (#260), and to
+/// 7 when file names a server sends in RFC 2231 form began to be read (#768):
+/// plans stored under an older rule are rebuilt on demand.
+pub const MIME_PLAN_VERSION: u8 = 7;
 
 /// A compact, serializable description of the IMAP sections needed to make a
 /// message readable without downloading unrelated attachment bytes.
@@ -445,6 +446,146 @@ pub fn plan_bodystructure(bs: &async_imap::imap_proto::BodyStructure<'_>) -> Mim
         })
     }
 
+    /// A parameter RFC 2231 extends: `key*` for a value in a charset, or
+    /// `key*0*`, `key*1` and on for one split across lines. Servers hand it
+    /// back in different shapes. Some pass the segments through as sent.
+    /// Dovecot 2.3 joins them into `key*` after `charset'language'`, adding
+    /// plain segments as they are with only `%` escaped, so spaces and quotes
+    /// can follow the percent-encoded bytes. RFC 9051 asks for the value
+    /// decoded to UTF-8 under `key*`, and Dovecot 2.4 decodes it into `key`,
+    /// which `param` reads.
+    ///
+    /// The segments are read as Thunderbird reads them. They join in index
+    /// order up to the first one missing, and encoded bytes join before they
+    /// are decoded, so a character split between two segments reads whole. A
+    /// value that doesn't decode in its charset is dropped, which leaves the
+    /// plain parameter to name the part.
+    fn extended_param(
+        params: &async_imap::imap_proto::BodyParams<'_>,
+        key: &str,
+    ) -> Option<String> {
+        let mut segments: Vec<(u32, bool, &str)> = params
+            .iter()
+            .flatten()
+            .filter_map(|(name, value)| {
+                let rest = name
+                    .get(..key.len())
+                    .filter(|head| head.eq_ignore_ascii_case(key))
+                    .and_then(|_| name.get(key.len()..))?;
+                let (index, encoded) = rest_2231(rest)?;
+                Some((index, encoded, value.as_ref()))
+            })
+            .collect();
+        segments.sort_by_key(|(index, ..)| *index);
+        let mut charset = None;
+        let mut text = String::new();
+        let mut bytes = Vec::new();
+        for (expected, (index, encoded, mut value)) in (0..).zip(segments) {
+            if index != expected {
+                break;
+            }
+            let mut as_sent = encoded;
+            if encoded && index == 0 {
+                if let Some((label, rest)) = charset_prefix(value) {
+                    charset = Some(label);
+                    value = rest;
+                } else {
+                    // A value the server decoded already has no charset in
+                    // front, and isn't percent-encoded.
+                    as_sent = is_percent_encoded(value);
+                }
+            }
+            if as_sent {
+                bytes.extend(percent_encoding::percent_decode_str(value));
+            } else {
+                text.push_str(&decode_2231(charset, &std::mem::take(&mut bytes))?);
+                text.push_str(value);
+            }
+        }
+        text.push_str(&decode_2231(charset, &bytes)?);
+        Some(text).filter(|text| !text.is_empty())
+    }
+
+    /// The charset of an encoded first segment and what follows its
+    /// language: `charset'language'percent-encoded`. A value a server decoded
+    /// already can hold two quotes as well, as "O'Neil's notes.pdf" does, so
+    /// the language must be a tag, and the charset blank or one the decoder
+    /// knows unless what follows is percent-encoded.
+    fn charset_prefix(value: &str) -> Option<(&str, &str)> {
+        let (label, rest) = value.split_once('\'')?;
+        let (language, rest) = rest.split_once('\'')?;
+        let label_is_token = label
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.:+".contains(&byte));
+        let language_is_tag = language
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-');
+        let known =
+            label.is_empty() || encoding_rs::Encoding::for_label(label.as_bytes()).is_some();
+        (label_is_token && language_is_tag && (known || is_percent_encoded(rest)))
+            .then_some((label, rest))
+    }
+
+    /// Whether `value` is percent-encoded the way RFC 2231 writes it:
+    /// printable ASCII with every `%` starting an escape. Text a server
+    /// already decoded, with spaces or other characters, isn't.
+    fn is_percent_encoded(value: &str) -> bool {
+        let bytes = value.as_bytes();
+        bytes.iter().enumerate().all(|(at, byte)| match byte {
+            b'%' => bytes
+                .get(at + 1..at + 3)
+                .is_some_and(|digits| digits.iter().all(u8::is_ascii_hexdigit)),
+            b'\'' => false,
+            _ => byte.is_ascii_graphic(),
+        })
+    }
+
+    /// Decoded bytes in the charset the value names, or in UTF-8 when it
+    /// names none the decoder knows. Bytes that don't decode give no name.
+    fn decode_2231(charset: Option<&str>, bytes: &[u8]) -> Option<String> {
+        charset
+            .and_then(|label| encoding_rs::Encoding::for_label(label.as_bytes()))
+            .unwrap_or(encoding_rs::UTF_8)
+            .decode_without_bom_handling_and_without_replacement(bytes)
+            .map(std::borrow::Cow::into_owned)
+    }
+
+    /// A plain parameter. Some servers send an RFC 2231 value there, with the
+    /// star of `key*` dropped, so a value with a charset the decoder knows in
+    /// front and percent escapes after it is decoded. Any other value is the
+    /// name as it stands.
+    fn plain_param(params: &async_imap::imap_proto::BodyParams<'_>, key: &str) -> Option<String> {
+        let value = param(params, key)?;
+        let decoded = charset_prefix(value)
+            .filter(|(label, rest)| {
+                encoding_rs::Encoding::for_label(label.as_bytes()).is_some()
+                    && rest.contains('%')
+                    && is_percent_encoded(rest)
+            })
+            .and_then(|(label, rest)| {
+                let bytes: Vec<u8> = percent_encoding::percent_decode_str(rest).collect();
+                decode_2231(Some(label), &bytes)
+            });
+        Some(decoded.unwrap_or_else(|| value.to_owned()))
+    }
+
+    /// The segment index and whether a continuation name is encoded:
+    /// `*` is the whole encoded value, `*N` a plain segment and `*N*` an
+    /// encoded one. Segments are joined in index order, so a server that
+    /// lists them out of order still reads whole.
+    fn rest_2231(rest: &str) -> Option<(u32, bool)> {
+        match rest.strip_prefix('*')? {
+            "" => Some((0, true)),
+            rest => {
+                let (digits, encoded) = match rest.strip_suffix('*') {
+                    Some(digits) => (digits, true),
+                    None => (rest, false),
+                };
+                digits.parse().ok().map(|index| (index, encoded))
+            }
+        }
+    }
+
     fn encoding(value: &ContentEncoding<'_>) -> String {
         match value {
             ContentEncoding::SevenBit => "7bit".into(),
@@ -491,9 +632,15 @@ pub fn plan_bodystructure(bs: &async_imap::imap_proto::BodyStructure<'_>) -> Mim
         let filename = common
             .disposition
             .as_ref()
-            .and_then(|value| param(&value.params, "filename"))
-            .or_else(|| param(&common.ty.params, "name"))
-            .map(decode_encoded_words);
+            .and_then(|value| {
+                extended_param(&value.params, "filename")
+                    .or_else(|| plain_param(&value.params, "filename"))
+            })
+            .or_else(|| {
+                extended_param(&common.ty.params, "name")
+                    .or_else(|| plain_param(&common.ty.params, "name"))
+            })
+            .map(|filename| decode_encoded_words(&filename));
         let disposition = common.disposition.as_ref().map(|value| value.ty.as_ref());
         let explicit_attachment = disposition
             .is_some_and(|value| value.eq_ignore_ascii_case("attachment"))
@@ -1439,6 +1586,231 @@ mod selective_section_tests {
         let plan = plan_bodystructure(&structure);
         assert_eq!(plan.attachments.len(), 1);
         assert_eq!(plan.attachments[0].filename.as_deref(), Some("éé"));
+    }
+
+    /// A part with parameters given name by name, as a server sends the
+    /// extended ones RFC 2231 writes.
+    fn with_params(
+        mime_type: (&'static str, &'static str),
+        params: &[(&'static str, &'static str)],
+        disposition: Option<(&'static str, &[(&'static str, &'static str)])>,
+    ) -> BodyStructure<'static> {
+        BodyStructure::Basic {
+            common: BodyContentCommon {
+                ty: ContentType {
+                    ty: Cow::Borrowed(mime_type.0),
+                    subtype: Cow::Borrowed(mime_type.1),
+                    params: Some(
+                        params
+                            .iter()
+                            .map(|(key, value)| (Cow::Borrowed(*key), Cow::Borrowed(*value)))
+                            .collect(),
+                    ),
+                },
+                disposition: disposition.map(|(ty, params)| ContentDisposition {
+                    ty: Cow::Borrowed(ty),
+                    params: Some(
+                        params
+                            .iter()
+                            .map(|(key, value)| (Cow::Borrowed(*key), Cow::Borrowed(*value)))
+                            .collect(),
+                    ),
+                }),
+                language: None,
+                location: None,
+            },
+            other: other(None, ContentEncoding::Base64, 1_000),
+            extension: None,
+        }
+    }
+
+    #[test]
+    fn decodes_rfc2231_attachment_filename() {
+        let structure = with_params(
+            ("application", "pdf"),
+            &[],
+            Some((
+                "attachment",
+                &[("filename*", "UTF-8''%E8%AB%8B%E6%B1%82%E6%9B%B8.pdf")],
+            )),
+        );
+        let plan = plan_bodystructure(&structure);
+        assert_eq!(plan.attachments.len(), 1);
+        assert_eq!(plan.attachments[0].filename.as_deref(), Some("請求書.pdf"));
+        assert!(plan.has_file_attachments());
+    }
+
+    #[test]
+    fn joins_rfc2231_continuations_in_index_order() {
+        // Split across lines, and listed second segment first.
+        let structure = with_params(
+            ("application", "pdf"),
+            &[],
+            Some((
+                "attachment",
+                &[
+                    ("filename*1*", "%E6%9B%B8%2E%70%64%66"),
+                    ("filename*0*", "UTF-8''%E8%AB%8B%E6%B1%82"),
+                ],
+            )),
+        );
+        let plan = plan_bodystructure(&structure);
+        assert_eq!(plan.attachments[0].filename.as_deref(), Some("請求書.pdf"));
+    }
+
+    #[test]
+    fn a_named_inline_text_part_is_a_file_not_the_body() {
+        let structure = with_params(
+            ("text", "plain"),
+            &[("name*", "UTF-8''%E3%83%A1%E3%83%A2.txt")],
+            Some(("inline", &[])),
+        );
+        let plan = plan_bodystructure(&structure);
+        assert!(plan.text_sections.is_empty());
+        assert_eq!(plan.attachments.len(), 1);
+        assert_eq!(plan.attachments[0].filename.as_deref(), Some("メモ.txt"));
+    }
+
+    #[test]
+    fn a_plain_parameter_still_names_the_part() {
+        let structure = with_params(
+            ("application", "pdf"),
+            &[],
+            Some(("attachment", &[("filename", "report.pdf")])),
+        );
+        let plan = plan_bodystructure(&structure);
+        assert_eq!(plan.attachments[0].filename.as_deref(), Some("report.pdf"));
+    }
+
+    /// The plan of the BODYSTRUCTURE in a FETCH reply as a server sent it.
+    fn planned_reply(reply: &[u8]) -> MimePlan {
+        use async_imap::imap_proto::{AttributeValue, Response};
+        let (_, Response::Fetch(_, attributes)) = Response::parse(reply).unwrap() else {
+            panic!("not a FETCH reply");
+        };
+        attributes
+            .iter()
+            .find_map(|attribute| match attribute {
+                AttributeValue::BodyStructure(structure) => Some(plan_bodystructure(structure)),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn reads_rfc2231_names_as_dovecot_sends_them() {
+        // Dovecot 2.3 joins the segments of a split name, but leaves it
+        // encoded under `filename*` and `name*`.
+        let plan = planned_reply(
+            b"* 2 FETCH (BODYSTRUCTURE ((\"text\" \"plain\" (\"charset\" \"utf-8\") NIL NIL \
+              \"7bit\" 10 0 NIL NIL NIL NIL)(\"application\" \"pdf\" NIL NIL NIL \"base64\" 12 \
+              NIL (\"attachment\" (\"filename*\" \"UTF-8''%E8%AB%8B%E6%B1%82%E6%9B%B8.pdf\")) \
+              NIL NIL) \"mixed\" (\"boundary\" \"b\") NIL NIL NIL))\r\n",
+        );
+        assert_eq!(plan.attachments[0].filename.as_deref(), Some("請求書.pdf"));
+        let plan = planned_reply(
+            b"* 4 FETCH (BODYSTRUCTURE ((\"text\" \"plain\" (\"charset\" \"utf-8\") NIL NIL \
+              \"7bit\" 10 0 NIL NIL NIL NIL)(\"text\" \"plain\" (\"charset\" \"utf-8\" \
+              \"name*\" \"UTF-8''%E3%83%A1%E3%83%A2.txt\") NIL NIL \"7bit\" 9 0 NIL \
+              (\"inline\" NIL) NIL NIL) \"mixed\" (\"boundary\" \"b\") NIL NIL NIL))\r\n",
+        );
+        assert_eq!(plan.text_sections.len(), 1);
+        assert_eq!(plan.attachments[0].filename.as_deref(), Some("メモ.txt"));
+        // Dovecot 2.4 decodes it into `filename`, in a literal.
+        let plan = planned_reply(
+            "* 2 FETCH (BODYSTRUCTURE ((\"text\" \"plain\" (\"charset\" \"utf-8\") NIL NIL \
+             \"7bit\" 10 0 NIL NIL NIL NIL)(\"application\" \"pdf\" NIL NIL NIL \"base64\" 12 \
+             NIL (\"attachment\" (\"filename\" {13}\r\n請求書.pdf)) NIL NIL) \"mixed\" \
+             (\"boundary\" \"b\") NIL NIL NIL))\r\n"
+                .as_bytes(),
+        );
+        assert_eq!(plan.attachments[0].filename.as_deref(), Some("請求書.pdf"));
+    }
+
+    #[test]
+    fn reads_each_shape_of_an_extended_name() {
+        type Params = &'static [(&'static str, &'static str)];
+        let cases: &[(Params, Option<&str>)] = &[
+            // Decoded already, as RFC 9051 asks servers to send it.
+            (&[("filename*", "請求書.pdf")], Some("請求書.pdf")),
+            (
+                &[("filename*", "it's Bob's file.pdf")],
+                Some("it's Bob's file.pdf"),
+            ),
+            (
+                &[("filename*", "O'Neil's notes.pdf")],
+                Some("O'Neil's notes.pdf"),
+            ),
+            // A charset of its own, with a plain segment after.
+            (
+                &[
+                    ("filename*0*", "iso-8859-1'fr'r%E9sum%E9"),
+                    ("filename*1", ".pdf"),
+                ],
+                Some("résumé.pdf"),
+            ),
+            // Segments as Dovecot 2.3 joins them: plain ones as they are,
+            // with only `%` escaped, and a blank charset when the first one
+            // is plain. The first is RFC 2231's own example.
+            (
+                &[(
+                    "filename*",
+                    "us-ascii'en'This%20is%20even%20more%20%2A%2A%2Afun%2A%2A%2A%20isn't it!",
+                )],
+                Some("This is even more ***fun*** isn't it!"),
+            ),
+            (
+                &[("filename*", "UTF-8''%E8%AB%8B 100%25.pdf")],
+                Some("請 100%.pdf"),
+            ),
+            (&[("filename*", "''abc %E8%AB%8B.pdf")], Some("abc 請.pdf")),
+            (
+                &[("filename*", "Shift_JIS''%90%BF%8B%81%8F%91.pdf")],
+                Some("請求書.pdf"),
+            ),
+            // A character split between two segments.
+            (
+                &[("filename*0*", "UTF-8''%E8%AB"), ("filename*1*", "%8B.pdf")],
+                Some("請.pdf"),
+            ),
+            // No charset, as some senders write it.
+            (&[("filename*", "%E8%AB%8B.pdf")], Some("請.pdf")),
+            // Segments join up to the first one missing.
+            (
+                &[("filename*0*", "UTF-8''a"), ("filename*2*", "c.pdf")],
+                Some("a"),
+            ),
+            (&[("filename*1*", "%E6%9B%B8.pdf")], None),
+            // Bytes that don't decode in the charset name nothing, and leave
+            // the plain parameter to name the part.
+            (&[("filename*", "x-unknown''abc%E9.pdf")], None),
+            (
+                &[
+                    ("filename", "report.pdf"),
+                    ("filename*", "UTF-8''%E8%AB.pdf"),
+                ],
+                Some("report.pdf"),
+            ),
+            // Under the plain key, as a server that drops the star sends it.
+            (
+                &[("filename", "UTF-8''%E8%AB%8B%E6%B1%82%E6%9B%B8.pdf")],
+                Some("請求書.pdf"),
+            ),
+            // A plain name with quotes but no escapes is the name itself.
+            (
+                &[("filename", "greek'n'roman.pdf")],
+                Some("greek'n'roman.pdf"),
+            ),
+        ];
+        for (params, expected) in cases {
+            let structure = with_params(("application", "pdf"), &[], Some(("attachment", *params)));
+            let plan = plan_bodystructure(&structure);
+            assert_eq!(
+                plan.attachments[0].filename.as_deref(),
+                *expected,
+                "{params:?}"
+            );
+        }
     }
 
     #[test]
