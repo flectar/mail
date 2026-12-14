@@ -369,3 +369,172 @@ fn phone_back_steps_out_of_settings_then_lets_the_app_go() {
     assert!(!app.invoke_navigate_back());
     app.hide().unwrap();
 }
+
+/// Types `query` into Settings' search, in place of what it held.
+fn search_settings(app: &AppWindow, query: &str) {
+    let inner = WindowInner::from_pub(app.window());
+    ItemRc::new_root(inner.component())
+        .visit_descendants(|item| {
+            let label = item.accessible_string_property(AccessibleStringProperty::Label);
+            let is_input = item
+                .accessible_string_property(AccessibleStringProperty::Value)
+                .is_some();
+            if is_input && label.as_deref() == Some("Search settings") {
+                ControlFlow::Break(item.clone())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .expect("no settings search field")
+        .accessible_action(&AccessibilityAction::SetValue(query.into()));
+}
+
+/// Whether the tab named `label` is the one showing, or `None` without
+/// such a tab.
+fn tab_chosen(app: &AppWindow, label: &str) -> Option<bool> {
+    let inner = WindowInner::from_pub(app.window());
+    ItemRc::new_root(inner.component()).visit_descendants(|item| {
+        if item.accessible_role() == AccessibleRole::Tab
+            && item
+                .accessible_string_property(AccessibleStringProperty::Label)
+                .as_deref()
+                == Some(label)
+        {
+            ControlFlow::Break(
+                item.accessible_string_property(AccessibleStringProperty::ItemSelected)
+                    .as_deref()
+                    == Some("true"),
+            )
+        } else {
+            ControlFlow::Continue(())
+        }
+    })
+}
+
+/// Whether an element labelled exactly `label` is in the window.
+fn shown(app: &AppWindow, label: &str) -> bool {
+    let inner = WindowInner::from_pub(app.window());
+    ItemRc::new_root(inner.component())
+        .visit_descendants(|item| {
+            if item
+                .accessible_string_property(AccessibleStringProperty::Label)
+                .as_deref()
+                == Some(label)
+            {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .is_some()
+}
+
+/// Whether an element with `role`, labelled exactly `label`, is in the
+/// window.
+fn with_role(app: &AppWindow, role: AccessibleRole, label: &str) -> bool {
+    let inner = WindowInner::from_pub(app.window());
+    ItemRc::new_root(inner.component())
+        .visit_descendants(|item| {
+            if item.accessible_role() == role
+                && item
+                    .accessible_string_property(AccessibleStringProperty::Label)
+                    .as_deref()
+                    == Some(label)
+            {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .is_some()
+}
+
+/// Settings opens on the tab of the General page last seen.
+#[test]
+fn settings_reopens_on_the_general_tab_last_seen() {
+    let (app, window) = window(1320, 800);
+    let draw = show(&window, &app);
+    app.set_settings_tab("General".into());
+    app.invoke_open_settings();
+    draw();
+    assert_eq!(tab_chosen(&app, "Appearance"), Some(true));
+    // Assistive technology finds the tabs by the page's name, and the
+    // settings shown as the chosen tab's panel.
+    assert!(with_role(&app, AccessibleRole::TabList, "General"));
+    assert!(with_role(&app, AccessibleRole::TabPanel, "Appearance"));
+    assert!(!with_role(&app, AccessibleRole::TabPanel, "Composing"));
+    assert!(shown(&app, "Message appearance"));
+    assert!(!shown(&app, "Undo send"));
+
+    labelled(&app, "Composing").accessible_action(&AccessibilityAction::Default);
+    draw();
+    assert_eq!(tab_chosen(&app, "Composing"), Some(true));
+    assert!(shown(&app, "Undo send"));
+    assert!(!shown(&app, "Message appearance"));
+
+    app.invoke_close_settings();
+    draw();
+    app.invoke_open_settings();
+    draw();
+    assert_eq!(tab_chosen(&app, "Composing"), Some(true));
+    assert!(shown(&app, "Undo send"));
+    app.hide().unwrap();
+}
+
+/// A search on the General page lists the cards it found on all the tabs,
+/// without the tabs. One that found only the page lists all of it.
+#[test]
+fn a_search_lists_what_it_found_on_every_general_tab() {
+    let (app, window) = window(1320, 800);
+    // The app's matcher.
+    app.on_settings_search_matches(|haystack, query| {
+        let query = query.to_string().trim().to_lowercase();
+        query.is_empty() || haystack.to_string().to_lowercase().contains(&query)
+    });
+    let draw = show(&window, &app);
+    app.set_settings_tab("General".into());
+    app.invoke_open_settings();
+    draw();
+    assert_eq!(tab_chosen(&app, "Appearance"), Some(true));
+
+    // Reading and Composing both have a font.
+    search_settings(&app, "font");
+    draw();
+    assert_eq!(app.get_settings_tab(), "General");
+    assert_eq!(tab_chosen(&app, "Appearance"), None);
+    assert!(shown(&app, "Plain text in a fixed-width font"));
+    assert!(shown(&app, "Font"));
+    // The Composing tab's first card is headed with the tab's name.
+    assert!(shown(&app, "Composing"));
+    assert!(!shown(&app, "Message appearance"));
+    assert!(!shown(&app, "Undo send"));
+
+    search_settings(&app, "undo send");
+    draw();
+    assert!(shown(&app, "Undo send"));
+    assert!(!shown(&app, "Font"));
+    assert!(!shown(&app, "Plain text in a fixed-width font"));
+
+    // A tab's name finds all its cards.
+    search_settings(&app, "reading");
+    draw();
+    assert!(shown(&app, "Inbox behavior"));
+    assert!(shown(&app, "Remote images"));
+    assert!(!shown(&app, "Undo send"));
+
+    // Only the page's own words have "privacy".
+    search_settings(&app, "privacy");
+    draw();
+    assert_eq!(app.get_settings_tab(), "General");
+    assert_eq!(tab_chosen(&app, "Appearance"), None);
+    assert!(shown(&app, "Message appearance"));
+    assert!(shown(&app, "Remote images"));
+    assert!(shown(&app, "Undo send"));
+
+    // Without a search, the tab chosen before shows again.
+    search_settings(&app, "");
+    draw();
+    assert_eq!(tab_chosen(&app, "Appearance"), Some(true));
+    assert!(!shown(&app, "Undo send"));
+    app.hide().unwrap();
+}

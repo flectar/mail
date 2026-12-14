@@ -131,6 +131,12 @@ pub(crate) fn set_language(language: &str) {
     LANGUAGE.with(|current| current.set(known));
 }
 
+/// The UI language, as [`set_language`] last set it: a bundled
+/// translation's code.
+pub(crate) fn language() -> &'static str {
+    LANGUAGE.with(Cell::get)
+}
+
 /// An amount of money the way the UI language writes it: "€4.50" in
 /// English, "4,50 €" in Spanish, "€ 4,50" in Dutch. `amount` is in the
 /// currency's smallest unit, as Stripe counts it, and `currency` is its ISO

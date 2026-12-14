@@ -14,6 +14,11 @@ const MAX_TRANSITIONS: usize = 32_000;
 
 pub(super) fn local_zone() -> Result<(String, jiff::tz::TimeZone)> {
     let bad = || CoreError::Other(super::editor::LOCAL_TIME_ZONE_ERROR.into());
+    #[cfg(test)]
+    if let Some(id) = test_zone::current() {
+        let zone = jiff::tz::db().get(&id).map_err(|_| bad())?;
+        return Ok((id, zone));
+    }
     // An explicitly configured but invalid TZ must not be hidden by a guess
     // from /etc/localtime. It may describe a completely different clock.
     let id = match std::env::var_os("TZ") {
@@ -42,6 +47,173 @@ pub(super) fn local_zone() -> Result<(String, jiff::tz::TimeZone)> {
     };
     let zone = jiff::tz::db().get(&id).map_err(|_| bad())?;
     Ok((id, zone))
+}
+
+/// A time zone a test has [`local_zone`] give as this device's, on the
+/// test's own thread, so that what it checks doesn't depend on where it runs.
+#[cfg(test)]
+pub(crate) mod test_zone {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static ZONE: RefCell<Option<String>> = const { RefCell::new(None) };
+    }
+
+    /// `id` as this device's time zone until the guard goes. An id the
+    /// time zone database doesn't have leaves the device without one.
+    pub(crate) fn set(id: &str) -> Guard {
+        ZONE.set(Some(id.to_owned()));
+        Guard
+    }
+
+    pub(crate) struct Guard;
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            ZONE.set(None);
+        }
+    }
+
+    pub(super) fn current() -> Option<String> {
+        ZONE.with_borrow(Clone::clone)
+    }
+}
+
+/// A time zone written after a time of day, as [`written_zone`] reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WrittenZone {
+    /// The zone's UTC offset at that time, in seconds.
+    Offset(i32),
+    /// An abbreviation that zones with different offsets write, such as
+    /// "CST" for China and the American Central zone.
+    Ambiguous,
+}
+
+/// The zone of a time written in text with this zone after it, such as
+/// "CET", "EDT", "UTC+2" or "-0500", at `wall`, the time as written (#260).
+/// None for a word that names no zone.
+///
+/// An abbreviation means one offset when every zone of the IANA database
+/// that writes it then has that offset, or when the device's zone writes it:
+/// "IST" is India's in India, and ambiguous elsewhere, as Ireland and Israel
+/// write it too (https://data.iana.org/time-zones/theory.html#abbreviations).
+/// One written in the wrong season, as "EDT" in January, keeps the offset it
+/// names. "ET", "CT", "MT" and "PT", which US mail writes, are CLDR's short
+/// names for the zones New York, Chicago, Denver and Los Angeles keep.
+pub fn written_zone(name: &str, wall: NaiveDateTime) -> Option<WrittenZone> {
+    let local = local_zone().ok().map(|(_, zone)| zone);
+    written_zone_near(name, wall, local.as_ref())
+}
+
+fn written_zone_near(
+    name: &str,
+    wall: NaiveDateTime,
+    local: Option<&jiff::tz::TimeZone>,
+) -> Option<WrittenZone> {
+    let name = name.trim();
+    let upper = name.to_ascii_uppercase();
+    let (base, rest) = match ["UTC", "GMT", "UT"]
+        .into_iter()
+        .find(|base| upper.starts_with(base))
+    {
+        Some(base) => (Some(base), &name[base.len()..]),
+        None => (None, name),
+    };
+    if base.is_some() || rest.starts_with(['+', '-', '\u{2212}']) {
+        if rest.is_empty() {
+            return Some(WrittenZone::Offset(0));
+        }
+        return numeric_offset(rest).map(WrittenZone::Offset);
+    }
+    let golden = match name {
+        "ET" => Some("America/New_York"),
+        "CT" => Some("America/Chicago"),
+        "MT" => Some("America/Denver"),
+        "PT" => Some("America/Los_Angeles"),
+        _ => None,
+    };
+    if let Some(id) = golden {
+        let zone = jiff::tz::db().get(id).ok()?;
+        return offset_at(&zone, civil(wall)?).map(|(offset, _)| WrittenZone::Offset(offset));
+    }
+    if !(2..=5).contains(&name.len()) || !name.bytes().all(|byte| byte.is_ascii_uppercase()) {
+        return None;
+    }
+    let seasons = [
+        Some(wall),
+        wall.checked_add_months(chrono::Months::new(6)),
+        wall.checked_sub_months(chrono::Months::new(6)),
+    ];
+    for wall in seasons.into_iter().flatten() {
+        let Some(at) = civil(wall) else {
+            continue;
+        };
+        let writes = |zone: &jiff::tz::TimeZone| {
+            offset_at(zone, at)
+                .filter(|(_, abbreviation)| abbreviation == name)
+                .map(|(offset, _)| offset)
+        };
+        if let Some(offset) = local.and_then(writes) {
+            return Some(WrittenZone::Offset(offset));
+        }
+        let mut offsets = std::collections::BTreeSet::new();
+        for id in jiff::tz::db().available() {
+            if let Ok(zone) = jiff::tz::db().get(id.as_str())
+                && let Some(offset) = writes(&zone)
+            {
+                offsets.insert(offset);
+            }
+        }
+        match offsets.len() {
+            0 => continue,
+            1 => return offsets.pop_first().map(WrittenZone::Offset),
+            _ => return Some(WrittenZone::Ambiguous),
+        }
+    }
+    None
+}
+
+fn civil(wall: NaiveDateTime) -> Option<jiff::civil::DateTime> {
+    jiff::civil::DateTime::new(
+        i16::try_from(wall.year()).ok()?,
+        i8::try_from(wall.month()).ok()?,
+        i8::try_from(wall.day()).ok()?,
+        i8::try_from(wall.hour()).ok()?,
+        i8::try_from(wall.minute()).ok()?,
+        0,
+        0,
+    )
+    .ok()
+}
+
+/// A zone's offset in seconds and its abbreviation at a wall time.
+fn offset_at(zone: &jiff::tz::TimeZone, wall: jiff::civil::DateTime) -> Option<(i32, String)> {
+    let at = zone.to_ambiguous_timestamp(wall).compatible().ok()?;
+    let info = zone.to_offset_info(at);
+    Some((info.offset().seconds(), info.abbreviation().to_owned()))
+}
+
+/// "+2", "+02", "+0200", "+02:00" or "-5:30" as seconds.
+fn numeric_offset(text: &str) -> Option<i32> {
+    let (sign, digits) = match text.chars().next()? {
+        '+' => (1, &text[1..]),
+        '-' => (-1, &text[1..]),
+        '\u{2212}' => (-1, &text['\u{2212}'.len_utf8()..]),
+        _ => return None,
+    };
+    let (hours, minutes) = match digits.split_once(':') {
+        Some((hours, minutes)) => (hours, minutes),
+        None if digits.len() > 2 => digits.split_at(digits.len() - 2),
+        None => (digits, "0"),
+    };
+    let number = |text: &str, most: i32| {
+        (!text.is_empty() && text.len() <= 2 && text.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| text.parse::<i32>().ok())
+            .flatten()
+            .filter(|value| *value <= most)
+    };
+    let (hours, minutes) = (number(hours, 14)?, number(minutes, 59)?);
+    Some(sign * (hours * 3600 + minutes * 60))
 }
 
 pub(super) fn ensure(parts: &mut CalendarParts, id: &str, start: i64) -> Result<()> {
@@ -445,5 +617,49 @@ mod tests {
                 super::super::iana_instant(&zone, wall)
             );
         }
+    }
+
+    #[test]
+    fn zones_written_after_a_time_give_their_offset_when_unambiguous() {
+        use super::WrittenZone::{Ambiguous, Offset};
+        let winter = chrono::NaiveDate::from_ymd_opt(2026, 12, 15)
+            .unwrap()
+            .and_hms_opt(15, 0, 0)
+            .unwrap();
+        let summer = chrono::NaiveDate::from_ymd_opt(2026, 7, 15)
+            .unwrap()
+            .and_hms_opt(15, 0, 0)
+            .unwrap();
+        let zone = |name, wall| super::written_zone_near(name, wall, None);
+        assert_eq!(zone("UTC", winter), Some(Offset(0)));
+        assert_eq!(zone("gmt", winter), Some(Offset(0)));
+        assert_eq!(zone("UTC+2", winter), Some(Offset(7200)));
+        assert_eq!(zone("GMT-05:00", winter), Some(Offset(-18_000)));
+        assert_eq!(zone("+0530", winter), Some(Offset(19_800)));
+        assert_eq!(zone("\u{2212}3", winter), Some(Offset(-10_800)));
+        assert_eq!(zone("UTC+15", winter), None);
+        assert_eq!(zone("CET", winter), Some(Offset(3600)));
+        assert_eq!(zone("CEST", summer), Some(Offset(7200)));
+        assert_eq!(zone("EST", winter), Some(Offset(-18_000)));
+        assert_eq!(zone("EDT", summer), Some(Offset(-14_400)));
+        // Written in the wrong season, the offset the abbreviation names.
+        assert_eq!(zone("EDT", winter), Some(Offset(-14_400)));
+        assert_eq!(zone("CEST", winter), Some(Offset(7200)));
+        assert_eq!(zone("ET", winter), Some(Offset(-18_000)));
+        assert_eq!(zone("ET", summer), Some(Offset(-14_400)));
+        assert_eq!(zone("PT", summer), Some(Offset(-25_200)));
+        // China and the American Central zone; India, Ireland and Israel.
+        assert_eq!(zone("CST", winter), Some(Ambiguous));
+        assert_eq!(zone("IST", summer), Some(Ambiguous));
+        assert_eq!(zone("XYZ", winter), None);
+        assert_eq!(zone("CEO", winter), None);
+        assert_eq!(zone("Cet", winter), None);
+        // The device's own zone settles an ambiguous abbreviation.
+        let chicago = jiff::tz::db().get("America/Chicago").unwrap();
+        let kolkata = jiff::tz::db().get("Asia/Kolkata").unwrap();
+        let near = |name, wall, local| super::written_zone_near(name, wall, Some(local));
+        assert_eq!(near("CST", winter, &chicago), Some(Offset(-21_600)));
+        assert_eq!(near("IST", summer, &kolkata), Some(Offset(19_800)));
+        assert_eq!(near("IST", summer, &chicago), Some(Ambiguous));
     }
 }

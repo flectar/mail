@@ -140,21 +140,32 @@ pub(crate) fn account_set_clause(
     format!("{column} IN ({placeholders})")
 }
 
+/// A LIKE pattern, for use with `ESCAPE '\'`, that finds `text` anywhere,
+/// with any `%` or `_` in it standing for itself.
+fn containing(text: &str) -> String {
+    let escaped = text
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_");
+    format!("%{escaped}%")
+}
+
 /// One operator's predicate over the `m` alias, binding its value. Placeholders
 /// are `?n` keyed off the running `bind` length, so this composes with any
 /// binds already pushed by the caller. `in:anywhere` keeps every message.
 fn filter_clause(filter: &Filter, bind: &mut Vec<Box<dyn rusqlite::types::ToSql>>) -> String {
     match filter {
         Filter::From(from) => {
-            bind.push(Box::new(format!("%{}%", from.to_lowercase())));
+            bind.push(Box::new(containing(&from.to_lowercase())));
             format!(
-                "(LOWER(COALESCE(m.from_addr,'')) LIKE ?{n} OR LOWER(COALESCE(m.from_name,'')) LIKE ?{n})",
+                "(LOWER(COALESCE(m.from_addr,'')) LIKE ?{n} ESCAPE '\\'
+                  OR LOWER(COALESCE(m.from_name,'')) LIKE ?{n} ESCAPE '\\')",
                 n = bind.len()
             )
         }
         Filter::To(to) => {
-            bind.push(Box::new(format!("%{}%", to.to_lowercase())));
-            format!("LOWER(m.to_json) LIKE ?{}", bind.len())
+            bind.push(Box::new(containing(&to.to_lowercase())));
+            format!("LOWER(m.to_json) LIKE ?{} ESCAPE '\\'", bind.len())
         }
         Filter::In(role) => {
             bind.push(Box::new(*role));
@@ -184,12 +195,12 @@ fn filter_clause(filter: &Filter, bind: &mut Vec<Box<dyn rusqlite::types::ToSql>
             bind.push(Box::new(*size));
             format!("m.size < ?{}", bind.len())
         }
+        Filter::MessageId(id) => {
+            bind.push(Box::new(id.clone()));
+            format!("m.message_id = ?{}", bind.len())
+        }
         Filter::Filename(name) => {
-            let escaped = name
-                .replace('\\', "\\\\")
-                .replace('%', "\\%")
-                .replace('_', "\\_");
-            bind.push(Box::new(format!("%{escaped}%")));
+            bind.push(Box::new(containing(name)));
             format!(
                 "EXISTS (SELECT 1 FROM attachments a WHERE a.message_id = m.id
                          AND LOWER(COALESCE(a.filename,'')) LIKE ?{} ESCAPE '\\')",
@@ -289,7 +300,8 @@ fn match_clause(
     let mut found = vec![format!("m.id IN ({ids})")];
     for filter in &q.filters {
         // What the server matched in text, attachments and file names needs
-        // the body, but flags, folders, dates and sizes are kept here.
+        // the body, but flags, folders, dates, sizes and Message-IDs are kept
+        // here.
         if matches!(
             filter,
             Filter::Unread
@@ -299,6 +311,7 @@ fn match_clause(
                 | Filter::After(_)
                 | Filter::Larger(_)
                 | Filter::Smaller(_)
+                | Filter::MessageId(_)
         ) {
             found.push(filter_clause(filter, bind));
         }
@@ -1158,6 +1171,42 @@ mod tests {
     }
 
     #[test]
+    fn a_message_id_finds_its_message_in_any_folder_it_names() {
+        let c = testutil::conn();
+        testutil::seed_account(&c);
+        c.execute(
+            "INSERT INTO folders (id, account_id, path, role) VALUES (5,1,'Trash','trash')",
+            [],
+        )
+        .unwrap();
+        let (thread_id, msg_id) = testutil::seed_message(&c, "ana@test.dev", "Lunch", false);
+        testutil::seed_message(&c, "ben@test.dev", "Lunch", false);
+        let parse = crate::search::parse;
+        let ids = |q: &str| {
+            search(&c, &parse(q), 20)
+                .unwrap()
+                .iter()
+                .map(|t| t.id)
+                .collect::<Vec<_>>()
+        };
+        let id = format!("mid-{thread_id}");
+        assert_eq!(ids(&format!("rfc822msgid:{id}")), vec![thread_id]);
+        assert_eq!(ids(&format!("rfc822msgid:<{id}>")), vec![thread_id]);
+        assert!(ids("rfc822msgid:mid-0").is_empty());
+        // In Trash, only a search that names it finds it, as other searches.
+        c.execute(
+            "UPDATE messages SET folder_id = 5 WHERE id = ?1",
+            params![msg_id],
+        )
+        .unwrap();
+        assert!(ids(&format!("rfc822msgid:{id}")).is_empty());
+        assert_eq!(
+            ids(&format!("rfc822msgid:{id} in:anywhere")),
+            vec![thread_id]
+        );
+    }
+
+    #[test]
     fn dates_sizes_file_names_and_boolean_queries_filter_matches() {
         let c = testutil::conn();
         testutil::seed_account(&c);
@@ -1213,6 +1262,39 @@ mod tests {
         // Words in a boolean query still go through the full-text index.
         assert_eq!(ids("2023 OR zzzzzz"), vec![old]);
         assert!(ids("2023 zzzzzz OR yyyyyy").is_empty());
+    }
+
+    /// A `%` or `_` in an address operator is itself, not any text or letter.
+    #[test]
+    fn address_operators_take_wildcards_literally() {
+        let c = testutil::conn();
+        testutil::seed_account(&c);
+        let (exact, exact_message) = testutil::seed_message(&c, "a_b@test.dev", "Offer", false);
+        let (other, other_message) = testutil::seed_message(&c, "axb@test.dev", "Offer", false);
+        for (message, to) in [
+            (exact_message, "50%off@test.dev"),
+            (other_message, "50-percent-off@test.dev"),
+        ] {
+            c.execute(
+                "UPDATE messages SET to_json = ?1 WHERE id = ?2",
+                params![format!("[{{\"email\":\"{to}\"}}]"), message],
+            )
+            .unwrap();
+        }
+        let ids = |query: &str| {
+            chronological(&c, &crate::search::parse(query), 20)
+                .unwrap()
+                .iter()
+                .map(|thread| thread.id)
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(ids("from:a_b"), vec![exact]);
+        assert_eq!(ids("to:50%off"), vec![exact]);
+        // What they share still finds both.
+        let mut both = ids("from:test.dev");
+        both.sort_unstable();
+        assert_eq!(both, [exact, other]);
     }
 
     #[test]

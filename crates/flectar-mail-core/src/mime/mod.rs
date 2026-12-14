@@ -95,9 +95,10 @@ pub struct ParsedAttachment {
 /// to be read through that message, and a message that is all a forwarded
 /// message began to number that message's parts below 1, and to 6 when
 /// calendar files of other types than text/calendar, such as tickets sent as
-/// application/octet-stream, began to be read for their events (#260): plans
-/// stored under an older rule are rebuilt on demand.
-pub const MIME_PLAN_VERSION: u8 = 6;
+/// application/octet-stream, began to be read for their events (#260), and to
+/// 7 when file names a server sends in RFC 2231 form began to be read (#768):
+/// plans stored under an older rule are rebuilt on demand.
+pub const MIME_PLAN_VERSION: u8 = 7;
 
 /// A compact, serializable description of the IMAP sections needed to make a
 /// message readable without downloading unrelated attachment bytes.
@@ -445,6 +446,146 @@ pub fn plan_bodystructure(bs: &async_imap::imap_proto::BodyStructure<'_>) -> Mim
         })
     }
 
+    /// A parameter RFC 2231 extends: `key*` for a value in a charset, or
+    /// `key*0*`, `key*1` and on for one split across lines. Servers hand it
+    /// back in different shapes. Some pass the segments through as sent.
+    /// Dovecot 2.3 joins them into `key*` after `charset'language'`, adding
+    /// plain segments as they are with only `%` escaped, so spaces and quotes
+    /// can follow the percent-encoded bytes. RFC 9051 asks for the value
+    /// decoded to UTF-8 under `key*`, and Dovecot 2.4 decodes it into `key`,
+    /// which `param` reads.
+    ///
+    /// The segments are read as Thunderbird reads them. They join in index
+    /// order up to the first one missing, and encoded bytes join before they
+    /// are decoded, so a character split between two segments reads whole. A
+    /// value that doesn't decode in its charset is dropped, which leaves the
+    /// plain parameter to name the part.
+    fn extended_param(
+        params: &async_imap::imap_proto::BodyParams<'_>,
+        key: &str,
+    ) -> Option<String> {
+        let mut segments: Vec<(u32, bool, &str)> = params
+            .iter()
+            .flatten()
+            .filter_map(|(name, value)| {
+                let rest = name
+                    .get(..key.len())
+                    .filter(|head| head.eq_ignore_ascii_case(key))
+                    .and_then(|_| name.get(key.len()..))?;
+                let (index, encoded) = rest_2231(rest)?;
+                Some((index, encoded, value.as_ref()))
+            })
+            .collect();
+        segments.sort_by_key(|(index, ..)| *index);
+        let mut charset = None;
+        let mut text = String::new();
+        let mut bytes = Vec::new();
+        for (expected, (index, encoded, mut value)) in (0..).zip(segments) {
+            if index != expected {
+                break;
+            }
+            let mut as_sent = encoded;
+            if encoded && index == 0 {
+                if let Some((label, rest)) = charset_prefix(value) {
+                    charset = Some(label);
+                    value = rest;
+                } else {
+                    // A value the server decoded already has no charset in
+                    // front, and isn't percent-encoded.
+                    as_sent = is_percent_encoded(value);
+                }
+            }
+            if as_sent {
+                bytes.extend(percent_encoding::percent_decode_str(value));
+            } else {
+                text.push_str(&decode_2231(charset, &std::mem::take(&mut bytes))?);
+                text.push_str(value);
+            }
+        }
+        text.push_str(&decode_2231(charset, &bytes)?);
+        Some(text).filter(|text| !text.is_empty())
+    }
+
+    /// The charset of an encoded first segment and what follows its
+    /// language: `charset'language'percent-encoded`. A value a server decoded
+    /// already can hold two quotes as well, as "O'Neil's notes.pdf" does, so
+    /// the language must be a tag, and the charset blank or one the decoder
+    /// knows unless what follows is percent-encoded.
+    fn charset_prefix(value: &str) -> Option<(&str, &str)> {
+        let (label, rest) = value.split_once('\'')?;
+        let (language, rest) = rest.split_once('\'')?;
+        let label_is_token = label
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.:+".contains(&byte));
+        let language_is_tag = language
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-');
+        let known =
+            label.is_empty() || encoding_rs::Encoding::for_label(label.as_bytes()).is_some();
+        (label_is_token && language_is_tag && (known || is_percent_encoded(rest)))
+            .then_some((label, rest))
+    }
+
+    /// Whether `value` is percent-encoded the way RFC 2231 writes it:
+    /// printable ASCII with every `%` starting an escape. Text a server
+    /// already decoded, with spaces or other characters, isn't.
+    fn is_percent_encoded(value: &str) -> bool {
+        let bytes = value.as_bytes();
+        bytes.iter().enumerate().all(|(at, byte)| match byte {
+            b'%' => bytes
+                .get(at + 1..at + 3)
+                .is_some_and(|digits| digits.iter().all(u8::is_ascii_hexdigit)),
+            b'\'' => false,
+            _ => byte.is_ascii_graphic(),
+        })
+    }
+
+    /// Decoded bytes in the charset the value names, or in UTF-8 when it
+    /// names none the decoder knows. Bytes that don't decode give no name.
+    fn decode_2231(charset: Option<&str>, bytes: &[u8]) -> Option<String> {
+        charset
+            .and_then(|label| encoding_rs::Encoding::for_label(label.as_bytes()))
+            .unwrap_or(encoding_rs::UTF_8)
+            .decode_without_bom_handling_and_without_replacement(bytes)
+            .map(std::borrow::Cow::into_owned)
+    }
+
+    /// A plain parameter. Some servers send an RFC 2231 value there, with the
+    /// star of `key*` dropped, so a value with a charset the decoder knows in
+    /// front and percent escapes after it is decoded. Any other value is the
+    /// name as it stands.
+    fn plain_param(params: &async_imap::imap_proto::BodyParams<'_>, key: &str) -> Option<String> {
+        let value = param(params, key)?;
+        let decoded = charset_prefix(value)
+            .filter(|(label, rest)| {
+                encoding_rs::Encoding::for_label(label.as_bytes()).is_some()
+                    && rest.contains('%')
+                    && is_percent_encoded(rest)
+            })
+            .and_then(|(label, rest)| {
+                let bytes: Vec<u8> = percent_encoding::percent_decode_str(rest).collect();
+                decode_2231(Some(label), &bytes)
+            });
+        Some(decoded.unwrap_or_else(|| value.to_owned()))
+    }
+
+    /// The segment index and whether a continuation name is encoded:
+    /// `*` is the whole encoded value, `*N` a plain segment and `*N*` an
+    /// encoded one. Segments are joined in index order, so a server that
+    /// lists them out of order still reads whole.
+    fn rest_2231(rest: &str) -> Option<(u32, bool)> {
+        match rest.strip_prefix('*')? {
+            "" => Some((0, true)),
+            rest => {
+                let (digits, encoded) = match rest.strip_suffix('*') {
+                    Some(digits) => (digits, true),
+                    None => (rest, false),
+                };
+                digits.parse().ok().map(|index| (index, encoded))
+            }
+        }
+    }
+
     fn encoding(value: &ContentEncoding<'_>) -> String {
         match value {
             ContentEncoding::SevenBit => "7bit".into(),
@@ -491,9 +632,15 @@ pub fn plan_bodystructure(bs: &async_imap::imap_proto::BodyStructure<'_>) -> Mim
         let filename = common
             .disposition
             .as_ref()
-            .and_then(|value| param(&value.params, "filename"))
-            .or_else(|| param(&common.ty.params, "name"))
-            .map(decode_encoded_words);
+            .and_then(|value| {
+                extended_param(&value.params, "filename")
+                    .or_else(|| plain_param(&value.params, "filename"))
+            })
+            .or_else(|| {
+                extended_param(&common.ty.params, "name")
+                    .or_else(|| plain_param(&common.ty.params, "name"))
+            })
+            .map(|filename| decode_encoded_words(&filename));
         let disposition = common.disposition.as_ref().map(|value| value.ty.as_ref());
         let explicit_attachment = disposition
             .is_some_and(|value| value.eq_ignore_ascii_case("attachment"))
@@ -1439,6 +1586,231 @@ mod selective_section_tests {
         let plan = plan_bodystructure(&structure);
         assert_eq!(plan.attachments.len(), 1);
         assert_eq!(plan.attachments[0].filename.as_deref(), Some("éé"));
+    }
+
+    /// A part with parameters given name by name, as a server sends the
+    /// extended ones RFC 2231 writes.
+    fn with_params(
+        mime_type: (&'static str, &'static str),
+        params: &[(&'static str, &'static str)],
+        disposition: Option<(&'static str, &[(&'static str, &'static str)])>,
+    ) -> BodyStructure<'static> {
+        BodyStructure::Basic {
+            common: BodyContentCommon {
+                ty: ContentType {
+                    ty: Cow::Borrowed(mime_type.0),
+                    subtype: Cow::Borrowed(mime_type.1),
+                    params: Some(
+                        params
+                            .iter()
+                            .map(|(key, value)| (Cow::Borrowed(*key), Cow::Borrowed(*value)))
+                            .collect(),
+                    ),
+                },
+                disposition: disposition.map(|(ty, params)| ContentDisposition {
+                    ty: Cow::Borrowed(ty),
+                    params: Some(
+                        params
+                            .iter()
+                            .map(|(key, value)| (Cow::Borrowed(*key), Cow::Borrowed(*value)))
+                            .collect(),
+                    ),
+                }),
+                language: None,
+                location: None,
+            },
+            other: other(None, ContentEncoding::Base64, 1_000),
+            extension: None,
+        }
+    }
+
+    #[test]
+    fn decodes_rfc2231_attachment_filename() {
+        let structure = with_params(
+            ("application", "pdf"),
+            &[],
+            Some((
+                "attachment",
+                &[("filename*", "UTF-8''%E8%AB%8B%E6%B1%82%E6%9B%B8.pdf")],
+            )),
+        );
+        let plan = plan_bodystructure(&structure);
+        assert_eq!(plan.attachments.len(), 1);
+        assert_eq!(plan.attachments[0].filename.as_deref(), Some("請求書.pdf"));
+        assert!(plan.has_file_attachments());
+    }
+
+    #[test]
+    fn joins_rfc2231_continuations_in_index_order() {
+        // Split across lines, and listed second segment first.
+        let structure = with_params(
+            ("application", "pdf"),
+            &[],
+            Some((
+                "attachment",
+                &[
+                    ("filename*1*", "%E6%9B%B8%2E%70%64%66"),
+                    ("filename*0*", "UTF-8''%E8%AB%8B%E6%B1%82"),
+                ],
+            )),
+        );
+        let plan = plan_bodystructure(&structure);
+        assert_eq!(plan.attachments[0].filename.as_deref(), Some("請求書.pdf"));
+    }
+
+    #[test]
+    fn a_named_inline_text_part_is_a_file_not_the_body() {
+        let structure = with_params(
+            ("text", "plain"),
+            &[("name*", "UTF-8''%E3%83%A1%E3%83%A2.txt")],
+            Some(("inline", &[])),
+        );
+        let plan = plan_bodystructure(&structure);
+        assert!(plan.text_sections.is_empty());
+        assert_eq!(plan.attachments.len(), 1);
+        assert_eq!(plan.attachments[0].filename.as_deref(), Some("メモ.txt"));
+    }
+
+    #[test]
+    fn a_plain_parameter_still_names_the_part() {
+        let structure = with_params(
+            ("application", "pdf"),
+            &[],
+            Some(("attachment", &[("filename", "report.pdf")])),
+        );
+        let plan = plan_bodystructure(&structure);
+        assert_eq!(plan.attachments[0].filename.as_deref(), Some("report.pdf"));
+    }
+
+    /// The plan of the BODYSTRUCTURE in a FETCH reply as a server sent it.
+    fn planned_reply(reply: &[u8]) -> MimePlan {
+        use async_imap::imap_proto::{AttributeValue, Response};
+        let (_, Response::Fetch(_, attributes)) = Response::parse(reply).unwrap() else {
+            panic!("not a FETCH reply");
+        };
+        attributes
+            .iter()
+            .find_map(|attribute| match attribute {
+                AttributeValue::BodyStructure(structure) => Some(plan_bodystructure(structure)),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn reads_rfc2231_names_as_dovecot_sends_them() {
+        // Dovecot 2.3 joins the segments of a split name, but leaves it
+        // encoded under `filename*` and `name*`.
+        let plan = planned_reply(
+            b"* 2 FETCH (BODYSTRUCTURE ((\"text\" \"plain\" (\"charset\" \"utf-8\") NIL NIL \
+              \"7bit\" 10 0 NIL NIL NIL NIL)(\"application\" \"pdf\" NIL NIL NIL \"base64\" 12 \
+              NIL (\"attachment\" (\"filename*\" \"UTF-8''%E8%AB%8B%E6%B1%82%E6%9B%B8.pdf\")) \
+              NIL NIL) \"mixed\" (\"boundary\" \"b\") NIL NIL NIL))\r\n",
+        );
+        assert_eq!(plan.attachments[0].filename.as_deref(), Some("請求書.pdf"));
+        let plan = planned_reply(
+            b"* 4 FETCH (BODYSTRUCTURE ((\"text\" \"plain\" (\"charset\" \"utf-8\") NIL NIL \
+              \"7bit\" 10 0 NIL NIL NIL NIL)(\"text\" \"plain\" (\"charset\" \"utf-8\" \
+              \"name*\" \"UTF-8''%E3%83%A1%E3%83%A2.txt\") NIL NIL \"7bit\" 9 0 NIL \
+              (\"inline\" NIL) NIL NIL) \"mixed\" (\"boundary\" \"b\") NIL NIL NIL))\r\n",
+        );
+        assert_eq!(plan.text_sections.len(), 1);
+        assert_eq!(plan.attachments[0].filename.as_deref(), Some("メモ.txt"));
+        // Dovecot 2.4 decodes it into `filename`, in a literal.
+        let plan = planned_reply(
+            "* 2 FETCH (BODYSTRUCTURE ((\"text\" \"plain\" (\"charset\" \"utf-8\") NIL NIL \
+             \"7bit\" 10 0 NIL NIL NIL NIL)(\"application\" \"pdf\" NIL NIL NIL \"base64\" 12 \
+             NIL (\"attachment\" (\"filename\" {13}\r\n請求書.pdf)) NIL NIL) \"mixed\" \
+             (\"boundary\" \"b\") NIL NIL NIL))\r\n"
+                .as_bytes(),
+        );
+        assert_eq!(plan.attachments[0].filename.as_deref(), Some("請求書.pdf"));
+    }
+
+    #[test]
+    fn reads_each_shape_of_an_extended_name() {
+        type Params = &'static [(&'static str, &'static str)];
+        let cases: &[(Params, Option<&str>)] = &[
+            // Decoded already, as RFC 9051 asks servers to send it.
+            (&[("filename*", "請求書.pdf")], Some("請求書.pdf")),
+            (
+                &[("filename*", "it's Bob's file.pdf")],
+                Some("it's Bob's file.pdf"),
+            ),
+            (
+                &[("filename*", "O'Neil's notes.pdf")],
+                Some("O'Neil's notes.pdf"),
+            ),
+            // A charset of its own, with a plain segment after.
+            (
+                &[
+                    ("filename*0*", "iso-8859-1'fr'r%E9sum%E9"),
+                    ("filename*1", ".pdf"),
+                ],
+                Some("résumé.pdf"),
+            ),
+            // Segments as Dovecot 2.3 joins them: plain ones as they are,
+            // with only `%` escaped, and a blank charset when the first one
+            // is plain. The first is RFC 2231's own example.
+            (
+                &[(
+                    "filename*",
+                    "us-ascii'en'This%20is%20even%20more%20%2A%2A%2Afun%2A%2A%2A%20isn't it!",
+                )],
+                Some("This is even more ***fun*** isn't it!"),
+            ),
+            (
+                &[("filename*", "UTF-8''%E8%AB%8B 100%25.pdf")],
+                Some("請 100%.pdf"),
+            ),
+            (&[("filename*", "''abc %E8%AB%8B.pdf")], Some("abc 請.pdf")),
+            (
+                &[("filename*", "Shift_JIS''%90%BF%8B%81%8F%91.pdf")],
+                Some("請求書.pdf"),
+            ),
+            // A character split between two segments.
+            (
+                &[("filename*0*", "UTF-8''%E8%AB"), ("filename*1*", "%8B.pdf")],
+                Some("請.pdf"),
+            ),
+            // No charset, as some senders write it.
+            (&[("filename*", "%E8%AB%8B.pdf")], Some("請.pdf")),
+            // Segments join up to the first one missing.
+            (
+                &[("filename*0*", "UTF-8''a"), ("filename*2*", "c.pdf")],
+                Some("a"),
+            ),
+            (&[("filename*1*", "%E6%9B%B8.pdf")], None),
+            // Bytes that don't decode in the charset name nothing, and leave
+            // the plain parameter to name the part.
+            (&[("filename*", "x-unknown''abc%E9.pdf")], None),
+            (
+                &[
+                    ("filename", "report.pdf"),
+                    ("filename*", "UTF-8''%E8%AB.pdf"),
+                ],
+                Some("report.pdf"),
+            ),
+            // Under the plain key, as a server that drops the star sends it.
+            (
+                &[("filename", "UTF-8''%E8%AB%8B%E6%B1%82%E6%9B%B8.pdf")],
+                Some("請求書.pdf"),
+            ),
+            // A plain name with quotes but no escapes is the name itself.
+            (
+                &[("filename", "greek'n'roman.pdf")],
+                Some("greek'n'roman.pdf"),
+            ),
+        ];
+        for (params, expected) in cases {
+            let structure = with_params(("application", "pdf"), &[], Some(("attachment", *params)));
+            let plan = plan_bodystructure(&structure);
+            assert_eq!(
+                plan.attachments[0].filename.as_deref(),
+                *expected,
+                "{params:?}"
+            );
+        }
     }
 
     #[test]
@@ -4023,6 +4395,17 @@ pub fn parse_message(raw: &[u8]) -> Result<ParsedBody> {
     })
 }
 
+/// The files of a whole message as [`parse_message`] lists them, without
+/// reading its text. Sending stores these for the message it sent.
+pub(crate) fn attachments_of(raw: &[u8]) -> Result<Vec<ParsedAttachment>> {
+    let msg = mail_parser::MessageParser::default()
+        .parse(raw)
+        .ok_or_else(|| CoreError::Mime("unparseable message".into()))?;
+    let mut attachments = Vec::new();
+    collect_attachments(&msg, "", 0, &mut attachments, None);
+    Ok(attachments)
+}
+
 /// The files of `message`, each by its index among the message's
 /// attachments after `prefix`, the ids of the messages it is inside of: part
 /// `2.0` is the first file of the message that is the third. A message the
@@ -5041,34 +5424,36 @@ pub fn quote_body(original_text: &str, from: &Address, date_ms: i64) -> String {
     quoted
 }
 
-/// The key subject threading matches threads by, from `base_subject`.
-pub fn normalize_subject(subject: &str) -> String {
-    base_subject(subject).0
+/// A subject's base subject as RFC 5256 section 2.1 defines it, in lower
+/// case.
+///
+/// Re:, Fwd: and Fw: prefixes go, and so do a "(fwd)" ending and a
+/// "[Fwd: ...]" wrapper. The prefixes mail apps write in other languages,
+/// such as AW: and WG: in German, go too. A prefix may have a counter or tag
+/// before its colon, as in Re[2]:, and a full-width colon, as in 回复：.
+/// Leading tags in brackets go as well, before the prefixes or after them,
+/// unless nothing would be left. Runs of whitespace become single spaces.
+///
+/// The pass reads each character a bounded number of times, however many
+/// tags a subject has.
+pub(crate) fn base_subject(subject: &str) -> String {
+    base_subject_as_written(subject).to_lowercase()
 }
 
-/// A subject's base subject as RFC 5256 section 2.1 defines it, in lower
-/// case, and whether finding it removed a reply or forward marker.
-///
-/// Markers are Re:, Fwd: and Fw: prefixes, a "(fwd)" ending and a
-/// "[Fwd: ...]" wrapper. The prefixes mail apps write in other languages,
-/// such as AW: and WG: in German, count too. A prefix may have a counter or
-/// tag before its colon, as in Re[2]:, and a full-width colon, as in 回复：.
-/// Leading tags in brackets go as well, before the prefixes or after them,
-/// unless nothing would be left. They mark nothing, since new mail starts
-/// with them too. Runs of whitespace become single spaces.
-///
-/// Both answers come from one pass, so the markers that make a subject a
-/// reply are exactly the ones its key leaves out. The pass reads each
-/// character a bounded number of times, however many tags a subject has.
-pub(crate) fn base_subject(subject: &str) -> (String, bool) {
+/// What a message is about, to title something made from it, such as an
+/// event: its base subject as `base_subject` finds it, in the subject's own
+/// letters. "RE: [EXT] Lunch on Friday" is "Lunch on Friday".
+pub fn subject_without_markers(subject: &str) -> String {
+    base_subject_as_written(subject)
+}
+
+fn base_subject_as_written(subject: &str) -> String {
     let spaced = subject.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut base = spaced.as_str();
-    let mut marked = false;
     loop {
         base = base.trim_end();
         while let Some(rest) = strip_suffix_ignore_case(base, "(fwd)") {
             base = rest.trim_end();
-            marked = true;
         }
         loop {
             base = base.trim_start();
@@ -5081,7 +5466,6 @@ pub(crate) fn base_subject(subject: &str) -> (String, bool) {
             if let Some(rest) = strip_reply_prefix(untagged) {
                 // The prefix goes with the tags before it.
                 base = rest;
-                marked = true;
                 continue;
             }
             // Without a prefix after them the tags go too, but the last stays
@@ -5094,14 +5478,11 @@ pub(crate) fn base_subject(subject: &str) -> (String, bool) {
         }
         // A whole "[Fwd: ...]", then the same steps again inside it.
         match strip_prefix_ignore_case(base, "[fwd:").and_then(|inner| inner.strip_suffix(']')) {
-            Some(inner) => {
-                base = inner;
-                marked = true;
-            }
+            Some(inner) => base = inner,
             None => break,
         }
     }
-    (base.to_lowercase(), marked)
+    base.to_owned()
 }
 
 /// What a subject is about, to tell whether a reply kept to the topic of the
@@ -5118,7 +5499,7 @@ pub(crate) fn subject_topic(subject: &str) -> String {
     if subject.contains(char::REPLACEMENT_CHARACTER) {
         return String::new();
     }
-    let untagged = without_tags(&base_subject(subject).0);
+    let untagged = without_tags(&base_subject(subject));
     let mut topic = untagged.trim_start();
     while let Some(rest) = strip_label(topic) {
         topic = rest.trim_start();
@@ -5502,109 +5883,117 @@ mod tests {
     }
 
     #[test]
-    fn normalizes_subjects() {
-        assert_eq!(normalize_subject("Re: Re: Hello World"), "hello world");
-        assert_eq!(normalize_subject("Fwd: [team] Standup"), "standup");
-        assert_eq!(normalize_subject("FW: RE: x"), "x");
+    fn subjects_lose_their_markers_but_keep_their_letters() {
+        assert_eq!(
+            subject_without_markers("RE: [EXT] Lunch on  Friday"),
+            "Lunch on Friday"
+        );
+        assert_eq!(
+            subject_without_markers("AW: WG: Planung Q3 (fwd)"),
+            "Planung Q3"
+        );
+        assert_eq!(subject_without_markers("回复：周五开会"), "周五开会");
+        assert_eq!(
+            subject_without_markers("[Fwd: Re: Dinner at Noma]"),
+            "Dinner at Noma"
+        );
+        assert_eq!(subject_without_markers("[Announce]"), "[Announce]");
+        assert_eq!(subject_without_markers("Re:"), "");
     }
 
     #[test]
-    fn a_subject_gives_its_base_and_whether_it_marks_a_reply() {
-        for (subject, base, marked) in [
+    fn a_subject_gives_its_base_subject() {
+        for (subject, base) in [
             // New mail, with tags or without.
-            ("", "", false),
-            (" \t", "", false),
-            ("Hello World", "hello world", false),
-            ("[team] Standup", "standup", false),
-            ("[Shop A] [#42] Shipped", "shipped", false),
-            ("[team][ops] Standup", "standup", false),
-            ("  [team]\u{a0}\u{3000}Standup", "standup", false),
-            ("[a\nb] across lines", "across lines", false),
-            ("[] empty", "empty", false),
-            ("[日本] x", "x", false),
+            ("", ""),
+            (" \t", ""),
+            ("Hello World", "hello world"),
+            ("[team] Standup", "standup"),
+            ("[Shop A] [#42] Shipped", "shipped"),
+            ("[team][ops] Standup", "standup"),
+            ("  [team]\u{a0}\u{3000}Standup", "standup"),
+            ("[a\nb] across lines", "across lines"),
+            ("[] empty", "empty"),
+            ("[日本] x", "x"),
             // A tag stays when nothing would be left, or when it isn't one.
-            ("[team]", "[team]", false),
-            ("[a] [b]", "[b]", false),
-            ("[team", "[team", false),
-            ("[a [b] x", "[a [b] x", false),
-            ("] [team] x", "] [team] x", false),
-            ("x [team] later", "x [team] later", false),
+            ("[team]", "[team]"),
+            ("[a] [b]", "[b]"),
+            ("[team", "[team"),
+            ("[a [b] x", "[a [b] x"),
+            ("] [team] x", "] [team] x"),
+            ("x [team] later", "x [team] later"),
             // Prefixes, in any case, with counters and spaces.
-            ("Re: Re: Hello World", "hello world", true),
-            ("FW: RE: x", "x", true),
-            ("Fwd: [team] Standup", "standup", true),
-            ("RE[2]: x", "x", true),
-            ("Re [list] : x", "x", true),
-            ("re :x", "x", true),
-            ("AW: Hallo", "hallo", true),
-            ("Sv:Hej", "hej", true),
-            ("Re：x", "x", true),
+            ("Re: Re: Hello World", "hello world"),
+            ("FW: RE: x", "x"),
+            ("Fwd: [team] Standup", "standup"),
+            ("RE[2]: x", "x"),
+            ("Re [list] : x", "x"),
+            ("re :x", "x"),
+            ("AW: Hallo", "hallo"),
+            ("Sv:Hej", "hej"),
+            ("Re：x", "x"),
             // Prefixes in other languages, as mail apps write them.
-            ("WG: AW: Angebot", "angebot", true),
-            ("Antwort: Re: x", "x", true),
-            ("Antw: x", "x", true),
-            ("VS: SV: x", "x", true),
-            ("VB: Sv: x", "x", true),
-            ("Videresend: x", "x", true),
-            ("VL: VS: x", "x", true),
-            ("RV: x", "x", true),
-            ("TR : RE : x", "x", true),
-            ("Re\u{a0}: x", "x", true),
-            ("R: I: x", "x", true),
-            ("RIF: Rif: x", "x", true),
-            ("ENC: RES: x", "x", true),
-            ("Res: Enc: x", "x", true),
-            ("PD: ODP: Odp.: x", "x", true),
-            ("Redir.: x", "x", true),
-            ("İLT: YNT: x", "x", true),
-            ("İlt: Ynt: x", "x", true),
-            ("ILT: x", "x", true),
-            ("ΑΠ: Απ: x", "x", true),
-            ("答复: x", "x", true),
-            ("回复：回复：[DISCUSS] x", "x", true),
-            ("Re:回复：[ANN] x", "x", true),
-            ("转发: x", "x", true),
-            ("回覆︰ 轉寄︰ x", "x", true),
-            ("回覆： x", "x", true),
+            ("WG: AW: Angebot", "angebot"),
+            ("Antwort: Re: x", "x"),
+            ("Antw: x", "x"),
+            ("VS: SV: x", "x"),
+            ("VB: Sv: x", "x"),
+            ("Videresend: x", "x"),
+            ("VL: VS: x", "x"),
+            ("RV: x", "x"),
+            ("TR : RE : x", "x"),
+            ("Re\u{a0}: x", "x"),
+            ("R: I: x", "x"),
+            ("RIF: Rif: x", "x"),
+            ("ENC: RES: x", "x"),
+            ("Res: Enc: x", "x"),
+            ("PD: ODP: Odp.: x", "x"),
+            ("Redir.: x", "x"),
+            ("İLT: YNT: x", "x"),
+            ("İlt: Ynt: x", "x"),
+            ("ILT: x", "x"),
+            ("ΑΠ: Απ: x", "x"),
+            ("答复: x", "x"),
+            ("回复：回复：[DISCUSS] x", "x"),
+            ("Re:回复：[ANN] x", "x"),
+            ("转发: x", "x"),
+            ("回覆︰ 轉寄︰ x", "x"),
+            ("回覆： x", "x"),
             // Tags before a prefix, as some lists write them.
-            ("[team] Re: Standup", "standup", true),
-            ("[lists] [team] Fwd: Standup", "standup", true),
-            ("Re: [team] Re: Standup", "standup", true),
-            ("[team] Re:", "", true),
-            ("Re: [team]", "[team]", true),
+            ("[team] Re: Standup", "standup"),
+            ("[lists] [team] Fwd: Standup", "standup"),
+            ("Re: [team] Re: Standup", "standup"),
+            ("[team] Re:", ""),
+            ("Re: [team]", "[team]"),
             // Older forward markers.
-            ("Lunch (fwd)", "lunch", true),
-            ("Lunch (FWD) (fwd)", "lunch", true),
-            ("é(fwd)", "é", true),
-            ("[Fwd: Re: Lunch]", "lunch", true),
-            ("[team] [Fwd: Lunch ]", "lunch", true),
+            ("Lunch (fwd)", "lunch"),
+            ("Lunch (FWD) (fwd)", "lunch"),
+            ("é(fwd)", "é"),
+            ("[Fwd: Re: Lunch]", "lunch"),
+            ("[team] [Fwd: Lunch ]", "lunch"),
             // Whitespace runs count as one space.
-            ("Re:  Lunch \t at  noon ", "lunch at noon", true),
+            ("Re:  Lunch \t at  noon ", "lunch at noon"),
             // Words that only start like a prefix.
-            ("Reply: x", "reply: x", false),
-            ("Awesome: news", "awesome: news", false),
-            ("Fwd x", "fwd x", false),
-            ("Re[2 x", "re[2 x", false),
-            ("Ré: x", "ré: x", false),
-            ("(fwd)é", "(fwd)é", false),
-            ("Antworten: x", "antworten: x", false),
-            ("Trip: x", "trip: x", false),
-            ("Pdf: x", "pdf: x", false),
-            ("Odp.x: y", "odp.x: y", false),
-            ("Video: x", "video: x", false),
-            ("Info: x", "info: x", false),
-            ("回复 x", "回复 x", false),
+            ("Reply: x", "reply: x"),
+            ("Awesome: news", "awesome: news"),
+            ("Fwd x", "fwd x"),
+            ("Re[2 x", "re[2 x"),
+            ("Ré: x", "ré: x"),
+            ("(fwd)é", "(fwd)é"),
+            ("Antworten: x", "antworten: x"),
+            ("Trip: x", "trip: x"),
+            ("Pdf: x", "pdf: x"),
+            ("Odp.x: y", "odp.x: y"),
+            ("Video: x", "video: x"),
+            ("Info: x", "info: x"),
+            ("回复 x", "回复 x"),
             // The one-letter prefixes count only as written.
-            ("r: x", "r: x", false),
-            ("i: x", "i: x", false),
-            ("R : x", "r : x", false),
-            ("I[2]: x", "i[2]: x", false),
+            ("r: x", "r: x"),
+            ("i: x", "i: x"),
+            ("R : x", "r : x"),
+            ("I[2]: x", "i[2]: x"),
         ] {
-            assert_eq!(
-                base_subject(subject),
-                (base.to_owned(), marked),
-                "{subject:?}"
-            );
+            assert_eq!(base_subject(subject), base, "{subject:?}");
         }
     }
 
@@ -5613,23 +6002,20 @@ mod tests {
         // Read in a pass per tag, these would take minutes, not milliseconds.
         let tags = "[a] ".repeat(100_000);
         let started = std::time::Instant::now();
-        assert_eq!(base_subject(&format!("{tags}x")), ("x".to_owned(), false));
-        assert_eq!(
-            base_subject(&format!("{tags}Re: x")),
-            ("x".to_owned(), true)
-        );
-        assert_eq!(base_subject(&tags), ("[a]".to_owned(), false));
+        assert_eq!(base_subject(&format!("{tags}x")), "x");
+        assert_eq!(base_subject(&format!("{tags}Re: x")), "x");
+        assert_eq!(base_subject(&tags), "[a]");
         assert_eq!(
             base_subject(&format!(
                 "{}x{}",
                 "[Fwd: ".repeat(100_000),
                 "]".repeat(100_000)
             )),
-            ("x".to_owned(), true)
+            "x"
         );
         assert_eq!(
             base_subject(&format!("{}x", "Antwort: 回复：R: ".repeat(100_000))),
-            ("x".to_owned(), true)
+            "x"
         );
         assert!(started.elapsed() < std::time::Duration::from_secs(10));
     }
@@ -5638,12 +6024,9 @@ mod tests {
     fn a_tag_of_any_length_goes() {
         for fill in ["a", "é", "日", "😀"] {
             let tag = format!("[{}]", fill.repeat(80));
-            assert_eq!(base_subject(&format!("{tag} x")), ("x".to_owned(), false));
-            assert_eq!(
-                base_subject(&format!("{tag} Re: x")),
-                ("x".to_owned(), true)
-            );
-            assert_eq!(base_subject(&tag), (tag.to_lowercase(), false));
+            assert_eq!(base_subject(&format!("{tag} x")), "x");
+            assert_eq!(base_subject(&format!("{tag} Re: x")), "x");
+            assert_eq!(base_subject(&tag), tag.to_lowercase());
         }
     }
 

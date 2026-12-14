@@ -58,6 +58,12 @@ const MAX_GMAIL_HEADERS_BYTES: usize = 256 * 1024;
 const MAX_GMAIL_MIME_PARTS: usize = 2_000;
 const MAX_HISTORY_THREADS_PER_PAGE: usize = 10_000;
 const HISTORY_THREAD_BATCH: usize = 4;
+/// What reading a batch of the history's conversations costs of the quota.
+const HISTORY_BATCH_COST: u32 = HISTORY_THREAD_BATCH as u32 * cost::THREADS_GET;
+/// Pages of history a check reads on with at once. Past them it goes on a
+/// page at each [`BACKFILL_INTERVAL`], so a history that never ends can't
+/// keep the account asking.
+const HISTORY_PAGES_AT_ONCE: usize = 100;
 const MAX_HISTORY_MESSAGES_PER_BATCH: usize = 10_000;
 const MAX_MESSAGES_PER_THREAD: usize = 10_000;
 const MAX_DRAFT_PAGES: usize = 100;
@@ -112,6 +118,11 @@ pub(crate) mod cost {
     /// opening mail, sync and the app on the user's other devices keep the
     /// rest.
     pub(crate) const BACKGROUND_MINUTE: u32 = USER_MINUTE / 3;
+    /// What reading the changes since the last check may spend in a minute,
+    /// together with everything else the account sent in it. A tenth of the
+    /// user's quota stays for opening mail and for what the user does here,
+    /// about what a full sync leaves at its interval.
+    pub(super) const CHANGES_MINUTE: u32 = USER_MINUTE / 10 * 9;
     pub(super) const GET_PROFILE: u32 = 1;
     pub(super) const HISTORY_LIST: u32 = 2;
     pub(super) const LABELS_LIST: u32 = 1;
@@ -241,6 +252,14 @@ impl GmailApi {
     /// which work in the background leaves room for (see [`cost`]).
     fn spend(&self, units: u32) {
         self.ctx.pace.account(self.account.id).spend(units);
+    }
+
+    /// When `units` more keep what the account spent in the last minute
+    /// within [`cost::CHANGES_MINUTE`], if that isn't now.
+    fn short_of_room(&self, units: u32) -> Option<tokio::time::Instant> {
+        let pace = self.ctx.pace.account(self.account.id);
+        let room = pace.room_at(units, cost::CHANGES_MINUTE);
+        (room > tokio::time::Instant::now()).then_some(room)
     }
 
     async fn token(&self) -> Result<String> {
@@ -2552,7 +2571,7 @@ async fn store_resources(
                             &tx,
                             account_id,
                             Some(&resource.thread_id),
-                            &crate::mime::normalize_subject(&resource.headers.subject),
+                            &crate::mime::base_subject(&resource.headers.subject),
                         )?,
                     };
 
@@ -3666,6 +3685,18 @@ async fn hydrate_thread(
     Ok(touched)
 }
 
+/// Where a pass of [`sync_once`] left the account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reached {
+    /// The end of what Gmail has to tell: the next pass is the next check.
+    End,
+    /// Older mail is still to download, a page at each [`BACKFILL_INTERVAL`].
+    OlderMail,
+    /// More changed since the last check than a page of Gmail's history
+    /// holds: the next pass reads on at once.
+    MoreChanges,
+}
+
 /// `live_since` is the receipt time from which new mail counts as arriving
 /// live (see [`crate::sync::ingest::live_since`]); only that notifies.
 async fn sync_once(
@@ -3675,7 +3706,7 @@ async fn sync_once(
     refresh_labels: bool,
     mail_history: MailHistory,
     live_since: i64,
-) -> Result<bool> {
+) -> Result<Reached> {
     let account_id = config.id;
     let started = now_ms();
     let mut state = ctx
@@ -3783,17 +3814,17 @@ async fn sync_once(
         if next_cursor.is_none() {
             sync_draft_map(ctx, config, api).await?;
             emit_sync_status(ctx, account_id).await;
-            return Ok(true);
+            return Ok(Reached::End);
         }
         emit_sync_status(ctx, account_id).await;
-        return Ok(false);
+        return Ok(Reached::OlderMail);
     }
 
     let Some(history_id) = state.history_id.as_deref() else {
         ctx.db
             .write(move |conn| repo::gmail::expire_history(conn, account_id))
             .await?;
-        return Ok(false);
+        return Ok(Reached::OlderMail);
     };
     let page = match api
         .history(history_id, state.history_page_token.as_deref())
@@ -3808,7 +3839,7 @@ async fn sync_once(
             ctx.db
                 .write(move |conn| repo::gmail::expire_history(conn, account_id))
                 .await?;
-            return Ok(false);
+            return Ok(Reached::OlderMail);
         }
         Err(error) => return Err(error),
     };
@@ -3819,10 +3850,24 @@ async fn sync_once(
     }
 
     let affected_ids = page.affected_threads.iter().cloned().collect::<Vec<_>>();
-    let mut touched = Vec::new();
+    let mut touched = Vec::<i64>::new();
     let mut fresh_threads = Vec::new();
     let mut removed = Vec::new();
     for batch in affected_ids.chunks(HISTORY_THREAD_BATCH) {
+        // A page can name more conversations than a minute's quota reads.
+        // While the next ones wait for room, the ones stored show, and what
+        // the user did here meanwhile goes out.
+        while let Some(room) = api.short_of_room(HISTORY_BATCH_COST) {
+            touched.sort_unstable();
+            touched.dedup();
+            if !touched.is_empty() {
+                ctx.bus.emit(CoreEvent::MailUpdated {
+                    thread_ids: std::mem::take(&mut touched),
+                });
+            }
+            tokio::time::sleep_until(room).await;
+            execute_actions(ctx, config, api).await?;
+        }
         let api_for_fetch = api.clone();
         let results = stream::iter(batch.iter().cloned().map(|thread_id| {
             let api = api_for_fetch.clone();
@@ -3915,14 +3960,16 @@ async fn sync_once(
             }
         })
         .await?;
-    if page.next_page_token.is_none() && !page.affected_threads.is_empty() {
+    if page.next_page_token.is_some() {
+        return Ok(Reached::MoreChanges);
+    }
+    // Drafts change on this page or on the ones the check read before it.
+    if !page.affected_threads.is_empty() || state.history_page_token.is_some() {
         sync_draft_map(ctx, config, api).await?;
     }
-    if page.next_page_token.is_none() {
-        // The history ran out: everything up to this pass is stored.
-        caught_up(ctx, account_id, started).await;
-    }
-    Ok(true)
+    // The history ran out: everything up to this pass is stored.
+    caught_up(ctx, account_id, started).await;
+    Ok(Reached::End)
 }
 
 /// Reads the Inbox's unread count from Gmail when `inbox_count_due` says
@@ -5308,6 +5355,8 @@ async fn run_actor(
     let mut backoff = pacing::Backoff::default();
     // Mail that came in before this worker started is caught up on silently.
     let live_since = crate::sync::ingest::live_since(now_ms());
+    // Pages of history read on with at once, since the last wait.
+    let mut pages_read_on = 0;
 
     // Accounts that start together take turns.
     if !wait_for_turn(&ctx, account_id, &mut rx, &mut waiters).await {
@@ -5359,8 +5408,7 @@ async fn run_actor(
                     .read(move |conn| crate::rules::header_names(conn, account_id))
                     .await?,
             );
-            let backfill_done =
-                sync_once(&ctx, &config, &api, false, mail_history, live_since).await?;
+            let reached = sync_once(&ctx, &config, &api, false, mail_history, live_since).await?;
             super::engine::settle_waiting_rules(&ctx, account_id).await;
             // Rules and blocked senders file away mail that just arrived.
             // Change it on Gmail in this pass, not after the next wait.
@@ -5371,7 +5419,7 @@ async fn run_actor(
             if let Err(error) = sync_inbox_count(&ctx, account_id, &api).await {
                 tracing::warn!(account_id, %error, "Gmail Inbox count failed");
             }
-            Ok::<_, CoreError>((actions_remaining, backfill_done))
+            Ok::<_, CoreError>((actions_remaining, reached))
         }
         .await;
         // Sender identities and automatic replies refresh on the first pass
@@ -5386,9 +5434,21 @@ async fn run_actor(
         }
 
         let (delay, rerun) = match result {
-            Ok((actions_remaining, backfill_done)) => {
+            Ok((actions_remaining, reached)) => {
                 backoff.reset();
                 ctx.pace.account(account_id).reached();
+                if reached == Reached::MoreChanges && pages_read_on < HISTORY_PAGES_AT_ONCE {
+                    // The check reached Gmail, which answers whoever waits
+                    // for it. It reads on at once: the rest of what changed
+                    // isn't left for the next check.
+                    pages_read_on += 1;
+                    ctx.bus.emit(CoreEvent::NetworkState { online: true });
+                    for waiter in waiters.drain(..) {
+                        let _ = waiter.send(Ok(()));
+                    }
+                    continue;
+                }
+                pages_read_on = 0;
                 set_state(&ctx, account_id, "idle").await;
                 // New mail's bodies follow it in.
                 let _ = prefetch.try_send(());
@@ -5417,7 +5477,7 @@ async fn run_actor(
                 // Older mail keeps downloading at its own pace; then the
                 // account checks as its settings say, varied a little so
                 // accounts don't check together.
-                let delay = if backfill_done {
+                let delay = if reached == Reached::End {
                     check_interval(&ctx.db, &settings).await.map(pacing::varied)
                 } else {
                     Some(BACKFILL_INTERVAL)
@@ -6945,6 +7005,25 @@ mod tests {
             assert!(BATCH_SIZE < 11);
             assert!(HISTORY_FETCH_CONCURRENCY < 3);
         }
+    }
+
+    /// A page of history can name more conversations than a minute's quota
+    /// reads. A batch of them waits for room, which everything the account
+    /// sends takes up.
+    #[tokio::test]
+    async fn the_historys_conversations_wait_for_room_in_the_minutes_quota() {
+        let (_dir, ctx, config) = gmail_account().await;
+        let api = GmailApi::new(ctx, config).unwrap();
+        tokio::time::pause();
+        let start = tokio::time::Instant::now();
+        api.spend(cost::CHANGES_MINUTE - HISTORY_BATCH_COST);
+        assert_eq!(api.short_of_room(HISTORY_BATCH_COST), None);
+        // A message the user opens meanwhile.
+        api.spend(cost::MESSAGES_GET_CONTENT);
+        let minute = Duration::from_secs(60);
+        assert_eq!(api.short_of_room(HISTORY_BATCH_COST), Some(start + minute));
+        tokio::time::advance(minute).await;
+        assert_eq!(api.short_of_room(HISTORY_BATCH_COST), None);
     }
 
     #[test]
