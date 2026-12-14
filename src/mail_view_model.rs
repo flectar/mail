@@ -1113,6 +1113,28 @@ pub(super) fn filtered_messages<'a>(
         .collect()
 }
 
+/// The open conversation's thread when mail in it changed while another view
+/// hid mail. The core tells of a change once, with no reader to take it
+/// then, so the reader reads the conversation again when mail shows.
+#[derive(Default)]
+pub(super) struct ChangedUnseen(Cell<Option<i64>>);
+
+impl ChangedUnseen {
+    /// Whether the reader reads the open conversation, of `thread`, again
+    /// now. `changed` says an update just changed its mail.
+    pub(super) fn read_again(&self, thread: Option<i64>, changed: bool, mail_shown: bool) -> bool {
+        if !mail_shown {
+            if changed && thread.is_some() {
+                self.0.set(thread);
+            }
+            return false;
+        }
+        // A conversation opened since then was read as it opened.
+        let unseen = self.0.take();
+        changed || (thread.is_some() && unseen == thread)
+    }
+}
+
 /// The conversation the reader shows, which the list keeps showing; see
 /// `filtered_messages`.
 pub(super) fn open_conversation(state: &InboxState) -> Option<i32> {
@@ -2248,6 +2270,27 @@ mod tests {
         }
         release_unselected_bodies(&mut rows, None);
         assert!(rows.iter().all(|r| r.html.is_none() && r.text.is_none()));
+    }
+
+    #[test]
+    fn a_change_behind_another_view_is_read_once_mail_shows() {
+        let unseen = ChangedUnseen::default();
+        // With mail shown a change is read at once, and nothing waits.
+        assert!(unseen.read_again(Some(7), true, true));
+        assert!(!unseen.read_again(Some(7), false, true));
+        // Behind another view it waits, and is read once when mail shows.
+        assert!(!unseen.read_again(Some(7), true, false));
+        assert!(!unseen.read_again(Some(7), false, false));
+        assert!(unseen.read_again(Some(7), false, true));
+        assert!(!unseen.read_again(Some(7), false, true));
+        // A conversation opened since then was read as it opened.
+        assert!(!unseen.read_again(Some(7), true, false));
+        assert!(!unseen.read_again(Some(9), false, true));
+        assert!(!unseen.read_again(Some(7), false, true));
+        // Mail that changed with no conversation open leaves nothing to read.
+        assert!(!unseen.read_again(None, true, false));
+        assert!(!unseen.read_again(None, false, true));
+        assert!(!unseen.read_again(Some(7), false, true));
     }
 
     #[test]
