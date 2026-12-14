@@ -5,6 +5,8 @@ mod account_status;
 #[cfg(desktop)]
 pub mod agents;
 mod ai_features;
+#[cfg(any(test, all(glibc, target_arch = "aarch64")))]
+pub mod allocator_restart;
 mod app_icon;
 #[cfg(test)]
 mod account_removal_tests;
