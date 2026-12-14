@@ -95,9 +95,10 @@ pub struct ParsedAttachment {
 /// to be read through that message, and a message that is all a forwarded
 /// message began to number that message's parts below 1, and to 6 when
 /// calendar files of other types than text/calendar, such as tickets sent as
-/// application/octet-stream, began to be read for their events (#260): plans
-/// stored under an older rule are rebuilt on demand.
-pub const MIME_PLAN_VERSION: u8 = 6;
+/// application/octet-stream, began to be read for their events (#260), and to
+/// 7 when file names a server sends in RFC 2231 form began to be read (#768):
+/// plans stored under an older rule are rebuilt on demand.
+pub const MIME_PLAN_VERSION: u8 = 7;
 
 /// A compact, serializable description of the IMAP sections needed to make a
 /// message readable without downloading unrelated attachment bytes.
