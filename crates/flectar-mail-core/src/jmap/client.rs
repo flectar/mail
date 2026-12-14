@@ -58,6 +58,17 @@ pub struct ConnectedClient {
     pub may_create_top_level_mailbox: bool,
 }
 
+/// What the server answered to one of [`ConnectedClient::calls`]: the
+/// arguments of its response, or a method error (RFC 8620 section 3.6.2).
+#[derive(Debug)]
+pub enum Answer {
+    Done(serde_json::Value),
+    Failed {
+        kind: String,
+        description: Option<String>,
+    },
+}
+
 /// Start a request that declares only capabilities the session advertises.
 ///
 /// jmap-client puts every capability it knows into `using`. RFC 8620 §3.6.1
@@ -251,6 +262,88 @@ impl ConnectedClient {
             SingleMethodResponse::Ok((_, response, _)) => Ok(response),
             SingleMethodResponse::Error((_, error, _)) => Err(error.into()),
         }
+    }
+
+    /// Sends method calls, by name with their arguments, in one request that
+    /// uses `capabilities`: the way to data types jmap-client has no methods
+    /// for, such as those of JMAP Contacts (RFC 9610). Call `n` has the id
+    /// `c{n}`, so a later call can use its result (RFC 8620 section 3.7).
+    /// The answers come in call order. An implicit call's answer, which
+    /// follows its call's under the same id (section 3.4), is left out.
+    pub async fn calls(
+        &self,
+        capabilities: &[&str],
+        calls: Vec<(&str, serde_json::Value)>,
+    ) -> jmap_client::Result<Vec<Answer>> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Envelope {
+            method_responses: Vec<(String, serde_json::Value, String)>,
+            session_state: String,
+        }
+        let count = calls.len();
+        let request = serde_json::json!({
+            "using": capabilities,
+            "methodCalls": calls
+                .into_iter()
+                .enumerate()
+                .map(|(index, (name, arguments))| {
+                    serde_json::json!([name, arguments, format!("c{index}")])
+                })
+                .collect::<Vec<_>>(),
+        });
+        let api_url = self.client.session().api_url().to_owned();
+        let response = self
+            .http
+            .post(api_url)
+            .timeout(self.timeout)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(serde_json::to_string(&request)?)
+            .send()
+            .await?;
+        let body = Client::handle_error(asked_to_wait(response)?)
+            .await?
+            .bytes()
+            .await?;
+        let envelope: Envelope = serde_json::from_slice(&body)?;
+        if envelope.session_state != self.client.session().state() {
+            self.session_changed.store(true, Ordering::Relaxed);
+        }
+        let mut answers = Vec::with_capacity(count);
+        for (name, mut arguments, id) in envelope.method_responses {
+            if answers
+                .len()
+                .checked_sub(1)
+                .is_some_and(|last| id == format!("c{last}"))
+            {
+                continue;
+            }
+            if id != format!("c{}", answers.len()) {
+                return Err(jmap_client::Error::Internal(format!(
+                    "the server answered call {id} out of order"
+                )));
+            }
+            answers.push(if name == "error" {
+                let mut text = |key: &str| match arguments.get_mut(key).map(serde_json::Value::take)
+                {
+                    Some(serde_json::Value::String(text)) => Some(text),
+                    _ => None,
+                };
+                Answer::Failed {
+                    kind: text("type").unwrap_or_else(|| "serverFail".into()),
+                    description: text("description"),
+                }
+            } else {
+                Answer::Done(arguments)
+            });
+        }
+        if answers.len() != count {
+            return Err(jmap_client::Error::Internal(format!(
+                "the server answered {} of {count} calls",
+                answers.len()
+            )));
+        }
+        Ok(answers)
     }
 
     /// Uploads a blob into the selected account.

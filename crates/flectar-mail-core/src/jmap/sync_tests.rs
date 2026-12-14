@@ -150,6 +150,8 @@ struct MockJmap {
     /// Like Cyrus, only a submission's `onSuccessUpdateEmail` moves an Email
     /// into or out of the Scheduled mailbox: Email/set refuses to.
     guard_scheduled: bool,
+    /// The contacts the server keeps, when it offers JMAP Contacts.
+    contacts: Option<Arc<std::sync::Mutex<MockContacts>>>,
 }
 
 impl Default for MockJmap {
@@ -175,6 +177,7 @@ impl Default for MockJmap {
             gone: Vec::new(),
             places: Arc::default(),
             guard_scheduled: false,
+            contacts: None,
         }
     }
 }
@@ -226,7 +229,7 @@ impl MockJmap {
             "maxDelayedSend": self.max_delayed_send,
             "submissionExtensions": {"futurerelease": []}
         });
-        let session = json!({
+        let mut session = json!({
             "capabilities": {
                 "urn:ietf:params:jmap:core": core,
                 "urn:ietf:params:jmap:mail": mail,
@@ -246,6 +249,13 @@ impl MockJmap {
             "eventSourceUrl": format!("{origin}/events?types={{types}}&closeafter={{closeafter}}&ping={{ping}}"),
             "state": "session-0"
         });
+        if self.contacts.is_some() {
+            let contacts = "urn:ietf:params:jmap:contacts";
+            session["capabilities"][contacts] = json!({});
+            session["accounts"]["mail-account"]["accountCapabilities"][contacts] =
+                json!({"maxAddressBooksPerCard": null, "mayCreateAddressBook": true});
+            session["primaryAccounts"][contacts] = json!("mail-account");
+        }
         let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
         let connections = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let downloads = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -371,6 +381,11 @@ impl MockJmap {
                     })
                     .to_string()
                 } else {
+                    // Requests are recorded as calls of "request".
+                    calls
+                        .lock()
+                        .unwrap()
+                        .push(("request".to_owned(), Value::Null));
                     let mut responses = Vec::new();
                     for call in request["methodCalls"].as_array().unwrap() {
                         let method = call[0].as_str().unwrap();
@@ -382,7 +397,14 @@ impl MockJmap {
                         if let Some(delay) = self.delay.and_then(|delay| delay(method, &call[1])) {
                             hold = hold.max(delay);
                         }
-                        match self.answer(method, &call[1]) {
+                        let arguments = match resolved(&call[1], &responses) {
+                            Ok(arguments) => arguments,
+                            Err(error) => {
+                                responses.push(json!(["error", error, call_id]));
+                                continue;
+                            }
+                        };
+                        match self.answer(method, &arguments) {
                             Ok(payload) => {
                                 let implicit = implicit_email_set(
                                     method,
@@ -423,6 +445,10 @@ impl MockJmap {
     }
 
     fn answer(&self, method: &str, args: &Value) -> std::result::Result<Value, Value> {
+        if method.starts_with("AddressBook/") || method.starts_with("ContactCard/") {
+            let contacts = self.contacts.as_ref().expect("the server offers contacts");
+            return contacts.lock().unwrap().answer(method, args);
+        }
         Ok(match method {
             "Email/changes" => {
                 let changes = self.changes.as_ref().unwrap();
@@ -788,6 +814,163 @@ impl MockJmap {
 /// Apply an Email/set patch (RFC 8620 section 5.3) to where an Email is: a
 /// whole `mailboxIds` or `keywords`, or one of them by its path. Keywords
 /// are case-insensitive, and a server reports them in lowercase.
+/// The arguments of a call with each result reference (RFC 8620 section
+/// 3.7) replaced by what it refers to in the answers before it.
+fn resolved(arguments: &Value, answers: &[Value]) -> std::result::Result<Value, Value> {
+    let Value::Object(arguments) = arguments else {
+        return Ok(arguments.clone());
+    };
+    let mut resolved = serde_json::Map::new();
+    for (key, value) in arguments {
+        let Some(name) = key.strip_prefix('#') else {
+            resolved.insert(key.clone(), value.clone());
+            continue;
+        };
+        let target = answers
+            .iter()
+            .find(|answer| answer[2] == value["resultOf"] && answer[0] == value["name"])
+            .and_then(|answer| answer[1].pointer(value["path"].as_str()?));
+        match target {
+            Some(target) => resolved.insert(name.to_owned(), target.clone()),
+            None => return Err(json!({"type": "invalidResultReference"})),
+        };
+    }
+    Ok(Value::Object(resolved))
+}
+
+/// What happened to an object in one change (RFC 8620 section 5.2).
+#[derive(Clone, Copy, PartialEq)]
+enum Change {
+    Created,
+    Updated,
+    Destroyed,
+}
+
+/// The mock server's contacts (RFC 9610): its address books and cards, and
+/// each change to them, which moves its type's state on by one.
+#[derive(Default)]
+struct MockContacts {
+    books: Vec<Value>,
+    cards: Vec<Value>,
+    book_log: Vec<(String, Change)>,
+    card_log: Vec<(String, Change)>,
+    /// Card states from before this many changes can't tell their changes.
+    forgotten: usize,
+}
+
+impl MockContacts {
+    fn put(objects: &mut Vec<Value>, log: &mut Vec<(String, Change)>, object: Value) {
+        let id = object["id"].as_str().unwrap().to_owned();
+        let change = match objects.iter_mut().find(|known| known["id"] == object["id"]) {
+            Some(known) => {
+                *known = object;
+                Change::Updated
+            }
+            None => {
+                objects.push(object);
+                Change::Created
+            }
+        };
+        log.push((id, change));
+    }
+
+    fn put_book(&mut self, book: Value) {
+        Self::put(&mut self.books, &mut self.book_log, book);
+    }
+
+    fn put_card(&mut self, card: Value) {
+        Self::put(&mut self.cards, &mut self.card_log, card);
+    }
+
+    fn destroy_card(&mut self, id: &str) {
+        self.cards.retain(|card| card["id"] != id);
+        self.card_log.push((id.to_owned(), Change::Destroyed));
+    }
+
+    fn answer(&self, method: &str, args: &Value) -> std::result::Result<Value, Value> {
+        let (objects, log, forgotten) = if method.starts_with("AddressBook/") {
+            (&self.books, &self.book_log, 0)
+        } else {
+            (&self.cards, &self.card_log, self.forgotten)
+        };
+        let state = |changes: usize| format!("s{changes}");
+        Ok(match method.split_once('/').unwrap().1 {
+            "get" => {
+                let (list, not_found) = match args["ids"].as_array() {
+                    None => (objects.clone(), Vec::new()),
+                    Some(ids) => (
+                        ids.iter()
+                            .filter_map(|id| objects.iter().find(|known| known["id"] == *id))
+                            .cloned()
+                            .collect(),
+                        ids.iter()
+                            .filter(|id| !objects.iter().any(|known| known["id"] == **id))
+                            .cloned()
+                            .collect(),
+                    ),
+                };
+                json!({
+                    "accountId": "mail-account", "state": state(log.len()),
+                    "list": list, "notFound": not_found
+                })
+            }
+            "changes" => {
+                let since = args["sinceState"]
+                    .as_str()
+                    .and_then(|since| since.strip_prefix('s')?.parse::<usize>().ok())
+                    .filter(|since| (forgotten..=log.len()).contains(since))
+                    .ok_or_else(|| json!({"type": "cannotCalculateChanges"}))?;
+                let max = args["maxChanges"]
+                    .as_u64()
+                    .map_or(usize::MAX, |max| max as usize);
+                let end = log.len().min(since.saturating_add(max));
+                let mut order = Vec::new();
+                let mut seen = HashMap::new();
+                for (id, change) in &log[since..end] {
+                    seen.entry(id.clone())
+                        .and_modify(|(_, last)| *last = *change)
+                        .or_insert_with(|| {
+                            order.push(id.clone());
+                            (*change, *change)
+                        });
+                }
+                let (mut created, mut updated, mut destroyed) =
+                    (Vec::new(), Vec::new(), Vec::new());
+                for id in order {
+                    match seen[&id] {
+                        (Change::Created, Change::Destroyed) => {}
+                        (_, Change::Destroyed) => destroyed.push(id),
+                        (Change::Created, _) => created.push(id),
+                        _ => updated.push(id),
+                    }
+                }
+                json!({
+                    "accountId": "mail-account", "oldState": state(since),
+                    "newState": state(end), "hasMoreChanges": end < log.len(),
+                    "created": created, "updated": updated, "destroyed": destroyed
+                })
+            }
+            "query" => {
+                let mut ids = objects
+                    .iter()
+                    .map(|known| known["id"].as_str().unwrap())
+                    .collect::<Vec<_>>();
+                ids.sort_unstable();
+                let position = args["position"].as_u64().unwrap_or(0) as usize;
+                let limit = args["limit"]
+                    .as_u64()
+                    .map_or(usize::MAX, |limit| limit as usize);
+                json!({
+                    "accountId": "mail-account", "queryState": state(log.len()),
+                    "canCalculateChanges": false, "position": position, "total": ids.len(),
+                    "ids": ids.iter().skip(position).take(limit).collect::<Vec<_>>()
+                })
+            }
+            _ => panic!("unexpected {method}"),
+        })
+    }
+}
+
 fn apply_patch(place: &mut Value, patch: &Value) {
     let key = |property: &str, key: &str| match property {
         "keywords" => key.to_lowercase(),
@@ -4634,4 +4817,362 @@ async fn an_agents_save_leaves_a_draft_gone_meanwhile_gone() {
     assert_eq!(action(&ctx, save).await.0, "done");
     assert_eq!(agents(&ctx, draft).await, (false, "none".into()));
     mock.task.abort();
+}
+
+fn address_book(id: &str, name: &str, subscribed: bool) -> Value {
+    json!({
+        "id": id, "name": name, "sortOrder": 0, "isDefault": id == "personal",
+        "isSubscribed": subscribed,
+        "myRights": {"mayRead": true, "mayWrite": true, "mayShare": false, "mayDelete": true}
+    })
+}
+
+fn contact_card(id: &str, name: &str, email: &str, books: &[&str]) -> Value {
+    let mut card = json!({
+        "@type": "Card", "version": "1.0", "id": id, "uid": format!("urn:uuid:{id}"),
+        "addressBookIds": books
+            .iter()
+            .map(|book| ((*book).to_owned(), json!(true)))
+            .collect::<serde_json::Map<_, _>>(),
+        "emails": {"e1": {"address": email}}
+    });
+    if !name.is_empty() {
+        card["name"] = json!({"full": name});
+    }
+    card
+}
+
+fn contacts_server(
+    books: Vec<Value>,
+    cards: Vec<Value>,
+) -> (MockJmap, Arc<std::sync::Mutex<MockContacts>>) {
+    let mut contacts = MockContacts::default();
+    for book in books {
+        contacts.put_book(book);
+    }
+    for card in cards {
+        contacts.put_card(card);
+    }
+    let contacts = Arc::new(std::sync::Mutex::new(contacts));
+    let mock = MockJmap {
+        contacts: Some(contacts.clone()),
+        max_objects_in_get: 500,
+        ..MockJmap::default()
+    };
+    (mock, contacts)
+}
+
+/// The saved contacts by name, with each one's address, where it is kept
+/// and whether it is read-only.
+async fn saved_contacts(ctx: &SyncCtx) -> Vec<(String, String, Option<String>, bool)> {
+    ctx.db
+        .read(|conn| {
+            let ids = conn
+                .prepare("SELECT id FROM contact_entries ORDER BY name, id")?
+                .query_map([], |row| row.get::<_, i64>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut saved = Vec::new();
+            for id in ids {
+                let record = repo::contacts::get_record(conn, id)?.unwrap();
+                saved.push((
+                    record.name,
+                    record.email,
+                    record.details.source,
+                    record.details.read_only,
+                ));
+            }
+            Ok(saved)
+        })
+        .await
+        .unwrap()
+}
+
+fn saved(name: &str, email: &str, books: &str) -> (String, String, Option<String>, bool) {
+    (
+        name.into(),
+        email.into(),
+        Some(format!("{books} · me@test.dev")),
+        true,
+    )
+}
+
+#[tokio::test]
+async fn contacts_are_listed_then_follow_their_changes() {
+    let (_dir, ctx, _config) = fixture().await;
+    let (mock, server) = contacts_server(
+        vec![
+            address_book("personal", "Personal", true),
+            address_book("team", "Team", false),
+        ],
+        vec![
+            contact_card("ada", "Ada Lovelace", "ada@example.test", &["personal"]),
+            contact_card("bob", "Bob", "bob@example.test", &["team"]),
+            contact_card("cyd", "", "cyd@example.test", &["personal", "team"]),
+        ],
+    );
+    let mock = mock.start().await;
+    let mut events = ctx.bus.subscribe();
+    assert!(super::super::contacts::sync(&ctx, 1, &mock.connected).await);
+    // Bob is only in an address book the user didn't subscribe to, and a
+    // card without a name shows its address.
+    assert_eq!(
+        saved_contacts(&ctx).await,
+        [
+            saved("Ada Lovelace", "ada@example.test", "Personal"),
+            saved("cyd@example.test", "cyd@example.test", "Personal, Team"),
+        ]
+    );
+    assert!(matches!(
+        events.try_recv(),
+        Ok(CoreEvent::ContactsUpdated { account_id: 1 })
+    ));
+    // With nothing changed, one request tells so, and nothing reloads.
+    let requests = mock.calls("request").len();
+    assert!(super::super::contacts::sync(&ctx, 1, &mock.connected).await);
+    assert_eq!(mock.calls("request").len(), requests + 1);
+    assert!(events.try_recv().is_err());
+    // Changed on the server, each change comes on its own.
+    {
+        let mut server = server.lock().unwrap();
+        server.put_card(contact_card(
+            "ada",
+            "Ada Lovelace",
+            "ada@new.example",
+            &["personal"],
+        ));
+        server.destroy_card("cyd");
+        server.put_card(contact_card(
+            "dee",
+            "Dee",
+            "dee@example.test",
+            &["personal"],
+        ));
+    }
+    let requests = mock.calls("request").len();
+    super::super::contacts::sync(&ctx, 1, &mock.connected).await;
+    assert_eq!(
+        saved_contacts(&ctx).await,
+        [
+            saved("Ada Lovelace", "ada@new.example", "Personal"),
+            saved("Dee", "dee@example.test", "Personal"),
+        ]
+    );
+    assert!(matches!(
+        events.try_recv(),
+        Ok(CoreEvent::ContactsUpdated { account_id: 1 })
+    ));
+    // The changes of address books and cards come in one request.
+    assert_eq!(mock.calls("request").len(), requests + 1);
+    assert_eq!(mock.calls("ContactCard/query").len(), 1);
+    assert_eq!(mock.calls("ContactCard/changes").len(), 2);
+    // A server that can't tell its changes any more lists its cards again,
+    // and what it lost without a trace goes.
+    {
+        let mut server = server.lock().unwrap();
+        server.cards.retain(|card| card["id"] != "ada");
+        server.card_log.push(("ada".to_owned(), Change::Destroyed));
+        server.forgotten = server.card_log.len();
+    }
+    super::super::contacts::sync(&ctx, 1, &mock.connected).await;
+    assert_eq!(
+        saved_contacts(&ctx).await,
+        [saved("Dee", "dee@example.test", "Personal")]
+    );
+    assert_eq!(mock.calls("ContactCard/query").len(), 2);
+    // Subscribing shows the cards of an address book, and unsubscribing
+    // hides them.
+    server
+        .lock()
+        .unwrap()
+        .put_book(address_book("team", "Team", true));
+    super::super::contacts::sync(&ctx, 1, &mock.connected).await;
+    assert_eq!(
+        saved_contacts(&ctx).await,
+        [
+            saved("Bob", "bob@example.test", "Team"),
+            saved("Dee", "dee@example.test", "Personal"),
+        ]
+    );
+    server
+        .lock()
+        .unwrap()
+        .put_book(address_book("personal", "Personal", false));
+    super::super::contacts::sync(&ctx, 1, &mock.connected).await;
+    assert_eq!(
+        saved_contacts(&ctx).await,
+        [saved("Bob", "bob@example.test", "Team")]
+    );
+    // Address books were listed once, and then came by their changes.
+    let listings = mock
+        .calls("AddressBook/get")
+        .iter()
+        .filter(|get| get.get("#ids").is_none())
+        .count();
+    assert_eq!(listings, 1);
+    assert_eq!(mock.calls("AddressBook/changes").len(), 5);
+}
+
+#[tokio::test]
+async fn contacts_come_in_pages_the_server_allows() {
+    let (_dir, ctx, _config) = fixture().await;
+    let (mock, server) = contacts_server(
+        vec![address_book("personal", "Personal", true)],
+        ["ada", "bob", "cyd"]
+            .map(|id| contact_card(id, id, &format!("{id}@example.test"), &["personal"]))
+            .into(),
+    );
+    // One object in each get.
+    let mock = MockJmap {
+        max_objects_in_get: 1,
+        ..mock
+    }
+    .start()
+    .await;
+    assert!(super::super::contacts::sync(&ctx, 1, &mock.connected).await);
+    assert_eq!(saved_contacts(&ctx).await.len(), 3);
+    assert_eq!(mock.calls("ContactCard/query").len(), 3);
+    {
+        let mut server = server.lock().unwrap();
+        server.put_card(contact_card("ada", "ada", "ada@new.example", &["personal"]));
+        server.destroy_card("bob");
+        server.put_card(contact_card(
+            "dee",
+            "dee",
+            "dee@example.test",
+            &["personal"],
+        ));
+    }
+    let requests = mock.calls("request").len();
+    assert!(super::super::contacts::sync(&ctx, 1, &mock.connected).await);
+    // The first change comes with those of the address books, and each
+    // other one in a request of its own.
+    assert_eq!(mock.calls("request").len(), requests + 3);
+    assert_eq!(
+        saved_contacts(&ctx).await,
+        [
+            saved("ada", "ada@new.example", "Personal"),
+            saved("cyd", "cyd@example.test", "Personal"),
+            saved("dee", "dee@example.test", "Personal"),
+        ]
+    );
+    // Caught up, the next sync takes one request again.
+    let requests = mock.calls("request").len();
+    assert!(super::super::contacts::sync(&ctx, 1, &mock.connected).await);
+    assert_eq!(mock.calls("request").len(), requests + 1);
+}
+
+#[tokio::test]
+async fn carddav_keeps_syncing_an_accounts_contacts() {
+    let (_dir, ctx, _config) = fixture().await;
+    let (mock, _server) = contacts_server(
+        vec![address_book("personal", "Personal", true)],
+        vec![contact_card(
+            "ada",
+            "Ada",
+            "ada@example.test",
+            &["personal"],
+        )],
+    );
+    let mock = mock.start().await;
+    super::super::contacts::sync(&ctx, 1, &mock.connected).await;
+    assert_eq!(saved_contacts(&ctx).await.len(), 1);
+    // The same cards would show twice.
+    ctx.db
+        .write(|conn| {
+            conn.execute(
+                "INSERT INTO carddav_config (account_id, base_url, username, home_set_url)
+                 VALUES (1, 'https://dav.example', 'me', 'https://dav.example/home/')",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    super::super::contacts::sync(&ctx, 1, &mock.connected).await;
+    assert!(saved_contacts(&ctx).await.is_empty());
+    assert_eq!(mock.calls("ContactCard/query").len(), 1);
+}
+
+#[tokio::test]
+async fn servers_without_contacts_are_left_alone() {
+    let (_dir, ctx, _config) = fixture().await;
+    let mock = MockJmap::default().start().await;
+    assert_eq!(
+        super::super::contacts::remote_account(&mock.connected),
+        None
+    );
+    super::super::contacts::sync(&ctx, 1, &mock.connected).await;
+    assert!(mock.calls.lock().unwrap().is_empty());
+    assert!(saved_contacts(&ctx).await.is_empty());
+}
+
+fn push(changed: Value) -> jmap_client::event_source::Changes {
+    match serde_json::from_value(json!({"@type": "StateChange", "changed": changed})).unwrap() {
+        jmap_client::PushObject::StateChange { changed } => {
+            jmap_client::event_source::Changes::new(None, changed)
+        }
+        _ => unreachable!(),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn wakes_tell_whether_contacts_sync() {
+    let (commands, mut rx) = mpsc::channel(4);
+    let (requests, contacts_rx) = mpsc::channel(4);
+    let mut contacts = ContactRequests {
+        rx: contacts_rx,
+        waiting: Vec::new(),
+    };
+    let (settings_tx, mut settings) = watch::channel(crate::db::testutil::account_settings());
+    let mut waiters = Vec::new();
+    let deadline = tokio::time::sleep(Duration::from_secs(3600));
+    tokio::pin!(deadline);
+    let mut pushes = futures::stream::iter(
+        [
+            json!({"a": {"ContactCard": "s1", "AddressBook": "s2"}}),
+            json!({"a": {"ContactCard": "s3"}, "b": {"Email": "s4"}}),
+            json!({"a": {"Email": "s5", "Mailbox": "s6"}}),
+        ]
+        .map(|changed| Ok::<_, jmap_client::Error>(PushNotification::StateChange(push(changed)))),
+    );
+    let mut quiet = futures::stream::pending::<jmap_client::Result<PushNotification>>();
+    macro_rules! wake {
+        ($push:expr) => {
+            next_wake(
+                &mut rx,
+                &mut contacts,
+                &mut settings,
+                &mut waiters,
+                Some($push),
+                deadline.as_mut(),
+                1,
+            )
+            .await
+        };
+    }
+    // A push of contacts alone leaves mail be, one of both syncs both, and
+    // one of mail leaves contacts be.
+    assert_eq!(wake!(&mut pushes), Wake::Contacts);
+    assert_eq!(wake!(&mut pushes), Wake::Sync { contacts: true });
+    assert_eq!(wake!(&mut pushes), Wake::Sync { contacts: false });
+    // Pushes that stop may have left changes of contacts untold.
+    assert_eq!(wake!(&mut pushes), Wake::Sync { contacts: true });
+    // A request for contacts is answered once they synced.
+    let (done, answered) = oneshot::channel();
+    requests.try_send(done).unwrap();
+    assert_eq!(wake!(&mut quiet), Wake::Contacts);
+    contacts.answer();
+    answered.await.unwrap();
+    // A check asked for syncs contacts too, unlike queued actions or new
+    // settings, and so does the interval's.
+    commands
+        .try_send(SyncCmd::SyncNow { complete: None })
+        .unwrap();
+    assert_eq!(wake!(&mut quiet), Wake::Sync { contacts: true });
+    commands.try_send(SyncCmd::RunActions).unwrap();
+    assert_eq!(wake!(&mut quiet), Wake::Sync { contacts: false });
+    settings_tx.send_modify(|_| {});
+    assert_eq!(wake!(&mut quiet), Wake::Sync { contacts: false });
+    assert_eq!(wake!(&mut quiet), Wake::Sync { contacts: true });
+    assert!(waiters.is_empty());
 }

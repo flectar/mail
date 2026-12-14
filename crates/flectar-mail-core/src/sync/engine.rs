@@ -98,6 +98,8 @@ const IDLE_MAX: std::time::Duration = std::time::Duration::from_secs(25 * 60);
 const FLAG_WINDOW: i64 = 1000; // most recent N UIDs get flag reconciliation
 const SYNC_COMMAND_QUEUE_CAPACITY: usize = 64;
 const PRIORITY_FETCH_QUEUE_CAPACITY: usize = 128;
+/// One sync answers every request waiting, so a few are plenty.
+const CONTACT_REQUEST_QUEUE_CAPACITY: usize = 8;
 
 #[derive(Debug, Clone, Copy)]
 struct InboxBaseline {
@@ -187,6 +189,9 @@ pub struct AccountHandle {
     /// IMAP and JMAP accounts: folders opened that the account's sync leaves
     /// out, which its next pass checks (#253).
     folder_checks: Option<FolderChecks>,
+    /// JMAP accounts, whose worker syncs their contacts: requests to sync
+    /// them now.
+    contacts_tx: Option<mpsc::Sender<oneshot::Sender<()>>>,
     tasks: Vec<tokio::task::AbortHandle>,
 }
 
@@ -308,6 +313,16 @@ impl AccountHandle {
         rx
     }
 
+    /// Sync the account's contacts now, when its worker syncs them. The
+    /// answer comes once a sync that started after this call finished, or
+    /// couldn't. `None` when there is nothing to wait for.
+    pub fn sync_contacts(&self) -> Option<oneshot::Receiver<()>> {
+        let (tx, rx) = oneshot::channel();
+        // A full queue holds requests that a sync still to come answers.
+        self.contacts_tx.as_ref()?.try_send(tx).ok()?;
+        Some(rx)
+    }
+
     pub fn update_settings(&self, settings: crate::models::AccountSettings) {
         if let Some(settings_tx) = &self.settings_tx {
             settings_tx.send_replace(settings);
@@ -401,6 +416,7 @@ impl AccountHandle {
             settings_tx: None,
             server_timeout: crate::net::timeouts::STANDARD,
             folder_checks: None,
+            contacts_tx: None,
             tasks: Vec::new(),
         }
     }
@@ -425,6 +441,7 @@ mod account_handle_tests {
             settings_tx: Some(settings_tx),
             server_timeout: crate::net::timeouts::STANDARD,
             folder_checks: None,
+            contacts_tx: None,
             tasks: Vec::new(),
         };
 
@@ -466,6 +483,9 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
         MailProtocol::Imap | MailProtocol::Jmap
     )
     .then(FolderChecks::default);
+    // A JMAP account's worker syncs its contacts too.
+    let (contacts_tx, contacts_rx) = mpsc::channel(CONTACT_REQUEST_QUEUE_CAPACITY);
+    let contacts_tx = (config.mail_protocol == MailProtocol::Jmap).then_some(contacts_tx);
     // API protocols own their submission queues. SMTP-based protocols get a
     // dedicated submission worker that never waits behind mailbox sync.
     let (joins, send_tx, restore_tx) =
@@ -488,6 +508,7 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
                     body_rx,
                     settings_rx,
                     folder_checks.clone().unwrap_or_default(),
+                    contacts_rx,
                 ),
                 None,
                 None,
@@ -588,6 +609,7 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
         settings_tx: Some(settings_tx),
         server_timeout,
         folder_checks,
+        contacts_tx,
         tasks: joins
             .iter()
             .map(tokio::task::JoinHandle::abort_handle)
@@ -609,6 +631,7 @@ pub fn spawn_local(ctx: SyncCtx, account_id: i64) -> AccountHandle {
         settings_tx: None,
         server_timeout: crate::net::timeouts::STANDARD,
         folder_checks: None,
+        contacts_tx: None,
         tasks: vec![join.abort_handle()],
     }
 }
