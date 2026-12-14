@@ -5224,6 +5224,159 @@ async fn carddav_keeps_syncing_an_accounts_contacts() {
     super::super::contacts::sync(&ctx, 1, &mock.connected).await;
     assert!(saved_contacts(&ctx).await.is_empty());
     assert_eq!(mock.calls("ContactCard/query").len(), 1);
+    // Its settings still show that the server offers them.
+    assert_eq!(offered_contacts(&ctx).await, [1]);
+}
+
+/// The accounts whose servers offer contacts.
+async fn offered_contacts(ctx: &SyncCtx) -> Vec<i64> {
+    ctx.db
+        .read(|conn| repo::jmap_contacts::offered(conn))
+        .await
+        .unwrap()
+        .iter()
+        .map(|contacts| contacts.account_id)
+        .collect()
+}
+
+async fn set_contacts_enabled(ctx: &SyncCtx, enabled: bool) {
+    ctx.db
+        .write(move |conn| repo::jmap_contacts::set_enabled(conn, 1, enabled))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn contacts_turned_off_stay_and_wait() {
+    let (_dir, ctx, _config) = fixture().await;
+    let (mock, _server) = contacts_server(
+        vec![address_book("personal", "Personal", true)],
+        vec![contact_card(
+            "ada",
+            "Ada",
+            "ada@example.test",
+            &["personal"],
+        )],
+    );
+    let mock = mock.start().await;
+    super::super::contacts::sync(&ctx, 1, &mock.connected).await;
+    set_contacts_enabled(&ctx, false).await;
+    edit_contact(&ctx, "Ada", |record| {
+        record.details.emails[0].value = "ada@new.example".into();
+    })
+    .await;
+    let calls = mock.calls.lock().unwrap().len();
+    super::super::contacts::sync(&ctx, 1, &mock.connected).await;
+    // Nothing goes to the server, and the contact waits as it is.
+    assert_eq!(mock.calls.lock().unwrap().len(), calls);
+    let ada = contact(&ctx, "Ada").await;
+    assert_eq!(ada.details.emails[0].value, "ada@new.example");
+    assert_eq!(sync_state(&ada), crate::models::ContactSync::Pending);
+    assert_eq!(offered_contacts(&ctx).await, [1]);
+    // Turned on again, the change goes up.
+    set_contacts_enabled(&ctx, true).await;
+    super::super::contacts::sync(&ctx, 1, &mock.connected).await;
+    assert_eq!(mock.calls("ContactCard/set").len(), 1);
+    assert_eq!(
+        sync_state(&contact(&ctx, "Ada").await),
+        crate::models::ContactSync::Synced
+    );
+}
+
+#[tokio::test]
+async fn contacts_moved_from_carddav_link_the_same_cards() {
+    let (_dir, ctx, _config) = fixture().await;
+    // The account synced its contacts over CardDAV, and an edit of Bob's
+    // never uploaded.
+    ctx.db
+        .write(|conn| {
+            repo::carddav::upsert_config(
+                conn,
+                &repo::carddav::CardDavConfig {
+                    account_id: 1,
+                    kind: crate::models::CardDavKind::Generic,
+                    base_url: "https://dav.example".into(),
+                    username: "me".into(),
+                    principal_url: None,
+                    home_set_url: "https://dav.example/home/".into(),
+                    enabled: true,
+                    last_error: None,
+                },
+            )?;
+            let book = repo::carddav::upsert_addressbook(
+                conn,
+                1,
+                "https://dav.example/home/contacts/",
+                Some("Contacts"),
+                false,
+            )?;
+            for (id, name) in [("ada", "Ada"), ("bob", "Bob")] {
+                let document = vcard(
+                    &format!("urn:uuid:{id}"),
+                    name,
+                    &format!("{id}@example.test"),
+                );
+                let card = crate::carddav::vcard::Card::parse(document)?;
+                repo::carddav::apply_remote(
+                    conn,
+                    book,
+                    &format!("/home/contacts/{id}.vcf"),
+                    Some("e1"),
+                    &card,
+                )?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    edit_contact(&ctx, "Bob", |record| {
+        record.details.emails[0].value = "bob@new.example".into();
+    })
+    .await;
+    let (mock, _server) = contacts_server(
+        vec![address_book("personal", "Personal", true)],
+        vec![
+            contact_card("ada", "Ada", "ada@example.test", &["personal"]),
+            contact_card("bob", "Bob", "bob@example.test", &["personal"]),
+        ],
+    );
+    let mock = mock.start().await;
+    super::super::contacts::sync(&ctx, 1, &mock.connected).await;
+    assert_eq!(offered_contacts(&ctx).await, [1]);
+    assert!(mock.calls("ContactCard/query").is_empty());
+    // Disconnecting CardDAV keeps the contacts, and the server's cards
+    // link them again instead of showing them twice.
+    ctx.db
+        .write(|conn| {
+            let tx = conn.transaction()?;
+            repo::carddav::disconnect(&tx, 1)?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    super::super::contacts::sync(&ctx, 1, &mock.connected).await;
+    let entries = ctx
+        .db
+        .read(|conn| {
+            Ok(
+                conn.query_row("SELECT COUNT(*) FROM contact_entries", [], |row| {
+                    row.get::<_, i64>(0)
+                })?,
+            )
+        })
+        .await
+        .unwrap();
+    assert_eq!(entries, 2);
+    assert_eq!(
+        sync_state(&contact(&ctx, "Ada").await),
+        crate::models::ContactSync::Synced
+    );
+    // Bob's edit waits beside the server's card for the user to choose.
+    assert_eq!(
+        sync_state(&contact(&ctx, "Bob").await),
+        crate::models::ContactSync::Conflict
+    );
 }
 
 #[tokio::test]

@@ -8,6 +8,7 @@ use super::contact_entries;
 use crate::carddav::vcard::{self, Card};
 use crate::error::{CoreError, Result};
 use crate::jscontact::changes;
+use crate::models::JmapContacts;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 use std::collections::HashSet;
@@ -19,6 +20,9 @@ pub struct ContactAccount {
     pub remote_account_id: String,
     pub book_state: Option<String>,
     pub card_state: Option<String>,
+    /// Whether they sync on this device, as the switch in the account's
+    /// settings says.
+    pub enabled: bool,
 }
 
 /// An address book as the server describes it.
@@ -36,7 +40,7 @@ pub struct Book {
 pub fn account(conn: &Connection, account_id: i64) -> Result<Option<ContactAccount>> {
     Ok(conn
         .query_row(
-            "SELECT remote_account_id, book_state, card_state FROM jmap_contact_accounts
+            "SELECT remote_account_id, book_state, card_state, enabled FROM jmap_contact_accounts
              WHERE account_id = ?1",
             [account_id],
             |row| {
@@ -44,15 +48,17 @@ pub fn account(conn: &Connection, account_id: i64) -> Result<Option<ContactAccou
                     remote_account_id: row.get(0)?,
                     book_state: row.get(1)?,
                     card_state: row.get(2)?,
+                    enabled: row.get(3)?,
                 })
             },
         )
         .optional()?)
 }
 
-/// Starts keeping the contacts the server keeps for the account in
-/// `remote_account_id`, or goes on keeping them. The cards of another
-/// remote account are other cards, so a new one starts over without them.
+/// Records that the server offers contacts for the account in
+/// `remote_account_id`, and where they are, so that this device keeps
+/// them or goes on keeping them. The cards of another remote account are
+/// other cards, so a new one starts over without them.
 pub fn open(conn: &Connection, account_id: i64, remote_account_id: &str) -> Result<ContactAccount> {
     match account(conn, account_id)? {
         Some(current) if current.remote_account_id == remote_account_id => {
@@ -62,10 +68,21 @@ pub fn open(conn: &Connection, account_id: i64, remote_account_id: &str) -> Resu
             )?;
             Ok(current)
         }
-        current => {
-            if current.is_some() {
-                forget(conn, account_id)?;
-            }
+        Some(current) => {
+            forget(conn, account_id)?;
+            conn.execute(
+                "UPDATE jmap_contact_accounts SET remote_account_id = ?2, available = 1
+                 WHERE account_id = ?1",
+                params![account_id, remote_account_id],
+            )?;
+            Ok(ContactAccount {
+                remote_account_id: remote_account_id.to_owned(),
+                book_state: None,
+                card_state: None,
+                enabled: current.enabled,
+            })
+        }
+        None => {
             conn.execute(
                 "INSERT INTO jmap_contact_accounts (account_id, remote_account_id) VALUES (?1, ?2)",
                 params![account_id, remote_account_id],
@@ -74,6 +91,7 @@ pub fn open(conn: &Connection, account_id: i64, remote_account_id: &str) -> Resu
                 remote_account_id: remote_account_id.to_owned(),
                 book_state: None,
                 card_state: None,
+                enabled: true,
             })
         }
     }
@@ -84,6 +102,12 @@ pub fn open(conn: &Connection, account_id: i64, remote_account_id: &str) -> Resu
 /// the server stay on this device, in contacts kept from the account that
 /// the same card links again. Returns whether it had any.
 pub fn forget(conn: &Connection, account_id: i64) -> Result<bool> {
+    // Deleting an entry deletes its card, so this looks first.
+    let had: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM jmap_cards WHERE account_id = ?1)",
+        [account_id],
+        |row| row.get(0),
+    )?;
     keep_unsynced(conn, account_id)?;
     conn.execute(
         "UPDATE contact_entries SET detached_from = (SELECT email FROM accounts WHERE id = ?1)
@@ -95,10 +119,55 @@ pub fn forget(conn: &Connection, account_id: i64) -> Result<bool> {
          WHERE id IN (SELECT entry_id FROM jmap_cards WHERE account_id = ?1 AND dirty = 0)",
         [account_id],
     )?;
-    Ok(conn.execute(
-        "DELETE FROM jmap_contact_accounts WHERE account_id = ?1",
+    clear(conn, account_id)?;
+    Ok(had)
+}
+
+/// Drops the account's cards, whose entries the caller has dealt with, and
+/// its address books, so that their sync starts over, and the error of the
+/// last one. The account's row stays, with whether the server offers
+/// contacts and whether they sync on this device.
+fn clear(conn: &Connection, account_id: i64) -> Result<()> {
+    conn.execute("DELETE FROM jmap_cards WHERE account_id = ?1", [account_id])?;
+    conn.execute(
+        "DELETE FROM jmap_address_books WHERE account_id = ?1",
         [account_id],
+    )?;
+    conn.execute(
+        "UPDATE jmap_contact_accounts
+         SET book_state = NULL, card_state = NULL, last_error = NULL
+         WHERE account_id = ?1",
+        [account_id],
+    )?;
+    Ok(())
+}
+
+/// Turns the account's contacts on or off on this device. Off, they stay
+/// as they are and changes made here wait. Returns false when the server
+/// never offered them.
+pub fn set_enabled(conn: &Connection, account_id: i64, enabled: bool) -> Result<bool> {
+    Ok(conn.execute(
+        "UPDATE jmap_contact_accounts SET enabled = ?2 WHERE account_id = ?1",
+        params![account_id, enabled],
     )? > 0)
+}
+
+/// The accounts whose servers offer contacts, and whether they sync on
+/// this device.
+pub fn offered(conn: &Connection) -> Result<Vec<JmapContacts>> {
+    Ok(conn
+        .prepare(
+            "SELECT account_id, enabled, last_error FROM jmap_contact_accounts
+             WHERE available = 1 ORDER BY account_id",
+        )?
+        .query_map([], |row| {
+            Ok(JmapContacts {
+                account_id: row.get(0)?,
+                enabled: row.get(1)?,
+                last_error: row.get(2)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?)
 }
 
 /// Drops the entries whose deletion never reached the server, and marks the
@@ -998,14 +1067,14 @@ pub fn resolve_conflict(
 
 /// Keeps the contacts of the account's cards on this device as local
 /// contacts, as removing the account does, when the account moves to
-/// another JMAP server or account, whose cards are other cards. One of
-/// those with a kept contact's UID links it again.
+/// another JMAP server or account, whose cards are other cards, or to
+/// another protocol. One of those with a kept contact's UID links it
+/// again. Whether the new server offers contacts is for its sync to find
+/// out, while whether they sync on this device stays as the user set it.
 pub fn keep_contacts(conn: &Connection, account_id: i64) -> Result<()> {
     note_kept_contacts(conn, account_id)?;
-    conn.execute(
-        "DELETE FROM jmap_contact_accounts WHERE account_id = ?1",
-        [account_id],
-    )?;
+    clear(conn, account_id)?;
+    set_available(conn, account_id, false)?;
     Ok(())
 }
 
@@ -1567,9 +1636,12 @@ mod tests {
         let ada = card("ada", "Ada");
         put_card(&conn, 1, "c1", "{}", &books(&["personal"]), Ok(&ada)).unwrap();
         let kept = entry(&conn, 1, "c1").unwrap();
-        // The new server's cards are other cards, so its sync starts over.
+        // The new server's cards are other cards, so its sync starts over,
+        // and finds out whether that server offers contacts.
         accounts::update_password(&conn, 1, &jmap("https://new.test.dev")).unwrap();
-        assert_eq!(account(&conn, 1).unwrap(), None);
+        assert!(card_ids(&conn, 1).unwrap().is_empty());
+        assert!(known_books(&conn, 1).unwrap().is_empty());
+        assert!(offered(&conn).unwrap().is_empty());
         let record = contacts::get_record(&conn, kept).unwrap().unwrap();
         assert_eq!(record.details.sync, ContactSync::Local);
         // The same card there links the contact again.
@@ -1672,8 +1744,62 @@ mod tests {
         let other = open(&conn, 1, "elsewhere").unwrap();
         assert_eq!((other.book_state, other.card_state), (None, None));
         assert!(contacts::get_record(&conn, ada).unwrap().is_none());
+        put_books(&conn, 1, &[book("personal", "Personal", true)]).unwrap();
+        put_card(
+            &conn,
+            1,
+            "c1",
+            "{}",
+            &books(&["personal"]),
+            Ok(&card("ada", "Ada")),
+        )
+        .unwrap();
+        set_card_state(&conn, 1, Some("s2")).unwrap();
         assert!(forget(&conn, 1).unwrap());
         assert!(!forget(&conn, 1).unwrap());
-        assert_eq!(account(&conn, 1).unwrap(), None);
+        // The account stays, so its settings show that the server offers
+        // contacts.
+        let kept = account(&conn, 1).unwrap().unwrap();
+        assert_eq!(
+            (kept.remote_account_id.as_str(), kept.card_state),
+            ("elsewhere", None)
+        );
+        assert!(known_books(&conn, 1).unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_switch_stays_as_the_user_set_it() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        assert!(offered(&conn).unwrap().is_empty());
+        assert!(!set_enabled(&conn, 1, false).unwrap());
+        assert!(open(&conn, 1, "remote").unwrap().enabled);
+        assert!(set_enabled(&conn, 1, false).unwrap());
+        let off = JmapContacts {
+            account_id: 1,
+            enabled: false,
+            last_error: None,
+        };
+        assert_eq!(offered(&conn).unwrap(), std::slice::from_ref(&off));
+        // Another remote account, or another server, keeps it. Whether that
+        // server offers contacts is for its sync to find out.
+        assert!(!open(&conn, 1, "elsewhere").unwrap().enabled);
+        keep_contacts(&conn, 1).unwrap();
+        assert!(offered(&conn).unwrap().is_empty());
+        assert!(!open(&conn, 1, "elsewhere").unwrap().enabled);
+        finish(&conn, 1, Some("server down"), 5).unwrap();
+        assert_eq!(
+            offered(&conn).unwrap(),
+            [JmapContacts {
+                last_error: Some("server down".into()),
+                ..off
+            }]
+        );
+        // Starting over, as when CardDAV takes over, drops the error.
+        assert!(!forget(&conn, 1).unwrap());
+        assert_eq!(offered(&conn).unwrap(), std::slice::from_ref(&off));
+        // A server that stops offering contacts doesn't offer the switch.
+        assert!(set_available(&conn, 1, false).unwrap());
+        assert!(offered(&conn).unwrap().is_empty());
     }
 }

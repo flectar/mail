@@ -116,6 +116,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!("migrations/091_contacts_read_again.sql")),
     Migration::Plain(include_str!("migrations/092_jmap_contacts.sql")),
     Migration::Plain(include_str!("migrations/093_jmap_contact_edits.sql")),
+    Migration::Plain(include_str!("migrations/094_jmap_contacts_switch.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 

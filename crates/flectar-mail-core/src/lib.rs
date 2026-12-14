@@ -8933,6 +8933,59 @@ impl Core {
         Ok(())
     }
 
+    /// The JMAP accounts whose servers offer contacts (RFC 9610), and
+    /// whether they sync on this device.
+    pub async fn list_jmap_contacts(&self) -> Result<Vec<JmapContacts>> {
+        self.db
+            .read(|conn| repo::jmap_contacts::offered(conn))
+            .await
+    }
+
+    /// Turns the contacts of a JMAP account's server on or off on this
+    /// device. Off, they stay as they are and changes made here wait, as
+    /// with a CardDAV connection that is off.
+    pub async fn set_jmap_contacts_enabled(&self, account_id: i64, enabled: bool) -> Result<()> {
+        let found = self
+            .db
+            .write(move |conn| repo::jmap_contacts::set_enabled(conn, account_id, enabled))
+            .await?;
+        if !found {
+            return Err(CoreError::NotFound("JMAP contacts".into()));
+        }
+        if enabled {
+            self.nudge_card(Some(account_id)).await;
+        }
+        Ok(())
+    }
+
+    /// Syncs a JMAP account's contacts over JMAP rather than CardDAV. A last
+    /// CardDAV sync uploads the changes waiting, and disconnecting keeps the
+    /// contacts on this device, where the server's cards link them again by
+    /// UID instead of showing them twice. A change that still didn't upload
+    /// waits beside the server's card for the user to choose.
+    pub async fn use_jmap_contacts(&self, account_id: i64) -> Result<()> {
+        /// How long the last CardDAV sync may take before the switch goes on
+        /// without it.
+        const LAST_CARDDAV_SYNC: std::time::Duration = std::time::Duration::from_secs(30);
+        let offered = self
+            .db
+            .read(move |conn| {
+                Ok(repo::jmap_contacts::offered(conn)?
+                    .iter()
+                    .any(|contacts| contacts.account_id == account_id))
+            })
+            .await?;
+        if !offered {
+            return Err(CoreError::NotFound("JMAP contacts".into()));
+        }
+        let card = self.card_handles.read().await.get(&account_id).cloned();
+        if let Some(card) = card {
+            let _ = tokio::time::timeout(LAST_CARDDAV_SYNC, card.sync_now()).await;
+        }
+        self.disconnect_carddav(account_id).await?;
+        self.set_jmap_contacts_enabled(account_id, true).await
+    }
+
     /// Google Contacts over CardDAV (#423): re-run the account's Google
     /// consent with the contacts scope added, since scopes are fixed at
     /// consent time, swap in the widened tokens, then find its address books
@@ -19539,6 +19592,16 @@ fn account_setup_is_send(core: &Core, args: AddPasswordAccountArgs) {
 fn device_folder_is_send(core: &Core) {
     fn send<T: Send>(_: T) {}
     send(core.create_device_folder(String::new()));
+}
+
+/// And it reads, switches and moves the contacts of JMAP accounts there.
+#[cfg(test)]
+#[allow(dead_code)]
+fn jmap_contacts_actions_are_send(core: &Core) {
+    fn send<T: Send>(_: T) {}
+    send(core.list_jmap_contacts());
+    send(core.set_jmap_contacts_enabled(1, true));
+    send(core.use_jmap_contacts(1));
 }
 
 #[cfg(test)]
