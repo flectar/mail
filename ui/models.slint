@@ -776,6 +776,9 @@ export global EmailReader {
     callback find-closed();
     // Opens or closes the section that a "section" row of `items` stands for.
     callback toggle-section(int);
+    // Native touch selection magnifier (Android API 28+), in window logical pixels.
+    callback show-magnifier(float, float);
+    callback dismiss-magnifier();
     in-out property <bool> auto-fit: true;
     in-out property <float> zoom: 1;
     in-out property <int> zoom-revision: 0;
