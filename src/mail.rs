@@ -1336,18 +1336,30 @@ impl CoreMailSource {
             MailCursor::Search(cursor) => cursor.relaxed,
             MailCursor::MessageSearch(cursor) => cursor.relaxed,
             MailCursor::Thread(_) | MailCursor::Message(_) => {
-                let Some(time) = self
-                    .core
-                    .row_time(list.grouping, i64::from(id))
-                    .await
-                    .map_err(|error| error.to_string())?
-                else {
-                    return Ok(None);
-                };
-                // A mailbox from that row on starts with it, if it has it.
-                let start = cursor_before(list.grouping, time, i64::from(id), order);
-                let (rows, _) = self.list_rows(list, Some(start), 1, order).await?;
-                return Ok(rows.into_iter().next().filter(|row| row.id == id));
+                // Mail that arrives in the conversation between the two
+                // reads moves it, so a look that misses it is made again from
+                // where it is by then. A few times at most, were it to keep
+                // moving.
+                let mut missed_at = None;
+                for _ in 0..3 {
+                    let time = self
+                        .core
+                        .row_time(list.grouping, i64::from(id))
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    // Gone, or still where the last look missed it.
+                    let Some(time) = time.filter(|time| missed_at != Some(*time)) else {
+                        break;
+                    };
+                    // A mailbox from that row on starts with it, if it has it.
+                    let start = cursor_before(list.grouping, time, i64::from(id), order);
+                    let (rows, _) = self.list_rows(list, Some(start), 1, order).await?;
+                    if let Some(row) = rows.into_iter().next().filter(|row| row.id == id) {
+                        return Ok(Some(row));
+                    }
+                    missed_at = Some(time);
+                }
+                return Ok(None);
             }
         };
         // A search lists a row for as long as it matches.
