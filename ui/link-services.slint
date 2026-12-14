@@ -80,6 +80,12 @@ export component LargeFilesCard inherits Rectangle {
         }
     }
 
+    // The card is built when its tab shows, already shown.
+    init => {
+        if self.shown {
+            LinkServices.refresh();
+        }
+    }
     changed shown => {
         if self.shown {
             LinkServices.refresh();

@@ -517,12 +517,30 @@ jobs:
         # runner has; see scripts/ci-swap.sh.
         run: ./scripts/ci-swap.sh on
       - name: Build Flatpak bundle from locked sources
+        env:
+          # The manifest passes these into the build (secret-env).
+          FLECTAR_GOOGLE_DESKTOP_CLIENT_ID: ${{ secrets.FLECTAR_GOOGLE_DESKTOP_CLIENT_ID }}
+          FLECTAR_GOOGLE_DESKTOP_CLIENT_SECRET: ${{ secrets.FLECTAR_GOOGLE_DESKTOP_CLIENT_SECRET }}
+          FLECTAR_MICROSOFT_DESKTOP_CLIENT_ID: ${{ secrets.FLECTAR_MICROSOFT_DESKTOP_CLIENT_ID }}
         run: ./scripts/ci-build-scope.sh ./scripts/build-flatpak.sh
       - name: Test Flatpak installation and packaged runtime
         env:
           EXPECTED_VERSION: ${{ needs.metadata.outputs.version }}
+          FLECTAR_GOOGLE_DESKTOP_CLIENT_ID: ${{ secrets.FLECTAR_GOOGLE_DESKTOP_CLIENT_ID }}
+          FLECTAR_GOOGLE_DESKTOP_CLIENT_SECRET: ${{ secrets.FLECTAR_GOOGLE_DESKTOP_CLIENT_SECRET }}
+          FLECTAR_MICROSOFT_DESKTOP_CLIENT_ID: ${{ secrets.FLECTAR_MICROSOFT_DESKTOP_CLIENT_ID }}
         run: |
           flatpak install --user --noninteractive -y target/flatpak/flectar-mail.flatpak
+          # The sandboxed build sees only what the manifest passes in, so check
+          # that each registration this job has reached the binary.
+          app="$(flatpak info --user --show-location com.flectar.mail)/files/bin/flectar-mail"
+          test -x "$app"
+          for name in FLECTAR_GOOGLE_DESKTOP_CLIENT_ID FLECTAR_GOOGLE_DESKTOP_CLIENT_SECRET FLECTAR_MICROSOFT_DESKTOP_CLIENT_ID; do
+            if [[ -n "${!name}" ]] && ! grep -qF -- "${!name}" "$app"; then
+              echo "::error::The Flatpak bundle was built without $name"
+              exit 1
+            fi
+          done
           flatpak run --command=sh --env=EXPECTED_VERSION="$EXPECTED_VERSION" com.flectar.mail -c '
             test -x /app/bin/flectar-mail
             test -f /app/lib/flectar-mail/libpdfium.so

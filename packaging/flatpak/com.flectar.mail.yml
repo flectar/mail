@@ -50,6 +50,14 @@ modules:
         # The bundle on GitHub tells of newer releases. Flathub updates the
         # app itself, so its manifest leaves this out.
         FLECTAR_UPDATE_CHECKS: github
+      # Flectar Mail's own sign-in registrations, taken from the release
+      # job's environment like the other packages' (DESKTOP_OAUTH_ENV in
+      # crates/flectar-mail-core/build.rs). The build log shows only their
+      # names, and a build without them leaves sign-in to the user's own keys.
+      secret-env:
+        - FLECTAR_GOOGLE_DESKTOP_CLIENT_ID
+        - FLECTAR_GOOGLE_DESKTOP_CLIENT_SECRET
+        - FLECTAR_MICROSOFT_DESKTOP_CLIENT_ID
     build-commands:
       - cargo build --offline --locked --release --no-default-features --features remote-content,gpu-renderer,flatpak --bin flectar-mail
       - install -Dm0755 target/release/flectar-mail /app/bin/flectar-mail
