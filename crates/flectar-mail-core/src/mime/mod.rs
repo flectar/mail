@@ -549,6 +549,25 @@ pub fn plan_bodystructure(bs: &async_imap::imap_proto::BodyStructure<'_>) -> Mim
             .map(std::borrow::Cow::into_owned)
     }
 
+    /// A plain parameter. Some servers send an RFC 2231 value there, with the
+    /// star of `key*` dropped, so a value with a charset the decoder knows in
+    /// front and percent escapes after it is decoded. Any other value is the
+    /// name as it stands.
+    fn plain_param(params: &async_imap::imap_proto::BodyParams<'_>, key: &str) -> Option<String> {
+        let value = param(params, key)?;
+        let decoded = charset_prefix(value)
+            .filter(|(label, rest)| {
+                encoding_rs::Encoding::for_label(label.as_bytes()).is_some()
+                    && rest.contains('%')
+                    && is_percent_encoded(rest)
+            })
+            .and_then(|(label, rest)| {
+                let bytes: Vec<u8> = percent_encoding::percent_decode_str(rest).collect();
+                decode_2231(Some(label), &bytes)
+            });
+        Some(decoded.unwrap_or_else(|| value.to_owned()))
+    }
+
     /// The segment index and whether a continuation name is encoded:
     /// `*` is the whole encoded value, `*N` a plain segment and `*N*` an
     /// encoded one. Segments are joined in index order, so a server that
@@ -614,11 +633,11 @@ pub fn plan_bodystructure(bs: &async_imap::imap_proto::BodyStructure<'_>) -> Mim
             .as_ref()
             .and_then(|value| {
                 extended_param(&value.params, "filename")
-                    .or_else(|| param(&value.params, "filename").map(str::to_owned))
+                    .or_else(|| plain_param(&value.params, "filename"))
             })
             .or_else(|| {
                 extended_param(&common.ty.params, "name")
-                    .or_else(|| param(&common.ty.params, "name").map(str::to_owned))
+                    .or_else(|| plain_param(&common.ty.params, "name"))
             })
             .map(|filename| decode_encoded_words(&filename));
         let disposition = common.disposition.as_ref().map(|value| value.ty.as_ref());
@@ -1770,6 +1789,16 @@ mod selective_section_tests {
                     ("filename*", "UTF-8''%E8%AB.pdf"),
                 ],
                 Some("report.pdf"),
+            ),
+            // Under the plain key, as a server that drops the star sends it.
+            (
+                &[("filename", "UTF-8''%E8%AB%8B%E6%B1%82%E6%9B%B8.pdf")],
+                Some("請求書.pdf"),
+            ),
+            // A plain name with quotes but no escapes is the name itself.
+            (
+                &[("filename", "greek'n'roman.pdf")],
+                Some("greek'n'roman.pdf"),
             ),
         ];
         for (params, expected) in cases {
