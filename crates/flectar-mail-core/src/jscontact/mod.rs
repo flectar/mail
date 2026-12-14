@@ -9,6 +9,7 @@
 //! JSPROP lines (RFC 9555 section 3.2.1), and anything JSContact has no
 //! member for travels in `vCardProps` and `vCardParams` (section 2.15).
 
+pub mod changes;
 mod export;
 mod import;
 mod line;

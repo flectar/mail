@@ -856,6 +856,16 @@ struct MockContacts {
     card_log: Vec<(String, Change)>,
     /// Card states from before this many changes can't tell their changes.
     forgotten: usize,
+    /// Like Cyrus 3.12, a new card names its one address book in
+    /// `addressBookId`, and has version 1.0.
+    one_book: bool,
+    /// Like Stalwart, a new card with vCard conversion members at its top
+    /// is refused.
+    refuse_conversion: bool,
+    /// How many more ContactCard/set calls find the cards in another state.
+    mismatches: usize,
+    /// How many cards ContactCard/set created.
+    created: usize,
 }
 
 impl MockContacts {
@@ -887,7 +897,113 @@ impl MockContacts {
         self.card_log.push((id.to_owned(), Change::Destroyed));
     }
 
-    fn answer(&self, method: &str, args: &Value) -> std::result::Result<Value, Value> {
+    /// A new card, or the SetError that refuses it.
+    fn create(&mut self, card: &Value) -> std::result::Result<Value, Value> {
+        let invalid = |properties: Vec<String>| json!({"type": "invalidProperties", "properties": properties});
+        if self.one_book && card["version"] != "1.0" {
+            return Err(invalid(vec!["version".into()]));
+        }
+        let conversion = card
+            .as_object()
+            .unwrap()
+            .keys()
+            .filter(|member| member.starts_with("vCard"))
+            .cloned()
+            .collect::<Vec<_>>();
+        if self.refuse_conversion && !conversion.is_empty() {
+            return Err(invalid(conversion));
+        }
+        if let Some(known) = self.cards.iter().find(|known| known["uid"] == card["uid"]) {
+            return Err(json!({
+                "type": "invalidProperties", "properties": ["uid"],
+                "description": format!("Contact with UID already exists with id {}", known["id"]),
+            }));
+        }
+        self.created += 1;
+        let id = format!("new{}", self.created);
+        let mut card = card.clone();
+        card["id"] = json!(id);
+        self.put_card(card);
+        Ok(json!({"id": id}))
+    }
+
+    /// Applies a PatchObject to a card (RFC 8620 section 5.3).
+    fn patch(card: &mut Value, patch: &Value) {
+        for (pointer, value) in patch.as_object().unwrap() {
+            let tokens = pointer
+                .split('/')
+                .map(|token| token.replace("~1", "/").replace("~0", "~"))
+                .collect::<Vec<_>>();
+            let (last, parents) = tokens.split_last().unwrap();
+            let mut place = &mut *card;
+            for token in parents {
+                place = &mut place[token.as_str()];
+            }
+            let place = place.as_object_mut().unwrap();
+            if value.is_null() {
+                place.remove(last);
+            } else {
+                place.insert(last.clone(), value.clone());
+            }
+        }
+    }
+
+    fn set(&mut self, args: &Value) -> std::result::Result<Value, Value> {
+        let state = |changes: usize| format!("s{changes}");
+        if let Some(expected) = args["ifInState"].as_str() {
+            if self.mismatches > 0 {
+                self.mismatches -= 1;
+                return Err(json!({"type": "stateMismatch"}));
+            }
+            if expected != state(self.card_log.len()) {
+                return Err(json!({"type": "stateMismatch"}));
+            }
+        }
+        let old_state = state(self.card_log.len());
+        let (mut created, mut not_created) = (serde_json::Map::new(), serde_json::Map::new());
+        for (key, card) in args["create"].as_object().into_iter().flatten() {
+            match self.create(card) {
+                Ok(set) => created.insert(key.clone(), set),
+                Err(error) => not_created.insert(key.clone(), error),
+            };
+        }
+        let (mut updated, mut not_updated) = (serde_json::Map::new(), serde_json::Map::new());
+        for (id, patch) in args["update"].as_object().into_iter().flatten() {
+            match self.cards.iter().position(|known| known["id"] == *id) {
+                Some(index) => {
+                    let mut card = self.cards[index].clone();
+                    Self::patch(&mut card, patch);
+                    self.put_card(card);
+                    updated.insert(id.clone(), Value::Null);
+                }
+                None => {
+                    not_updated.insert(id.clone(), json!({"type": "notFound"}));
+                }
+            }
+        }
+        let (mut destroyed, mut not_destroyed) = (Vec::new(), serde_json::Map::new());
+        for id in args["destroy"].as_array().into_iter().flatten() {
+            let id = id.as_str().unwrap();
+            if self.cards.iter().any(|known| known["id"] == id) {
+                self.destroy_card(id);
+                destroyed.push(id.to_owned());
+            } else {
+                not_destroyed.insert(id.to_owned(), json!({"type": "notFound"}));
+            }
+        }
+        Ok(json!({
+            "accountId": "mail-account", "oldState": old_state,
+            "newState": state(self.card_log.len()),
+            "created": created, "notCreated": not_created,
+            "updated": updated, "notUpdated": not_updated,
+            "destroyed": destroyed, "notDestroyed": not_destroyed,
+        }))
+    }
+
+    fn answer(&mut self, method: &str, args: &Value) -> std::result::Result<Value, Value> {
+        if method == "ContactCard/set" {
+            return self.set(args);
+        }
         let (objects, log, forgotten) = if method.starts_with("AddressBook/") {
             (&self.books, &self.book_log, 0)
         } else {
@@ -951,8 +1067,25 @@ impl MockContacts {
                 })
             }
             "query" => {
+                // No filter, a uid, or an OR of uids.
+                let uids = match &args["filter"] {
+                    Value::Null => None,
+                    filter => Some(match filter.get("conditions") {
+                        Some(conditions) => conditions
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|condition| condition["uid"].clone())
+                            .collect::<Vec<_>>(),
+                        None => vec![filter["uid"].clone()],
+                    }),
+                };
                 let mut ids = objects
                     .iter()
+                    .filter(|known| {
+                        uids.as_ref()
+                            .is_none_or(|uids| uids.contains(&known["uid"]))
+                    })
                     .map(|known| known["id"].as_str().unwrap())
                     .collect::<Vec<_>>();
                 ids.sort_unstable();
@@ -4892,7 +5025,7 @@ fn saved(name: &str, email: &str, books: &str) -> (String, String, Option<String
         name.into(),
         email.into(),
         Some(format!("{books} · me@test.dev")),
-        true,
+        false,
     )
 }
 
@@ -5104,6 +5237,417 @@ async fn servers_without_contacts_are_left_alone() {
     super::super::contacts::sync(&ctx, 1, &mock.connected).await;
     assert!(mock.calls.lock().unwrap().is_empty());
     assert!(saved_contacts(&ctx).await.is_empty());
+}
+
+/// The saved contact named `name`.
+async fn contact(ctx: &SyncCtx, name: &str) -> crate::models::ContactRecord {
+    let name = name.to_owned();
+    ctx.db
+        .read(move |conn| {
+            let id: i64 = conn.query_row(
+                "SELECT id FROM contact_entries WHERE name = ?1",
+                [&name],
+                |row| row.get(0),
+            )?;
+            Ok(repo::contacts::get_record(conn, id)?.unwrap())
+        })
+        .await
+        .unwrap()
+}
+
+/// Edits the saved contact named `name` as the contacts screen does.
+async fn edit_contact(
+    ctx: &SyncCtx,
+    name: &str,
+    change: impl FnOnce(&mut crate::models::ContactRecord) + Send + 'static,
+) {
+    let mut record = contact(ctx, name).await;
+    change(&mut record);
+    ctx.db
+        .write(move |conn| {
+            repo::contact_entries::save(conn, &record)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+/// Saves a contact made on this device for account 1, as the contacts
+/// screen does.
+async fn new_contact(ctx: &SyncCtx, document: String) -> i64 {
+    ctx.db
+        .write(move |conn| {
+            let card = crate::carddav::vcard::Card::parse(document)?;
+            let id = repo::contact_entries::store(conn, None, &card)?;
+            assert!(repo::jmap_contacts::attach_new_contact(conn, 1, id)?);
+            Ok(id)
+        })
+        .await
+        .unwrap()
+}
+
+fn vcard(uid: &str, name: &str, email: &str) -> String {
+    format!(
+        "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:{uid}\r\nFN:{name}\r\nEMAIL:{email}\r\nEND:VCARD\r\n"
+    )
+}
+
+fn sync_state(record: &crate::models::ContactRecord) -> crate::models::ContactSync {
+    record.details.sync.clone()
+}
+
+#[tokio::test]
+async fn contact_edits_upload_and_read_back() {
+    let (_dir, ctx, _config) = fixture().await;
+    let (mock, server) = contacts_server(
+        vec![address_book("personal", "Personal", true)],
+        vec![contact_card(
+            "ada",
+            "Ada",
+            "ada@example.test",
+            &["personal"],
+        )],
+    );
+    let mock = mock.start().await;
+    super::super::contacts::sync(&ctx, 1, &mock.connected).await;
+    let ada = contact(&ctx, "Ada").await;
+    assert!(!ada.details.read_only);
+    edit_contact(&ctx, "Ada", |record| {
+        record.details.emails[0].value = "ada@new.example".into();
+    })
+    .await;
+    assert_eq!(
+        sync_state(&contact(&ctx, "Ada").await),
+        crate::models::ContactSync::Pending
+    );
+    let mut events = ctx.bus.subscribe();
+    assert!(super::super::contacts::sync(&ctx, 1, &mock.connected).await);
+    // Only what changed goes up, in the state the cards synced to.
+    let set = mock.calls("ContactCard/set");
+    assert_eq!(set.len(), 1);
+    assert_eq!(
+        set[0]["update"],
+        json!({"ada": {"emails/e1/address": "ada@new.example"}})
+    );
+    assert_eq!(set[0]["ifInState"], "s1");
+    assert_eq!(
+        server.lock().unwrap().cards[0]["emails"]["e1"]["address"],
+        "ada@new.example"
+    );
+    // The sync looked for changes before the upload, and read back what
+    // the server stored after it.
+    assert_eq!(mock.calls("ContactCard/changes").len(), 2);
+    let ada = contact(&ctx, "Ada").await;
+    assert_eq!(ada.email, "ada@new.example");
+    assert_eq!(sync_state(&ada), crate::models::ContactSync::Synced);
+    assert!(matches!(
+        events.try_recv(),
+        Ok(CoreEvent::ContactsUpdated { account_id: 1 })
+    ));
+    // Nothing waits any more.
+    super::super::contacts::sync(&ctx, 1, &mock.connected).await;
+    assert_eq!(mock.calls("ContactCard/set").len(), 1);
+}
+
+#[tokio::test]
+async fn new_and_deleted_contacts_upload() {
+    let (_dir, ctx, _config) = fixture().await;
+    let (mock, server) = contacts_server(
+        vec![
+            address_book("team", "Team", true),
+            address_book("personal", "Personal", true),
+        ],
+        vec![contact_card(
+            "ada",
+            "Ada",
+            "ada@example.test",
+            &["personal"],
+        )],
+    );
+    let mock = mock.start().await;
+    super::super::contacts::sync(&ctx, 1, &mock.connected).await;
+    // A contact made here goes to the default address book.
+    new_contact(&ctx, vcard("urn:uuid:bob", "Bob", "bob@example.test")).await;
+    let ada = contact(&ctx, "Ada").await;
+    ctx.db
+        .write(move |conn| repo::contact_entries::delete(conn, ada.id, ada.details.revision))
+        .await
+        .unwrap();
+    // A deletion waits hidden.
+    let (kept, listed) = ctx
+        .db
+        .read(|conn| {
+            let count = |sql: &str| conn.query_row(sql, [], |row| row.get::<_, i64>(0));
+            Ok((
+                count("SELECT COUNT(*) FROM contact_entries")?,
+                count("SELECT COUNT(*) FROM contact_directory")?,
+            ))
+        })
+        .await
+        .unwrap();
+    assert_eq!((kept, listed), (2, 1));
+    super::super::contacts::sync(&ctx, 1, &mock.connected).await;
+    let set = &mock.calls("ContactCard/set")[0];
+    assert_eq!(set["destroy"], json!(["ada"]));
+    let created = set["create"].as_object().unwrap().values().next().unwrap();
+    assert_eq!(created["uid"], "urn:uuid:bob");
+    assert_eq!(created["version"], "2.0");
+    assert_eq!(created["addressBookIds"], json!({"personal": true}));
+    assert_eq!(
+        server.lock().unwrap().cards[0]["emails"]
+            .as_object()
+            .unwrap()
+            .values()
+            .next()
+            .unwrap()["address"],
+        "bob@example.test"
+    );
+    let bob = contact(&ctx, "Bob").await;
+    assert_eq!(sync_state(&bob), crate::models::ContactSync::Synced);
+    assert_eq!(
+        saved_contacts(&ctx).await,
+        [saved("Bob", "bob@example.test", "Personal")]
+    );
+    let remote: Option<String> = ctx
+        .db
+        .read(move |conn| {
+            Ok(conn.query_row(
+                "SELECT remote_id FROM jmap_cards WHERE entry_id = ?1",
+                [bob.id],
+                |row| row.get(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(remote.as_deref(), Some("new1"));
+}
+
+#[tokio::test]
+async fn cyrus_3_12_takes_a_new_card_in_its_one_address_book() {
+    let (_dir, ctx, _config) = fixture().await;
+    let (mock, server) = contacts_server(vec![address_book("personal", "Personal", true)], vec![]);
+    server.lock().unwrap().one_book = true;
+    let mock = mock.start().await;
+    super::super::contacts::sync(&ctx, 1, &mock.connected).await;
+    new_contact(&ctx, vcard("urn:uuid:bob", "Bob", "bob@example.test")).await;
+    super::super::contacts::sync(&ctx, 1, &mock.connected).await;
+    // Refused for version 2.0, the card goes again as Cyrus 3.12 reads it.
+    let set = mock.calls("ContactCard/set");
+    assert_eq!(set.len(), 2);
+    let created = set[1]["create"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap();
+    assert_eq!(created["version"], "1.0");
+    assert_eq!(created["addressBookId"], "personal");
+    assert!(created.get("addressBookIds").is_none());
+    assert_eq!(
+        sync_state(&contact(&ctx, "Bob").await),
+        crate::models::ContactSync::Synced
+    );
+    // Its cards tell the next new one how to go.
+    new_contact(&ctx, vcard("urn:uuid:cyd", "Cyd", "cyd@example.test")).await;
+    super::super::contacts::sync(&ctx, 1, &mock.connected).await;
+    let set = mock.calls("ContactCard/set");
+    assert_eq!(set.len(), 3);
+    let created = set[2]["create"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap();
+    assert_eq!(created["addressBookId"], "personal");
+}
+
+#[tokio::test]
+async fn stalwart_takes_a_new_card_without_its_vcard_members() {
+    let (_dir, ctx, _config) = fixture().await;
+    let (mock, server) = contacts_server(vec![address_book("personal", "Personal", true)], vec![]);
+    server.lock().unwrap().refuse_conversion = true;
+    let mock = mock.start().await;
+    super::super::contacts::sync(&ctx, 1, &mock.connected).await;
+    new_contact(
+        &ctx,
+        "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:urn:uuid:bob\r\nFN:Bob\r\nEMAIL:bob@example.test\r\n\
+         X-SHOE-SIZE:44\r\nEND:VCARD\r\n"
+            .into(),
+    )
+    .await;
+    super::super::contacts::sync(&ctx, 1, &mock.connected).await;
+    let set = mock.calls("ContactCard/set");
+    assert_eq!(set.len(), 2);
+    let first = set[0]["create"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap();
+    assert!(first.get("vCardProps").is_some());
+    let second = set[1]["create"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap();
+    assert!(second.get("vCardProps").is_none());
+    assert_eq!(second["version"], "2.0");
+    assert_eq!(
+        sync_state(&contact(&ctx, "Bob").await),
+        crate::models::ContactSync::Synced
+    );
+}
+
+#[tokio::test]
+async fn server_changes_meanwhile_merge_or_wait_for_a_choice() {
+    let (_dir, ctx, _config) = fixture().await;
+    let mut ada = contact_card("ada", "Ada", "ada@example.test", &["personal"]);
+    ada["phones"] = json!({"p1": {"number": "+1 555 0100"}});
+    let (mock, server) = contacts_server(
+        vec![address_book("personal", "Personal", true)],
+        vec![ada.clone()],
+    );
+    let mock = mock.start().await;
+    super::super::contacts::sync(&ctx, 1, &mock.connected).await;
+    // Different members merge, and only the edit goes up.
+    edit_contact(&ctx, "Ada", |record| {
+        record.details.emails[0].value = "ada@new.example".into();
+    })
+    .await;
+    ada["phones"]["p1"]["number"] = json!("+1 555 0199");
+    server.lock().unwrap().put_card(ada.clone());
+    super::super::contacts::sync(&ctx, 1, &mock.connected).await;
+    let set = mock.calls("ContactCard/set");
+    assert_eq!(
+        set[0]["update"],
+        json!({"ada": {"emails/e1/address": "ada@new.example"}})
+    );
+    let record = contact(&ctx, "Ada").await;
+    assert_eq!(
+        (record.email.as_str(), record.phone.as_str()),
+        ("ada@new.example", "+1 555 0199")
+    );
+    // The same member changed both ways waits for the user.
+    edit_contact(&ctx, "Ada", |record| {
+        record.details.emails[0].value = "ada@mine.example".into();
+    })
+    .await;
+    {
+        let mut server = server.lock().unwrap();
+        let mut card = server.cards[0].clone();
+        card["emails"]["e1"]["address"] = json!("ada@theirs.example");
+        server.put_card(card);
+    }
+    super::super::contacts::sync(&ctx, 1, &mock.connected).await;
+    assert_eq!(mock.calls("ContactCard/set").len(), 1);
+    let record = contact(&ctx, "Ada").await;
+    assert_eq!(sync_state(&record), crate::models::ContactSync::Conflict);
+    assert_eq!(record.email, "ada@mine.example");
+    // Keeping this device's version uploads it over the server's.
+    let (id, revision) = (record.id, record.details.revision);
+    ctx.db
+        .write(move |conn| {
+            assert!(repo::jmap_contacts::resolve_conflict(
+                conn, id, revision, true
+            )?);
+            Ok(())
+        })
+        .await
+        .unwrap();
+    super::super::contacts::sync(&ctx, 1, &mock.connected).await;
+    let set = mock.calls("ContactCard/set");
+    assert_eq!(
+        set[1]["update"],
+        json!({"ada": {"emails/e1/address": "ada@mine.example"}})
+    );
+    assert_eq!(
+        sync_state(&contact(&ctx, "Ada").await),
+        crate::models::ContactSync::Synced
+    );
+}
+
+#[tokio::test]
+async fn changes_go_again_when_the_cards_changed_meanwhile() {
+    let (_dir, ctx, _config) = fixture().await;
+    let (mock, server) = contacts_server(
+        vec![address_book("personal", "Personal", true)],
+        vec![contact_card(
+            "ada",
+            "Ada",
+            "ada@example.test",
+            &["personal"],
+        )],
+    );
+    let mock = mock.start().await;
+    super::super::contacts::sync(&ctx, 1, &mock.connected).await;
+    edit_contact(&ctx, "Ada", |record| {
+        record.details.emails[0].value = "ada@new.example".into();
+    })
+    .await;
+    server.lock().unwrap().mismatches = 1;
+    assert!(super::super::contacts::sync(&ctx, 1, &mock.connected).await);
+    assert_eq!(mock.calls("ContactCard/set").len(), 2);
+    assert_eq!(
+        sync_state(&contact(&ctx, "Ada").await),
+        crate::models::ContactSync::Synced
+    );
+    // A sync gives up after a few, and the change waits.
+    edit_contact(&ctx, "Ada", |record| {
+        record.details.emails[0].value = "ada@later.example".into();
+    })
+    .await;
+    server.lock().unwrap().mismatches = 10;
+    assert!(!super::super::contacts::sync(&ctx, 1, &mock.connected).await);
+    assert_eq!(
+        sync_state(&contact(&ctx, "Ada").await),
+        crate::models::ContactSync::Pending
+    );
+}
+
+#[tokio::test]
+async fn a_new_contact_the_server_has_already_links_to_its_card() {
+    let (_dir, ctx, _config) = fixture().await;
+    let (mock, server) = contacts_server(
+        vec![
+            address_book("personal", "Personal", true),
+            address_book("team", "Team", false),
+        ],
+        vec![contact_card("zed", "Zed", "zed@example.test", &["team"])],
+    );
+    let mock = mock.start().await;
+    super::super::contacts::sync(&ctx, 1, &mock.connected).await;
+    // The server created the card, and the answer got lost.
+    new_contact(&ctx, vcard("urn:uuid:bob", "Bob", "bob@example.test")).await;
+    server.lock().unwrap().put_card(contact_card(
+        "bob",
+        "Bob",
+        "bob@example.test",
+        &["personal"],
+    ));
+    super::super::contacts::sync(&ctx, 1, &mock.connected).await;
+    assert!(mock.calls("ContactCard/set").is_empty());
+    assert_eq!(saved_contacts(&ctx).await.len(), 1);
+    assert_eq!(
+        sync_state(&contact(&ctx, "Bob").await),
+        crate::models::ContactSync::Synced
+    );
+    // One the server keeps where the user doesn't see it stays apart.
+    new_contact(&ctx, vcard("urn:uuid:zed", "Zed", "zed@example.test")).await;
+    super::super::contacts::sync(&ctx, 1, &mock.connected).await;
+    assert_eq!(mock.calls("ContactCard/set").len(), 1);
+    assert_eq!(mock.calls("ContactCard/query").len(), 2);
+    let zed = contact(&ctx, "Zed").await;
+    assert!(matches!(
+        sync_state(&zed),
+        crate::models::ContactSync::Failed(reason) if reason.contains("already exists")
+    ));
+    assert!(!zed.details.read_only);
+    assert_eq!(server.lock().unwrap().cards.len(), 2);
+    // It goes again with each sync, which the server refuses again.
+    super::super::contacts::sync(&ctx, 1, &mock.connected).await;
+    assert_eq!(mock.calls("ContactCard/set").len(), 2);
+    assert_eq!(saved_contacts(&ctx).await.len(), 2);
 }
 
 fn push(changed: Value) -> jmap_client::event_source::Changes {

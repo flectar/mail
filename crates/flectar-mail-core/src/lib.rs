@@ -1854,6 +1854,8 @@ impl Core {
         }
     }
 
+    /// Starts a sync of the contacts of the account, or of every account,
+    /// so that changes made on this device upload.
     async fn nudge_card(&self, account_id: Option<i64>) {
         let handles = self.card_handles.read().await;
         for handle in handles
@@ -1861,6 +1863,16 @@ impl Core {
             .filter(|handle| account_id.is_none_or(|id| id == handle.account_id))
         {
             handle.nudge();
+        }
+        // JMAP accounts sync their contacts in their mail worker.
+        for handle in self
+            .handles
+            .read()
+            .await
+            .values()
+            .filter(|handle| account_id.is_none_or(|id| id == handle.account_id))
+        {
+            let _ = handle.sync_contacts();
         }
     }
 
@@ -8614,7 +8626,9 @@ impl Core {
         self.db
             .write(move |conn| {
                 let tx = conn.transaction()?;
-                repo::carddav::resolve_conflict(&tx, id, revision, keep_local)?;
+                if !repo::jmap_contacts::resolve_conflict(&tx, id, revision, keep_local)? {
+                    repo::carddav::resolve_conflict(&tx, id, revision, keep_local)?;
+                }
                 tx.commit()?;
                 Ok(())
             })
@@ -8634,8 +8648,9 @@ impl Core {
                 let id = repo::contact_entries::save(&tx, &record)?;
                 if let [account_id] = record.account_ids[..]
                     && record.id <= 0
+                    && !repo::carddav::attach_new_contact(&tx, account_id, id)?
                 {
-                    repo::carddav::attach_new_contact(&tx, account_id, id)?;
+                    repo::jmap_contacts::attach_new_contact(&tx, account_id, id)?;
                 }
                 let saved = repo::contacts::get_record(&tx, id)?
                     .ok_or_else(|| CoreError::Other("Contact no longer exists".into()))?;
@@ -8704,8 +8719,10 @@ impl Core {
                 };
                 let add = |tx: &rusqlite::Connection, card: &carddav::vcard::Card| -> Result<()> {
                     let id = repo::contact_entries::store(tx, None, card)?;
-                    if let Some(account_id) = account_id {
-                        repo::carddav::attach_new_contact(tx, account_id, id)?;
+                    if let Some(account_id) = account_id
+                        && !repo::carddav::attach_new_contact(tx, account_id, id)?
+                    {
+                        repo::jmap_contacts::attach_new_contact(tx, account_id, id)?;
                     }
                     Ok(())
                 };

@@ -1,13 +1,19 @@
 //! Contacts of JMAP accounts (RFC 9610). Their cards are kept as vCards
 //! through the RFC 9555 conversion, so the contact layer treats them like
-//! the cards of CardDAV address books. This side reads them: the account's
-//! address books, and the cards in those the user subscribed to.
+//! the cards of CardDAV address books. A sync reads the account's address
+//! books and the cards in those the user subscribed to, then uploads the
+//! changes made on this device and reads back what the server made of
+//! them.
 
 use super::client::{self, Answer, CORE_CAPABILITY, ConnectedClient};
 use crate::carddav::vcard::Card;
-use crate::db::repo::{self, jmap_contacts::Book};
+use crate::db::repo::{
+    self,
+    jmap_contacts::{Book, Upload},
+};
 use crate::error::{CoreError, Result};
 use crate::events::CoreEvent;
+use crate::jscontact::{self, changes};
 use crate::models::now_ms;
 use crate::sync::engine::SyncCtx;
 use serde_json::{Map, Value, json};
@@ -19,6 +25,11 @@ const USING: [&str; 2] = [CORE_CAPABILITY, CAPABILITY];
 const PAGE: usize = 500;
 const MAX_LISTING_RESTARTS: usize = 3;
 const MAX_CHANGE_PAGES: usize = 10_000;
+/// How many times a sync uploads its changes when the server's cards
+/// changed since they synced.
+const MAX_UPLOADS: usize = 3;
+/// The most bytes of cards one ContactCard/set call carries.
+const SET_BYTES: usize = 4 * 1024 * 1024;
 
 /// The methods of one type of object, and the properties its gets ask for,
 /// all of them when `None`.
@@ -116,8 +127,7 @@ async fn sync_contacts(ctx: &SyncCtx, account_id: i64, c: &ConnectedClient) -> R
             .await;
     };
     let opened = remote.clone();
-    let state = ctx
-        .db
+    ctx.db
         .write(move |conn| repo::jmap_contacts::open(conn, account_id, &opened))
         .await?;
     let source = Source {
@@ -127,33 +137,87 @@ async fn sync_contacts(ctx: &SyncCtx, account_id: i64, c: &ConnectedClient) -> R
         remote: &remote,
         page: page_size(c),
     };
-    let (Some(book_state), Some(card_state)) = (state.book_state, state.card_state) else {
-        // The first sync, or one after a listing that didn't finish, lists
-        // everything.
-        let (changed, _) = source.store_books(source.list_books().await?, true).await?;
-        return Ok(source.list_cards().await? || changed);
-    };
-    // One request asks for the changes of both.
-    let mut calls = source.change_calls(&BOOKS, &book_state, 0);
-    calls.extend(source.change_calls(&CARDS, &card_state, 3));
-    let mut answers = source.calls(calls).await?.into_iter();
-    let books = read_changes(&BOOKS, &mut answers)?;
-    let cards = read_changes(&CARDS, &mut answers)?;
-    let (mut changed, widened) = match books {
-        Some(books) if !books.more => source.store_books(books, false).await?,
-        // Address books are few, so any doubt lists them again.
-        _ => source.store_books(source.list_books().await?, true).await?,
-    };
-    changed |= match cards {
-        // Cards of an address book the user subscribed to again were left
-        // out, and no change of cards tells of them.
-        Some(cards) if !widened => match source.follow_cards(card_state, cards).await? {
-            Some(changed) => changed,
-            None => source.list_cards().await?,
-        },
-        _ => source.list_cards().await?,
-    };
-    Ok(changed)
+    let mut changed = source.pull().await?;
+    let mut tried = HashSet::new();
+    for _ in 0..MAX_UPLOADS {
+        match source.push(&mut tried).await? {
+            Pushed::Nothing => return Ok(changed),
+            Pushed::Sent {
+                taken,
+                changed: recorded,
+            } => {
+                // The server may have stored the changes differently.
+                if taken {
+                    source.pull().await?;
+                }
+                return Ok(changed || taken || recorded);
+            }
+            // Changes that went up before are read back with the others.
+            Pushed::Outdated => {
+                source.pull().await?;
+                changed = true;
+            }
+        }
+    }
+    Err(CoreError::Jmap(
+        "ContactCard/set kept finding the cards changed; retrying later".into(),
+    ))
+}
+
+/// What uploading changes came to.
+enum Pushed {
+    /// No change was ready.
+    Nothing,
+    /// Changes went up: the server took some when `taken`, and how others
+    /// went `changed` the contacts.
+    Sent { taken: bool, changed: bool },
+    /// The server's cards changed since they synced, so the changes that
+    /// were to go next didn't.
+    Outdated,
+}
+
+/// A change going up in a ContactCard/set call.
+struct Sending {
+    upload: Upload,
+    kind: SendKind,
+}
+
+enum SendKind {
+    /// A new card, without its id.
+    Create(Map<String, Value>),
+    /// A patch of the card the change goes to.
+    Update {
+        base: Map<String, Value>,
+        patch: Map<String, Value>,
+    },
+    Destroy,
+}
+
+/// What became of a change, to record.
+enum Outcome {
+    Uploaded {
+        id: i64,
+        revision: i64,
+        remote_id: String,
+        card: Map<String, Value>,
+    },
+    Destroyed(i64),
+    /// The server no longer has the card the change goes to.
+    Gone(String),
+    Refused(i64, String),
+}
+
+/// How many changes one ContactCard/set call takes, and about how many
+/// bytes of cards: half of the largest request, up to a few MiB.
+fn set_limits(c: &ConnectedClient) -> (usize, usize) {
+    let session = c.client.session();
+    let core = session.core_capabilities();
+    (
+        core.map_or(PAGE, |core| core.max_objects_in_set())
+            .clamp(1, PAGE),
+        core.map_or(SET_BYTES, |core| core.max_size_request() / 2)
+            .clamp(64 * 1024, SET_BYTES),
+    )
 }
 
 /// Gets at most this many objects in one call.
@@ -177,6 +241,346 @@ struct Source<'a> {
 impl Source<'_> {
     async fn calls(&self, calls: Vec<(&str, Value)>) -> Result<Vec<Answer>> {
         self.c.calls(&USING, calls).await.map_err(client::map_error)
+    }
+
+    /// Brings the address books and cards up to date with the server.
+    /// Returns whether contacts changed.
+    async fn pull(&self) -> Result<bool> {
+        let account_id = self.account_id;
+        let state = self
+            .ctx
+            .db
+            .read(move |conn| repo::jmap_contacts::account(conn, account_id))
+            .await?
+            .ok_or_else(|| CoreError::Jmap("the account's contacts are no longer kept".into()))?;
+        let (Some(book_state), Some(card_state)) = (state.book_state, state.card_state) else {
+            // The first sync, or one after a listing that didn't finish,
+            // lists everything.
+            let (changed, _) = self.store_books(self.list_books().await?, true).await?;
+            return Ok(self.list_cards().await? || changed);
+        };
+        // One request asks for the changes of both.
+        let mut calls = self.change_calls(&BOOKS, &book_state, 0);
+        calls.extend(self.change_calls(&CARDS, &card_state, 3));
+        let mut answers = self.calls(calls).await?.into_iter();
+        let books = read_changes(&BOOKS, &mut answers)?;
+        let cards = read_changes(&CARDS, &mut answers)?;
+        let (mut changed, widened) = match books {
+            Some(books) if !books.more => self.store_books(books, false).await?,
+            // Address books are few, so any doubt lists them again.
+            _ => self.store_books(self.list_books().await?, true).await?,
+        };
+        changed |= match cards {
+            // Cards of an address book the user subscribed to again were
+            // left out, and no change of cards tells of them.
+            Some(cards) if !widened => match self.follow_cards(card_state, cards).await? {
+                Some(changed) => changed,
+                None => self.list_cards().await?,
+            },
+            _ => self.list_cards().await?,
+        };
+        Ok(changed)
+    }
+
+    /// Uploads the changes made on this device in ContactCard/set calls of
+    /// as many as the server takes at once. One that changes cards the
+    /// server has takes only while they are in the state they synced to
+    /// (RFC 8620 section 5.3). A change it refused goes again next time;
+    /// `tried` holds those this sync sent already.
+    async fn push(&self, tried: &mut HashSet<i64>) -> Result<Pushed> {
+        let account_id = self.account_id;
+        let state = self
+            .ctx
+            .db
+            .read(move |conn| repo::jmap_contacts::account(conn, account_id))
+            .await?
+            .and_then(|account| account.card_state);
+        let Some(mut state) = state else {
+            return Ok(Pushed::Nothing);
+        };
+        let (limit, budget) = set_limits(self.c);
+        let mut pushed = Pushed::Nothing;
+        loop {
+            let skipped = tried.iter().copied().collect::<Vec<_>>();
+            let (uploads, one_book) = self
+                .ctx
+                .db
+                .write(move |conn| {
+                    let tx = conn.transaction()?;
+                    let mut uploads = Vec::new();
+                    for upload in repo::jmap_contacts::pending_uploads(
+                        &tx, account_id, &skipped, limit, budget,
+                    )? {
+                        let book = match upload.remote_id {
+                            Some(_) => None,
+                            None => repo::jmap_contacts::creation_book(&tx, account_id, upload.id)?,
+                        };
+                        uploads.push((upload, book));
+                    }
+                    let one_book = repo::jmap_contacts::names_one_book(&tx, account_id)?;
+                    tx.commit()?;
+                    Ok((uploads, one_book))
+                })
+                .await?;
+            if uploads.is_empty() {
+                return Ok(pushed);
+            }
+            let mut outcomes = Vec::new();
+            let mut sending = Vec::new();
+            for (upload, book) in uploads {
+                tried.insert(upload.id);
+                // A new contact waits for an address book to take it.
+                if upload.remote_id.is_none() && book.is_none() {
+                    continue;
+                }
+                match sending_kind(&upload, book.as_deref(), one_book) {
+                    Ok(Some(kind)) => sending.push(Sending { upload, kind }),
+                    // The change reads as the card the server has.
+                    Ok(None) => outcomes.push(Outcome::Uploaded {
+                        id: upload.id,
+                        revision: upload.revision,
+                        remote_id: upload.remote_id.clone().unwrap_or_default(),
+                        card: upload
+                            .card
+                            .as_deref()
+                            .and_then(|card| serde_json::from_str(card).ok())
+                            .unwrap_or_default(),
+                    }),
+                    Err(error) => outcomes.push(Outcome::Refused(upload.id, error)),
+                }
+            }
+            let mut taken = false;
+            let mut duplicates = Vec::new();
+            if !sending.is_empty() {
+                let ids = sending
+                    .iter()
+                    .map(|sending| sending.upload.id)
+                    .collect::<Vec<_>>();
+                // New cards can't overwrite anything, so only changes of the
+                // server's cards wait for the state they synced to.
+                let guarded = sending
+                    .iter()
+                    .any(|sending| !matches!(sending.kind, SendKind::Create(_)));
+                let Some(answer) = self
+                    .set(&sending, guarded.then_some(state.as_str()))
+                    .await?
+                else {
+                    // Nothing went up, so all of it goes again.
+                    for id in ids {
+                        tried.remove(&id);
+                    }
+                    self.record(outcomes).await?;
+                    return Ok(Pushed::Outdated);
+                };
+                state = text(&answer, "newState", "ContactCard/set")?;
+                let mut again = Vec::new();
+                for sending in sending {
+                    match result(&answer, &sending) {
+                        Ok(server) => {
+                            taken = true;
+                            outcomes.push(taken_outcome(sending, server));
+                        }
+                        Err(error) => match retry(&sending, &error) {
+                            Retry::Adapted(kind) => again.push(Sending {
+                                upload: sending.upload,
+                                kind,
+                            }),
+                            Retry::Duplicate => duplicates.push((sending, error)),
+                            Retry::No => outcomes.push(refusal(&sending, &error)),
+                        },
+                    }
+                }
+                // Creations a server refused for members it doesn't take,
+                // such as Cyrus 3.12 for version 2.0, go once more without
+                // them. New cards can't overwrite anything, so this call
+                // needs no state.
+                if !again.is_empty()
+                    && let Some(answer) = self.set(&again, None).await?
+                {
+                    state = text(&answer, "newState", "ContactCard/set")?;
+                    for sending in again {
+                        match result(&answer, &sending) {
+                            Ok(server) => {
+                                taken = true;
+                                outcomes.push(taken_outcome(sending, server));
+                            }
+                            Err(error) if matches!(retry(&sending, &error), Retry::Duplicate) => {
+                                duplicates.push((sending, error));
+                            }
+                            Err(error) => outcomes.push(refusal(&sending, &error)),
+                        }
+                    }
+                }
+            }
+            let mut changed = self.record(outcomes).await?;
+            if !duplicates.is_empty() {
+                changed |= self.link_duplicates(duplicates).await?;
+            }
+            pushed = match pushed {
+                Pushed::Sent {
+                    taken: before,
+                    changed: was,
+                } => Pushed::Sent {
+                    taken: before || taken,
+                    changed: was || changed,
+                },
+                _ => Pushed::Sent { taken, changed },
+            };
+        }
+    }
+
+    /// Sends a ContactCard/set call of `sending`, in `state` when given.
+    /// Returns its answer, or `None` when the server's cards are in
+    /// another state.
+    async fn set(&self, sending: &[Sending], state: Option<&str>) -> Result<Option<Value>> {
+        let mut create = Map::new();
+        let mut update = Map::new();
+        let mut destroy = Vec::new();
+        for sending in sending {
+            match &sending.kind {
+                SendKind::Create(card) => {
+                    create.insert(creation_id(&sending.upload), Value::Object(card.clone()));
+                }
+                SendKind::Update { patch, .. } => {
+                    update.insert(remote_id(&sending.upload), Value::Object(patch.clone()));
+                }
+                SendKind::Destroy => destroy.push(Value::String(remote_id(&sending.upload))),
+            }
+        }
+        let mut arguments = json!({"accountId": self.remote});
+        if let Some(state) = state {
+            arguments["ifInState"] = state.into();
+        }
+        for (key, value) in [
+            ("create", Value::Object(create)),
+            ("update", Value::Object(update)),
+            ("destroy", Value::Array(destroy)),
+        ] {
+            if value.as_object().is_some_and(|map| !map.is_empty())
+                || value.as_array().is_some_and(|list| !list.is_empty())
+            {
+                arguments[key] = value;
+            }
+        }
+        match self
+            .calls(vec![("ContactCard/set", arguments)])
+            .await?
+            .remove(0)
+        {
+            Answer::Done(response) => Ok(Some(response)),
+            Answer::Failed { kind, .. } if kind == "stateMismatch" => Ok(None),
+            answer => Err(failure("ContactCard/set", answer)),
+        }
+    }
+
+    /// Links new contacts to the cards the server already has with their
+    /// UIDs, as when the answer to an earlier creation got lost. Returns
+    /// whether that changed the contacts.
+    async fn link_duplicates(&self, duplicates: Vec<(Sending, Value)>) -> Result<bool> {
+        let mut changed = false;
+        for chunk in duplicates.chunks(self.page) {
+            let conditions = chunk
+                .iter()
+                .filter_map(|(sending, _)| match &sending.kind {
+                    SendKind::Create(card) => Some(json!({"uid": card.get("uid")?})),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            let calls = vec![
+                (
+                    "ContactCard/query",
+                    json!({
+                        "accountId": self.remote,
+                        "filter": {"operator": "OR", "conditions": conditions},
+                    }),
+                ),
+                (
+                    CARDS.get,
+                    json!({
+                        "accountId": self.remote,
+                        "#ids": {"resultOf": "c0", "name": "ContactCard/query", "path": "/ids"},
+                    }),
+                ),
+            ];
+            // A server that can't look UIDs up leaves the new contacts
+            // refused.
+            let found = match self.calls(calls).await?.pop() {
+                Some(Answer::Done(response)) => list(response),
+                _ => Vec::new(),
+            };
+            changed |= self.apply(found, Vec::new(), None).await?;
+        }
+        // One the server keeps where the user doesn't see it stays apart.
+        let outcomes = duplicates
+            .iter()
+            .map(|(sending, error)| refusal(sending, error))
+            .collect::<Vec<_>>();
+        let account_id = self.account_id;
+        let refused = self
+            .ctx
+            .db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                let mut refused = false;
+                for outcome in outcomes {
+                    if let Outcome::Refused(id, reason) = outcome
+                        && repo::jmap_contacts::is_new(&tx, account_id, id)?
+                    {
+                        refused |= repo::jmap_contacts::refused(&tx, id, &reason)?;
+                    }
+                }
+                tx.commit()?;
+                Ok(refused)
+            })
+            .await?;
+        Ok(changed || refused)
+    }
+
+    /// Records what became of changes. Returns whether that changed the
+    /// contacts.
+    async fn record(&self, outcomes: Vec<Outcome>) -> Result<bool> {
+        if outcomes.is_empty() {
+            return Ok(false);
+        }
+        let account_id = self.account_id;
+        self.ctx
+            .db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                let mut changed = false;
+                for outcome in outcomes {
+                    changed |= match outcome {
+                        Outcome::Uploaded {
+                            id,
+                            revision,
+                            remote_id,
+                            card,
+                        } => {
+                            repo::jmap_contacts::uploaded(
+                                &tx,
+                                id,
+                                revision,
+                                &remote_id,
+                                &Value::Object(card).to_string(),
+                            )?;
+                            true
+                        }
+                        Outcome::Destroyed(id) => {
+                            repo::jmap_contacts::destroyed(&tx, id)?;
+                            true
+                        }
+                        Outcome::Gone(remote_id) => {
+                            repo::jmap_contacts::remove_card(&tx, account_id, &remote_id)?
+                        }
+                        Outcome::Refused(id, reason) => {
+                            repo::jmap_contacts::refused(&tx, id, &reason)?
+                        }
+                    };
+                }
+                tx.commit()?;
+                Ok(changed)
+            })
+            .await
     }
 
     /// A /changes call of `kind` since `since` and gets of what it created
@@ -378,7 +782,8 @@ impl Source<'_> {
 
     /// Stores cards the server sent and removes those it destroyed, and
     /// records `state` with them. A card no address book the user
-    /// subscribed to holds is removed too. Returns whether an entry changed.
+    /// subscribed to holds is removed too, unless a change of it waits to
+    /// upload. Returns whether an entry changed.
     async fn apply(
         &self,
         cards: Vec<Value>,
@@ -414,10 +819,12 @@ impl Source<'_> {
                 }
                 for (id, books, card, converted) in &cards {
                     // An address book this device doesn't know yet is new,
-                    // and the user's own new ones are subscribed to.
+                    // and the user's own new ones are subscribed to. A
+                    // change still goes to a card the user doesn't see.
                     let shown = books
                         .iter()
-                        .any(|book| subscribed.contains(book) || !known.contains(book));
+                        .any(|book| subscribed.contains(book) || !known.contains(book))
+                        || repo::jmap_contacts::has_change(&tx, account_id, id)?;
                     changed |= if shown {
                         repo::jmap_contacts::put_card(
                             &tx,
@@ -482,8 +889,7 @@ fn card_books(card: &Map<String, Value>) -> Vec<String> {
 
 /// The card as a vCard, or why it can't be one.
 fn convert(card: &Map<String, Value>) -> std::result::Result<Card, String> {
-    let document =
-        crate::jscontact::to_vcard(&local_card(card)).map_err(|error| error.to_string())?;
+    let document = jscontact::to_vcard(&local_card(card)).map_err(|error| error.to_string())?;
     Card::parse(document).map_err(|error| error.to_string())
 }
 
@@ -492,7 +898,7 @@ fn convert(card: &Map<String, Value>) -> std::result::Result<Card, String> {
 /// the server keeps as blobs, which aren't downloaded.
 fn local_card(card: &Map<String, Value>) -> Map<String, Value> {
     let mut card = card.clone();
-    for key in ["id", "addressBookIds", "addressBookId"] {
+    for key in changes::ACCOUNT_MEMBERS {
         card.remove(key);
     }
     if let Some(Value::Object(media)) = card.get_mut("media") {
@@ -508,6 +914,171 @@ fn local_card(card: &Map<String, Value>) -> Map<String, Value> {
         }
     }
     card
+}
+
+/// How a change goes up, or `None` when it changes nothing the server's
+/// card holds, or why it can't. A new card names its address book as the
+/// server reads it: Cyrus 3.12 in `addressBookId`, with version 1.0.
+fn sending_kind(
+    upload: &Upload,
+    book: Option<&str>,
+    one_book: bool,
+) -> std::result::Result<Option<SendKind>, String> {
+    if upload.deleted {
+        return Ok(Some(SendKind::Destroy));
+    }
+    let Some(base) = upload.card.as_deref() else {
+        let mut card = changes::creation(&upload.document).map_err(|error| error.to_string())?;
+        if let Some(book) = book {
+            card.insert("addressBookIds".into(), json!({ book: true }));
+        }
+        if one_book {
+            to_one_book(&mut card);
+        }
+        return Ok(Some(SendKind::Create(card)));
+    };
+    let base: Map<String, Value> = serde_json::from_str(base).map_err(|error| error.to_string())?;
+    let patch = changes::edits(&base, &upload.document).map_err(|error| error.to_string())?;
+    Ok((!patch.is_empty()).then_some(SendKind::Update { base, patch }))
+}
+
+/// Names a new card's address book as Cyrus 3.12 reads it.
+fn to_one_book(card: &mut Map<String, Value>) {
+    if let Some(Value::Object(books)) = card.remove("addressBookIds")
+        && let Some(book) = books.keys().next()
+    {
+        card.insert("addressBookId".into(), book.clone().into());
+    }
+    card.insert("version".into(), "1.0".into());
+}
+
+fn creation_id(upload: &Upload) -> String {
+    format!("n{}", upload.id)
+}
+
+fn remote_id(upload: &Upload) -> String {
+    upload.remote_id.clone().unwrap_or_default()
+}
+
+/// The result of a change in the answer to a ContactCard/set call: what
+/// the server set beyond the change, or its SetError, null when the answer
+/// leaves the change out.
+fn result(response: &Value, sending: &Sending) -> std::result::Result<Value, Value> {
+    let (done, failed, key) = match &sending.kind {
+        SendKind::Create(_) => ("created", "notCreated", creation_id(&sending.upload)),
+        SendKind::Update { .. } => ("updated", "notUpdated", remote_id(&sending.upload)),
+        SendKind::Destroy => ("destroyed", "notDestroyed", remote_id(&sending.upload)),
+    };
+    if let Some(error) = response[failed].get(&key) {
+        return Err(error.clone());
+    }
+    match &response[done] {
+        Value::Object(done) => done.get(&key).cloned().ok_or(Value::Null),
+        Value::Array(done) if done.iter().any(|id| id.as_str() == Some(key.as_str())) => {
+            Ok(Value::Null)
+        }
+        _ => Err(Value::Null),
+    }
+}
+
+/// What a change the server took makes of its card. A new card is what
+/// went up with what the server set (RFC 8620 section 5.3), and so is a
+/// patched one. Reading back what the server stored follows.
+fn taken_outcome(sending: Sending, server: Value) -> Outcome {
+    let Sending { upload, kind } = sending;
+    let set = match server {
+        Value::Object(set) => set,
+        _ => Map::new(),
+    };
+    let (remote_id, mut card) = match kind {
+        SendKind::Destroy => return Outcome::Destroyed(upload.id),
+        SendKind::Create(card) => {
+            let id = set.get("id").and_then(Value::as_str).map(str::to_owned);
+            match id {
+                Some(id) => (id, card),
+                // Without its id the card can't be told apart; it comes in
+                // with the next changes and links by its UID.
+                None => {
+                    return Outcome::Refused(
+                        upload.id,
+                        "the server created the contact without telling its id".into(),
+                    );
+                }
+            }
+        }
+        SendKind::Update { mut base, patch } => {
+            changes::apply(&mut base, &patch);
+            (remote_id(&upload), base)
+        }
+    };
+    card.extend(set);
+    Outcome::Uploaded {
+        id: upload.id,
+        revision: upload.revision,
+        remote_id,
+        card,
+    }
+}
+
+/// What to do about a change the server refused with SetError `error`.
+enum Retry {
+    /// Send it again so.
+    Adapted(SendKind),
+    /// A new card has a UID that a card of the server has already.
+    Duplicate,
+    No,
+}
+
+/// Whether a refused change goes again. A server may refuse a new card for
+/// a UID it has already (RFC 9610 section 3), or for members it doesn't
+/// take: Cyrus 3.12 version 2.0 (which it reads as `addressBookId` and
+/// version 1.0), and Stalwart the vCard conversion members at the top
+/// (RFC 9555 section 2.15), which then stay out.
+fn retry(sending: &Sending, error: &Value) -> Retry {
+    let SendKind::Create(card) = &sending.kind else {
+        return Retry::No;
+    };
+    if error["type"] != "invalidProperties" {
+        return Retry::No;
+    }
+    let properties = strings(&error["properties"]);
+    if properties.iter().any(|property| property == "uid") {
+        return Retry::Duplicate;
+    }
+    let adaptable = |property: &String| property == "version" || property.starts_with("vCard");
+    if properties.is_empty() || !properties.iter().all(adaptable) {
+        return Retry::No;
+    }
+    let mut card = card.clone();
+    for property in &properties {
+        if property == "version" {
+            to_one_book(&mut card);
+        } else {
+            card.remove(property);
+        }
+    }
+    Retry::Adapted(SendKind::Create(card))
+}
+
+/// What a refusal of a change shows: the server's description of its
+/// SetError, or else its type.
+fn refusal(sending: &Sending, error: &Value) -> Outcome {
+    let reason = error["description"]
+        .as_str()
+        .filter(|description| !description.trim().is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            error["type"]
+                .as_str()
+                .map(|kind| format!("the server refused the change ({kind})"))
+        })
+        .unwrap_or_else(|| "the server didn't answer for the change".into());
+    match (&sending.kind, error["type"].as_str()) {
+        // The server deleted the card the change goes to.
+        (SendKind::Update { .. }, Some("notFound")) => Outcome::Gone(remote_id(&sending.upload)),
+        (SendKind::Destroy, Some("notFound")) => Outcome::Destroyed(sending.upload.id),
+        _ => Outcome::Refused(sending.upload.id, reason),
+    }
 }
 
 fn book(value: &Value) -> Option<Book> {

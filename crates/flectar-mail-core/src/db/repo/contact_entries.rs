@@ -134,6 +134,9 @@ pub fn load_details(conn: &Connection, records: &mut [ContactRecord]) -> Result<
         read_only: bool,
         sync: ContactSync,
     }
+    // A JMAP card is read-only when no address book holding it takes
+    // changes, but a contact made here that the server has no card of yet
+    // is only on this device. A change the server refused stays editable.
     let mut states = conn
         .prepare(&format!(
             "SELECT e.id, e.revision, e.photo_hash, e.detached_unsynced,
@@ -144,11 +147,15 @@ pub fn load_details(conn: &Connection, records: &mut [ContactRecord]) -> Result<
                        FROM jmap_card_books l JOIN jmap_address_books jb ON jb.id = l.book_id
                        WHERE l.card_id = j.id)),
                     a.email,
-                    -- JMAP cards are read-only until edits upload.
-                    COALESCE(b.read_only, j.id IS NOT NULL), COALESCE(b.available, ja.available, 1),
-                    COALESCE(o.dirty, 0),
-                    o.conflict_vcard IS NOT NULL OR COALESCE(o.conflict_deleted, 0),
-                    COALESCE(o.last_error, j.last_error)
+                    COALESCE(b.read_only, j.remote_id IS NOT NULL AND NOT EXISTS (
+                      SELECT 1 FROM jmap_card_books l
+                      JOIN jmap_address_books jb ON jb.id = l.book_id
+                      WHERE l.card_id = j.id AND jb.may_write = 1)),
+                    COALESCE(b.available, ja.available, 1),
+                    COALESCE(o.dirty, j.dirty, 0),
+                    o.conflict_vcard IS NOT NULL OR COALESCE(o.conflict_deleted, 0)
+                      OR j.conflict_card IS NOT NULL OR COALESCE(j.conflict_deleted, 0),
+                    COALESCE(o.last_error, j.last_error), j.refused
              FROM contact_entries e
              LEFT JOIN carddav_objects o ON o.entry_id = e.id
              LEFT JOIN carddav_addressbooks b ON b.id = o.addressbook_id
@@ -161,6 +168,7 @@ pub fn load_details(conn: &Connection, records: &mut [ContactRecord]) -> Result<
             let synced: bool = row.get(4)?;
             let available: bool = row.get(8)?;
             let error: Option<String> = row.get(11)?;
+            let refused: Option<String> = row.get(12)?;
             let sync = if !synced {
                 if row.get(3)? {
                     ContactSync::Detached
@@ -171,7 +179,7 @@ pub fn load_details(conn: &Connection, records: &mut [ContactRecord]) -> Result<
                 ContactSync::Conflict
             } else if !available {
                 ContactSync::Unavailable
-            } else if let Some(error) = error.clone() {
+            } else if let Some(error) = error.clone().or(refused) {
                 ContactSync::Failed(error)
             } else if row.get(9)? {
                 ContactSync::Pending
@@ -239,7 +247,7 @@ pub fn load_details(conn: &Connection, records: &mut [ContactRecord]) -> Result<
 }
 
 /// Whether an edit leaves every field stored in the vCard unchanged.
-fn same_fields(current: &ContactRecord, edited: &ContactRecord) -> bool {
+pub(super) fn same_fields(current: &ContactRecord, edited: &ContactRecord) -> bool {
     let values = |values: &[ContactValue]| {
         values
             .iter()
@@ -390,13 +398,15 @@ pub fn save(conn: &Connection, record: &ContactRecord) -> Result<i64> {
              WHERE entry_id = ?1 AND deleted = 0",
             [id],
         )?;
+        conn.execute(
+            "UPDATE jmap_cards SET dirty = 1, revision = revision + 1, refused = NULL
+             WHERE entry_id = ?1 AND deleted = 0",
+            [id],
+        )?;
     }
     Ok(id)
 }
 
-/// Delete a saved contact, or forget a mail-derived suggestion. A synced
-/// contact stays hidden until the server confirms its deletion. Like an
-/// edit, deleting a saved contact must be based on its current revision.
 /// The saved contact an imported card is already: the one with its UID,
 /// else one with any of its email addresses.
 pub fn duplicate_of(conn: &Connection, card: &Card) -> Result<Option<i64>> {
@@ -513,6 +523,9 @@ pub fn export(conn: &Connection) -> Result<(String, usize)> {
     Ok((documents.concat(), count))
 }
 
+/// Delete a saved contact, or forget a mail-derived suggestion. A synced
+/// contact stays hidden until the server confirms its deletion. Like an
+/// edit, deleting a saved contact must be based on its current revision.
 pub fn delete(conn: &Connection, id: i64, revision: i64) -> Result<()> {
     if id < 0 {
         conn.execute("DELETE FROM contacts WHERE id = ?1", [-id])?;
@@ -536,9 +549,15 @@ pub fn delete(conn: &Connection, id: i64, revision: i64) -> Result<()> {
             "This address book is read-only or unavailable".into(),
         ));
     }
+    // A contact made here whose JMAP card the server hasn't created is
+    // only on this device.
     let pending = conn.execute(
         "UPDATE carddav_objects SET dirty = 1, deleted = 1, revision = revision + 1
          WHERE entry_id = ?1",
+        [id],
+    )? + conn.execute(
+        "UPDATE jmap_cards SET dirty = 1, deleted = 1, revision = revision + 1, refused = NULL
+         WHERE entry_id = ?1 AND remote_id IS NOT NULL",
         [id],
     )?;
     if pending == 0 {
