@@ -63,6 +63,17 @@ TLS, compression, null removal and crypto library patches, source checksum,
 and removal condition are documented in
 [`patches/jmap-client/README.md`](patches/jmap-client/README.md).
 
+## web_atoms
+
+html5ever, which reads HTML mail, takes its named character references from
+the locally patched `web_atoms` 0.3.0 crate, copyright © The html5ever Project
+Developers and used under its `MIT` option. It retains its license texts in
+[`crates/web_atoms/LICENSE-MIT`](crates/web_atoms/LICENSE-MIT) and
+[`crates/web_atoms/LICENSE-APACHE`](crates/web_atoms/LICENSE-APACHE). The
+upstream source is <https://github.com/servo/html5ever>. Its patch, source
+checksum, and removal condition are documented in
+[`patches/web_atoms/README.md`](patches/web_atoms/README.md).
+
 ## Blitz
 
 The locally patched `blitz-dom` and `blitz-paint` crates originate from the

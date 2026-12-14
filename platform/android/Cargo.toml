@@ -21,6 +21,7 @@ i-slint-backend-android-activity = { path = "../../crates/i-slint-backend-androi
 # jmap-client makes its own HTTP clients, which can't take the app's proxy and
 # TLS settings; see patches/jmap-client/README.md.
 jmap-client = { path = "../../crates/jmap-client" }
+web_atoms = { path = "../../crates/web_atoms" }
 
 [profile.release]
 opt-level = 3

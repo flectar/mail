@@ -7,11 +7,28 @@ use crate::{
 };
 use chrono::{Datelike, Local, NaiveDate, NaiveDateTime, TimeZone};
 use flectar_mail_core::calendar::editor::{EventEditorDetails, EventEditorPatch};
+use flectar_mail_core::models::Address;
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::{cell::RefCell, rc::Rc};
 
 const LEADS: [i64; 10] = [0, 5, 10, 15, 30, 60, 120, 1440, 2880, 10080];
 const WEEKDAYS: [&str; 7] = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"];
+
+/// The day the weekday boxes start on, as the calendar's weeks do: 0 for
+/// Monday.
+fn first_weekday(app: &AppWindow) -> usize {
+    usize::try_from(app.global::<crate::DateTimeFields>().get_first_weekday()).unwrap_or(0) % 7
+}
+
+/// The weekday boxes' model, from the first day of the week, for days kept
+/// from Monday.
+fn shown_weekdays(days: [bool; 7], first: usize) -> ModelRc<bool> {
+    ModelRc::new(VecModel::from(
+        (0..7)
+            .map(|shown| days[(shown + first) % 7])
+            .collect::<Vec<_>>(),
+    ))
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct RepeatForm {
@@ -132,8 +149,16 @@ impl RepeatForm {
         };
         form.index = index;
         form.interval = fields.get("INTERVAL").copied().unwrap_or("1").into();
-        if index == 2 && form.interval == "2" {
-            form.index = 4;
+        // Every weekday repeats every week and every two weeks every second
+        // one. The interval field, which neither shows, stays at 1 for them.
+        match (index, form.interval.parse::<u32>()) {
+            (3, Ok(1)) => {}
+            (2 | 3, Ok(2)) => {
+                form.index = 4;
+                form.interval = "1".into();
+            }
+            (3, _) => form.index = 2,
+            _ => {}
         }
         if let Some(count) = fields.get("COUNT") {
             form.end = 1;
@@ -164,6 +189,7 @@ impl RepeatForm {
 
     fn read(app: &AppWindow) -> Self {
         let ui = app.global::<CalendarEditorForm>();
+        let first = first_weekday(app);
         Self {
             index: ui.get_repeat_index(),
             interval: ui.get_interval().to_string(),
@@ -171,8 +197,10 @@ impl RepeatForm {
             count: ui.get_count().to_string(),
             until: ui.get_until().to_string(),
             custom: ui.get_custom_rule().to_string(),
-            weekdays: std::array::from_fn(|index| {
-                ui.get_weekdays().row_data(index).unwrap_or(false)
+            weekdays: std::array::from_fn(|day| {
+                ui.get_weekdays()
+                    .row_data((day + 7 - first) % 7)
+                    .unwrap_or(false)
             }),
             monthly_mode: ui.get_monthly_mode(),
             month_day: ui.get_month_day().to_string(),
@@ -190,17 +218,18 @@ impl RepeatForm {
                 .map_err(|_| "rule")?;
             return Ok(self.custom.clone());
         }
-        // "Every two weeks" is a preset, not a second multiplier on the
-        // interval field. Changing to Weekly exposes that same interval of 2.
-        let interval = if self.index == 4 {
-            2
-        } else {
-            self.interval
+        // Every weekday and every two weeks are presets, not multipliers on
+        // the interval field, which shows for neither.
+        let interval = match self.index {
+            3 => 1,
+            4 => 2,
+            _ => self
+                .interval
                 .trim()
                 .parse::<u32>()
                 .ok()
                 .filter(|n| (1..=10_000).contains(n))
-                .ok_or("interval")?
+                .ok_or("interval")?,
         };
         let mut rule = match self.index {
             1 => "FREQ=DAILY".to_owned(),
@@ -276,6 +305,45 @@ impl RepeatForm {
         }
         Ok(rule)
     }
+}
+
+/// The addresses in an attendees field, each once, as a recipient field
+/// reads them, or the first entry that isn't an email address.
+pub(crate) fn parse_attendees(field: &str) -> Result<Vec<Address>, String> {
+    let mut attendees: Vec<Address> = Vec::new();
+    for entry in crate::mail::recipient_entries(field) {
+        let address = crate::mail::parse_address(entry)
+            .ok()
+            .filter(|address| flectar_mail_core::carddav::vcard::usable_email(&address.email))
+            .ok_or_else(|| entry.to_owned())?;
+        if !attendees
+            .iter()
+            .any(|known| known.email.eq_ignore_ascii_case(&address.email))
+        {
+            attendees.push(address);
+        }
+    }
+    Ok(attendees)
+}
+
+/// People as an attendees field shows them, which [`parse_attendees`] reads
+/// back: "Name <address>", the name quoted when it has a separator.
+pub(crate) fn attendees_text(people: &[Address]) -> String {
+    people
+        .iter()
+        .map(|person| {
+            let name = person.name.as_deref().map(str::trim).unwrap_or_default();
+            if name.is_empty() || name.eq_ignore_ascii_case(&person.email) {
+                person.email.clone()
+            } else if name.contains([',', ';', '"', '<', '>', '\\']) {
+                let quoted = name.replace('\\', "\\\\").replace('"', "\\\"");
+                format!("\"{quoted}\" <{}>", person.email)
+            } else {
+                format!("{name} <{}>", person.email)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Rendered HTML may normalize paragraph spacing, CRLF and non-breaking
@@ -364,8 +432,16 @@ pub(crate) struct CalendarForm {
     floating: bool,
     opened_reminders: Vec<i64>,
     reminders: Vec<i64>,
+    // The reminder rows and their choices, changed in place, so a row being
+    // changed keeps its controls and their keyboard focus.
+    reminder_rows: Rc<VecModel<i32>>,
+    reminder_labels: Rc<VecModel<slint::SharedString>>,
     choices: Vec<i64>,
     creating: bool,
+    opened_attendees: String,
+    // The message a new event was made from, as its `mid:` address, which
+    // the event keeps.
+    link: Option<String>,
 }
 
 impl CalendarForm {
@@ -408,7 +484,7 @@ impl CalendarForm {
         ui.set_count(repeat.count.into());
         ui.set_end_index(repeat.end);
         ui.set_until(repeat.until.into());
-        ui.set_weekdays(ModelRc::new(VecModel::from(repeat.weekdays.to_vec())));
+        ui.set_weekdays(shown_weekdays(repeat.weekdays, first_weekday(app)));
         ui.set_monthly_mode(repeat.monthly_mode);
         ui.set_month_day(repeat.month_day.into());
         ui.set_month_ordinal(repeat.month_ordinal);
@@ -434,6 +510,12 @@ impl CalendarForm {
             },
         );
         ui.set_categories_error("".into());
+        ui.set_attendees("".into());
+        ui.set_attendees_error("".into());
+        ui.set_inviting(false);
+        ui.set_attendee_suggestions(ModelRc::default());
+        self.opened_attendees.clear();
+        self.link = None;
         ui.set_other_reminders(other_reminders);
         self.opened_repeat = Some(RepeatForm::read(app));
         let times =
@@ -447,6 +529,40 @@ impl CalendarForm {
             .get_current_index();
         self.apply_reminders(app);
         self.apply(app);
+    }
+
+    /// A new event from a message (#260): the people it invites, as the
+    /// attendees field shows them, and the message's `mid:` address, which
+    /// the event keeps. The editor opened with them.
+    pub(crate) fn invite(&mut self, app: &AppWindow, attendees: &str, link: Option<String>) {
+        let ui = app.global::<CalendarEditorForm>();
+        ui.set_attendees(attendees.into());
+        ui.set_inviting(!attendees.trim().is_empty());
+        self.opened_attendees = attendees.to_owned();
+        self.link = link;
+    }
+
+    /// The message a new event was made from, as its `mid:` address.
+    pub(crate) fn link(&self) -> Option<String> {
+        self.link.clone()
+    }
+
+    /// Whom a new event invites, from the attendees field: nobody from an
+    /// event only on this device, whose editor has no such field. Anything
+    /// there that isn't an email address shows under the field, and the
+    /// event isn't saved.
+    pub(crate) fn attendees(&self, app: &AppWindow) -> Result<Vec<Address>, ()> {
+        let ui = app.global::<CalendarEditorForm>();
+        ui.set_attendees_error("".into());
+        if !self.creating || app.global::<crate::CalendarEditorCalendars>().get_local() {
+            return Ok(Vec::new());
+        }
+        parse_attendees(&ui.get_attendees()).map_err(|entry| {
+            ui.set_attendees_error(crate::ui_message::translated(
+                app,
+                &crate::UiMessage::detail("“{}” is not an email address.", entry),
+            ));
+        })
     }
 
     pub(crate) fn defaults(app: &AppWindow) -> Vec<i64> {
@@ -491,7 +607,7 @@ impl CalendarForm {
             ui.set_categories_error(error.clone());
             return Err(error.to_string());
         }
-        if self.reminders != self.opened_reminders
+        if self.reminders_changed()
             && self.reminders.len() > ui.get_most_reminders().max(0) as usize
         {
             let error = ui.invoke_validation_error("reminder-limit".into());
@@ -580,7 +696,7 @@ impl CalendarForm {
             categories: (categories != self.opened_categories).then_some(parsed_categories),
             html,
             rrule,
-            reminders: (self.reminders != self.opened_reminders).then(|| self.reminders.clone()),
+            reminders: self.reminders_changed().then(|| self.sorted_reminders()),
         })
     }
 
@@ -601,8 +717,9 @@ impl CalendarForm {
                 .get_current_index()
                 == self.opened_calendar
             && ui.get_categories().as_str() == self.opened_categories
-            && self.reminders == self.opened_reminders
+            && !self.reminders_changed()
             && ui.get_custom_reminder().trim().is_empty()
+            && ui.get_attendees().trim() == self.opened_attendees.trim()
             && !self.description_changed()
             && self
                 .opened_repeat
@@ -610,8 +727,22 @@ impl CalendarForm {
                 .is_none_or(|opened| *opened == RepeatForm::read(app))
     }
 
+    /// The reminders in order. Their rows keep the order they're changed in.
+    fn sorted_reminders(&self) -> Vec<i64> {
+        let mut reminders = self.reminders.clone();
+        reminders.sort_unstable();
+        reminders
+    }
+
+    fn reminders_changed(&self) -> bool {
+        self.sorted_reminders() != self.opened_reminders
+    }
+
     pub(crate) fn changed_description(&self) -> Option<String> {
-        self.description_changed().then(|| {
+        // A new event keeps the description it opened with, as one made
+        // from a message has, even unchanged.
+        let opened_with_one = self.creating && !self.opened_text.trim().is_empty();
+        (self.description_changed() || opened_with_one).then(|| {
             self.document.body_html().map_or_else(
                 || self.document.plain_text(),
                 |html| {
@@ -714,14 +845,30 @@ impl CalendarForm {
             .iter()
             .filter_map(|m| self.choices.iter().position(|v| v == m).map(|i| i as i32))
             .collect::<Vec<_>>();
-        let ui = app.global::<CalendarEditorForm>();
-        ui.set_reminder_choices(ModelRc::new(VecModel::from(labels)));
-        ui.set_reminders(ModelRc::new(VecModel::from(chosen)));
+        if self.reminder_labels.iter().ne(labels.iter().cloned()) {
+            self.reminder_labels.set_vec(labels);
+        }
+        for (row, choice) in chosen.iter().enumerate() {
+            match self.reminder_rows.row_data(row) {
+                Some(shown) if shown == *choice => {}
+                Some(_) => self.reminder_rows.set_row_data(row, *choice),
+                None => self.reminder_rows.push(*choice),
+            }
+        }
+        while self.reminder_rows.row_count() > chosen.len() {
+            self.reminder_rows.remove(chosen.len());
+        }
     }
 }
 
 pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
     let state = Rc::new(RefCell::new(CalendarForm::default()));
+    {
+        let form = state.borrow();
+        let ui = app.global::<CalendarEditorForm>();
+        ui.set_reminder_choices(ModelRc::from(form.reminder_labels.clone()));
+        ui.set_reminders(ModelRc::from(form.reminder_rows.clone()));
+    }
     let weak = app.as_weak();
     let kept = state.clone();
     app.global::<CalendarEditorForm>()
@@ -729,7 +876,7 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
             if let Some(app) = weak.upgrade()
                 && let Ok(mut state) = kept.try_borrow_mut()
                 && state.creating
-                && state.reminders == state.opened_reminders
+                && !state.reminders_changed()
             {
                 state.reminders = CalendarForm::defaults(&app);
                 state.opened_reminders = state.reminders.clone();
@@ -743,7 +890,7 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
                 let ui = app.global::<CalendarEditorForm>();
                 if !ui.get_repeat_days_changed() {
                     let defaults = RepeatForm::from_rule(None, &date);
-                    ui.set_weekdays(ModelRc::new(VecModel::from(defaults.weekdays.to_vec())));
+                    ui.set_weekdays(shown_weekdays(defaults.weekdays, first_weekday(&app)));
                     ui.set_month_day(defaults.month_day.into());
                     ui.set_month_ordinal(defaults.month_ordinal);
                     ui.set_month_weekday(defaults.month_weekday);
@@ -932,12 +1079,18 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
                 let mut state = kept.borrow_mut();
                 if let (Ok(row), Ok(index)) = (usize::try_from(row), usize::try_from(index))
                     && let Some(value) = state.choices.get(index).copied()
-                    && let Some(chosen) = state.reminders.get_mut(row)
+                    && row < state.reminders.len()
                 {
-                    *chosen = value;
+                    state.reminders[row] = value;
+                    // The same reminder twice is one. The other row goes, so
+                    // the one just changed keeps its place and focus.
+                    if let Some(other) = (0..state.reminders.len())
+                        .find(|&i| i != row && state.reminders[i] == value)
+                    {
+                        state.reminders.remove(other);
+                        state.reminder_rows.remove(other);
+                    }
                 }
-                state.reminders.sort_unstable();
-                state.reminders.dedup();
                 app.global::<CalendarEditorForm>()
                     .set_reminder_error("".into());
                 state.apply_reminders(&app);
@@ -985,6 +1138,15 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
             .is_some_and(|app| kept.try_borrow().is_ok_and(|state| state.unchanged(&app)))
     });
     let weak = app.as_weak();
+    let kept = state.clone();
+    app.global::<CalendarEditorForm>()
+        .on_check_attendees(move || {
+            weak.upgrade().is_some_and(|app| {
+                kept.try_borrow()
+                    .is_ok_and(|state| state.attendees(&app).is_ok())
+            })
+        });
+    let weak = app.as_weak();
     app.global::<CalendarEditorForm>()
         .on_select_category(move |category| {
             if let Some(app) = weak.upgrade() {
@@ -1017,6 +1179,61 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn person(name: Option<&str>, email: &str) -> Address {
+        Address {
+            name: name.map(str::to_owned),
+            email: email.to_owned(),
+        }
+    }
+
+    #[test]
+    fn an_attendees_field_reads_back_the_people_it_shows() {
+        let people = [
+            person(Some("Ana Pérez"), "ana@example.com"),
+            person(Some(r#"Doe, "JJ" Jane"#), "jane@example.org"),
+            person(Some(r"Sales\EMEA"), "sales@example.net"),
+            person(None, "team@example.net"),
+            // A name that only repeats the address isn't shown.
+            person(Some("bob@example.com"), "bob@example.com"),
+        ];
+        let text = attendees_text(&people);
+        assert_eq!(
+            text,
+            r#"Ana Pérez <ana@example.com>, "Doe, \"JJ\" Jane" <jane@example.org>, "Sales\\EMEA" <sales@example.net>, team@example.net, bob@example.com"#
+        );
+        let mut expected = people.to_vec();
+        expected[4].name = None;
+        assert_eq!(parse_attendees(&text), Ok(expected));
+    }
+
+    #[test]
+    fn an_attendees_field_takes_each_address_once_or_names_what_is_not_one() {
+        let emails = |field: &str| {
+            parse_attendees(field).map(|people| {
+                people
+                    .into_iter()
+                    .map(|person| person.email)
+                    .collect::<Vec<_>>()
+            })
+        };
+        // Commas, semicolons and new lines separate, as in a recipient field.
+        assert_eq!(
+            emails("ana@example.com; ANA@example.com\nteam@example.net, "),
+            Ok(vec![
+                "ana@example.com".to_owned(),
+                "team@example.net".to_owned()
+            ])
+        );
+        assert_eq!(emails(" , "), Ok(Vec::new()));
+        assert_eq!(emails("ana@example.com, Ana, jane@"), Err("Ana".to_owned()));
+        assert_eq!(emails("jane@"), Err("jane@".to_owned()));
+        assert_eq!(
+            emails("ana maria@example.com"),
+            Err("ana maria@example.com".to_owned())
+        );
+    }
+
     #[test]
     fn recurrence_controls_build_valid_rules_without_discarding_custom_ones() {
         let mut form = RepeatForm {
@@ -1084,6 +1301,41 @@ mod tests {
         let raw = "FREQ=YEARLY;BYMONTH=3;BYMONTHDAY=10";
         assert_eq!(RepeatForm::from_rule(Some(raw), "2026-12-10").index, 7);
         assert_eq!(RepeatForm::from_rule(Some(raw), "2026-12-10").custom, raw);
+    }
+
+    #[test]
+    fn every_weekday_and_every_two_weeks_keep_their_own_interval() {
+        let open = |rule| RepeatForm::from_rule(Some(rule), "2026-12-10");
+        let every = open("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR");
+        assert_eq!((every.index, every.interval.as_str()), (3, "1"));
+        let mut second = open("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;INTERVAL=2");
+        assert_eq!((second.index, second.interval.as_str()), (4, "1"));
+        assert_eq!(
+            second.rule(false).unwrap(),
+            "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;INTERVAL=2"
+        );
+        let third = open("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;INTERVAL=3");
+        assert_eq!((third.index, third.interval.as_str()), (2, "3"));
+        assert_eq!(
+            third.rule(false).unwrap(),
+            "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;INTERVAL=3"
+        );
+        // The interval field shows for neither preset, so it can't change them.
+        second.interval = "5".into();
+        assert_eq!(
+            second.rule(false).unwrap(),
+            "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;INTERVAL=2"
+        );
+        second.index = 3;
+        assert_eq!(
+            second.rule(false).unwrap(),
+            "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR"
+        );
+        assert_eq!(
+            open("FREQ=WEEKLY;INTERVAL=2").interval,
+            "1",
+            "another pattern doesn't start from the preset's 2"
+        );
     }
 
     #[test]
@@ -1345,6 +1597,37 @@ mod tests {
             && y + height <= outer_y + outer_height + 1.
     }
 
+    // Whether the form's viewport shows all of the check box called `label`,
+    // as clicking its middle needs. It is found even while clipped away.
+    fn check_box_in_view(app: &AppWindow, label: &str) -> bool {
+        use i_slint_core::{
+            accessibility::AccessibleStringProperty, item_tree::ItemRc, window::WindowInner,
+        };
+        use std::ops::ControlFlow;
+        let inner = WindowInner::from_pub(app.window());
+        let check_box = ItemRc::new_root(inner.component()).visit_descendants(|item| {
+            if item
+                .accessible_string_property(AccessibleStringProperty::Label)
+                .as_deref()
+                == Some(label)
+                && item
+                    .accessible_string_property(AccessibleStringProperty::Checked)
+                    .is_some()
+            {
+                ControlFlow::Break(item.clone())
+            } else {
+                ControlFlow::Continue(())
+            }
+        });
+        let Some(check_box) = check_box else {
+            return false;
+        };
+        let (_, outer) = description_scroll_surfaces(app);
+        let [_, y, _, height] = screen_bounds(&check_box);
+        let [_, outer_y, _, outer_height] = screen_bounds(&outer);
+        check_box.is_visible() && y >= outer_y - 1. && y + height <= outer_y + outer_height + 1.
+    }
+
     fn scroll_diagnostics(app: &AppWindow) -> String {
         use i_slint_core::{accessibility::AccessibleStringProperty, window::WindowInner};
         let (description, outer) = description_scroll_surfaces(app);
@@ -1418,6 +1701,84 @@ mod tests {
             "{context} {width}x{height}: expected native description text pixels, found {ink}: {}",
             scroll_diagnostics(app)
         );
+    }
+
+    #[test]
+    fn a_changed_reminder_keeps_its_row_in_the_same_model() {
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+        let app = AppWindow::new().unwrap();
+        crate::date_fields_ui::install(&app, crate::date_format::current);
+        app.global::<crate::CalendarEditorTimes>()
+            .set_start_date("2026-12-10".into());
+        let form = install(&app);
+        form.borrow_mut().open(
+            &app,
+            EventEditorDetails::default(),
+            "",
+            vec![15, 60],
+            false,
+            false,
+        );
+        let ui = app.global::<CalendarEditorForm>();
+        let rows = ui.get_reminders();
+        let shown = || rows.iter().collect::<Vec<_>>();
+        let choice = |minutes: i64| LEADS.iter().position(|m| *m == minutes).unwrap() as i32;
+        ui.invoke_change_reminder(0, choice(1440));
+        assert_eq!(shown(), [choice(1440), choice(60)]);
+        assert_eq!(
+            form.borrow().patch(&app).unwrap().reminders,
+            Some(vec![60, 1440])
+        );
+        ui.invoke_change_reminder(1, choice(15));
+        ui.invoke_change_reminder(0, choice(60));
+        assert_eq!(shown(), [choice(60), choice(15)]);
+        assert!(
+            form.borrow().patch(&app).unwrap().reminders.is_none(),
+            "the reminders it opened with, in another order, are no change"
+        );
+        ui.invoke_change_reminder(1, choice(60));
+        assert_eq!(shown(), [choice(60)], "the same reminder twice is one");
+    }
+
+    #[test]
+    fn weekday_boxes_start_on_the_first_day_of_the_week() {
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+        let app = AppWindow::new().unwrap();
+        crate::date_fields_ui::install(&app, crate::date_format::current);
+        app.global::<crate::DateTimeFields>().set_first_weekday(6);
+        app.global::<crate::CalendarEditorTimes>()
+            .set_start_date("2026-12-10".into());
+        let form = install(&app);
+        form.borrow_mut().open(
+            &app,
+            EventEditorDetails {
+                rrule: Some("FREQ=WEEKLY;BYDAY=MO,WE".into()),
+                ..Default::default()
+            },
+            "",
+            Vec::new(),
+            false,
+            false,
+        );
+        let ui = app.global::<CalendarEditorForm>();
+        let weekdays = || ui.get_weekdays().iter().collect::<Vec<_>>();
+        assert_eq!(
+            weekdays(),
+            [false, true, false, true, false, false, false],
+            "the boxes start on Sunday, as the calendar's weeks do"
+        );
+        ui.get_weekdays().set_row_data(0, true);
+        assert_eq!(
+            form.borrow().patch(&app).unwrap().rrule.as_deref(),
+            Some("FREQ=WEEKLY;BYDAY=MO,WE,SU")
+        );
+        ui.set_repeat_days_changed(false);
+        ui.invoke_start_date_changed("2026-12-13".into());
+        assert_eq!(weekdays(), [true, false, false, false, false, false, false]);
     }
 
     #[test]
@@ -1774,6 +2135,18 @@ mod tests {
                 })
                 .unwrap()
         };
+        // A new event's attendees field puts the weekdays below the fold.
+        for _ in 0..12 {
+            if check_box_in_view(&app, "Fri") {
+                break;
+            }
+            scroll_outer(-120., 1320, 1000);
+        }
+        assert!(
+            check_box_in_view(&app, "Fri"),
+            "wheel scrolling reaches the weekdays: {}",
+            scroll_diagnostics(&app)
+        );
         assert_eq!(checked("Thu"), "true");
         click_action(&app, "Fri");
         assert_eq!(checked("Fri"), "true");
@@ -1879,6 +2252,7 @@ mod tests {
                         ends_at: instant(times.get_end_date(), times.get_end_minutes()),
                         all_day: times.get_all_day(),
                         attendees: vec![],
+                        url: None,
                     },
                     patch,
                 ))

@@ -1892,7 +1892,21 @@ pub async fn status_for_account(db: &Db, account_id: i64) -> Result<SyncStatus> 
             .ok_or_else(|| CoreError::NotFound(format!("account {account_id}")))?;
         let cutoff = repo::accounts::get_config(conn, account_id)?
             .and_then(|config| config.settings.mail_history.cutoff_ms_at(now_ms()));
-        let content = repo::messages::content_progress_since(conn, account_id, cutoff)?;
+        // Mail waits for its text under an IMAP UID or a Gmail id, so only
+        // those accounts hold any. For the others the count read all their
+        // mail to find none, whenever SQLite did not expect that.
+        let content = match account.mail_protocol {
+            MailProtocol::Gmail | MailProtocol::Imap => {
+                repo::messages::content_progress_since(conn, account_id, cutoff)?
+            }
+            MailProtocol::Jmap | MailProtocol::Pop3 | MailProtocol::Local => {
+                repo::messages::ContentProgress {
+                    done: 0,
+                    total: 0,
+                    failed: 0,
+                }
+            }
+        };
         let gmail = account.mail_protocol == MailProtocol::Gmail;
         let (header_done, header_total): (i64, i64) = match account.mail_protocol {
             MailProtocol::Gmail => conn.query_row(
@@ -4190,6 +4204,15 @@ fn fetch_receipt_whole(plan: &crate::mime::MimePlan) -> bool {
     plan.carries_disposition_report() && plan.encoded_size() <= WHOLE_RECEIPT_LIMIT
 }
 
+/// A message larger than this app keeps, which it neither fetches whole nor
+/// caches.
+fn too_large_error() -> CoreError {
+    CoreError::Imap(format!(
+        "message exceeds the {} MiB local safety limit",
+        crate::MAX_CACHED_MESSAGE_BYTES / (1024 * 1024)
+    ))
+}
+
 fn can_persist_selective_content(
     row: &CurrentBodyRow,
     guard: SelectivePersistGuard,
@@ -4517,6 +4540,49 @@ mod content_batch_tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[tokio::test]
+    async fn mail_waits_for_its_text_only_under_a_protocol_that_fetches_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("mail.db")).unwrap();
+        db.write(|conn| {
+            testutil::seed_account(conn);
+            testutil::seed_message(conn, "sender@test.dev", "Waiting", false);
+            // Inside the account's mail history, where the count ends.
+            conn.execute("UPDATE messages SET date = ?1", [now_ms()])?;
+            conn.execute("UPDATE folders SET backfill_done = 1", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let waiting = |status: SyncStatus| {
+            status
+                .background
+                .map(|progress| (progress.phase, progress.done, progress.total))
+        };
+        assert_eq!(
+            waiting(status_for_account(&db, 1).await.unwrap()),
+            Some(("content".to_string(), 0, 1))
+        );
+
+        // The account moves to JMAP: its mail loses the UIDs and waits to be
+        // matched with the server's copies, not for its text. The count the
+        // status leaves out for such an account finds nothing.
+        let left_out = db
+            .write(|conn| {
+                conn.execute(
+                    "UPDATE accounts SET mail_protocol = 'jmap' WHERE id = 1",
+                    [],
+                )?;
+                conn.execute("UPDATE folders SET jmap_id = 'mailbox-a'", [])?;
+                repo::messages::await_relink(conn, 1, None)?;
+                repo::messages::content_progress_since(conn, 1, None)
+            })
+            .await
+            .unwrap();
+        assert_eq!((left_out.done, left_out.total, left_out.failed), (0, 0, 0));
+        assert_eq!(waiting(status_for_account(&db, 1).await.unwrap()), None);
     }
 
     #[tokio::test]
@@ -5782,6 +5848,13 @@ async fn fetch_full_open_fallback(
             "message remote location changed before full content fetch".into(),
         ));
     }
+    let size = ctx
+        .db
+        .read(move |conn| Ok(repo::messages::get_row(conn, message_id)?.and_then(|row| row.size)))
+        .await?;
+    if size.is_some_and(imap::too_large_to_fetch) {
+        return Err(too_large_error());
+    }
     let Some(raw) = imap::fetch_full(session, uid).await? else {
         return Err(CoreError::NotFound(format!("remote message UID {uid}")));
     };
@@ -5896,6 +5969,10 @@ async fn persist_body(
     uid: u32,
     raw: &[u8],
 ) -> Result<bool> {
+    // A server can send more than the size it gave for the message.
+    if raw.len() > crate::MAX_CACHED_MESSAGE_BYTES {
+        return Err(too_large_error());
+    }
     let folder_id = guard.folder_id();
     if !remote_location_is_current(ctx, message_id, folder_id, i64::from(uid)).await? {
         return Ok(false);

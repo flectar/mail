@@ -203,6 +203,10 @@ fn imap_part<Tz: TimeZone>(
             // LARGER is "more than": at least `size` is more than one less.
             Filter::Larger(size) => Part::Some(format!("LARGER {}", size.saturating_sub(1).max(0))),
             Filter::Smaller(size) => Part::Some(format!("SMALLER {size}")),
+            Filter::MessageId(id) => Part::Some(format!(
+                "HEADER Message-ID {}",
+                imap_string(&format!("<{id}>"), utf8)
+            )),
             // Every folder is every message, which a search of every folder finds.
             Filter::Anywhere => Part::All,
             Filter::In(_) | Filter::HasAttachment | Filter::Filename(_) => {
@@ -302,6 +306,9 @@ fn jmap_part(expr: &Expr, mailboxes: &HashMap<&str, String>, widening: bool) -> 
             Filter::After(at) => condition(Condition::after(at.div_euclid(1000))),
             Filter::Larger(bytes) => condition(Condition::min_size(size(*bytes))),
             Filter::Smaller(bytes) => condition(Condition::max_size(size(*bytes))),
+            Filter::MessageId(id) => {
+                condition(Condition::header("Message-ID", Some(format!("<{id}>"))))
+            }
             Filter::Filename(_) => Part::unsearchable(widening),
         },
         Expr::Not(inner) => {
@@ -374,6 +381,7 @@ fn gmail_part(expr: &Expr, nested: bool) -> String {
             Filter::Larger(size) => format!("larger:{size}"),
             Filter::Smaller(size) => format!("smaller:{size}"),
             Filter::Filename(name) => format!("filename:{}", gmail_word(name)),
+            Filter::MessageId(id) => format!("rfc822msgid:{}", gmail_word(id)),
         },
         // Groups come back in parentheses when nested.
         Expr::Not(inner) => format!("-{}", gmail_part(inner, true)),
@@ -582,6 +590,22 @@ mod tests {
         assert_eq!(
             gmail(&tree("in:anywhere is:starred")),
             "in:anywhere is:starred"
+        );
+    }
+
+    #[test]
+    fn a_message_id_names_its_message_on_every_server() {
+        assert_eq!(
+            criteria("rfc822msgid:<CAF=x+y@mail.example.com>"),
+            "HEADER Message-ID \"<CAF=x+y@mail.example.com>\""
+        );
+        assert_eq!(
+            jmap_json("in:anywhere rfc822msgid:abc.123@example.com", &mailboxes()),
+            Some(json!({"header": ["Message-ID", "<abc.123@example.com>"]}))
+        );
+        assert_eq!(
+            gmail(&tree("rfc822msgid:abc.123@example.com in:anywhere")),
+            "rfc822msgid:abc.123@example.com in:anywhere"
         );
     }
 }

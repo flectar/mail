@@ -66,6 +66,7 @@ async fn made_here(core: &Core, uid: &str, start: i64, guests: &[&str]) -> i64 {
                 Some("Room 4"),
                 None,
                 Some("https://meet.example/j/1"),
+                None,
                 "me@test.dev",
                 &guests,
                 start,

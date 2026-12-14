@@ -110,6 +110,9 @@ export component SelectableText {
             selection-background-color: AppTheme.accent;
             selection-foreground-color: white;
             accessible-label: root.accessible-text;
+            // Slint would take this from `enabled`, which compact layouts
+            // turn off, and screen readers would call the text unavailable.
+            accessible-enabled: true;
             opacity: root.elided ? 0 : 1;
         }
 

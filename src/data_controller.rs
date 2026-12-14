@@ -1928,6 +1928,19 @@ mod tests {
         slint::platform::update_timers_and_animations();
         calls.borrow_mut().clear();
 
+        // A Storage page kept from the last run waits for the store.
+        app.set_settings_tab("Data".into());
+        app.invoke_open_settings();
+        slint::platform::update_timers_and_animations();
+        assert!(calls.borrow().is_empty());
+        app.set_startup_ready(true);
+        slint::platform::update_timers_and_animations();
+        assert_eq!(*calls.borrow(), ["load"]);
+        app.invoke_close_settings();
+        app.set_settings_tab("General".into());
+        slint::platform::update_timers_and_animations();
+        calls.borrow_mut().clear();
+
         app.invoke_open_settings();
         slint::platform::update_timers_and_animations();
         assert!(calls.borrow().is_empty());

@@ -739,6 +739,7 @@ fn connect(windows: &Rc<Windows>, app: &AppWindow, reader: &Rc<WindowReader>) {
     crate::block_sender::attach(&host);
     crate::message_source::attach(&host);
     crate::mail_rules::attach(&host);
+    crate::event_from_message::attach(&host);
     crate::attachment_controller::register(
         &host,
         &windows.state,
