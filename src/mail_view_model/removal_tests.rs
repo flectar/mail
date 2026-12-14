@@ -212,17 +212,16 @@ fn background_removal_keeps_the_reader_and_visible_selection_in_sync() {
             ..Default::default()
         },
         Case {
-            // The next refresh looks for it. It needs the mail workers this
-            // test runs without.
-            name: "a refresh begun before the message opened keeps it for the next",
+            // A refresh that looks for it follows. It needs the mail workers
+            // this test runs without, so the list and reader stay as they
+            // were.
+            name: "a refresh begun before the message opened waits for one that looks",
             old: (1..=PAGE_SIZE as i32).collect(),
             refreshed: (101..=300).collect(),
             opened: Some(20),
             expected: Some(20),
             paginated: true,
-            replaced: true,
-            apart: true,
-            listed: (101..=300).chain([20]).collect(),
+            listed: (1..=PAGE_SIZE as i32).collect(),
             ..Default::default()
         },
         Case {
@@ -240,16 +239,14 @@ fn background_removal_keeps_the_reader_and_visible_selection_in_sync() {
             ..Default::default()
         },
         Case {
-            name: "a search begun before the message opened keeps it for the next",
+            name: "a search begun before the message opened waits for one that looks",
             old: (1..=PAGE_SIZE as i32).collect(),
             refreshed: (101..=300).collect(),
             opened: Some(20),
             expected: Some(20),
             paginated: true,
-            replaced: true,
-            apart: true,
             searching: true,
-            listed: (101..=300).chain([20]).collect(),
+            listed: (1..=PAGE_SIZE as i32).collect(),
             ..Default::default()
         },
         Case {

@@ -297,7 +297,7 @@ fn much_new_mail_keeps_the_open_conversation() {
     assert_eq!(open(), (Some(20), Some(20), false));
 
     // A refresh that began before a conversation was opened did not look
-    // for it; the next one does.
+    // for it, so the list waits for one that does.
     mail_view_model::select_message(&app, &state, runtime.handle(), 1600).unwrap();
     assert_eq!(open(), (Some(1600), Some(1600), false));
     assert!(on_its_own().is_empty());
@@ -307,7 +307,7 @@ fn much_new_mail_keeps_the_open_conversation() {
         .unwrap();
     assert!(page.open_row.is_none());
     mail_view_model::apply_background_mail_page(&app, &state, runtime.handle(), page, &[]);
-    assert_eq!(on_its_own(), [1600]);
+    assert_eq!(row_ids(&state), rows(1501..=1700));
     assert!(mail_work::loading(&state.borrow()));
     settle(&app, &runtime, &state);
     assert_eq!(row_ids(&state), [rows(1801..=2000), vec![1600]].concat());
@@ -334,6 +334,26 @@ fn much_new_mail_keeps_the_open_conversation() {
     mail_view_model::select_message(&app, &state, runtime.handle(), 2300).unwrap();
     assert_eq!(row_ids(&state), rows(2101..=2300));
     assert_eq!(open(), (Some(2300), Some(2300), false));
+
+    // A conversation among the loaded rows that leaves the mailbox has a row
+    // after it, which the reader moves on to. So it does when a refresh that
+    // began before the conversation was opened comes first.
+    mail_view_model::select_message(&app, &state, runtime.handle(), 2250).unwrap();
+    runtime
+        .block_on(core.file_core().db.write(|conn| {
+            conn.execute("UPDATE messages SET folder_id = 2 WHERE id = 2250", [])?;
+            Ok(())
+        }))
+        .unwrap();
+    let page = runtime
+        .block_on(core.refresh_page(inbox, "", None, 200, None))
+        .unwrap();
+    mail_view_model::apply_background_mail_page(&app, &state, runtime.handle(), page, &[]);
+    assert_eq!(open(), (Some(2250), Some(2250), false));
+    settle(&app, &runtime, &state);
+    assert_eq!(open(), (Some(2249), Some(2249), false));
+    assert!(on_its_own().is_empty());
+    assert!(!row_ids(&state).contains(&2250));
 
     // A search keeps its open conversation the same way, for as long as it
     // finds it.

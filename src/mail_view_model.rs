@@ -125,6 +125,15 @@ pub(super) fn apply_background_mail_page(
         }
         return;
     }
+    if left_out_unasked(&state.borrow(), &page, acted_on_ids) {
+        if let Err(error) = mail_work::refresh(app, state, runtime, true, acted_on_ids) {
+            app.set_render_status(UiMessage::detail(
+                "Background mail refresh failed: {}",
+                error,
+            ));
+        }
+        return;
+    }
     let mail::MailPage {
         mut messages,
         labels,
@@ -135,7 +144,6 @@ pub(super) fn apply_background_mail_page(
         open_row,
         ..
     } = page;
-    let mut look_again = false;
     let selection_removed = {
         let mut state = state.borrow_mut();
         state.labels = labels;
@@ -195,30 +203,20 @@ pub(super) fn apply_background_mail_page(
                 && !acted_on_ids.contains(id)
                 && !state.messages.iter().any(|row| row.id == *id)
         });
-        if let Some(id) = pushed_down {
-            let old = apart.into_iter().chain(replaced).find(|row| row.id == id);
-            let row = match open_row {
-                Some(found) if found.id == id => found.row.map(|mut row| {
-                    if let Some(mut old) = old {
-                        carry_selected_detail(
-                            std::slice::from_mut(&mut old),
-                            std::slice::from_mut(&mut row),
-                            Some(id),
-                        );
-                    }
-                    row
-                }),
-                // This refresh began for another conversation, or for none.
-                // The next one looks for this one.
-                _ => {
-                    look_again = old.is_some();
-                    old
-                }
-            };
-            if let Some(mut row) = row {
-                row.detached = true;
-                state.messages.push(row);
+        if let Some(id) = pushed_down
+            && let Some(mut row) = open_row
+                .filter(|found| found.id == id)
+                .and_then(|found| found.row)
+        {
+            if let Some(mut old) = apart.into_iter().chain(replaced).find(|row| row.id == id) {
+                carry_selected_detail(
+                    std::slice::from_mut(&mut old),
+                    std::slice::from_mut(&mut row),
+                    Some(id),
+                );
             }
+            row.detached = true;
+            state.messages.push(row);
         }
         // Check against `rendered_id` (what the reading pane actually shows),
         // not `selected_id`: callers are free to clear or redirect the latter
@@ -269,12 +267,20 @@ pub(super) fn apply_background_mail_page(
     // A live refresh may change both the list height and its continuation
     // cursor. Let the one-shot viewport check prefetch again when necessary.
     app.set_mail_list_revision(app.get_mail_list_revision().wrapping_add(1));
-    if look_again && let Err(error) = mail_work::refresh(app, state, runtime, true, acted_on_ids) {
-        app.set_render_status(UiMessage::detail(
-            "Background mail refresh failed: {}",
-            error,
-        ));
-    }
+}
+
+/// Whether `page` leaves the conversation the list keeps out of its rows
+/// without having looked for it. Its refresh began for another conversation,
+/// or for none, so it cannot tell a conversation that left the list from one
+/// that mail pushed down it. The list waits for a refresh that looks.
+fn left_out_unasked(state: &InboxState, page: &mail::MailPage, acted_on_ids: &[i32]) -> bool {
+    kept_conversation(state).is_some_and(|id| {
+        page.next_cursor.is_some()
+            && !acted_on_ids.contains(&id)
+            && page.open_row.as_ref().is_none_or(|found| found.id != id)
+            && !page.messages.iter().any(|row| row.id == id)
+            && state.messages.iter().any(|row| row.id == id)
+    })
 }
 
 /// Offer the rows before a list opened further down.
