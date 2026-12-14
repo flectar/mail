@@ -2512,11 +2512,13 @@ impl CoreMailSource {
     pub async fn set_tray_settings(
         &self,
         show_icon: bool,
+        hide_icon: bool,
         close_to_tray: bool,
         start_minimized: bool,
     ) -> Result<(), String> {
         self.update_settings(move |settings| {
             settings.show_tray_icon = show_icon;
+            settings.hide_tray_icon = hide_icon;
             settings.close_to_tray = close_to_tray;
             settings.start_minimized = Some(start_minimized);
         })

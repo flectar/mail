@@ -584,6 +584,7 @@ export global I18n {
         if (key == "Startup changes require local mail data.") { return @tr("Startup changes require local mail data."); }
         if (key == "Flectar Mail will show its icon in the system tray.") { return @tr("Flectar Mail will show its icon in the system tray."); }
         if (key == "Flectar Mail will no longer show its icon in the system tray.") { return @tr("Flectar Mail will no longer show its icon in the system tray."); }
+        if (key == "Flectar Mail will keep running without a tray icon when you close its window.") { return @tr("Flectar Mail will keep running without a tray icon when you close its window."); }
         if (key == "Could not save tray icon preference: {}") { return @tr("Could not save tray icon preference: {}", argument); }
         if (key == "Flectar Mail will start in the system tray when you sign in.") { return @tr("Flectar Mail will start in the system tray when you sign in."); }
         if (key == "Flectar Mail will start in the background when you sign in.") { return @tr("Flectar Mail will start in the background when you sign in."); }
@@ -1307,6 +1308,7 @@ export component AppWindow inherits Window {
     callback clear_contact_suggestions() -> bool;
     callback set_close_to_tray(bool);
     callback set_show_tray_icon(bool);
+    callback set_hide_tray_icon(bool);
     callback set_start_minimized(bool);
     callback set_launch_at_login(bool);
     // A new message, to the recipients given, if any.
@@ -1741,6 +1743,7 @@ export component AppWindow inherits Window {
     in-out property <bool> suggest_learned_contacts: true;
     in-out property <bool> close_to_tray: false;
     in-out property <bool> show_tray_icon: false;
+    in-out property <bool> hide_tray_icon: false;
     // The tray icon follows its setting however that changes: from
     // Settings, a restored backup or a reset.
     callback show_tray_icon_changed(bool);
@@ -2851,6 +2854,7 @@ export component AppWindow inherits Window {
             suggest_learned_contacts <=> root.suggest_learned_contacts;
             close_to_tray <=> root.close_to_tray;
             show_tray_icon <=> root.show_tray_icon;
+            hide_tray_icon <=> root.hide_tray_icon;
             start_minimized <=> root.start_minimized;
             tray_busy: root.tray_busy;
             integrations_available: root.integrations_available;
@@ -2977,6 +2981,7 @@ export component AppWindow inherits Window {
             clear_contact_suggestions => { return root.clear_contact_suggestions(); }
             set_close_to_tray(enabled) => { root.set_close_to_tray(enabled); }
             set_show_tray_icon(enabled) => { root.set_show_tray_icon(enabled); }
+            set_hide_tray_icon(enabled) => { root.set_hide_tray_icon(enabled); }
             set_start_minimized(enabled) => { root.set_start_minimized(enabled); }
             set_launch_at_login(enabled) => { root.set_launch_at_login(enabled); }
             sync_mail => { root.sync_mail(); }

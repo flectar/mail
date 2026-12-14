@@ -591,6 +591,12 @@ fn restore_preferences(
         settings.show_tray_icon = enabled;
     }
     if let Some(enabled) = preferences
+        .get("hideTrayIcon")
+        .and_then(|value| value.as_bool())
+    {
+        settings.hide_tray_icon = enabled;
+    }
+    if let Some(enabled) = preferences
         .get("startMinimized")
         .and_then(|value| value.as_bool())
     {
@@ -1410,6 +1416,7 @@ pub(super) fn register_data_management_callbacks(
                     "syncIntervalMinutes": settings.sync_interval_minutes,
                     "closeToTray": settings.close_to_tray,
                     "showTrayIcon": settings.show_tray_icon,
+                    "hideTrayIcon": settings.hide_tray_icon,
                     "startMinimized": settings.starts_minimized(),
                     "windowFrame": settings.window_frame,
                     "showAccountMarkers": settings.show_account_badges,

@@ -545,6 +545,7 @@ pub(super) fn register_window_preference_callbacks(
 
     for choice in [
         TrayChoice::Icon,
+        TrayChoice::HiddenIcon,
         TrayChoice::CloseToTray,
         TrayChoice::StartMinimized,
     ] {
@@ -557,6 +558,7 @@ pub(super) fn register_window_preference_callbacks(
         };
         match choice {
             TrayChoice::Icon => app.on_set_show_tray_icon(toggled),
+            TrayChoice::HiddenIcon => app.on_set_hide_tray_icon(toggled),
             TrayChoice::CloseToTray => app.on_set_close_to_tray(toggled),
             TrayChoice::StartMinimized => app.on_set_start_minimized(toggled),
         }
@@ -577,7 +579,9 @@ fn save_tray(
         // Without local data the choices last until the app quits, which
         // leaves the next start nothing to go by.
         let message = match choice {
-            TrayChoice::Icon => UiMessage::plain("Tray icon updated for this session."),
+            TrayChoice::Icon | TrayChoice::HiddenIcon => {
+                UiMessage::plain("Tray icon updated for this session.")
+            }
             TrayChoice::CloseToTray => {
                 UiMessage::plain("Close-to-tray is active for this session.")
             }
@@ -591,6 +595,7 @@ fn save_tray(
     };
     let saved = runtime.block_on(core.set_tray_settings(
         next.show_icon,
+        next.hide_icon,
         next.close_to_tray,
         next.start_minimized,
     ));
@@ -604,11 +609,16 @@ fn save_tray(
 }
 
 /// The tray choices in Settings. Closing to the tray and starting in it both
-/// need the icon, to bring the window back: turning either on shows the
-/// icon, and hiding the icon turns both off.
+/// need a way back to the window. That is the icon, unless the user hid it
+/// while closing to the tray: then the Dock, the taskbar or opening the app
+/// again brings the window back. Turning either on shows the icon unless it
+/// is hidden, and turning the icon off turns both off.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct TrayPreferences {
     pub(super) show_icon: bool,
+    /// Keep running with the window closed, but without the icon. Only
+    /// while closing to the tray is on.
+    pub(super) hide_icon: bool,
     pub(super) close_to_tray: bool,
     pub(super) start_minimized: bool,
 }
@@ -620,10 +630,13 @@ impl TrayPreferences {
             return Self::default();
         }
         let start_minimized = settings.starts_minimized();
+        let hide_icon = settings.close_to_tray && settings.hide_tray_icon;
         Self {
             // Settings from before the icon had its own switch showed it
             // whenever closing to the tray was on.
-            show_icon: settings.show_tray_icon || settings.close_to_tray || start_minimized,
+            show_icon: !hide_icon
+                && (settings.show_tray_icon || settings.close_to_tray || start_minimized),
+            hide_icon,
             close_to_tray: settings.close_to_tray,
             start_minimized,
         }
@@ -633,6 +646,7 @@ impl TrayPreferences {
     fn shown(app: &AppWindow) -> Self {
         Self {
             show_icon: app.get_show_tray_icon(),
+            hide_icon: app.get_hide_tray_icon(),
             close_to_tray: app.get_close_to_tray(),
             start_minimized: app.get_start_minimized(),
         }
@@ -640,6 +654,7 @@ impl TrayPreferences {
 
     pub(super) fn show(self, app: &AppWindow) {
         app.set_show_tray_icon(self.show_icon);
+        app.set_hide_tray_icon(self.hide_icon);
         app.set_close_to_tray(self.close_to_tray);
         app.set_start_minimized(self.start_minimized);
     }
@@ -647,14 +662,30 @@ impl TrayPreferences {
     fn with_icon(self, show_icon: bool) -> Self {
         Self {
             show_icon,
+            hide_icon: false,
             close_to_tray: show_icon && self.close_to_tray,
             start_minimized: show_icon && self.start_minimized,
         }
     }
 
-    fn with_close_to_tray(self, close_to_tray: bool) -> Self {
+    fn with_hidden_icon(self, hide_icon: bool) -> Self {
+        let hide_icon = hide_icon && self.close_to_tray;
         Self {
-            show_icon: self.show_icon || close_to_tray,
+            // Showing the icon again brings it back.
+            show_icon: !hide_icon && (self.show_icon || self.hide_icon),
+            hide_icon,
+            ..self
+        }
+    }
+
+    fn with_close_to_tray(self, close_to_tray: bool) -> Self {
+        let hide_icon = close_to_tray && self.hide_icon;
+        // Starting in the tray, if still on, needs the icon once it is no
+        // longer hidden.
+        let start_needs_icon = self.hide_icon && !hide_icon && self.start_minimized;
+        Self {
+            show_icon: !hide_icon && (self.show_icon || close_to_tray || start_needs_icon),
+            hide_icon,
             close_to_tray,
             ..self
         }
@@ -662,7 +693,7 @@ impl TrayPreferences {
 
     fn with_start_minimized(self, start_minimized: bool) -> Self {
         Self {
-            show_icon: self.show_icon || start_minimized,
+            show_icon: self.show_icon || (start_minimized && !self.hide_icon),
             start_minimized,
             ..self
         }
@@ -673,6 +704,7 @@ impl TrayPreferences {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TrayChoice {
     Icon,
+    HiddenIcon,
     CloseToTray,
     StartMinimized,
 }
@@ -684,6 +716,10 @@ impl TrayChoice {
         match self {
             Self::Icon => TrayPreferences {
                 show_icon: !enabled,
+                ..shown
+            },
+            Self::HiddenIcon => TrayPreferences {
+                hide_icon: !enabled,
                 ..shown
             },
             Self::CloseToTray => TrayPreferences {
@@ -702,6 +738,7 @@ impl TrayChoice {
     fn applied(self, before: TrayPreferences, enabled: bool) -> TrayPreferences {
         match self {
             Self::Icon => before.with_icon(enabled),
+            Self::HiddenIcon => before.with_hidden_icon(enabled),
             Self::CloseToTray => before.with_close_to_tray(enabled),
             Self::StartMinimized => before.with_start_minimized(enabled),
         }
@@ -715,6 +752,12 @@ impl TrayChoice {
             }
             Self::Icon => {
                 UiMessage::plain("Flectar Mail will no longer show its icon in the system tray.")
+            }
+            Self::HiddenIcon if next.hide_icon => UiMessage::plain(
+                "Flectar Mail will keep running without a tray icon when you close its window.",
+            ),
+            Self::HiddenIcon => {
+                UiMessage::plain("Flectar Mail will show its icon in the system tray.")
             }
             Self::CloseToTray => close_behavior_saved(next.close_to_tray),
             Self::StartMinimized if !next.start_minimized => {
@@ -731,7 +774,9 @@ impl TrayChoice {
 
     fn not_saved(self, error: impl ToString) -> UiMessage {
         match self {
-            Self::Icon => UiMessage::detail("Could not save tray icon preference: {}", error),
+            Self::Icon | Self::HiddenIcon => {
+                UiMessage::detail("Could not save tray icon preference: {}", error)
+            }
             Self::CloseToTray => UiMessage::detail("Could not save close behavior: {}", error),
             Self::StartMinimized => {
                 UiMessage::detail("Could not change startup behavior: {}", error)
@@ -877,7 +922,7 @@ impl LaunchAtLogin {
 
 #[cfg(test)]
 mod tests {
-    use super::TrayChoice::{CloseToTray, Icon, StartMinimized};
+    use super::TrayChoice::{CloseToTray, HiddenIcon, Icon, StartMinimized};
     use super::{TrayPreferences, tray_click_counts};
     use std::cell::Cell;
     use std::time::{Duration, Instant};
@@ -886,12 +931,48 @@ mod tests {
     const fn tray(show_icon: bool, close_to_tray: bool, start_minimized: bool) -> TrayPreferences {
         TrayPreferences {
             show_icon,
+            hide_icon: false,
             close_to_tray,
             start_minimized,
         }
     }
 
+    /// Closing to the tray, and starting in it, with the icon hidden.
+    const fn hidden(start_minimized: bool) -> TrayPreferences {
+        TrayPreferences {
+            show_icon: false,
+            hide_icon: true,
+            close_to_tray: true,
+            start_minimized,
+        }
+    }
+
     const OFF: TrayPreferences = tray(false, false, false);
+
+    #[test]
+    fn hiding_the_icon_keeps_closing_to_the_tray() {
+        let closing = tray(true, true, false);
+        assert_eq!(closing.with_hidden_icon(true), hidden(false));
+        // Either switch brings the icon back and keeps closing to the tray.
+        assert_eq!(hidden(false).with_hidden_icon(false), closing);
+        assert_eq!(hidden(false).with_icon(true), closing);
+        // Starting in the tray keeps the icon hidden.
+        assert_eq!(hidden(false).with_start_minimized(true), hidden(true));
+        // Without closing to the tray there is nothing to hide the icon for.
+        assert_eq!(OFF.with_hidden_icon(true), OFF);
+        assert_eq!(tray(true, false, true).with_hidden_icon(true), tray(true, false, true));
+    }
+
+    #[test]
+    fn closing_normally_again_shows_the_icon_only_if_something_needs_it() {
+        assert_eq!(hidden(false).with_close_to_tray(false), OFF);
+        assert_eq!(hidden(true).with_close_to_tray(false), tray(true, false, true));
+        // Closing to the tray again starts with the icon shown.
+        assert_eq!(
+            hidden(false).with_close_to_tray(false).with_close_to_tray(true),
+            tray(true, true, false)
+        );
+    }
 
     #[test]
     fn closing_or_starting_in_the_tray_shows_its_icon() {
@@ -919,6 +1000,9 @@ mod tests {
             (CloseToTray, OFF, true, tray(true, true, false)),
             (StartMinimized, OFF, true, tray(true, false, true)),
             (CloseToTray, all, false, tray(true, false, true)),
+            (HiddenIcon, tray(true, true, false), true, hidden(false)),
+            (HiddenIcon, hidden(true), false, all),
+            (CloseToTray, hidden(false), false, OFF),
         ];
         for (choice, before, enabled, next) in cases {
             // Settings shows the switch in its new position by the time its
@@ -926,6 +1010,7 @@ mod tests {
             let mut shown = before;
             match choice {
                 Icon => shown.show_icon = enabled,
+                HiddenIcon => shown.hide_icon = enabled,
                 CloseToTray => shown.close_to_tray = enabled,
                 StartMinimized => shown.start_minimized = enabled,
             }
@@ -950,6 +1035,20 @@ mod tests {
         assert_eq!(saved(false, true, None), tray(true, true, true));
         assert_eq!(saved(false, false, Some(true)), tray(true, false, true));
         assert_eq!(saved(true, true, Some(false)), tray(true, true, false));
+
+        let saved_hidden = |close_to_tray, start_minimized| {
+            TrayPreferences::saved(&Settings {
+                show_tray_icon: true,
+                hide_tray_icon: true,
+                close_to_tray,
+                start_minimized,
+                ..Settings::default()
+            })
+        };
+        assert_eq!(saved_hidden(true, Some(false)), hidden(false));
+        assert_eq!(saved_hidden(true, Some(true)), hidden(true));
+        // Hiding the icon counts only while closing to the tray.
+        assert_eq!(saved_hidden(false, Some(false)), tray(true, false, false));
     }
 
     #[test]

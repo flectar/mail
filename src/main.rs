@@ -2283,7 +2283,14 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // once full settings are applied, after the first frame.
     if start_hidden {
         app.set_close_to_tray(startup_presentation.close_to_tray);
-        app.set_show_tray_icon(true);
+        // Unless the user hid it: the Dock or opening the app again brings
+        // the window back.
+        let icon_hidden = startup_presentation.close_to_tray
+            && startup_presentation
+                .settings
+                .as_ref()
+                .is_some_and(|settings| settings.hide_tray_icon);
+        app.set_show_tray_icon(!icon_hidden);
     }
     // Held until the app quits: the icon goes with it.
     let _tray = create_and_register_window_lifecycle(&app, &runtime)?;

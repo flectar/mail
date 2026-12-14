@@ -4031,6 +4031,11 @@ pub struct Settings {
     /// always keeps the icon, whatever this says.
     #[serde(default)]
     pub show_tray_icon: bool,
+    /// Keep running with the window closed but with no tray icon: the Dock,
+    /// the taskbar or opening the app again brings the window back. Only
+    /// applies while closing to the tray is on.
+    #[serde(default)]
+    pub hide_tray_icon: bool,
     /// Start in the tray, without the window, when launched at sign-in.
     /// Unset in settings saved before it existed, where closing to the tray
     /// decided it: see [`Settings::starts_minimized`].
@@ -4470,6 +4475,7 @@ impl Default for Settings {
             sound_enabled: true,
             close_to_tray: false,
             show_tray_icon: false,
+            hide_tray_icon: false,
             start_minimized: None,
             auto_advance: true,
             select_advance: true,
@@ -5200,6 +5206,28 @@ mod tests {
             normalized_workspace_list_pane_width(i64::MAX),
             MAX_WORKSPACE_LIST_PANE_WIDTH
         );
+    }
+
+    #[test]
+    fn the_hidden_tray_icon_is_kept_and_off_in_older_settings() {
+        // Settings saved before the choice existed keep their icon.
+        let mut older = serde_json::to_value(Settings {
+            close_to_tray: true,
+            ..Settings::default()
+        })
+        .unwrap();
+        older.as_object_mut().unwrap().remove("hideTrayIcon");
+        let older: Settings = serde_json::from_value(older).unwrap();
+        assert!(older.close_to_tray && !older.hide_tray_icon);
+
+        let settings = Settings {
+            close_to_tray: true,
+            hide_tray_icon: true,
+            ..Settings::default()
+        };
+        let saved: Settings =
+            serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
+        assert!(saved.hide_tray_icon);
     }
 
     #[test]
