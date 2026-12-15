@@ -143,11 +143,12 @@ fn clear(conn: &Connection, account_id: i64) -> Result<()> {
 }
 
 /// Turns the account's contacts on or off on this device. Off, they stay
-/// as they are and changes made here wait. Returns false when the server
+/// as they are and changes made here wait. Either way, why their last sync
+/// failed no longer says how they sync. Returns false when the server
 /// never offered them.
 pub fn set_enabled(conn: &Connection, account_id: i64, enabled: bool) -> Result<bool> {
     Ok(conn.execute(
-        "UPDATE jmap_contact_accounts SET enabled = ?2 WHERE account_id = ?1",
+        "UPDATE jmap_contact_accounts SET enabled = ?2, last_error = NULL WHERE account_id = ?1",
         params![account_id, enabled],
     )? > 0)
 }
@@ -1795,9 +1796,19 @@ mod tests {
                 ..off
             }]
         );
-        // Starting over, as when CardDAV takes over, drops the error.
+        // Starting over, as when CardDAV takes over, drops the error, and
+        // so does turning the switch.
         assert!(!forget(&conn, 1).unwrap());
         assert_eq!(offered(&conn).unwrap(), std::slice::from_ref(&off));
+        finish(&conn, 1, Some("server down"), 6).unwrap();
+        assert!(set_enabled(&conn, 1, true).unwrap());
+        assert_eq!(
+            offered(&conn).unwrap(),
+            [JmapContacts {
+                enabled: true,
+                ..off
+            }]
+        );
         // A server that stops offering contacts doesn't offer the switch.
         assert!(set_available(&conn, 1, false).unwrap());
         assert!(offered(&conn).unwrap().is_empty());

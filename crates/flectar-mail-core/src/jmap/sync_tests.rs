@@ -5246,6 +5246,20 @@ async fn set_contacts_enabled(ctx: &SyncCtx, enabled: bool) {
         .unwrap();
 }
 
+/// When the account's contacts last synced, as recorded.
+async fn last_synced(ctx: &SyncCtx) -> Option<i64> {
+    ctx.db
+        .read(|conn| {
+            Ok(conn.query_row(
+                "SELECT last_synced_at FROM jmap_contact_accounts WHERE account_id = 1",
+                [],
+                |row| row.get(0),
+            )?)
+        })
+        .await
+        .unwrap()
+}
+
 #[tokio::test]
 async fn contacts_turned_off_stay_and_wait() {
     let (_dir, ctx, _config) = fixture().await;
@@ -5261,22 +5275,33 @@ async fn contacts_turned_off_stay_and_wait() {
     let mock = mock.start().await;
     super::super::contacts::sync(&ctx, 1, &mock.connected).await;
     set_contacts_enabled(&ctx, false).await;
+    // A sync long ago, so that a pass recording one would show.
+    ctx.db
+        .write(|conn| {
+            conn.execute("UPDATE jmap_contact_accounts SET last_synced_at = 1", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
     edit_contact(&ctx, "Ada", |record| {
         record.details.emails[0].value = "ada@new.example".into();
     })
     .await;
     let calls = mock.calls.lock().unwrap().len();
     super::super::contacts::sync(&ctx, 1, &mock.connected).await;
-    // Nothing goes to the server, and the contact waits as it is.
+    // Nothing goes to the server, the contact waits as it is, and no sync
+    // is recorded.
     assert_eq!(mock.calls.lock().unwrap().len(), calls);
     let ada = contact(&ctx, "Ada").await;
     assert_eq!(ada.details.emails[0].value, "ada@new.example");
     assert_eq!(sync_state(&ada), crate::models::ContactSync::Pending);
     assert_eq!(offered_contacts(&ctx).await, [1]);
+    assert_eq!(last_synced(&ctx).await, Some(1));
     // Turned on again, the change goes up.
     set_contacts_enabled(&ctx, true).await;
     super::super::contacts::sync(&ctx, 1, &mock.connected).await;
     assert_eq!(mock.calls("ContactCard/set").len(), 1);
+    assert!(last_synced(&ctx).await > Some(1));
     assert_eq!(
         sync_state(&contact(&ctx, "Ada").await),
         crate::models::ContactSync::Synced
