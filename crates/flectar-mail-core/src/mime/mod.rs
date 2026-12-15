@@ -812,22 +812,32 @@ fn envelope_headers(envelope: &async_imap::imap_proto::Envelope<'_>) -> Embedded
             .to_owned()
     }
     fn addresses(list: Option<&Vec<async_imap::imap_proto::Address<'_>>>) -> Vec<Address> {
-        list.into_iter()
-            .flatten()
-            // A group's start and end have no host (RFC 3501 section 7.4.2).
-            .filter_map(|address| {
-                let mailbox = address.mailbox.as_deref()?;
-                let host = address.host.as_deref()?;
-                Some(Address {
+        let list = list.map(Vec::as_slice).unwrap_or_default();
+        let mut shown = Vec::new();
+        for (index, address) in list.iter().enumerate() {
+            match (address.mailbox.as_deref(), address.host.as_deref()) {
+                (Some(mailbox), Some(host)) => shown.push(Address {
                     name: display_name(&text(address.name.as_deref())),
                     email: format!(
                         "{}@{}",
                         String::from_utf8_lossy(mailbox),
                         String::from_utf8_lossy(host)
                     ),
-                })
-            })
-            .collect()
+                }),
+                // A group's start and end have no host, and its start names
+                // it (RFC 3501 section 7.4.2). One without members shows by
+                // its name, as when the message is read whole.
+                (Some(group), None)
+                    if list
+                        .get(index + 1)
+                        .is_none_or(|next| next.host.is_none() && next.mailbox.is_none()) =>
+                {
+                    shown.extend(embedded::named(Some(&text(Some(group)))));
+                }
+                _ => {}
+            }
+        }
+        shown
     }
     let written = Some(text(envelope.date.as_deref())).filter(|date| !date.is_empty());
     // A date that isn't one keeps the words it was written in.

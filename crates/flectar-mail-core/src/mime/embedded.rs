@@ -11,7 +11,8 @@
 //! unless `mail.reply_quote_inline` is set (#257).
 
 use super::{
-    collect_addrs, media_type, raw_header, sanitize_html, sanitized_end_tag, sanitized_section,
+    addr_from, collect_addrs, display_name, media_type, raw_header, sanitize_html,
+    sanitized_end_tag, sanitized_section,
 };
 use crate::models::Address;
 use serde::{Deserialize, Serialize};
@@ -115,9 +116,9 @@ impl EmbeddedHeaders {
         // A date that isn't one keeps the words it was written in.
         let date = message.date().filter(|date| date.is_valid());
         Self {
-            from: collect_addrs(message.from()),
-            to: collect_addrs(message.to()),
-            cc: collect_addrs(message.cc()),
+            from: shown_addresses(message.from()),
+            to: shown_addresses(message.to()),
+            cc: shown_addresses(message.cc()),
             subject: message.subject().unwrap_or_default().trim().to_owned(),
             date: date
                 .map(mail_parser::DateTime::to_rfc822)
@@ -177,9 +178,36 @@ impl Field {
     }
 }
 
+/// The people in a header, as the lines show them: those in a group without
+/// any, such as `undisclosed-recipients:;`, by the group's name, and so
+/// someone an Outlook message file names without an address (RFC 6854).
+fn shown_addresses(value: Option<&mail_parser::Address>) -> Vec<Address> {
+    let Some(mail_parser::Address::Group(groups)) = value else {
+        return collect_addrs(value);
+    };
+    let mut shown = Vec::new();
+    for group in groups {
+        if group.addresses.is_empty() {
+            shown.extend(named(group.name.as_deref()));
+        } else {
+            shown.extend(group.addresses.iter().filter_map(addr_from));
+        }
+    }
+    shown
+}
+
+/// Someone shown by `name` alone, without an address.
+pub(crate) fn named(name: Option<&str>) -> Option<Address> {
+    name.and_then(display_name).map(|name| Address {
+        name: Some(name),
+        email: String::new(),
+    })
+}
+
 fn addresses(list: &[Address]) -> String {
     list.iter()
         .map(|address| match address.name.as_deref().map(str::trim) {
+            Some(name) if address.email.is_empty() => name.to_owned(),
             Some(name) if !name.is_empty() && !name.eq_ignore_ascii_case(&address.email) => {
                 format!("{name} <{}>", address.email)
             }
@@ -743,6 +771,54 @@ mod tests {
             html.starts_with("<html><head></head><body><div class=\"flectar-embedded-message\"")
         );
         assert!(html.contains("Only the original."));
+    }
+
+    /// Someone named without an address, as an Outlook message file may name
+    /// its sender, and a group without members show by name, whether the
+    /// message is read whole or from its IMAP envelope (RFC 6854).
+    #[test]
+    fn people_named_without_an_address_show_by_name() {
+        let raw = forward(
+            "",
+            "From: \"Maya Patel\":;\r\n\
+             To: undisclosed-recipients:;\r\n\
+             Cc: Team: sam@example.com;\r\n\
+             Subject: Plan\r\n\r\nThe plan.",
+        );
+        let text = parse_message(raw.as_bytes()).unwrap().text.unwrap();
+        assert!(
+            text.contains(
+                "From: Maya Patel\n\
+                 Subject: Plan\n\
+                 To: undisclosed-recipients\n\
+                 Cc: sam@example.com\n"
+            ),
+            "{text}"
+        );
+
+        let plan = plan_of(
+            b"* 1 FETCH (UID 7 BODYSTRUCTURE ((\"text\" \"plain\" NIL NIL NIL \"7bit\" 10 1 NIL NIL NIL NIL)\
+            (\"message\" \"rfc822\" NIL NIL NIL \"7bit\" 300 (NIL \"Plan\" ((NIL NIL \"Maya Patel\" NIL)(NIL NIL NIL NIL)) \
+            NIL NIL ((NIL NIL \"undisclosed-recipients\" NIL)(NIL NIL NIL NIL)) \
+            ((NIL NIL \"Team\" NIL)(NIL NIL \"sam\" \"example.com\")(NIL NIL NIL NIL)) NIL NIL NIL) \
+            (\"text\" \"plain\" NIL NIL NIL \"7bit\" 9 1 NIL NIL NIL NIL) 6 NIL NIL NIL NIL) \"mixed\" (\"boundary\" \"b\") NIL NIL NIL))\r\n",
+        );
+        let [message] = plan.messages.as_slice() else {
+            panic!("{:?}", plan.messages);
+        };
+        let named = |name: &str| Address {
+            name: Some(name.into()),
+            email: String::new(),
+        };
+        assert_eq!(message.headers.from, [named("Maya Patel")]);
+        assert_eq!(message.headers.to, [named("undisclosed-recipients")]);
+        assert_eq!(
+            message.headers.cc,
+            [Address {
+                name: None,
+                email: "sam@example.com".into(),
+            }]
+        );
     }
 
     #[test]
