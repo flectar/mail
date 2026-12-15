@@ -31,11 +31,15 @@ fn summary_from_row(row: &Row) -> rusqlite::Result<ThreadSummary> {
         first_attachment: row
             .get::<_, Option<String>>("first_attachment")?
             .map(|json| {
-                parse_json_column::<(i64, Option<String>, Option<String>, Option<i64>)>(&json, 16)
+                parse_json_column::<(i64, Option<String>, Option<String>, Option<i64>, i64)>(
+                    &json, 16,
+                )
             })
             .transpose()?
-            .map(|(id, filename, mime_type, size)| AttachmentMeta {
+            .map(|(id, filename, mime_type, size, unread)| AttachmentMeta {
                 id,
+                holds_files: unread != 0
+                    && crate::mime::tnef::is_tnef(mime_type.as_deref(), filename.as_deref()),
                 filename: filename.map(|name| crate::mime::shown_attachment_name(&name)),
                 mime_type,
                 size,
@@ -90,12 +94,13 @@ const SUMMARY_SELECT: &str = concat!(
               FROM messages m WHERE m.thread_id = t.id
               ORDER BY COALESCE(m.internal_date, m.date) DESC LIMIT 1)
              AS verification_code,
-           (SELECT json_array(f.id, f.filename, f.mime_type, f.size)
+           (SELECT json_array(f.id, f.filename, f.mime_type, f.size,
+                             f.unpacked IS NULL AND f.parent_id IS NULL)
               FROM messages fm JOIN attachments f ON f.message_id = fm.id
               WHERE fm.thread_id = t.id AND ",
     is_a_file!("f"),
     "
-              ORDER BY fm.date DESC, f.id LIMIT 1) AS first_attachment,
+              ORDER BY fm.date DESC, COALESCE(f.parent_id, f.id), f.id LIMIT 1) AS first_attachment,
            (SELECT COUNT(*)
               FROM messages fm JOIN attachments f ON f.message_id = fm.id
               WHERE fm.thread_id = t.id AND ",
@@ -710,11 +715,15 @@ fn message_summary_from_row(row: &Row) -> rusqlite::Result<MessageSummary> {
         first_attachment: row
             .get::<_, Option<String>>("first_attachment")?
             .map(|json| {
-                parse_json_column::<(i64, Option<String>, Option<String>, Option<i64>)>(&json, 20)
+                parse_json_column::<(i64, Option<String>, Option<String>, Option<i64>, i64)>(
+                    &json, 20,
+                )
             })
             .transpose()?
-            .map(|(id, filename, mime_type, size)| AttachmentMeta {
+            .map(|(id, filename, mime_type, size, unread)| AttachmentMeta {
                 id,
+                holds_files: unread != 0
+                    && crate::mime::tnef::is_tnef(mime_type.as_deref(), filename.as_deref()),
                 filename: filename.map(|name| crate::mime::shown_attachment_name(&name)),
                 mime_type,
                 size,
@@ -759,12 +768,13 @@ const MESSAGE_SUMMARY_SELECT: &str = concat!(
            (SELECT group_concat(ml.label_id) FROM message_labels ml
               WHERE ml.message_id = m.id) AS label_ids,
            m.verification_code,
-           (SELECT json_array(f.id, f.filename, f.mime_type, f.size)
+           (SELECT json_array(f.id, f.filename, f.mime_type, f.size,
+                             f.unpacked IS NULL AND f.parent_id IS NULL)
               FROM attachments f
               WHERE f.message_id = m.id AND ",
     is_a_file!("f"),
     "
-              ORDER BY f.id LIMIT 1) AS first_attachment,
+              ORDER BY COALESCE(f.parent_id, f.id), f.id LIMIT 1) AS first_attachment,
            (SELECT COUNT(*) FROM attachments f
               WHERE f.message_id = m.id AND ",
     is_a_file!("f"),

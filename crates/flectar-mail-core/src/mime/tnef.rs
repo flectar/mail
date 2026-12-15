@@ -528,6 +528,23 @@ fn stream(attributes: &[(u8, u32, Vec<u8>)]) -> Vec<u8> {
     bytes
 }
 
+/// A winmail.dat holding `files`, each a name and its bytes, named by
+/// attAttachTitle alone, as the oldest writers name them.
+#[cfg(test)]
+pub(crate) fn winmail(files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut attributes = Vec::new();
+    for (name, data) in files {
+        attributes.push((
+            2,
+            0x0006_9002,
+            vec![1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        ));
+        attributes.push((2, 0x0001_8010, format!("{name}\0").into_bytes()));
+        attributes.push((2, 0x0006_800F, data.to_vec()));
+    }
+    stream(&attributes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

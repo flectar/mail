@@ -1666,6 +1666,7 @@ mod warm_start_tests {
                 size: Some(42),
                 is_inline: false,
                 in_body: false,
+                holds_files: false,
             }),
             attachment_total: 1,
         }

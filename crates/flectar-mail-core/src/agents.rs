@@ -380,6 +380,7 @@ mod tests {
             size: Some(10),
             is_inline: false,
             in_body: false,
+            holds_files: false,
         }
     }
 

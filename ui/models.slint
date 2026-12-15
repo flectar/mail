@@ -818,6 +818,8 @@ export struct MailAttachment {
     kind: string,
     thumbnail: image,
     has_thumbnail: bool,
+    // A winmail.dat whose files show in its place once it's opened (#257).
+    holds_files: bool,
 }
 export global MailAttachments {
     callback deliver();

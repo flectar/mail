@@ -2754,9 +2754,9 @@ export component MailReadingPane inherits FocusScope {
 
                                                             Text {
                                                                 x: 48px;
-                                                                y: attachment.detail == "" ? 0px : 3px;
+                                                                y: attachment-about.text == "" ? 0px : 3px;
                                                                 width: max(0px, parent.width - self.x - 6px);
-                                                                height: attachment.detail == "" ? parent.height : root.attachment-name-line;
+                                                                height: attachment-about.text == "" ? parent.height : root.attachment-name-line;
                                                                 text: attachment.name;
                                                                 color: root.heading;
                                                                 font-size: TypeScale.body;
@@ -2764,12 +2764,14 @@ export component MailReadingPane inherits FocusScope {
                                                                 overflow: elide;
                                                                 vertical-alignment: center;
                                                             }
-                                                            if attachment.detail != "" : Text {
+                                                            attachment-about := Text {
+                                                                visible: self.text != "";
                                                                 x: 48px;
                                                                 y: 1px + root.attachment-name-line;
                                                                 width: max(0px, parent.width - self.x - 6px);
                                                                 height: root.attachment-detail-line;
-                                                                text: attachment.detail;
+                                                                // Under a winmail.dat attachment, which opens as the files inside it.
+                                                                text: attachment.holds_files ? @tr("Open to see the files inside.") : attachment.detail;
                                                                 color: root.secondary-text;
                                                                 font-size: TypeScale.caption;
                                                                 overflow: elide;
@@ -2779,7 +2781,7 @@ export component MailReadingPane inherits FocusScope {
                                                             attachment-hit := TouchArea {
                                                                 accessible-role: button;
                                                                 accessible-label: attachment.name;
-                                                                accessible-description: attachment.detail;
+                                                                accessible-description: attachment-about.text;
                                                                 accessible-action-default => {
                                                                     attachment-focus.focus();
                                                                     MailAttachments.command(attachment.previewable ? "preview" : "download", attachment.id);

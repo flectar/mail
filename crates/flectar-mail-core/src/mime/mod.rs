@@ -397,7 +397,7 @@ pub fn part_is_inline(disposition: Option<&str>, has_content_id: bool) -> bool {
 /// `cid:` link (RFC 2392) and mail apps leave out of their lists. The reader,
 /// which draws the body, knows which parts it shows
 /// ([`crate::models::AttachmentMeta::in_body`]).
-/// `crate::db::repo::is_a_file!` is the same rule in SQL.
+/// `crate::db::repo::is_a_file_part!` is the same rule in SQL.
 pub fn is_file_part(is_inline: bool, content_id: Option<&str>, mime_type: Option<&str>) -> bool {
     !(is_inline
         && content_id.is_some_and(|id| !id.is_empty())

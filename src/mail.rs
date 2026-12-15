@@ -5746,6 +5746,7 @@ mod tests {
                 size: Some(2048),
                 is_inline: false,
                 in_body: false,
+                holds_files: false,
             }),
             attachment_total: 2,
         };
