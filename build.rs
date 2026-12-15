@@ -136,7 +136,7 @@ fn main() {
 /// The look this build is drawn with, when it isn't Flectar Mail's own. A
 /// build has one look, so the default one pays nothing for the others.
 fn look() -> Option<&'static str> {
-    let asked: Vec<&str> = ["windows"]
+    let asked: Vec<&str> = ["windows", "material"]
         .into_iter()
         .filter(|look| {
             let feature = format!("CARGO_FEATURE_LOOK_{}", look.to_uppercase());

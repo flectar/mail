@@ -260,6 +260,8 @@ jobs:
       # the step above, so only the app crate compiles again for a look.
       - name: Lint the Windows-style look
         run: cargo clippy -p flectar-mail --no-default-features --features remote-content,look-windows --locked -- -D warnings
+      - name: Lint the Material-style look
+        run: cargo clippy -p flectar-mail --no-default-features --features remote-content,look-material --locked -- -D warnings
 
   platforms:
     if: github.event_name != 'schedule'

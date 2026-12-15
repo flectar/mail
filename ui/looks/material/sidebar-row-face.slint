@@ -1,0 +1,20 @@
+// What a sidebar row looks like under its icon and label in the Material look
+// (docs/design-system.md, Looks): the full shape of a navigation drawer's
+// item (NavigationDrawerTokens.ActiveIndicatorShape), in the color the row
+// asks for. The look's colors give the chosen row the secondary container
+// and the one under the pointer its state layer.
+export component SidebarRowFace inherits Rectangle {
+    // The color the row asks for in the state it's in. Each sidebar has its
+    // own idle and selected colors.
+    in property <color> fill;
+    // The state.
+    in property <bool> hovered;
+    in property <bool> active;
+    // The chosen row is the accent's, where a look fills it so. This one
+    // draws the color the row asks for.
+    in property <bool> on-accent;
+
+    border-radius: self.height / 2;
+    background: root.fill;
+    animate background { duration: 100ms; }
+}

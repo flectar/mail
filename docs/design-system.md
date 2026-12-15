@@ -435,8 +435,9 @@ the look says which drawing that is. The default look's list,
 `ui/looks/flectar/icons.slint`, comes from the files in `ui/icons/lucide`.
 
 Another look's list comes from its own set of drawings under the same file
-names, `ui/icons/fluent` for the Windows-style look. Where that set has no
-filled drawing for a role, the role shows its outline.
+names, `ui/icons/fluent` for the Windows-style look and `ui/icons/material`
+for the Material-style look. Where that set has no filled drawing for a role,
+the role shows its outline.
 
 `scripts/check-looks.py` fails the build when a file names an icon's file or
 imports from a look instead of from the five files that hand it on, when a
@@ -485,6 +486,19 @@ page (`SettingsMetrics.sidebar-on-page`) and a chip's name is of regular
 weight (`MailListMetrics.chip-weight`). Mica itself, which shows the desktop's
 picture through the window, isn't drawn: it needs a window that the system
 composes.
+
+The Material-style look, `ui/looks/material`, is built in with the Cargo
+feature `look-material`. Its measures, colors and states are Material 3's,
+each named in a comment by the token it is. Its colors are Material 3's
+baseline scheme, light and dark, and don't follow the system's accent: on
+Android, Slint gives the accent of the app's own theme, not the colors Android
+takes from the wallpaper. Its shapes and its icons of one color are Material's
+too, so Settings leaves the palette, the corners and the icon style out here
+as well. Its font is the app's own. A destination in its rail shows its name
+under the icon and the floating button its name beside it, each from the
+`label` an `IconButton` hands its face. An icon that only decorates is the
+plain symbol, and the filled one marks what is chosen or switched on
+(`ui/icons/material/README.md`).
 
 ### Keeping a face free
 
