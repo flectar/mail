@@ -39,6 +39,9 @@ struct Run {
     imap: HashMap<i64, ImapSource>,
     jmap: HashMap<i64, jmap::client::ConnectedClient>,
     gmail: HashMap<i64, sync::gmail::Uploader>,
+    /// The originals written to the accounts that keep their mail on this
+    /// device, ahead of the transactions that refer to them.
+    originals: HashMap<i64, crate::mail_files::Originals>,
     report: TransferReport,
 }
 
@@ -258,11 +261,15 @@ impl crate::Core {
         let Run {
             uploads,
             imap,
+            originals,
             report,
             ..
         } = run;
         for source in imap.into_values() {
             imap::logout(source.session).await;
+        }
+        for originals in originals.into_values() {
+            originals.settle().await;
         }
         if let Err(error) = self.finish_uploads(uploads).await {
             tracing::warn!(%error, "finishing the uploads of mail transfers failed");
@@ -539,6 +546,7 @@ impl crate::Core {
                     transfer.seen,
                     transfer.flagged,
                     transfer.received_at,
+                    &mut run.originals,
                 )
                 .await?),
             MailProtocol::Exchange => Err(crate::exchange::mail_not_synced()),
