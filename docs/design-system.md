@@ -395,8 +395,8 @@ Three surfaces carry the window's panes: a workspace's sidebar stands on
 top on `TabStripSurface`. Each is the base of a shared component's root, as in
 `WorkspaceFrame inherits PageSurface`, which Slint builds as it built the
 `Rectangle` that was there. A look draws on them how its panes meet: the
-Windows-style look draws the edge and the corner of the layer its content is
-on.
+Windows-style look the edge and the corner of the layer its content is on, the
+Apple-style look the panel its sidebar floats in.
 
 A slot is where a look may add to a view. The view puts the slot around what
 it already shows there, and hands it what the look might show and do: a
@@ -420,10 +420,10 @@ running numbers in the names of that view's elements move up by one, and
 `scripts/compare-generated-ui.py` finds nothing that a component keeps to
 differ.
 
-| | From `ui/look-parts.slint` | Goes around |
-| --- | --- | --- |
-| The head of a list | `ListHeadSlot` | The message list's toolbar |
-| The destinations | `SwitcherSlot` | The workspaces, in `ui/app.slint` |
+| | From `ui/look-parts.slint` | Goes around | The Apple-style look draws |
+| --- | --- | --- | --- |
+| The head of a list | `ListHeadSlot` | The message list's toolbar | The list's name and what its filter leaves out, with the sidebar's button and the new email's as round buttons beside them |
+| The destinations | `SwitcherSlot` | The workspaces, in `ui/app.slint` | The rail's destinations as one capsule in the head of the sidebar's panel, and as a column of round buttons at the window's edge while no sidebar shows |
 
 A button in a slot is one of the app's own. A look's file sets nothing for the
 accessibility tree, so the view hands the slot each button's name and state,
@@ -437,7 +437,11 @@ the look says which drawing that is. The default look's list,
 Another look's list comes from its own set of drawings under the same file
 names, `ui/icons/fluent` for the Windows-style look and `ui/icons/material`
 for the Material-style look. Where that set has no filled drawing for a role,
-the role shows its outline.
+the role shows its outline. The Apple-style look draws the default set in one
+weight: a filled role shows its outline where the set has one. `ONE_WEIGHT` in
+`scripts/check-looks.py` names such a look and the roles that stay filled in
+it, the star, the bell and the full screen, where being filled is how the icon
+says that something is on.
 
 `scripts/check-looks.py` fails the build when a file names an icon's file or
 imports from a look instead of from the five files that hand it on, when a
@@ -499,6 +503,45 @@ under the icon and the floating button its name beside it, each from the
 `label` an `IconButton` hands its face. An icon that only decorates is the
 plain symbol, and the filled one marks what is chosen or switched on
 (`ui/icons/material/README.md`).
+
+The Apple-style look, `ui/looks/apple`, is built in with the Cargo feature
+`look-apple`. Its measures are a Mac's and its colors the system colors Apple
+publishes, light and dark. Its accent is the one chosen in the system: the
+look turns its blue by as much as that accent is from the system's blue, so
+the tint keeps the lightness the controls were drawn for. Its corners and its
+icons of one color are its own, so Settings leaves the palette, the corners
+and the icon style out here as well. `font.slint` names no font, and the app
+is set in the system's own. On a phone its text follows the system's size as
+in every look. The chosen row of Settings, and of the message list where a
+pointer is used, is filled with the accent under white text
+(`accent-selection` in `SettingsMetrics` and `MailListMetrics`, and
+`on-accent` on `SidebarRowFace`), and so is the row under the pointer in a
+menu (`ControlMetrics.accent-menu-highlight`). The mail sidebar's chosen row
+stays gray, as a Mac's source list is. A hairline parts the rows of the
+message list, chips are capsules without an edge, the cards of Settings are
+boxes on a white page (`SettingsMetrics.boxed-cards`), and the active tab is
+a box that stands in the bar.
+
+Where a pointer is used, a workspace's sidebar is a panel that floats on the
+window (`SidebarMetrics.floating`, which `SidebarSurface` draws), and the
+destinations are a capsule in the panel's head in place of the rail
+(`RailMetrics.in-switcher`, `SwitcherSlot`). With tabs off the window has no
+bar across its top (`TabStripMetrics.bar-for-controls`): the window's buttons
+stand in the panel's head, in a row of the look's height
+(`TabStripMetrics.controls-row`, which `WindowChrome.band-height` hands the
+Rust code that places a Mac's buttons), and the capsule comes after them. Under
+them "All accounts" is a pop-up button with a quiet fill
+(`ProfilePillMetrics.plain-all-in-sidebar`), and words in the bar with the
+tabs. While no sidebar shows, the column of destinations starts under that row.
+With tabs on, the bar that holds them is the window's. The message list has its
+name over it, with the sidebar's button and the new email's beside it
+(`MailListMetrics.titled-head`, `ListHeadSlot`), so the sidebar's own button
+for a new email folds away (`SidebarAction`). The buttons over a message stand
+in capsules of glass on the message's own ground
+(`ReaderMetrics.plain-canvas`). The glass is drawn by the look, in
+`glass.slint`: a fill, a hairline, a rim and a shadow. It isn't the system's
+material, and nothing behind it is blurred or bent. A phone's layout keeps the
+rail, the toolbars and the raised ground under a message.
 
 ### Keeping a face free
 

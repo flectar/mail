@@ -1,0 +1,24 @@
+import { LayoutMetrics, TabStripMetrics } from "../../design-system.slint";
+import { Apple } from "apple.slint";
+
+// The active tab of the tab strip in the Apple-style look
+// (docs/design-system.md, Looks): a Mac's tab bar marks it with a lighter box
+// with round corners that stands in the bar, and doesn't open into the
+// content. The box is where the pointer's fill is on another tab.
+export component ActiveTab inherits Rectangle {
+    // The colors the strip asks for: the content's, and its own line's.
+    in property <brush> fill;
+    in property <brush> stroke;
+
+    Rectangle {
+        x: TabStripMetrics.foot + 2px;
+        y: (parent.height - self.height) / 2 - TabStripMetrics.middle-lift;
+        width: parent.width - 2 * self.x;
+        height: TabStripMetrics.hover-height;
+        border-radius: LayoutMetrics.corner-radius * TabStripMetrics.corner-scale - TabStripMetrics.hover-corner-inset;
+        // On the dark bar the content's color would be the darker one.
+        background: Apple.dark ? Apple.fill : root.fill;
+        border-width: 1px;
+        border-color: Apple.dark ? transparent : root.stroke;
+    }
+}
