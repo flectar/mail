@@ -962,6 +962,7 @@ mod tests {
                 ends_at: starts_at + 30 * minute,
                 all_day: false,
                 attendees: Vec::new(),
+                url: None,
             })
         };
         let soon = now_ms() + 30 * minute;
@@ -1041,6 +1042,7 @@ mod tests {
                 ends_at: starts_at + 30 * minute,
                 all_day: false,
                 attendees: Vec::new(),
+                url: None,
             })
         };
         let dropped = make("Standup").await.unwrap();
@@ -1120,6 +1122,7 @@ mod tests {
                 ends_at: starts_at + 30 * minute,
                 all_day: false,
                 attendees: Vec::new(),
+                url: None,
             })
             .await
             .unwrap();

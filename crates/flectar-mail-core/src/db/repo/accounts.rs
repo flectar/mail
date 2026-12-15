@@ -47,6 +47,7 @@ fn config_from_row(row: &Row) -> rusqlite::Result<AccountConfig> {
         username: row.get("username")?,
         jmap_url: row.get("jmap_url")?,
         jmap_account_id: row.get("jmap_account_id")?,
+        ews_url: row.get("ews_url")?,
         incoming_host: row.get("incoming_host")?,
         incoming_port: row.get("incoming_port")?,
         smtp_host: row.get("smtp_host")?,
@@ -74,7 +75,7 @@ pub fn list(conn: &Connection) -> Result<Vec<Account>> {
 pub fn list_configs(conn: &Connection) -> Result<Vec<AccountConfig>> {
     let mut stmt = conn.prepare(
         "SELECT id, email, display_name, name, avatar_url, provider, auth_kind,
-                mail_protocol, username, jmap_url, jmap_account_id, incoming_host,
+                mail_protocol, username, jmap_url, jmap_account_id, ews_url, incoming_host,
                 incoming_port, smtp_host, smtp_port, settings_json
          FROM accounts
          WHERE sync_state <> ?1 AND mail_protocol <> 'local'
@@ -89,7 +90,7 @@ pub fn list_configs(conn: &Connection) -> Result<Vec<AccountConfig>> {
 pub fn get_config(conn: &Connection, id: i64) -> Result<Option<AccountConfig>> {
     let mut stmt = conn.prepare(
         "SELECT id, email, display_name, name, avatar_url, provider, auth_kind,
-                mail_protocol, username, jmap_url, jmap_account_id, incoming_host,
+                mail_protocol, username, jmap_url, jmap_account_id, ews_url, incoming_host,
                 incoming_port, smtp_host, smtp_port, settings_json
          FROM accounts WHERE id = ?1 AND mail_protocol <> 'local'",
     )?;
@@ -195,6 +196,7 @@ pub struct NewAccount<'a> {
     pub username: &'a str,
     pub jmap_url: &'a str,
     pub jmap_account_id: Option<&'a str>,
+    pub ews_url: &'a str,
     pub incoming_host: &'a str,
     pub incoming_port: u16,
     pub smtp_host: &'a str,
@@ -216,7 +218,9 @@ pub fn insert_with_sync_state(
     // the UI must not offer a mutation the server may reject. Other
     // protocols validate the operation when it is attempted.
     let can_create_top_level_mailbox = match a.mail_protocol {
-        MailProtocol::Gmail | MailProtocol::Imap | MailProtocol::Pop3 => true,
+        MailProtocol::Gmail | MailProtocol::Imap | MailProtocol::Pop3 | MailProtocol::Exchange => {
+            true
+        }
         MailProtocol::Jmap => false,
         MailProtocol::Local => {
             return Err(crate::error::CoreError::Other(
@@ -226,12 +230,12 @@ pub fn insert_with_sync_state(
     };
     conn.execute(
         "INSERT INTO accounts (email, display_name, avatar_url, provider, auth_kind, mail_protocol, username,
-                               jmap_url, jmap_account_id,
+                               jmap_url, jmap_account_id, ews_url,
                                incoming_host, incoming_port, smtp_host, smtp_port, created_at,
                                sort_order, settings_json, sync_state,
                                can_create_top_level_mailbox)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,
-                 COALESCE((SELECT MAX(sort_order) + 1 FROM accounts), 0), ?15, ?16, ?17)",
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,
+                 COALESCE((SELECT MAX(sort_order) + 1 FROM accounts), 0), ?16, ?17, ?18)",
         params![
             a.email,
             a.display_name,
@@ -242,6 +246,7 @@ pub fn insert_with_sync_state(
             a.username,
             a.jmap_url,
             a.jmap_account_id,
+            a.ews_url,
             a.incoming_host,
             a.incoming_port,
             a.smtp_host,
@@ -263,7 +268,7 @@ pub fn insert_with_sync_state(
     match a.mail_protocol {
         MailProtocol::Pop3 => super::pop3::create_account_state(conn, account_id)?,
         // Folders come from the server.
-        MailProtocol::Gmail | MailProtocol::Imap | MailProtocol::Jmap => {}
+        MailProtocol::Gmail | MailProtocol::Imap | MailProtocol::Jmap | MailProtocol::Exchange => {}
         MailProtocol::Local => unreachable!("refused above"),
     }
     Ok(account_id)
@@ -322,6 +327,13 @@ pub fn update_password(conn: &Connection, id: i64, a: &NewAccount) -> Result<()>
             "an account can't switch between POP3 and IMAP or JMAP".into(),
         ));
     }
+    // Nothing matches the mail of an Exchange account with the same mail
+    // read another way yet (#809).
+    if (old_protocol == MailProtocol::Exchange) != (a.mail_protocol == MailProtocol::Exchange) {
+        return Err(crate::error::CoreError::Other(
+            "an account can't switch between Exchange and other protocols yet".into(),
+        ));
+    }
     let jmap_identity_changed = (old_protocol == MailProtocol::Jmap
         || a.mail_protocol == MailProtocol::Jmap)
         && (old_protocol != a.mail_protocol
@@ -357,8 +369,9 @@ pub fn update_password(conn: &Connection, id: i64, a: &NewAccount) -> Result<()>
         "UPDATE accounts SET email = ?2, display_name = COALESCE(?3, display_name),
                 avatar_url = ?4, provider = ?5,
                 auth_kind = ?6, mail_protocol = ?7, username = ?8,
-                jmap_url = ?9, jmap_account_id = ?10, incoming_host = ?11, incoming_port = ?12,
-                smtp_host = ?13, smtp_port = ?14, sync_state = 'idle', sync_error = NULL
+                jmap_url = ?9, jmap_account_id = ?10, ews_url = ?11, incoming_host = ?12,
+                incoming_port = ?13, smtp_host = ?14, smtp_port = ?15, sync_state = 'idle',
+                sync_error = NULL
          WHERE id = ?1",
         params![
             id,
@@ -371,6 +384,7 @@ pub fn update_password(conn: &Connection, id: i64, a: &NewAccount) -> Result<()>
             a.username,
             a.jmap_url,
             a.jmap_account_id,
+            a.ews_url,
             a.incoming_host,
             a.incoming_port,
             a.smtp_host,
@@ -720,6 +734,7 @@ mod tests {
             username: "me",
             jmap_url: "",
             jmap_account_id: None,
+            ews_url: "",
             incoming_host: "imap.test.dev",
             incoming_port: 993,
             smtp_host: "smtp.test.dev",
@@ -791,6 +806,7 @@ mod tests {
             username: "me",
             jmap_url: "",
             jmap_account_id: None,
+            ews_url: "",
             incoming_host: "imap.test.dev",
             incoming_port: 993,
             smtp_host: "smtp.test.dev",
@@ -870,6 +886,7 @@ mod tests {
             username: "me",
             jmap_url: "",
             jmap_account_id: None,
+            ews_url: "",
             incoming_host: "imap.test.dev",
             incoming_port: 993,
             smtp_host: "smtp.test.dev",
@@ -900,6 +917,7 @@ mod tests {
             username: "updated-user",
             jmap_url: "",
             jmap_account_id: None,
+            ews_url: "",
             incoming_host: "imap2.test.dev",
             incoming_port: 993,
             smtp_host: "smtp2.test.dev",
@@ -941,6 +959,7 @@ mod tests {
             username: "pending@test.dev",
             jmap_url: "",
             jmap_account_id: None,
+            ews_url: "",
             incoming_host: "imap.gmail.com",
             incoming_port: 993,
             smtp_host: "smtp.gmail.com",
@@ -975,6 +994,7 @@ mod tests {
             username: email,
             jmap_url: "",
             jmap_account_id: None,
+            ews_url: "",
             incoming_host: "imap.gmail.com",
             incoming_port: 993,
             smtp_host: "smtp.gmail.com",
@@ -1220,6 +1240,7 @@ mod tests {
             username: "me@test.dev",
             jmap_url: "https://mail.test.dev",
             jmap_account_id: Some("account-a"),
+            ews_url: "",
             incoming_host: "",
             incoming_port: 993,
             smtp_host: "",
@@ -1376,6 +1397,7 @@ mod tests {
                 username: email,
                 jmap_url: "",
                 jmap_account_id: None,
+                ews_url: "",
                 incoming_host: "imap.test.dev",
                 incoming_port: 993,
                 smtp_host: "smtp.test.dev",
@@ -1428,6 +1450,7 @@ mod tests {
             username: "me",
             jmap_url: "",
             jmap_account_id: None,
+            ews_url: "",
             incoming_host: "pop.test.dev",
             incoming_port: 995,
             smtp_host: "smtp.test.dev",
@@ -1507,6 +1530,7 @@ mod tests {
             username: "me",
             jmap_url: "",
             jmap_account_id: None,
+            ews_url: "",
             incoming_host: "imap.test.dev",
             incoming_port: 993,
             smtp_host: "smtp.test.dev",
@@ -1661,6 +1685,7 @@ mod tests {
             username: "me@test.dev",
             jmap_url: "https://mail.test.dev",
             jmap_account_id: Some("account-a"),
+            ews_url: "",
             incoming_host: "",
             incoming_port: 993,
             smtp_host: "",
@@ -1725,6 +1750,7 @@ mod tests {
                     username: email,
                     jmap_url: "",
                     jmap_account_id: None,
+                    ews_url: "",
                     incoming_host: "outlook.office365.com",
                     incoming_port: 993,
                     smtp_host: "smtp.office365.com",

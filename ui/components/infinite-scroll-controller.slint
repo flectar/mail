@@ -12,6 +12,9 @@ export component InfiniteScrollController inherits Rectangle {
     in property <length> content-y;
     in property <length> visible-height;
     in property <length> prefetch-distance: 246px;
+    // The rows end within the distance at which the list asks for more. So
+    // it reads before the list is laid out.
+    out property <bool> near-end: root.content-height + root.content-y - root.visible-height <= root.prefetch-distance;
     callback load-more;
     private property <bool> armed: true;
     private property <int> request-rows: -1;
@@ -19,8 +22,7 @@ export component InfiniteScrollController inherits Rectangle {
     private property <length> request-height: -1px;
     function check() {
         if root.active && root.visible-height > 0px && root.can-load-more
-            && !root.loading && root.armed
-            && root.content-height + root.content-y - root.visible-height <= root.prefetch-distance {
+            && !root.loading && root.armed && root.near-end {
             root.armed = false;
             root.request-rows = root.row-count;
             root.request-revision = root.revision;

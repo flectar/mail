@@ -36,12 +36,14 @@
   <!-- The languages of the bundled translations; en-US is the default. -->
   <Resources>
     <Resource Language="en-US" />
+    <Resource Language="cs" />
     <Resource Language="da" />
     <Resource Language="de" />
     <Resource Language="es" />
     <Resource Language="fr" />
     <Resource Language="it" />
     <Resource Language="ja" />
+    <Resource Language="ko" />
     <Resource Language="nl" />
     <Resource Language="pt-BR" />
     <Resource Language="ru" />

@@ -34,7 +34,7 @@ const ENGLISH_MONEY: Money = Money {
 };
 
 /// The bundled translations, so the language keeps a `'static` name.
-const LANGUAGES: [&str; 12] = crate::ui_language::UI_LANGUAGES;
+const LANGUAGES: [&str; 14] = crate::ui_language::UI_LANGUAGES;
 
 thread_local! {
     static GROUPING: Cell<Grouping> = const { Cell::new(ENGLISH) };
@@ -52,7 +52,7 @@ fn grouping(language: &str) -> Grouping {
             separator: '.',
             min_digits: 4,
         },
-        "fr" | "ru" => Grouping {
+        "cs" | "fr" | "ru" => Grouping {
             separator: '\u{a0}',
             min_digits: 4,
         },
@@ -62,7 +62,7 @@ fn grouping(language: &str) -> Grouping {
 
 fn money_format(language: &str) -> Money {
     match language {
-        "da" | "de" | "es" | "fr" | "it" | "ru" => Money {
+        "cs" | "da" | "de" | "es" | "fr" | "it" | "ru" => Money {
             decimal: ',',
             symbol_first: false,
             space: "\u{a0}",
@@ -87,14 +87,14 @@ fn currency_symbol(language: &str, currency: &str) -> Option<&'static str> {
     Some(match (currency, language) {
         ("EUR", _) => "€",
         ("USD", "da" | "it") => return None,
-        ("USD", "es" | "nl" | "pt_BR" | "zh_Hans") => "US$",
+        ("USD", "cs" | "es" | "ko" | "nl" | "pt_BR" | "zh_Hans") => "US$",
         ("USD", "fr") => "$US",
         ("USD", _) => "$",
         ("GBP", "es") => return None,
         ("GBP", "fr") => "£GB",
         ("GBP", _) => "£",
         ("JPY", "es" | "fr" | "it") => return None,
-        ("JPY", "da" | "nl" | "pt_BR" | "zh_Hans") => "JP¥",
+        ("JPY", "cs" | "da" | "ko" | "nl" | "pt_BR" | "zh_Hans") => "JP¥",
         ("JPY", "ja") => "￥",
         ("JPY", _) => "¥",
         _ => return None,
@@ -129,6 +129,12 @@ pub(crate) fn set_language(language: &str) {
         .copied()
         .unwrap_or("en");
     LANGUAGE.with(|current| current.set(known));
+}
+
+/// The UI language, as [`set_language`] last set it: a bundled
+/// translation's code.
+pub(crate) fn language() -> &'static str {
+    LANGUAGE.with(Cell::get)
 }
 
 /// An amount of money the way the UI language writes it: "€4.50" in
@@ -187,11 +193,12 @@ pub(crate) fn count(value: u64) -> String {
 /// keeps one decimal below 100 of its unit unless it's whole.
 pub(crate) fn bytes(value: u64) -> String {
     let language = LANGUAGE.with(Cell::get);
-    // CLDR's short digital units.
-    let units: [&str; 5] = match language {
-        "fr" => ["o", "ko", "Mo", "Go", "To"],
-        "ru" => ["Б", "кБ", "МБ", "ГБ", "ТБ"],
-        _ => ["B", "kB", "MB", "GB", "TB"],
+    // CLDR's short digital units, and the space before them.
+    let (units, space): ([&str; 5], &str) = match language {
+        "fr" => (["o", "ko", "Mo", "Go", "To"], "\u{a0}"),
+        "ru" => (["Б", "кБ", "МБ", "ГБ", "ТБ"], "\u{a0}"),
+        "ko" => (["byte", "kB", "MB", "GB", "TB"], ""),
+        _ => (["B", "kB", "MB", "GB", "TB"], "\u{a0}"),
     };
     let mut amount = value as f64;
     let mut unit = 0;
@@ -210,7 +217,7 @@ pub(crate) fn bytes(value: u64) -> String {
             tenths % 10
         )
     };
-    format!("{number}\u{a0}{}", units[unit])
+    format!("{number}{space}{}", units[unit])
 }
 
 #[cfg(test)]
@@ -235,6 +242,10 @@ mod tests {
         assert_eq!(count(1_000_000), "1,000,000");
         set_language("pt_BR");
         assert_eq!(count(4812), "4.812");
+        set_language("cs");
+        assert_eq!(count(4812), "4\u{a0}812");
+        set_language("ko");
+        assert_eq!(count(4812), "4,812");
     }
 
     #[test]
@@ -263,6 +274,12 @@ mod tests {
         assert_eq!(money(450, "eur"), "€\u{a0}4,50");
         assert_eq!(money(4805, "usd"), "US$\u{a0}48,05");
         assert_eq!(money(500, "jpy"), "JP¥\u{a0}500");
+        set_language("cs");
+        assert_eq!(money(450, "eur"), "4,50\u{a0}€");
+        assert_eq!(money(4805, "usd"), "48,05\u{a0}US$");
+        set_language("ko");
+        assert_eq!(money(4805, "usd"), "US$48.05");
+        assert_eq!(money(500, "jpy"), "JP¥500");
         // Units without decimals, and with three.
         set_language("en");
         assert_eq!(money(500, "jpy"), "¥500");
@@ -288,6 +305,11 @@ mod tests {
         assert_eq!(bytes(2_576_980_378), "2,4\u{a0}Go");
         set_language("ru");
         assert_eq!(bytes(1536), "1,5\u{a0}кБ");
+        set_language("cs");
+        assert_eq!(bytes(2_576_980_378), "2,4\u{a0}GB");
+        set_language("ko");
+        assert_eq!(bytes(512), "512byte");
+        assert_eq!(bytes(2_576_980_378), "2.4GB");
         set_language("en");
     }
 }

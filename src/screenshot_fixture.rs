@@ -262,6 +262,7 @@ fixture_row!(AccountRow {
     has_account_color,
     username,
     jmap_url,
+    ews_url,
     incoming_security,
     smtp_security,
     trusted_certificate_pem,

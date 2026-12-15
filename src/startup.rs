@@ -168,6 +168,7 @@ impl From<WarmStartMessage> for mail::MailMessage {
             account_uses_labels: message.account_uses_labels,
             first_attachment: None,
             attachment_total: 0,
+            detached: false,
         }
     }
 }
@@ -359,10 +360,12 @@ impl WarmStartSnapshot {
                 .cloned()
                 .collect(),
             profile_accounts: projection.profile_accounts.map(<[i64]>::to_vec),
+            // A row listed for the reader alone has rows before it that
+            // were not loaded, so it is no part of the page a launch shows.
             messages: projection
                 .messages
                 .iter()
-                .filter(|message| connected(message.account_id))
+                .filter(|message| connected(message.account_id) && !message.detached)
                 .take(MAX_WARM_START_MESSAGES)
                 .map(WarmStartMessage::from)
                 .collect(),
@@ -1670,8 +1673,10 @@ mod warm_start_tests {
                 size: Some(42),
                 is_inline: false,
                 in_body: false,
+                holds_files: false,
             }),
             attachment_total: 1,
+            detached: false,
         }
     }
 
@@ -1808,16 +1813,27 @@ mod warm_start_tests {
 
     #[test]
     fn benchmark_warm_cache_fixture_matches_the_current_format() {
-        let snapshot: WarmStartSnapshot = serde_json::from_str(include_str!(
-            "../resources/benchmarks/warm-cache/warm-start-mailbox-v8.json"
-        ))
-        .unwrap();
+        // CI's startup benchmark copies this folder into the cache directory
+        // of every run, so the file has to carry the name startup reads.
+        let fixture = Paths::new(
+            PathBuf::new(),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/benchmarks/warm-cache"),
+        )
+        .warm_start_file();
+        let snapshot: WarmStartSnapshot =
+            serde_json::from_slice(&std::fs::read(fixture).unwrap()).unwrap();
 
         assert!(snapshot.is_valid());
         assert_eq!(snapshot.messages.len(), 3);
         // Caches written before profiles filtered mail show every account.
         assert_eq!(snapshot.profile_accounts, None);
         assert_eq!(snapshot.grouping, MailGrouping::Conversations);
+        assert!(snapshot.messages.iter().all(|message| {
+            snapshot
+                .accounts
+                .iter()
+                .any(|account| account.id == message.account_id)
+        }));
     }
 
     #[test]

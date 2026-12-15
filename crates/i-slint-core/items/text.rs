@@ -2144,7 +2144,9 @@ impl TextInput {
     }
 
     fn update_ime(self: Pin<&Self>, window_adapter: &Rc<dyn WindowAdapter>, self_rc: &ItemRc) {
-        if self.read_only() || !self.has_focus() {
+        // The Android backend places the selection handles and the text menu from these
+        // updates, which read-only text needs as well. It never asks for the keyboard.
+        if (self.read_only() && !cfg!(target_os = "android")) || !self.has_focus() {
             return;
         }
         if let Some(w) = window_adapter.internal(crate::InternalToken) {
@@ -2288,6 +2290,7 @@ impl TextInput {
             input_method_hints: self.input_method_hints(),
             single_line: self.single_line(),
             clip_rect,
+            read_only: self.read_only(),
         }
     }
 

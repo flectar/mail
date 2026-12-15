@@ -165,6 +165,7 @@ async fn account_against_dovecot() {
             password: "pass".into(),
             mail_protocol: MailProtocol::Pop3,
             jmap_url: String::new(),
+            ews_url: String::new(),
             incoming_host: "127.0.0.1".into(),
             incoming_port: 10995,
             smtp_host: "127.0.0.1".into(),

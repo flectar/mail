@@ -1,4 +1,5 @@
 pub mod engine;
+pub(crate) mod exchange;
 pub mod folder_map;
 pub mod gmail;
 pub(crate) mod ingest;
@@ -95,6 +96,8 @@ pub(crate) async fn is_local_only_draft(ctx: &SyncCtx, message_id: i64) -> Resul
                 }
                 // Drafts never leave the device.
                 MailProtocol::Pop3 | MailProtocol::Local => Ok(!creating()?),
+                // Nor do Exchange drafts yet (#809).
+                MailProtocol::Exchange => Ok(!creating()?),
             }
         })
         .await

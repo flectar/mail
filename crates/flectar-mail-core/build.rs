@@ -67,7 +67,13 @@ fn main() {
     }
 
     let workspace_env = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.env");
-    println!("cargo:rerun-if-changed={}", workspace_env.display());
+    // Cargo reruns a build script on every build while a path it watches is
+    // missing, and that rebuilds this crate and the app each time. CI and
+    // most checkouts have no .env, so only one that exists is watched. Touch
+    // this file after creating one.
+    if workspace_env.is_file() {
+        println!("cargo:rerun-if-changed={}", workspace_env.display());
+    }
 
     let file_values = std::fs::read_to_string(&workspace_env)
         .ok()

@@ -14,6 +14,9 @@ import android.os.PowerManager;
 import android.provider.Settings;
 import android.util.Base64;
 import android.util.Log;
+import android.view.Choreographer;
+import android.view.View;
+import android.widget.Magnifier;
 
 import com.google.android.gms.auth.api.identity.AuthorizationRequest;
 import com.google.android.gms.auth.api.identity.AuthorizationResult;
@@ -56,8 +59,16 @@ public final class FlectarActivity extends NativeActivity {
     /** Mail on screen no longer counts as seen once the app leaves the front. */
     @Override
     protected void onPause() {
+        dismissMagnifierNow();
         nativePaused();
         super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        dismissMagnifierNow();
+        selectionMagnifier = null;
+        super.onDestroy();
     }
 
     /** A tap on a new-mail notification, which opens what it is about. */
@@ -163,6 +174,61 @@ public final class FlectarActivity extends NativeActivity {
     public boolean animationsRemoved() {
         return Settings.Global.getFloat(getContentResolver(),
                 Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f;
+    }
+
+    private Magnifier selectionMagnifier;
+    private boolean magnifierShown;
+    private final Choreographer.FrameCallback magnifierFrameCallback = frameTimeNanos -> {
+        if (!magnifierShown || Build.VERSION.SDK_INT < 28 || selectionMagnifier == null
+                || isFinishing() || isDestroyed()) {
+            magnifierShown = false;
+            return;
+        }
+        selectionMagnifier.update();
+        Choreographer.getInstance().postFrameCallback(this.magnifierFrameCallback);
+    };
+
+    private void dismissMagnifierNow() {
+        magnifierShown = false;
+        Choreographer.getInstance().removeFrameCallback(magnifierFrameCallback);
+        if (Build.VERSION.SDK_INT >= 28 && selectionMagnifier != null) {
+            selectionMagnifier.dismiss();
+        }
+    }
+
+    /** Called from Rust while dragging a text selection handle or long-press drag. */
+    @SuppressWarnings("deprecation")
+    public void showMagnifier(float xPx, float yPx) {
+        if (Build.VERSION.SDK_INT < 28) {
+            return;
+        }
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed() || getWindow() == null) {
+                return;
+            }
+            View view = getWindow().getDecorView();
+            if (view == null || !view.isAttachedToWindow()) {
+                return;
+            }
+            if (selectionMagnifier == null) {
+                // Uses the platform's themed magnifier style across all API 28+ versions,
+                // matching TextView's standard loupe.
+                selectionMagnifier = new Magnifier(view);
+            }
+            selectionMagnifier.show(xPx, yPx);
+            if (!magnifierShown) {
+                magnifierShown = true;
+                Choreographer.getInstance().postFrameCallback(magnifierFrameCallback);
+            }
+        });
+    }
+
+    /** Called from Rust when a touch text selection drag ends. */
+    public void dismissMagnifier() {
+        if (Build.VERSION.SDK_INT < 28) {
+            return;
+        }
+        runOnUiThread(this::dismissMagnifierNow);
     }
 
     private static final int FILE_DOCUMENT_REQUEST = 0xF11E;
