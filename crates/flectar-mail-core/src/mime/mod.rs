@@ -59,6 +59,12 @@ pub struct ParsedHeaders {
     pub via: Option<String>,
     /// Strongest authentication result reported by the receiving MTA.
     pub sender_verification: SenderVerification,
+    /// Decoded BIMI SVG Tiny-PS logo from the receiver-stamped `BIMI-Indicator`
+    /// header, populated only when `sender_verification` is `Bimi` or `Brand`.
+    pub bimi_indicator: Option<String>,
+    /// HTTPS SVG logo URL from the receiver-stamped `BIMI-Location` header,
+    /// populated only when `sender_verification` is `Bimi` or `Brand`.
+    pub bimi_location: Option<String>,
     /// The message carries an Authentication-Results field at all. Whether
     /// its receiving server adds one to every message decides whether the
     /// topmost one is the server's (see `repo::messages::vouched`).
@@ -3765,6 +3771,64 @@ pub(crate) fn unsubscribe_uris(raw: &str) -> impl Iterator<Item = &str> + Clone 
     })
 }
 
+/// Maximum decoded size of a BIMI SVG Tiny-PS logo (32 KiB per the BIMI spec).
+pub const MAX_BIMI_SVG_BYTES: usize = 128 * 1024;
+
+/// Decodes and validates a receiver-stamped `BIMI-Indicator` header (base64
+/// SVG Tiny-PS). Rejects oversized payloads, non-UTF-8, DTD/entity declarations,
+/// and payloads that do not contain an `<svg` root element.
+pub(crate) fn parse_bimi_indicator(raw: &str) -> Option<String> {
+    use base64::Engine;
+    let compact: String = raw.chars().filter(|ch| !ch.is_ascii_whitespace()).collect();
+    if compact.is_empty() || compact.len() > MAX_BIMI_SVG_BYTES * 2 {
+        return None;
+    }
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(compact.as_bytes())
+        .ok()?;
+    if decoded.is_empty() || decoded.len() > MAX_BIMI_SVG_BYTES {
+        return None;
+    }
+    let svg = String::from_utf8(decoded).ok()?;
+    let trimmed = svg.trim_start_matches('\u{FEFF}').trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if (!lower.starts_with("<svg") && !lower.starts_with("<?xml"))
+        || !lower.contains("<svg")
+        || lower.contains("<!doctype")
+        || lower.contains("<!entity")
+    {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+/// Extracts and validates the HTTPS logo URL from a receiver-stamped
+/// `BIMI-Location` header (e.g. `v=BIMI1; l=https://brand.example/logo.svg;`).
+pub(crate) fn parse_bimi_location(raw: &str) -> Option<String> {
+    let candidate = raw
+        .split(';')
+        .map(str::trim)
+        .find_map(|part| {
+            let (key, value) = part.split_once('=')?;
+            key.trim().eq_ignore_ascii_case("l").then(|| value.trim())
+        })
+        .unwrap_or_else(|| raw.trim());
+    let candidate = candidate.trim_matches(['<', '>', '"', '\'']);
+    if candidate.is_empty() || candidate.len() > 2048 {
+        return None;
+    }
+    let url = url::Url::parse(candidate).ok()?;
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+        || url.host_str().is_none_or(str::is_empty)
+    {
+        return None;
+    }
+    Some(url.into())
+}
+
 /// RFC 8058 §3.1: the header value must be exactly "List-Unsubscribe=One-Click"
 /// (compared case-insensitively; some senders add stray whitespace).
 pub fn is_one_click_post(raw: &str) -> bool {
@@ -3917,6 +3981,17 @@ fn parse_headers(msg: &mail_parser::Message) -> ParsedHeaders {
     let authentication_header = without_comments(&authentication_header);
     let authentication_results = authentication_results(&authentication_header);
     let sender_verification = sender_verification(&authentication_results, from.as_ref());
+    let (bimi_indicator, bimi_location) = if matches!(
+        sender_verification,
+        SenderVerification::Bimi | SenderVerification::Brand
+    ) {
+        (
+            first_raw_header(msg, "BIMI-Indicator").and_then(|raw| parse_bimi_indicator(&raw)),
+            first_raw_header(msg, "BIMI-Location").and_then(|raw| parse_bimi_location(&raw)),
+        )
+    } else {
+        (None, None)
+    };
     let (receipt_to, receipt_confirm) = receipt_request(msg);
 
     // multipart/report is the DSN/MDN envelope: bounces and read receipts.
@@ -3984,6 +4059,8 @@ fn parse_headers(msg: &mail_parser::Message) -> ParsedHeaders {
         list_id: raw_header(msg, "List-Id").and_then(|raw| list_id(&raw)),
         via,
         sender_verification,
+        bimi_indicator,
+        bimi_location,
         authentication_results: authentication_results_field,
         receipt_to,
         receipt_confirm,
@@ -6406,6 +6483,46 @@ mod tests {
                 .sender_verification,
             SenderVerification::None
         );
+    }
+
+    #[test]
+    fn parses_bimi_indicator_and_location_only_when_verified() {
+        use base64::Engine;
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="30" fill="#1a73e8"/></svg>"##;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(svg.as_bytes());
+        let verified = format!(
+            "Authentication-Results: mx.example; dmarc=pass header.from=brand.example; bimi=pass header.d=brand.example policy.authority=pass\r\n\
+             BIMI-Indicator: {encoded}\r\n\
+             BIMI-Location: v=BIMI1; l=https://brand.example/logo.svg; a=https://brand.example/cert.pem\r\n\
+             From: Brand <hello@brand.example>\r\nSubject: hi\r\n\r\nbody"
+        );
+        let headers = parse_message(verified.as_bytes()).unwrap().headers;
+        assert_eq!(headers.sender_verification, SenderVerification::Brand);
+        assert_eq!(headers.bimi_indicator.as_deref(), Some(svg));
+        assert_eq!(
+            headers.bimi_location.as_deref(),
+            Some("https://brand.example/logo.svg")
+        );
+
+        // Unverified mail must ignore BIMI headers even if present.
+        let unverified = format!(
+            "Authentication-Results: mx.example; dmarc=fail header.from=brand.example\r\n\
+             BIMI-Indicator: {encoded}\r\n\
+             BIMI-Location: v=BIMI1; l=https://evil.example/logo.svg\r\n\
+             From: Brand <hello@brand.example>\r\nSubject: hi\r\n\r\nbody"
+        );
+        let headers = parse_message(unverified.as_bytes()).unwrap().headers;
+        assert_eq!(headers.bimi_indicator, None);
+        assert_eq!(headers.bimi_location, None);
+
+        // Rejects HTTP URLs and DTD/entity SVG payloads.
+        assert_eq!(
+            parse_bimi_location("v=BIMI1; l=http://brand.example/logo.svg"),
+            None
+        );
+        let xxe = base64::engine::general_purpose::STANDARD
+            .encode(b"<!DOCTYPE svg [<!ENTITY x SYSTEM \"file:///etc/passwd\">]><svg/>");
+        assert_eq!(parse_bimi_indicator(&xxe), None);
     }
 
     #[test]

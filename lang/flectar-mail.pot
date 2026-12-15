@@ -2874,6 +2874,30 @@ msgid "Could not refresh message images: {}"
 msgstr ""
 
 #: ui/app.slint
+msgid "Remote BIMI logos are unavailable in this minimal build."
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not save BIMI logo setting: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "BIMI sender logos unavailable: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Verified BIMI sender logos enabled."
+msgstr ""
+
+#: ui/app.slint
+msgid "Remote BIMI sender logos disabled."
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not refresh sender icons: {}"
+msgstr ""
+
+#: ui/app.slint
 msgid "Remote-image loading is disabled."
 msgstr ""
 
@@ -11095,6 +11119,16 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Off by default to block tracking pixels and minimize memory use."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "BIMI sender logos"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"Load verified BIMI SVG logos for authenticated senders even when remote "
+"images are off."
 msgstr ""
 
 #. "utm_source" is part of web addresses; it stays as it is.

@@ -860,6 +860,12 @@ export global I18n {
         if (key == "Remote body images and sender favicons enabled.") { return @tr("Remote body images and sender favicons enabled."); }
         if (key == "Remote images blocked.") { return @tr("Remote images blocked."); }
         if (key == "Could not refresh message images: {}") { return @tr("Could not refresh message images: {}", argument); }
+        if (key == "Remote BIMI logos are unavailable in this minimal build.") { return @tr("Remote BIMI logos are unavailable in this minimal build."); }
+        if (key == "Could not save BIMI logo setting: {}") { return @tr("Could not save BIMI logo setting: {}", argument); }
+        if (key == "BIMI sender logos unavailable: {}") { return @tr("BIMI sender logos unavailable: {}", argument); }
+        if (key == "Verified BIMI sender logos enabled.") { return @tr("Verified BIMI sender logos enabled."); }
+        if (key == "Remote BIMI sender logos disabled.") { return @tr("Remote BIMI sender logos disabled."); }
+        if (key == "Could not refresh sender icons: {}") { return @tr("Could not refresh sender icons: {}", argument); }
         if (key == "Remote-image loading is disabled.") { return @tr("Remote-image loading is disabled."); }
         if (key == "Could not load message images: {}") { return @tr("Could not load message images: {}", argument); }
         if (key == "Sync finished, refresh failed: {}") { return @tr("Sync finished, refresh failed: {}", argument); }
@@ -1378,6 +1384,7 @@ export component AppWindow inherits Window {
     callback open_email_link(string);
     callback report_rendering_issue();
     callback set-remote-images(bool);
+    callback set-bimi-logos(bool);
     callback load-remote-images-for-message();
     callback calendar-navigate(string, int);
     callback calendar-select-date(string);
@@ -1796,6 +1803,7 @@ export component AppWindow inherits Window {
     in-out property <bool> oauth_in_progress: false;
     in property <bool> remote-images-available: true;
     in-out property <bool> remote-images-enabled: false;
+    in-out property <bool> bimi-logos-enabled: false;
     // The account a new message is written from: one the mail view shows.
     in-out property <int> compose_account_id: -1;
     // The account Settings starts new mail from, or -1 for the account the
@@ -2914,6 +2922,7 @@ export component AppWindow inherits Window {
             launch_at_login_available: root.launch_at_login_available;
             tray_supported: root.tray_supported;
             remote-images-enabled <=> root.remote-images-enabled;
+            bimi-logos-enabled <=> root.bimi-logos-enabled;
             account_email <=> root.account_email;
             account_username <=> root.account_username;
             account_password <=> root.account_password;
@@ -3055,6 +3064,7 @@ export component AppWindow inherits Window {
                 root.save_oauth_apps(google-id, google-secret, microsoft-id);
             }
             set-remote-images(enabled) => { root.set-remote-images(enabled); }
+            set-bimi-logos(enabled) => { root.set-bimi-logos(enabled); }
             make_account_transfer(value) => root.make_account_transfer(value);
             read_account_transfer(value) => root.read_account_transfer(value);
             settings-search-matches(haystack, query) => root.settings-search-matches(haystack, query);
