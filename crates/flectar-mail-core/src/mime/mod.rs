@@ -11,7 +11,9 @@ mod calendar_files;
 mod embedded;
 pub mod flowed;
 mod html_text;
+pub mod msg;
 mod nesting;
+mod rtf;
 mod seven_bit;
 pub mod tnef;
 
