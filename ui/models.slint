@@ -421,6 +421,8 @@ export struct AccountRow {
     has_account_color: bool,
     username: string,
     jmap_url: string,
+    // An Exchange account's Exchange Web Services address.
+    ews_url: string,
     incoming_security: string,
     smtp_security: string,
     trusted_certificate_pem: string,
@@ -470,6 +472,11 @@ export struct AccountRow {
     carddav_status: string,
     carddav_url: string,
     carddav_username: string,
+    // The account's JMAP server offers contacts (RFC 9610). They sync over
+    // JMAP unless CardDAV syncs them, or the switch is off on this device.
+    jmap_contacts: bool,
+    jmap_contacts_enabled: bool,
+    jmap_contacts_status: string,
     // A Microsoft 365 shared mailbox: the address of the Outlook account it
     // was added from, whose sign-in opens it. Empty for other accounts.
     opened_with: string,
@@ -818,6 +825,8 @@ export struct MailAttachment {
     kind: string,
     thumbnail: image,
     has_thumbnail: bool,
+    // A winmail.dat whose files show in its place once it's opened (#257).
+    holds_files: bool,
 }
 export global MailAttachments {
     callback deliver();

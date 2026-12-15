@@ -959,6 +959,20 @@ component SyncModal inherits Rectangle {
     in property <bool> compact;
     callback dismissed();
 
+    // The dialog takes the focus as it opens, so keys don't go to whatever
+    // opened it behind the scrim. A dialog that `if` creates is open from the
+    // start, and `changed` is not called for a starting value.
+    init => { root.take-focus(); }
+    changed open => { root.take-focus(); }
+
+    // A dialog calls it too when a step removes the control that had the
+    // focus, which then goes nowhere, and Escape and Tab would stop working.
+    public function take-focus() {
+        if root.open {
+            key-scope.focus();
+        }
+    }
+
     visible: root.open;
     background: AppTheme.scrim;
     z: 1000;
@@ -966,6 +980,19 @@ component SyncModal inherits Rectangle {
     accessible-label: root.title;
 
     TouchArea { enabled: root.open; }
+
+    // Tab never leaves the dialog for the controls behind it: focus moving
+    // back past the first control lands on the end marker, and focus moving
+    // on past the last one returns to the start.
+    FocusScope {
+        width: 0px;
+        height: 0px;
+        focus-gained(reason) => {
+            if reason == FocusReason.tab-navigation {
+                tab-end.focus();
+            }
+        }
+    }
 
     Rectangle {
         x: (parent.width - self.width) / 2;
@@ -980,7 +1007,11 @@ component SyncModal inherits Rectangle {
         drop-shadow-offset-y: 8px;
         drop-shadow-color: #00000055;
 
-        FocusScope {
+        // The scope wraps the content so Escape reaches it from any control
+        // inside. It takes focus only when the dialog gives it, not as a Tab
+        // stop.
+        key-scope := FocusScope {
+            focus-on-tab-navigation: false;
             key-pressed(event) => {
                 if event.text == Key.Escape {
                     root.dismissed();
@@ -1008,6 +1039,26 @@ component SyncModal inherits Rectangle {
                     }
                     @children
                 }
+            }
+
+            tab-end := FocusScope {
+                width: 0px;
+                height: 0px;
+                focus-gained(reason) => {
+                    if reason == FocusReason.tab-navigation {
+                        key-scope.focus();
+                    }
+                }
+            }
+        }
+    }
+
+    FocusScope {
+        width: 0px;
+        height: 0px;
+        focus-gained(reason) => {
+            if reason == FocusReason.tab-navigation {
+                key-scope.focus();
             }
         }
     }
@@ -1118,6 +1169,8 @@ export component RedeemCodeDialog inherits SyncModal {
 
     private property <string> code;
     private property <bool> redeemed: SyncUi.redeem-stage == "redeemed";
+    // A redeemed code removes the field and the Redeem button.
+    changed redeemed => { root.take-focus(); }
 
     open: SyncUi.dialog == "redeem";
     title: root.redeemed ? @tr("Code redeemed") : @tr("Redeem a code");
@@ -1283,6 +1336,10 @@ export component InviteDeviceDialog inherits SyncModal {
     callback closed();
 
     private property <bool> ended: SyncUi.pairing-stage == "declined" || SyncUi.pairing-stage == "expired" || SyncUi.pairing-stage == "not-found" || SyncUi.pairing-stage == "failed" || SyncUi.pairing-stage == "camera" || SyncUi.pairing-stage == "scanner";
+    // Each step replaces the buttons, and so does the phone layout.
+    private property <string> stage: SyncUi.pairing-stage;
+    changed stage => { root.take-focus(); }
+    changed compact => { root.take-focus(); }
 
     open: SyncUi.dialog == "invite";
     title: SyncUi.pairing-stage == "request" ? @tr("Add this device?")
@@ -1439,6 +1496,12 @@ export component JoinDeviceDialog inherits SyncModal {
     // an attempt failed.
     private property <bool> typing: (root.method == "code" || root.method == "recovery")
         && (SyncUi.pairing-stage == "" || root.ended);
+    // Connecting removes the field and the Connect button.
+    changed typing => {
+        if !root.typing {
+            root.take-focus();
+        }
+    }
 
     open: SyncUi.dialog == "join";
     title: SyncUi.pairing-stage == "joined" ? @tr("This device is connected")

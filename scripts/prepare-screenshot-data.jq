@@ -73,6 +73,7 @@ def event_defaults:
     | .has_profile = true
     | .has_account_color = false
     | .jmap_url = (.jmap_url // "")
+    | .ews_url = (.ews_url // "")
     | .incoming_security = (.incoming_security // "tls")
     | .smtp_security = (.smtp_security // "tls")
     | .trusted_certificate_pem = (.trusted_certificate_pem // "")
@@ -97,6 +98,9 @@ def event_defaults:
     | .carddav_status = (.carddav_status // "")
     | .carddav_url = (.carddav_url // "")
     | .carddav_username = (.carddav_username // "")
+    | .jmap_contacts = (.jmap_contacts // false)
+    | .jmap_contacts_enabled = (.jmap_contacts_enabled // false)
+    | .jmap_contacts_status = (.jmap_contacts_status // "")
     | .checked_day = (.checked_day // -1)
     | .checked_at = (.checked_at // "")
     | .resume_day = (.resume_day // -1)

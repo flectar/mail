@@ -393,10 +393,14 @@ fn show_review(app: &AppWindow, session: &ImportSession) {
 /// one already signed in.
 fn mail_destinations(session: &ImportSession, accounts: &[Account]) -> Vec<Option<MailAccount>> {
     let mut destinations: Vec<Option<MailAccount>> = vec![None];
-    let here = accounts.iter().map(|account| MailAccount {
-        email: account.email.clone(),
-        protocol: account.mail_protocol,
-    });
+    // Mail can't go into an Exchange account until its mail syncs (#809).
+    let here = accounts
+        .iter()
+        .filter(|account| account.mail_protocol != MailProtocol::Exchange)
+        .map(|account| MailAccount {
+            email: account.email.clone(),
+            protocol: account.mail_protocol,
+        });
     let chosen = session
         .plans
         .iter()
@@ -461,6 +465,7 @@ fn destination_name(destinations: &[Option<MailAccount>], index: usize, device: 
         MailProtocol::Jmap => "JMAP",
         MailProtocol::Gmail => "Gmail",
         MailProtocol::Pop3 => "POP3",
+        MailProtocol::Exchange => "Exchange",
         MailProtocol::Local => "",
     };
     format!("{} ({protocol})", account.email)

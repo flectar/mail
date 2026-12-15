@@ -20,8 +20,8 @@ use flectar_mail_core::{
     config::Paths,
     events::{CoreEvent, TransferReport},
     models::{
-        Account, AccountConfig, CalendarConnection, CardDavConnection, ListOrder, MailGrouping,
-        MessageCursor, Settings, ThreadCursor, normalized_workspace_list_pane_width,
+        Account, AccountConfig, CalendarConnection, CardDavConnection, JmapContacts, ListOrder,
+        MailGrouping, MessageCursor, Settings, ThreadCursor, normalized_workspace_list_pane_width,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -168,6 +168,7 @@ impl From<WarmStartMessage> for mail::MailMessage {
             account_uses_labels: message.account_uses_labels,
             first_attachment: None,
             attachment_total: 0,
+            detached: false,
         }
     }
 }
@@ -359,10 +360,12 @@ impl WarmStartSnapshot {
                 .cloned()
                 .collect(),
             profile_accounts: projection.profile_accounts.map(<[i64]>::to_vec),
+            // A row listed for the reader alone has rows before it that
+            // were not loaded, so it is no part of the page a launch shows.
             messages: projection
                 .messages
                 .iter()
-                .filter(|message| connected(message.account_id))
+                .filter(|message| connected(message.account_id) && !message.detached)
                 .take(MAX_WARM_START_MESSAGES)
                 .map(WarmStartMessage::from)
                 .collect(),
@@ -602,6 +605,7 @@ pub(crate) struct StartupSnapshot {
 pub(crate) struct StartupCalendarSnapshot {
     pub(crate) calendar_connections: Vec<CalendarConnection>,
     pub(crate) carddav_connections: Vec<CardDavConnection>,
+    pub(crate) jmap_contacts: Vec<JmapContacts>,
     pub(crate) calendar_events: Vec<LocalCalendarEvent>,
     pub(crate) calendar_accounts: Vec<LocalCalendarAccount>,
     pub(crate) calendar_sources: Vec<LocalCalendarSource>,
@@ -622,6 +626,7 @@ pub(crate) enum StartupUpdate {
     Connections {
         calendar: Vec<CalendarConnection>,
         contacts: Vec<CardDavConnection>,
+        jmap_contacts: Vec<JmapContacts>,
     },
 }
 
@@ -763,9 +768,10 @@ pub(crate) async fn load_startup_calendar_snapshot(
     visible_month: chrono::NaiveDate,
 ) -> StartupCalendarSnapshot {
     let calendar_range = calendar_range_millis(visible_month);
-    let (connections, carddav_connections, events, calendars) = tokio::join!(
+    let (connections, carddav_connections, jmap_contacts, events, calendars) = tokio::join!(
         core.load_calendar_connections(),
         core.load_carddav_connections(),
+        core.load_jmap_contacts(),
         async {
             match calendar_range {
                 Ok((start_ms, end_ms)) => core.load_events(start_ms, end_ms).await,
@@ -778,6 +784,7 @@ pub(crate) async fn load_startup_calendar_snapshot(
     StartupCalendarSnapshot {
         calendar_connections: connections.unwrap_or_default(),
         carddav_connections: carddav_connections.unwrap_or_default(),
+        jmap_contacts: jmap_contacts.unwrap_or_default(),
         calendar_events: events
             .unwrap_or_default()
             .into_iter()
@@ -1666,8 +1673,10 @@ mod warm_start_tests {
                 size: Some(42),
                 is_inline: false,
                 in_body: false,
+                holds_files: false,
             }),
             attachment_total: 1,
+            detached: false,
         }
     }
 

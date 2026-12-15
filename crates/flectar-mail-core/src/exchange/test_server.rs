@@ -140,8 +140,10 @@ pub(super) struct Seen {
     pub(super) basic: Option<String>,
     /// What an NTLM AUTHENTICATE_MESSAGE with the right password said.
     pub(super) ntlm: Option<SignedIn>,
+    pub(super) path: String,
     pub(super) host: Option<String>,
     pub(super) user_agent: Option<String>,
+    pub(super) content_type: Option<String>,
     pub(super) content_length: Option<usize>,
     pub(super) body: String,
 }
@@ -185,6 +187,14 @@ impl FakeExchange {
 
     pub(super) fn url(&self) -> String {
         format!("https://localhost:{}/EWS/Exchange.asmx", self.port)
+    }
+
+    /// The address of its Autodiscover service.
+    pub(super) fn autodiscover_url(&self) -> String {
+        format!(
+            "https://localhost:{}/autodiscover/autodiscover.xml",
+            self.port
+        )
     }
 
     pub(super) fn seen(&self) -> Vec<Seen> {
@@ -361,12 +371,13 @@ where
     if stream.read_line(&mut line).await.ok()? == 0 {
         return None;
     }
-    assert!(
-        line.starts_with("POST /EWS/Exchange.asmx HTTP/1.1"),
-        "{line}"
-    );
+    let path = line
+        .strip_prefix("POST ")
+        .and_then(|rest| rest.strip_suffix(" HTTP/1.1\r\n"))
+        .unwrap_or_else(|| panic!("{line}"));
     let mut request = Seen {
         connection,
+        path: path.to_owned(),
         ..Seen::default()
     };
     let mut authorization = None;
@@ -383,6 +394,7 @@ where
             "authorization" => authorization = Some(value),
             "host" => request.host = Some(value),
             "user-agent" => request.user_agent = Some(value),
+            "content-type" => request.content_type = Some(value),
             "content-length" => request.content_length = value.parse().ok(),
             _ => {}
         }

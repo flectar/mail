@@ -706,6 +706,7 @@ mod tests {
             size: Some(10),
             is_inline,
             in_body,
+            holds_files: false,
         };
         // Some apps send a file with a name as an inline part. The body shows
         // only the part that it links to.
