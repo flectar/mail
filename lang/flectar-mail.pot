@@ -2537,18 +2537,6 @@ msgid ""
 msgstr ""
 
 #: ui/app.slint
-msgid ""
-"The calendar database on this device is damaged. Calendars on your servers "
-"are not affected. Copy the diagnostics for support."
-msgstr ""
-
-#: ui/app.slint
-msgid ""
-"The files database on this device is damaged. Files on your servers are not "
-"affected. Copy the diagnostics for support."
-msgstr ""
-
-#: ui/app.slint
 msgid "Local storage startup failed."
 msgstr ""
 

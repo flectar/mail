@@ -86,21 +86,13 @@ impl StoreDamageNotice {
     }
 }
 
-/// What the launch failure screen says of a launch `store` stopped.
-pub(crate) fn launch_message(store: StoreKind) -> UiMessage {
-    // Each key is a literal in its own constructor, which the catalog check
-    // (scripts/check-ui-message-catalog.sh) counts.
-    match store {
-        StoreKind::Mail => UiMessage::plain(
-            "The mail database on this device is damaged. Mail on your mail servers is not affected. Copy the diagnostics for support.",
-        ),
-        StoreKind::Calendar => UiMessage::plain(
-            "The calendar database on this device is damaged. Calendars on your servers are not affected. Copy the diagnostics for support.",
-        ),
-        StoreKind::Files => UiMessage::plain(
-            "The files database on this device is damaged. Files on your servers are not affected. Copy the diagnostics for support.",
-        ),
-    }
+/// What the launch failure screen says of a launch the damaged mail
+/// database stopped. A launch goes on without the calendar and the files
+/// database (#948), and the dialog tells of those.
+pub(crate) fn launch_message() -> UiMessage {
+    UiMessage::plain(
+        "The mail database on this device is damaged. Mail on your mail servers is not affected. Copy the diagnostics for support.",
+    )
 }
 
 /// What Copy diagnostics copies for a damaged database: which one it is,
