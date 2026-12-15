@@ -3,8 +3,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: 2026-12-07 18:00+0000\n"
-"Last-Translator: MoeShinX <lajimao520@gmail.com>\n"
+"PO-Revision-Date: 2026-12-14 14:01+0000\n"
+"Last-Translator: 6uu1 <translate.flectar.com@696988.xyz>\n"
 "Language-Team: Chinese (Simplified Han script) <https://"
 "translate.flectar.com/projects/flectar-mail/mail/zh_Hans/>\n"
 "Language: zh_Hans\n"
@@ -1006,16 +1006,12 @@ msgid "Update preference saved."
 msgstr "更新偏好设置已保存。"
 
 #: ui/app.slint:406
-#, fuzzy
-#| msgid "Language preference saved."
 msgid "Link preference saved."
-msgstr "语言偏好已保存。"
+msgstr "链接偏好设置已保存。"
 
 #: ui/app.slint:407
-#, fuzzy
-#| msgid "Theme preference saved."
 msgid "Shortcut preference saved."
-msgstr "主题偏好已保存。"
+msgstr "快捷键偏好已保存。"
 
 #: ui/app.slint:408
 msgid "AI agents can be set up once an account is added."
@@ -1249,16 +1245,12 @@ msgid "Could not save the update preference: {}"
 msgstr "无法保存更新偏好设置：{}"
 
 #: ui/app.slint:461
-#, fuzzy
-#| msgid "Could not save the cleanup preference: {}"
 msgid "Could not save the link preference: {}"
-msgstr "无法保存清理偏好设置：{}"
+msgstr "无法保存链接偏好设置：{}"
 
 #: ui/app.slint:462
-#, fuzzy
-#| msgid "Could not save the update preference: {}"
 msgid "Could not save the shortcut preference: {}"
-msgstr "无法保存更新偏好设置：{}"
+msgstr "无法保存快捷键偏好设置：{}"
 
 #: ui/app.slint:463
 msgid "Could not save the undo send preference: {}"
@@ -1385,10 +1377,8 @@ msgid "Could not save the corners: {}"
 msgstr "无法保存圆角设置：{}"
 
 #: ui/app.slint:494
-#, fuzzy
-#| msgid "Could not save the file: {}"
 msgid "Could not save the sidebar: {}"
-msgstr "无法保存文件：{}"
+msgstr "无法保存侧边栏：{}"
 
 #: ui/app.slint:495
 msgid "Could not save theme: {}"
@@ -1459,22 +1449,16 @@ msgid "Could not save time format: {}"
 msgstr "无法保存时间格式：{}"
 
 #: ui/app.slint:512
-#, fuzzy
-#| msgid "App icon updated for this session."
 msgid "First day of week updated for this session."
-msgstr "应用图标已针对本次会话更新。"
+msgstr "一周的第一天已针对本次会话更新。"
 
 #: ui/app.slint:513
-#, fuzzy
-#| msgid "Custom theme saved."
 msgid "First day of week saved."
-msgstr "自定义主题已保存。"
+msgstr "一周的第一天已保存。"
 
 #: ui/app.slint:514
-#, fuzzy
-#| msgid "Could not save custom theme: {}"
 msgid "Could not save first day of week: {}"
-msgstr "无法保存自定义主题：{}"
+msgstr "无法保存一周的第一天设置：{}"
 
 #: ui/app.slint:515
 msgid "Sidebar icon style updated for this session."
@@ -1735,10 +1719,8 @@ msgid "Saving close behavior…"
 msgstr "正在保存关闭行为…"
 
 #: ui/app.slint:583
-#, fuzzy
-#| msgid "App icon updated for this session."
 msgid "Tray icon updated for this session."
-msgstr "应用图标已针对本次会话更新。"
+msgstr "托盘图标已针对本次会话更新。"
 
 #: ui/app.slint:584
 #, fuzzy
