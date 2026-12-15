@@ -720,6 +720,7 @@ impl CosmicComposeEditor {
             link: cosmic_color(style.link),
             width: physical_width as f32,
             fixed_width: style.fixed_width,
+            han: crate::han_fallback::composer_han_family(self.font_system.locale()),
         };
         if self.layout_picture_colors != Some(style.layout_colors) {
             self.layout_pictures.clear();
@@ -1344,28 +1345,35 @@ fn rich_spans<'a>(
         }
         let attrs = character_attrs(default_attrs, &run.style, look);
         if !inserted_preedit && preedit_offset <= run.range.start {
-            push_span(&mut spans, preedit_text, preedit_attrs.clone());
+            push_span_with_han(&mut spans, preedit_text, preedit_attrs.clone(), look.han);
             inserted_preedit = true;
         }
         if !inserted_preedit && preedit_offset < run.range.end {
-            push_span(
+            push_span_with_han(
                 &mut spans,
                 &document.text()[run.range.start..preedit_offset],
                 attrs.clone(),
+                look.han,
             );
-            push_span(&mut spans, preedit_text, preedit_attrs.clone());
-            push_span(
+            push_span_with_han(&mut spans, preedit_text, preedit_attrs.clone(), look.han);
+            push_span_with_han(
                 &mut spans,
                 &document.text()[preedit_offset..run.range.end],
                 attrs,
+                look.han,
             );
             inserted_preedit = true;
         } else {
-            push_span(&mut spans, &document.text()[run.range.clone()], attrs);
+            push_span_with_han(
+                &mut spans,
+                &document.text()[run.range.clone()],
+                attrs,
+                look.han,
+            );
         }
     }
     if !inserted_preedit {
-        push_span(&mut spans, preedit_text, preedit_attrs);
+        push_span_with_han(&mut spans, preedit_text, preedit_attrs, look.han);
     }
     if spans.is_empty() {
         spans.push(("", default_attrs.clone()));
@@ -1467,6 +1475,46 @@ fn push_span<'a>(spans: &mut Vec<(&'a str, Attrs<'a>)>, text: &'a str, attrs: At
     }
 }
 
+/// Pushes `text` with `attrs`, but in the UI's Han fallback family for the
+/// Han characters it holds.
+///
+/// cosmic-text picks the fallback for a run of text itself when the named
+/// family lacks a character: for the fixed-width family it looks for a
+/// monospaced face with the glyph, and macOS offers its GB18030 Bitmap face,
+/// which has only embedded bitmaps (no outlines). Every glyph it reports has
+/// an unlimited advance, so the text places but paints nothing, which made
+/// Chinese typed into a plain-text reply invisible. The Han fallback
+/// chain the rest of the app uses has the real Chinese fonts; naming its first
+/// family for Han text keeps the edit out of that face's hands.
+fn push_span_with_han<'a>(
+    spans: &mut Vec<(&'a str, Attrs<'a>)>,
+    text: &'a str,
+    attrs: Attrs<'a>,
+    han: Option<&'static str>,
+) {
+    let Some(family) = han else {
+        return push_span(spans, text, attrs);
+    };
+    let mut rest = text;
+    while let Some(at) = rest.find(is_han) {
+        push_span(spans, &rest[..at], attrs.clone());
+        let tail = &rest[at..];
+        let end = tail.find(|c| !is_han(c)).unwrap_or(tail.len());
+        push_span(
+            spans,
+            &tail[..end],
+            attrs.clone().family(Family::Name(family)),
+        );
+        rest = &tail[end..];
+    }
+    push_span(spans, rest, attrs);
+}
+
+/// Whether `c` is a Han ideograph, the characters the Chinese fonts draw.
+fn is_han(c: char) -> bool {
+    matches!(c as u32, 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfaff | 0x20000..=0x2fa1f)
+}
+
 /// What styled text looks like in the editor: the theme's darkness, the size of normal text
 /// and the color of links.
 #[derive(Clone, Copy)]
@@ -1478,6 +1526,9 @@ struct TextLook {
     width: f32,
     /// Every font is the fixed-width one.
     fixed_width: bool,
+    /// The Han family Han text is named in, so cosmic-text does not pick a
+    /// fallback of its own (see [`push_span_with_han`]).
+    han: Option<&'static str>,
 }
 
 /// Marks a glyph's metadata as highlighted, with the highlight's color in its low bits.
@@ -2056,6 +2107,242 @@ fn blend_premultiplied(destination: &mut [u8], source: CosmicColor) {
 mod tests {
     use super::*;
 
+    /// Typing Chinese into a body that already has text must keep the Chinese
+    /// visible: the editor replaces only the lines an edit changed, so the
+    /// changed line has to be laid out with a font that has the glyphs.
+    #[test]
+    fn typed_chinese_after_other_text_stays_visible() {
+        let mut editor = LazyComposeEditor::default();
+        let mut document = RichComposeDocument::default();
+        let style = ComposeEditorStyle {
+            text: Color::from_rgb_u8(30, 30, 30),
+            link: Color::from_rgb_u8(0, 90, 180),
+            selection: Color::from_argb_u8(140, 60, 120, 220),
+            selected_text: Color::from_rgb_u8(255, 255, 255),
+            misspelling: Color::from_rgb_u8(183, 55, 49),
+            fixed_width: false,
+            layout_colors: EmailAppearance::default(),
+        };
+        let mut text = String::new();
+        for ch in "ls".chars() {
+            text.push(ch);
+            let len = text.len() as i32;
+            document.synchronize_key_edit(&text, len, len, "");
+            let _ = editor.render(&document, document.selection(), 640.0, 480.0, 0.0, 1.0, style, "");
+        }
+        // Now the Chinese, as the IME commits it.
+        for ch in "嘿嘿".chars() {
+            text.push(ch);
+            let len = text.len() as i32;
+            document.synchronize_key_edit(&text, len, len, "");
+            let _ = editor.render(&document, document.selection(), 640.0, 480.0, 0.0, 1.0, style, "");
+        }
+        assert_eq!(document.text(), "ls嘿嘿");
+        let mut han = 0usize;
+        editor.editor.with_buffer(|buffer| {
+            for run in buffer.layout_runs() {
+                for glyph in run.glyphs.iter() {
+                    let Some(cluster) = run.text.get(glyph.start..glyph.end) else { continue };
+                    let Some(c) = cluster.chars().next() else { continue };
+                    if ('\u{4e00}'..='\u{9fff}').contains(&c) {
+                        han += 1;
+                    }
+                }
+            }
+        });
+        assert_eq!(han, 2, "the layout lost the Han glyphs typed after other text");
+    }
+
+    /// Typing Chinese into the composer must leave the text visible: every
+    /// keystroke the IME commits goes through synchronize_key_edit, and the
+    /// composed text has to reach the rendered tiles.
+    #[test]
+    fn typed_chinese_stays_visible() {
+        let mut editor = LazyComposeEditor::default();
+        let mut document = RichComposeDocument::default();
+        let style = ComposeEditorStyle {
+            text: Color::from_rgb_u8(30, 30, 30),
+            link: Color::from_rgb_u8(0, 90, 180),
+            selection: Color::from_argb_u8(140, 60, 120, 220),
+            selected_text: Color::from_rgb_u8(255, 255, 255),
+            misspelling: Color::from_rgb_u8(183, 55, 49),
+            fixed_width: false,
+            layout_colors: EmailAppearance::default(),
+        };
+        let mut text = String::new();
+        // The IME commits one Chinese character at a time.
+        for ch in "嘿嘿试试过凤飞飞极乐世界代理费的".chars() {
+            text.push(ch);
+            let len = text.len() as i32;
+            document.synchronize_key_edit(&text, len, len, "");
+            let rendered = editor.render(
+                &document,
+                document.selection(),
+                640.0,
+                480.0,
+                0.0,
+                1.0,
+                style,
+                "",
+            );
+            assert!(
+                !rendered.tiles.is_empty(),
+                "no tiles after typing {ch}"
+            );
+        }
+        // The document must hold the Chinese.
+        assert!(document.text().contains('嘿'), "document lost the Chinese");
+        // And the layout must shape a glyph for every one of them.
+        let mut han = 0usize;
+        editor.editor.with_buffer(|buffer| {
+            for run in buffer.layout_runs() {
+                for glyph in run.glyphs.iter() {
+                    let Some(cluster) = run.text.get(glyph.start..glyph.end) else { continue };
+                    let Some(c) = cluster.chars().next() else { continue };
+                    if ('\u{4e00}'..='\u{9fff}').contains(&c) {
+                        han += 1;
+                    }
+                }
+            }
+        });
+        assert_eq!(
+            han,
+            "嘿嘿试试过凤飞飞极乐世界代理费的".chars().count(),
+            "the layout lost Han glyphs after typing"
+        );
+    }
+
+    /// Chinese glyphs must reach the rendered tiles, or typed Chinese is
+    /// invisible in the composer while the text itself is there.
+    #[test]
+    fn chinese_glyphs_reach_the_rendered_tiles() {
+        let mut editor = LazyComposeEditor::default();
+        let mut document = RichComposeDocument::default();
+        let text = "嘿嘿,试试过凤飞飞,,,,,l.fsldfsdflsdjflsjflwelk极乐世界代理费的";
+        document.synchronize(text, text.len() as i32, text.len() as i32);
+        let style = ComposeEditorStyle {
+            text: Color::from_rgb_u8(30, 30, 30),
+            link: Color::from_rgb_u8(0, 90, 180),
+            selection: Color::from_argb_u8(140, 60, 120, 220),
+            selected_text: Color::from_rgb_u8(255, 255, 255),
+            misspelling: Color::from_rgb_u8(183, 55, 49),
+            fixed_width: false,
+            layout_colors: EmailAppearance::default(),
+        };
+        let rendered = editor.render(
+            &document,
+            ComposeSelection { start: 0, end: 0 },
+            640.0,
+            480.0,
+            0.0,
+            1.0,
+            style,
+            "",
+        );
+        assert!(
+            !rendered.tiles.is_empty(),
+            "chinese text produced no tiles at all"
+        );
+
+        // Every Han character must be shaped into a glyph with a real advance.
+        // Without a Han font in the fallback chain they come out as .notdef
+        // with no advance, which is what makes typed Chinese invisible.
+        let mut han_glyphs = 0usize;
+        let mut notdef = 0usize;
+        editor.editor.with_buffer(|buffer| {
+            for run in buffer.layout_runs() {
+                for glyph in run.glyphs.iter() {
+                    let Some(cluster) = run.text.get(glyph.start..glyph.end) else { continue };
+                    let Some(ch) = cluster.chars().next() else { continue };
+                    if !('\u{4e00}'..='\u{9fff}').contains(&ch) {
+                        continue;
+                    }
+                    han_glyphs += 1;
+                    // Glyph 0 is .notdef: the font has no shape for it.
+                    if glyph.glyph_id == 0 {
+                        notdef += 1;
+                    }
+                }
+            }
+        });
+        assert!(han_glyphs >= 15, "only {han_glyphs} Han glyphs shaped");
+        assert_eq!(
+            notdef, 0,
+            "{notdef} of {han_glyphs} Han glyphs fell back to .notdef, so they draw nothing"
+        );
+    }
+
+    /// A plain-text reply is written in the fixed-width font, and Chinese must
+    /// stay visible in it too: the monospace family has no Han glyphs, so the
+    /// Han fallback has to reach the fixed-width layout as it does the default one.
+    #[test]
+    fn chinese_in_a_fixed_width_plain_text_reply_stays_visible() {
+        let mut editor = LazyComposeEditor::default();
+        let mut document = RichComposeDocument::default();
+        let style = ComposeEditorStyle {
+            text: Color::from_rgb_u8(30, 30, 30),
+            link: Color::from_rgb_u8(0, 90, 180),
+            selection: Color::from_argb_u8(140, 60, 120, 220),
+            selected_text: Color::from_rgb_u8(255, 255, 255),
+            misspelling: Color::from_rgb_u8(183, 55, 49),
+            fixed_width: true,
+            layout_colors: EmailAppearance::default(),
+        };
+        let mut text = String::new();
+        for ch in "嘿嘿试试过凤飞飞极乐世界代理费的".chars() {
+            text.push(ch);
+            let len = text.len() as i32;
+            document.synchronize_key_edit(&text, len, len, "");
+            let rendered = editor.render(
+                &document,
+                document.selection(),
+                640.0,
+                480.0,
+                0.0,
+                1.0,
+                style,
+                "",
+            );
+            assert!(!rendered.tiles.is_empty(), "no tiles after typing {ch}");
+        }
+        let mut han = 0usize;
+        let mut notdef = 0usize;
+        let mut no_advance = 0usize;
+        editor.editor.with_buffer(|buffer| {
+            for run in buffer.layout_runs() {
+                for glyph in run.glyphs.iter() {
+                    let Some(cluster) = run.text.get(glyph.start..glyph.end) else { continue };
+                    let Some(c) = cluster.chars().next() else { continue };
+                    if ('\u{4e00}'..='\u{9fff}').contains(&c) {
+                        han += 1;
+                        if glyph.glyph_id == 0 {
+                            notdef += 1;
+                        }
+                        // A bitmap-only face (macOS's monospaced GB18030
+                        // Bitmap) hands out glyphs with an unlimited advance,
+                        // which place but paint nothing.
+                        if !glyph.w.is_finite() || glyph.w <= 0.0 {
+                            no_advance += 1;
+                        }
+                    }
+                }
+            }
+        });
+        assert_eq!(
+            han,
+            "嘿嘿试试过凤飞飞极乐世界代理费的".chars().count(),
+            "the fixed-width layout lost Han glyphs"
+        );
+        assert_eq!(
+            notdef, 0,
+            "{notdef} of {han} Han glyphs fell back to .notdef in a fixed-width plain-text reply"
+        );
+        assert_eq!(
+            no_advance, 0,
+            "{no_advance} of {han} Han glyphs have no advance in a fixed-width plain-text reply, so they draw nothing"
+        );
+    }
+
     #[test]
     fn global_offsets_round_trip_across_unicode_lines() {
         let text = "héllo\n世界";
@@ -2599,6 +2886,7 @@ mod tests {
             link: CosmicColor::rgb(0, 90, 180),
             width: 600.0,
             fixed_width: false,
+            han: None,
         }
     }
 
