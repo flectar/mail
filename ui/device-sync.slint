@@ -9,6 +9,7 @@ import { SettingsCard } from "components/settings-components.slint";
 import { AppTheme, LayoutMetrics } from "design-system.slint";
 import { TypeScale } from "typography.slint";
 import { Badge } from "components/badge.slint";
+import { DialogBack } from "dialog-back.slint";
 
 export struct SyncDeviceRow {
     id: string,
@@ -964,6 +965,11 @@ component SyncModal inherits Rectangle {
     z: 1000;
     accessible-role: groupbox;
     accessible-label: root.title;
+    // Android's back and a mouse's back button dismiss it as Escape does.
+    private property <int> back-presses: DialogBack.presses;
+    changed back-presses => {
+        if root.open { root.dismissed(); }
+    }
 
     TouchArea { enabled: root.open; }
 

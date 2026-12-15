@@ -47,6 +47,7 @@ export { LinkWarning } from "link-warning.slint";
 import { LinkWarning } from "link-warning.slint";
 export { StoreDamage } from "store-damage.slint";
 import { StoreDamage } from "store-damage.slint";
+import { DialogBack } from "dialog-back.slint";
 export { EventReminderChoice, EventReminders } from "event-reminders.slint";
 import { AppIcon, AppIconVariant } from "app-icon.slint";
 import { AgentAccess } from "agent-access.slint";
@@ -2145,6 +2146,9 @@ export component AppWindow inherits Window {
         if root.folder-dialog-open { return "folder-dialog"; }
         if root.trash-delete-open { return "trash-delete"; }
         if root.send-trash-open { return "send-trash"; }
+        // A question or a picker over the content closes as Escape closes
+        // it, and keeps back from what lies beneath it.
+        if root.question-open || LinkWarning.open { return "question"; }
         if !root.compact-layout && !navigating { return ""; }
         if TabsUi.overview-open { return "tab-overview"; }
         if root.compact-layout && ComposerUi.open { return "composer"; }
@@ -2187,6 +2191,8 @@ export component AppWindow inherits Window {
         } else if step == "send-trash" {
             root.send-trash-open = false;
             root.send_trash_cancelled();
+        } else if step == "question" {
+            DialogBack.presses += 1;
         } else if step == "tab-overview" {
             TabsUi.overview-open = false;
         } else if step == "composer" {

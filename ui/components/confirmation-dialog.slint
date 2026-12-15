@@ -2,6 +2,7 @@ import { HorizontalBox, VerticalBox } from "std-widgets.slint";
 import { Button } from "button.slint";
 import { TypeScale } from "../typography.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { DialogBack } from "../dialog-back.slint";
 
 // Reusable destructive confirmation overlay. The scrim intentionally does
 // not dismiss the dialog: data deletion must end in an explicit choice.
@@ -51,6 +52,12 @@ export component ConfirmationDialog inherits Rectangle {
     function cancel() {
         root.open = false;
         root.cancelled();
+    }
+    // Android's back and a mouse's back button close an open dialog as
+    // Escape does.
+    private property <int> back-presses: DialogBack.presses;
+    changed back-presses => {
+        if root.open { root.cancel(); }
     }
 
     function confirm() {
