@@ -2189,6 +2189,43 @@ pub fn detail(conn: &Connection, id: i64) -> Result<MessageDetail> {
     Ok(detail)
 }
 
+/// Notes draft `id`, which just went out as it was written, to be read again
+/// from the server when it carries a message, so that its sent copy shows
+/// that message below its text as a received one does (#257). Sending over
+/// SMTP reads the message it sent instead. Before the draft's files are let
+/// go ([`take_draft_attachment_paths`]).
+pub fn read_sent_draft_again(conn: &Connection, id: i64) -> Result<()> {
+    let files = conn
+        .prepare(
+            "SELECT filename, mime_type FROM draft_attachments WHERE draft_id = ?1
+             UNION ALL
+             SELECT COALESCE(filename, ''), mime_type FROM attachments
+             WHERE message_id = ?1 AND inside_message = 0",
+        )?
+        .query_map([id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    // A file sent without a type goes out with the one its name gives it.
+    let carries = files.into_iter().any(|(filename, mime_type)| {
+        crate::mime::is_message_type(
+            &mime_type.unwrap_or_else(|| crate::queue::mime_guess_from_name(&filename)),
+        )
+    });
+    // Read from the server: an original the draft kept may be from before it
+    // was changed here. One showing what it carries already is as it went.
+    if carries {
+        conn.execute(
+            "INSERT OR IGNORE INTO bodies_to_read_again (message_id)
+             SELECT id FROM messages
+             WHERE id = ?1 AND raw_path IS NULL
+               AND NOT EXISTS (SELECT 1 FROM written_bodies WHERE message_id = ?1)",
+            [id],
+        )?;
+    }
+    Ok(())
+}
+
 /// Remove composer staging rows and return their app-managed file paths so the
 /// caller can delete them after the surrounding transaction commits.
 pub fn take_draft_attachment_paths(conn: &Connection, draft_id: i64) -> Result<Vec<String>> {
@@ -3916,6 +3953,54 @@ mod tests {
         store_body(&conn, id, Some(carried), None, None, true, Some(carried)).unwrap();
         store_written_body(&conn, id, &written("Your verification code is 551203")).unwrap();
         assert_eq!(code(id).as_deref(), Some("551203"));
+    }
+
+    /// A draft that went out as it was written is read again from the
+    /// server when it carries a message, so that its sent copy shows that
+    /// message below its text (#257).
+    #[test]
+    fn issue_257_a_sent_draft_carrying_a_message_is_read_again() {
+        let c = testutil::conn();
+        testutil::seed_account(&c);
+        let sent = |subject: &str, filename: &str, mime_type: Option<&str>| -> i64 {
+            let (_, id) = testutil::seed_message(&c, "me@test.dev", subject, false);
+            c.execute(
+                "INSERT INTO draft_attachments (draft_id, file_path, filename, mime_type)
+                 VALUES (?1, 'staged', ?2, ?3)",
+                params![id, filename, mime_type],
+            )
+            .unwrap();
+            id
+        };
+        let read_again = |id: i64| {
+            read_sent_draft_again(&c, id).unwrap();
+            body_to_read_again(&c, id).unwrap().is_some()
+        };
+        assert!(read_again(sent("Fwd", "Lunch.eml", Some("message/rfc822"))));
+        // A file sent without a type goes with the one its name gives it.
+        assert!(read_again(sent("Fwd 2", "Lunch.EML", None)));
+        assert!(!read_again(sent(
+            "Plan",
+            "plan.pdf",
+            Some("application/pdf")
+        )));
+        // An original the draft kept may be from before it was changed here.
+        let kept = sent("Fwd 3", "Lunch.eml", Some("message/rfc822"));
+        c.execute(
+            "UPDATE messages SET raw_path = '/drafts/kept.eml' WHERE id = ?1",
+            [kept],
+        )
+        .unwrap();
+        assert!(!read_again(kept));
+        // A body that shows what it carries already is as it went.
+        let shown = sent("Fwd 4", "Lunch.eml", Some("message/rfc822"));
+        store_body(&c, shown, Some("Own.\n\nLunch."), None, None, true, None).unwrap();
+        let written = crate::mime::WrittenBody {
+            text: Some("Own.".into()),
+            html: None,
+        };
+        store_written_body(&c, shown, &written).unwrap();
+        assert!(!read_again(shown));
     }
 
     #[test]

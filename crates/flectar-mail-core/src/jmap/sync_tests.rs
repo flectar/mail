@@ -3579,6 +3579,36 @@ async fn a_send_the_server_filed_in_sent_is_sent() {
     assert_eq!(reader.delivery_status, SenderDeliveryStatus::Confirmed);
 }
 
+/// A message carried by the mail sent shows below its text once the sent
+/// copy is next opened, read from the server (#257).
+#[tokio::test]
+async fn a_sent_message_carrying_another_is_read_again_from_the_server() {
+    let (_dir, ctx, config, mock, draft) = with_draft(MockJmap::default()).await;
+    reader_identity(&ctx, &config).await;
+    ctx.db
+        .write(move |conn| {
+            conn.execute(
+                "INSERT INTO draft_attachments (draft_id, file_path, filename, mime_type)
+                 VALUES (?1, 'staged/Lunch.eml', 'Lunch.eml', 'message/rfc822')",
+                [draft],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let send = send_of(&ctx, draft, json!({"jmapPreparedEmailId": "E1"})).await;
+    execute_actions(&ctx, &config, &mock.connected)
+        .await
+        .unwrap();
+    assert_eq!(action(&ctx, send).await.0, "done");
+    let read_again = ctx
+        .db
+        .read(move |conn| repo::messages::body_to_read_again(conn, draft))
+        .await
+        .unwrap();
+    assert!(read_again.is_some());
+}
+
 #[tokio::test]
 async fn a_read_receipt_goes_out_once_and_the_server_removes_it() {
     let (_dir, ctx, config, mock, _) = with_draft(MockJmap::default()).await;
