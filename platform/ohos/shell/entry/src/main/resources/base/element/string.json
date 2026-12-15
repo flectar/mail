@@ -7,8 +7,6 @@
       "name": "pasteboard_permission_reason",
       "value": "Used to paste the copied text into the message body, subject and recipient fields."
     },
-    { "name": "notification_new_mail", "value": "New mail" },
-    { "name": "notification_no_subject", "value": "(No subject)" },
     { "name": "privacy_consent_title", "value": "Privacy policy" },
     {
       "name": "privacy_consent_intro",
