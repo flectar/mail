@@ -588,6 +588,7 @@ impl MudaAdapter {
     pub fn setup_default_menu_bar() -> Result<Self, i_slint_core::api::PlatformError> {
         let menu_bar = muda::Menu::new();
         create_app_menu(&menu_bar, &[], |_, _| unreachable!())?;
+        append_edit_menu(&menu_bar);
         menu_bar.init_for_nsapp();
         Ok(Self {
             map: Default::default(),
@@ -801,6 +802,41 @@ fn install_event_handler_if_necessary(proxy: EventLoopProxy<SlintEvent>) {
 
         MUDA_SET_EVENT_HANDLER_INSTALLED.store(true, Ordering::Relaxed);
     }
+}
+
+/// Appends an Edit menu to `menu_bar`. AppKit puts Start Dictation and Emoji &
+/// Symbols into the menu that holds the standard editing actions, and starts
+/// Dictation from its shortcut only through that item. The actions are hidden
+/// items without key equivalents, which leaves the editing shortcuts to the
+/// window. muda doesn't track the menu, which is safe since the default menu
+/// bar doesn't change after setup.
+#[cfg(target_os = "macos")]
+fn append_edit_menu(menu_bar: &muda::Menu) {
+    use objc2::{MainThreadMarker, sel};
+    use objc2_app_kit::{NSMenu, NSMenuItem};
+    use objc2_foundation::{NSString, ns_string};
+
+    // SAFETY: muda's menu bar is an `NSMenu` that `menu_bar` keeps alive.
+    let bar = unsafe { &*menu_bar.ns_menu().cast::<NSMenu>() };
+    let main_thread = MainThreadMarker::from(bar);
+    let menu = NSMenu::initWithTitle(main_thread.alloc(), ns_string!("Edit"));
+    let empty = NSString::new();
+    for action in [sel!(cut:), sel!(copy:), sel!(paste:), sel!(selectAll:)] {
+        // SAFETY: The action is an `NSResponder` method sent to the first responder.
+        let item = unsafe {
+            NSMenuItem::initWithTitle_action_keyEquivalent(
+                main_thread.alloc(),
+                &empty,
+                Some(action),
+                &empty,
+            )
+        };
+        item.setHidden(true);
+        menu.addItem(&item);
+    }
+    let menu_item = NSMenuItem::new(main_thread);
+    menu_item.setSubmenu(Some(&menu));
+    bar.addItem(&menu_item);
 }
 
 /// Inserts the macOS application menu as the first item of `menu_bar`.

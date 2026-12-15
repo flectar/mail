@@ -120,13 +120,22 @@ text, so the patched winit (see `patches/winit/README.md`) takes the text
 around the cursor from the application and reports the range as
 `Ime::DeleteSurrounding`, as winit 0.31 does.
 
+## Dictation on macOS
+
+On macOS, Dictation's shortcut did nothing in Flectar Mail (Mail #899). AppKit
+starts Dictation from its shortcut only through the Start Dictation item, which
+it adds, with Emoji & Symbols, only to a menu that holds the standard editing
+actions. Slint's default menu bar has only the application menu. Dictation
+also needs winit to report where the cursor is, which the patched winit does
+(Mail #761).
+
 ## Sources and adaptation
 
 `crates/i-slint-backend-winit` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus twelve patches.
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus thirteen patches.
 `0001-dependency-scanner.patch` lists five dependencies that the release
 declares but does not import, so `cargo machete` can scan the crate. The other
-eleven are ours.
+twelve are ours.
 
 `0002-wayland-file-drops.patch` gives the clipboard a drop handler that sends
 each drag to the event loop, which finds the window by its Wayland surface and
@@ -238,6 +247,13 @@ cursor and selection, and turns `Ime::DeleteSurrounding` into an empty
 composition commit whose replacement range covers those bytes and the
 selection.
 
+`0013-macos-edit-menu.patch` appends an Edit menu to the default menu bar
+before it becomes the main menu. Its `cut:`, `copy:`, `paste:` and `selectAll:`
+items are hidden and have no key equivalents, which leaves the editing
+shortcuts to the window. Its title is English, like the rest of the default
+menu bar. Windows with a `MenuBar` of their own, which Flectar Mail doesn't
+have, still get no Edit menu.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched manifest.
 
@@ -273,6 +289,7 @@ and gives a size set before showing to the client area. The icon patches stay
 until a Slint release leaves the icon alone where it is not shown and draws an
 SVG icon at the size window switchers show. The scale change patch stays until
 a Slint release announces the size of a window that keeps its size in pixels
-through a scale change.
+through a scale change. The Edit menu patch stays until Slint's default menu
+bar has an Edit menu.
 Patch 0012 goes together with the patched winit, as
 `patches/winit/README.md` lists. Remove the vendored crate when none is left.
