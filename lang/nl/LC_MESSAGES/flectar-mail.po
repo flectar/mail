@@ -3,8 +3,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: 2026-12-07 18:00+0000\n"
-"Last-Translator: MoeShinX <lajimao520@gmail.com>\n"
+"PO-Revision-Date: 2026-12-13 16:02+0000\n"
+"Last-Translator: Paul van der Vlis <paul@vandervlis.nl>\n"
 "Language-Team: Dutch <https://translate.flectar.com/projects/flectar-mail/"
 "mail/nl/>\n"
 "Language: nl\n"
@@ -2140,43 +2140,55 @@ msgstr "Kon de map niet kiezen: {}"
 
 #: ui/app.slint:672
 msgid "Enter the shared mailbox's email address."
-msgstr ""
+msgstr "Voer het e-mailadres van de gedeelde mailbox in."
 
 #: ui/app.slint:673
 msgid "Only work or school Outlook accounts open shared mailboxes."
 msgstr ""
+"Alleen werk- of schoolaccounts in Outlook kunnen gedeelde postvakken openen."
 
 #: ui/app.slint:674
 msgid "That's this account's own address. Enter the shared mailbox's."
 msgstr ""
+"Dat is het eigen adres van dit account. Voer het adres van de gedeelde "
+"mailbox in."
 
 #: ui/app.slint:675
 msgid "{} is added already."
-msgstr ""
+msgstr "{} is al toegevoegd."
 
 #: ui/app.slint:676
 msgid ""
 "{} is already an account on this device. Remove it first to add it as a "
 "shared mailbox."
 msgstr ""
+"{} is al een account op dit apparaat. Verwijder dit account eerst om het als "
+"gedeelde mailbox toe te voegen."
 
 #: ui/app.slint:677
 msgid ""
 "{} needs to sign in again first. Choose Reconnect on its card, then add the "
 "mailbox."
 msgstr ""
+"{} moet eerst opnieuw inloggen. Kies 'Opnieuw verbinden' op de bijbehorende "
+"kaart en voeg vervolgens de mailbox toe."
 
 #: ui/app.slint:678
 msgid ""
 "Microsoft signed in {} but didn't open {}. Check that it's the mailbox's "
 "main address, not an alias, and that this account has Full Access to it."
 msgstr ""
+"Microsoft is aangemeld bij {}, maar heeft {} niet geopend. Controleer of dit "
+"het primaire adres van het postvak is (en niet een alias) en of dit account "
+"beschikt over volledige toegang tot het postvak."
 
 #: ui/app.slint:679
 msgid ""
 "Microsoft refused to open {}. Check the address, and that this account has "
 "Full Access to it."
 msgstr ""
+"Microsoft kon {} niet openen. Controleer het adres en controleer of dit "
+"account volledige toegang heeft tot het betreffende item."
 
 #: ui/app.slint:680
 #, fuzzy
@@ -2524,10 +2536,14 @@ msgstr "Afspraak opgeslagen, maar vernieuwen mislukt: {}"
 #: ui/app.slint:779
 msgid "Event saved on this device only. It will not sync to a calendar server."
 msgstr ""
+"Gebeurtenis alleen op dit apparaat opgeslagen. Deze wordt niet "
+"gesynchroniseerd met een agendaserver."
 
 #: ui/app.slint:780
 msgid "Event saved. Changes are queued for its calendar server."
 msgstr ""
+"Gebeurtenis opgeslagen. Wijzigingen zijn in de wachtrij geplaatst voor de "
+"bijbehorende agendaserver."
 
 #: ui/app.slint:785
 msgid "Email resource render failed: {}"
@@ -3656,6 +3672,10 @@ msgid ""
 "the web, open the mailbox with Open another mailbox, then set them in its "
 "settings."
 msgstr ""
+"Flectar Mail kan geen automatische antwoorden instellen voor een gedeelde "
+"mailbox. Open in Outlook op het web de mailbox via 'Een andere mailbox "
+"openen' en configureer de automatische antwoorden vervolgens in de "
+"instellingen van die mailbox."
 
 #: ui/app.slint:1056
 msgid ""
@@ -3765,6 +3785,8 @@ msgid ""
 "Gmail can’t sign in with Google in this copy of the app. Add it with a "
 "Google app password instead."
 msgstr ""
+"In deze versie van het programma kan Gmail niet inloggen via Google. Voeg "
+"het account in plaats daarvan toe met een Google-appwachtwoord."
 
 #: ui/app.slint:1076
 msgid "Choose Gmail or Outlook OAuth."
@@ -4420,6 +4442,8 @@ msgid ""
 "Adds the standard “-- ” line, which lets mail apps leave your signature out "
 "when they quote your message."
 msgstr ""
+"Laat “-- ” staan zoals het is. E-mailprogramma's zoeken naar twee "
+"koppeltekens en een spatie."
 
 #: ui/components/account-mail-preferences.slint:561
 msgid "Message format"
@@ -5018,7 +5042,7 @@ msgstr "Kies een profiel voor {}"
 
 #: ui/components/calendar-editor-extras.slint:62
 msgid "Choose a number of events from 1 to 10000."
-msgstr ""
+msgstr "Kies een aantal gebeurtenissen van 1 tot 10.000."
 
 #: ui/components/calendar-editor-extras.slint:63
 #, fuzzy
@@ -5042,65 +5066,81 @@ msgstr ""
 
 #: ui/components/calendar-editor-extras.slint:66
 msgid "Choose a day from 1 to 31, or a weekday of the month."
-msgstr ""
+msgstr "Kies een dag van 1 tot 31, of een dag van de week binnen de maand."
 
 #: ui/components/calendar-editor-extras.slint:67
 msgid "Enter a whole number from zero to four weeks before the event."
 msgstr ""
+"Voer een geheel getal in, variërend van nul tot vier weken vóór het "
+"evenement."
 
 #: ui/components/calendar-editor-extras.slint:68
 msgid ""
 "This calendar supports fewer reminders. Remove the extra reminders before "
 "saving."
 msgstr ""
+"Deze agenda ondersteunt niet zoveel herinneringen. Verminder het aantal "
+"herinneringen voordat u opslaat."
 
 #: ui/components/calendar-editor-extras.slint:69
 msgid "The formatted description is too large. Shorten it before saving."
-msgstr ""
+msgstr "De opgemaakte beschrijving is te lang. Kort deze in voordat u opslaat."
 
 #: ui/components/calendar-editor-extras.slint:70
 msgid ""
 "The calendar's rich formatting could not be matched to its description. The "
 "description text is kept."
 msgstr ""
+"De uitgebreide opmaak van de agenda kon niet in overeenstemming worden "
+"gebracht met de beschrijving. De beschrijvende tekst is behouden gebleven."
 
 #: ui/components/calendar-editor-extras.slint:71
 msgid "Use up to 32 categories, each no longer than 256 bytes."
 msgstr ""
+"Gebruik maximaal 32 categorieën, die elk niet langer zijn dan 256 bytes."
 
 #: ui/components/calendar-editor-extras.slint:72
 msgid "Use a supported DAILY, WEEKLY, MONTHLY or YEARLY recurrence rule."
 msgstr ""
+"Gebruik een ondersteunde herhalingsregel voor DAGELIJKSE, WEKELIJKSE, "
+"MAANDELIJKSE of JAARLIJKSE herhaling."
 
 #: ui/components/calendar-editor-extras.slint:73
 msgid ""
 "Outlook supports up to 999 events, monthly dates up to 28, and first through "
 "fourth or last weekday patterns. Choose a supported pattern."
 msgstr ""
+"Outlook ondersteunt maximaal 999 gebeurtenissen, maandelijkse data tot en "
+"met de 28e, en patronen gebaseerd op de eerste tot en met de vierde of de "
+"laatste dag van de week. Kies een ondersteund patroon."
 
 #: ui/components/calendar-editor-extras.slint:74
 msgid ""
 "The local time zone is unavailable. Configure an IANA time zone before "
 "creating a timed repeating event."
 msgstr ""
+"De lokale tijdzone is niet beschikbaar. Configureer een IANA-tijdzone "
+"voordat u een terugkerende gebeurtenis met een tijdstip aanmaakt."
 
 #: ui/components/calendar-editor-extras.slint:75
 msgid ""
 "This series has events with their own clock times or durations. Keep its "
 "current timed or all-day mode to preserve them."
 msgstr ""
+"Deze reeks bevat gebeurtenissen met eigen tijdstippen of tijdsduur. Behoud "
+"de huidige tijdsinstelling om deze gegevens te behouden."
 
 #: ui/components/calendar-editor-extras.slint:111
 msgid "REPEAT"
-msgstr ""
+msgstr "HERHAAL"
 
 #: ui/components/calendar-editor-extras.slint:114
 msgid "Does not repeat"
-msgstr ""
+msgstr "Herhaalt niet"
 
 #: ui/components/calendar-editor-extras.slint:114
 msgid "Daily"
-msgstr ""
+msgstr "Dagelijks"
 
 #: ui/components/calendar-editor-extras.slint:114
 #, fuzzy
@@ -5110,7 +5150,7 @@ msgstr "Week"
 
 #: ui/components/calendar-editor-extras.slint:114
 msgid "Every weekday"
-msgstr ""
+msgstr "Elke dag van de week"
 
 #: ui/components/calendar-editor-extras.slint:114
 #, fuzzy
@@ -5128,7 +5168,7 @@ msgstr "Jaarlijks"
 
 #: ui/components/calendar-editor-extras.slint:115
 msgid "Custom recurrence rule"
-msgstr ""
+msgstr "Aangepaste herhalingsregel"
 
 #: ui/components/calendar-editor-extras.slint:120
 #, fuzzy
@@ -5141,6 +5181,8 @@ msgid ""
 "This series has separately changed events. Its existing repeating pattern is "
 "preserved."
 msgstr ""
+"Deze reeks bevat afzonderlijk gewijzigde gebeurtenissen. Het bestaande "
+"herhalende patroon blijft behouden."
 
 #: ui/components/calendar-editor-extras.slint:130
 #, fuzzy
