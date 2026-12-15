@@ -101,7 +101,19 @@ pub(crate) async fn write_atomic(
     bytes: &[u8],
     context: &'static str,
 ) -> Result<()> {
-    write_replacing(path.as_ref(), bytes, context, false).await
+    write_replacing(path.as_ref(), bytes, context, false, None).await
+}
+
+/// [`write_atomic`] with the temporary file in `scratch`, a directory on the
+/// destination's file system. What an interrupted write leaves is then found
+/// there, without reading the destination's directory.
+pub(crate) async fn write_atomic_via(
+    scratch: &Path,
+    path: impl AsRef<Path>,
+    bytes: &[u8],
+    context: &'static str,
+) -> Result<()> {
+    write_replacing(path.as_ref(), bytes, context, false, Some(scratch)).await
 }
 
 /// [`write_atomic`] for data that exists nowhere else: the file and its
@@ -112,7 +124,18 @@ pub(crate) async fn write_durable(
     bytes: &[u8],
     context: &'static str,
 ) -> Result<()> {
-    write_replacing(path.as_ref(), bytes, context, true).await
+    write_replacing(path.as_ref(), bytes, context, true, None).await
+}
+
+/// [`write_durable`] with the temporary file in `scratch`, as
+/// [`write_atomic_via`] keeps it.
+pub(crate) async fn write_durable_via(
+    scratch: &Path,
+    path: impl AsRef<Path>,
+    bytes: &[u8],
+    context: &'static str,
+) -> Result<()> {
+    write_replacing(path.as_ref(), bytes, context, true, Some(scratch)).await
 }
 
 /// Temporary files of interrupted [`write_atomic`] and [`write_durable`]
@@ -155,18 +178,24 @@ async fn write_replacing(
     bytes: &[u8],
     context: &'static str,
     durable: bool,
+    scratch: Option<&Path>,
 ) -> Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| CoreError::Other(format!("{context}: destination has no parent")))?;
-    tokio::fs::create_dir_all(parent)
-        .await
-        .map_err(|error| CoreError::Other(format!("{context}: {error}")))?;
+    // The temporary file goes beside the destination unless the caller keeps
+    // such files apart.
+    let scratch = scratch.unwrap_or(parent);
+    for directory in [parent, scratch] {
+        tokio::fs::create_dir_all(directory)
+            .await
+            .map_err(|error| CoreError::Other(format!("{context}: {error}")))?;
+    }
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("file");
-    let temporary = parent.join(format!(".{name}.{:016x}.partial", rand::random::<u64>()));
+    let temporary = scratch.join(format!(".{name}.{:016x}.partial", rand::random::<u64>()));
     let mut file = tokio::fs::OpenOptions::new()
         .create_new(true)
         .write(true)
@@ -400,6 +429,38 @@ mod tests {
             names.push(entry.file_name().into_string().unwrap());
         }
         assert_eq!(names, ["message.eml"]);
+    }
+
+    #[tokio::test]
+    async fn writes_through_a_scratch_directory_leave_their_partials_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let scratch = dir.path().join("mail").join("tmp");
+        let path = dir.path().join("mail").join("message.eml");
+        write_durable_via(&scratch, &path, b"first", "test write")
+            .await
+            .unwrap();
+        write_atomic_via(&scratch, &path, b"second", "test write")
+            .await
+            .unwrap();
+        assert_eq!(tokio::fs::read(&path).await.unwrap(), b"second");
+        assert_eq!(std::fs::read_dir(&scratch).unwrap().count(), 0);
+        assert_eq!(
+            std::fs::read_dir(path.parent().unwrap()).unwrap().count(),
+            2
+        );
+
+        // A write that can't finish leaves nothing behind either. Its
+        // destination is a directory here.
+        let taken = dir.path().join("mail").join("folder");
+        tokio::fs::create_dir(&taken).await.unwrap();
+        tokio::fs::write(taken.join("kept"), b"x").await.unwrap();
+        assert!(
+            write_durable_via(&scratch, &taken, b"third", "test write")
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read_dir(&scratch).unwrap().count(), 0);
+        assert!(taken.join("kept").exists());
     }
 
     #[tokio::test]
