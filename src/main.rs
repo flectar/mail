@@ -8921,12 +8921,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // The main window is already shown above and the independently compiled
     // tray participates in the same process-wide event loop. This is Slint's
     // documented multi-component pattern; calling AppWindow::run() here would
-    // redundantly show the main window a second time. A start in the tray has
-    // no visible window, so only an explicit quit may end the loop. Neither
-    // does the Flatpak's closed window, with no tray icon to keep the loop
-    // running in the background; every way out of the app quits explicitly.
+    // redundantly show the main window a second time. On the desktop only an
+    // explicit quit ends the loop: a start in the tray has no visible window,
+    // and a window closed to the background may have no tray icon to keep
+    // the loop running (the Flatpak, or the icon hidden in Settings). Every
+    // way out of the app quits explicitly.
     startup_metrics.emit("event_loop_entered", serde_json::Value::Null);
-    let event_loop_result = if benchmark_tray || start_hidden || cfg!(feature = "flatpak") {
+    let event_loop_result = if benchmark_tray || start_hidden || cfg!(desktop) {
         slint::run_event_loop_until_quit()
     } else {
         slint::run_event_loop()
