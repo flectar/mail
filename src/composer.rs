@@ -3936,20 +3936,31 @@ impl ComposeSession {
         let request: documents::DocumentFuture<FetchedFiles> = Box::pin(async move {
             let mut fetched = Vec::with_capacity(attachments.len());
             for attachment in attachments {
-                let name = attachment
-                    .filename
-                    .clone()
-                    .unwrap_or_else(|| "attachment".into());
-                fetched.push(match core.attachment_path(attachment.id).await {
-                    Ok(path) => {
-                        let size = tokio::fs::metadata(&path)
-                            .await
-                            .map(|metadata| metadata.len())
-                            .unwrap_or_default();
-                        Ok((PathBuf::from(path), name, size))
+                // A winmail.dat goes as the files inside it (#257).
+                let files = if attachment.holds_files {
+                    match core.files_inside(attachment.id).await {
+                        Ok(files) => files,
+                        Err(_) => vec![attachment],
                     }
-                    Err(error) => Err(format!("{name}: {error}")),
-                });
+                } else {
+                    vec![attachment]
+                };
+                for attachment in files {
+                    let name = attachment
+                        .filename
+                        .clone()
+                        .unwrap_or_else(|| "attachment".into());
+                    fetched.push(match core.attachment_path(attachment.id).await {
+                        Ok(path) => {
+                            let size = tokio::fs::metadata(&path)
+                                .await
+                                .map(|metadata| metadata.len())
+                                .unwrap_or_default();
+                            Ok((PathBuf::from(path), name, size))
+                        }
+                        Err(error) => Err(format!("{name}: {error}")),
+                    });
+                }
             }
             Ok(fetched)
         });
@@ -6243,6 +6254,7 @@ mod tests {
             username: "me@example.test".into(),
             jmap_url: String::new(),
             jmap_account_id: None,
+            ews_url: String::new(),
             incoming_host: "imap.example.test".into(),
             incoming_port: 993,
             smtp_host: "smtp.example.test".into(),

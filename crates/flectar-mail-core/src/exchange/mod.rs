@@ -4,11 +4,15 @@
 //!
 //! This part connects and signs in: SOAP requests over HTTPS on HTTP/1.1
 //! connections, which NTLM signs in one at a time ([MS-NTHT]), with Basic
-//! when the server offers nothing else.
+//! when the server offers nothing else. [`autodiscover`] finds the address
+//! of a mailbox's web services.
 //!
 //! [MS-NTHT]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-ntht/
 
+#[cfg(test)]
+mod account_tests;
 mod auth;
+pub mod autodiscover;
 mod channel_bindings;
 mod connection;
 mod ntlm;
@@ -55,6 +59,12 @@ const CHALLENGE_BODY_LIMIT: usize = 64 * 1024;
 /// The most a sign-in check's answer may take. It holds one folder id.
 const SIGN_IN_ANSWER_LIMIT: usize = 64 * 1024;
 
+/// What an Exchange account answers for mail it would read or change, until
+/// its mail syncs (#809).
+pub(crate) fn mail_not_synced() -> CoreError {
+    CoreError::Other("Flectar Mail doesn't sync Exchange mail yet".into())
+}
+
 /// Where an Exchange account's web services are.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Endpoint {
@@ -65,6 +75,43 @@ pub struct Endpoint {
     pub trusted_certificate_pem: String,
     /// Whose proxy settings the connections follow.
     pub owner: Owner,
+}
+
+/// The address of Exchange Web Services as the user typed it, completed: a
+/// server's name alone gets `https://` and the path Exchange serves them at,
+/// `/EWS/Exchange.asmx`.
+pub fn web_services_url(typed: &str) -> Result<String> {
+    let typed = typed.trim();
+    if typed.is_empty() {
+        return Err(CoreError::Auth(
+            "the address of Exchange Web Services is required".into(),
+        ));
+    }
+    let invalid = || CoreError::Exchange(format!("{typed} isn't a server address"));
+    let mut url = if typed.contains("://") {
+        url::Url::parse(typed)
+    } else {
+        url::Url::parse(&format!("https://{typed}"))
+    }
+    .map_err(|_| invalid())?;
+    if url.path() == "/" && url.query().is_none() {
+        url.set_path("/EWS/Exchange.asmx");
+    }
+    Endpoint::check_url(url.as_str())?;
+    Ok(url.into())
+}
+
+impl Endpoint {
+    /// Whether Exchange Web Services can be at `url`: an https:// address of
+    /// a server.
+    pub fn check_url(url: &str) -> Result<()> {
+        Server::new(&Endpoint {
+            url: url.to_owned(),
+            trusted_certificate_pem: String::new(),
+            owner: Owner::App,
+        })
+        .map(drop)
+    }
 }
 
 /// The user name and password of an Exchange account. The user name is a
@@ -110,6 +157,12 @@ impl Server {
                     .into(),
             ));
         }
+        // It would be kept, and sent to other devices, with the address.
+        if !url.username().is_empty() || url.password().is_some() {
+            return Err(CoreError::Exchange(
+                "the address of Exchange Web Services can't hold a user name or password".into(),
+            ));
+        }
         let host = match url.host() {
             // A DNS name takes at most 255 octets (RFC 1035 2.3.4), which
             // is 253 characters written out.
@@ -136,10 +189,22 @@ impl Server {
     }
 }
 
+/// What a client's requests go to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Service {
+    /// Exchange Web Services, which ask every request without credentials
+    /// to sign in.
+    Ews,
+    /// Autodiscover, whose address may also send the request on, or have no
+    /// service at all.
+    Autodiscover,
+}
+
 /// A client of one Exchange account's web services. Between requests it
 /// keeps up to two signed-in connections.
 pub struct Client {
     server: Server,
+    service: Service,
     credentials: Credentials,
     connector: TlsConnector,
     /// Connections waiting for a request, with when they began to wait.
@@ -153,13 +218,22 @@ struct Answer {
     status: StatusCode,
     headers: HeaderMap,
     body: Vec<u8>,
+    /// Whether the body was read to its end, which readies the connection
+    /// for the next request.
+    read: bool,
 }
 
 impl Answer {
-    /// Whether the body was read to its end, which readies the connection
-    /// for the next request.
-    fn read_in_full(&self) -> bool {
-        self.status.is_success() || self.status == StatusCode::INTERNAL_SERVER_ERROR
+    /// An answer told by its status and headers, whose body, often a whole
+    /// web page, stays unread, so its connection closes.
+    fn unread(response: Response<Incoming>) -> Self {
+        let (head, _) = response.into_parts();
+        Self {
+            status: head.status,
+            headers: head.headers,
+            body: Vec::new(),
+            read: false,
+        }
     }
 }
 
@@ -172,8 +246,18 @@ enum Outcome {
 
 impl Client {
     pub fn new(endpoint: &Endpoint, credentials: Credentials) -> Result<Self> {
+        Self::of(Service::Ews, endpoint, credentials)
+    }
+
+    /// A client of the Autodiscover service at `endpoint`.
+    fn autodiscover(endpoint: &Endpoint, credentials: Credentials) -> Result<Self> {
+        Self::of(Service::Autodiscover, endpoint, credentials)
+    }
+
+    fn of(service: Service, endpoint: &Endpoint, credentials: Credentials) -> Result<Self> {
         Ok(Self {
             server: Server::new(endpoint)?,
+            service,
             connector: net::tls::http1_connector(&endpoint.trusted_certificate_pem)?,
             credentials,
             idle: Mutex::new(Vec::new()),
@@ -214,7 +298,7 @@ impl Client {
         loop {
             match self.exchange(&mut connection, envelope, max_bytes).await? {
                 Outcome::Answered(answer) => {
-                    if answer.read_in_full() {
+                    if answer.read {
                         self.keep(connection);
                     }
                     return Ok(answer);
@@ -250,6 +334,12 @@ impl Client {
                 else {
                     return Ok(Outcome::Closed);
                 };
+                if self.service == Service::Autodiscover
+                    && response.status() != StatusCode::UNAUTHORIZED
+                {
+                    // A redirect, or no Autodiscover service there.
+                    return Ok(Outcome::Answered(Answer::unread(response)));
+                }
                 let offered = self.challenges(response).await?;
                 let scheme = auth::choose(&offered).ok_or_else(|| self.unsupported(&offered))?;
                 *lock(&self.scheme) = Some(scheme);
@@ -378,14 +468,46 @@ impl Client {
             status: head.status,
             headers: head.headers,
             body: Vec::new(),
+            read: false,
         };
-        // Other failures are told by their status and headers, so their
+        // Other answers are told by their status and headers, so their
         // bodies, often whole web pages, stay unread and the connection
         // closes.
-        if answer.read_in_full() {
+        if answer.status.is_success() || answer.status == StatusCode::INTERNAL_SERVER_ERROR {
             answer.body = connection::read_body(body, max_bytes, "Exchange answer").await?;
+            answer.read = true;
         }
         Ok(answer)
+    }
+
+    /// Ask the server how it takes requests, with a request without
+    /// credentials or a body, before trusting it with the password. A 401
+    /// leaves its way of signing in and its connection to the next
+    /// request.
+    async fn probe(&self) -> Result<Answer> {
+        let mut connection = match self.take_idle() {
+            Some(connection) => connection,
+            None => Connection::open(&self.server, &self.connector).await?,
+        };
+        let Sent::Answered(response) = connection.send(self.request(None, None)).await? else {
+            return Err(CoreError::Network(format!(
+                "{} closed the connection before answering",
+                self.server.authority
+            )));
+        };
+        if response.status() != StatusCode::UNAUTHORIZED {
+            return Ok(Answer::unread(response));
+        }
+        let headers = response.headers().clone();
+        read_challenge_body(response).await?;
+        *lock(&self.scheme) = auth::choose(&auth::challenges(&headers));
+        self.keep(connection);
+        Ok(Answer {
+            status: StatusCode::UNAUTHORIZED,
+            headers,
+            body: Vec::new(),
+            read: true,
+        })
     }
 
     /// The envelope of a successful answer, or what went wrong.

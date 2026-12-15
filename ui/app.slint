@@ -18,6 +18,7 @@ export { SharedMailboxes } from "shared-mailboxes.slint";
 import { SharedMailboxes } from "shared-mailboxes.slint";
 export { MessageSource } from "message-source.slint";
 export { FolderVisibility, FolderShownRow } from "folder-visibility.slint";
+export { AddressBooksUi, AddressBookRow } from "address-books.slint";
 export { Translation, TranslationLanguage } from "translation.slint";
 export { Ai, AiPromptRow } from "ai.slint";
 export { AiSummary } from "ai-summary.slint";
@@ -119,6 +120,8 @@ import { JoinDeviceDialog, SyncUi } from "device-sync.slint";
 export { AccountImport, ImportAccountRow, ImportFailureRow, ImportFindingRow, ImportMailRow, ImportProfileRow } from "dialogs/import-dialog.slint";
 export { AutoReplies } from "auto-replies.slint";
 import { AutoReplies } from "auto-replies.slint";
+export { ExchangeSetup } from "exchange-setup.slint";
+import { ExchangeSetup } from "exchange-setup.slint";
 export { ThemeDraft } from "components/theme-editor.slint";
 import { ThemeDraft } from "components/theme-editor.slint";
 import { MailView } from "views/mail-view.slint";
@@ -656,6 +659,19 @@ export global I18n {
         if (key == "Could not update CardDAV sync: {}") { return @tr("Could not update CardDAV sync: {}", argument); }
         if (key == "CardDAV disconnected.") { return @tr("CardDAV disconnected."); }
         if (key == "Could not disconnect CardDAV: {}") { return @tr("Could not disconnect CardDAV: {}", argument); }
+        if (key == "JMAP contacts sync enabled.") { return @tr("JMAP contacts sync enabled."); }
+        if (key == "JMAP contacts sync paused.") { return @tr("JMAP contacts sync paused."); }
+        if (key == "Could not update JMAP contacts sync: {}") { return @tr("Could not update JMAP contacts sync: {}", argument); }
+        if (key == "Contacts now sync over JMAP.") { return @tr("Contacts now sync over JMAP."); }
+        if (key == "Could not switch contacts to JMAP: {}") { return @tr("Could not switch contacts to JMAP: {}", argument); }
+        if (key == "Could not read the address books: {}") { return @tr("Could not read the address books: {}", argument); }
+        if (key == "Could not create the address book: {}") { return @tr("Could not create the address book: {}", argument); }
+        if (key == "Could not rename the address book: {}") { return @tr("Could not rename the address book: {}", argument); }
+        if (key == "Could not delete the address book: {}") { return @tr("Could not delete the address book: {}", argument); }
+        if (key == "Could not sync the address book: {}") { return @tr("Could not sync the address book: {}", argument); }
+        if (key == "Could not stop syncing the address book: {}") { return @tr("Could not stop syncing the address book: {}", argument); }
+        if (key == "Could not make the address book the default: {}") { return @tr("Could not make the address book the default: {}", argument); }
+        if (key == "The server kept its default address book.") { return @tr("The server kept its default address book."); }
         // What an account downloads ahead of time (#253).
         if (key == "Updating download settings…") { return @tr("Updating download settings…"); }
         if (key == "Download settings updated.") { return @tr("Download settings updated."); }
@@ -1041,6 +1057,10 @@ export global I18n {
         if (key == "SMTP port must be between 1 and 65535.") { return @tr("SMTP port must be between 1 and 65535."); }
         if (key == "Local mail data is unavailable. Retry startup.") { return @tr("Local mail data is unavailable. Retry startup."); }
         if (key == "Discovering JMAP and checking capabilities…") { return @tr("Discovering JMAP and checking capabilities…"); }
+        if (key == "Looking for the Exchange server of {}…") { return @tr("Looking for the Exchange server of {}…", argument); }
+        if (key == "Signing in to Exchange…") { return @tr("Signing in to Exchange…"); }
+        if (key == "No Exchange server was found for {}. Enter its server address.") { return @tr("No Exchange server was found for {}. Enter its server address.", argument); }
+        if (key == "Autodiscover signs in with your password. Enter it to find the Exchange server.") { return @tr("Autodiscover signs in with your password. Enter it to find the Exchange server."); }
         if (key == "Certificate imported. Connect to verify the server.") { return @tr("Certificate imported. Connect to verify the server."); }
         if (key == "Could not load account preferences: {}") { return @tr("Could not load account preferences: {}", argument); }
         if (key == "Your edited signature was preserved. Choose No signature to keep it as message text before inserting another.") { return @tr("Your edited signature was preserved. Choose No signature to keep it as message text before inserting another."); }
@@ -1346,6 +1366,8 @@ export component AppWindow inherits Window {
     callback connect_google_contacts(int);
     callback set_account_carddav_enabled(int, bool);
     callback disconnect_carddav(int);
+    callback set_account_jmap_contacts_enabled(int, bool);
+    callback use_jmap_contacts(int);
     callback export_account_backup();
     callback import_accounts();
     callback export_database_snapshot();
@@ -1595,6 +1617,15 @@ export component AppWindow inherits Window {
     // The join dialog was opened from the welcome screen, which has no
     // Settings to show it in.
     private property <bool> welcome-join;
+    // The dialog stays until it's closed, also once the accounts that arrive
+    // replace the welcome screen. Settings shows its own copy, and exists
+    // only once there is mail.
+    private property <bool> welcome-join-shown: root.welcome-join && SyncUi.dialog == "join" && !(root.has-mail && root.settings-open);
+    function close-welcome-join() {
+        root.welcome-join = false;
+        SyncUi.dialog = "";
+        SyncUi.cancel-pairing();
+    }
     changed settings-open => {
         // Leaving Settings destroys the dialog before its own change handlers
         // run, so an unsaved palette and open forms are discarded here. The
@@ -1779,6 +1810,9 @@ export component AppWindow inherits Window {
     in-out property <string> account_password: "";
     in-out property <string> account_protocol: "imap";
     in-out property <string> jmap_url: "";
+    // An Exchange account's Exchange Web Services address, or empty to find
+    // it with Autodiscover.
+    in-out property <string> ews_url: "";
     in-out property <bool> connect_calendar_on_add: true;
     in-out property <int> caldav_account_id: -1;
     in-out property <int> caldav_connection_id: -1;
@@ -1913,12 +1947,13 @@ export component AppWindow inherits Window {
         || root.mark-all-read-open
         || MailRules.run-open
         || AutoReplies.question-open
+        || ExchangeSetup.question-open
         || AccountImport.open
         || MovePickerUi.open
         || WhenUi.open
         || SavedSearchUi.stage != ""
         || root.folder-dialog-open
-        || (root.welcome-join && SyncUi.dialog == "join" && !(root.has-mail && root.settings-open))
+        || root.welcome-join-shown
         || (!root.compact-layout && (ComposerUi.modal || root.calendar-editor-shown || MailAttachments.open));
     // The views report where their own dialogs open. Only the view on screen
     // counts, since a view that goes away can't take its report back.
@@ -2116,7 +2151,14 @@ export component AppWindow inherits Window {
         if root.folder-dialog-open { return "folder-dialog"; }
         if root.trash-delete-open { return "trash-delete"; }
         if root.send-trash-open { return "send-trash"; }
+        if root.welcome-join-shown { return "welcome-join"; }
+        // Sign-in settings over the welcome screen. Settings shows a copy of
+        // its own.
+        if !root.has-mail && root.oauth_setup_open { return "oauth-setup"; }
         if !root.compact-layout && !navigating { return ""; }
+        // The welcome screen, shown until there is mail, opens its account
+        // form over the welcome page.
+        if !root.has-mail && root.account_form_open { return "account-form"; }
         if TabsUi.overview-open { return "tab-overview"; }
         if root.compact-layout && ComposerUi.open { return "composer"; }
         if root.compact-layout && root.calendar-editor-shown { return "calendar-editor"; }
@@ -2156,6 +2198,15 @@ export component AppWindow inherits Window {
         } else if step == "send-trash" {
             root.send-trash-open = false;
             root.send_trash_cancelled();
+        } else if step == "welcome-join" {
+            root.close-welcome-join();
+        } else if step == "oauth-setup" {
+            // As Escape in the dialog, which waits while the keys save.
+            if !root.oauth_settings_saving { root.oauth_setup_open = false; }
+        } else if step == "account-form" {
+            // As the form's own Back button, which waits while the account
+            // connects.
+            if !root.account_setup_in_progress { root.account_form_open = false; }
         } else if step == "tab-overview" {
             TabsUi.overview-open = false;
         } else if step == "composer" {
@@ -2869,6 +2920,7 @@ export component AppWindow inherits Window {
             account_password <=> root.account_password;
             account_protocol <=> root.account_protocol;
             jmap_url <=> root.jmap_url;
+            ews_url <=> root.ews_url;
             connect_calendar_on_add <=> root.connect_calendar_on_add;
             caldav_account_id <=> root.caldav_account_id;
             caldav_url <=> root.caldav_url;
@@ -3025,6 +3077,8 @@ export component AppWindow inherits Window {
             connect_google_contacts(account-id) => { root.connect_google_contacts(account-id); }
             set_account_carddav_enabled(account-id, enabled) => { root.set_account_carddav_enabled(account-id, enabled); }
             disconnect_carddav(account-id) => { root.disconnect_carddav(account-id); }
+            set_account_jmap_contacts_enabled(account-id, enabled) => { root.set_account_jmap_contacts_enabled(account-id, enabled); }
+            use_jmap_contacts(account-id) => { root.use_jmap_contacts(account-id); }
             export_account_backup => { root.export_account_backup(); }
             import_accounts => { root.import_accounts(); }
             export_database_snapshot => { root.export_database_snapshot(); }
@@ -3347,6 +3401,32 @@ export component AppWindow inherits Window {
         cancelled => { AutoReplies.answer(false); }
     }
 
+    // MS-OXDISCO 3.1.5.4: a redirect outside the address's domain gets the
+    // password only once the person allows it.
+    if ExchangeSetup.question-open : ConfirmationDialog {
+        x: root.content-x;
+        y: root.content-y;
+        width: root.content-width;
+        height: root.content-height;
+        z: 16000;
+        open <=> ExchangeSetup.question-open;
+        title: @tr("Send your password to another site?");
+        subject: ExchangeSetup.question-site;
+        description: @tr("Looking for the Exchange server of {} led to this site, which isn't part of that domain.", ExchangeSetup.question-domain);
+        detail: @tr("Send it only if your organization runs its Exchange Server there.");
+        confirm-label: @tr("Send password");
+        cancel-label: @tr("Don't send");
+        destructive: false;
+        icon: @image-url("icons/lucide/outline/key.svg");
+        surface: root.surface;
+        dialog-border-color: root.border;
+        title-color: root.title-color;
+        body-color: root.body-text;
+        muted-color: root.muted-text;
+        confirmed => { ExchangeSetup.answer(true); }
+        cancelled => { ExchangeSetup.answer(false); }
+    }
+
     if AccountImport.open : ImportDialog {
         x: root.content-x;
         y: root.content-y;
@@ -3474,10 +3554,14 @@ export component AppWindow inherits Window {
         body-text: root.body-text;
         muted-text: root.muted-text;
         ui-border: root.border;
+        // Shared with Settings' account form, like the fields: a connected
+        // account closes it, and Back steps out of it.
+        account-form-open <=> root.account_form_open;
         account-email <=> root.account_email;
         account-password <=> root.account_password;
         account-protocol <=> root.account_protocol;
         jmap-url <=> root.jmap_url;
+        ews-url <=> root.ews_url;
         incoming-security <=> root.incoming_security;
         smtp-security <=> root.smtp_security;
         trusted-certificate-pem <=> root.trusted_certificate_pem;
@@ -3520,10 +3604,8 @@ export component AppWindow inherits Window {
         privacy-policy-url: root.privacy-policy-url;
         open-link(url) => { root.open_email_link(url); }
     }
-    // Joining from the welcome screen: the dialog stays until it's closed,
-    // also once the accounts that arrive replace the welcome screen. Settings
-    // shows its own copy, and exists only once there is mail.
-    if root.welcome-join && SyncUi.dialog == "join" && !(root.has-mail && root.settings-open) : JoinDeviceDialog {
+    // Joining from the welcome screen.
+    if root.welcome-join-shown : JoinDeviceDialog {
         x: root.content-x;
         y: root.content-y;
         width: root.content-width;
@@ -3535,11 +3617,7 @@ export component AppWindow inherits Window {
         body-text: root.body-text;
         secondary-text: root.secondary-text;
         fill: root.page-bg;
-        closed => {
-            root.welcome-join = false;
-            SyncUi.dialog = "";
-            SyncUi.cancel-pairing();
-        }
+        closed => { root.close-welcome-join(); }
     }
 
     Timer {

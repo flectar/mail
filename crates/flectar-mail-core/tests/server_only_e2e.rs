@@ -126,6 +126,7 @@ async fn older_unread_mail_is_counted_as_only_on_the_server() {
             password: "pass".into(),
             mail_protocol: MailProtocol::Imap,
             jmap_url: String::new(),
+            ews_url: String::new(),
             incoming_host: "127.0.0.1".into(),
             incoming_port: 10993,
             smtp_host: "127.0.0.1".into(),
