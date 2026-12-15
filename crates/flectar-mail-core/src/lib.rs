@@ -333,6 +333,42 @@ fn validate_folder_leaf(value: &str) -> Result<String> {
     Ok(value.to_owned())
 }
 
+/// A JMAP address book's name, which RFC 9610 section 2 has non-empty and
+/// at most 255 bytes long in UTF-8.
+fn address_book_name(value: &str) -> Result<String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Err(CoreError::Other("address book name cannot be empty".into()));
+    }
+    if value.len() > 255 {
+        return Err(CoreError::Other("address book name is too long".into()));
+    }
+    if value.chars().any(char::is_control) {
+        return Err(CoreError::Other(
+            "address book name cannot contain control characters".into(),
+        ));
+    }
+    Ok(value.to_owned())
+}
+
+#[cfg(test)]
+mod address_book_name_tests {
+    use super::*;
+
+    /// Names are trimmed and keep to RFC 9610's limits: not empty, and at
+    /// most 255 bytes in UTF-8.
+    #[test]
+    fn address_book_names_keep_to_rfc_9610() {
+        assert_eq!(address_book_name("  Team  ").unwrap(), "Team");
+        assert!(address_book_name("   ").is_err());
+        assert!(address_book_name("a\u{7}b").is_err());
+        // 127 letters of two bytes fit, and one more doesn't.
+        let fits = "é".repeat(127);
+        assert_eq!(address_book_name(&fits).unwrap(), fits);
+        assert!(address_book_name(&"é".repeat(128)).is_err());
+    }
+}
+
 pub use crate::db::repo::notifications::{
     NewMailNotification, NotificationBatch, NotificationOutcome, ShownNotification, Withdrawal,
 };
@@ -8984,6 +9020,58 @@ impl Core {
         }
         self.disconnect_carddav(account_id).await?;
         self.set_jmap_contacts_enabled(account_id, true).await
+    }
+
+    /// The address books of a JMAP account's contacts, as its server has
+    /// them now, for the user to manage.
+    pub async fn jmap_address_books(&self, account_id: i64) -> Result<JmapAddressBooks> {
+        let connected = self.jmap_contacts_client(account_id).await?;
+        jmap::contacts::address_books(&connected).await
+    }
+
+    /// Makes `change` to a JMAP account's address books on its server, and
+    /// returns them as they are then. The contacts on this device follow in
+    /// a sync of the account's contacts, which this starts.
+    pub async fn change_jmap_address_books(
+        &self,
+        account_id: i64,
+        change: AddressBookChange,
+    ) -> Result<JmapAddressBooks> {
+        let change = match change {
+            AddressBookChange::Create { name } => AddressBookChange::Create {
+                name: address_book_name(&name)?,
+            },
+            AddressBookChange::Rename { id, name } => AddressBookChange::Rename {
+                id,
+                name: address_book_name(&name)?,
+            },
+            change => change,
+        };
+        let connected = self.jmap_contacts_client(account_id).await?;
+        let books = jmap::contacts::change_address_books(&connected, &change).await?;
+        self.nudge_card(Some(account_id)).await;
+        Ok(books)
+    }
+
+    /// A connection to the server of a JMAP account whose contacts sync
+    /// over JMAP on this device.
+    async fn jmap_contacts_client(&self, account_id: i64) -> Result<jmap::client::ConnectedClient> {
+        let syncs = self
+            .db
+            .read(move |conn| {
+                Ok(repo::carddav::get_config(conn, account_id)?.is_none()
+                    && repo::jmap_contacts::offered(conn)?
+                        .iter()
+                        .any(|contacts| contacts.account_id == account_id && contacts.enabled))
+            })
+            .await?;
+        if !syncs {
+            return Err(CoreError::NotFound("JMAP contacts".into()));
+        }
+        let config = self.folder_account_config(account_id).await?;
+        let secret =
+            credentials::load_async(self.credentials.clone(), account_id, Slot::Password).await?;
+        jmap::client::connect(&config, &secret).await
     }
 
     /// Google Contacts over CardDAV (#423): re-run the account's Google
@@ -19594,7 +19682,8 @@ fn device_folder_is_send(core: &Core) {
     send(core.create_device_folder(String::new()));
 }
 
-/// And it reads, switches and moves the contacts of JMAP accounts there.
+/// And it reads, switches and moves the contacts of JMAP accounts there,
+/// and manages their address books.
 #[cfg(test)]
 #[allow(dead_code)]
 fn jmap_contacts_actions_are_send(core: &Core) {
@@ -19602,6 +19691,8 @@ fn jmap_contacts_actions_are_send(core: &Core) {
     send(core.list_jmap_contacts());
     send(core.set_jmap_contacts_enabled(1, true));
     send(core.use_jmap_contacts(1));
+    send(core.jmap_address_books(1));
+    send(core.change_jmap_address_books(1, AddressBookChange::MakeDefault { id: "a".into() }));
 }
 
 #[cfg(test)]

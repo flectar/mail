@@ -249,11 +249,12 @@ impl MockJmap {
             "eventSourceUrl": format!("{origin}/events?types={{types}}&closeafter={{closeafter}}&ping={{ping}}"),
             "state": "session-0"
         });
-        if self.contacts.is_some() {
+        if let Some(server) = &self.contacts {
             let contacts = "urn:ietf:params:jmap:contacts";
+            let may_create = !server.lock().unwrap().may_not_create;
             session["capabilities"][contacts] = json!({});
             session["accounts"]["mail-account"]["accountCapabilities"][contacts] =
-                json!({"maxAddressBooksPerCard": null, "mayCreateAddressBook": true});
+                json!({"maxAddressBooksPerCard": null, "mayCreateAddressBook": may_create});
             session["primaryAccounts"][contacts] = json!("mail-account");
         }
         let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -866,6 +867,12 @@ struct MockContacts {
     mismatches: usize,
     /// How many cards ContactCard/set created.
     created: usize,
+    /// How many address books AddressBook/set created.
+    created_books: usize,
+    /// The account capability says the user may not create address books.
+    may_not_create: bool,
+    /// The SetError AddressBook/set answers every change with.
+    refuse_books: Option<Value>,
 }
 
 impl MockContacts {
@@ -895,6 +902,136 @@ impl MockContacts {
     fn destroy_card(&mut self, id: &str) {
         self.cards.retain(|card| card["id"] != id);
         self.card_log.push((id.to_owned(), Change::Destroyed));
+    }
+
+    /// Destroys an address book. Its cards leave it, and those in no other
+    /// one go too, unless `keep_contents` refuses while it has some.
+    fn destroy_book(&mut self, id: &str, keep_contents: bool) -> std::result::Result<(), Value> {
+        if !self.books.iter().any(|book| book["id"] == id) {
+            return Err(json!({"type": "notFound"}));
+        }
+        let held = self
+            .cards
+            .iter()
+            .filter(|card| card["addressBookIds"].get(id).is_some())
+            .cloned()
+            .collect::<Vec<_>>();
+        if keep_contents && !held.is_empty() {
+            return Err(json!({"type": "addressBookHasContents"}));
+        }
+        for mut card in held {
+            card["addressBookIds"].as_object_mut().unwrap().remove(id);
+            if card["addressBookIds"].as_object().unwrap().is_empty() {
+                self.destroy_card(card["id"].as_str().unwrap());
+            } else {
+                self.put_card(card);
+            }
+        }
+        self.books.retain(|book| book["id"] != id);
+        self.book_log.push((id.to_owned(), Change::Destroyed));
+        Ok(())
+    }
+
+    /// AddressBook/set as RFC 9610 section 2.3 has it.
+    fn set_books(&mut self, args: &Value) -> Value {
+        let state = |changes: usize| format!("s{changes}");
+        let old_state = state(self.book_log.len());
+        let refused = self.refuse_books.clone();
+        let (mut created, mut not_created) = (serde_json::Map::new(), serde_json::Map::new());
+        let mut creations = HashMap::new();
+        for (key, book) in args["create"].as_object().into_iter().flatten() {
+            if let Some(error) = &refused {
+                not_created.insert(key.clone(), error.clone());
+                continue;
+            }
+            self.created_books += 1;
+            let id = format!("book{}", self.created_books);
+            let rights =
+                json!({"mayRead": true, "mayWrite": true, "mayShare": true, "mayDelete": true});
+            let mut book = book.clone();
+            book["id"] = json!(id);
+            book["isDefault"] = json!(false);
+            book["myRights"] = rights.clone();
+            for (property, default) in [("sortOrder", json!(0)), ("isSubscribed", json!(true))] {
+                if book.get(property).is_none() {
+                    book[property] = default;
+                }
+            }
+            self.put_book(book);
+            created.insert(
+                key.clone(),
+                json!({"id": id, "isDefault": false, "myRights": rights}),
+            );
+            creations.insert(format!("#{key}"), id);
+        }
+        let (mut updated, mut not_updated) = (serde_json::Map::new(), serde_json::Map::new());
+        for (id, patch) in args["update"].as_object().into_iter().flatten() {
+            if let Some(error) = &refused {
+                not_updated.insert(id.clone(), error.clone());
+                continue;
+            }
+            match self.books.iter().find(|book| book["id"] == *id) {
+                Some(book) => {
+                    let mut book = book.clone();
+                    Self::patch(&mut book, patch);
+                    self.put_book(book);
+                    updated.insert(id.clone(), Value::Null);
+                }
+                None => {
+                    not_updated.insert(id.clone(), json!({"type": "notFound"}));
+                }
+            }
+        }
+        let (mut destroyed, mut not_destroyed) = (Vec::new(), serde_json::Map::new());
+        let keep_contents = !args["onDestroyRemoveContents"].as_bool().unwrap_or(false);
+        for id in args["destroy"].as_array().into_iter().flatten() {
+            let id = id.as_str().unwrap();
+            let outcome = match &refused {
+                Some(error) => Err(error.clone()),
+                None => self.destroy_book(id, keep_contents),
+            };
+            match outcome {
+                Ok(()) => destroyed.push(id.to_owned()),
+                Err(error) => {
+                    not_destroyed.insert(id.to_owned(), error);
+                }
+            }
+        }
+        // Only after a set that went through, and the changed books are
+        // reported.
+        let succeeded =
+            not_created.is_empty() && not_updated.is_empty() && not_destroyed.is_empty();
+        if let Some(chosen) = args["onSuccessSetIsDefault"].as_str().filter(|_| succeeded) {
+            let chosen = creations
+                .get(chosen)
+                .map_or(chosen, String::as_str)
+                .to_owned();
+            if self.books.iter().any(|book| book["id"] == chosen) {
+                for book in self.books.clone() {
+                    let is_default = book["id"] == chosen;
+                    if book["isDefault"] == is_default {
+                        continue;
+                    }
+                    let id = book["id"].as_str().unwrap().to_owned();
+                    let mut book = book.clone();
+                    book["isDefault"] = json!(is_default);
+                    self.put_book(book);
+                    match created.values_mut().find(|created| created["id"] == id) {
+                        Some(created) => created["isDefault"] = json!(is_default),
+                        None => {
+                            updated.insert(id, json!({"isDefault": is_default}));
+                        }
+                    }
+                }
+            }
+        }
+        json!({
+            "accountId": "mail-account", "oldState": old_state,
+            "newState": state(self.book_log.len()),
+            "created": created, "notCreated": not_created,
+            "updated": updated, "notUpdated": not_updated,
+            "destroyed": destroyed, "notDestroyed": not_destroyed,
+        })
     }
 
     /// A new card, or the SetError that refuses it.
@@ -1003,6 +1140,9 @@ impl MockContacts {
     fn answer(&mut self, method: &str, args: &Value) -> std::result::Result<Value, Value> {
         if method == "ContactCard/set" {
             return self.set(args);
+        }
+        if method == "AddressBook/set" {
+            return Ok(self.set_books(args));
         }
         let (objects, log, forgotten) = if method.starts_with("AddressBook/") {
             (&self.books, &self.book_log, 0)
@@ -5402,6 +5542,214 @@ async fn contacts_moved_from_carddav_link_the_same_cards() {
         sync_state(&contact(&ctx, "Bob").await),
         crate::models::ContactSync::Conflict
     );
+}
+
+fn book_names(books: &crate::models::JmapAddressBooks) -> Vec<&str> {
+    books.books.iter().map(|book| book.name.as_str()).collect()
+}
+
+fn named<'a>(
+    books: &'a crate::models::JmapAddressBooks,
+    name: &str,
+) -> &'a crate::models::JmapAddressBook {
+    books.books.iter().find(|book| book.name == name).unwrap()
+}
+
+async fn change_books(
+    mock: &Mock,
+    change: crate::models::AddressBookChange,
+) -> crate::error::Result<crate::models::JmapAddressBooks> {
+    super::super::contacts::change_address_books(&mock.connected, &change).await
+}
+
+#[tokio::test]
+async fn address_books_list_as_the_server_has_them() {
+    let mut team = address_book("team", "Team", true);
+    team["sortOrder"] = json!(1);
+    team["shareWith"] = json!({"p2": {
+        "mayRead": true, "mayWrite": false, "mayShare": false, "mayDelete": false
+    }});
+    let mut archive = address_book("archive", "archive", false);
+    archive["myRights"] =
+        json!({"mayRead": true, "mayWrite": false, "mayShare": false, "mayDelete": false});
+    let (mock, server) = contacts_server(
+        vec![team, address_book("personal", "Personal", true), archive],
+        Vec::new(),
+    );
+    server.lock().unwrap().may_not_create = true;
+    let mock = mock.start().await;
+    let listed = super::super::contacts::address_books(&mock.connected)
+        .await
+        .unwrap();
+    // By their order, then by name in any case.
+    assert_eq!(book_names(&listed), ["archive", "Personal", "Team"]);
+    assert!(!listed.may_create && listed.has_default);
+    let archive = named(&listed, "archive");
+    assert!(!archive.is_subscribed && !archive.may_write && !archive.may_delete);
+    let personal = named(&listed, "Personal");
+    assert!(personal.is_default && personal.is_subscribed);
+    assert!(personal.may_write && personal.may_delete && !personal.shared);
+    assert!(named(&listed, "Team").shared);
+}
+
+/// A server that predates `isDefault` has no default for the user to
+/// choose.
+#[tokio::test]
+async fn address_books_may_have_no_default() {
+    let mut personal = address_book("personal", "Personal", true);
+    personal.as_object_mut().unwrap().remove("isDefault");
+    let (mock, _server) = contacts_server(vec![personal], Vec::new());
+    let mock = mock.start().await;
+    let listed = super::super::contacts::address_books(&mock.connected)
+        .await
+        .unwrap();
+    assert!(!listed.has_default);
+    assert!(!named(&listed, "Personal").is_default);
+}
+
+#[tokio::test]
+async fn address_book_changes_go_to_the_server_and_contacts_follow() {
+    use crate::models::AddressBookChange::*;
+    let (_dir, ctx, _config) = fixture().await;
+    let (mock, server) = contacts_server(
+        vec![
+            address_book("personal", "Personal", true),
+            address_book("team", "Team", true),
+        ],
+        vec![
+            contact_card("ada", "Ada", "ada@example.test", &["personal"]),
+            contact_card("bob", "Bob", "bob@example.test", &["team"]),
+            contact_card("cyd", "Cyd", "cyd@example.test", &["personal", "team"]),
+        ],
+    );
+    let mock = mock.start().await;
+    let sync = || super::super::contacts::sync(&ctx, 1, &mock.connected);
+    assert!(sync().await);
+    let listed = super::super::contacts::address_books(&mock.connected)
+        .await
+        .unwrap();
+    assert!(listed.may_create);
+
+    let listed = change_books(
+        &mock,
+        Create {
+            name: "Clients".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(book_names(&listed), ["Clients", "Personal", "Team"]);
+    let clients = named(&listed, "Clients");
+    assert!(clients.is_subscribed && !clients.is_default && clients.may_write);
+    assert_eq!(
+        mock.calls("AddressBook/set")[0]["create"]["book"]["name"],
+        "Clients"
+    );
+
+    let listed = change_books(
+        &mock,
+        Rename {
+            id: "team".into(),
+            name: "Team A".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(book_names(&listed), ["Clients", "Personal", "Team A"]);
+    sync().await;
+    assert_eq!(
+        saved_contacts(&ctx).await,
+        [
+            saved("Ada", "ada@example.test", "Personal"),
+            saved("Bob", "bob@example.test", "Team A"),
+            saved("Cyd", "cyd@example.test", "Personal, Team A"),
+        ]
+    );
+
+    // The default takes new contacts. A server may keep its default, as it
+    // does for an address book it doesn't have, and says nothing then.
+    let listed = change_books(&mock, MakeDefault { id: "team".into() })
+        .await
+        .unwrap();
+    assert!(named(&listed, "Team A").is_default);
+    assert!(!named(&listed, "Personal").is_default);
+    let kept = change_books(&mock, MakeDefault { id: "gone".into() })
+        .await
+        .unwrap();
+    assert_eq!(kept, listed);
+    sync().await;
+    let defaults = ctx
+        .db
+        .read(|conn| {
+            Ok(conn
+                .prepare("SELECT remote_id FROM jmap_address_books WHERE is_default = 1")?
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(defaults, ["team"]);
+
+    // Unsubscribed, its contacts stay on the server, and subscribed again,
+    // they come back. Cyd stays for Personal, and still names Team A, where
+    // a change to Cyd goes too.
+    let hidden = Subscribe {
+        id: "team".into(),
+        subscribed: false,
+    };
+    assert!(!named(&change_books(&mock, hidden).await.unwrap(), "Team A").is_subscribed);
+    sync().await;
+    assert_eq!(
+        saved_contacts(&ctx).await,
+        [
+            saved("Ada", "ada@example.test", "Personal"),
+            saved("Cyd", "cyd@example.test", "Personal, Team A"),
+        ]
+    );
+    let shown = Subscribe {
+        id: "team".into(),
+        subscribed: true,
+    };
+    change_books(&mock, shown).await.unwrap();
+    sync().await;
+    assert_eq!(saved_contacts(&ctx).await.len(), 3);
+
+    // Deleted with the contacts that were only in it.
+    let listed = change_books(&mock, Delete { id: "team".into() })
+        .await
+        .unwrap();
+    assert_eq!(book_names(&listed), ["Clients", "Personal"]);
+    let set = mock.calls("AddressBook/set");
+    assert_eq!(set.last().unwrap()["onDestroyRemoveContents"], true);
+    sync().await;
+    assert_eq!(
+        saved_contacts(&ctx).await,
+        [
+            saved("Ada", "ada@example.test", "Personal"),
+            saved("Cyd", "cyd@example.test", "Personal"),
+        ]
+    );
+
+    // A change the server refuses says why.
+    server.lock().unwrap().refuse_books =
+        Some(json!({"type": "forbidden", "description": "Not yours to change"}));
+    let renamed = Rename {
+        id: "personal".into(),
+        name: "Mine".into(),
+    };
+    let error = change_books(&mock, renamed).await.unwrap_err();
+    assert!(error.to_string().contains("Not yours to change"), "{error}");
+    server.lock().unwrap().refuse_books = Some(json!({"type": "forbidden"}));
+    let error = change_books(
+        &mock,
+        Create {
+            name: "More".into(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("(forbidden)"), "{error}");
+    mock.task.abort();
 }
 
 #[tokio::test]
