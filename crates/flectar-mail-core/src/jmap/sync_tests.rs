@@ -6389,10 +6389,10 @@ X-PHONE-RINGTONE:chime\r\n\
 PHOTO:data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=\r\n\
 END:VCARD\r\n";
 
-/// The loopback address of the disposable Stalwart of the opt-in tests,
-/// with the user and password that the variables `user` and `password`
-/// name.
-fn stalwart(user: &str, password: &str) -> (String, String, String) {
+/// The loopback address of the disposable Stalwart or Cyrus of the opt-in
+/// tests, with the user and password that the variables `user` and
+/// `password` name.
+fn real_server(user: &str, password: &str) -> (String, String, String) {
     let var = |name: &str| std::env::var(name).unwrap();
     let url = var("FLECTAR_CONTACTS_TEST_URL");
     assert!(
@@ -6402,18 +6402,18 @@ fn stalwart(user: &str, password: &str) -> (String, String, String) {
     (url, var(user), var(password))
 }
 
-/// Contacts, their edits and address books both ways with a real Stalwart.
-/// Opt-in: it needs a disposable Stalwart account that has only its default
-/// address book, on loopback, named by FLECTAR_CONTACTS_TEST_URL,
+/// Contacts, their edits and address books both ways with a real Stalwart
+/// or Cyrus. Opt-in: it needs a disposable account of one that has only its
+/// default address book, on loopback, named by FLECTAR_CONTACTS_TEST_URL,
 /// FLECTAR_CONTACTS_TEST_USER and FLECTAR_CONTACTS_TEST_PASSWORD. Never point
 /// it at an account whose contacts matter.
 #[tokio::test]
-#[ignore = "needs a disposable Stalwart account on loopback"]
-async fn stalwart_takes_contacts_and_address_books_both_ways() {
+#[ignore = "needs a disposable Stalwart or Cyrus account on loopback"]
+async fn real_server_takes_contacts_and_address_books_both_ways() {
     use super::super::contacts;
     use crate::models::AddressBookChange::*;
     use crate::models::ContactSync::Synced;
-    let (url, user, password) = stalwart(
+    let (url, user, password) = real_server(
         "FLECTAR_CONTACTS_TEST_USER",
         "FLECTAR_CONTACTS_TEST_PASSWORD",
     );
@@ -6421,16 +6421,21 @@ async fn stalwart_takes_contacts_and_address_books_both_ways() {
         .await
         .unwrap();
     let account = contacts::remote_account(&c).unwrap();
+    let cyrus = c
+        .client
+        .session()
+        .has_capability("https://cyrusimap.org/ns/jmap/contacts");
     let (_dir, ctx, _config) = fixture().await;
 
-    // A new account has its default address book alone.
+    // A new account has its default address book alone, which Cyrus keeps.
     let listed = contacts::address_books(&c).await.unwrap();
     assert!(listed.may_create && listed.has_default, "{listed:?}");
     let [personal] = &listed.books[..] else {
         panic!("not a new account: {listed:?}")
     };
     assert!(personal.is_default && personal.is_subscribed && personal.may_write);
-    assert!(personal.may_delete && !personal.shared);
+    assert_eq!(personal.may_delete, !cyrus);
+    assert!(!personal.shared);
     let personal = personal.clone();
     assert!(contacts::sync(&ctx, 1, &c).await);
     assert!(saved_contacts(&ctx).await.is_empty());
@@ -6472,9 +6477,15 @@ async fn stalwart_takes_contacts_and_address_books_both_ways() {
         addresses
     };
     assert_eq!(addresses(&after), ["ada@home.example", "ada@new.example"]);
+    // Cyrus stamps the edit, and gives the same photo a new blob.
     let rest = |card: &Value| {
         let mut card = card.clone();
-        card.as_object_mut().unwrap().remove("emails");
+        let members = card.as_object_mut().unwrap();
+        members.remove("emails");
+        members.remove("updated");
+        for medium in members["media"].as_object_mut().unwrap().values_mut() {
+            medium.as_object_mut().unwrap().remove("blobId");
+        }
         card
     };
     assert_eq!(rest(&after), rest(&card));
@@ -6600,7 +6611,8 @@ async fn stalwart_takes_contacts_and_address_books_both_ways() {
     );
 
     // Unsubscribed, its contacts hide here, and subscribed again, they come
-    // back.
+    // back, unless the server keeps the user subscribed to their own
+    // address books, as Cyrus does.
     contacts::change_address_books(
         &c,
         &MakeDefault {
@@ -6613,21 +6625,31 @@ async fn stalwart_takes_contacts_and_address_books_both_ways() {
         id: team.id.clone(),
         subscribed: false,
     };
-    let listed = contacts::change_address_books(&c, &hidden).await.unwrap();
-    assert!(!named(&listed, "Team A").is_subscribed);
-    assert!(contacts::sync(&ctx, 1, &c).await);
-    assert_eq!(
-        saved_contacts(&ctx).await,
-        [saved("Ada Lovelace", "ada@new.example", &personal.name)]
-    );
-    let shown_again = Subscribe {
-        id: team.id.clone(),
-        subscribed: true,
-    };
-    contacts::change_address_books(&c, &shown_again)
-        .await
-        .unwrap();
-    assert!(contacts::sync(&ctx, 1, &c).await);
+    if cyrus {
+        let error = contacts::change_address_books(&c, &hidden)
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("always keeps it synced"),
+            "{error}"
+        );
+    } else {
+        let listed = contacts::change_address_books(&c, &hidden).await.unwrap();
+        assert!(!named(&listed, "Team A").is_subscribed);
+        assert!(contacts::sync(&ctx, 1, &c).await);
+        assert_eq!(
+            saved_contacts(&ctx).await,
+            [saved("Ada Lovelace", "ada@new.example", &personal.name)]
+        );
+        let shown_again = Subscribe {
+            id: team.id.clone(),
+            subscribed: true,
+        };
+        contacts::change_address_books(&c, &shown_again)
+            .await
+            .unwrap();
+        assert!(contacts::sync(&ctx, 1, &c).await);
+    }
     assert_eq!(saved_contacts(&ctx).await.len(), 2);
 
     // Deleted, it takes its contacts along.
@@ -6687,20 +6709,20 @@ item2.URL;type=pref:https://example.test/grace\r\nitem2.X-ABLabel:_$!<HomePage>!
 BDAY;VALUE=date:1906-12-09\r\nNOTE:Wrote the first compiler\\, A-0.\r\n\
 CATEGORIES:Navy,Pioneers\r\nUID:5B8E3D9C-0F7A-4C1E-9D2B-6F3A1C0E8B42\r\nEND:VCARD\r\n";
 
-/// Contacts that synced with a real Stalwart over CardDAV show the same
+/// Contacts that synced with a real server over CardDAV show the same
 /// cards over JMAP after the switch, once each, without conflicts and as
 /// they were, whether they were made here, sent from a phone over CardDAV
 /// or made by another client over JMAP. Opt-in like
-/// [`stalwart_takes_contacts_and_address_books_both_ways`], on a second
+/// [`real_server_takes_contacts_and_address_books_both_ways`], on a second
 /// such account, named by FLECTAR_CONTACTS_TEST_OTHER_USER and
 /// FLECTAR_CONTACTS_TEST_OTHER_PASSWORD, as the two tests run at once.
 #[tokio::test]
-#[ignore = "needs a disposable Stalwart account on loopback"]
-async fn stalwart_contacts_switch_from_carddav_without_copies() {
+#[ignore = "needs a disposable Stalwart or Cyrus account on loopback"]
+async fn real_server_contacts_switch_from_carddav_without_copies() {
     use super::super::contacts;
     use crate::carddav::http::{DavAuth, HttpTransport, Transport};
     use crate::models::ContactSync::Synced;
-    let (url, user, password) = stalwart(
+    let (url, user, password) = real_server(
         "FLECTAR_CONTACTS_TEST_OTHER_USER",
         "FLECTAR_CONTACTS_TEST_OTHER_PASSWORD",
     );
@@ -6863,7 +6885,8 @@ async fn stalwart_contacts_switch_from_carddav_without_copies() {
     };
     assert_eq!(numbers(&edited), ["+1 555 0100", "+1 555 0102"]);
     // Stalwart marks the name and addresses of a card ordered whenever it
-    // saves it over JMAP, as it does for a patch of a phone number alone.
+    // saves it over JMAP, as it does for a patch of a phone number alone,
+    // and Cyrus stamps the edit.
     fn unordered(value: &mut Value) {
         match value {
             Value::Object(object) => {
@@ -6876,7 +6899,9 @@ async fn stalwart_contacts_switch_from_carddav_without_copies() {
     }
     let rest = |card: &Value| {
         let mut card = card.clone();
-        card.as_object_mut().unwrap().remove("phones");
+        let members = card.as_object_mut().unwrap();
+        members.remove("phones");
+        members.remove("updated");
         unordered(&mut card);
         card
     };
