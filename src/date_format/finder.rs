@@ -3,11 +3,11 @@
 //! language.
 //!
 //! It reads ISO 8601 dates, numeric dates in the language's order, dates
-//! with month names, CJK 年月日 dates, relative days and weekdays, and clock
-//! times with their day periods, ranges and zones. It would rather find
-//! nothing than a wrong date: a number that could be something else counts
-//! only beside a weekday or a time, dates before the message or more than
-//! two years after it are left out, and an ambiguous zone such as "CST"
+//! with month names, CJK 年月日 and 년월일 dates, relative days and weekdays,
+//! and clock times with their day periods, ranges and zones. It would rather
+//! find nothing than a wrong date: a number that could be something else
+//! counts only beside a weekday or a time, dates before the message or more
+//! than two years after it are left out, and an ambiguous zone such as "CST"
 //! drops the time instead of guessing it. The words come from the app's
 //! translated date vocabulary and from CLDR 49, as `Phrases` cites. The scan
 //! is linear in the text, which is cut to 16 KB, so no message can slow it.
@@ -174,7 +174,7 @@ const ENGLISH: Phrases = Phrases {
 };
 
 /// The other UI languages, by their `ui_language` code.
-const LANGUAGES: [(&str, Phrases); 12] = [
+const LANGUAGES: [(&str, Phrases); 13] = [
     (
         "cs",
         Phrases {
@@ -525,6 +525,54 @@ const LANGUAGES: [(&str, Phrases); 12] = [
         },
     ),
     (
+        "ko",
+        Phrases {
+            days: ["오늘", "내일", "모레"],
+            next_week: "다음 주",
+            this_weekday: [
+                "이번 월요일",
+                "이번 화요일",
+                "이번 수요일",
+                "이번 목요일",
+                "이번 금요일",
+                "이번 토요일",
+                "이번 일요일",
+            ],
+            next_weekday: [
+                "다음 월요일",
+                "다음 화요일",
+                "다음 수요일",
+                "다음 목요일",
+                "다음 금요일",
+                "다음 토요일",
+                "다음 일요일",
+            ],
+            noon: "정오",
+            midnight: "자정",
+            periods: &[
+                ("아침", 3, 6),
+                ("오전", 6, 12),
+                ("오후", 12, 18),
+                ("저녁", 18, 21),
+                ("밤", 21, 3),
+            ],
+            periods_first: true,
+            hour_words: &["시"],
+            loose_hour_words: &[],
+            at: &[],
+            to: &["부터"],
+            weekday_forms: NO_WEEKDAYS,
+            month_forms: NO_MONTHS,
+            not_months: &[],
+            short_weekdays_alone: false,
+            dotted_times: false,
+            spaced_dates: true,
+            date_words: &[],
+            not_days_after: &[],
+            capital_nouns: false,
+        },
+    ),
+    (
         "nl",
         Phrases {
             days: ["vandaag", "morgen", "overmorgen"],
@@ -787,8 +835,8 @@ fn phrases(language: &str) -> Option<&'static Phrases> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Kind {
     Number(Number),
-    /// Lowercased and folded; one character in CJK scripts, which don't
-    /// space their words.
+    /// Lowercased and folded; one character in CJK scripts, which run
+    /// together their words or, in Korean, their particles.
     Word(String),
     /// Anything else but space. Dashes read as '-', tildes as '~',
     /// apostrophes as '\'', and CJK full-width forms as ASCII.
@@ -889,16 +937,23 @@ fn tokenize(text: &str, first_line: usize, subject: bool, tokens: &mut Vec<Token
     }
 }
 
-/// Han, kana and the iteration mark, which CJK text runs together.
+/// Han, kana, Hangul and the iteration mark. CJK text runs its words
+/// together, and Korean, which spaces them, joins their particles: "내일은".
 fn is_cjk(ch: char) -> bool {
-    matches!(ch,
-        '\u{3005}'
-        | '\u{3040}'..='\u{30FF}'
-        | '\u{31F0}'..='\u{31FF}'
-        | '\u{3400}'..='\u{4DBF}'
-        | '\u{4E00}'..='\u{9FFF}'
-        | '\u{F900}'..='\u{FAFF}'
-        | '\u{FF66}'..='\u{FF9F}')
+    is_hangul(ch)
+        || matches!(ch,
+            '\u{3005}'
+            | '\u{3040}'..='\u{30FF}'
+            | '\u{31F0}'..='\u{31FF}'
+            | '\u{3400}'..='\u{4DBF}'
+            | '\u{4E00}'..='\u{9FFF}'
+            | '\u{F900}'..='\u{FAFF}'
+            | '\u{FF66}'..='\u{FF9F}')
+}
+
+/// A Hangul syllable.
+fn is_hangul(ch: char) -> bool {
+    ('\u{AC00}'..='\u{D7A3}').contains(&ch)
 }
 
 fn normalized(mark: char) -> char {
@@ -1057,7 +1112,7 @@ struct Lexicon {
     /// isn't.
     at: Vec<(Phrase, (bool, bool))>,
     to: Vec<(Phrase, ())>,
-    /// The order of numeric dates, day before month for the dotted ones.
+    /// The order of numeric dates, which `day_and_month` follows.
     order: [DatePart; 3],
     dotted_times: bool,
     spaced_dates: bool,
@@ -1084,6 +1139,12 @@ const ORDINALS: [&str; 7] = ["st", "nd", "rd", "th", "er", "º", "ª"];
 const DURATIONS: [&str; 8] = [
     "hours", "hour", "hrs", "hr", "minutes", "minute", "mins", "min",
 ];
+
+/// The words after a CJK date's year, month and day: 年月日, Chinese 号,
+/// and Korean 년월일.
+const CJK_YEAR: [&str; 2] = ["年", "년"];
+const CJK_MONTH: [&str; 2] = ["月", "월"];
+const CJK_DAY: [&str; 3] = ["日", "号", "일"];
 
 impl Lexicon {
     fn new(formats: &DateFormats, language: &str) -> Self {
@@ -1541,8 +1602,9 @@ impl Lexicon {
     }
 
     /// Which of two numbers is the month and which the day: as the language
-    /// orders them, day first in dotted dates, which every language writing
-    /// them puts first, or the other way round when only that is a date.
+    /// orders them, or the other way round when only that is a date. Dotted
+    /// dates put the day first, as German "22.12." does, unless the language
+    /// writes the year first, as Korean "12. 22." does.
     fn day_and_month(
         &self,
         first: Number,
@@ -1550,7 +1612,8 @@ impl Lexicon {
         separator: char,
     ) -> Option<(Number, Number)> {
         let position = |part| self.order.iter().position(|candidate| *candidate == part);
-        let day_first = separator == '.' || position(DatePart::Day) < position(DatePart::Month);
+        let day_first = position(DatePart::Day) < position(DatePart::Month)
+            || (separator == '.' && self.order[0] != DatePart::Year);
         let (month, day) = if day_first {
             (second, first)
         } else {
@@ -1568,8 +1631,8 @@ impl Lexicon {
         }
     }
 
-    /// "2026年10月22日", "10月22日", Chinese "10月22号", and a span ending
-    /// "～24日".
+    /// "2026年10月22日", "10月22日", Chinese "10月22号", Korean "10월 22일",
+    /// and a span ending "～24日".
     fn cjk_date(&self, tokens: &[Token], at: usize, today: NaiveDate) -> Option<DateFound> {
         let word = |index: usize, words: &[&str]| {
             tokens
@@ -1579,14 +1642,14 @@ impl Lexicon {
         };
         let month_day = |at: usize| -> Option<(u32, u32, usize)> {
             let month = tokens.get(at)?.number()?;
-            if !word(at + 1, &["月"]) {
+            if !word(at + 1, &CJK_MONTH) {
                 return None;
             }
             let day = tokens.get(at + 2)?.number()?;
-            word(at + 3, &["日", "号"]).then_some((month.value, day.value, at + 4))
+            word(at + 3, &CJK_DAY).then_some((month.value, day.value, at + 4))
         };
         let first = tokens.get(at)?.number()?;
-        let (year, (month, day, mut to)) = if first.digits == 4 && word(at + 1, &["年"]) {
+        let (year, (month, day, mut to)) = if first.digits == 4 && word(at + 1, &CJK_YEAR) {
             (Some(first.value as i32), month_day(at + 2)?)
         } else {
             (None, month_day(at)?)
@@ -1607,7 +1670,7 @@ impl Lexicon {
         if let Some(after) = after {
             let end = month_day(after).or_else(|| {
                 let day = tokens.get(after)?.number()?;
-                word(after + 1, &["日", "号"]).then_some((month, day.value, after + 2))
+                word(after + 1, &CJK_DAY).then_some((month, day.value, after + 2))
             });
             if let Some((end_month, end_day, end)) = end {
                 let year = start.year() + i32::from(end_month < start.month());
@@ -2055,21 +2118,27 @@ impl Lexicon {
         let mut hour_word = false;
         if let Some((_, end)) = longest(&self.hour_words, tokens, index) {
             (hour_word, index) = (true, end);
-            // "3時30分", "3点半".
+            // "3時30分", "3点半", "3시 30분", "3시 반".
             if !minutes {
                 if let Some(minute) = tokens
                     .get(index)
                     .and_then(Token::number)
                     .filter(|minute| minute.digits <= 2)
-                    && tokens.get(index + 1).and_then(Token::word) == Some("分")
+                    && tokens
+                        .get(index + 1)
+                        .and_then(Token::word)
+                        .is_some_and(|word| ["分", "분"].contains(&word))
                 {
                     (clock.minute, minutes, index) = (minute.value, true, index + 2);
-                } else if tokens.get(index).and_then(Token::word) == Some("半") {
+                } else if half_past(tokens, index) {
                     (clock.minute, minutes, index) = (30, true, index + 1);
                 }
             }
-            // "3時間" is three hours.
-            if tokens.get(index).and_then(Token::word) == Some("間") {
+            // "3時間" and "3시간" are three hours.
+            if joined(tokens, index)
+                .and_then(Token::word)
+                .is_some_and(|word| ["間", "간"].contains(&word))
+            {
                 return None;
             }
         } else if let Some((_, end)) = longest(&self.loose_hour_words, tokens, index) {
@@ -2232,6 +2301,27 @@ impl Lexicon {
             index += 1;
         }
         Some((zone, index))
+    }
+}
+
+/// Whether the word at `at` after an hour word is half past it: "半", or
+/// Korean "반" alone or before a particle, as in "3시 반에", but not the
+/// start of another word, as in "3시 반드시" (surely at three).
+fn half_past(tokens: &[Token], at: usize) -> bool {
+    // 에 (at), 부터 (from), 까지 (until), 쯤 (about), 이 and 입니다 (is),
+    // and 으로 (to).
+    const PARTICLES: [&str; 7] = ["에", "부터", "까지", "쯤", "이", "입니다", "으로"];
+    match tokens.get(at).and_then(Token::word) {
+        Some("半") => true,
+        Some("반") => {
+            // The syllables joined after it, enough for the longest particle.
+            let rest: String = (at + 1..at + 4)
+                .map_while(|index| joined(tokens, index).and_then(Token::word))
+                .take_while(|word| word.chars().all(is_hangul))
+                .collect();
+            rest.is_empty() || PARTICLES.iter().any(|particle| rest.starts_with(particle))
+        }
+        _ => false,
     }
 }
 
@@ -2772,6 +2862,31 @@ mod tests {
         ],
     };
 
+    const KOREAN: Cldr = Cldr {
+        months: [
+            "1월", "2월", "3월", "4월", "5월", "6월", "7월", "8월", "9월", "10월", "11월", "12월",
+        ],
+        abbreviated_months: [
+            "1월", "2월", "3월", "4월", "5월", "6월", "7월", "8월", "9월", "10월", "11월", "12월",
+        ],
+        weekdays: [
+            "월요일",
+            "화요일",
+            "수요일",
+            "목요일",
+            "금요일",
+            "토요일",
+            "일요일",
+        ],
+        abbreviated_weekdays: ["월", "화", "수", "목", "금", "토", "일"],
+        day_periods: ("오전", "오후"),
+        patterns: &[
+            (PatternKey::Date, "y년 M월 d일"),
+            (PatternKey::ShortDate, "y. M. d."),
+            (PatternKey::Time12, "a h:mm"),
+        ],
+    };
+
     fn day(year: i32, month: u32, day: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(year, month, day).unwrap()
     }
@@ -3265,6 +3380,49 @@ mod tests {
             ),
         ] {
             assert_eq!(read(&czech, "cs", text), expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn korean_mail() {
+        let korean = DateFormats::from_vocabulary(&KOREAN, HourCycle::TwentyFour);
+        for (text, expected) in [
+            ("내일 오후 3시에 회의", time(at(2026, 12, 11, 15, 0), None)),
+            (
+                "12월 22일(화) 오후 2시 30분",
+                time(at(2026, 12, 22, 14, 30), None),
+            ),
+            (
+                "다음 주 월요일 오전 10시",
+                time(at(2026, 12, 14, 10, 0), None),
+            ),
+            ("다음 수요일", on(day(2026, 12, 16))),
+            ("2027년 1월 8일", on(day(2027, 1, 8))),
+            (
+                "일시: 2026. 12. 22. 14:00",
+                time(at(2026, 12, 22, 14, 0), None),
+            ),
+            // The month first, as Korean writes it: January 12, not
+            // December 1.
+            ("1. 12.(화) 오후 3시", time(at(2027, 1, 12, 15, 0), None)),
+            (
+                "12월 24일부터 26일까지",
+                days(day(2026, 12, 24), day(2026, 12, 26)),
+            ),
+            (
+                "금요일 오후 2시부터 4시까지",
+                time(at(2026, 12, 11, 14, 0), Some(at(2026, 12, 11, 16, 0))),
+            ),
+            ("금요일 오후 3시 반에", time(at(2026, 12, 11, 15, 30), None)),
+            // "반드시" (surely) is no half hour.
+            (
+                "내일 오후 3시 반드시 참석",
+                time(at(2026, 12, 11, 15, 0), None),
+            ),
+            ("모레 저녁 7시", time(at(2026, 12, 12, 19, 0), None)),
+            ("3시간 회의", None),
+        ] {
+            assert_eq!(read(&korean, "ko", text), expected, "{text:?}");
         }
     }
 
