@@ -178,13 +178,56 @@ pub(crate) fn safe_name(name: &str) -> String {
     // Bidirectional controls would make the saved file read as another, an
     // `.exe` as `invoice_exe.pdf`.
     let name = flectar_mail_core::mime::without_bidi_controls(name);
-    if flectar_mail_core::files::validate_name(&name).is_err() {
+    let sanitized = if flectar_mail_core::files::validate_name(&name).is_ok() {
+        name.into_owned()
+    } else {
+        sanitize_filename(&name)
+    };
+    if flectar_mail_core::files::validate_name(&sanitized).is_err() {
         "download".into()
     } else if cfg!(windows) {
-        without_shell_type(&name)
+        without_shell_type(&sanitized)
     } else {
-        name.into_owned()
+        sanitized
     }
+}
+
+/// Turns an attachment filename that failed `validate_name` (e.g. an invoice
+/// like `FT 2026/001.pdf`, a MIME-folded name with control characters, or a
+/// name longer than 255 bytes) into a safe single-component filename while
+/// preserving its extension.
+fn sanitize_filename(name: &str) -> String {
+    let mut cleaned = String::with_capacity(name.len());
+    for ch in name.chars() {
+        if ch.is_control() {
+            continue;
+        }
+        if matches!(ch, '/' | '\\') {
+            cleaned.push('_');
+        } else {
+            cleaned.push(ch);
+        }
+    }
+    let cleaned = cleaned.trim();
+    if cleaned.len() <= 255 {
+        return cleaned.to_owned();
+    }
+    // Preserve a short extension (e.g. `.pdf`) when truncating to 255 bytes.
+    let (stem, ext) = match cleaned.rfind('.') {
+        Some(dot)
+            if dot > 0
+                && (2..=16).contains(&(cleaned.len() - dot))
+                && cleaned[dot + 1..]
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric()) =>
+        {
+            cleaned.split_at(dot)
+        }
+        _ => (cleaned, ""),
+    };
+    let limit = 255 - ext.len();
+    let cut = stem.floor_char_boundary(limit.min(stem.len()));
+    format!("{}{ext}", stem[..cut].trim_end())
 }
 
 /// Types of file Windows Explorer reads just by showing the folder one is
@@ -418,6 +461,22 @@ mod tests {
         assert_eq!(safe_name("\u{202E}"), "download");
         // Joiners belong to the name.
         assert_eq!(safe_name("می\u{200C}خواهم.txt"), "می\u{200C}خواهم.txt");
+    }
+
+    #[test]
+    fn saved_names_sanitize_slashes_control_chars_and_long_names_keeping_extension() {
+        assert_eq!(safe_name("FT 2026/00123.pdf"), "FT 2026_00123.pdf");
+        assert_eq!(safe_name("dir\\sub/invoice.pdf"), "dir_sub_invoice.pdf");
+        assert_eq!(safe_name("report\r\n\t2026.pdf"), "report2026.pdf");
+        assert_eq!(safe_name(".."), "download");
+        assert_eq!(safe_name("."), "download");
+        assert_eq!(safe_name("   \t\n  "), "download");
+
+        let long = format!("{}.pdf", "a".repeat(300));
+        let saved = safe_name(&long);
+        assert!(saved.len() <= 255);
+        assert!(saved.ends_with(".pdf"));
+        assert!(flectar_mail_core::files::validate_name(&saved).is_ok());
     }
 
     #[test]
@@ -681,7 +740,10 @@ mod tests {
             imports: AtomicUsize::new(0),
             cancel_after: usize::MAX,
         });
-        let documents = provider.import_many(20, DocumentDialog::default()).await.unwrap();
+        let documents = provider
+            .import_many(20, DocumentDialog::default())
+            .await
+            .unwrap();
         assert_eq!(documents.len(), 1);
         assert_eq!(provider.imports.load(Ordering::SeqCst), 1);
         drop(documents);
@@ -696,7 +758,10 @@ mod tests {
             imports: AtomicUsize::new(0),
             cancel_after: 0,
         });
-        let documents = provider.import_many(20, DocumentDialog::default()).await.unwrap();
+        let documents = provider
+            .import_many(20, DocumentDialog::default())
+            .await
+            .unwrap();
         assert!(documents.is_empty());
         assert_eq!(provider.imports.load(Ordering::SeqCst), 1);
     }
