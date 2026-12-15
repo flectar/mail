@@ -2,7 +2,7 @@
 
 use crate::{
     AccountPresentationSettings, AccountRow, AppTheme, AppWindow, InboxState, InvitationSettings,
-    MessageColors, PAGE_SIZE, SyncUi, Updates,
+    MessageColors, PAGE_SIZE, SyncUi, ThemeDraft, Updates,
     account_controller::apply_connected_account_rows,
     avatar_initials,
     calendar::{
@@ -1126,7 +1126,7 @@ pub(crate) fn apply_presentation(app: &AppWindow, settings: &Settings, change: S
         }
         .into(),
     );
-    apply_theme(app, settings);
+    apply_theme(app, settings, change);
 }
 
 /// Shows saved settings: at startup once the mail store opens, after a
@@ -1249,7 +1249,7 @@ fn apply_device_settings(app: &AppWindow, settings: &Settings) {
 }
 
 /// The light or dark mode, palette and custom colors.
-fn apply_theme(app: &AppWindow, settings: &Settings) {
+fn apply_theme(app: &AppWindow, settings: &Settings, change: SettingsChange) {
     app.set_theme_mode(
         match settings.theme.as_str() {
             "carbon" | "dark" => "dark",
@@ -1268,16 +1268,55 @@ fn apply_theme(app: &AppWindow, settings: &Settings) {
         .into(),
     );
     let custom = &settings.custom_theme;
-    theme.set_custom_light_primary(stored_color(&custom.light_primary, "#0969DA"));
-    theme.set_custom_light_page_bg(stored_color(&custom.light_page_background, "#F2F2F0"));
-    theme.set_custom_light_surface(stored_color(&custom.light_surface, "#FFFFFF"));
-    theme.set_custom_light_text(stored_color(&custom.light_text, "#202120"));
-    theme.set_custom_light_border(stored_color(&custom.light_border, "#D9D9D6"));
-    theme.set_custom_dark_primary(stored_color(&custom.dark_primary, "#0969DA"));
-    theme.set_custom_dark_page_bg(stored_color(&custom.dark_page_background, "#111213"));
-    theme.set_custom_dark_surface(stored_color(&custom.dark_surface, "#18191A"));
-    theme.set_custom_dark_text(stored_color(&custom.dark_text, "#F3F3F2"));
-    theme.set_custom_dark_border(stored_color(&custom.dark_border, "#3A3B3C"));
+    let colors = [
+        stored_color(&custom.light_primary, "#0969DA"),
+        stored_color(&custom.light_page_background, "#F2F2F0"),
+        stored_color(&custom.light_surface, "#FFFFFF"),
+        stored_color(&custom.light_text, "#202120"),
+        stored_color(&custom.light_border, "#D9D9D6"),
+        stored_color(&custom.dark_primary, "#0969DA"),
+        stored_color(&custom.dark_page_background, "#111213"),
+        stored_color(&custom.dark_surface, "#18191A"),
+        stored_color(&custom.dark_text, "#F3F3F2"),
+        stored_color(&custom.dark_border, "#3A3B3C"),
+    ];
+
+    // A change that leaves the palette untouched keeps an unsaved draft on
+    // screen; one that changes it ends the draft, so the editor stops
+    // claiming unsaved changes and revert can't restore the older palette
+    // (#943).
+    if change != SettingsChange::Startup {
+        let draft = app.global::<ThemeDraft>();
+        if draft.get_dirty() {
+            let captured = [
+                draft.get_light_primary(),
+                draft.get_light_page_bg(),
+                draft.get_light_surface(),
+                draft.get_light_text(),
+                draft.get_light_border(),
+                draft.get_dark_primary(),
+                draft.get_dark_page_bg(),
+                draft.get_dark_surface(),
+                draft.get_dark_text(),
+                draft.get_dark_border(),
+            ];
+            if captured == colors {
+                return;
+            }
+            draft.set_dirty(false);
+        }
+    }
+
+    theme.set_custom_light_primary(colors[0]);
+    theme.set_custom_light_page_bg(colors[1]);
+    theme.set_custom_light_surface(colors[2]);
+    theme.set_custom_light_text(colors[3]);
+    theme.set_custom_light_border(colors[4]);
+    theme.set_custom_dark_primary(colors[5]);
+    theme.set_custom_dark_page_bg(colors[6]);
+    theme.set_custom_dark_surface(colors[7]);
+    theme.set_custom_dark_text(colors[8]);
+    theme.set_custom_dark_border(colors[9]);
 }
 
 #[cfg(test)]
@@ -1999,6 +2038,55 @@ mod warm_start_tests {
             here.plain_text_fixed_width
         );
         assert_eq!(app.get_workspace_list_pane_width(), 500.0);
+    }
+
+    /// An unsaved palette survives a synced change that leaves the palette
+    /// alone, and ends when another device changes the palette itself
+    /// (#943).
+    #[test]
+    fn a_synced_palette_change_ends_an_unsaved_draft() {
+        use flectar_mail_core::models::CustomTheme;
+        let harness = Harness::new();
+        let app = &harness.app;
+        let theme = app.global::<AppTheme>();
+        let draft = app.global::<ThemeDraft>();
+        let saved = Settings {
+            theme_preset: "custom".into(),
+            custom_theme: CustomTheme {
+                light_primary: "#112233".into(),
+                ..CustomTheme::default()
+            },
+            ..Settings::default()
+        };
+        harness.apply(&saved, SettingsChange::Startup);
+        let saved_color = theme.get_custom_light_primary();
+        assert_eq!(saved_color, slint::Color::from_rgb_u8(0x11, 0x22, 0x33));
+
+        // The editor previews an unsaved color.
+        draft.invoke_begin();
+        let unsaved = slint::Color::from_rgb_u8(0xff, 0x00, 0x00);
+        theme.set_custom_light_primary(unsaved);
+        assert!(draft.get_dirty());
+
+        // Another device changed an unrelated choice, not the palette.
+        harness.apply(&saved, SettingsChange::Synced);
+        assert_eq!(theme.get_custom_light_primary(), unsaved);
+        assert!(draft.get_dirty());
+
+        // Another device changed the palette itself.
+        let elsewhere = Settings {
+            custom_theme: CustomTheme {
+                light_primary: "#445566".into(),
+                ..CustomTheme::default()
+            },
+            ..saved
+        };
+        harness.apply(&elsewhere, SettingsChange::Synced);
+        assert_eq!(
+            theme.get_custom_light_primary(),
+            slint::Color::from_rgb_u8(0x44, 0x55, 0x66)
+        );
+        assert!(!draft.get_dirty());
     }
 
     /// Remote images turned off by a restore, a reset or another device stop
