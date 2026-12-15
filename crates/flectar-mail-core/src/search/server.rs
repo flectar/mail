@@ -72,6 +72,8 @@ impl<T> Part<T> {
 
 /// What an IMAP server searches for: `UID SEARCH` criteria, whether they need
 /// `CHARSET UTF-8` for text outside ASCII, or nothing to search for at all.
+/// The criteria are as RFC 3501 writes a command: a string a quoted string
+/// can't hold is a literal, `{N}` and CRLF before its N bytes.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum ImapSearch {
     Criteria { criteria: String, utf8: bool },
@@ -139,12 +141,15 @@ pub(crate) fn imap<Tz: TimeZone>(tree: &Expr, zone: &Tz) -> ImapSearch {
     }
 }
 
-/// `value` as an IMAP quoted string.
+/// `value` as an IMAP string: quoted, or a literal for text outside ASCII
+/// or with a line break, which quoted strings can't hold (RFC 3501 section
+/// 4.3).
 fn imap_string(value: &str, utf8: &mut bool) -> String {
-    if !value.is_ascii() {
-        *utf8 = true;
+    if value.is_ascii() && !value.contains(['\r', '\n']) {
+        return format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""));
     }
-    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+    *utf8 |= !value.is_ascii();
+    format!("{{{}}}\r\n{value}", value.len())
 }
 
 /// The local day of `at`, in milliseconds, and whether `at` is that day's
@@ -203,6 +208,10 @@ fn imap_part<Tz: TimeZone>(
             // LARGER is "more than": at least `size` is more than one less.
             Filter::Larger(size) => Part::Some(format!("LARGER {}", size.saturating_sub(1).max(0))),
             Filter::Smaller(size) => Part::Some(format!("SMALLER {size}")),
+            Filter::MessageId(id) => Part::Some(format!(
+                "HEADER Message-ID {}",
+                imap_string(&format!("<{id}>"), utf8)
+            )),
             // Every folder is every message, which a search of every folder finds.
             Filter::Anywhere => Part::All,
             Filter::In(_) | Filter::HasAttachment | Filter::Filename(_) => {
@@ -302,6 +311,9 @@ fn jmap_part(expr: &Expr, mailboxes: &HashMap<&str, String>, widening: bool) -> 
             Filter::After(at) => condition(Condition::after(at.div_euclid(1000))),
             Filter::Larger(bytes) => condition(Condition::min_size(size(*bytes))),
             Filter::Smaller(bytes) => condition(Condition::max_size(size(*bytes))),
+            Filter::MessageId(id) => {
+                condition(Condition::header("Message-ID", Some(format!("<{id}>"))))
+            }
             Filter::Filename(_) => Part::unsearchable(widening),
         },
         Expr::Not(inner) => {
@@ -374,6 +386,7 @@ fn gmail_part(expr: &Expr, nested: bool) -> String {
             Filter::Larger(size) => format!("larger:{size}"),
             Filter::Smaller(size) => format!("smaller:{size}"),
             Filter::Filename(name) => format!("filename:{}", gmail_word(name)),
+            Filter::MessageId(id) => format!("rfc822msgid:{}", gmail_word(id)),
         },
         // Groups come back in parentheses when nested.
         Expr::Not(inner) => format!("-{}", gmail_part(inner, true)),
@@ -452,13 +465,18 @@ mod tests {
             "(LARGER 999999 SMALLER 5000000)"
         );
         assert_eq!(criteria("is:starred"), "FLAGGED");
-        // Backslashes are escaped; text outside ASCII needs UTF-8.
+        // Backslashes are escaped; text outside ASCII goes as a literal,
+        // in UTF-8.
         assert_eq!(
             imap_criteria("from:a\\b café"),
             ImapSearch::Criteria {
-                criteria: "(FROM \"a\\\\b\" TEXT \"café\")".to_owned(),
+                criteria: "(FROM \"a\\\\b\" TEXT {5}\r\ncafé)".to_owned(),
                 utf8: true,
             }
+        );
+        assert_eq!(
+            criteria("仕事 OR from:Déjà"),
+            "OR TEXT {6}\r\n仕事 FROM {6}\r\nDéjà"
         );
     }
 
@@ -582,6 +600,22 @@ mod tests {
         assert_eq!(
             gmail(&tree("in:anywhere is:starred")),
             "in:anywhere is:starred"
+        );
+    }
+
+    #[test]
+    fn a_message_id_names_its_message_on_every_server() {
+        assert_eq!(
+            criteria("rfc822msgid:<CAF=x+y@mail.example.com>"),
+            "HEADER Message-ID \"<CAF=x+y@mail.example.com>\""
+        );
+        assert_eq!(
+            jmap_json("in:anywhere rfc822msgid:abc.123@example.com", &mailboxes()),
+            Some(json!({"header": ["Message-ID", "<abc.123@example.com>"]}))
+        );
+        assert_eq!(
+            gmail(&tree("rfc822msgid:abc.123@example.com in:anywhere")),
+            "rfc822msgid:abc.123@example.com in:anywhere"
         );
     }
 }

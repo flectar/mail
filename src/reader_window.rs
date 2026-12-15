@@ -28,6 +28,9 @@ struct WindowReader {
     selected: Cell<usize>,
     renderer: Rc<RefCell<GpuEmailRenderer>>,
     thread_rows: Rc<VecModel<ThreadMessageRow>>,
+    /// What the label picker searches for, which a change of the list leaves
+    /// it.
+    label_search: RefCell<String>,
     /// The user loaded remote images in this conversation here.
     remote_images: Cell<bool>,
     /// Counts loads, so that only the latest one shows.
@@ -264,6 +267,7 @@ fn open(row_id: i32) {
         selected: Cell::new(0),
         renderer,
         thread_rows: Rc::new(VecModel::default()),
+        label_search: RefCell::default(),
         remote_images: Cell::new(false),
         loads: Cell::new(0),
         loading: Cell::new(None),
@@ -518,7 +522,12 @@ fn render(windows: &Windows, reader: &WindowReader) {
         copy_local_mail(&app, &host);
         host.global::<LocalMailUi>()
             .set_selected(state.local_mail.map(|local| local.account_id) == Some(row.account_id));
-        crate::mail_view_model::apply_label_rows(&host, &state.labels, Some(&row));
+        crate::mail_view_model::apply_label_rows(
+            &host,
+            &state.labels,
+            Some(&row),
+            &reader.label_search.borrow(),
+        );
         crate::mail_view_model::apply_selected_favicon(
             &host,
             state.favicon_icons.get(&shown.domain),
@@ -574,6 +583,7 @@ pub(super) fn list_changed() {
                 &reader.reader(&app),
                 &state.labels,
                 Some(&row),
+                &reader.label_search.borrow(),
             );
         }
     }
@@ -739,6 +749,7 @@ fn connect(windows: &Rc<Windows>, app: &AppWindow, reader: &Rc<WindowReader>) {
     crate::block_sender::attach(&host);
     crate::message_source::attach(&host);
     crate::mail_rules::attach(&host);
+    crate::event_from_message::attach(&host);
     crate::attachment_controller::register(
         &host,
         &windows.state,
@@ -976,6 +987,7 @@ fn toggle_label(id: u64, label_id: i32, applied: bool) {
                     &reader.reader(&app),
                     &state.labels,
                     Some(&reader.row.borrow()),
+                    &reader.label_search.borrow(),
                 );
             }
         }
@@ -1019,6 +1031,7 @@ fn search_labels(id: u64, query: &str) {
     let Some(app) = windows.app.upgrade() else {
         return;
     };
+    reader.label_search.replace(query.to_owned());
     let state = windows.state.borrow();
     let rows =
         crate::mail_view_model::make_label_rows(&state.labels, Some(&reader.row.borrow()), query);

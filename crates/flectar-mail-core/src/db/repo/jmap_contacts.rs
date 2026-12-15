@@ -1,6 +1,6 @@
 //! Contacts of JMAP accounts (RFC 9610) as this device keeps them: where
 //! each account keeps them on its server, its address books, and its cards
-//! with the entries that show them (see migrations 92 and 93). A change of
+//! with the entries that show them (see migrations 95 and 96). A change of
 //! an entry waits in its card until it uploads, as with CardDAV (see
 //! repo::carddav).
 
@@ -1556,6 +1556,7 @@ mod tests {
             username: "me",
             jmap_url: url,
             jmap_account_id: Some("remote"),
+            ews_url: "",
             incoming_host: "",
             incoming_port: 993,
             smtp_host: "",
