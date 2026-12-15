@@ -154,7 +154,7 @@ msgstr ""
 msgid "Close the summary"
 msgstr "Fechar resumo"
 
-#: ui/ai-summary.slint:110 ui/app.slint:724
+#: ui/ai-summary.slint:110 ui/app.slint:723
 msgid "Asking the AI server…"
 msgstr "Consultando o servidor de IA…"
 
@@ -162,7 +162,7 @@ msgstr "Consultando o servidor de IA…"
 msgid "Summarizing the conversation…"
 msgstr "Resumindo a conversa…"
 
-#: ui/ai-summary.slint:119 ui/app.slint:718
+#: ui/ai-summary.slint:119 ui/app.slint:717
 msgid "Set up an AI server in Settings to use AI features."
 msgstr ""
 "Configure um servidor de IA nas Configurações para usar os recursos de IA."
@@ -308,8 +308,8 @@ msgid "API key, if the server asks for one"
 msgstr "Chave de API, se exigida pelo servidor"
 
 #: ui/ai.slint:209 ui/components/account-mail-preferences.slint:653
-#: ui/dialogs/folder-dialog.slint:190 ui/network.slint:326
-#: ui/translation.slint:390 ui/views/files-view.slint:766
+#: ui/dialogs/saved-search-dialog.slint:121 ui/network.slint:423
+#: ui/translation.slint:390 ui/views/mail-reading-pane.slint:2704
 msgid "Save"
 msgstr "Salvar"
 
@@ -599,7 +599,7 @@ msgctxt "month on its own"
 msgid "December"
 msgstr "dezembro"
 
-#: ui/app.slint:241 ui/components/calendar.slint:914
+#: ui/app.slint:241 ui/components/calendar.slint:919
 msgid "Mon"
 msgstr "seg."
 
@@ -607,7 +607,7 @@ msgstr "seg."
 msgid "Monday"
 msgstr "segunda-feira"
 
-#: ui/app.slint:242 ui/components/calendar.slint:914
+#: ui/app.slint:242 ui/components/calendar.slint:919
 msgid "Tue"
 msgstr "ter."
 
@@ -615,7 +615,7 @@ msgstr "ter."
 msgid "Tuesday"
 msgstr "terça-feira"
 
-#: ui/app.slint:243 ui/components/calendar.slint:914
+#: ui/app.slint:243 ui/components/calendar.slint:919
 msgid "Wed"
 msgstr "qua."
 
@@ -623,7 +623,7 @@ msgstr "qua."
 msgid "Wednesday"
 msgstr "quarta-feira"
 
-#: ui/app.slint:244 ui/components/calendar.slint:914
+#: ui/app.slint:244 ui/components/calendar.slint:919
 msgid "Thu"
 msgstr "qui."
 
@@ -631,7 +631,7 @@ msgstr "qui."
 msgid "Thursday"
 msgstr "quinta-feira"
 
-#: ui/app.slint:245 ui/components/calendar.slint:914
+#: ui/app.slint:245 ui/components/calendar.slint:919
 msgid "Fri"
 msgstr "sex."
 
@@ -639,7 +639,7 @@ msgstr "sex."
 msgid "Friday"
 msgstr "sexta-feira"
 
-#: ui/app.slint:246 ui/components/calendar.slint:914
+#: ui/app.slint:246 ui/components/calendar.slint:919
 msgid "Sat"
 msgstr "sáb."
 
@@ -647,7 +647,7 @@ msgstr "sáb."
 msgid "Saturday"
 msgstr "sábado"
 
-#: ui/app.slint:247 ui/components/calendar.slint:914
+#: ui/app.slint:247 ui/components/calendar.slint:919
 msgid "Sun"
 msgstr "dom."
 
@@ -748,16 +748,16 @@ msgstr "{0} às {1}"
 msgid "All day"
 msgstr "Dia inteiro"
 
-#: ui/app.slint:277 ui/components/calendar.slint:625
+#: ui/app.slint:277 ui/components/calendar.slint:630
 msgid "Accepted"
 msgstr "Aceito"
 
-#: ui/app.slint:278 ui/components/calendar.slint:626
+#: ui/app.slint:278 ui/components/calendar.slint:631
 msgid "Maybe"
 msgstr "Talvez"
 
 #: ui/app.slint:279 ui/components/calendar-agenda.slint:245
-#: ui/components/calendar.slint:627
+#: ui/components/calendar.slint:632
 msgid "Declined"
 msgstr "Recusado"
 
@@ -790,7 +790,7 @@ msgstr "Histórico de conversas disponível"
 msgid "New address-book entry"
 msgstr "Novo contato na agenda"
 
-#: ui/app.slint:290 ui/app.slint:1666 ui/components/composer-fields.slint:123
+#: ui/app.slint:290 ui/app.slint:1675 ui/components/composer-fields.slint:123
 #: ui/components/email-composer.slint:62
 msgid "No connected account"
 msgstr "Nenhuma conta conectada"
@@ -836,7 +836,7 @@ msgid "Open"
 msgstr "Abrir"
 
 #: ui/app.slint:306 ui/components/rule-editor.slint:69
-#: ui/views/mail-list-pane.slint:1026 ui/views/mail-reading-pane.slint:552
+#: ui/views/mail-list-pane.slint:1026 ui/views/mail-reading-pane.slint:608
 msgid "Mark as read"
 msgstr "Marcar como lida"
 
@@ -891,7 +891,7 @@ msgid "Dismiss"
 msgstr "Dispensar"
 
 #: ui/app.slint:324 ui/components/calendar-agenda.slint:211
-#: ui/components/calendar.slint:1033
+#: ui/components/calendar.slint:1038
 msgid "Today"
 msgstr "Hoje"
 
@@ -2187,7 +2187,7 @@ msgid "Local calendar"
 msgstr "Calendário local"
 
 #: ui/app.slint:691 ui/components/calendar.slint:338
-#: ui/components/calendar.slint:382 ui/components/calendar.slint:547
+#: ui/components/calendar.slint:382 ui/components/calendar.slint:550
 msgid "Calendar"
 msgstr "Calendário"
 
@@ -2208,98 +2208,94 @@ msgid "Calendar update failed: {}"
 msgstr "Falha na atualização do calendário: {}"
 
 #: ui/app.slint:696
-msgid "Only events created in Flectar Mail can be edited."
-msgstr "Somente eventos criados no Flectar Mail podem ser editados."
-
-#: ui/app.slint:697
 msgid "Only events created in Flectar Mail can be deleted."
 msgstr "Somente eventos criados no Flectar Mail podem ser excluídos."
 
-#: ui/app.slint:698
+#: ui/app.slint:697
 msgid "Calendar storage is unavailable."
 msgstr "Armazenamento do calendário indisponível."
 
-#: ui/app.slint:699
+#: ui/app.slint:698
 msgid "Could not delete event: {}"
 msgstr "Não foi possível excluir o evento: {}"
 
-#: ui/app.slint:700
+#: ui/app.slint:699
 msgid "Event deleted, but refresh failed: {}"
 msgstr "Evento excluído, mas a atualização falhou: {}"
 
-#: ui/app.slint:701
+#: ui/app.slint:700
 msgid "Event deleted."
 msgstr "Evento excluído."
 
-#: ui/app.slint:702
+#: ui/app.slint:701
 msgid "Removed from your calendar."
 msgstr "Removido do seu calendário."
 
-#: ui/app.slint:703
+#: ui/app.slint:702
 msgid "Could not answer: {}"
 msgstr "Não foi possível responder: {}"
 
-#: ui/app.slint:704
+#: ui/app.slint:703
 #, fuzzy
 #| msgid "Could not add the event: {}"
 msgid "Could not load the event's reminders: {}"
 msgstr "Não foi possível adicionar o evento: {}"
 
-#: ui/app.slint:705
+#: ui/app.slint:704
 #, fuzzy
 #| msgid "Could not set the reminder: {}"
 msgid "Could not change the event's reminders: {}"
 msgstr "Não foi possível definir o lembrete: {}"
 
-#: ui/app.slint:706
+#: ui/app.slint:705
 msgid "Could not remove the event: {}"
 msgstr "Não foi possível remover o evento: {}"
 
-#: ui/app.slint:707
+#: ui/app.slint:706
 msgid "Could not add the event: {}"
 msgstr "Não foi possível adicionar o evento: {}"
 
-#: ui/app.slint:708
+#: ui/app.slint:707
 msgid "Calendar invitations preference saved."
 msgstr "Preferência de convites de calendário salva."
 
-#: ui/app.slint:709
+#: ui/app.slint:708
 msgid "Could not save the calendar invitations preference: {}"
 msgstr "Não foi possível salvar a preferência de convites de calendário: {}"
 
-#: ui/app.slint:710
+#: ui/app.slint:709
 msgid "Read receipt preference saved."
 msgstr "Preferência de confirmação de leitura salva."
 
-#: ui/app.slint:711
+#: ui/app.slint:710
 msgid "Could not save the read receipt preference: {}"
 msgstr "Não foi possível salvar a preferência de confirmação de leitura: {}"
 
-#: ui/app.slint:712
+#: ui/app.slint:711
 msgid "Could not answer the read receipt request: {}"
 msgstr "Não foi possível responder à solicitação de confirmação de leitura: {}"
 
-#: ui/app.slint:713
+#: ui/app.slint:712
 msgid "Could not show the message: {}"
 msgstr "Não foi possível exibir a mensagem: {}"
 
-#: ui/app.slint:714
+#: ui/app.slint:713
 msgid "Could not load the message: {}"
 msgstr "Não foi possível carregar a mensagem: {}"
 
-#: ui/app.slint:715
+#: ui/app.slint:714
 msgid "Could not save the translation setting: {}"
 msgstr "Não foi possível salvar a configuração de tradução: {}"
 
-#: ui/app.slint:716
+#: ui/app.slint:715
 msgid "Could not remove the key: {}"
 msgstr "Não foi possível remover a chave: {}"
 
-#: ui/app.slint:717
+#: ui/app.slint:716
 msgid "Could not save the prompts: {}"
 msgstr "Não foi possível salvar os prompts: {}"
 
-#: ui/app.slint:719
+#: ui/app.slint:718
 msgid ""
 "The AI server can't be reached. Check its address in Settings and that it's "
 "running."
@@ -2307,7 +2303,7 @@ msgstr ""
 "Não foi possível acessar o servidor de IA. Verifique seu endereço nas "
 "Configurações e se está em execução."
 
-#: ui/app.slint:720
+#: ui/app.slint:719
 msgid ""
 "The AI server's address in Settings has to start with https://, or with "
 "http://localhost for a server on this computer."
@@ -2315,62 +2311,66 @@ msgstr ""
 "O endereço do servidor de IA nas Configurações deve começar com https:// ou, "
 "para um servidor neste computador, com http://localhost."
 
-#: ui/app.slint:721
+#: ui/app.slint:720
 msgid "The AI server didn't accept the key in Settings."
 msgstr "O servidor de IA não aceitou a chave nas Configurações."
 
-#: ui/app.slint:722
+#: ui/app.slint:721
 msgid "The AI server didn't answer as expected. It said: {}"
 msgstr "O servidor de IA não respondeu conforme o esperado. Resposta: {}"
 
-#: ui/app.slint:723
+#: ui/app.slint:722
 msgid "Write something to improve first."
 msgstr "Primeiro, escreva algo para melhorar."
 
-#: ui/app.slint:725
+#: ui/app.slint:724
 msgid "The AI server sent back no text, so the message stays as it is."
 msgstr ""
 "O servidor de IA não retornou texto, por isso a mensagem permanece como está."
 
-#: ui/app.slint:726
+#: ui/app.slint:725
 msgid "The text changed while the AI server worked, so it stays as it is."
 msgstr ""
 "O texto foi alterado enquanto o servidor de IA trabalhava, por isso "
 "permanece como está."
 
-#: ui/app.slint:727
+#: ui/app.slint:726
 msgid "Changed by AI. Check it before you send it. Undo restores your text."
 msgstr ""
 "Alterado pela IA. Confira antes de enviar. A ação Desfazer restaura seu "
 "texto."
 
-#: ui/app.slint:728
+#: ui/app.slint:727
 msgid "The AI server found nothing to change."
 msgstr "O servidor de IA não encontrou nada para alterar."
 
-#: ui/app.slint:730
+#: ui/app.slint:729
 msgid "Automatic ({})"
 msgstr "Automático ({})"
 
-#: ui/app.slint:731
+#: ui/app.slint:730
 msgid "Could not mark all as read: {}"
 msgstr "Não foi possível marcar tudo como lido: {}"
 
-#: ui/app.slint:732
+#: ui/app.slint:731
 msgid "Use YYYY-MM-DD for the date and a time such as {}."
 msgstr "Use YYYY-MM-DD para a data e um horário como {}."
 
-#: ui/app.slint:733
+#: ui/app.slint:732
 msgid "Event duration must be a number of minutes."
 msgstr "A duração do evento deve ser um número de minutos."
 
-#: ui/app.slint:734
+#: ui/app.slint:733
 msgid "Add a title and choose a duration from 15 to 1440 minutes."
 msgstr "Adicione um título e escolha uma duração de 15 a 1440 minutos."
 
-#: ui/app.slint:735
+#: ui/app.slint:734
 msgid "That local time does not exist in the current time zone."
 msgstr "Esse horário local não existe no fuso horário atual."
+
+#: ui/app.slint:735
+msgid "This event changed since you opened it. Open it again to edit it."
+msgstr ""
 
 #: ui/app.slint:736
 msgid "Could not save event: {}"
@@ -3666,8 +3666,8 @@ msgstr "Falha na paginação dos e-mails: {}"
 msgid "Could not mark message as read: {}"
 msgstr "Não foi possível marcar a mensagem como lida: {}"
 
-#: ui/app.slint:1047 ui/views/mail-reading-pane.slint:256
-#: ui/views/mail-reading-pane.slint:1716
+#: ui/app.slint:1047 ui/views/mail-reading-pane.slint:348
+#: ui/views/mail-reading-pane.slint:1772
 msgid "Loading message…"
 msgstr "Carregando mensagem…"
 
@@ -3677,71 +3677,71 @@ msgstr "Carregando mensagem…"
 msgid "Flectar Mail"
 msgstr "Flectar Mail"
 
-#: ui/app.slint:1944 ui/app.slint:1957
+#: ui/app.slint:1953 ui/app.slint:1966
 msgid "Global Labels (local only)"
 msgstr "Marcadores globais (somente locais)"
 
-#: ui/app.slint:2939
+#: ui/app.slint:2951
 msgid "Drop to start a new message"
 msgstr "Solte para iniciar uma nova mensagem"
 
-#: ui/app.slint:2947 ui/components/email-composer.slint:1363
+#: ui/app.slint:2959 ui/components/email-composer.slint:1363
 msgid "Pictures go in the text, and other files are attached."
 msgstr "Imagens são inseridas no texto e outros arquivos são anexados."
 
-#: ui/app.slint:3013
+#: ui/app.slint:3025
 msgid "Empty Trash?"
 msgstr "Esvaziar a Lixeira?"
 
-#: ui/app.slint:3013 ui/reader-window.slint:155 ui/views/files-view.slint:684
+#: ui/app.slint:3025 ui/reader-window.slint:155 ui/views/files-view.slint:684
 msgid "Delete permanently?"
 msgstr "Excluir definitivamente?"
 
-#: ui/app.slint:3017
+#: ui/app.slint:3029
 msgid ""
 "Permanently delete all messages in Trash across every connected account?"
 msgstr ""
 "Excluir definitivamente todas as mensagens da Lixeira de todas as contas "
 "conectadas?"
 
-#: ui/app.slint:3018
+#: ui/app.slint:3030
 msgid "Permanently delete all messages in this account’s Trash?"
 msgstr "Excluir definitivamente todas as mensagens da Lixeira desta conta?"
 
-#: ui/app.slint:3020
+#: ui/app.slint:3032
 msgid "Permanently delete the selected conversations from Trash?"
 msgstr "Excluir definitivamente as conversas selecionadas da Lixeira?"
 
-#: ui/app.slint:3021 ui/reader-window.slint:156
+#: ui/app.slint:3033 ui/reader-window.slint:156
 msgid "Permanently delete this conversation from Trash?"
 msgstr "Excluir definitivamente esta conversa da Lixeira?"
 
-#: ui/app.slint:3022 ui/app.slint:3074 ui/components/calendar.slint:1298
+#: ui/app.slint:3034 ui/app.slint:3086 ui/components/calendar.slint:1307
 #: ui/reader-window.slint:157
 msgid "This action cannot be undone."
 msgstr "Esta ação não pode ser desfeita."
 
-#: ui/app.slint:3023 ui/dialogs/settings-dialog.slint:2878
+#: ui/app.slint:3035 ui/dialogs/settings-dialog.slint:2878
 msgid "Empty Trash"
 msgstr "Esvaziar Lixeira"
 
-#: ui/app.slint:3023 ui/reader-window.slint:158 ui/views/files-view.slint:766
+#: ui/app.slint:3035 ui/reader-window.slint:158 ui/views/files-view.slint:766
 msgid "Delete permanently"
 msgstr "Excluir definitivamente"
 
-#: ui/app.slint:3045
+#: ui/app.slint:3057
 #, fuzzy
 #| msgid "Move to trash"
 msgid "Move to Trash?"
 msgstr "Mover para a lixeira"
 
-#: ui/app.slint:3048
+#: ui/app.slint:3060
 #, fuzzy
 #| msgid "This message is too long to translate."
 msgid "This message is scheduled to send. Moving it to Trash cancels the send."
 msgstr "Esta mensagem é longa demais para ser traduzida."
 
-#: ui/app.slint:3050
+#: ui/app.slint:3062
 msgid ""
 "This conversation has a scheduled message. Moving it to Trash cancels the "
 "send."
@@ -3751,7 +3751,7 @@ msgid_plural ""
 msgstr[0] ""
 msgstr[1] ""
 
-#: ui/app.slint:3051
+#: ui/app.slint:3063
 msgid ""
 "The selected mail has a scheduled message. Moving it to Trash cancels the "
 "send."
@@ -3761,63 +3761,63 @@ msgid_plural ""
 msgstr[0] ""
 msgstr[1] ""
 
-#: ui/app.slint:3052
+#: ui/app.slint:3064
 msgid "Undo brings the mail back, but the send stays cancelled."
 msgid_plural "Undo brings the mail back, but the sends stay cancelled."
 msgstr[0] ""
 msgstr[1] ""
 
-#: ui/app.slint:3053
+#: ui/app.slint:3065
 #, fuzzy
 #| msgid "Move to trash"
 msgid "Move to Trash"
 msgstr "Mover para a lixeira"
 
-#: ui/app.slint:3071
+#: ui/app.slint:3083
 msgid "Mark all as read?"
 msgstr "Marcar tudo como lido?"
 
-#: ui/app.slint:3073
+#: ui/app.slint:3085
 msgid "All unread messages in {} will be marked as read."
 msgstr "Todas as mensagens não lidas em {} serão marcadas como lidas."
 
-#: ui/app.slint:3075
+#: ui/app.slint:3087
 msgid "Mark all as read"
 msgstr "Marcar tudo como lido"
 
-#: ui/app.slint:3093
+#: ui/app.slint:3105
 msgid "Run this rule on the Inbox?"
 msgstr "Executar esta regra na Caixa de entrada?"
 
-#: ui/app.slint:3095
+#: ui/app.slint:3107
 msgid "It matches one message there now."
 msgid_plural "It matches {n} messages there now."
 msgstr[0] "Uma mensagem corresponde à regra no momento."
 msgstr[1] "{n} mensagens correspondem à regra no momento."
 
-#: ui/app.slint:3097
+#: ui/app.slint:3109
 msgid "One more can only be checked once its body is downloaded."
 msgid_plural "{n} more can only be checked once their bodies are downloaded."
 msgstr[0] "Mais uma só pode ser verificada após o download do conteúdo."
 msgstr[1] "Outras {n} só podem ser verificadas após o download do conteúdo."
 
-#: ui/app.slint:3098
+#: ui/app.slint:3110
 msgid "Undo takes it back."
 msgstr "Desfazer reverte a ação."
 
-#: ui/app.slint:3099
+#: ui/app.slint:3111
 msgid "Run rule"
 msgstr "Executar regra"
 
-#: ui/app.slint:3118
+#: ui/app.slint:3130
 msgid "Replace changes made elsewhere?"
 msgstr "Substituir alterações feitas em outro local?"
 
-#: ui/app.slint:3119
+#: ui/app.slint:3131
 msgid "Run replies before your filters?"
 msgstr "Executar respostas antes dos filtros?"
 
-#: ui/app.slint:3122
+#: ui/app.slint:3134
 msgid ""
 "The automatic replies script Flectar Mail keeps on your server was changed "
 "outside Flectar Mail."
@@ -3825,7 +3825,7 @@ msgstr ""
 "O script de respostas automáticas que o Flectar Mail mantém no servidor foi "
 "alterado fora do aplicativo."
 
-#: ui/app.slint:3123
+#: ui/app.slint:3135
 msgid ""
 "Your server runs this filter script of yours. Flectar Mail would run the "
 "automatic replies first, then your script, unchanged."
@@ -3833,44 +3833,44 @@ msgstr ""
 "Seu servidor executa este script de filtros. O Flectar Mail executaria "
 "primeiro as respostas automáticas e depois seu script, sem alterações."
 
-#: ui/app.slint:3125
+#: ui/app.slint:3137
 msgid "Saving replaces those changes with what you set here."
 msgstr "Salvar substitui essas alterações pelo que você configurar aqui."
 
-#: ui/app.slint:3126
+#: ui/app.slint:3138
 msgid "Your filters keep running, also once replies are off."
 msgstr ""
 "Seus filtros continuam em execução, mesmo depois de desativar as respostas."
 
-#: ui/app.slint:3127
+#: ui/app.slint:3139
 msgid "Replace changes"
 msgstr "Substituir alterações"
 
-#: ui/app.slint:3127
+#: ui/app.slint:3139
 msgid "Run both"
 msgstr "Executar ambos"
 
-#: ui/app.slint:3365
+#: ui/app.slint:3377
 msgid "Mailbox startup failed"
 msgstr "Falha ao iniciar a caixa de correio"
 
-#: ui/app.slint:3371
+#: ui/app.slint:3383
 msgid "Flectar Mail could not open local storage"
 msgstr "O Flectar Mail não conseguiu abrir o armazenamento local"
 
-#: ui/app.slint:3384
+#: ui/app.slint:3396
 msgid "Diagnostic ID: {}"
 msgstr "ID de diagnóstico: {}"
 
-#: ui/app.slint:3387
+#: ui/app.slint:3399
 msgid "Diagnostic ID {}"
 msgstr "ID de diagnóstico {}"
 
-#: ui/app.slint:3392
+#: ui/app.slint:3404
 msgid "Retry"
 msgstr "Tentar novamente"
 
-#: ui/app.slint:3400 ui/components/copyable-diagnostic.slint:43
+#: ui/app.slint:3412 ui/components/copyable-diagnostic.slint:43
 msgid "Copy diagnostics"
 msgstr "Copiar diagnósticos"
 
@@ -3913,7 +3913,7 @@ msgid_plural "{n} calendars"
 msgstr[0] "Um calendário"
 msgstr[1] "{n} calendários"
 
-#: ui/components/account-calendars.slint:71 ui/components/calendar.slint:558
+#: ui/components/account-calendars.slint:71 ui/components/calendar.slint:561
 msgid "Paused"
 msgstr "Pausado"
 
@@ -3964,7 +3964,7 @@ msgid "Add CalDAV calendar"
 msgstr "Adicionar calendário CalDAV"
 
 #: ui/components/account-mail-preferences.slint:273
-#: ui/views/mail-reading-pane.slint:433
+#: ui/views/mail-reading-pane.slint:275
 msgid "Cc"
 msgstr "Cc"
 
@@ -4169,7 +4169,7 @@ msgstr "Adicionar endereço de remetente"
 #: ui/dialogs/import-dialog.slint:317 ui/dialogs/settings-dialog.slint:4849
 #: ui/dialogs/settings-dialog.slint:5187 ui/dialogs/settings-dialog.slint:5501
 #: ui/link-services.slint:132 ui/network.slint:434
-#: ui/views/files-view.slint:571 ui/views/mail-reading-pane.slint:2637
+#: ui/views/files-view.slint:571 ui/views/mail-reading-pane.slint:2699
 msgid "Cancel"
 msgstr "Cancelar"
 
@@ -4751,7 +4751,7 @@ msgstr "Filtrar calendários · {} ocultos"
 msgid "Filter calendars"
 msgstr "Filtrar calendários"
 
-#: ui/components/calendar-agenda.slint:68 ui/components/calendar.slint:748
+#: ui/components/calendar-agenda.slint:68 ui/components/calendar.slint:753
 msgid "Show calendars"
 msgstr "Exibir calendários"
 
@@ -4764,18 +4764,18 @@ msgstr "Redefinir"
 msgid "Filters only affect this agenda."
 msgstr "Os filtros afetam somente esta agenda."
 
-#: ui/components/calendar-agenda.slint:212 ui/components/calendar.slint:777
+#: ui/components/calendar-agenda.slint:212 ui/components/calendar.slint:782
 msgid "{n} event"
 msgid_plural "{n} events"
 msgstr[0] "{n} evento"
 msgstr[1] "{n} eventos"
 
-#: ui/components/calendar-agenda.slint:244 ui/components/calendar.slint:619
+#: ui/components/calendar-agenda.slint:244 ui/components/calendar.slint:624
 msgid "Cancelled"
 msgstr "Cancelado"
 
 #: ui/components/calendar-agenda.slint:266 ui/components/calendar.slint:119
-#: ui/components/calendar.slint:963 ui/components/calendar.slint:1215
+#: ui/components/calendar.slint:968 ui/components/calendar.slint:1220
 msgid "View details for {}"
 msgstr "Ver detalhes de {}"
 
@@ -4808,7 +4808,7 @@ msgid "Reset filters"
 msgstr "Redefinir filtros"
 
 #: ui/components/calendar-agenda.slint:299 ui/components/calendar.slint:169
-#: ui/dialogs/calendar-event-dialog.slint:51
+#: ui/dialogs/calendar-event-dialog.slint:66
 msgid "New event"
 msgstr "Novo evento"
 
@@ -4822,51 +4822,51 @@ msgstr[1] "+{n} eventos"
 msgid "Show all events on {}"
 msgstr "Exibir todos os eventos em {}"
 
-#: ui/components/calendar.slint:199 ui/components/calendar.slint:1010
+#: ui/components/calendar.slint:199 ui/components/calendar.slint:1015
 msgid "Previous month"
 msgstr "Mês anterior"
 
-#: ui/components/calendar.slint:213 ui/components/calendar.slint:1011
+#: ui/components/calendar.slint:213 ui/components/calendar.slint:1016
 msgid "Next month"
 msgstr "Próximo mês"
 
-#: ui/components/calendar.slint:218 ui/components/calendar.slint:1061
+#: ui/components/calendar.slint:218 ui/components/calendar.slint:1066
 msgctxt "Monday initial"
 msgid "M"
 msgstr "S"
 
-#: ui/components/calendar.slint:219 ui/components/calendar.slint:1061
+#: ui/components/calendar.slint:219 ui/components/calendar.slint:1066
 msgctxt "Tuesday initial"
 msgid "T"
 msgstr "T"
 
-#: ui/components/calendar.slint:220 ui/components/calendar.slint:1061
+#: ui/components/calendar.slint:220 ui/components/calendar.slint:1066
 msgctxt "Wednesday initial"
 msgid "W"
 msgstr "Q"
 
-#: ui/components/calendar.slint:221 ui/components/calendar.slint:1061
+#: ui/components/calendar.slint:221 ui/components/calendar.slint:1066
 msgctxt "Thursday initial"
 msgid "T"
 msgstr "Q"
 
-#: ui/components/calendar.slint:222 ui/components/calendar.slint:1061
+#: ui/components/calendar.slint:222 ui/components/calendar.slint:1066
 msgctxt "Friday initial"
 msgid "F"
 msgstr "S"
 
-#: ui/components/calendar.slint:223 ui/components/calendar.slint:1061
+#: ui/components/calendar.slint:223 ui/components/calendar.slint:1066
 msgctxt "Saturday initial"
 msgid "S"
 msgstr "S"
 
-#: ui/components/calendar.slint:224 ui/components/calendar.slint:1061
+#: ui/components/calendar.slint:224 ui/components/calendar.slint:1066
 msgctxt "Sunday initial"
 msgid "S"
 msgstr "D"
 
-#: ui/components/calendar.slint:270 ui/components/calendar.slint:805
-#: ui/components/calendar.slint:1091
+#: ui/components/calendar.slint:270 ui/components/calendar.slint:810
+#: ui/components/calendar.slint:1096
 msgid "Select {}"
 msgstr "Selecionar {}"
 
@@ -4890,103 +4890,129 @@ msgstr ""
 "Ainda não há calendários. Conecte o Google Agenda, o Outlook ou qualquer "
 "servidor CalDAV nas Configurações."
 
-#: ui/components/calendar.slint:556
+#: ui/components/calendar.slint:559
 msgid "Read only"
 msgstr "Somente leitura"
 
-#: ui/components/calendar.slint:556
+#: ui/components/calendar.slint:559
 msgid "Read and write"
 msgstr "Leitura e escrita"
 
-#: ui/components/calendar.slint:557
+#: ui/components/calendar.slint:560
 msgid "Last synced {}"
 msgstr "Última sincronização: {}"
 
-#: ui/components/calendar.slint:557
+#: ui/components/calendar.slint:560
 msgid "Not synced yet"
 msgstr "Ainda não sincronizado"
 
-#: ui/components/calendar.slint:558
+#: ui/components/calendar.slint:561
 msgid "Enabled"
 msgstr "Habilitado"
 
-#: ui/components/calendar.slint:559 ui/components/calendar.slint:583
+#: ui/components/calendar.slint:562 ui/components/calendar.slint:587
 msgid "Default calendar"
 msgstr "Calendário padrão"
 
-#: ui/components/calendar.slint:580
+#: ui/components/calendar.slint:584
 msgid "Created in Flectar Mail"
 msgstr "Criado no Flectar Mail"
 
-#: ui/components/calendar.slint:580
+#: ui/components/calendar.slint:584
 msgid "Synced provider event"
 msgstr "Evento sincronizado do provedor"
 
-#: ui/components/calendar.slint:632
+#: ui/components/calendar.slint:637
 msgid "Confirmed"
 msgstr "Confirmado"
 
-#: ui/components/calendar.slint:633
+#: ui/components/calendar.slint:638
 msgid "Tentative"
 msgstr "Provisório"
 
-#: ui/components/calendar.slint:664 ui/components/calendar.slint:798
+#: ui/components/calendar.slint:669 ui/components/calendar.slint:803
 msgid "LOCAL"
 msgstr "LOCAL"
 
-#: ui/components/calendar.slint:665 ui/components/calendar.slint:814
+#: ui/components/calendar.slint:670 ui/components/calendar.slint:819
 msgid "ALL DAY"
 msgstr "DIA INTEIRO"
 
-#: ui/components/calendar.slint:748
+#: ui/components/calendar.slint:753
 msgid "Hide calendars"
 msgstr "Ocultar calendários"
 
-#: ui/components/calendar.slint:754
+#: ui/components/calendar.slint:759
 msgid "Previous period"
 msgstr "Período anterior"
 
-#: ui/components/calendar.slint:755
+#: ui/components/calendar.slint:760
 msgid "Next period"
 msgstr "Próximo período"
 
-#: ui/components/calendar.slint:757
+#: ui/components/calendar.slint:762
 msgid "Week"
 msgstr "Semana"
 
-#: ui/components/calendar.slint:757 ui/components/calendar.slint:1026
+#: ui/components/calendar.slint:762 ui/components/calendar.slint:1031
 msgid "Month"
 msgstr "Mês"
 
-#: ui/components/calendar.slint:757 ui/components/calendar.slint:1026
+#: ui/components/calendar.slint:762 ui/components/calendar.slint:1031
 msgid "Agenda"
 msgstr "Agenda"
 
-#: ui/components/calendar.slint:776 ui/components/calendar.slint:1043
+#: ui/components/calendar.slint:781 ui/components/calendar.slint:1048
 msgid "Local time · {}"
 msgstr "Horário local · {}"
 
-#: ui/components/calendar.slint:1102
+#: ui/components/calendar.slint:1107
 msgid "Agenda · {}"
 msgstr "Agenda · {}"
 
-#: ui/components/calendar.slint:1139
+#: ui/components/calendar.slint:1144
 msgid "No events for this date"
 msgstr "Nenhum evento nesta data"
 
-#: ui/components/calendar.slint:1296
+#. One event of a repeating series goes alone, or with all the others.
+#: ui/components/calendar.slint:1303
+#, fuzzy
+#| msgid "Delete this event?"
+msgid "Delete a repeating event?"
+msgstr "Excluir este evento?"
+
+#. One event of a repeating series goes alone, or with all the others.
+#: ui/components/calendar.slint:1303
 msgid "Delete this event?"
 msgstr "Excluir este evento?"
 
-#: ui/components/calendar.slint:1297
+#: ui/components/calendar.slint:1305
+#, fuzzy
+#| msgid "Answer for only this event, or for every event in the series?"
+msgid "Delete only this event, or every event in the series?"
+msgstr "Responder somente a este evento ou a todos os eventos da série?"
+
+#: ui/components/calendar.slint:1306
 msgid "This event will be removed from your calendar."
 msgstr "Este evento será removido do seu calendário."
 
-#: ui/components/calendar.slint:1299
+#: ui/components/calendar.slint:1308
+#, fuzzy
+#| msgid "Delete this event?"
+msgid "Delete this event"
+msgstr "Excluir este evento?"
+
+#: ui/components/calendar.slint:1308
 msgid "Delete event"
 msgstr "Excluir evento"
 
-#: ui/components/calendar.slint:1300
+#: ui/components/calendar.slint:1309
+#, fuzzy
+#| msgid "Delete event"
+msgid "Delete all events"
+msgstr "Excluir evento"
+
+#: ui/components/calendar.slint:1310
 msgid "Keep event"
 msgstr "Manter evento"
 
@@ -5429,18 +5455,18 @@ msgstr "A mensagem e seus anexos serão removidos deste editor."
 msgid "Keep"
 msgstr "Manter"
 
-#: ui/components/composer-fields.slint:14 ui/views/mail-reading-pane.slint:535
-#: ui/views/mail-reading-pane.slint:2385
+#: ui/components/composer-fields.slint:14 ui/views/mail-reading-pane.slint:591
+#: ui/views/mail-reading-pane.slint:2447
 msgid "Reply"
 msgstr "Responder"
 
-#: ui/components/composer-fields.slint:15 ui/views/mail-reading-pane.slint:536
-#: ui/views/mail-reading-pane.slint:2393
+#: ui/components/composer-fields.slint:15 ui/views/mail-reading-pane.slint:592
+#: ui/views/mail-reading-pane.slint:2455
 msgid "Reply all"
 msgstr "Responder a todos"
 
-#: ui/components/composer-fields.slint:16 ui/views/mail-reading-pane.slint:537
-#: ui/views/mail-reading-pane.slint:2401
+#: ui/components/composer-fields.slint:16 ui/views/mail-reading-pane.slint:593
+#: ui/views/mail-reading-pane.slint:2463
 msgid "Forward"
 msgstr "Encaminhar"
 
@@ -5448,7 +5474,7 @@ msgstr "Encaminhar"
 msgid "Edit draft"
 msgstr "Editar rascunho"
 
-#: ui/components/composer-fields.slint:18 ui/views/mail-reading-pane.slint:539
+#: ui/components/composer-fields.slint:18 ui/views/mail-reading-pane.slint:595
 msgid "Edit as new"
 msgstr "Editar como nova mensagem"
 
@@ -5474,7 +5500,7 @@ msgstr "Abrir em uma nova janela"
 msgid "No signature"
 msgstr "Sem assinatura"
 
-#: ui/components/composer-fields.slint:201 ui/views/mail-reading-pane.slint:421
+#: ui/components/composer-fields.slint:201 ui/views/mail-reading-pane.slint:263
 msgid "From"
 msgstr "De"
 
@@ -5494,7 +5520,7 @@ msgstr "OpenPGP: assinada digitalmente, sem criptografia"
 msgid "Choose another address…"
 msgstr "Escolher outro endereço…"
 
-#: ui/components/composer-fields.slint:743 ui/views/mail-reading-pane.slint:427
+#: ui/components/composer-fields.slint:743 ui/views/mail-reading-pane.slint:269
 msgid "To"
 msgstr "Para"
 
@@ -5527,28 +5553,28 @@ msgstr "Qual é o assunto deste e-mail?"
 msgid "Confirm"
 msgstr "Confirmar"
 
-#: ui/components/controls.slint:145 ui/dialogs/settings-dialog.slint:1700
+#: ui/components/controls.slint:151 ui/dialogs/settings-dialog.slint:1700
 msgid "On"
 msgstr "Ativado"
 
-#: ui/components/controls.slint:145 ui/dialogs/settings-dialog.slint:837
+#: ui/components/controls.slint:151 ui/dialogs/settings-dialog.slint:837
 #: ui/dialogs/settings-dialog.slint:1700
 msgid "Off"
 msgstr "Desativado"
 
-#: ui/components/controls.slint:198 ui/views/mail-list-pane.slint:960
+#: ui/components/controls.slint:204 ui/views/mail-list-pane.slint:960
 msgid "Clear selection"
 msgstr "Limpar seleção"
 
-#: ui/components/controls.slint:198
+#: ui/components/controls.slint:204
 msgid "Select"
 msgstr "Selecionar"
 
-#: ui/components/controls.slint:710
+#: ui/components/controls.slint:716
 msgid "Hide password"
 msgstr "Ocultar senha"
 
-#: ui/components/controls.slint:710
+#: ui/components/controls.slint:716
 msgid "Show password"
 msgstr "Exibir senha"
 
@@ -6287,7 +6313,7 @@ msgstr "Endereço final de localhost"
 msgid "Finish sign-in"
 msgstr "Concluir login"
 
-#: ui/components/popup-menu.slint:480 ui/components/tab-overview.slint:263
+#: ui/components/popup-menu.slint:481 ui/components/tab-overview.slint:263
 #: ui/views/files-view.slint:431
 msgid "Back"
 msgstr "Voltar"
@@ -6503,17 +6529,17 @@ msgid "Add label"
 msgstr "Adicionar marcador"
 
 #: ui/components/rule-editor.slint:70 ui/components/rule-editor.slint:80
-#: ui/views/mail-list-pane.slint:1873 ui/views/mail-reading-pane.slint:1094
+#: ui/views/mail-list-pane.slint:1873 ui/views/mail-reading-pane.slint:1150
 msgid "Star message"
 msgstr "Marcar mensagem com estrela"
 
 #: ui/components/rule-editor.slint:72 ui/components/rule-editor.slint:82
-#: ui/views/mail-list-pane.slint:1000 ui/views/mail-reading-pane.slint:562
+#: ui/views/mail-list-pane.slint:1000 ui/views/mail-reading-pane.slint:618
 msgid "Move to trash"
 msgstr "Mover para a lixeira"
 
 #: ui/components/rule-editor.slint:73 ui/components/rule-editor.slint:83
-#: ui/views/mail-list-pane.slint:991 ui/views/mail-reading-pane.slint:559
+#: ui/views/mail-list-pane.slint:991 ui/views/mail-reading-pane.slint:615
 msgid "Move to spam"
 msgstr "Mover para spam"
 
@@ -8139,137 +8165,151 @@ msgstr "Este evento"
 msgid "All events"
 msgstr "Todos os eventos"
 
-#: ui/dialogs/calendar-details-dialog.slint:406
+#: ui/dialogs/calendar-details-dialog.slint:408
 msgid "Close calendar details"
 msgstr "Fechar detalhes do calendário"
 
-#: ui/dialogs/calendar-details-dialog.slint:412
+#: ui/dialogs/calendar-details-dialog.slint:414
 msgid "Calendar details"
 msgstr "Detalhes do calendário"
 
-#: ui/dialogs/calendar-details-dialog.slint:412
+#: ui/dialogs/calendar-details-dialog.slint:414
 msgid "Event details"
 msgstr "Detalhes do evento"
 
-#: ui/dialogs/calendar-details-dialog.slint:473
+#: ui/dialogs/calendar-details-dialog.slint:475
 msgid "Gmail"
 msgstr "Gmail"
 
-#: ui/dialogs/calendar-details-dialog.slint:474
+#: ui/dialogs/calendar-details-dialog.slint:476
 msgid "Outlook"
 msgstr "Outlook"
 
-#: ui/dialogs/calendar-details-dialog.slint:475
+#: ui/dialogs/calendar-details-dialog.slint:477
 msgid "Local"
 msgstr "Local"
 
-#: ui/dialogs/calendar-details-dialog.slint:475
+#: ui/dialogs/calendar-details-dialog.slint:477
 msgid "CalDAV"
 msgstr "CalDAV"
 
-#: ui/dialogs/calendar-details-dialog.slint:500
+#: ui/dialogs/calendar-details-dialog.slint:502
 msgid "WHEN"
 msgstr "QUANDO"
 
-#: ui/dialogs/calendar-details-dialog.slint:516
+#: ui/dialogs/calendar-details-dialog.slint:518
 msgid "CALENDAR"
 msgstr "CALENDÁRIO"
 
-#: ui/dialogs/calendar-details-dialog.slint:517
+#: ui/dialogs/calendar-details-dialog.slint:519
 msgid "ACCOUNT"
 msgstr "CONTA"
 
-#: ui/dialogs/calendar-details-dialog.slint:518
+#: ui/dialogs/calendar-details-dialog.slint:520
 msgid "LOCATION"
 msgstr "LOCALIZAÇÃO"
 
-#: ui/dialogs/calendar-details-dialog.slint:519
+#: ui/dialogs/calendar-details-dialog.slint:521
 msgid "LINK"
 msgstr "LINK"
 
-#: ui/dialogs/calendar-details-dialog.slint:520
+#: ui/dialogs/calendar-details-dialog.slint:522
 msgid "ORGANIZER"
 msgstr "ORGANIZADOR"
 
-#: ui/dialogs/calendar-details-dialog.slint:521
+#: ui/dialogs/calendar-details-dialog.slint:523
 msgid "ACCESS"
 msgstr "ACESSO"
 
-#: ui/dialogs/calendar-details-dialog.slint:522
+#: ui/dialogs/calendar-details-dialog.slint:524
 msgid "SYNC"
 msgstr "SINCRONIZAÇÃO"
 
-#: ui/dialogs/calendar-details-dialog.slint:523
+#: ui/dialogs/calendar-details-dialog.slint:525
 msgid "STATUS"
 msgstr "STATUS"
 
-#: ui/dialogs/calendar-details-dialog.slint:533
+#: ui/dialogs/calendar-details-dialog.slint:535
 msgid "RECURRENCE"
 msgstr "RECORRÊNCIA"
 
-#: ui/dialogs/calendar-details-dialog.slint:534
+#: ui/dialogs/calendar-details-dialog.slint:536
 msgid "ATTENDEES"
 msgstr "PARTICIPANTES"
 
-#: ui/dialogs/calendar-details-dialog.slint:535
+#: ui/dialogs/calendar-details-dialog.slint:537
 msgid "DESCRIPTION"
 msgstr "DESCRIÇÃO"
 
-#: ui/dialogs/calendar-event-dialog.slint:39
+#: ui/dialogs/calendar-event-dialog.slint:54
 msgid "Edit calendar event"
 msgstr "Editar evento do calendário"
 
-#: ui/dialogs/calendar-event-dialog.slint:39
+#: ui/dialogs/calendar-event-dialog.slint:54
 msgid "New calendar event"
 msgstr "Novo evento do calendário"
 
-#: ui/dialogs/calendar-event-dialog.slint:51
+#: ui/dialogs/calendar-event-dialog.slint:66
 msgid "Edit event"
 msgstr "Editar evento"
 
-#: ui/dialogs/calendar-event-dialog.slint:52
+#: ui/dialogs/calendar-event-dialog.slint:67
 msgid "TITLE"
 msgstr "TÍTULO"
 
-#: ui/dialogs/calendar-event-dialog.slint:53
+#: ui/dialogs/calendar-event-dialog.slint:68
 msgid "Event title"
 msgstr "Título do evento"
 
-#: ui/dialogs/calendar-event-dialog.slint:54
+#: ui/dialogs/calendar-event-dialog.slint:69
 msgid "DATE"
 msgstr "DATA"
 
-#: ui/dialogs/calendar-event-dialog.slint:55
+#: ui/dialogs/calendar-event-dialog.slint:70
 msgid "START TIME"
 msgstr "HORÁRIO DE INÍCIO"
 
-#: ui/dialogs/calendar-event-dialog.slint:58
+#: ui/dialogs/calendar-event-dialog.slint:73
 msgid "DURATION (MINUTES)"
 msgstr "DURAÇÃO (MINUTOS)"
 
-#: ui/dialogs/calendar-event-dialog.slint:59
+#: ui/dialogs/calendar-event-dialog.slint:74
 msgid "60"
 msgstr "60"
 
-#: ui/dialogs/calendar-event-dialog.slint:77
+#: ui/dialogs/calendar-event-dialog.slint:92
 msgid "Blue calendar"
 msgstr "Calendário azul"
 
-#: ui/dialogs/calendar-event-dialog.slint:77
+#: ui/dialogs/calendar-event-dialog.slint:92
 msgid "Purple calendar"
 msgstr "Calendário roxo"
 
-#: ui/dialogs/calendar-event-dialog.slint:77
+#: ui/dialogs/calendar-event-dialog.slint:92
 msgid "Orange calendar"
 msgstr "Calendário laranja"
 
-#: ui/dialogs/calendar-event-dialog.slint:77
+#: ui/dialogs/calendar-event-dialog.slint:92
 msgid "Green calendar"
 msgstr "Calendário verde"
 
-#: ui/dialogs/calendar-event-dialog.slint:91
+#: ui/dialogs/calendar-event-dialog.slint:106
 msgid "Create"
 msgstr "Criar"
+
+#: ui/dialogs/calendar-event-dialog.slint:124
+msgid "Save a repeating event?"
+msgstr ""
+
+#: ui/dialogs/calendar-event-dialog.slint:125
+#, fuzzy
+#| msgid "Answer for only this event, or for every event in the series?"
+msgid "Change only this event, or every event in the series?"
+msgstr "Responder somente a este evento ou a todos os eventos da série?"
+
+#: ui/dialogs/calendar-event-dialog.slint:126
+msgid "Events changed on their own keep those changes."
+msgstr ""
 
 #: ui/dialogs/compose-dialog.slint:118 ui/dialogs/compose-dialog.slint:160
 #, fuzzy
@@ -8394,7 +8434,7 @@ msgstr "Dentro de “{}”"
 msgid "Location"
 msgstr "Notificações"
 
-#: ui/dialogs/folder-dialog.slint:188 ui/views/mail-reading-pane.slint:2584
+#: ui/dialogs/folder-dialog.slint:188 ui/views/mail-reading-pane.slint:2646
 msgid "Create label"
 msgstr "Criar marcador"
 
@@ -9193,7 +9233,7 @@ msgid "Save settings"
 msgstr "Salvar configurações"
 
 #: ui/dialogs/rendering-info-dialog.slint:30
-#: ui/views/mail-reading-pane.slint:2489
+#: ui/views/mail-reading-pane.slint:2551
 msgid "About email rendering"
 msgstr "Sobre a renderização de e-mails"
 
@@ -9281,8 +9321,8 @@ msgstr "Não foi possível calcular o uso do armazenamento. Tente novamente."
 msgid "Open Storage to calculate local usage."
 msgstr "Abra Armazenamento para calcular o uso local."
 
-#: ui/dialogs/settings-dialog.slint:264 ui/views/mail-reading-pane.slint:1651
-#: ui/views/mail-reading-pane.slint:2158
+#: ui/dialogs/settings-dialog.slint:264 ui/views/mail-reading-pane.slint:1707
+#: ui/views/mail-reading-pane.slint:2220
 msgid "Attachments"
 msgstr "Anexos"
 
@@ -9411,7 +9451,7 @@ msgctxt "message view"
 msgid "Original"
 msgstr "Original"
 
-#: ui/dialogs/settings-dialog.slint:818 ui/views/mail-reading-pane.slint:1666
+#: ui/dialogs/settings-dialog.slint:818 ui/views/mail-reading-pane.slint:1722
 msgid "Reader mode"
 msgstr "Modo de leitura"
 
@@ -11459,7 +11499,7 @@ msgstr "Alternar entre a lista e a mensagem"
 msgid "Reading"
 msgstr "Leitura"
 
-#: ui/dialogs/settings-dialog.slint:4177 ui/views/mail-reading-pane.slint:1664
+#: ui/dialogs/settings-dialog.slint:4177 ui/views/mail-reading-pane.slint:1720
 msgid "Find in message"
 msgstr "Localizar na mensagem"
 
@@ -11467,7 +11507,7 @@ msgstr "Localizar na mensagem"
 msgid "Reset zoom"
 msgstr "Redefinir zoom"
 
-#: ui/dialogs/settings-dialog.slint:4181 ui/views/mail-reading-pane.slint:2076
+#: ui/dialogs/settings-dialog.slint:4181 ui/views/mail-reading-pane.slint:2138
 msgid "Caret browsing"
 msgstr "Navegação por cursor de texto"
 
@@ -11881,7 +11921,7 @@ msgstr "Nome do perfil"
 msgid "Personal or Work"
 msgstr "Pessoal ou Trabalho"
 
-#: ui/dialogs/settings-dialog.slint:5284 ui/views/mail-reading-pane.slint:2606
+#: ui/dialogs/settings-dialog.slint:5284 ui/views/mail-reading-pane.slint:2668
 msgid "Color"
 msgstr "Cor"
 
@@ -12882,7 +12922,7 @@ msgstr "Traduzido de {}."
 msgid "Translated into {}."
 msgstr "Traduzido para {}."
 
-#: ui/translation.slint:155 ui/views/mail-reading-pane.slint:550
+#: ui/translation.slint:155 ui/views/mail-reading-pane.slint:606
 msgid "Show original"
 msgstr "Exibir original"
 
@@ -13815,7 +13855,7 @@ msgid "Delete selected permanently"
 msgstr "Excluir definitivamente a seleção"
 
 #: ui/views/mail-list-pane.slint:1013 ui/views/mail-list-pane.slint:1019
-#: ui/views/mail-reading-pane.slint:1344
+#: ui/views/mail-reading-pane.slint:1400
 msgid "More message actions"
 msgstr "Mais ações da mensagem"
 
@@ -13835,7 +13875,7 @@ msgstr "Mover para…"
 msgid "Copy to…"
 msgstr "Copiar para…"
 
-#: ui/views/mail-list-pane.slint:1024 ui/views/mail-reading-pane.slint:538
+#: ui/views/mail-list-pane.slint:1024 ui/views/mail-reading-pane.slint:594
 msgid "Forward as attachment"
 msgstr "Encaminhar como anexo"
 
@@ -13848,12 +13888,12 @@ msgid "Snooze…"
 msgstr "Adiar…"
 
 #: ui/views/mail-list-pane.slint:1027 ui/views/mail-list-pane.slint:1876
-#: ui/views/mail-reading-pane.slint:1105
+#: ui/views/mail-reading-pane.slint:1161
 msgid "Mark as unread"
 msgstr "Marcar como não lida"
 
 #: ui/views/mail-list-pane.slint:1029 ui/views/mail-list-pane.slint:1873
-#: ui/views/mail-reading-pane.slint:1094
+#: ui/views/mail-reading-pane.slint:1150
 msgid "Remove star"
 msgstr "Remover estrela"
 
@@ -13873,7 +13913,7 @@ msgstr "Código de verificação {}"
 msgid "Replied"
 msgstr "Respondida"
 
-#: ui/views/mail-list-pane.slint:1199 ui/views/mail-reading-pane.slint:511
+#: ui/views/mail-list-pane.slint:1199 ui/views/mail-reading-pane.slint:567
 msgid "No reply yet"
 msgstr "Ainda sem resposta"
 
@@ -13913,7 +13953,7 @@ msgstr "Nenhum e-mail neste dispositivo corresponde à pesquisa."
 msgid "Open in new window"
 msgstr "Abrir em nova janela"
 
-#: ui/views/mail-list-pane.slint:1886 ui/views/mail-reading-pane.slint:562
+#: ui/views/mail-list-pane.slint:1886 ui/views/mail-reading-pane.slint:618
 msgid "Delete permanently…"
 msgstr "Excluir definitivamente…"
 
@@ -13921,344 +13961,344 @@ msgstr "Excluir definitivamente…"
 msgid "Rendering message…"
 msgstr "Renderizando mensagem…"
 
-#: ui/views/mail-reading-pane.slint:255
+#: ui/views/mail-reading-pane.slint:347
 msgid "Message from {}"
 msgstr "Mensagem de {}"
 
-#: ui/views/mail-reading-pane.slint:255 ui/views/mail-reading-pane.slint:291
+#: ui/views/mail-reading-pane.slint:347 ui/views/mail-reading-pane.slint:383
 msgid "You"
 msgstr "Você"
 
-#: ui/views/mail-reading-pane.slint:257
+#: ui/views/mail-reading-pane.slint:349
 msgid "Show who it was sent to"
 msgstr "Exibir para quem foi enviada"
 
-#: ui/views/mail-reading-pane.slint:307
+#: ui/views/mail-reading-pane.slint:399
 msgid "Verified brand with BIMI authority evidence"
 msgstr "Marca verificada com comprovação de autoridade BIMI"
 
-#: ui/views/mail-reading-pane.slint:309
+#: ui/views/mail-reading-pane.slint:401
 msgid "BIMI-authenticated sender"
 msgstr "Remetente autenticado por BIMI"
 
-#: ui/views/mail-reading-pane.slint:311
+#: ui/views/mail-reading-pane.slint:403
 msgid "Sender authenticated by Microsoft"
 msgstr "Remetente autenticado pela Microsoft"
 
-#: ui/views/mail-reading-pane.slint:312
+#: ui/views/mail-reading-pane.slint:404
 msgid "Sender domain authenticated with DMARC and DKIM"
 msgstr "Domínio do remetente autenticado com DMARC e DKIM"
 
-#: ui/views/mail-reading-pane.slint:335
+#: ui/views/mail-reading-pane.slint:427
 msgid "to {}"
 msgstr "para {}"
 
-#: ui/views/mail-reading-pane.slint:380
+#: ui/views/mail-reading-pane.slint:472
 msgid "Copy email address"
 msgstr "Copiar endereço de e-mail"
 
-#: ui/views/mail-reading-pane.slint:381
+#: ui/views/mail-reading-pane.slint:473
 msgid "Copy name and email address"
 msgstr "Copiar nome e endereço de e-mail"
 
-#: ui/views/mail-reading-pane.slint:395
+#: ui/views/mail-reading-pane.slint:487
 msgid "Close message"
 msgstr "Fechar mensagem"
 
-#: ui/views/mail-reading-pane.slint:505
+#: ui/views/mail-reading-pane.slint:561
 msgid "May have gone out. Check Sent first."
 msgstr "Pode ter sido enviada. Confira Enviados primeiro."
 
-#: ui/views/mail-reading-pane.slint:507
+#: ui/views/mail-reading-pane.slint:563
 msgid "Not sent: {}"
 msgstr "Não enviada: {}"
 
-#: ui/views/mail-reading-pane.slint:508
+#: ui/views/mail-reading-pane.slint:564
 msgid "Sends {}"
 msgstr "Envio em {}"
 
-#: ui/views/mail-reading-pane.slint:516
+#: ui/views/mail-reading-pane.slint:572
 msgid "Reminds you {}"
 msgstr "Lembrete em {}"
 
-#: ui/views/mail-reading-pane.slint:534 ui/views/mail-reading-pane.slint:2409
+#: ui/views/mail-reading-pane.slint:590 ui/views/mail-reading-pane.slint:2471
 msgid "Continue editing"
 msgstr "Continuar edição"
 
-#: ui/views/mail-reading-pane.slint:541 ui/views/mail-reading-pane.slint:1144
+#: ui/views/mail-reading-pane.slint:597 ui/views/mail-reading-pane.slint:1200
 msgid "Manage labels"
 msgstr "Gerenciar marcadores"
 
-#: ui/views/mail-reading-pane.slint:542
+#: ui/views/mail-reading-pane.slint:598
 msgid "Decrypt / verify OpenPGP"
 msgstr "Descriptografar / verificar OpenPGP"
 
-#: ui/views/mail-reading-pane.slint:543
+#: ui/views/mail-reading-pane.slint:599
 msgid "Print message"
 msgstr "Imprimir mensagem"
 
-#: ui/views/mail-reading-pane.slint:544 ui/views/mail-reading-pane.slint:2482
+#: ui/views/mail-reading-pane.slint:600 ui/views/mail-reading-pane.slint:2544
 msgid "Open in browser"
 msgstr "Abrir no navegador"
 
-#: ui/views/mail-reading-pane.slint:546
+#: ui/views/mail-reading-pane.slint:602
 msgid "Show rendered message"
 msgstr "Exibir mensagem renderizada"
 
-#: ui/views/mail-reading-pane.slint:546
+#: ui/views/mail-reading-pane.slint:602
 msgid "Show HTML source"
 msgstr "Exibir código-fonte HTML"
 
-#: ui/views/mail-reading-pane.slint:547
+#: ui/views/mail-reading-pane.slint:603
 msgid "Show message source"
 msgstr "Exibir código-fonte da mensagem"
 
-#: ui/views/mail-reading-pane.slint:548
+#: ui/views/mail-reading-pane.slint:604
 msgid "Show formatted message"
 msgstr "Exibir mensagem formatada"
 
-#: ui/views/mail-reading-pane.slint:548
+#: ui/views/mail-reading-pane.slint:604
 msgid "View plain text"
 msgstr "Visualizar texto simples"
 
-#: ui/views/mail-reading-pane.slint:549 ui/views/mail-reading-pane.slint:1665
+#: ui/views/mail-reading-pane.slint:605 ui/views/mail-reading-pane.slint:1721
 msgid "Use message appearance"
 msgstr "Usar aparência das mensagens"
 
-#: ui/views/mail-reading-pane.slint:549 ui/views/mail-reading-pane.slint:1665
+#: ui/views/mail-reading-pane.slint:605 ui/views/mail-reading-pane.slint:1721
 msgid "Show original colors"
 msgstr "Exibir cores originais"
 
-#: ui/views/mail-reading-pane.slint:550
+#: ui/views/mail-reading-pane.slint:606
 msgid "Translate message"
 msgstr "Traduzir mensagem"
 
-#: ui/views/mail-reading-pane.slint:551
+#: ui/views/mail-reading-pane.slint:607
 msgid "Summarize conversation"
 msgstr "Resumir conversa"
 
-#: ui/views/mail-reading-pane.slint:555
+#: ui/views/mail-reading-pane.slint:611
 msgid "Change reminder…"
 msgstr "Alterar lembrete…"
 
-#: ui/views/mail-reading-pane.slint:555
+#: ui/views/mail-reading-pane.slint:611
 msgid "Remind me if no reply…"
 msgstr "Lembrar-me se não houver resposta…"
 
-#: ui/views/mail-reading-pane.slint:558
+#: ui/views/mail-reading-pane.slint:614
 msgid "Unsubscribe…"
 msgstr "Cancelar inscrição…"
 
-#: ui/views/mail-reading-pane.slint:560
+#: ui/views/mail-reading-pane.slint:616
 msgid "Unblock sender"
 msgstr "Desbloquear remetente"
 
-#: ui/views/mail-reading-pane.slint:560
+#: ui/views/mail-reading-pane.slint:616
 msgid "Block sender…"
 msgstr "Bloquear remetente…"
 
-#: ui/views/mail-reading-pane.slint:561
+#: ui/views/mail-reading-pane.slint:617
 msgid "Create rule…"
 msgstr "Criar regra…"
 
-#: ui/views/mail-reading-pane.slint:1023
+#: ui/views/mail-reading-pane.slint:1079
 msgid "Close conversation"
 msgstr "Fechar conversa"
 
-#: ui/views/mail-reading-pane.slint:1033
+#: ui/views/mail-reading-pane.slint:1089
 msgid "Previous conversation"
 msgstr "Conversa anterior"
 
-#: ui/views/mail-reading-pane.slint:1043
+#: ui/views/mail-reading-pane.slint:1099
 msgid "Next conversation"
 msgstr "Próxima conversa"
 
-#: ui/views/mail-reading-pane.slint:1084
+#: ui/views/mail-reading-pane.slint:1140
 msgid "Archive message"
 msgstr "Arquivar mensagem"
 
-#: ui/views/mail-reading-pane.slint:1187
+#: ui/views/mail-reading-pane.slint:1243
 msgid "Search labels"
 msgstr "Pesquisar marcadores"
 
-#: ui/views/mail-reading-pane.slint:1204
+#: ui/views/mail-reading-pane.slint:1260
 msgid "Available labels"
 msgstr "Marcadores disponíveis"
 
-#: ui/views/mail-reading-pane.slint:1243
+#: ui/views/mail-reading-pane.slint:1299
 msgid "Smart category"
 msgstr "Categoria inteligente"
 
-#: ui/views/mail-reading-pane.slint:1284 ui/views/mail-reading-pane.slint:2584
+#: ui/views/mail-reading-pane.slint:1340 ui/views/mail-reading-pane.slint:2646
 msgid "Edit label"
 msgstr "Editar marcador"
 
-#: ui/views/mail-reading-pane.slint:1303
+#: ui/views/mail-reading-pane.slint:1359
 msgid "No matching labels"
 msgstr "Nenhum marcador correspondente"
 
-#: ui/views/mail-reading-pane.slint:1315
+#: ui/views/mail-reading-pane.slint:1371
 msgid "Create label…"
 msgstr "Criar marcador…"
 
-#: ui/views/mail-reading-pane.slint:1666
+#: ui/views/mail-reading-pane.slint:1722
 msgid "Show original layout"
 msgstr "Exibir layout original"
 
-#: ui/views/mail-reading-pane.slint:1673
+#: ui/views/mail-reading-pane.slint:1729
 msgid "Previous match"
 msgstr "Ocorrência anterior"
 
-#: ui/views/mail-reading-pane.slint:1674
+#: ui/views/mail-reading-pane.slint:1730
 msgid "Next match"
 msgstr "Próxima ocorrência"
 
-#: ui/views/mail-reading-pane.slint:1675
+#: ui/views/mail-reading-pane.slint:1731
 msgid "Close find"
 msgstr "Fechar busca"
 
-#: ui/views/mail-reading-pane.slint:1711
+#: ui/views/mail-reading-pane.slint:1767
 msgid "Some images could not be loaded."
 msgstr "Não foi possível carregar algumas imagens."
 
-#: ui/views/mail-reading-pane.slint:1712 ui/views/mail-reading-pane.slint:2078
+#: ui/views/mail-reading-pane.slint:1768 ui/views/mail-reading-pane.slint:2140
 msgid "Retry images"
 msgstr "Tentar carregar imagens novamente"
 
-#: ui/views/mail-reading-pane.slint:1717
+#: ui/views/mail-reading-pane.slint:1773
 msgid "Reload message"
 msgstr "Recarregar mensagem"
 
-#: ui/views/mail-reading-pane.slint:1776
+#: ui/views/mail-reading-pane.slint:1832
 msgid "Remote images were blocked to protect your privacy."
 msgstr "Imagens remotas foram bloqueadas para proteger sua privacidade."
 
-#: ui/views/mail-reading-pane.slint:1785
+#: ui/views/mail-reading-pane.slint:1841
 msgid "Load images"
 msgstr "Carregar imagens"
 
-#: ui/views/mail-reading-pane.slint:1817
+#: ui/views/mail-reading-pane.slint:1873
 msgid "Loading image…"
 msgstr "Carregando imagem…"
 
-#: ui/views/mail-reading-pane.slint:1817
+#: ui/views/mail-reading-pane.slint:1873
 msgid "Blocked image"
 msgstr "Imagem bloqueada"
 
-#: ui/views/mail-reading-pane.slint:1817
+#: ui/views/mail-reading-pane.slint:1873
 msgid "Image exceeds limits"
 msgstr "A imagem excede os limites"
 
-#: ui/views/mail-reading-pane.slint:1817
+#: ui/views/mail-reading-pane.slint:1873
 msgid "Image unavailable"
 msgstr "Imagem indisponível"
 
-#: ui/views/mail-reading-pane.slint:1965
+#: ui/views/mail-reading-pane.slint:2021
 msgid "Show rendered email"
 msgstr "Exibir e-mail renderizado"
 
-#: ui/views/mail-reading-pane.slint:1988
+#: ui/views/mail-reading-pane.slint:2047
 msgid "Copy this HTML into your GitHub rendering issue."
 msgstr "Copie este HTML para seu relato de problema de renderização no GitHub."
 
-#: ui/views/mail-reading-pane.slint:2005 ui/views/mail-reading-pane.slint:2050
+#: ui/views/mail-reading-pane.slint:2064 ui/views/mail-reading-pane.slint:2111
 msgid "Show email"
 msgstr "Exibir e-mail"
 
-#: ui/views/mail-reading-pane.slint:2020
+#: ui/views/mail-reading-pane.slint:2081
 msgid "Reading the message source…"
 msgstr "Lendo o código-fonte da mensagem…"
 
-#: ui/views/mail-reading-pane.slint:2022
+#: ui/views/mail-reading-pane.slint:2083
 msgid "Only the start. Save it to see all of it."
 msgstr "Somente o início. Salve para ver o conteúdo completo."
 
-#: ui/views/mail-reading-pane.slint:2023
+#: ui/views/mail-reading-pane.slint:2084
 msgid "The message as it arrived"
 msgstr "A mensagem como foi recebida"
 
-#: ui/views/mail-reading-pane.slint:2043
+#: ui/views/mail-reading-pane.slint:2104
 msgid "Save…"
 msgstr "Salvar…"
 
-#: ui/views/mail-reading-pane.slint:2069
+#: ui/views/mail-reading-pane.slint:2131
 msgid "Copy selected text"
 msgstr "Copiar texto selecionado"
 
-#: ui/views/mail-reading-pane.slint:2070
+#: ui/views/mail-reading-pane.slint:2132
 msgid "Copy formatted selection"
 msgstr "Copiar seleção formatada"
 
-#: ui/views/mail-reading-pane.slint:2071
+#: ui/views/mail-reading-pane.slint:2133
 msgid "Copy all email text"
 msgstr "Copiar todo o texto do e-mail"
 
-#: ui/views/mail-reading-pane.slint:2072
+#: ui/views/mail-reading-pane.slint:2134
 msgid "Select all email text"
 msgstr "Selecionar todo o texto do e-mail"
 
 #. The user's prompts on the selected text (#241).
-#: ui/views/mail-reading-pane.slint:2074
+#: ui/views/mail-reading-pane.slint:2136
 msgid "Ask AI"
 msgstr "Perguntar à IA"
 
-#: ui/views/mail-reading-pane.slint:2075
+#: ui/views/mail-reading-pane.slint:2137
 msgid "Explain"
 msgstr "Explicar"
 
-#: ui/views/mail-reading-pane.slint:2123
+#: ui/views/mail-reading-pane.slint:2185
 msgid "Link: {}"
 msgstr "Link: {}"
 
-#: ui/views/mail-reading-pane.slint:2334
+#: ui/views/mail-reading-pane.slint:2396
 msgid "Heading: {}"
 msgstr "Título: {}"
 
-#: ui/views/mail-reading-pane.slint:2418
+#: ui/views/mail-reading-pane.slint:2480
 msgid "Send now"
 msgstr "Enviar agora"
 
-#: ui/views/mail-reading-pane.slint:2425
+#: ui/views/mail-reading-pane.slint:2487
 msgid "Change time"
 msgstr "Alterar horário"
 
-#: ui/views/mail-reading-pane.slint:2433
+#: ui/views/mail-reading-pane.slint:2495
 msgid "Cancel send"
 msgstr "Cancelar envio"
 
-#: ui/views/mail-reading-pane.slint:2450
+#: ui/views/mail-reading-pane.slint:2512
 msgid "Cancel reminder"
 msgstr "Cancelar lembrete"
 
-#: ui/views/mail-reading-pane.slint:2474
+#: ui/views/mail-reading-pane.slint:2536
 msgid "This message is from a mailing list."
 msgstr "Esta mensagem é de uma lista de e-mails."
 
-#: ui/views/mail-reading-pane.slint:2548
+#: ui/views/mail-reading-pane.slint:2610
 msgid "No message selected"
 msgstr "Nenhuma mensagem selecionada"
 
-#: ui/views/mail-reading-pane.slint:2549
+#: ui/views/mail-reading-pane.slint:2611
 msgid "Choose an email to read it here."
 msgstr "Escolha um e-mail para lê-lo aqui."
 
-#: ui/views/mail-reading-pane.slint:2593 ui/views/mail-reading-pane.slint:2598
+#: ui/views/mail-reading-pane.slint:2655 ui/views/mail-reading-pane.slint:2660
 msgid "Label name"
 msgstr "Nome do marcador"
 
-#: ui/views/mail-reading-pane.slint:2618
+#: ui/views/mail-reading-pane.slint:2680
 msgid "Pink"
 msgstr "Rosa"
 
-#: ui/views/mail-reading-pane.slint:2620
+#: ui/views/mail-reading-pane.slint:2682
 msgid "Amber"
 msgstr "Âmbar"
 
-#: ui/views/mail-reading-pane.slint:2623
+#: ui/views/mail-reading-pane.slint:2685
 msgid "Slate"
 msgstr "Cinza-ardósia"
 
-#: ui/views/mail-reading-pane.slint:2628
+#: ui/views/mail-reading-pane.slint:2690
 msgid "Use across all accounts (local only)"
 msgstr "Usar em todas as contas (somente local)"
 
@@ -14339,6 +14379,9 @@ msgstr ""
 #: ui/window-chrome.slint:202 ui/window-chrome.slint:239
 msgid "Restore"
 msgstr "Restaurar"
+
+#~ msgid "Only events created in Flectar Mail can be edited."
+#~ msgstr "Somente eventos criados no Flectar Mail podem ser editados."
 
 #~ msgid "Open meeting link"
 #~ msgstr "Abrir link da reunião"

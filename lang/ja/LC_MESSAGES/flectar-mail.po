@@ -145,7 +145,7 @@ msgstr "AI は誤ることがあります。メールの重要な部分は確認
 msgid "Close the summary"
 msgstr "要約を閉じる"
 
-#: ui/ai-summary.slint:110 ui/app.slint:724
+#: ui/ai-summary.slint:110 ui/app.slint:723
 msgid "Asking the AI server…"
 msgstr "AI サーバーに問い合わせ中…"
 
@@ -153,7 +153,7 @@ msgstr "AI サーバーに問い合わせ中…"
 msgid "Summarizing the conversation…"
 msgstr "スレッドを要約中…"
 
-#: ui/ai-summary.slint:119 ui/app.slint:718
+#: ui/ai-summary.slint:119 ui/app.slint:717
 msgid "Set up an AI server in Settings to use AI features."
 msgstr "AI 機能を使用するには、設定で AI サーバーを設定してください。"
 
@@ -297,8 +297,8 @@ msgid "API key, if the server asks for one"
 msgstr "API キー（サーバーが要求する場合）"
 
 #: ui/ai.slint:209 ui/components/account-mail-preferences.slint:653
-#: ui/dialogs/folder-dialog.slint:190 ui/network.slint:326
-#: ui/translation.slint:390 ui/views/files-view.slint:766
+#: ui/dialogs/saved-search-dialog.slint:121 ui/network.slint:423
+#: ui/translation.slint:390 ui/views/mail-reading-pane.slint:2704
 msgid "Save"
 msgstr "保存"
 
@@ -588,7 +588,7 @@ msgctxt "month on its own"
 msgid "December"
 msgstr "12月"
 
-#: ui/app.slint:241 ui/components/calendar.slint:914
+#: ui/app.slint:241 ui/components/calendar.slint:919
 msgid "Mon"
 msgstr "月"
 
@@ -596,7 +596,7 @@ msgstr "月"
 msgid "Monday"
 msgstr "月曜日"
 
-#: ui/app.slint:242 ui/components/calendar.slint:914
+#: ui/app.slint:242 ui/components/calendar.slint:919
 msgid "Tue"
 msgstr "火"
 
@@ -604,7 +604,7 @@ msgstr "火"
 msgid "Tuesday"
 msgstr "火曜日"
 
-#: ui/app.slint:243 ui/components/calendar.slint:914
+#: ui/app.slint:243 ui/components/calendar.slint:919
 msgid "Wed"
 msgstr "水"
 
@@ -612,7 +612,7 @@ msgstr "水"
 msgid "Wednesday"
 msgstr "水曜日"
 
-#: ui/app.slint:244 ui/components/calendar.slint:914
+#: ui/app.slint:244 ui/components/calendar.slint:919
 msgid "Thu"
 msgstr "木"
 
@@ -620,7 +620,7 @@ msgstr "木"
 msgid "Thursday"
 msgstr "木曜日"
 
-#: ui/app.slint:245 ui/components/calendar.slint:914
+#: ui/app.slint:245 ui/components/calendar.slint:919
 msgid "Fri"
 msgstr "金"
 
@@ -628,7 +628,7 @@ msgstr "金"
 msgid "Friday"
 msgstr "金曜日"
 
-#: ui/app.slint:246 ui/components/calendar.slint:914
+#: ui/app.slint:246 ui/components/calendar.slint:919
 msgid "Sat"
 msgstr "土"
 
@@ -636,7 +636,7 @@ msgstr "土"
 msgid "Saturday"
 msgstr "土曜日"
 
-#: ui/app.slint:247 ui/components/calendar.slint:914
+#: ui/app.slint:247 ui/components/calendar.slint:919
 msgid "Sun"
 msgstr "日"
 
@@ -737,16 +737,16 @@ msgstr "{0} {1}"
 msgid "All day"
 msgstr "終日"
 
-#: ui/app.slint:277 ui/components/calendar.slint:625
+#: ui/app.slint:277 ui/components/calendar.slint:630
 msgid "Accepted"
 msgstr "参加"
 
-#: ui/app.slint:278 ui/components/calendar.slint:626
+#: ui/app.slint:278 ui/components/calendar.slint:631
 msgid "Maybe"
 msgstr "未定"
 
 #: ui/app.slint:279 ui/components/calendar-agenda.slint:245
-#: ui/components/calendar.slint:627
+#: ui/components/calendar.slint:632
 msgid "Declined"
 msgstr "不参加"
 
@@ -779,7 +779,7 @@ msgstr "メールの履歴があります"
 msgid "New address-book entry"
 msgstr "新しいアドレス帳エントリ"
 
-#: ui/app.slint:290 ui/app.slint:1666 ui/components/composer-fields.slint:123
+#: ui/app.slint:290 ui/app.slint:1675 ui/components/composer-fields.slint:123
 #: ui/components/email-composer.slint:62
 msgid "No connected account"
 msgstr "接続済みのアカウントがありません"
@@ -822,7 +822,7 @@ msgid "Open"
 msgstr "開く"
 
 #: ui/app.slint:306 ui/components/rule-editor.slint:69
-#: ui/views/mail-list-pane.slint:1026 ui/views/mail-reading-pane.slint:552
+#: ui/views/mail-list-pane.slint:1026 ui/views/mail-reading-pane.slint:608
 msgid "Mark as read"
 msgstr "既読にする"
 
@@ -875,7 +875,7 @@ msgid "Dismiss"
 msgstr "閉じる"
 
 #: ui/app.slint:324 ui/components/calendar-agenda.slint:211
-#: ui/components/calendar.slint:1033
+#: ui/components/calendar.slint:1038
 msgid "Today"
 msgstr "今日"
 
@@ -1010,7 +1010,8 @@ msgstr "自動削除の設定を保存できませんでした：{}"
 
 #: ui/app.slint:387
 msgid "Allow Flectar Mail to change Outlook settings in your browser."
-msgstr "ブラウザで Flectar Mail が Outlook の設定を変更できるようにしてください。"
+msgstr ""
+"ブラウザで Flectar Mail が Outlook の設定を変更できるようにしてください。"
 
 #: ui/app.slint:388
 msgid "Could not run the rules on the server: {}"
@@ -2165,7 +2166,7 @@ msgid "Local calendar"
 msgstr "ローカルカレンダー"
 
 #: ui/app.slint:691 ui/components/calendar.slint:338
-#: ui/components/calendar.slint:382 ui/components/calendar.slint:547
+#: ui/components/calendar.slint:382 ui/components/calendar.slint:550
 msgid "Calendar"
 msgstr "カレンダー"
 
@@ -2186,98 +2187,94 @@ msgid "Calendar update failed: {}"
 msgstr "カレンダーの更新に失敗しました：{}"
 
 #: ui/app.slint:696
-msgid "Only events created in Flectar Mail can be edited."
-msgstr "Flectar Mail で作成した予定のみ編集できます。"
-
-#: ui/app.slint:697
 msgid "Only events created in Flectar Mail can be deleted."
 msgstr "Flectar Mail で作成した予定のみ削除できます。"
 
-#: ui/app.slint:698
+#: ui/app.slint:697
 msgid "Calendar storage is unavailable."
 msgstr "カレンダーのストレージを利用できません。"
 
-#: ui/app.slint:699
+#: ui/app.slint:698
 msgid "Could not delete event: {}"
 msgstr "予定を削除できませんでした：{}"
 
-#: ui/app.slint:700
+#: ui/app.slint:699
 msgid "Event deleted, but refresh failed: {}"
 msgstr "予定を削除しましたが、更新に失敗しました：{}"
 
-#: ui/app.slint:701
+#: ui/app.slint:700
 msgid "Event deleted."
 msgstr "予定を削除しました。"
 
-#: ui/app.slint:702
+#: ui/app.slint:701
 msgid "Removed from your calendar."
 msgstr "カレンダーから削除しました。"
 
-#: ui/app.slint:703
+#: ui/app.slint:702
 msgid "Could not answer: {}"
 msgstr "回答できませんでした：{}"
 
-#: ui/app.slint:704
+#: ui/app.slint:703
 #, fuzzy
 #| msgid "Could not add the event: {}"
 msgid "Could not load the event's reminders: {}"
 msgstr "予定を追加できませんでした：{}"
 
-#: ui/app.slint:705
+#: ui/app.slint:704
 #, fuzzy
 #| msgid "Could not set the reminder: {}"
 msgid "Could not change the event's reminders: {}"
 msgstr "リマインダーを設定できませんでした：{}"
 
-#: ui/app.slint:706
+#: ui/app.slint:705
 msgid "Could not remove the event: {}"
 msgstr "予定を削除できませんでした：{}"
 
-#: ui/app.slint:707
+#: ui/app.slint:706
 msgid "Could not add the event: {}"
 msgstr "予定を追加できませんでした：{}"
 
-#: ui/app.slint:708
+#: ui/app.slint:707
 msgid "Calendar invitations preference saved."
 msgstr "カレンダーの招待設定を保存しました。"
 
-#: ui/app.slint:709
+#: ui/app.slint:708
 msgid "Could not save the calendar invitations preference: {}"
 msgstr "カレンダーの招待の設定を保存できませんでした：{}"
 
-#: ui/app.slint:710
+#: ui/app.slint:709
 msgid "Read receipt preference saved."
 msgstr "開封確認の設定を保存しました。"
 
-#: ui/app.slint:711
+#: ui/app.slint:710
 msgid "Could not save the read receipt preference: {}"
 msgstr "開封確認の設定を保存できませんでした：{}"
 
-#: ui/app.slint:712
+#: ui/app.slint:711
 msgid "Could not answer the read receipt request: {}"
 msgstr "開封確認のリクエストに回答できませんでした：{}"
 
-#: ui/app.slint:713
+#: ui/app.slint:712
 msgid "Could not show the message: {}"
 msgstr "メールを表示できませんでした：{}"
 
-#: ui/app.slint:714
+#: ui/app.slint:713
 msgid "Could not load the message: {}"
 msgstr "メールを読み込めませんでした：{}"
 
-#: ui/app.slint:715
+#: ui/app.slint:714
 msgid "Could not save the translation setting: {}"
 msgstr "翻訳設定を保存できませんでした：{}"
 
-#: ui/app.slint:716
+#: ui/app.slint:715
 msgid "Could not remove the key: {}"
 msgstr "API キーを削除できませんでした：{}"
 
-#: ui/app.slint:717
+#: ui/app.slint:716
 msgid "Could not save the prompts: {}"
 msgstr "プロンプトを保存できませんでした：{}"
 
-#: ui/app.slint:719
+#: ui/app.slint:718
 msgid ""
 "The AI server can't be reached. Check its address in Settings and that it's "
 "running."
@@ -2285,7 +2282,7 @@ msgstr ""
 "AI サーバーに接続できません。アドレスの設定とサーバーが起動しているかを確認し"
 "てください。"
 
-#: ui/app.slint:720
+#: ui/app.slint:719
 msgid ""
 "The AI server's address in Settings has to start with https://, or with "
 "http://localhost for a server on this computer."
@@ -2293,59 +2290,63 @@ msgstr ""
 "設定の AI サーバーアドレスは https:// で始まる必要があります。このコンピュー"
 "ター上のサーバーの場合は http://localhost で始められます。"
 
-#: ui/app.slint:721
+#: ui/app.slint:720
 msgid "The AI server didn't accept the key in Settings."
 msgstr "AI サーバーが設定のキーを受け付けませんでした。"
 
-#: ui/app.slint:722
+#: ui/app.slint:721
 msgid "The AI server didn't answer as expected. It said: {}"
 msgstr "AI サーバーから予期しない応答がありました。応答内容：{}"
 
-#: ui/app.slint:723
+#: ui/app.slint:722
 msgid "Write something to improve first."
 msgstr "まず、改善する文章を入力してください。"
 
-#: ui/app.slint:725
+#: ui/app.slint:724
 msgid "The AI server sent back no text, so the message stays as it is."
 msgstr "AI サーバーからテキストが返されなかったため、メールは元のままです。"
 
-#: ui/app.slint:726
+#: ui/app.slint:725
 msgid "The text changed while the AI server worked, so it stays as it is."
 msgstr "AI サーバーの処理中にテキストが変更されたため、元のままです。"
 
-#: ui/app.slint:727
+#: ui/app.slint:726
 msgid "Changed by AI. Check it before you send it. Undo restores your text."
 msgstr ""
 "AI が変更しました。送信前に確認してください。「元に戻す」で自分のテキストに戻"
 "せます。"
 
-#: ui/app.slint:728
+#: ui/app.slint:727
 msgid "The AI server found nothing to change."
 msgstr "AI サーバーは変更すべき点を見つけられませんでした。"
 
-#: ui/app.slint:730
+#: ui/app.slint:729
 msgid "Automatic ({})"
 msgstr "自動（{}）"
 
-#: ui/app.slint:731
+#: ui/app.slint:730
 msgid "Could not mark all as read: {}"
 msgstr "すべて既読にできませんでした：{}"
 
-#: ui/app.slint:732
+#: ui/app.slint:731
 msgid "Use YYYY-MM-DD for the date and a time such as {}."
 msgstr "日付は YYYY-MM-DD、時刻は {} のような形式で入力してください。"
 
-#: ui/app.slint:733
+#: ui/app.slint:732
 msgid "Event duration must be a number of minutes."
 msgstr "予定の長さは分単位の数値で指定してください。"
 
-#: ui/app.slint:734
+#: ui/app.slint:733
 msgid "Add a title and choose a duration from 15 to 1440 minutes."
 msgstr "タイトルを入力し、15〜1440分の長さを選択してください。"
 
-#: ui/app.slint:735
+#: ui/app.slint:734
 msgid "That local time does not exist in the current time zone."
 msgstr "その現地時刻は現在のタイムゾーンに存在しません。"
+
+#: ui/app.slint:735
+msgid "This event changed since you opened it. Open it again to edit it."
+msgstr ""
 
 #: ui/app.slint:736
 msgid "Could not save event: {}"
@@ -3596,8 +3597,8 @@ msgstr "メールのページングに失敗しました：{}"
 msgid "Could not mark message as read: {}"
 msgstr "メールを既読にできませんでした：{}"
 
-#: ui/app.slint:1047 ui/views/mail-reading-pane.slint:256
-#: ui/views/mail-reading-pane.slint:1716
+#: ui/app.slint:1047 ui/views/mail-reading-pane.slint:348
+#: ui/views/mail-reading-pane.slint:1772
 msgid "Loading message…"
 msgstr "メールを読み込んでいます…"
 
@@ -3607,69 +3608,69 @@ msgstr "メールを読み込んでいます…"
 msgid "Flectar Mail"
 msgstr "Flectar Mail"
 
-#: ui/app.slint:1944 ui/app.slint:1957
+#: ui/app.slint:1953 ui/app.slint:1966
 msgid "Global Labels (local only)"
 msgstr "グローバルラベル（ローカルのみ）"
 
-#: ui/app.slint:2939
+#: ui/app.slint:2951
 msgid "Drop to start a new message"
 msgstr "ドロップして新しいメールを作成"
 
-#: ui/app.slint:2947 ui/components/email-composer.slint:1363
+#: ui/app.slint:2959 ui/components/email-composer.slint:1363
 msgid "Pictures go in the text, and other files are attached."
 msgstr "画像は本文に入り、その他のファイルは添付されます。"
 
-#: ui/app.slint:3013
+#: ui/app.slint:3025
 msgid "Empty Trash?"
 msgstr "ゴミ箱を空にしますか？"
 
-#: ui/app.slint:3013 ui/reader-window.slint:155 ui/views/files-view.slint:684
+#: ui/app.slint:3025 ui/reader-window.slint:155 ui/views/files-view.slint:684
 msgid "Delete permanently?"
 msgstr "完全に削除しますか？"
 
-#: ui/app.slint:3017
+#: ui/app.slint:3029
 msgid ""
 "Permanently delete all messages in Trash across every connected account?"
 msgstr "接続中のすべてのアカウントのゴミ箱内のメールを完全に削除しますか？"
 
-#: ui/app.slint:3018
+#: ui/app.slint:3030
 msgid "Permanently delete all messages in this account’s Trash?"
 msgstr "このアカウントのゴミ箱内のメールをすべて完全に削除しますか？"
 
-#: ui/app.slint:3020
+#: ui/app.slint:3032
 msgid "Permanently delete the selected conversations from Trash?"
 msgstr "選択したスレッドをゴミ箱から完全に削除しますか？"
 
-#: ui/app.slint:3021 ui/reader-window.slint:156
+#: ui/app.slint:3033 ui/reader-window.slint:156
 msgid "Permanently delete this conversation from Trash?"
 msgstr "このスレッドをゴミ箱から完全に削除しますか？"
 
-#: ui/app.slint:3022 ui/app.slint:3074 ui/components/calendar.slint:1298
+#: ui/app.slint:3034 ui/app.slint:3086 ui/components/calendar.slint:1307
 #: ui/reader-window.slint:157
 msgid "This action cannot be undone."
 msgstr "この操作は元に戻せません。"
 
-#: ui/app.slint:3023 ui/dialogs/settings-dialog.slint:2878
+#: ui/app.slint:3035 ui/dialogs/settings-dialog.slint:2878
 msgid "Empty Trash"
 msgstr "ゴミ箱を空にする"
 
-#: ui/app.slint:3023 ui/reader-window.slint:158 ui/views/files-view.slint:766
+#: ui/app.slint:3035 ui/reader-window.slint:158 ui/views/files-view.slint:766
 msgid "Delete permanently"
 msgstr "完全に削除"
 
-#: ui/app.slint:3045
+#: ui/app.slint:3057
 #, fuzzy
 #| msgid "Move to trash"
 msgid "Move to Trash?"
 msgstr "ゴミ箱に移動"
 
-#: ui/app.slint:3048
+#: ui/app.slint:3060
 #, fuzzy
 #| msgid "This message is too long to translate."
 msgid "This message is scheduled to send. Moving it to Trash cancels the send."
 msgstr "このメールは長すぎて翻訳できません。"
 
-#: ui/app.slint:3050
+#: ui/app.slint:3062
 msgid ""
 "This conversation has a scheduled message. Moving it to Trash cancels the "
 "send."
@@ -3678,7 +3679,7 @@ msgid_plural ""
 "their sends."
 msgstr[0] ""
 
-#: ui/app.slint:3051
+#: ui/app.slint:3063
 msgid ""
 "The selected mail has a scheduled message. Moving it to Trash cancels the "
 "send."
@@ -3687,60 +3688,60 @@ msgid_plural ""
 "their sends."
 msgstr[0] ""
 
-#: ui/app.slint:3052
+#: ui/app.slint:3064
 msgid "Undo brings the mail back, but the send stays cancelled."
 msgid_plural "Undo brings the mail back, but the sends stay cancelled."
 msgstr[0] ""
 
-#: ui/app.slint:3053
+#: ui/app.slint:3065
 #, fuzzy
 #| msgid "Move to trash"
 msgid "Move to Trash"
 msgstr "ゴミ箱に移動"
 
-#: ui/app.slint:3071
+#: ui/app.slint:3083
 msgid "Mark all as read?"
 msgstr "すべて既読にしますか？"
 
-#: ui/app.slint:3073
+#: ui/app.slint:3085
 msgid "All unread messages in {} will be marked as read."
 msgstr "{}内の未読メールがすべて既読になります。"
 
-#: ui/app.slint:3075
+#: ui/app.slint:3087
 msgid "Mark all as read"
 msgstr "すべて既読にする"
 
-#: ui/app.slint:3093
+#: ui/app.slint:3105
 msgid "Run this rule on the Inbox?"
 msgstr "このルールを受信トレイに実行しますか？"
 
-#: ui/app.slint:3095
+#: ui/app.slint:3107
 msgid "It matches one message there now."
 msgid_plural "It matches {n} messages there now."
 msgstr[0] "現在、そこで {n}件のメールに一致します。"
 
-#: ui/app.slint:3097
+#: ui/app.slint:3109
 msgid "One more can only be checked once its body is downloaded."
 msgid_plural "{n} more can only be checked once their bodies are downloaded."
 msgstr[0] "他 {n}件は、本文がダウンロードされた後にのみ確認できます。"
 
-#: ui/app.slint:3098
+#: ui/app.slint:3110
 msgid "Undo takes it back."
 msgstr "「元に戻す」で取り消せます。"
 
-#: ui/app.slint:3099
+#: ui/app.slint:3111
 msgid "Run rule"
 msgstr "ルールを実行"
 
-#: ui/app.slint:3118
+#: ui/app.slint:3130
 msgid "Replace changes made elsewhere?"
 msgstr "他の場所で行われた変更を置き換えますか？"
 
-#: ui/app.slint:3119
+#: ui/app.slint:3131
 msgid "Run replies before your filters?"
 msgstr "フィルターの前に自動返信を実行しますか？"
 
-#: ui/app.slint:3122
+#: ui/app.slint:3134
 msgid ""
 "The automatic replies script Flectar Mail keeps on your server was changed "
 "outside Flectar Mail."
@@ -3748,7 +3749,7 @@ msgstr ""
 "サーバー上に Flectar Mail が保持している自動返信スクリプトが、Flectar Mail 以"
 "外で変更されました。"
 
-#: ui/app.slint:3123
+#: ui/app.slint:3135
 msgid ""
 "Your server runs this filter script of yours. Flectar Mail would run the "
 "automatic replies first, then your script, unchanged."
@@ -3756,43 +3757,43 @@ msgstr ""
 "サーバーはこのフィルタースクリプトを実行しています。Flectar Mail は自動返信を"
 "先に実行し、その後変更せずにこのスクリプトを実行します。"
 
-#: ui/app.slint:3125
+#: ui/app.slint:3137
 msgid "Saving replaces those changes with what you set here."
 msgstr "保存すると、これらの変更はここで設定した内容に置き換えられます。"
 
-#: ui/app.slint:3126
+#: ui/app.slint:3138
 msgid "Your filters keep running, also once replies are off."
 msgstr "フィルターは、自動返信をオフにした後も引き続き実行されます。"
 
-#: ui/app.slint:3127
+#: ui/app.slint:3139
 msgid "Replace changes"
 msgstr "変更を置き換える"
 
-#: ui/app.slint:3127
+#: ui/app.slint:3139
 msgid "Run both"
 msgstr "両方実行"
 
-#: ui/app.slint:3365
+#: ui/app.slint:3377
 msgid "Mailbox startup failed"
 msgstr "メールボックスの起動に失敗しました"
 
-#: ui/app.slint:3371
+#: ui/app.slint:3383
 msgid "Flectar Mail could not open local storage"
 msgstr "Flectar Mail はローカルストレージを開けませんでした"
 
-#: ui/app.slint:3384
+#: ui/app.slint:3396
 msgid "Diagnostic ID: {}"
 msgstr "診断 ID：{}"
 
-#: ui/app.slint:3387
+#: ui/app.slint:3399
 msgid "Diagnostic ID {}"
 msgstr "診断 ID {}"
 
-#: ui/app.slint:3392
+#: ui/app.slint:3404
 msgid "Retry"
 msgstr "再試行"
 
-#: ui/app.slint:3400 ui/components/copyable-diagnostic.slint:43
+#: ui/app.slint:3412 ui/components/copyable-diagnostic.slint:43
 msgid "Copy diagnostics"
 msgstr "診断情報をコピー"
 
@@ -3834,7 +3835,7 @@ msgid "One calendar"
 msgid_plural "{n} calendars"
 msgstr[0] "{n}件のカレンダー"
 
-#: ui/components/account-calendars.slint:71 ui/components/calendar.slint:558
+#: ui/components/account-calendars.slint:71 ui/components/calendar.slint:561
 msgid "Paused"
 msgstr "一時停止中"
 
@@ -3885,7 +3886,7 @@ msgid "Add CalDAV calendar"
 msgstr "CalDAV カレンダーを追加"
 
 #: ui/components/account-mail-preferences.slint:273
-#: ui/views/mail-reading-pane.slint:433
+#: ui/views/mail-reading-pane.slint:275
 msgid "Cc"
 msgstr "CC"
 
@@ -4092,7 +4093,7 @@ msgstr "差出人情報を追加"
 #: ui/dialogs/import-dialog.slint:317 ui/dialogs/settings-dialog.slint:4849
 #: ui/dialogs/settings-dialog.slint:5187 ui/dialogs/settings-dialog.slint:5501
 #: ui/link-services.slint:132 ui/network.slint:434
-#: ui/views/files-view.slint:571 ui/views/mail-reading-pane.slint:2637
+#: ui/views/files-view.slint:571 ui/views/mail-reading-pane.slint:2699
 msgid "Cancel"
 msgstr "キャンセル"
 
@@ -4666,7 +4667,7 @@ msgstr "カレンダーを絞り込み・非表示 {}件"
 msgid "Filter calendars"
 msgstr "カレンダーを絞り込み"
 
-#: ui/components/calendar-agenda.slint:68 ui/components/calendar.slint:748
+#: ui/components/calendar-agenda.slint:68 ui/components/calendar.slint:753
 msgid "Show calendars"
 msgstr "カレンダーを表示"
 
@@ -4679,17 +4680,17 @@ msgstr "リセット"
 msgid "Filters only affect this agenda."
 msgstr "フィルターはこの予定一覧にのみ適用されます。"
 
-#: ui/components/calendar-agenda.slint:212 ui/components/calendar.slint:777
+#: ui/components/calendar-agenda.slint:212 ui/components/calendar.slint:782
 msgid "{n} event"
 msgid_plural "{n} events"
 msgstr[0] "{n}個の予定"
 
-#: ui/components/calendar-agenda.slint:244 ui/components/calendar.slint:619
+#: ui/components/calendar-agenda.slint:244 ui/components/calendar.slint:624
 msgid "Cancelled"
 msgstr "中止"
 
 #: ui/components/calendar-agenda.slint:266 ui/components/calendar.slint:119
-#: ui/components/calendar.slint:963 ui/components/calendar.slint:1215
+#: ui/components/calendar.slint:968 ui/components/calendar.slint:1220
 msgid "View details for {}"
 msgstr "{} の詳細を表示"
 
@@ -4722,7 +4723,7 @@ msgid "Reset filters"
 msgstr "フィルターをリセット"
 
 #: ui/components/calendar-agenda.slint:299 ui/components/calendar.slint:169
-#: ui/dialogs/calendar-event-dialog.slint:51
+#: ui/dialogs/calendar-event-dialog.slint:66
 msgid "New event"
 msgstr "新しい予定"
 
@@ -4735,51 +4736,51 @@ msgstr[0] "他 {n}件"
 msgid "Show all events on {}"
 msgstr "{} のすべての予定を表示"
 
-#: ui/components/calendar.slint:199 ui/components/calendar.slint:1010
+#: ui/components/calendar.slint:199 ui/components/calendar.slint:1015
 msgid "Previous month"
 msgstr "前の月"
 
-#: ui/components/calendar.slint:213 ui/components/calendar.slint:1011
+#: ui/components/calendar.slint:213 ui/components/calendar.slint:1016
 msgid "Next month"
 msgstr "次の月"
 
-#: ui/components/calendar.slint:218 ui/components/calendar.slint:1061
+#: ui/components/calendar.slint:218 ui/components/calendar.slint:1066
 msgctxt "Monday initial"
 msgid "M"
 msgstr "月"
 
-#: ui/components/calendar.slint:219 ui/components/calendar.slint:1061
+#: ui/components/calendar.slint:219 ui/components/calendar.slint:1066
 msgctxt "Tuesday initial"
 msgid "T"
 msgstr "火"
 
-#: ui/components/calendar.slint:220 ui/components/calendar.slint:1061
+#: ui/components/calendar.slint:220 ui/components/calendar.slint:1066
 msgctxt "Wednesday initial"
 msgid "W"
 msgstr "水"
 
-#: ui/components/calendar.slint:221 ui/components/calendar.slint:1061
+#: ui/components/calendar.slint:221 ui/components/calendar.slint:1066
 msgctxt "Thursday initial"
 msgid "T"
 msgstr "木"
 
-#: ui/components/calendar.slint:222 ui/components/calendar.slint:1061
+#: ui/components/calendar.slint:222 ui/components/calendar.slint:1066
 msgctxt "Friday initial"
 msgid "F"
 msgstr "金"
 
-#: ui/components/calendar.slint:223 ui/components/calendar.slint:1061
+#: ui/components/calendar.slint:223 ui/components/calendar.slint:1066
 msgctxt "Saturday initial"
 msgid "S"
 msgstr "土"
 
-#: ui/components/calendar.slint:224 ui/components/calendar.slint:1061
+#: ui/components/calendar.slint:224 ui/components/calendar.slint:1066
 msgctxt "Sunday initial"
 msgid "S"
 msgstr "日"
 
-#: ui/components/calendar.slint:270 ui/components/calendar.slint:805
-#: ui/components/calendar.slint:1091
+#: ui/components/calendar.slint:270 ui/components/calendar.slint:810
+#: ui/components/calendar.slint:1096
 msgid "Select {}"
 msgstr "{} を選択"
 
@@ -4803,103 +4804,130 @@ msgstr ""
 "カレンダーはまだありません。設定で Google カレンダー、Outlook、または任意の "
 "CalDAV サーバーを接続してください。"
 
-#: ui/components/calendar.slint:556
+#: ui/components/calendar.slint:559
 msgid "Read only"
 msgstr "読み取り専用"
 
-#: ui/components/calendar.slint:556
+#: ui/components/calendar.slint:559
 msgid "Read and write"
 msgstr "読み書き可"
 
-#: ui/components/calendar.slint:557
+#: ui/components/calendar.slint:560
 msgid "Last synced {}"
 msgstr "最終同期：{}"
 
-#: ui/components/calendar.slint:557
+#: ui/components/calendar.slint:560
 msgid "Not synced yet"
 msgstr "未同期"
 
-#: ui/components/calendar.slint:558
+#: ui/components/calendar.slint:561
 msgid "Enabled"
 msgstr "有効"
 
-#: ui/components/calendar.slint:559 ui/components/calendar.slint:583
+#: ui/components/calendar.slint:562 ui/components/calendar.slint:587
 msgid "Default calendar"
 msgstr "デフォルトのカレンダー"
 
-#: ui/components/calendar.slint:580
+#: ui/components/calendar.slint:584
 msgid "Created in Flectar Mail"
 msgstr "Flectar Mail で作成"
 
-#: ui/components/calendar.slint:580
+#: ui/components/calendar.slint:584
 msgid "Synced provider event"
 msgstr "同期済みのプロバイダー予定"
 
-#: ui/components/calendar.slint:632
+#: ui/components/calendar.slint:637
 msgid "Confirmed"
 msgstr "確定"
 
-#: ui/components/calendar.slint:633
+#: ui/components/calendar.slint:638
 msgid "Tentative"
 msgstr "仮"
 
-#: ui/components/calendar.slint:664 ui/components/calendar.slint:798
+#: ui/components/calendar.slint:669 ui/components/calendar.slint:803
 msgid "LOCAL"
 msgstr "ローカル"
 
-#: ui/components/calendar.slint:665 ui/components/calendar.slint:814
+#: ui/components/calendar.slint:670 ui/components/calendar.slint:819
 msgid "ALL DAY"
 msgstr "終日"
 
-#: ui/components/calendar.slint:748
+#: ui/components/calendar.slint:753
 msgid "Hide calendars"
 msgstr "カレンダーを非表示"
 
-#: ui/components/calendar.slint:754
+#: ui/components/calendar.slint:759
 msgid "Previous period"
 msgstr "前の期間"
 
-#: ui/components/calendar.slint:755
+#: ui/components/calendar.slint:760
 msgid "Next period"
 msgstr "次の期間"
 
-#: ui/components/calendar.slint:757
+#: ui/components/calendar.slint:762
 msgid "Week"
 msgstr "週"
 
-#: ui/components/calendar.slint:757 ui/components/calendar.slint:1026
+#: ui/components/calendar.slint:762 ui/components/calendar.slint:1031
 msgid "Month"
 msgstr "月"
 
-#: ui/components/calendar.slint:757 ui/components/calendar.slint:1026
+#: ui/components/calendar.slint:762 ui/components/calendar.slint:1031
 msgid "Agenda"
 msgstr "予定一覧"
 
-#: ui/components/calendar.slint:776 ui/components/calendar.slint:1043
+#: ui/components/calendar.slint:781 ui/components/calendar.slint:1048
 msgid "Local time · {}"
 msgstr "現地時刻・{}"
 
-#: ui/components/calendar.slint:1102
+#: ui/components/calendar.slint:1107
 msgid "Agenda · {}"
 msgstr "予定一覧・{}"
 
-#: ui/components/calendar.slint:1139
+#: ui/components/calendar.slint:1144
 msgid "No events for this date"
 msgstr "この日の予定はありません"
 
-#: ui/components/calendar.slint:1296
+#. One event of a repeating series goes alone, or with all the others.
+#: ui/components/calendar.slint:1303
+#, fuzzy
+#| msgid "Delete this event?"
+msgid "Delete a repeating event?"
+msgstr "この予定を削除しますか？"
+
+#. One event of a repeating series goes alone, or with all the others.
+#: ui/components/calendar.slint:1303
 msgid "Delete this event?"
 msgstr "この予定を削除しますか？"
 
-#: ui/components/calendar.slint:1297
+#: ui/components/calendar.slint:1305
+#, fuzzy
+#| msgid "Answer for only this event, or for every event in the series?"
+msgid "Delete only this event, or every event in the series?"
+msgstr ""
+"この予定のみに回答しますか、それともシリーズのすべての予定に回答しますか？"
+
+#: ui/components/calendar.slint:1306
 msgid "This event will be removed from your calendar."
 msgstr "この予定はカレンダーから削除されます。"
 
-#: ui/components/calendar.slint:1299
+#: ui/components/calendar.slint:1308
+#, fuzzy
+#| msgid "Delete this event?"
+msgid "Delete this event"
+msgstr "この予定を削除しますか？"
+
+#: ui/components/calendar.slint:1308
 msgid "Delete event"
 msgstr "予定を削除"
 
-#: ui/components/calendar.slint:1300
+#: ui/components/calendar.slint:1309
+#, fuzzy
+#| msgid "Delete event"
+msgid "Delete all events"
+msgstr "予定を削除"
+
+#: ui/components/calendar.slint:1310
 msgid "Keep event"
 msgstr "予定を残す"
 
@@ -5339,18 +5367,18 @@ msgstr "メールと添付ファイルが作成画面から削除されます。
 msgid "Keep"
 msgstr "破棄しない"
 
-#: ui/components/composer-fields.slint:14 ui/views/mail-reading-pane.slint:535
-#: ui/views/mail-reading-pane.slint:2385
+#: ui/components/composer-fields.slint:14 ui/views/mail-reading-pane.slint:591
+#: ui/views/mail-reading-pane.slint:2447
 msgid "Reply"
 msgstr "返信"
 
-#: ui/components/composer-fields.slint:15 ui/views/mail-reading-pane.slint:536
-#: ui/views/mail-reading-pane.slint:2393
+#: ui/components/composer-fields.slint:15 ui/views/mail-reading-pane.slint:592
+#: ui/views/mail-reading-pane.slint:2455
 msgid "Reply all"
 msgstr "全員に返信"
 
-#: ui/components/composer-fields.slint:16 ui/views/mail-reading-pane.slint:537
-#: ui/views/mail-reading-pane.slint:2401
+#: ui/components/composer-fields.slint:16 ui/views/mail-reading-pane.slint:593
+#: ui/views/mail-reading-pane.slint:2463
 msgid "Forward"
 msgstr "転送"
 
@@ -5358,7 +5386,7 @@ msgstr "転送"
 msgid "Edit draft"
 msgstr "下書きを編集"
 
-#: ui/components/composer-fields.slint:18 ui/views/mail-reading-pane.slint:539
+#: ui/components/composer-fields.slint:18 ui/views/mail-reading-pane.slint:595
 msgid "Edit as new"
 msgstr "新しいメールとして編集"
 
@@ -5384,7 +5412,7 @@ msgstr "新しいウィンドウで開く"
 msgid "No signature"
 msgstr "署名なし"
 
-#: ui/components/composer-fields.slint:201 ui/views/mail-reading-pane.slint:421
+#: ui/components/composer-fields.slint:201 ui/views/mail-reading-pane.slint:263
 msgid "From"
 msgstr "差出人"
 
@@ -5404,7 +5432,7 @@ msgstr "OpenPGP：デジタル署名あり・暗号化なし"
 msgid "Choose another address…"
 msgstr "別のアドレスを選択…"
 
-#: ui/components/composer-fields.slint:743 ui/views/mail-reading-pane.slint:427
+#: ui/components/composer-fields.slint:743 ui/views/mail-reading-pane.slint:269
 msgid "To"
 msgstr "宛先"
 
@@ -5437,28 +5465,28 @@ msgstr "件名を入力"
 msgid "Confirm"
 msgstr "確認"
 
-#: ui/components/controls.slint:145 ui/dialogs/settings-dialog.slint:1700
+#: ui/components/controls.slint:151 ui/dialogs/settings-dialog.slint:1700
 msgid "On"
 msgstr "オン"
 
-#: ui/components/controls.slint:145 ui/dialogs/settings-dialog.slint:837
+#: ui/components/controls.slint:151 ui/dialogs/settings-dialog.slint:837
 #: ui/dialogs/settings-dialog.slint:1700
 msgid "Off"
 msgstr "オフ"
 
-#: ui/components/controls.slint:198 ui/views/mail-list-pane.slint:960
+#: ui/components/controls.slint:204 ui/views/mail-list-pane.slint:960
 msgid "Clear selection"
 msgstr "選択を解除"
 
-#: ui/components/controls.slint:198
+#: ui/components/controls.slint:204
 msgid "Select"
 msgstr "選択"
 
-#: ui/components/controls.slint:710
+#: ui/components/controls.slint:716
 msgid "Hide password"
 msgstr "パスワードを非表示にする"
 
-#: ui/components/controls.slint:710
+#: ui/components/controls.slint:716
 msgid "Show password"
 msgstr "パスワードを表示する"
 
@@ -6188,7 +6216,7 @@ msgstr "最終的な localhost アドレス"
 msgid "Finish sign-in"
 msgstr "サインインを完了"
 
-#: ui/components/popup-menu.slint:480 ui/components/tab-overview.slint:263
+#: ui/components/popup-menu.slint:481 ui/components/tab-overview.slint:263
 #: ui/views/files-view.slint:431
 msgid "Back"
 msgstr "戻る"
@@ -6404,17 +6432,17 @@ msgid "Add label"
 msgstr "ラベルを付ける"
 
 #: ui/components/rule-editor.slint:70 ui/components/rule-editor.slint:80
-#: ui/views/mail-list-pane.slint:1873 ui/views/mail-reading-pane.slint:1094
+#: ui/views/mail-list-pane.slint:1873 ui/views/mail-reading-pane.slint:1150
 msgid "Star message"
 msgstr "スターを付ける"
 
 #: ui/components/rule-editor.slint:72 ui/components/rule-editor.slint:82
-#: ui/views/mail-list-pane.slint:1000 ui/views/mail-reading-pane.slint:562
+#: ui/views/mail-list-pane.slint:1000 ui/views/mail-reading-pane.slint:618
 msgid "Move to trash"
 msgstr "ゴミ箱に移動"
 
 #: ui/components/rule-editor.slint:73 ui/components/rule-editor.slint:83
-#: ui/views/mail-list-pane.slint:991 ui/views/mail-reading-pane.slint:559
+#: ui/views/mail-list-pane.slint:991 ui/views/mail-reading-pane.slint:615
 msgid "Move to spam"
 msgstr "迷惑メールに分類"
 
@@ -8023,137 +8051,152 @@ msgstr "この予定"
 msgid "All events"
 msgstr "すべての予定"
 
-#: ui/dialogs/calendar-details-dialog.slint:406
+#: ui/dialogs/calendar-details-dialog.slint:408
 msgid "Close calendar details"
 msgstr "カレンダーの詳細を閉じる"
 
-#: ui/dialogs/calendar-details-dialog.slint:412
+#: ui/dialogs/calendar-details-dialog.slint:414
 msgid "Calendar details"
 msgstr "カレンダーの詳細"
 
-#: ui/dialogs/calendar-details-dialog.slint:412
+#: ui/dialogs/calendar-details-dialog.slint:414
 msgid "Event details"
 msgstr "予定の詳細"
 
-#: ui/dialogs/calendar-details-dialog.slint:473
+#: ui/dialogs/calendar-details-dialog.slint:475
 msgid "Gmail"
 msgstr "Gmail"
 
-#: ui/dialogs/calendar-details-dialog.slint:474
+#: ui/dialogs/calendar-details-dialog.slint:476
 msgid "Outlook"
 msgstr "Outlook"
 
-#: ui/dialogs/calendar-details-dialog.slint:475
+#: ui/dialogs/calendar-details-dialog.slint:477
 msgid "Local"
 msgstr "ローカル"
 
-#: ui/dialogs/calendar-details-dialog.slint:475
+#: ui/dialogs/calendar-details-dialog.slint:477
 msgid "CalDAV"
 msgstr "CalDAV"
 
-#: ui/dialogs/calendar-details-dialog.slint:500
+#: ui/dialogs/calendar-details-dialog.slint:502
 msgid "WHEN"
 msgstr "日時"
 
-#: ui/dialogs/calendar-details-dialog.slint:516
+#: ui/dialogs/calendar-details-dialog.slint:518
 msgid "CALENDAR"
 msgstr "カレンダー"
 
-#: ui/dialogs/calendar-details-dialog.slint:517
+#: ui/dialogs/calendar-details-dialog.slint:519
 msgid "ACCOUNT"
 msgstr "アカウント"
 
-#: ui/dialogs/calendar-details-dialog.slint:518
+#: ui/dialogs/calendar-details-dialog.slint:520
 msgid "LOCATION"
 msgstr "場所"
 
-#: ui/dialogs/calendar-details-dialog.slint:519
+#: ui/dialogs/calendar-details-dialog.slint:521
 msgid "LINK"
 msgstr "リンク"
 
-#: ui/dialogs/calendar-details-dialog.slint:520
+#: ui/dialogs/calendar-details-dialog.slint:522
 msgid "ORGANIZER"
 msgstr "主催者"
 
-#: ui/dialogs/calendar-details-dialog.slint:521
+#: ui/dialogs/calendar-details-dialog.slint:523
 msgid "ACCESS"
 msgstr "アクセス"
 
-#: ui/dialogs/calendar-details-dialog.slint:522
+#: ui/dialogs/calendar-details-dialog.slint:524
 msgid "SYNC"
 msgstr "同期"
 
-#: ui/dialogs/calendar-details-dialog.slint:523
+#: ui/dialogs/calendar-details-dialog.slint:525
 msgid "STATUS"
 msgstr "ステータス"
 
-#: ui/dialogs/calendar-details-dialog.slint:533
+#: ui/dialogs/calendar-details-dialog.slint:535
 msgid "RECURRENCE"
 msgstr "繰り返し"
 
-#: ui/dialogs/calendar-details-dialog.slint:534
+#: ui/dialogs/calendar-details-dialog.slint:536
 msgid "ATTENDEES"
 msgstr "参加者"
 
-#: ui/dialogs/calendar-details-dialog.slint:535
+#: ui/dialogs/calendar-details-dialog.slint:537
 msgid "DESCRIPTION"
 msgstr "説明"
 
-#: ui/dialogs/calendar-event-dialog.slint:39
+#: ui/dialogs/calendar-event-dialog.slint:54
 msgid "Edit calendar event"
 msgstr "カレンダーの予定を編集"
 
-#: ui/dialogs/calendar-event-dialog.slint:39
+#: ui/dialogs/calendar-event-dialog.slint:54
 msgid "New calendar event"
 msgstr "新しいカレンダーの予定"
 
-#: ui/dialogs/calendar-event-dialog.slint:51
+#: ui/dialogs/calendar-event-dialog.slint:66
 msgid "Edit event"
 msgstr "予定を編集"
 
-#: ui/dialogs/calendar-event-dialog.slint:52
+#: ui/dialogs/calendar-event-dialog.slint:67
 msgid "TITLE"
 msgstr "タイトル"
 
-#: ui/dialogs/calendar-event-dialog.slint:53
+#: ui/dialogs/calendar-event-dialog.slint:68
 msgid "Event title"
 msgstr "予定のタイトル"
 
-#: ui/dialogs/calendar-event-dialog.slint:54
+#: ui/dialogs/calendar-event-dialog.slint:69
 msgid "DATE"
 msgstr "日付"
 
-#: ui/dialogs/calendar-event-dialog.slint:55
+#: ui/dialogs/calendar-event-dialog.slint:70
 msgid "START TIME"
 msgstr "開始時刻"
 
-#: ui/dialogs/calendar-event-dialog.slint:58
+#: ui/dialogs/calendar-event-dialog.slint:73
 msgid "DURATION (MINUTES)"
 msgstr "長さ（分）"
 
-#: ui/dialogs/calendar-event-dialog.slint:59
+#: ui/dialogs/calendar-event-dialog.slint:74
 msgid "60"
 msgstr "60"
 
-#: ui/dialogs/calendar-event-dialog.slint:77
+#: ui/dialogs/calendar-event-dialog.slint:92
 msgid "Blue calendar"
 msgstr "青いカレンダー"
 
-#: ui/dialogs/calendar-event-dialog.slint:77
+#: ui/dialogs/calendar-event-dialog.slint:92
 msgid "Purple calendar"
 msgstr "紫のカレンダー"
 
-#: ui/dialogs/calendar-event-dialog.slint:77
+#: ui/dialogs/calendar-event-dialog.slint:92
 msgid "Orange calendar"
 msgstr "オレンジのカレンダー"
 
-#: ui/dialogs/calendar-event-dialog.slint:77
+#: ui/dialogs/calendar-event-dialog.slint:92
 msgid "Green calendar"
 msgstr "緑のカレンダー"
 
-#: ui/dialogs/calendar-event-dialog.slint:91
+#: ui/dialogs/calendar-event-dialog.slint:106
 msgid "Create"
 msgstr "作成"
+
+#: ui/dialogs/calendar-event-dialog.slint:124
+msgid "Save a repeating event?"
+msgstr ""
+
+#: ui/dialogs/calendar-event-dialog.slint:125
+#, fuzzy
+#| msgid "Answer for only this event, or for every event in the series?"
+msgid "Change only this event, or every event in the series?"
+msgstr ""
+"この予定のみに回答しますか、それともシリーズのすべての予定に回答しますか？"
+
+#: ui/dialogs/calendar-event-dialog.slint:126
+msgid "Events changed on their own keep those changes."
+msgstr ""
 
 #: ui/dialogs/compose-dialog.slint:118 ui/dialogs/compose-dialog.slint:160
 #, fuzzy
@@ -8274,7 +8317,7 @@ msgstr "「{}」内"
 msgid "Location"
 msgstr "通知"
 
-#: ui/dialogs/folder-dialog.slint:188 ui/views/mail-reading-pane.slint:2584
+#: ui/dialogs/folder-dialog.slint:188 ui/views/mail-reading-pane.slint:2646
 msgid "Create label"
 msgstr "ラベルを作成"
 
@@ -9060,7 +9103,7 @@ msgid "Save settings"
 msgstr "設定を保存"
 
 #: ui/dialogs/rendering-info-dialog.slint:30
-#: ui/views/mail-reading-pane.slint:2489
+#: ui/views/mail-reading-pane.slint:2551
 msgid "About email rendering"
 msgstr "メールのレンダリングについて"
 
@@ -9146,8 +9189,8 @@ msgstr "ストレージの使用量を計算できませんでした。もう一
 msgid "Open Storage to calculate local usage."
 msgstr "ローカルの使用量を計算するには、「ストレージ」を開いてください。"
 
-#: ui/dialogs/settings-dialog.slint:264 ui/views/mail-reading-pane.slint:1651
-#: ui/views/mail-reading-pane.slint:2158
+#: ui/dialogs/settings-dialog.slint:264 ui/views/mail-reading-pane.slint:1707
+#: ui/views/mail-reading-pane.slint:2220
 msgid "Attachments"
 msgstr "添付ファイル"
 
@@ -9274,7 +9317,7 @@ msgctxt "message view"
 msgid "Original"
 msgstr "元の表示"
 
-#: ui/dialogs/settings-dialog.slint:818 ui/views/mail-reading-pane.slint:1666
+#: ui/dialogs/settings-dialog.slint:818 ui/views/mail-reading-pane.slint:1722
 msgid "Reader mode"
 msgstr "リーダーモード"
 
@@ -10543,7 +10586,8 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint:2706
 msgid "The rules Flectar Mail put on the server for {} were changed elsewhere."
-msgstr "Flectar Mail が {} のためにサーバーに置いたルールが他所で変更されました。"
+msgstr ""
+"Flectar Mail が {} のためにサーバーに置いたルールが他所で変更されました。"
 
 #: ui/dialogs/settings-dialog.slint:2707
 msgid ""
@@ -10561,10 +10605,10 @@ msgid ""
 "after them. Flectar Mail can run its rules on Outlook too, so they work "
 "while it's closed, but Outlook would then run them on that mail as well."
 msgstr ""
-"{} 用にご自身で作成した Outlook ルールが、後続のルールを停止せずに一部の"
-"メールを移動しています。Flectar Mail のルールも Outlook 上で実行すれば閉じて"
-"いても機能しますが、その場合 Outlook はそれらのメールにもご自身のルールを適用"
-"します。"
+"{} 用にご自身で作成した Outlook ルールが、後続のルールを停止せずに一部のメー"
+"ルを移動しています。Flectar Mail のルールも Outlook 上で実行すれば閉じていて"
+"も機能しますが、その場合 Outlook はそれらのメールにもご自身のルールを適用しま"
+"す。"
 
 #: ui/dialogs/settings-dialog.slint:2709
 msgid "The rules couldn't go to the server for {}. {}"
@@ -11299,7 +11343,7 @@ msgstr "メール一覧と本文の操作先を切り替え"
 msgid "Reading"
 msgstr "メールの閲覧"
 
-#: ui/dialogs/settings-dialog.slint:4177 ui/views/mail-reading-pane.slint:1664
+#: ui/dialogs/settings-dialog.slint:4177 ui/views/mail-reading-pane.slint:1720
 msgid "Find in message"
 msgstr "メール内を検索"
 
@@ -11307,7 +11351,7 @@ msgstr "メール内を検索"
 msgid "Reset zoom"
 msgstr "拡大率をリセット"
 
-#: ui/dialogs/settings-dialog.slint:4181 ui/views/mail-reading-pane.slint:2076
+#: ui/dialogs/settings-dialog.slint:4181 ui/views/mail-reading-pane.slint:2138
 msgid "Caret browsing"
 msgstr "カーソルを使って本文を操作"
 
@@ -11719,7 +11763,7 @@ msgstr "プロファイル名"
 msgid "Personal or Work"
 msgstr "個人用や仕事用"
 
-#: ui/dialogs/settings-dialog.slint:5284 ui/views/mail-reading-pane.slint:2606
+#: ui/dialogs/settings-dialog.slint:5284 ui/views/mail-reading-pane.slint:2668
 msgid "Color"
 msgstr "色"
 
@@ -12705,7 +12749,7 @@ msgstr "{} から翻訳しました。"
 msgid "Translated into {}."
 msgstr "{} に翻訳しました。"
 
-#: ui/translation.slint:155 ui/views/mail-reading-pane.slint:550
+#: ui/translation.slint:155 ui/views/mail-reading-pane.slint:606
 msgid "Show original"
 msgstr "原文を表示"
 
@@ -13629,7 +13673,7 @@ msgid "Delete selected permanently"
 msgstr "選択したメールを完全に削除"
 
 #: ui/views/mail-list-pane.slint:1013 ui/views/mail-list-pane.slint:1019
-#: ui/views/mail-reading-pane.slint:1344
+#: ui/views/mail-reading-pane.slint:1400
 msgid "More message actions"
 msgstr "その他のメール操作"
 
@@ -13649,7 +13693,7 @@ msgstr "フォルダーに移動…"
 msgid "Copy to…"
 msgstr "フォルダーにコピー…"
 
-#: ui/views/mail-list-pane.slint:1024 ui/views/mail-reading-pane.slint:538
+#: ui/views/mail-list-pane.slint:1024 ui/views/mail-reading-pane.slint:594
 msgid "Forward as attachment"
 msgstr "添付ファイルとして転送"
 
@@ -13662,12 +13706,12 @@ msgid "Snooze…"
 msgstr "スヌーズ…"
 
 #: ui/views/mail-list-pane.slint:1027 ui/views/mail-list-pane.slint:1876
-#: ui/views/mail-reading-pane.slint:1105
+#: ui/views/mail-reading-pane.slint:1161
 msgid "Mark as unread"
 msgstr "未読にする"
 
 #: ui/views/mail-list-pane.slint:1029 ui/views/mail-list-pane.slint:1873
-#: ui/views/mail-reading-pane.slint:1094
+#: ui/views/mail-reading-pane.slint:1150
 msgid "Remove star"
 msgstr "スターを外す"
 
@@ -13687,7 +13731,7 @@ msgstr "確認コード {}"
 msgid "Replied"
 msgstr "返信済み"
 
-#: ui/views/mail-list-pane.slint:1199 ui/views/mail-reading-pane.slint:511
+#: ui/views/mail-list-pane.slint:1199 ui/views/mail-reading-pane.slint:567
 msgid "No reply yet"
 msgstr "まだ返信はありません"
 
@@ -13727,7 +13771,7 @@ msgstr "このデバイス上に一致するメールはありません。"
 msgid "Open in new window"
 msgstr "新しいウィンドウで開く"
 
-#: ui/views/mail-list-pane.slint:1886 ui/views/mail-reading-pane.slint:562
+#: ui/views/mail-list-pane.slint:1886 ui/views/mail-reading-pane.slint:618
 msgid "Delete permanently…"
 msgstr "完全に削除…"
 
@@ -13735,345 +13779,345 @@ msgstr "完全に削除…"
 msgid "Rendering message…"
 msgstr "メールを描画しています…"
 
-#: ui/views/mail-reading-pane.slint:255
+#: ui/views/mail-reading-pane.slint:347
 msgid "Message from {}"
 msgstr "{}からのメール"
 
-#: ui/views/mail-reading-pane.slint:255 ui/views/mail-reading-pane.slint:291
+#: ui/views/mail-reading-pane.slint:347 ui/views/mail-reading-pane.slint:383
 msgid "You"
 msgstr "自分"
 
-#: ui/views/mail-reading-pane.slint:257
+#: ui/views/mail-reading-pane.slint:349
 msgid "Show who it was sent to"
 msgstr "送信先を表示"
 
-#: ui/views/mail-reading-pane.slint:307
+#: ui/views/mail-reading-pane.slint:399
 msgid "Verified brand with BIMI authority evidence"
 msgstr "BIMI の権利証拠付きの確認済みブランド"
 
-#: ui/views/mail-reading-pane.slint:309
+#: ui/views/mail-reading-pane.slint:401
 msgid "BIMI-authenticated sender"
 msgstr "BIMI で認証された差出人"
 
-#: ui/views/mail-reading-pane.slint:311
+#: ui/views/mail-reading-pane.slint:403
 msgid "Sender authenticated by Microsoft"
 msgstr "Microsoft によって認証された差出人"
 
-#: ui/views/mail-reading-pane.slint:312
+#: ui/views/mail-reading-pane.slint:404
 msgid "Sender domain authenticated with DMARC and DKIM"
 msgstr "差出人のドメインは DMARC と DKIM で認証済み"
 
-#: ui/views/mail-reading-pane.slint:335
+#: ui/views/mail-reading-pane.slint:427
 msgid "to {}"
 msgstr "{} 宛"
 
-#: ui/views/mail-reading-pane.slint:380
+#: ui/views/mail-reading-pane.slint:472
 msgid "Copy email address"
 msgstr "メールアドレスをコピー"
 
-#: ui/views/mail-reading-pane.slint:381
+#: ui/views/mail-reading-pane.slint:473
 msgid "Copy name and email address"
 msgstr "名前とメールアドレスをコピー"
 
-#: ui/views/mail-reading-pane.slint:395
+#: ui/views/mail-reading-pane.slint:487
 msgid "Close message"
 msgstr "メールを閉じる"
 
-#: ui/views/mail-reading-pane.slint:505
+#: ui/views/mail-reading-pane.slint:561
 msgid "May have gone out. Check Sent first."
 msgstr "送信された可能性があります。先に送信済みを確認してください。"
 
-#: ui/views/mail-reading-pane.slint:507
+#: ui/views/mail-reading-pane.slint:563
 msgid "Not sent: {}"
 msgstr "未送信：{}"
 
-#: ui/views/mail-reading-pane.slint:508
+#: ui/views/mail-reading-pane.slint:564
 msgid "Sends {}"
 msgstr "{} に送信"
 
-#: ui/views/mail-reading-pane.slint:516
+#: ui/views/mail-reading-pane.slint:572
 msgid "Reminds you {}"
 msgstr "{} に通知します"
 
-#: ui/views/mail-reading-pane.slint:534 ui/views/mail-reading-pane.slint:2409
+#: ui/views/mail-reading-pane.slint:590 ui/views/mail-reading-pane.slint:2471
 msgid "Continue editing"
 msgstr "編集を続ける"
 
-#: ui/views/mail-reading-pane.slint:541 ui/views/mail-reading-pane.slint:1144
+#: ui/views/mail-reading-pane.slint:597 ui/views/mail-reading-pane.slint:1200
 msgid "Manage labels"
 msgstr "ラベルを管理"
 
-#: ui/views/mail-reading-pane.slint:542
+#: ui/views/mail-reading-pane.slint:598
 msgid "Decrypt / verify OpenPGP"
 msgstr "OpenPGP を復号 / 検証"
 
-#: ui/views/mail-reading-pane.slint:543
+#: ui/views/mail-reading-pane.slint:599
 msgid "Print message"
 msgstr "メールを印刷"
 
-#: ui/views/mail-reading-pane.slint:544 ui/views/mail-reading-pane.slint:2482
+#: ui/views/mail-reading-pane.slint:600 ui/views/mail-reading-pane.slint:2544
 msgid "Open in browser"
 msgstr "ブラウザーで開く"
 
-#: ui/views/mail-reading-pane.slint:546
+#: ui/views/mail-reading-pane.slint:602
 msgid "Show rendered message"
 msgstr "レンダリングされたメールを表示"
 
-#: ui/views/mail-reading-pane.slint:546
+#: ui/views/mail-reading-pane.slint:602
 msgid "Show HTML source"
 msgstr "HTML ソースを表示"
 
-#: ui/views/mail-reading-pane.slint:547
+#: ui/views/mail-reading-pane.slint:603
 msgid "Show message source"
 msgstr "メールのソースを表示"
 
-#: ui/views/mail-reading-pane.slint:548
+#: ui/views/mail-reading-pane.slint:604
 msgid "Show formatted message"
 msgstr "書式付きメールを表示"
 
-#: ui/views/mail-reading-pane.slint:548
+#: ui/views/mail-reading-pane.slint:604
 msgid "View plain text"
 msgstr "プレーンテキストを表示"
 
-#: ui/views/mail-reading-pane.slint:549 ui/views/mail-reading-pane.slint:1665
+#: ui/views/mail-reading-pane.slint:605 ui/views/mail-reading-pane.slint:1721
 msgid "Use message appearance"
 msgstr "メールの表示設定を使用"
 
-#: ui/views/mail-reading-pane.slint:549 ui/views/mail-reading-pane.slint:1665
+#: ui/views/mail-reading-pane.slint:605 ui/views/mail-reading-pane.slint:1721
 msgid "Show original colors"
 msgstr "元の色を表示"
 
-#: ui/views/mail-reading-pane.slint:550
+#: ui/views/mail-reading-pane.slint:606
 msgid "Translate message"
 msgstr "メールを翻訳"
 
-#: ui/views/mail-reading-pane.slint:551
+#: ui/views/mail-reading-pane.slint:607
 msgid "Summarize conversation"
 msgstr "スレッドを要約"
 
-#: ui/views/mail-reading-pane.slint:555
+#: ui/views/mail-reading-pane.slint:611
 msgid "Change reminder…"
 msgstr "リマインダーを変更…"
 
-#: ui/views/mail-reading-pane.slint:555
+#: ui/views/mail-reading-pane.slint:611
 msgid "Remind me if no reply…"
 msgstr "返信がない場合に通知…"
 
-#: ui/views/mail-reading-pane.slint:558
+#: ui/views/mail-reading-pane.slint:614
 msgid "Unsubscribe…"
 msgstr "配信停止…"
 
-#: ui/views/mail-reading-pane.slint:560
+#: ui/views/mail-reading-pane.slint:616
 msgid "Unblock sender"
 msgstr "差出人のブロックを解除"
 
-#: ui/views/mail-reading-pane.slint:560
+#: ui/views/mail-reading-pane.slint:616
 msgid "Block sender…"
 msgstr "差出人をブロック…"
 
-#: ui/views/mail-reading-pane.slint:561
+#: ui/views/mail-reading-pane.slint:617
 msgid "Create rule…"
 msgstr "ルールを作成…"
 
-#: ui/views/mail-reading-pane.slint:1023
+#: ui/views/mail-reading-pane.slint:1079
 msgid "Close conversation"
 msgstr "スレッドを閉じる"
 
-#: ui/views/mail-reading-pane.slint:1033
+#: ui/views/mail-reading-pane.slint:1089
 msgid "Previous conversation"
 msgstr "前のスレッド"
 
-#: ui/views/mail-reading-pane.slint:1043
+#: ui/views/mail-reading-pane.slint:1099
 msgid "Next conversation"
 msgstr "次のスレッド"
 
-#: ui/views/mail-reading-pane.slint:1084
+#: ui/views/mail-reading-pane.slint:1140
 msgid "Archive message"
 msgstr "メールをアーカイブ"
 
-#: ui/views/mail-reading-pane.slint:1187
+#: ui/views/mail-reading-pane.slint:1243
 msgid "Search labels"
 msgstr "ラベルを検索"
 
-#: ui/views/mail-reading-pane.slint:1204
+#: ui/views/mail-reading-pane.slint:1260
 msgid "Available labels"
 msgstr "利用可能なラベル"
 
-#: ui/views/mail-reading-pane.slint:1243
+#: ui/views/mail-reading-pane.slint:1299
 msgid "Smart category"
 msgstr "スマートカテゴリ"
 
-#: ui/views/mail-reading-pane.slint:1284 ui/views/mail-reading-pane.slint:2584
+#: ui/views/mail-reading-pane.slint:1340 ui/views/mail-reading-pane.slint:2646
 msgid "Edit label"
 msgstr "ラベルを編集"
 
-#: ui/views/mail-reading-pane.slint:1303
+#: ui/views/mail-reading-pane.slint:1359
 msgid "No matching labels"
 msgstr "一致するラベルはありません"
 
-#: ui/views/mail-reading-pane.slint:1315
+#: ui/views/mail-reading-pane.slint:1371
 msgid "Create label…"
 msgstr "ラベルを作成…"
 
-#: ui/views/mail-reading-pane.slint:1666
+#: ui/views/mail-reading-pane.slint:1722
 msgid "Show original layout"
 msgstr "元のレイアウトを表示"
 
-#: ui/views/mail-reading-pane.slint:1673
+#: ui/views/mail-reading-pane.slint:1729
 msgid "Previous match"
 msgstr "前の一致"
 
-#: ui/views/mail-reading-pane.slint:1674
+#: ui/views/mail-reading-pane.slint:1730
 msgid "Next match"
 msgstr "次の一致"
 
-#: ui/views/mail-reading-pane.slint:1675
+#: ui/views/mail-reading-pane.slint:1731
 msgid "Close find"
 msgstr "検索を閉じる"
 
-#: ui/views/mail-reading-pane.slint:1711
+#: ui/views/mail-reading-pane.slint:1767
 msgid "Some images could not be loaded."
 msgstr "一部の画像を読み込めませんでした。"
 
-#: ui/views/mail-reading-pane.slint:1712 ui/views/mail-reading-pane.slint:2078
+#: ui/views/mail-reading-pane.slint:1768 ui/views/mail-reading-pane.slint:2140
 msgid "Retry images"
 msgstr "画像を再読み込み"
 
-#: ui/views/mail-reading-pane.slint:1717
+#: ui/views/mail-reading-pane.slint:1773
 msgid "Reload message"
 msgstr "メールを再読み込み"
 
-#: ui/views/mail-reading-pane.slint:1776
+#: ui/views/mail-reading-pane.slint:1832
 msgid "Remote images were blocked to protect your privacy."
 msgstr "プライバシー保護のため、リモート画像をブロックしました。"
 
-#: ui/views/mail-reading-pane.slint:1785
+#: ui/views/mail-reading-pane.slint:1841
 msgid "Load images"
 msgstr "画像を読み込む"
 
-#: ui/views/mail-reading-pane.slint:1817
+#: ui/views/mail-reading-pane.slint:1873
 msgid "Loading image…"
 msgstr "画像を読み込んでいます…"
 
-#: ui/views/mail-reading-pane.slint:1817
+#: ui/views/mail-reading-pane.slint:1873
 msgid "Blocked image"
 msgstr "ブロックされた画像"
 
-#: ui/views/mail-reading-pane.slint:1817
+#: ui/views/mail-reading-pane.slint:1873
 msgid "Image exceeds limits"
 msgstr "画像が上限を超えています"
 
-#: ui/views/mail-reading-pane.slint:1817
+#: ui/views/mail-reading-pane.slint:1873
 msgid "Image unavailable"
 msgstr "画像を利用できません"
 
-#: ui/views/mail-reading-pane.slint:1965
+#: ui/views/mail-reading-pane.slint:2021
 msgid "Show rendered email"
 msgstr "レンダリングされたメールを表示"
 
-#: ui/views/mail-reading-pane.slint:1988
+#: ui/views/mail-reading-pane.slint:2047
 msgid "Copy this HTML into your GitHub rendering issue."
 msgstr ""
 "この HTML をコピーして、GitHub のレンダリング issue に貼り付けてください。"
 
-#: ui/views/mail-reading-pane.slint:2005 ui/views/mail-reading-pane.slint:2050
+#: ui/views/mail-reading-pane.slint:2064 ui/views/mail-reading-pane.slint:2111
 msgid "Show email"
 msgstr "メールを表示"
 
-#: ui/views/mail-reading-pane.slint:2020
+#: ui/views/mail-reading-pane.slint:2081
 msgid "Reading the message source…"
 msgstr "メールのソースを読み取り中…"
 
-#: ui/views/mail-reading-pane.slint:2022
+#: ui/views/mail-reading-pane.slint:2083
 msgid "Only the start. Save it to see all of it."
 msgstr "先頭のみです。保存すると全体を確認できます。"
 
-#: ui/views/mail-reading-pane.slint:2023
+#: ui/views/mail-reading-pane.slint:2084
 msgid "The message as it arrived"
 msgstr "受信したままのメール"
 
-#: ui/views/mail-reading-pane.slint:2043
+#: ui/views/mail-reading-pane.slint:2104
 msgid "Save…"
 msgstr "保存…"
 
-#: ui/views/mail-reading-pane.slint:2069
+#: ui/views/mail-reading-pane.slint:2131
 msgid "Copy selected text"
 msgstr "選択したテキストをコピー"
 
-#: ui/views/mail-reading-pane.slint:2070
+#: ui/views/mail-reading-pane.slint:2132
 msgid "Copy formatted selection"
 msgstr "書式付きで選択範囲をコピー"
 
-#: ui/views/mail-reading-pane.slint:2071
+#: ui/views/mail-reading-pane.slint:2133
 msgid "Copy all email text"
 msgstr "メールの全文をコピー"
 
-#: ui/views/mail-reading-pane.slint:2072
+#: ui/views/mail-reading-pane.slint:2134
 msgid "Select all email text"
 msgstr "メールの全文を選択"
 
 #. The user's prompts on the selected text (#241).
-#: ui/views/mail-reading-pane.slint:2074
+#: ui/views/mail-reading-pane.slint:2136
 msgid "Ask AI"
 msgstr "AI に質問"
 
-#: ui/views/mail-reading-pane.slint:2075
+#: ui/views/mail-reading-pane.slint:2137
 msgid "Explain"
 msgstr "説明"
 
-#: ui/views/mail-reading-pane.slint:2123
+#: ui/views/mail-reading-pane.slint:2185
 msgid "Link: {}"
 msgstr "リンク：{}"
 
-#: ui/views/mail-reading-pane.slint:2334
+#: ui/views/mail-reading-pane.slint:2396
 msgid "Heading: {}"
 msgstr "見出し：{}"
 
-#: ui/views/mail-reading-pane.slint:2418
+#: ui/views/mail-reading-pane.slint:2480
 msgid "Send now"
 msgstr "今すぐ送信"
 
-#: ui/views/mail-reading-pane.slint:2425
+#: ui/views/mail-reading-pane.slint:2487
 msgid "Change time"
 msgstr "時刻を変更"
 
-#: ui/views/mail-reading-pane.slint:2433
+#: ui/views/mail-reading-pane.slint:2495
 msgid "Cancel send"
 msgstr "送信をキャンセル"
 
-#: ui/views/mail-reading-pane.slint:2450
+#: ui/views/mail-reading-pane.slint:2512
 msgid "Cancel reminder"
 msgstr "リマインダーをキャンセル"
 
-#: ui/views/mail-reading-pane.slint:2474
+#: ui/views/mail-reading-pane.slint:2536
 msgid "This message is from a mailing list."
 msgstr "このメールはメーリングリストからのものです。"
 
-#: ui/views/mail-reading-pane.slint:2548
+#: ui/views/mail-reading-pane.slint:2610
 msgid "No message selected"
 msgstr "メールが選択されていません"
 
-#: ui/views/mail-reading-pane.slint:2549
+#: ui/views/mail-reading-pane.slint:2611
 msgid "Choose an email to read it here."
 msgstr "メールを選択すると、ここで読めます。"
 
-#: ui/views/mail-reading-pane.slint:2593 ui/views/mail-reading-pane.slint:2598
+#: ui/views/mail-reading-pane.slint:2655 ui/views/mail-reading-pane.slint:2660
 msgid "Label name"
 msgstr "ラベル名"
 
-#: ui/views/mail-reading-pane.slint:2618
+#: ui/views/mail-reading-pane.slint:2680
 msgid "Pink"
 msgstr "ピンク"
 
-#: ui/views/mail-reading-pane.slint:2620
+#: ui/views/mail-reading-pane.slint:2682
 msgid "Amber"
 msgstr "アンバー"
 
-#: ui/views/mail-reading-pane.slint:2623
+#: ui/views/mail-reading-pane.slint:2685
 msgid "Slate"
 msgstr "スレート"
 
-#: ui/views/mail-reading-pane.slint:2628
+#: ui/views/mail-reading-pane.slint:2690
 msgid "Use across all accounts (local only)"
 msgstr "すべてのアカウントで使用（ローカルのみ）"
 
@@ -14154,6 +14198,9 @@ msgstr ""
 #: ui/window-chrome.slint:202 ui/window-chrome.slint:239
 msgid "Restore"
 msgstr "元に戻す"
+
+#~ msgid "Only events created in Flectar Mail can be edited."
+#~ msgstr "Flectar Mail で作成した予定のみ編集できます。"
 
 #~ msgid "Open meeting link"
 #~ msgstr "会議リンクを開く"
