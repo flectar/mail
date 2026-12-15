@@ -7684,12 +7684,14 @@ impl Core {
                         rusqlite::params![draft_id, att.file_path, att.filename, att.mime_type],
                     )?;
                 }
-                // `get_draft` gave the files that sync stored for the draft
-                // to the composer as attachments, thus the saved files replace
-                // them. If they stay, a draft without files gets them back
-                // when the app uploads or sends it.
+                // `get_draft` gave the parts that sync stored for the draft to
+                // the composer: the images that the HTML shows go in it as
+                // embedded data, and each other part is a file. Thus the saved
+                // HTML and files replace all of them. A part that stays is
+                // shown by no `cid:` link after the save, so it comes back as
+                // a file, also in a draft that has no files.
                 tx.execute(
-                    "DELETE FROM attachments WHERE message_id = ?1 AND is_inline = 0",
+                    "DELETE FROM attachments WHERE message_id = ?1",
                     rusqlite::params![draft_id],
                 )?;
                 tx.execute(
@@ -17198,7 +17200,7 @@ mod draft_staging_tests {
         };
         let id = core.save_draft(without_files.clone()).await.unwrap();
         // Sync stores the parts of the draft, as for a draft from another
-        // client: a file and an image that the text shows.
+        // client: a file, and an inline image that no `cid:` link shows.
         core.db
             .write(move |conn| {
                 conn.execute(
@@ -17232,7 +17234,7 @@ mod draft_staging_tests {
             })
             .await
             .unwrap();
-        assert_eq!(parts, ["logo.png"]);
+        assert!(parts.is_empty(), "{parts:?}");
     }
 
     #[tokio::test]
