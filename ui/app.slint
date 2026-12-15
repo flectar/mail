@@ -2126,6 +2126,9 @@ export component AppWindow inherits Window {
         if root.trash-delete-open { return "trash-delete"; }
         if root.send-trash-open { return "send-trash"; }
         if !root.compact-layout && !navigating { return ""; }
+        // The welcome screen, shown until there is mail, opens its account
+        // form over the welcome page.
+        if !root.has-mail && root.account_form_open { return "account-form"; }
         if TabsUi.overview-open { return "tab-overview"; }
         if root.compact-layout && ComposerUi.open { return "composer"; }
         if root.compact-layout && root.calendar-editor-shown { return "calendar-editor"; }
@@ -2165,6 +2168,10 @@ export component AppWindow inherits Window {
         } else if step == "send-trash" {
             root.send-trash-open = false;
             root.send_trash_cancelled();
+        } else if step == "account-form" {
+            // As the form's own Back button, which waits while the account
+            // connects.
+            if !root.account_setup_in_progress { root.account_form_open = false; }
         } else if step == "tab-overview" {
             TabsUi.overview-open = false;
         } else if step == "composer" {
@@ -3510,6 +3517,9 @@ export component AppWindow inherits Window {
         body-text: root.body-text;
         muted-text: root.muted-text;
         ui-border: root.border;
+        // Shared with Settings' account form, like the fields: a connected
+        // account closes it, and Back steps out of it.
+        account-form-open <=> root.account_form_open;
         account-email <=> root.account_email;
         account-password <=> root.account_password;
         account-protocol <=> root.account_protocol;
