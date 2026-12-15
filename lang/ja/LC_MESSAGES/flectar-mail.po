@@ -3,8 +3,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: 2026-12-07 18:00+0000\n"
-"Last-Translator: MoeShinX <lajimao520@gmail.com>\n"
+"PO-Revision-Date: 2026-12-08 05:16+0000\n"
+"Last-Translator: miyaji255 <84168445+miyaji255@users.noreply.github.com>\n"
 "Language-Team: Japanese <https://translate.flectar.com/projects/flectar-mail/"
 "mail/ja/>\n"
 "Language: ja\n"
@@ -1004,12 +1004,11 @@ msgstr "自動削除の設定を保存できませんでした：{}"
 
 #: ui/app.slint:387
 msgid "Allow Flectar Mail to change Outlook settings in your browser."
-msgstr ""
-"ブラウザで Flectar Mail が Outlook の設定を変更できるようにしてください。"
+msgstr "ブラウザーで、Flectar Mail による Outlook 設定の変更を許可してください。"
 
 #: ui/app.slint:388
 msgid "Could not run the rules on the server: {}"
-msgstr "サーバーでルールを実行できませんでした: {}"
+msgstr "サーバーでルールを実行できませんでした：{}"
 
 #: ui/app.slint:389
 msgid "Notification preferences are active for this session."
@@ -1250,7 +1249,7 @@ msgstr "作成ウィンドウの設定を保存しました。"
 
 #: ui/app.slint:442
 msgid "New message preference saved."
-msgstr "新規メッセージの設定を保存しました。"
+msgstr "新しいメールの設定を保存しました。"
 
 #: ui/app.slint:443
 msgid "Could not save notifications: {}"
@@ -1274,7 +1273,7 @@ msgstr "作成ウィンドウの設定を保存できませんでした：{}"
 
 #: ui/app.slint:448
 msgid "Could not save the new message preference: {}"
-msgstr "新規メッセージの設定を保存できませんでした: {}"
+msgstr "新しいメールの設定を保存できませんでした：{}"
 
 #: ui/app.slint:449
 msgid "Could not save the signature: {}"
@@ -1715,52 +1714,36 @@ msgid "Saving close behavior…"
 msgstr "閉じたときの動作を保存しています…"
 
 #: ui/app.slint:561
-#, fuzzy
-#| msgid "App icon updated for this session."
 msgid "Tray icon updated for this session."
-msgstr "アプリのアイコンをこのセッション用に更新しました。"
+msgstr "トレイアイコンをこのセッション用に更新しました。"
 
 #: ui/app.slint:562
-#, fuzzy
-#| msgid "Profile changes require local mail data."
 msgid "Startup changes require local mail data."
-msgstr "プロファイルの変更にはローカルのメールデータが必要です。"
+msgstr "起動設定の変更にはローカルのメールデータが必要です。"
 
 #: ui/app.slint:563
-#, fuzzy
-#| msgid "Flectar Mail will start when you sign in."
 msgid "Flectar Mail will show its icon in the system tray."
-msgstr "サインイン時に Flectar Mail が起動するようになりました。"
+msgstr "Flectar Mail のアイコンをシステムトレイに表示するようになりました。"
 
 #: ui/app.slint:564
-#, fuzzy
-#| msgid "Flectar Mail will no longer start when you sign in."
 msgid "Flectar Mail will no longer show its icon in the system tray."
-msgstr "サインイン時に Flectar Mail が起動しなくなりました。"
+msgstr "システムトレイに Flectar Mail のアイコンを表示しなくなりました。"
 
 #: ui/app.slint:565
-#, fuzzy
-#| msgid "Could not save sidebar icon preference: {}"
 msgid "Could not save tray icon preference: {}"
-msgstr "サイドバーのアイコン設定を保存できませんでした：{}"
+msgstr "トレイアイコンの設定を保存できませんでした：{}"
 
 #: ui/app.slint:566
-#, fuzzy
-#| msgid "Starts Flectar Mail in the system tray when you sign in."
 msgid "Flectar Mail will start in the system tray when you sign in."
-msgstr "サインイン時に Flectar Mail をシステムトレイで起動します。"
+msgstr "サインイン時に Flectar Mail がシステムトレイで起動するようになりました。"
 
 #: ui/app.slint:567
-#, fuzzy
-#| msgid "Starts Flectar Mail in the background when you sign in."
 msgid "Flectar Mail will start in the background when you sign in."
-msgstr "サインイン時に Flectar Mail をバックグラウンドで起動します。"
+msgstr "サインイン時に Flectar Mail がバックグラウンドで起動するようになりました。"
 
 #: ui/app.slint:568
-#, fuzzy
-#| msgid "Flectar Mail will start when you sign in."
 msgid "Flectar Mail will open its window when you sign in."
-msgstr "サインイン時に Flectar Mail が起動するようになりました。"
+msgstr "サインイン時に Flectar Mail のウィンドウを開くようになりました。"
 
 #: ui/app.slint:569
 msgid "Closing the window will now keep Flectar Mail in the tray."
@@ -2258,11 +2241,11 @@ msgstr "回答できませんでした：{}"
 
 #: ui/app.slint:711
 msgid "Could not load the event's reminders: {}"
-msgstr "予定のリマインダーを読み込めませんでした: {}"
+msgstr "予定のリマインダーを読み込めませんでした：{}"
 
 #: ui/app.slint:712
 msgid "Could not change the event's reminders: {}"
-msgstr "予定のリマインダーを変更できませんでした: {}"
+msgstr "予定のリマインダーを変更できませんでした：{}"
 
 #: ui/app.slint:713
 msgid "Could not remove the event: {}"
@@ -2738,16 +2721,16 @@ msgid ""
 "A scheduled message stays where it is until it's sent. Cancel send to move "
 "it."
 msgstr ""
-"予約送信されたメッセージは送信されるまでその場所に残ります。移動するには送信"
-"をキャンセルしてください。"
+"送信予約されたメールは送信されるまでその場に残ります。移動するには送信を"
+"キャンセルしてください。"
 
 #: ui/app.slint:842
 msgid "A message that is being sent can't be moved."
-msgstr "送信中のメッセージは移動できません。"
+msgstr "送信中のメールは移動できません。"
 
 #: ui/app.slint:843
 msgid "A message that is being sent can't be deleted."
-msgstr "送信中のメッセージは削除できません。"
+msgstr "送信中のメールは削除できません。"
 
 #: ui/app.slint:844
 msgid "Choose a reminder after the time the message goes out."
@@ -3699,13 +3682,13 @@ msgstr "完全に削除"
 
 #: ui/app.slint:3084
 msgid "Move to Trash?"
-msgstr "ごみ箱に移動しますか?"
+msgstr "ゴミ箱に移動しますか？"
 
 #: ui/app.slint:3087
 msgid "This message is scheduled to send. Moving it to Trash cancels the send."
 msgstr ""
-"このメッセージは予約送信されています。ごみ箱に移動すると送信がキャンセルされ"
-"ます。"
+"このメールは送信予約されています。ゴミ箱に移動すると送信がキャンセルされます"
+"。"
 
 #: ui/app.slint:3089
 msgid ""
@@ -3715,7 +3698,7 @@ msgid_plural ""
 "This conversation has {n} scheduled messages. Moving it to Trash cancels "
 "their sends."
 msgstr[0] ""
-"この会話には {n} 件の予約送信メッセージがあります。ごみ箱に移動すると送信が"
+"このスレッドには {n}件の予約メールがあります。ゴミ箱に移動すると送信が"
 "キャンセルされます。"
 
 #: ui/app.slint:3090
@@ -3726,17 +3709,17 @@ msgid_plural ""
 "The selected mail has {n} scheduled messages. Moving it to Trash cancels "
 "their sends."
 msgstr[0] ""
-"選択したメールには {n} 件の予約送信メッセージがあります。ごみ箱に移動すると送"
-"信がキャンセルされます。"
+"選択したメールには {n}件の予約メールが含まれています。ゴミ箱に移動すると送信"
+"がキャンセルされます。"
 
 #: ui/app.slint:3091
 msgid "Undo brings the mail back, but the send stays cancelled."
 msgid_plural "Undo brings the mail back, but the sends stay cancelled."
-msgstr[0] "元に戻すとメールは戻りますが、送信はキャンセルされたままです。"
+msgstr[0] "「元に戻す」でメールは戻りますが、送信はキャンセルされたままです。"
 
 #: ui/app.slint:3092
 msgid "Move to Trash"
-msgstr "ごみ箱に移動"
+msgstr "ゴミ箱に移動"
 
 #: ui/app.slint:3110
 msgid "Mark all as read?"
@@ -4930,7 +4913,7 @@ msgstr "この日の予定はありません"
 #. One event of a repeating series goes alone, or with all the others.
 #: ui/components/calendar.slint:1303
 msgid "Delete a repeating event?"
-msgstr "繰り返し予定を削除しますか?"
+msgstr "繰り返し予定を削除しますか？"
 
 #. One event of a repeating series goes alone, or with all the others.
 #: ui/components/calendar.slint:1303
@@ -4939,8 +4922,7 @@ msgstr "この予定を削除しますか？"
 
 #: ui/components/calendar.slint:1305
 msgid "Delete only this event, or every event in the series?"
-msgstr ""
-"この予定だけを削除しますか、それともシリーズ内のすべての予定を削除しますか?"
+msgstr "この予定のみを削除しますか、それともシリーズのすべての予定を削除しますか？"
 
 #: ui/components/calendar.slint:1306
 msgid "This event will be removed from your calendar."
@@ -5768,7 +5750,7 @@ msgstr "このテンプレートをこのデバイスから削除しますか？
 
 #: ui/components/event-reminder-settings.slint:18
 msgid "Default reminder"
-msgstr "既定のリマインダー"
+msgstr "デフォルトのリマインダー"
 
 #: ui/components/event-reminder-settings.slint:27
 msgid "Add reminder"
@@ -5784,15 +5766,16 @@ msgstr "Flectar Mail の実行中、予定の開始前に通知します。"
 
 #: ui/components/event-reminder-settings.slint:83
 msgid "Default reminders"
-msgstr "既定のリマインダー"
+msgstr "デフォルトのリマインダー"
 
 #: ui/components/event-reminder-settings.slint:91
 msgid ""
 "For events you make here and invitations you answer from mail. Events from a "
 "calendar server keep the reminders set there."
 msgstr ""
-"ここで作成した予定と、メールから返信した招待に適用されます。カレンダーサー"
-"バーの予定は、そこで設定されたリマインダーをそのまま使用します。"
+"ここで作成した予定と、メールから回答した招待に適用されます。"
+"カレンダーサーバーの予定は、そこで設定されたリマインダーをそのまま使用します"
+"。"
 
 #: ui/components/event-reminder-settings.slint:124
 msgid "Snooze for"
@@ -5812,7 +5795,7 @@ msgstr "通知のサウンドの有無はデスクトップ環境が決定しま
 
 #: ui/components/event-reminder-settings.slint:138
 msgid "Play a sound with reminders."
-msgstr "リマインダーとともにサウンドを再生します。"
+msgstr "リマインダーの通知でサウンドを再生します。"
 
 #: ui/components/invitation-card.slint:72
 msgid "You sent this invitation"
@@ -6656,40 +6639,40 @@ msgid ""
 "Runs while Flectar Mail is open, as the server doesn't compare text the way "
 "Flectar Mail does."
 msgstr ""
-"サーバーは Flectar Mail と同じ方法でテキストを比較しないため、Flectar Mail の"
-"起動中に実行されます。"
+"サーバーは Flectar Mail と同じ方法でテキストを比較しないため、Flectar Mail が"
+"開いている間に実行されます。"
 
 #: ui/components/rule-editor.slint:483
 msgid ""
 "Runs while Flectar Mail is open, as the server only compares whole addresses "
 "in From, or in To or Cc."
 msgstr ""
-"サーバーは「差出人」または「宛先 / Cc」の完全なアドレスしか比較しないため、"
-"Flectar Mail の起動中に実行されます。"
+"サーバーは「差出人」または「宛先または CC」の完全なアドレスしか比較しないため"
+"、Flectar Mail が開いている間に実行されます。"
 
 #: ui/components/rule-editor.slint:484
 msgid ""
 "Runs while Flectar Mail is open, as the server can't combine its conditions "
 "the way Flectar Mail does."
 msgstr ""
-"サーバーは Flectar Mail のように条件を組み合わせられないため、Flectar Mail の"
-"起動中に実行されます。"
+"サーバーは Flectar Mail と同じ方法で条件を組み合わせられないため、Flectar "
+"Mail が開いている間に実行されます。"
 
 #: ui/components/rule-editor.slint:485
 msgid ""
 "Runs while Flectar Mail is open, as the server measures message size another "
 "way."
 msgstr ""
-"サーバーはメッセージのサイズを別の方法で計測するため、Flectar Mail の起動中に"
-"実行されます。"
+"サーバーはメールのサイズを別の方法で計測するため、Flectar Mail が開いている間"
+"に実行されます。"
 
 #: ui/components/rule-editor.slint:486
 msgid ""
 "Runs while Flectar Mail is open, as the server would run it even after a "
 "rule above it files mail away or stops the rules."
 msgstr ""
-"上のルールがメールを移動したりルールを停止した後でもサーバーは実行するため、"
-"Flectar Mail の起動中に実行されます。"
+"上のルールがメールを振り分けたりルールの実行を停止したりした後でもサーバーが"
+"このルールを実行してしまうため、Flectar Mail が開いている間に実行されます。"
 
 #: ui/components/rule-editor.slint:487
 msgid "Runs while Flectar Mail is open."
@@ -7647,8 +7630,8 @@ msgid ""
 "in to your accounts."
 msgstr ""
 "パスワードはすべてのデバイスに同期されます。Google と Microsoft のサインイン"
-"情報やアプリキーは同じ種類のデバイスに同期されます。リカバリーコードがあれ"
-"ば、誰でもアカウントにサインインできます。"
+"情報やアプリキーは同じ種類のデバイスに同期されます。リカバリーコードがあれば"
+"、誰でもアカウントにサインインできます。"
 
 #: ui/device-sync.slint:911 ui/device-sync.slint:926
 msgid "Sync passwords and sign-ins"
@@ -8026,7 +8009,7 @@ msgstr "リマインダー"
 
 #: ui/dialogs/calendar-details-dialog.slint:239
 msgid "Your default reminders, from Settings."
-msgstr "設定から取得した既定のリマインダーです。"
+msgstr "設定のデフォルトのリマインダーです。"
 
 #: ui/dialogs/calendar-details-dialog.slint:245
 msgid "It also has reminders set in another app, which stay as they are."
@@ -8188,20 +8171,19 @@ msgstr "作成"
 
 #: ui/dialogs/calendar-event-dialog.slint:122
 msgid "Save a repeating event?"
-msgstr "繰り返し予定を保存しますか?"
+msgstr "繰り返し予定を保存しますか？"
 
 #: ui/dialogs/calendar-event-dialog.slint:123
 msgid "Change only this event, or every event in the series?"
-msgstr ""
-"この予定だけを変更しますか、それともシリーズ内のすべての予定を変更しますか?"
+msgstr "この予定のみを変更しますか、それともシリーズのすべての予定を変更しますか？"
 
 #: ui/dialogs/calendar-event-dialog.slint:124
 msgid "Events changed on their own keep those changes."
-msgstr "自動的に変更された予定は、その変更をそのまま保持します。"
+msgstr "個別に変更された予定は、その変更が保持されます。"
 
 #: ui/dialogs/compose-dialog.slint:118 ui/dialogs/compose-dialog.slint:160
 msgid "Show the message"
-msgstr "メッセージを表示"
+msgstr "メールを表示"
 
 #: ui/dialogs/contact-import-dialog.slint:101
 msgid "{n} new contact"
@@ -8276,8 +8258,7 @@ msgstr "「{}」を「{}」から削除しますか？メールは削除され�
 
 #: ui/dialogs/folder-dialog.slint:114
 msgid "Delete “{}” and its contents from this device? This can't be undone."
-msgstr ""
-"このデバイスから「{}」とその内容を削除しますか?この操作は元に戻せません。"
+msgstr "このデバイスから「{}」とその内容を削除しますか？この操作は元に戻せません。"
 
 #: ui/dialogs/folder-dialog.slint:115
 msgid "Delete “{}” and its contents from the mail server?"
@@ -9618,7 +9599,9 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint:1007
 msgid "send new messages from account sender address"
-msgstr "アカウントの送信アドレスから新規メッセージを送信"
+msgstr ""
+"新しいメール 送信 送信元 アカウント 差出人 アドレス send new messages from "
+"account sender address"
 
 #: ui/dialogs/settings-dialog.slint:1008
 msgid "message list density compact comfortable rows preview lines"
@@ -9635,6 +9618,10 @@ msgid ""
 "system integration tray icon notification area close window minimized start "
 "automatically default email app mailto links"
 msgstr ""
+"システム連携 トレイアイコン システムトレイ 通知領域 ウィンドウを閉じる 最小"
+"化 自動起動 自動的に起動 デフォルトのメールアプリ 既定のアプリ mailto リンク "
+"system integration tray icon notification area close window minimized start "
+"automatically default email app mailto links"
 
 #: ui/dialogs/settings-dialog.slint:1012
 msgid ""
@@ -10147,11 +10134,11 @@ msgstr "作成"
 
 #: ui/dialogs/settings-dialog.slint:1967
 msgid "Send new messages from"
-msgstr "新規メッセージの送信元"
+msgstr "新しいメールの送信元"
 
 #: ui/dialogs/settings-dialog.slint:1968
 msgid "Replies and forwards still go from the address the message reached."
-msgstr "返信と転送は、メッセージが届いたアドレスのまま送信されます。"
+msgstr "返信と転送は、引き続きメールが届いたアドレスから送信されます。"
 
 #: ui/dialogs/settings-dialog.slint:1982
 msgid ""
@@ -10230,79 +10217,68 @@ msgstr ""
 "トではオフです。"
 
 #: ui/dialogs/settings-dialog.slint:2127
-#, fuzzy
-#| msgid "System settings"
 msgid "System integration"
-msgstr "システムの設定"
+msgstr "システム連携"
 
 #: ui/dialogs/settings-dialog.slint:2133
-#, fuzzy
-#| msgid "Show in"
 msgid "Show tray icon"
-msgstr "表示場所"
+msgstr "トレイアイコンを表示"
 
 #: ui/dialogs/settings-dialog.slint:2134
-#, fuzzy
-#| msgid "Starts Flectar Mail in the system tray when you sign in."
 msgid "Keeps a Flectar Mail icon in the system tray with the unread count."
-msgstr "サインイン時に Flectar Mail をシステムトレイで起動します。"
+msgstr "未読数付きで Flectar Mail のアイコンをシステムトレイに表示したままにします。"
 
 #: ui/dialogs/settings-dialog.slint:2146
 msgid "Minimize to tray on close"
-msgstr ""
+msgstr "閉じたときにトレイに最小化"
 
 #: ui/dialogs/settings-dialog.slint:2146
 msgid "Keep running in the background"
 msgstr "バックグラウンドで実行を続ける"
 
 #: ui/dialogs/settings-dialog.slint:2148
-#, fuzzy
-#| msgid "Closing the window hides Flectar Mail while mail continues syncing."
 msgid ""
 "Closing the window hides Flectar Mail while mail continues syncing. Quit "
 "from the tray menu stops the app."
 msgstr ""
-"ウィンドウを閉じると Flectar Mail は非表示になり、メールの同期は継続されま"
-"す。"
+"ウィンドウを閉じると Flectar Mail は非表示になり、メールの同期は継続されます"
+"。トレイメニューの「終了」でアプリが停止します。"
 
 #: ui/dialogs/settings-dialog.slint:2149
-#, fuzzy
-#| msgid "Closing the window hides Flectar Mail while mail continues syncing."
 msgid ""
 "Closing the window hides Flectar Mail while mail continues syncing. Open "
 "Flectar Mail again to bring its window back."
 msgstr ""
-"ウィンドウを閉じると Flectar Mail は非表示になり、メールの同期は継続されま"
-"す。"
+"ウィンドウを閉じると Flectar Mail は非表示になり、メールの同期は継続されます"
+"。Flectar Mail をもう一度開くと、ウィンドウが戻ります。"
 
 #: ui/dialogs/settings-dialog.slint:2161
 msgid "Start automatically"
 msgstr "自動的に起動"
 
 #: ui/dialogs/settings-dialog.slint:2162
-#, fuzzy
-#| msgid "Disabled by default; also listed in your system's startup apps."
 msgid ""
 "Opens Flectar Mail when you sign in. It's also listed in your system's "
 "startup apps."
 msgstr ""
-"デフォルトでは無効です。システムのスタートアップアプリにも表示されます。"
+"サインイン時に Flectar Mail を開きます。システムのスタートアップアプリにも表"
+"示されます。"
 
 #: ui/dialogs/settings-dialog.slint:2171
 msgid "Start minimized to tray"
-msgstr ""
+msgstr "トレイに最小化して起動"
 
 #: ui/dialogs/settings-dialog.slint:2171
-#, fuzzy
-#| msgid "Keep running in the background"
 msgid "Start in the background"
-msgstr "バックグラウンドで実行を続ける"
+msgstr "バックグラウンドで起動"
 
 #: ui/dialogs/settings-dialog.slint:2172
 msgid ""
 "When Flectar Mail starts automatically, its window stays closed while mail "
 "syncs. Opening it yourself always shows the window."
 msgstr ""
+"Flectar Mail が自動的に起動するとき、メールを同期しながらウィンドウを閉じたま"
+"まにします。自分で開いた場合は、常にウィンドウが表示されます。"
 
 #: ui/dialogs/settings-dialog.slint:2197
 msgid "Default email app"
@@ -10575,25 +10551,27 @@ msgid ""
 "Gmail still runs filters Flectar Mail put there for {}. Google asks you to "
 "let Flectar Mail change Gmail settings again, so it can remove them."
 msgstr ""
-"Gmail は Flectar Mail が {} のために設定したフィルターをまだ実行しています。"
-"削除できるよう、Google が Gmail 設定の変更を改めて許可するよう求めています。"
+"Gmail では、Flectar Mail が {} 用に設定したフィルターがまだ実行されています。"
+"これらを削除するには、Flectar Mail による Gmail 設定の変更を再度許可する必要"
+"があります。"
 
 #: ui/dialogs/settings-dialog.slint:2728
 msgid ""
 "Outlook still runs inbox rules Flectar Mail put there for {}. Microsoft asks "
 "you to let Flectar Mail change Outlook settings again, so it can remove them."
 msgstr ""
-"Outlook は Flectar Mail が {} のために設定した受信トレイルールをまだ実行して"
-"います。削除できるよう、Microsoft が Outlook 設定の変更を改めて許可するよう求"
-"めています。"
+"Outlook では、Flectar Mail が {} 用に設定した受信トレイルールがまだ実行されて"
+"います。これらを削除するには、Flectar Mail による Outlook 設定の変更を再度許"
+"可する必要があります。"
 
 #: ui/dialogs/settings-dialog.slint:2729
 msgid ""
 "Gmail can run some of these rules for {}, so they work while Flectar Mail is "
 "closed. Google asks you to let Flectar Mail change Gmail settings first."
 msgstr ""
-"Gmail は {} のために一部のルールを実行できるため、Flectar Mail を閉じていても"
-"機能します。まず Google が Gmail 設定の変更を許可するよう求めています。"
+"{} では、一部のルールを Gmail 側で実行できるため、Flectar Mail を閉じている間"
+"も機能します。利用するには、まず Flectar Mail による Gmail 設定の変更を許可し"
+"てください。"
 
 #: ui/dialogs/settings-dialog.slint:2730
 msgid ""
@@ -10601,22 +10579,23 @@ msgid ""
 "is closed. Microsoft asks you to let Flectar Mail change Outlook settings "
 "and see your folders first."
 msgstr ""
-"Outlook は {} のために一部のルールを実行できるため、Flectar Mail を閉じていて"
-"も機能します。まず Microsoft が Outlook 設定の変更とフォルダーの表示を許可す"
-"るよう求めています。"
+"{} では、一部のルールを Outlook 側で実行できるため、Flectar Mail を閉じている"
+"間も機能します。利用するには、まず Flectar Mail による Outlook 設定の変更と"
+"フォルダーの閲覧を許可してください。"
 
 #: ui/dialogs/settings-dialog.slint:2731
 msgid ""
 "The rules Flectar Mail put on the server for {} were changed elsewhere, so "
 "the rules here run while Flectar Mail is open."
 msgstr ""
-"Flectar Mail が {} のためにサーバーに置いたルールが他所で変更されたため、ここ"
-"のルールは Flectar Mail の起動中に実行されます。"
+"{} に対してサーバー上に Flectar Mail が設定したルールが他の場所で変更されたた"
+"め、ここのルールは Flectar Mail が開いている間に実行されます。"
 
 #: ui/dialogs/settings-dialog.slint:2732
 msgid "The rules Flectar Mail put on the server for {} were changed elsewhere."
 msgstr ""
-"Flectar Mail が {} のためにサーバーに置いたルールが他所で変更されました。"
+"{} に対してサーバー上に Flectar Mail が設定したルールが他の場所で変更されまし"
+"た。"
 
 #: ui/dialogs/settings-dialog.slint:2733
 msgid ""
@@ -10624,9 +10603,10 @@ msgid ""
 "can run its rules on Gmail too, so they work while it's closed, but Gmail "
 "would then run them on that mail as well."
 msgstr ""
-"{} 用にご自身で作成した Gmail フィルターが一部のメールを受信トレイから移動し"
-"ています。Flectar Mail のルールも Gmail 上で実行すれば閉じていても機能します"
-"が、その場合 Gmail はそれらのメールにもご自身のフィルターを適用します。"
+"{} に設定されているご自身の Gmail フィルターが一部のメールを受信トレイから移"
+"動しています。Flectar Mail のルールも Gmail 上で実行すればアプリを閉じている"
+"間も機能しますが、その場合、Gmail はそれらのメールにも Flectar Mail のルール"
+"を適用します。"
 
 #: ui/dialogs/settings-dialog.slint:2734
 msgid ""
@@ -10634,10 +10614,10 @@ msgid ""
 "after them. Flectar Mail can run its rules on Outlook too, so they work "
 "while it's closed, but Outlook would then run them on that mail as well."
 msgstr ""
-"{} 用にご自身で作成した Outlook ルールが、後続のルールを停止せずに一部のメー"
-"ルを移動しています。Flectar Mail のルールも Outlook 上で実行すれば閉じていて"
-"も機能しますが、その場合 Outlook はそれらのメールにもご自身のルールを適用しま"
-"す。"
+"{} に設定されているご自身の Outlook ルールは、後続のルールを停止せずに一部の"
+"メールを移動します。Flectar Mail のルールも Outlook 上で実行すればアプリを閉"
+"じている間も機能しますが、その場合、Outlook はそれらのメールにも Flectar "
+"Mail のルールを適用します。"
 
 #: ui/dialogs/settings-dialog.slint:2735
 msgid "The rules couldn't go to the server for {}. {}"
@@ -12176,33 +12156,33 @@ msgstr "予定の時刻"
 #: ui/event-reminders.slint:25
 msgid "{n} minute before"
 msgid_plural "{n} minutes before"
-msgstr[0] "{n} 分前"
+msgstr[0] "{n}分前"
 
 #: ui/event-reminders.slint:26 ui/event-reminders.slint:27
 msgid "{n} hour before"
 msgid_plural "{n} hours before"
-msgstr[0] "{n} 時間前"
+msgstr[0] "{n}時間前"
 
 #: ui/event-reminders.slint:28 ui/event-reminders.slint:29
 msgid "{n} day before"
 msgid_plural "{n} days before"
-msgstr[0] "{n} 日前"
+msgstr[0] "{n}日前"
 
 #: ui/event-reminders.slint:30 ui/event-reminders.slint:55
 msgid "{n} week before"
 msgid_plural "{n} weeks before"
-msgstr[0] "{n} 週間前"
+msgstr[0] "{n}週間前"
 
 #: ui/event-reminders.slint:34 ui/event-reminders.slint:35
 #: ui/event-reminders.slint:37
 msgid "{n} minute"
 msgid_plural "{n} minutes"
-msgstr[0] "{n} 分"
+msgstr[0] "{n}分"
 
 #: ui/event-reminders.slint:38
 msgid "{n} hour"
 msgid_plural "{n} hours"
-msgstr[0] "{n} 時間"
+msgstr[0] "{n}時間"
 
 #: ui/folder-roles.slint:158
 msgid ""
@@ -13713,8 +13693,6 @@ msgstr "スターを外す"
 
 #. Read out first for an unread message, as its dot comes first in the row.
 #: ui/views/mail-list-pane.slint:1198
-#, fuzzy
-#| msgid "Unread"
 msgctxt "state of one message"
 msgid "Unread"
 msgstr "未読"
