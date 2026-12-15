@@ -325,6 +325,20 @@ const ADR_GROUPS: [&[usize]; 7] = [
     &[6],
 ];
 
+/// Which of [`ADR_GROUPS`] the ADR value at `position` is in, the extended
+/// and street address in that of the components they repeat.
+fn adr_group(position: usize) -> usize {
+    let position = match position {
+        1 => 8,
+        2 => 11,
+        position => position,
+    };
+    ADR_GROUPS
+        .iter()
+        .position(|group| group.contains(&position))
+        .unwrap_or(ADR_GROUPS.len() + position)
+}
+
 /// Where the property of an unfolded vCard line goes in the card it
 /// converts to: the name, the keywords, or the entry its PROP-ID (RFC 9554
 /// section 4.7) keys. `None` for a line that keys no entry.
@@ -352,10 +366,13 @@ pub(crate) fn jsprop_pointer(line: &str) -> Option<Vec<String>> {
 
 /// The text of an unfolded ADR line as one postal address, empty when the
 /// line has none. A valid JSCOMPS orders the values and separates them
-/// (RFC 9555 section 3.3.1), with a space where it names no separator
-/// (RFC 9553 section 2.5.1.1). Without one, the RFC 9554 components stand
-/// in for the extended and street address that repeat them, as when they
-/// convert (Table 2). An address without values reads as its LABEL.
+/// (RFC 9555 section 3.3.1). Where it names no separator, which RFC 9553
+/// section 2.5.1.1 leaves to the client, values of one part of the address
+/// take a space and the parts a comma, as without JSCOMPS: Stalwart orders
+/// every address it stores and names no separators. Without one, the RFC
+/// 9554 components stand in for the extended and street address that
+/// repeat them, as when they convert (Table 2). An address without values
+/// reads as its LABEL.
 pub(crate) fn address_text(line: &str) -> String {
     let Some(line) = super::line::parse_line(line) else {
         return String::new();
@@ -367,19 +384,22 @@ pub(crate) fn address_text(line: &str) -> String {
         .filter(|(_, entries)| jscomps_valid(entries, &parts, Structure::Adr));
     let text = if let Some((default, entries)) = ordered {
         let mut text = String::new();
-        let mut after_value = false;
+        // The part of the address the last value is in, until a separator.
+        let mut after: Option<usize> = None;
         for entry in &entries {
             match entry {
                 Jscomp::Separator(separator) => {
                     text.push_str(separator);
-                    after_value = false;
+                    after = None;
                 }
                 Jscomp::Position(position, index) => {
-                    if after_value {
-                        text.push_str(default.as_deref().unwrap_or(" "));
+                    let part = adr_group(*position);
+                    if let Some(before) = after {
+                        let fallback = if before == part { " " } else { ", " };
+                        text.push_str(default.as_deref().unwrap_or(fallback));
                     }
                     text.push_str(&parts[*position][*index]);
-                    after_value = true;
+                    after = Some(part);
                 }
             }
         }
