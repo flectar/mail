@@ -107,6 +107,105 @@ msgstr ""
 msgid "I checked this server and trust it"
 msgstr ""
 
+#: ui/address-books.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "Address books"
+msgstr ""
+
+#: ui/address-books.slint
+#: ui/components/account-mail-preferences.slint
+#: ui/components/calendar.slint
+#: ui/components/composer-fields.slint
+#: ui/components/email-templates.slint
+#: ui/components/notice-toast.slint
+#: ui/components/profile-controls.slint
+#: ui/components/rule-editor.slint
+#: ui/components/search-picker.slint
+#: ui/device-sync.slint
+#: ui/dialogs/attachment-preview-dialog.slint
+#: ui/dialogs/calendar-details-dialog.slint
+#: ui/dialogs/compose-dialog.slint
+#: ui/dialogs/import-dialog.slint
+#: ui/dialogs/move-dialog.slint
+#: ui/dialogs/rendering-info-dialog.slint
+#: ui/dialogs/settings-dialog.slint
+#: ui/dialogs/store-damage-dialog.slint
+#: ui/dialogs/unsubscribe-dialog.slint
+#: ui/dialogs/when-dialog.slint
+#: ui/folder-roles.slint
+#: ui/folder-visibility.slint
+#: ui/shared-mailboxes.slint
+#: ui/views/files-view.slint
+#: ui/window-chrome.slint
+msgid "Close"
+msgstr ""
+
+#: ui/address-books.slint
+msgid ""
+"The address books on this account's server. New contacts go to the default "
+"one, and contacts only in address books that don't sync stay on the server."
+msgstr ""
+
+#: ui/address-books.slint
+msgid "Reading the address books…"
+msgstr ""
+
+#: ui/address-books.slint
+#: ui/device-sync.slint
+#: ui/dialogs/settings-dialog.slint
+#: ui/folder-visibility.slint
+msgid "Sync"
+msgstr ""
+
+#: ui/address-books.slint
+msgctxt "address book"
+msgid "Default"
+msgstr ""
+
+#: ui/address-books.slint
+msgid "Shared"
+msgstr ""
+
+#: ui/address-books.slint
+#: ui/views/contacts-view.slint
+msgid "Read-only"
+msgstr ""
+
+#: ui/address-books.slint
+#: ui/components/account-calendars.slint
+#: ui/folder-visibility.slint
+msgid "Sync {}"
+msgstr ""
+
+#: ui/address-books.slint
+msgid "Actions for {}"
+msgstr ""
+
+#: ui/address-books.slint
+msgid "No address books"
+msgstr ""
+
+#: ui/address-books.slint
+#: ui/dialogs/folder-dialog.slint
+msgid "New address book"
+msgstr ""
+
+#: ui/address-books.slint
+msgid "Rename…"
+msgstr ""
+
+#: ui/address-books.slint
+msgctxt "address book"
+msgid "Make default"
+msgstr ""
+
+#: ui/address-books.slint
+#: ui/device-sync.slint
+#: ui/dialogs/settings-dialog.slint
+#: ui/views/files-view.slint
+msgid "Delete…"
+msgstr ""
+
 #: ui/ai-summary.slint
 msgid "Answer by AI"
 msgstr ""
@@ -2077,6 +2176,58 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Could not disconnect CardDAV: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "JMAP contacts sync enabled."
+msgstr ""
+
+#: ui/app.slint
+msgid "JMAP contacts sync paused."
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not update JMAP contacts sync: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Contacts now sync over JMAP."
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not switch contacts to JMAP: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not read the address books: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not create the address book: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not rename the address book: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not delete the address book: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not sync the address book: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not stop syncing the address book: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not make the address book the default: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "The server kept its default address book."
 msgstr ""
 
 #: ui/app.slint
@@ -4112,11 +4263,6 @@ msgid "Calendar sync error: {}"
 msgstr ""
 
 #: ui/components/account-calendars.slint
-#: ui/folder-visibility.slint
-msgid "Sync {}"
-msgstr ""
-
-#: ui/components/account-calendars.slint
 msgid "Retry calendar"
 msgstr ""
 
@@ -4655,33 +4801,6 @@ msgstr ""
 
 #: ui/components/account-mail-preferences.slint
 msgid "Export decrypted message"
-msgstr ""
-
-#: ui/components/account-mail-preferences.slint
-#: ui/components/calendar.slint
-#: ui/components/composer-fields.slint
-#: ui/components/email-templates.slint
-#: ui/components/notice-toast.slint
-#: ui/components/profile-controls.slint
-#: ui/components/rule-editor.slint
-#: ui/components/search-picker.slint
-#: ui/device-sync.slint
-#: ui/dialogs/attachment-preview-dialog.slint
-#: ui/dialogs/calendar-details-dialog.slint
-#: ui/dialogs/compose-dialog.slint
-#: ui/dialogs/import-dialog.slint
-#: ui/dialogs/move-dialog.slint
-#: ui/dialogs/rendering-info-dialog.slint
-#: ui/dialogs/settings-dialog.slint
-#: ui/dialogs/store-damage-dialog.slint
-#: ui/dialogs/unsubscribe-dialog.slint
-#: ui/dialogs/when-dialog.slint
-#: ui/folder-roles.slint
-#: ui/folder-visibility.slint
-#: ui/shared-mailboxes.slint
-#: ui/views/files-view.slint
-#: ui/window-chrome.slint
-msgid "Close"
 msgstr ""
 
 #: ui/components/account-status.slint
@@ -8106,12 +8225,6 @@ msgid "{} a year"
 msgstr ""
 
 #: ui/device-sync.slint
-#: ui/dialogs/settings-dialog.slint
-#: ui/folder-visibility.slint
-msgid "Sync"
-msgstr ""
-
-#: ui/device-sync.slint
 msgid ""
 "Keep your accounts, preferences, templates, snoozes and reply reminders the "
 "same on all your devices, and let any of them send your scheduled emails. "
@@ -8455,12 +8568,6 @@ msgstr ""
 msgid ""
 "Turning off keeps this device's accounts and settings. Deleting also removes "
 "the encrypted copy from the server; each device keeps its own."
-msgstr ""
-
-#: ui/device-sync.slint
-#: ui/dialogs/settings-dialog.slint
-#: ui/views/files-view.slint
-msgid "Delete…"
 msgstr ""
 
 #: ui/device-sync.slint
@@ -9072,7 +9179,15 @@ msgid "Rename label"
 msgstr ""
 
 #: ui/dialogs/folder-dialog.slint
+msgid "Rename address book"
+msgstr ""
+
+#: ui/dialogs/folder-dialog.slint
 msgid "Delete label?"
+msgstr ""
+
+#: ui/dialogs/folder-dialog.slint
+msgid "Delete address book?"
 msgstr ""
 
 #: ui/dialogs/folder-dialog.slint
@@ -9090,6 +9205,19 @@ msgid "Delete “{}” from “{}”? Messages will not be deleted."
 msgstr ""
 
 #: ui/dialogs/folder-dialog.slint
+msgid ""
+"Delete “{}” and its contacts from the server, for everyone it's shared "
+"with too? Contacts also in another address book stay there. This can't be "
+"undone."
+msgstr ""
+
+#: ui/dialogs/folder-dialog.slint
+msgid ""
+"Delete “{}” and its contacts from the server? Contacts also in another "
+"address book stay there. This can't be undone."
+msgstr ""
+
+#: ui/dialogs/folder-dialog.slint
 msgid "Delete “{}” and its contents from this device? This can't be undone."
 msgstr ""
 
@@ -9102,11 +9230,19 @@ msgid "Rename this label in “{}”."
 msgstr ""
 
 #: ui/dialogs/folder-dialog.slint
+msgid "Enter a new name for this address book."
+msgstr ""
+
+#: ui/dialogs/folder-dialog.slint
 msgid "Enter a new name for this folder."
 msgstr ""
 
 #: ui/dialogs/folder-dialog.slint
 msgid "Create a label in “{}”."
+msgstr ""
+
+#: ui/dialogs/folder-dialog.slint
+msgid "Create an address book in “{}”."
 msgstr ""
 
 #: ui/dialogs/folder-dialog.slint
@@ -9124,6 +9260,10 @@ msgstr ""
 #: ui/dialogs/folder-dialog.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Create label"
+msgstr ""
+
+#: ui/dialogs/folder-dialog.slint
+msgid "Create address book"
 msgstr ""
 
 #: ui/dialogs/folder-dialog.slint
@@ -11779,6 +11919,10 @@ msgid "Sync contacts with your Google account."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "From this account's JMAP server"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Sync contacts with a standards-compliant CardDAV server."
 msgstr ""
 
@@ -11800,6 +11944,10 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Fix CardDAV"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Switch to JMAP"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -12479,6 +12627,10 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Special folders of {}"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Address books of {}"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -13669,10 +13821,6 @@ msgstr ""
 
 #: ui/views/contacts-view.slint
 msgid "Learned from mail. Save this person to add them to your address book."
-msgstr ""
-
-#: ui/views/contacts-view.slint
-msgid "Read-only"
 msgstr ""
 
 #: ui/views/contacts-view.slint
