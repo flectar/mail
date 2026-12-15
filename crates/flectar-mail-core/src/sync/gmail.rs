@@ -75,6 +75,8 @@ const MARK_READ_BATCH_SIZE: usize = 1000;
 const MARK_READ_PACE: Duration = Duration::from_millis(600);
 const METADATA_HEADERS: &[&str] = &[
     "Authentication-Results",
+    "BIMI-Indicator",
+    "BIMI-Location",
     "Bcc",
     "Cc",
     // With the type, what tells a file from an image the body shows.
@@ -2655,6 +2657,17 @@ async fn store_resources(
                 }
                 let sender_verification =
                     repo::messages::vouched(&tx, account_id, resource.headers.sender_verification)?;
+                repo::messages::store_bimi_logo(
+                    &tx,
+                    sender_verification,
+                    resource
+                        .headers
+                        .from
+                        .as_ref()
+                        .map(|addr| addr.email.as_str()),
+                    resource.headers.bimi_indicator.as_deref(),
+                    resource.headers.bimi_location.as_deref(),
+                )?;
                 let inserted = existing.is_none();
                 let local_message_id = if let Some(existing) = existing {
                     if let Some(old_thread) = existing.thread_id.filter(|id| *id != thread_id) {

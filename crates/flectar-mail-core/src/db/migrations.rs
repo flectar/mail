@@ -121,6 +121,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!("migrations/096_jmap_contact_edits.sql")),
     Migration::Plain(include_str!("migrations/097_jmap_contacts_switch.sql")),
     Migration::Plain(include_str!("migrations/098_kept_contact_revisions.sql")),
+    Migration::Plain(include_str!("migrations/099_bimi_logos.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -645,6 +646,7 @@ mod tests {
             "attachment_files_fts",
             "attachment_text_fts",
             "attachments",
+            "bimi_logos",
             "blocked_senders",
             "bodies_to_read_again",
             "contact_accounts",

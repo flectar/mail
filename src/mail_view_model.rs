@@ -93,7 +93,10 @@ pub(super) fn carry_selected_detail(
     else {
         return;
     };
-    let Some(summary) = refreshed.iter_mut().find(|message| message.id == selected_id) else {
+    let Some(summary) = refreshed
+        .iter_mut()
+        .find(|message| message.id == selected_id)
+    else {
         return;
     };
     summary.html = selected_detail.html.take();
@@ -498,7 +501,12 @@ pub(super) fn select_message(
 ) -> Result<(), String> {
     {
         let mut state = state.borrow_mut();
-        let Some(date_ms) = state.messages.iter().find(|row| row.id == id).map(|row| row.date_ms) else {
+        let Some(date_ms) = state
+            .messages
+            .iter()
+            .find(|row| row.id == id)
+            .map(|row| row.date_ms)
+        else {
             return Ok(());
         };
         if state.query.trim().is_empty() && app.get_group_mail_by_date() {
@@ -536,13 +544,11 @@ fn adjacent_message_ids<M: std::borrow::Borrow<MailMessage>>(
     messages: &[M],
     selected_id: Option<i32>,
 ) -> (i32, i32) {
-    let Some(selected_index) =
-        selected_id.and_then(|id| {
-            messages
-                .iter()
-                .position(|message| std::borrow::Borrow::borrow(message).id == id)
-        })
-    else {
+    let Some(selected_index) = selected_id.and_then(|id| {
+        messages
+            .iter()
+            .position(|message| std::borrow::Borrow::borrow(message).id == id)
+    }) else {
         return (-1, -1);
     };
     // The rows next to a row listed on its own are not loaded.
@@ -741,12 +747,7 @@ pub(super) fn render_current(
             Rc::clone(&state.mail_list_entries),
         )
     };
-    reconcile_model_rows_by(
-        &email_rows,
-        projected_rows,
-        |row| row.id,
-        same_email_row,
-    );
+    reconcile_model_rows_by(&email_rows, projected_rows, |row| row.id, same_email_row);
     reconcile_model_rows_by(
         &mail_list_entries,
         list_projection,
@@ -1694,7 +1695,10 @@ pub(super) fn refresh_rows_only(
                 .filter(|id| visible.iter().any(|email| email.id == *id))
                 .or_else(|| visible.first().map(|email| email.id))
         };
-        let visible_ids = visible.iter().map(|message| message.id).collect::<HashSet<_>>();
+        let visible_ids = visible
+            .iter()
+            .map(|message| message.id)
+            .collect::<HashSet<_>>();
         let checked_ids = state
             .checked_ids
             .intersection(&visible_ids)
@@ -1749,12 +1753,7 @@ pub(super) fn refresh_rows_only(
         state.selected_id = selected_id;
         state.checked_ids.clone_from(&checked_ids);
     }
-    reconcile_model_rows_by(
-        &email_rows,
-        projected_rows,
-        |row| row.id,
-        same_email_row,
-    );
+    reconcile_model_rows_by(&email_rows, projected_rows, |row| row.id, same_email_row);
     reconcile_model_rows_by(
         &mail_list_entries,
         list_projection,
@@ -1824,12 +1823,7 @@ pub(super) fn refresh_rows_only(
             })
     };
     if let Some((thread_rows, rows)) = conversation_projection {
-        reconcile_model_rows_by(
-            &rows,
-            thread_rows,
-            |row| row.index,
-            PartialEq::eq,
-        );
+        reconcile_model_rows_by(&rows, thread_rows, |row| row.index, PartialEq::eq);
     }
     schedule_favicon_fetches(app, state, runtime, &visible_domains);
     // Conversation windows show the labels the list's rows have now.
@@ -1926,11 +1920,11 @@ pub(super) fn schedule_favicon_fetches(
         physical_pixel_side(SENDER_AVATAR_SMALL_SIDE, app.window().scale_factor()),
         physical_pixel_side(SENDER_AVATAR_REGULAR_SIDE, app.window().scale_factor()),
     );
-    let (loader, tx, pending_count, generation) = {
+    let (loader, core, allow_favicon_remote, allow_bimi_remote, tx, pending_count, generation) = {
         let mut state = state.borrow_mut();
         // Fetching a spam sender's icon would tell the icon service, and
         // through it whoever watches, which spam the user looked at.
-        if !state.remote_images_enabled || is_spam_scope(state.scope) {
+        if is_spam_scope(state.scope) {
             return;
         }
         if state.favicon_pixel_sides != pixel_sides {
@@ -1942,6 +1936,9 @@ pub(super) fn schedule_favicon_fetches(
         }
         (
             state.favicon_loader.clone(),
+            state.core.clone(),
+            state.remote_images_enabled,
+            state.bimi_logos_enabled || state.remote_images_enabled,
             state.favicon_tx.clone(),
             state.favicon_pending.len(),
             state.favicon_generation,
@@ -1992,14 +1989,46 @@ pub(super) fn schedule_favicon_fetches(
 
     for domain in to_fetch {
         let loader = loader.clone();
+        let core = core.clone();
         let tx = tx.clone();
         runtime.spawn(async move {
-            let result = loader.load(&domain, pixel_sides.0, pixel_sides.1).await;
+            let (result, source) = async {
+                if let Some(core) = &core
+                    && let Some(bimi) = core
+                        .bimi_logo_for_domain(&domain, allow_bimi_remote)
+                        .await
+                {
+                    if bimi.svg.is_some()
+                        && let Ok(Some(icons)) = loader
+                            .load_bimi(&bimi, false, pixel_sides.0, pixel_sides.1)
+                            .await
+                    {
+                        return (Ok(Some(icons)), FaviconSource::LocalBimi);
+                    }
+                    if allow_bimi_remote
+                        && let Ok(Some(icons)) = loader
+                            .load_bimi(&bimi, true, pixel_sides.0, pixel_sides.1)
+                            .await
+                    {
+                        return (Ok(Some(icons)), FaviconSource::RemoteBimi);
+                    }
+                }
+                if allow_favicon_remote {
+                    (
+                        loader.load(&domain, pixel_sides.0, pixel_sides.1).await,
+                        FaviconSource::RemoteFavicon,
+                    )
+                } else {
+                    (Ok(None), FaviconSource::LocalBimi)
+                }
+            }
+            .await;
             let _ = tx
                 .send(FaviconUpdate {
                     domain,
                     pixel_sides,
                     generation,
+                    source,
                     result,
                 })
                 .await;
@@ -2176,7 +2205,10 @@ pub(super) fn make_mailbox_rows(
                 can_hide: mailbox.can_hide,
                 label_has_emoji: contains_emoji(&mailbox.label),
                 label: mailbox.label.clone().into(),
-                scope: mailbox.scope.map(slint::SharedString::from).unwrap_or_default(),
+                scope: mailbox
+                    .scope
+                    .map(slint::SharedString::from)
+                    .unwrap_or_default(),
                 context: mailbox.context.clone().into(),
                 detail: mailbox.detail.clone().into(),
                 avatar: mailbox.avatar.clone().into(),
@@ -2751,7 +2783,10 @@ mod tests {
         let filtered = filtered_messages(&messages, Scope::UNIFIED_INBOX, "", "All mail", None);
         assert_eq!(filtered.len(), 1);
         assert!(std::ptr::eq(filtered[0], &messages[0]));
-        assert_eq!(filtered[0].html.as_ref().unwrap().as_ptr(), messages[0].html.as_ref().unwrap().as_ptr());
+        assert_eq!(
+            filtered[0].html.as_ref().unwrap().as_ptr(),
+            messages[0].html.as_ref().unwrap().as_ptr()
+        );
     }
 
     #[test]
@@ -2941,11 +2976,20 @@ mod tests {
         let order = [10, 20, 30, 40];
         let visible = |ids: &[i32]| ids.iter().copied().collect::<HashSet<_>>();
 
-        assert_eq!(successor_selection(&order, 20, &visible(&[10, 30, 40])), Some(30));
+        assert_eq!(
+            successor_selection(&order, 20, &visible(&[10, 30, 40])),
+            Some(30)
+        );
         // Rows removed in the same batch are skipped.
-        assert_eq!(successor_selection(&order, 20, &visible(&[10, 40])), Some(40));
+        assert_eq!(
+            successor_selection(&order, 20, &visible(&[10, 40])),
+            Some(40)
+        );
         // The last row falls back to the nearest row above it.
-        assert_eq!(successor_selection(&order, 40, &visible(&[10, 20])), Some(20));
+        assert_eq!(
+            successor_selection(&order, 40, &visible(&[10, 20])),
+            Some(20)
+        );
         assert_eq!(successor_selection(&order, 20, &visible(&[])), None);
         assert_eq!(successor_selection(&order, 99, &visible(&[10])), None);
     }
