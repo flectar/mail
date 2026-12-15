@@ -1426,16 +1426,16 @@ async fn run_actor(
                 // Historical content is explicitly background work. It may
                 // continue for hours without keeping the foreground account
                 // state (and the top-bar spinner) stuck on syncing.
-                let (done, total) = ctx
+                let text_waits = ctx
                     .db
                     .read(move |conn| {
                         let cutoff = repo::accounts::get_config(conn, account_id)?
                             .and_then(|config| config.settings.mail_history.cutoff_ms_at(now_ms()));
-                        repo::messages::body_progress_since(conn, account_id, cutoff)
+                        repo::messages::text_waits_since(conn, account_id, cutoff)
                     })
                     .await
-                    .unwrap_or((0, 0));
-                if done < total {
+                    .unwrap_or(false);
+                if text_waits {
                     let _ = pool_tx.try_send(());
                 }
                 if work_remaining {
@@ -1444,13 +1444,6 @@ async fn run_actor(
                     rerun_immediately = true;
                 } else {
                     set_state(&ctx, account_id, "idle").await;
-                    ctx.bus.emit(CoreEvent::SyncProgress(SyncProgress {
-                        account_id,
-                        folder: String::new(),
-                        phase: "idle".into(),
-                        done,
-                        total,
-                    }));
                 }
                 for waiter in sync_waiters.drain(..) {
                     let _ = waiter.send(Ok(()));
@@ -1904,12 +1897,12 @@ async fn set_state_inner(
         sync_error: event_error,
         sync_retry_at: retry_at,
     });
-    emit_sync_status(ctx, account_id).await;
 }
 
-/// Build the authoritative per-account foreground/background snapshot used by
-/// both the event stream and `get_sync_status`. Historical work is deliberately
-/// separate from the account's foreground readiness state.
+/// Build the authoritative per-account foreground/background snapshot for
+/// `get_sync_status`. Historical work is deliberately separate from the
+/// account's foreground readiness state. Its counts read all the account's
+/// mail, so it is built when asked for and not as mail comes in.
 pub async fn status_for_account(db: &Db, account_id: i64) -> Result<SyncStatus> {
     db.read(move |conn| {
         let account = repo::accounts::get(conn, account_id)?
@@ -2038,12 +2031,6 @@ pub async fn status_for_account(db: &Db, account_id: i64) -> Result<SyncStatus> 
         })
     })
     .await
-}
-
-pub(super) async fn emit_sync_status(ctx: &SyncCtx, account_id: i64) {
-    if let Ok(status) = status_for_account(&ctx.db, account_id).await {
-        ctx.bus.emit(CoreEvent::SyncStatus(Box::new(status)));
-    }
 }
 
 pub(crate) async fn connect(ctx: &SyncCtx, config: &AccountConfig) -> Result<Session> {
@@ -3449,7 +3436,6 @@ async fn bounded_history_backfill(
         done: already_present.saturating_add(fetched).min(total),
         total,
     }));
-    emit_sync_status(ctx, account_id).await;
     Ok(())
 }
 
@@ -3504,7 +3490,6 @@ async fn extend_history(
         done: 0,
         total: 0,
     }));
-    emit_sync_status(ctx, config.id).await;
     Ok(())
 }
 
@@ -5081,23 +5066,6 @@ async fn body_worker(
                         "body backfill: selective batch cached"
                     );
                 }
-                // Live "Sync x/total": one COUNT per chunk, not per message.
-                let progress_cutoff = settings_rx.borrow().mail_history.cutoff_ms_at(now_ms());
-                let (done, total) = ctx
-                    .db
-                    .read(move |conn| {
-                        repo::messages::body_progress_since(conn, account_id, progress_cutoff)
-                    })
-                    .await
-                    .unwrap_or((0, 0));
-                ctx.bus.emit(CoreEvent::SyncProgress(SyncProgress {
-                    account_id,
-                    folder: chunk.folder_name.clone(),
-                    phase: "bodies".into(),
-                    done,
-                    total,
-                }));
-                emit_sync_status(&ctx, account_id).await;
             }
             Err(BodyChunkError::Reconnect(error @ CoreError::RateLimited { .. })) => {
                 // The chunk waits with the account; asking again now would
@@ -6026,12 +5994,16 @@ async fn persist_body(
     if !remote_location_is_current(ctx, message_id, folder_id, i64::from(uid)).await? {
         return Ok(false);
     }
-    let dir = ctx.paths.mail_dir(config.id);
-    tokio::fs::create_dir_all(&dir).await?;
     // Include the guarded remote identity so a stale in-flight read can never
     // overwrite a newer location's raw cache file for the same local row.
-    let path = dir.join(format!("{message_id}.{folder_id}.{uid}.eml"));
-    crate::file_io::write_atomic(&path, raw, "IMAP message cache").await?;
+    let path = crate::mail_files::write(
+        &ctx.paths,
+        config.id,
+        &format!("{message_id}.{folder_id}.{uid}.eml"),
+        raw,
+        "IMAP message cache",
+    )
+    .await?;
     let path_str = path.to_string_lossy().to_string();
 
     let parsed = crate::mime::parse_message(raw)?;

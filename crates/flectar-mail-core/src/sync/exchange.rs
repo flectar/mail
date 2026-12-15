@@ -1331,10 +1331,14 @@ async fn fetch_body(
         .await
         .map_err(|error| CoreError::Other(error.to_string()))?;
     let calendar_events = ingest::calendar_parts(&parsed);
-    let dir = ctx.paths.mail_dir(account_id);
-    tokio::fs::create_dir_all(&dir).await?;
-    let path = dir.join(format!("{message_id}.ews.eml"));
-    crate::file_io::write_atomic(&path, &raw, "Exchange message cache").await?;
+    let path = crate::mail_files::write(
+        &ctx.paths,
+        account_id,
+        &format!("{message_id}.ews.eml"),
+        &raw,
+        "Exchange message cache",
+    )
+    .await?;
     drop(raw);
     let path_string = path.to_string_lossy().into_owned();
     let ews_id = message.ews_id;
