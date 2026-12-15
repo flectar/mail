@@ -3,7 +3,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: 2026-12-13 08:41+0000\n"
+"PO-Revision-Date: 2026-12-13 20:25+0000\n"
 "Last-Translator: Lukas Zlesak <lzlesak@gmail.com>\n"
 "Language-Team: Czech <https://translate.flectar.com/projects/flectar-mail/"
 "mail/cs/>\n"
@@ -1047,16 +1047,12 @@ msgid "Update preference saved."
 msgstr "Předvolba aktualizace uložena."
 
 #: ui/app.slint:406
-#, fuzzy
-#| msgid "Language preference saved."
 msgid "Link preference saved."
-msgstr "Jazyková preference uložena."
+msgstr "Preference odkazů uložena."
 
 #: ui/app.slint:407
-#, fuzzy
-#| msgid "Theme preference saved."
 msgid "Shortcut preference saved."
-msgstr "Preference vzhledu uložena."
+msgstr "Předvolba zkratky uložena."
 
 #: ui/app.slint:408
 msgid "AI agents can be set up once an account is added."
@@ -1308,16 +1304,12 @@ msgid "Could not save the update preference: {}"
 msgstr "Nepodařilo se uložit předvolbu aktualizací: {}"
 
 #: ui/app.slint:461
-#, fuzzy
-#| msgid "Could not save the cleanup preference: {}"
 msgid "Could not save the link preference: {}"
-msgstr "Nepodařilo se uložit předvolbu čištění: {}"
+msgstr "Nepodařilo se uložit předvolbu odkazu: {}"
 
 #: ui/app.slint:462
-#, fuzzy
-#| msgid "Could not save the update preference: {}"
 msgid "Could not save the shortcut preference: {}"
-msgstr "Nepodařilo se uložit předvolbu aktualizací: {}"
+msgstr "Nepodařilo se uložit předvolbu klávesové zkratky: {}"
 
 #: ui/app.slint:463
 msgid "Could not save the undo send preference: {}"
@@ -5154,44 +5146,36 @@ msgid "Repeat interval"
 msgstr "Interval opakování"
 
 #: ui/components/calendar-editor-extras.slint:143
-#, fuzzy
-#| msgid "days"
 msgctxt "repeat interval"
 msgid "day"
 msgid_plural "days"
-msgstr[0] "dny"
+msgstr[0] "den"
 msgstr[1] "dny"
 msgstr[2] "dny"
 
 #: ui/components/calendar-editor-extras.slint:144
-#, fuzzy
-#| msgid "months"
 msgctxt "repeat interval"
 msgid "month"
 msgid_plural "months"
-msgstr[0] "měsíce"
+msgstr[0] "měsíc"
 msgstr[1] "měsíce"
-msgstr[2] "měsíce"
+msgstr[2] "měsíců"
 
 #: ui/components/calendar-editor-extras.slint:145
-#, fuzzy
-#| msgid "years"
 msgctxt "repeat interval"
 msgid "year"
 msgid_plural "years"
-msgstr[0] "roky"
+msgstr[0] "rok"
 msgstr[1] "roky"
-msgstr[2] "roky"
+msgstr[2] "let"
 
 #: ui/components/calendar-editor-extras.slint:146
-#, fuzzy
-#| msgid "weeks"
 msgctxt "repeat interval"
 msgid "week"
 msgid_plural "weeks"
-msgstr[0] "týdny"
+msgstr[0] "týden"
 msgstr[1] "týdny"
-msgstr[2] "týdny"
+msgstr[2] "týdnů"
 
 #: ui/components/calendar-editor-extras.slint:152
 msgid "Repeats every two weeks on the selected days."
@@ -6671,13 +6655,11 @@ msgstr ""
 "váš kalendář si ponechává svou verzi."
 
 #: ui/components/invitation-card.slint:235
-#, fuzzy
-#| msgid "This message has already been sent."
 msgid "This message has one more event."
 msgid_plural "This message has {n} more events."
-msgstr[0] "Tato zpráva už byla odeslána."
-msgstr[1] "Tato zpráva už byla odeslána."
-msgstr[2] "Tato zpráva už byla odeslána."
+msgstr[0] "Tato zpráva obsahuje ještě jednu událost."
+msgstr[1] "Tato zpráva obsahuje ještě {n} události."
+msgstr[2] "Tato zpráva obsahuje ještě {n} událostí."
 
 #: ui/components/invitation-card.slint:239
 msgid "{} has answered again since."
@@ -6730,13 +6712,11 @@ msgstr "Přidat do kalendáře"
 
 #. {n} is the number of events the button adds, two or more.
 #: ui/components/invitation-card.slint:289
-#, fuzzy
-#| msgid "Add to calendar"
 msgid "Add {n} event to calendar"
 msgid_plural "Add {n} events to calendar"
-msgstr[0] "Přidat do kalendáře"
-msgstr[1] "Přidat do kalendáře"
-msgstr[2] "Přidat do kalendáře"
+msgstr[0] "Přidat {n} událost do kalendáře"
+msgstr[1] "Přidat {n} události do kalendáře"
+msgstr[2] "Přidat {n} událostí do kalendáře"
 
 #: ui/components/invitation-card.slint:299
 msgid "Cancel in calendar"
@@ -6777,8 +6757,6 @@ msgid "Backspace"
 msgstr "Backspace"
 
 #: ui/components/kbd.slint:29
-#, fuzzy
-#| msgid "Insert"
 msgctxt "Keyboard key"
 msgid "Insert"
 msgstr "Vložit"
@@ -9730,58 +9708,63 @@ msgstr "Zavřít"
 
 #: ui/dialogs/link-warning-dialog.slint:11
 msgid "This site may imitate another"
-msgstr ""
+msgstr "Tato stránka může napodobovat jinou"
 
 #: ui/dialogs/link-warning-dialog.slint:12
 msgid "This link may be a scam"
-msgstr ""
+msgstr "Tento odkaz může být podvod"
 
 #: ui/dialogs/link-warning-dialog.slint:13
 msgid "This link goes to another site"
-msgstr ""
+msgstr "Tento odkaz vede na jinou stránku"
 
 #. {} is a site's name in plain letters, such as xn--80ak6aa92e.com.
 #: ui/dialogs/link-warning-dialog.slint:16
 msgid "The link opens {}."
-msgstr ""
+msgstr "Odkaz otevírá {}."
 
 #. {0} is the site a link's text names, {1} a number like 203.0.113.7.
 #: ui/dialogs/link-warning-dialog.slint:19
 msgid "The link shows {0} but opens {1}, a numeric address."
-msgstr ""
+msgstr "Odkaz zobrazuje {0}, ale otevírá {1}, což je číselná adresa."
 
 #. {0} is the site a link's text names, {1} the one it opens.
 #: ui/dialogs/link-warning-dialog.slint:21
 msgid "The link shows {0} but opens {1}."
-msgstr ""
+msgstr "Odkaz zobrazuje {0}, ale otevírá {1}."
 
 #: ui/dialogs/link-warning-dialog.slint:23
 msgid ""
 "Its name has letters from other alphabets that look like familiar ones, "
 "which scams use to pass for sites people trust."
 msgstr ""
+"Jeho název obsahuje znaky z jiných abeced, které vypadají jako ty známé; "
+"toho využívají podvodníci, aby jejich stránky působily jako weby, kterým "
+"lidé důvěřují."
 
 #: ui/dialogs/link-warning-dialog.slint:25
 msgid "Sites rarely use numeric addresses, and scams often do."
 msgstr ""
+"Webové stránky číselné adresy používají jen zřídka, zatímco podvodné stránky "
+"je využívají často."
 
 #: ui/dialogs/link-warning-dialog.slint:26
 msgid ""
 "Some senders do this to see who clicks, and scams do it to pass for a site "
 "you trust."
 msgstr ""
+"Někteří odesílatelé to dělají, aby zjistili, kdo na odkaz klikne; podvodníci "
+"to zase využívají k tomu, aby se vydávali za stránku, které důvěřujete."
 
 #. {} is the site a link's text names.
 #: ui/dialogs/link-warning-dialog.slint:28
-#, fuzzy
-#| msgid "to {}"
 msgid "Go to {}"
-msgstr "k {}"
+msgstr "Přejít na {}"
 
 #. {} is the site a link opens.
 #: ui/dialogs/link-warning-dialog.slint:30
 msgid "Go to {} anyway"
-msgstr ""
+msgstr "I tak přejdi na {}"
 
 #: ui/dialogs/move-dialog.slint:59
 msgid "Recent"
@@ -10518,7 +10501,7 @@ msgstr "pravopis kontrola pravopisu slovník chybně napsaná slova"
 
 #: ui/dialogs/settings-dialog.slint:1028
 msgid "links tracking utm clicks"
-msgstr ""
+msgstr "sledování kliknutí na odkazy pomocí utm parametrů"
 
 #: ui/dialogs/settings-dialog.slint:1029
 msgid "writing default text style font typeface text size"
@@ -10718,7 +10701,7 @@ msgstr "Oznámení"
 
 #: ui/dialogs/settings-dialog.slint:1568 ui/dialogs/settings-dialog.slint:4864
 msgid "Shortcuts"
-msgstr "Klávesové zkratky"
+msgstr "Zkratky"
 
 #: ui/dialogs/settings-dialog.slint:1569 ui/dialogs/settings-dialog.slint:4106
 #: ui/dialogs/settings-dialog.slint:4942
@@ -11167,16 +11150,12 @@ msgstr ""
 "spotřeba paměti."
 
 #: ui/dialogs/settings-dialog.slint:2213
-#, fuzzy
-#| msgid "Link: {}"
 msgid "Links"
-msgstr "Odkaz: {}"
+msgstr "Odkazy"
 
 #: ui/dialogs/settings-dialog.slint:2216
-#, fuzzy
-#| msgid "Remove from Windows"
 msgid "Remove tracking from links"
-msgstr "Odebrat z Windows"
+msgstr "Odstranit sledování z odkazů"
 
 #. "utm_source" is part of web addresses; it stays as it is.
 #: ui/dialogs/settings-dialog.slint:2218
@@ -11184,6 +11163,8 @@ msgid ""
 "Links in mail open and copy without the codes senders add to track clicks, "
 "such as utm_source."
 msgstr ""
+"Odkazy v e-mailech se otevírají a kopírují bez kódů, které odesílatelé "
+"přidávají za účelem sledování kliknutí (například utm_source)."
 
 #: ui/dialogs/settings-dialog.slint:2242
 msgid "System integration"
@@ -12306,15 +12287,15 @@ msgid "Move through mail without leaving the keyboard."
 msgstr "Procházejte poštu, aniž byste opustili klávesnici."
 
 #: ui/dialogs/settings-dialog.slint:4370
-#, fuzzy
-#| msgid "Keyboard shortcuts"
 msgid "Single-key shortcuts"
-msgstr "Klávesové zkratky"
+msgstr "Jednoklávesové zkratky"
 
 #. The keys are A and S in every language.
 #: ui/dialogs/settings-dialog.slint:4372
 msgid "Act on mail with one key, such as A to archive or S to star."
 msgstr ""
+"Provádějte akce s e-maily pomocí jediné klávesy – například klávesou A pro "
+"archivaci nebo S pro označení hvězdičkou."
 
 #: ui/dialogs/settings-dialog.slint:4384
 msgid "Compose a new message"
@@ -12341,10 +12322,8 @@ msgid "Search mail"
 msgstr "Hledat poštu"
 
 #: ui/dialogs/settings-dialog.slint:4394
-#, fuzzy
-#| msgid "Mark as unread"
 msgid "Mark as read or unread"
-msgstr "Označit jako nepřečtené"
+msgstr "Označit jako přečtené nebo nepřečtené"
 
 #: ui/dialogs/settings-dialog.slint:4396 ui/views/mail-list-pane.slint:1187
 #: ui/views/mail-list-pane.slint:2171 ui/views/mail-reading-pane.slint:1484
@@ -12352,10 +12331,8 @@ msgid "Mark as unread"
 msgstr "Označit jako nepřečtené"
 
 #: ui/dialogs/settings-dialog.slint:4397
-#, fuzzy
-#| msgid "Remove star"
 msgid "Star or remove star"
-msgstr "Odebrat hvězdičku"
+msgstr "Označit hvězdičkou nebo odebrat hvězdičku"
 
 #: ui/dialogs/settings-dialog.slint:4399
 msgid "Move to a folder"
