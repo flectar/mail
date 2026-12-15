@@ -5202,6 +5202,18 @@ async fn body_worker(
                     session = connect_in_background(&ctx, &config).await?;
                     selected = None;
                     continue;
+                } else if matches!(error, CoreError::ImapRefused(_)) {
+                    // A message the server won't send waits longer each time
+                    // rather than coming first again and stopping every
+                    // body after it (#968). This connection stops all the
+                    // same, as a server turning every message down for a
+                    // while would otherwise be asked for each one.
+                    let failures = retry
+                        .items
+                        .iter()
+                        .map(|(message_id, _)| (*message_id, error.to_string()))
+                        .collect();
+                    record_content_failure_details(&ctx, failures).await?;
                 } else {
                     queue.lock().await.push_front(retry);
                 }
