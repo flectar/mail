@@ -6241,6 +6241,367 @@ async fn contact_photos_come_once() {
     assert_eq!(*mock.downloads.lock().unwrap(), ["photo-1", "photo-2"]);
 }
 
+/// What the contacts screen shows of a contact. The keys of its values,
+/// which name the vCard lines they came from, are left out.
+fn shown(record: &crate::models::ContactRecord) -> Vec<String> {
+    let values = |values: &[crate::models::ContactValue]| {
+        values
+            .iter()
+            .map(|value| format!("{} ({}, {})", value.value, value.label, value.preference))
+            .collect::<Vec<_>>()
+            .join("; ")
+    };
+    vec![
+        record.name.clone(),
+        values(&record.details.emails),
+        values(&record.details.phones),
+        record.company.clone(),
+        record.job_title.clone(),
+        record.website.clone(),
+        record.birthday.clone(),
+        record.postal_address.clone(),
+        record.notes.clone(),
+        record.tags.clone(),
+        format!("{:?}", record.details.photo_hash),
+    ]
+}
+
+/// A call another client of the account makes.
+async fn elsewhere(c: &ConnectedClient, method: &str, arguments: Value) -> Value {
+    let using = ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:contacts"];
+    match c
+        .calls(&using, vec![(method, arguments)])
+        .await
+        .unwrap()
+        .pop()
+    {
+        Some(client::Answer::Done(answer)) => answer,
+        other => panic!("{method}: {other:?}"),
+    }
+}
+
+/// The server's card of the saved contact `entry`, or None once it's gone.
+async fn card_of(ctx: &SyncCtx, c: &ConnectedClient, entry: i64) -> Option<Value> {
+    let id: String = ctx
+        .db
+        .read(move |conn| {
+            Ok(conn.query_row(
+                "SELECT remote_id FROM jmap_cards WHERE entry_id = ?1",
+                [entry],
+                |row| row.get(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    card_on_server(c, &id).await
+}
+
+async fn card_on_server(c: &ConnectedClient, id: &str) -> Option<Value> {
+    let account = super::super::contacts::remote_account(c).unwrap();
+    let mut answer = elsewhere(
+        c,
+        "ContactCard/get",
+        json!({"accountId": account, "ids": [id]}),
+    )
+    .await;
+    answer["list"].as_array_mut().unwrap().pop()
+}
+
+/// A full card as a phone writes one, with a photo and a property of its
+/// own, which Stalwart doesn't take.
+const ADA: &str = "BEGIN:VCARD\r\nVERSION:4.0\r\n\
+UID:urn:uuid:0d6a4c6e-7f3c-4c1e-9a51-6a1f5d0e8a01\r\n\
+FN:Ada Lovelace\r\nN:Lovelace;Ada;;Countess;\r\nNICKNAME:Ada\r\n\
+EMAIL;TYPE=work;PREF=1:ada@example.test\r\nEMAIL;TYPE=home:ada@home.example\r\n\
+TEL;VALUE=uri;TYPE=cell:tel:+44-20-7946-0000\r\nTEL;TYPE=work,voice:+44 20 7946 0001\r\n\
+ADR;TYPE=home:;;12 St James's Square;London;;SW1Y 4JH;United Kingdom\r\n\
+ORG:Analytical Engines;Research\r\nTITLE:Programmer\r\nBDAY:18151210\r\n\
+URL:https://example.test/ada\r\nNOTE:First program\\, Note G.\r\nCATEGORIES:math,pioneers\r\n\
+X-PHONE-RINGTONE:chime\r\n\
+PHOTO:data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=\r\n\
+END:VCARD\r\n";
+
+/// Contacts, their edits and address books both ways with a real Stalwart.
+/// Opt-in: it needs a disposable Stalwart account that has only its default
+/// address book, on loopback, named by FLECTAR_CONTACTS_TEST_URL,
+/// FLECTAR_CONTACTS_TEST_USER and FLECTAR_CONTACTS_TEST_PASSWORD. Never point
+/// it at an account whose contacts matter.
+#[tokio::test]
+#[ignore = "needs a disposable Stalwart account on loopback"]
+async fn stalwart_takes_contacts_and_address_books_both_ways() {
+    use super::super::contacts;
+    use crate::models::AddressBookChange::*;
+    use crate::models::ContactSync::Synced;
+    let var = |name: &str| std::env::var(name).unwrap();
+    let url = var("FLECTAR_CONTACTS_TEST_URL");
+    assert!(
+        url.starts_with("http://127.0.0.1:"),
+        "Only a disposable loopback server is allowed"
+    );
+    let user = var("FLECTAR_CONTACTS_TEST_USER");
+    let c = client::connect_with(
+        &user,
+        &user,
+        &var("FLECTAR_CONTACTS_TEST_PASSWORD"),
+        &url,
+        None,
+    )
+    .await
+    .unwrap();
+    let account = contacts::remote_account(&c).unwrap();
+    let (_dir, ctx, _config) = fixture().await;
+
+    // A new account has its default address book alone.
+    let listed = contacts::address_books(&c).await.unwrap();
+    assert!(listed.may_create && listed.has_default, "{listed:?}");
+    let [personal] = &listed.books[..] else {
+        panic!("not a new account: {listed:?}")
+    };
+    assert!(personal.is_default && personal.is_subscribed && personal.may_write);
+    assert!(personal.may_delete && !personal.shared);
+    let personal = personal.clone();
+    assert!(contacts::sync(&ctx, 1, &c).await);
+    assert!(saved_contacts(&ctx).await.is_empty());
+
+    // A contact made here goes up whole, photo and all, and reads back the
+    // same.
+    let ada = new_contact(&ctx, ADA.into()).await;
+    let made = contact(&ctx, "Ada Lovelace").await;
+    assert!(made.details.photo_hash.is_some());
+    assert!(contacts::sync(&ctx, 1, &c).await);
+    let synced = contact(&ctx, "Ada Lovelace").await;
+    assert_eq!(sync_state(&synced), Synced);
+    assert_eq!(shown(&synced), shown(&made));
+    let card = card_of(&ctx, &c, ada).await.unwrap();
+    assert_eq!(card["uid"], "urn:uuid:0d6a4c6e-7f3c-4c1e-9a51-6a1f5d0e8a01");
+    assert_eq!(card["addressBookIds"], json!({&personal.id: true}));
+
+    // An edit here changes only what changed.
+    edit_contact(&ctx, "Ada Lovelace", |record| {
+        record.details.emails[0].value = "ada@new.example".into();
+    })
+    .await;
+    assert!(contacts::sync(&ctx, 1, &c).await);
+    let edited = contact(&ctx, "Ada Lovelace").await;
+    assert_eq!(sync_state(&edited), Synced);
+    assert_eq!(edited.email, "ada@new.example");
+    let mut expected = shown(&synced);
+    expected[1] = expected[1].replace("ada@example.test", "ada@new.example");
+    assert_eq!(shown(&edited), expected);
+    let after = card_of(&ctx, &c, ada).await.unwrap();
+    let addresses = |card: &Value| {
+        let mut addresses = card["emails"]
+            .as_object()
+            .unwrap()
+            .values()
+            .map(|email| email["address"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        addresses.sort();
+        addresses
+    };
+    assert_eq!(addresses(&after), ["ada@home.example", "ada@new.example"]);
+    let rest = |card: &Value| {
+        let mut card = card.clone();
+        card.as_object_mut().unwrap().remove("emails");
+        card
+    };
+    assert_eq!(rest(&after), rest(&card));
+
+    // A card another client makes comes here, as Stalwart turns a phone's
+    // vCard into one, and so do its changes and its removal.
+    let made = elsewhere(
+        &c,
+        "ContactCard/set",
+        json!({"accountId": account, "create": {"grace": {
+            "@type": "Card", "version": "1.0", "uid": "phone-card-1",
+            "addressBookIds": {&personal.id: true},
+            "name": {"full": "Grace Hopper", "components": [
+                {"kind": "surname", "value": "Hopper"},
+                {"kind": "given", "value": "Grace"},
+                {"kind": "given2", "value": "Brewster Murray"},
+                {"kind": "title", "value": "Rear Admiral"}
+            ]},
+            "emails": {"k1": {"address": "grace@navy.example", "contexts": {"work": true}}},
+            "phones": {"k1": {"number": "+1 555 0100", "features": {"mobile": true}}},
+            "addresses": {"k1": {"contexts": {"private": true}, "components": [
+                {"kind": "name", "value": "1 Navy Way"},
+                {"kind": "locality", "value": "Arlington"},
+                {"kind": "region", "value": "VA"},
+                {"kind": "postcode", "value": "22202"},
+                {"kind": "country", "value": "USA"}
+            ]}},
+            "organizations": {"k1": {"name": "US Navy", "units": [{"name": "Computing"}]}},
+            "titles": {"k1": {"name": "Rear Admiral", "kind": "title"}},
+            "anniversaries": {"k1": {"kind": "birth", "date": {
+                "@type": "PartialDate", "year": 1906, "month": 12, "day": 9
+            }}},
+            "notes": {"k1": {"note": "Wrote the first compiler, A-0."}},
+            "links": {"k1": {"uri": "https://example.test/grace", "label": "Homepage"}},
+            "keywords": {"Navy": true, "Pioneers": true}
+        }}}),
+    )
+    .await;
+    let grace = made["created"]["grace"]["id"].as_str().unwrap().to_owned();
+    assert!(contacts::sync(&ctx, 1, &c).await);
+    let saved_grace = contact(&ctx, "Grace Hopper").await;
+    assert_eq!(saved_grace.email, "grace@navy.example");
+    assert_eq!(saved_grace.phone, "+1 555 0100");
+    assert_eq!(saved_grace.company, "US Navy");
+    assert_eq!(saved_grace.job_title, "Rear Admiral");
+    assert_eq!(saved_grace.website, "https://example.test/grace");
+    assert_eq!(saved_grace.birthday, "19061209");
+    assert!(
+        saved_grace.postal_address.contains("1 Navy Way"),
+        "{saved_grace:?}"
+    );
+    assert_eq!(saved_grace.notes, "Wrote the first compiler, A-0.");
+    assert!(!saved_grace.details.read_only);
+    elsewhere(
+        &c,
+        "ContactCard/set",
+        json!({"accountId": account, "update": {&grace: {
+            "emails/k1/address": "grace@new.example"
+        }}}),
+    )
+    .await;
+    assert!(contacts::sync(&ctx, 1, &c).await);
+    assert_eq!(
+        contact(&ctx, "Grace Hopper").await.email,
+        "grace@new.example"
+    );
+    elsewhere(
+        &c,
+        "ContactCard/set",
+        json!({"accountId": account, "destroy": [&grace]}),
+    )
+    .await;
+    assert!(contacts::sync(&ctx, 1, &c).await);
+    assert_eq!(
+        saved_contacts(&ctx).await,
+        [saved("Ada Lovelace", "ada@new.example", &personal.name)]
+    );
+
+    // A new address book takes new contacts once it's the default.
+    let listed = contacts::change_address_books(
+        &c,
+        &Create {
+            name: "Team".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let team = named(&listed, "Team").clone();
+    assert!(team.is_subscribed && !team.is_default);
+    assert!(team.may_write && team.may_delete && !team.shared);
+    let listed = contacts::change_address_books(
+        &c,
+        &MakeDefault {
+            id: team.id.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(named(&listed, "Team").is_default);
+    assert!(!named(&listed, &personal.name).is_default);
+    assert!(contacts::sync(&ctx, 1, &c).await);
+    let bob = new_contact(&ctx, vcard("urn:uuid:bob-1", "Bob", "bob@example.test")).await;
+    assert!(contacts::sync(&ctx, 1, &c).await);
+    assert_eq!(sync_state(&contact(&ctx, "Bob").await), Synced);
+    assert_eq!(
+        card_of(&ctx, &c, bob).await.unwrap()["addressBookIds"],
+        json!({&team.id: true})
+    );
+
+    // Renamed, its contacts say so.
+    let renamed = Rename {
+        id: team.id.clone(),
+        name: "Team A".into(),
+    };
+    contacts::change_address_books(&c, &renamed).await.unwrap();
+    assert!(contacts::sync(&ctx, 1, &c).await);
+    assert_eq!(
+        saved_contacts(&ctx).await,
+        [
+            saved("Ada Lovelace", "ada@new.example", &personal.name),
+            saved("Bob", "bob@example.test", "Team A"),
+        ]
+    );
+
+    // Unsubscribed, its contacts hide here, and subscribed again, they come
+    // back.
+    contacts::change_address_books(
+        &c,
+        &MakeDefault {
+            id: personal.id.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    let hidden = Subscribe {
+        id: team.id.clone(),
+        subscribed: false,
+    };
+    let listed = contacts::change_address_books(&c, &hidden).await.unwrap();
+    assert!(!named(&listed, "Team A").is_subscribed);
+    assert!(contacts::sync(&ctx, 1, &c).await);
+    assert_eq!(
+        saved_contacts(&ctx).await,
+        [saved("Ada Lovelace", "ada@new.example", &personal.name)]
+    );
+    let shown_again = Subscribe {
+        id: team.id.clone(),
+        subscribed: true,
+    };
+    contacts::change_address_books(&c, &shown_again)
+        .await
+        .unwrap();
+    assert!(contacts::sync(&ctx, 1, &c).await);
+    assert_eq!(saved_contacts(&ctx).await.len(), 2);
+
+    // Deleted, it takes its contacts along.
+    let bob = contact(&ctx, "Bob").await.id;
+    let listed = contacts::change_address_books(
+        &c,
+        &Delete {
+            id: team.id.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(book_names(&listed), [personal.name.as_str()]);
+    let bob_card = ctx
+        .db
+        .read(move |conn| {
+            Ok(conn.query_row(
+                "SELECT remote_id FROM jmap_cards WHERE entry_id = ?1",
+                [bob],
+                |row| row.get::<_, String>(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    assert!(contacts::sync(&ctx, 1, &c).await);
+    assert_eq!(
+        saved_contacts(&ctx).await,
+        [saved("Ada Lovelace", "ada@new.example", &personal.name)]
+    );
+    assert_eq!(card_on_server(&c, &bob_card).await, None);
+
+    // A contact deleted here goes from the server.
+    let gone = contact(&ctx, "Ada Lovelace").await;
+    let ada_card = card_of(&ctx, &c, ada).await.unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    ctx.db
+        .write(move |conn| repo::contact_entries::delete(conn, gone.id, gone.details.revision))
+        .await
+        .unwrap();
+    assert!(contacts::sync(&ctx, 1, &c).await);
+    assert!(saved_contacts(&ctx).await.is_empty());
+    assert_eq!(card_on_server(&c, &ada_card).await, None);
+}
+
 fn push(changed: Value) -> jmap_client::event_source::Changes {
     match serde_json::from_value(json!({"@type": "StateChange", "changed": changed})).unwrap() {
         jmap_client::PushObject::StateChange { changed } => {
