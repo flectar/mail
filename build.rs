@@ -20,6 +20,9 @@ fn main() {
         // The system may start the app without its window, for a check for
         // new mail or a button on a notification.
         background_engine: { target_os = "android" },
+        // The build's look shows the system's own symbols as its icons:
+        // the Apple-style look, on Apple's systems.
+        system_symbols: { all(feature = "look-apple", any(target_os = "macos", target_os = "ios")) },
     }
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("ios") {

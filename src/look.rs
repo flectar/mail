@@ -7,11 +7,18 @@
 //! Omarchy's look shows the colors of the theme the system shows and
 //! follows it as it changes, with square corners and sidebar icons of one
 //! color (`omarchy`).
+//!
+//! The look a build is drawn with (docs/design-system.md, Looks) is the
+//! interface's own business. The Apple-style one alone asks something of
+//! this code: on Apple's systems its icons are the system's symbols
+//! (`apple`).
 
 use crate::{AppWindow, LookSettings};
 use flectar_mail_core::models::Look;
 use slint::ComponentHandle;
 
+#[cfg(system_symbols)]
+pub(crate) mod apple;
 #[cfg(linux_desktop)]
 mod omarchy;
 
