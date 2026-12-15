@@ -1,7 +1,10 @@
 // This look's icons by role, from ui/icons/lucide (docs/design-system.md,
 // Looks), in one weight: a filled role shows its outline where the set has
 // one. Being filled is how these say something is on, so they stay filled:
-// bell, screen-full, star. scripts/check-looks.py --fix writes the list.
+// bell, screen-full, star.
+// The `nav-` roles stay filled too: they are the destinations in the
+// navigation at the bottom of a phone, and a tab bar's glyphs are filled.
+// scripts/check-looks.py --fix writes the list.
 // Each is an input: where the app runs on the system this look is made for,
 // the Rust code sets it to the system's own symbol (symbols.tsv).
 export global Icons {
@@ -114,6 +117,10 @@ export global Icons {
     in property <image> mail-open: @image-url("../../icons/lucide/outline/mail-open.svg");
     in property <image> mail-open-filled: @image-url("../../icons/lucide/outline/mail-open.svg");
     in property <image> mail-x: @image-url("../../icons/lucide/outline/mail-x.svg");
+    in property <image> nav-calendar: @image-url("../../icons/lucide/filled/calendar.svg");
+    in property <image> nav-contacts: @image-url("../../icons/lucide/filled/contacts.svg");
+    in property <image> nav-files: @image-url("../../icons/lucide/filled/files.svg");
+    in property <image> nav-mail: @image-url("../../icons/lucide/filled/mail.svg");
     in property <image> paper-airplane: @image-url("../../icons/lucide/outline/paper-airplane.svg");
     in property <image> paper-airplane-filled: @image-url("../../icons/lucide/outline/paper-airplane.svg");
     in property <image> paperclip: @image-url("../../icons/lucide/outline/paperclip.svg");

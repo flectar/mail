@@ -286,10 +286,9 @@ export global RailMetrics {
     out property <bool> names-shown: true;
     // A destination's help starts this far below the top of its row.
     out property <length> tooltip-offset: 14px;
-    // In the navigation bar at the bottom of a phone, the current
-    // destination's icon and name are the color of the text, on the active
-    // indicator (NavigationBarTokens).
-    out property <bool> current-in-accent: false;
+    // The bar at the bottom of a phone runs across the window, and a view's
+    // list and its floating button end above it.
+    out property <bool> compact-bar-floats: false;
     // The destinations stand in the rail, a column beside every workspace.
     // A look that shows them in a place of its own in a pointer layout
     // (switcher.slint) draws them there; the rail and its column are gone
@@ -544,6 +543,8 @@ export global ControlMetrics {
     // A floating button has its name beside its icon, as Material 3's
     // extended one has.
     out property <bool> floating-button-named: true;
+    // It is a little taller than the touch target.
+    out property <length> floating-button-size: LayoutMetrics.touch-target + 8px;
     // The faces of a button, an icon button and a select draw keyboard focus
     // themselves, each in its own shape, so the control leaves its ring out.
     out property <bool> faces-draw-focus: true;

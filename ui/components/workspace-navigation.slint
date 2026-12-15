@@ -1,4 +1,4 @@
-import { HorizontalBox, VerticalBox } from "std-widgets.slint";
+import { VerticalBox } from "std-widgets.slint";
 import { TypeScale } from "../typography.slint";
 import { ActionTooltip, ActionTooltipSource } from "tooltip-bubble.slint";
 import { AppTheme, LayoutMetrics, MotionSettings, RailMetrics, TabStripMetrics } from "../design-system.slint";
@@ -10,7 +10,7 @@ import { PaneDivider } from "workspace-layout.slint";
 import { TabRow, TabsUi, WorkspaceIcon } from "tabs-ui.slint";
 import { MailboxWords } from "../mailbox-words.slint";
 import { PopupMenu } from "popup-menu.slint";
-import { Icons, TabStripSurface } from "../look.slint";
+import { CompactNavItemFace, CompactNavSurface, Icons, TabStripSurface } from "../look.slint";
 import { ActiveTab, RailButton } from "../look-parts.slint";
 import { TabMetrics } from "tab-shape.slint";
 
@@ -163,62 +163,16 @@ export component ProductRail inherits Rectangle {
 // Compact navigation stays at the bottom, inside Window.safe-area-insets. This
 // keeps the primary destinations in thumb reach without duplicating any
 // application state or business logic.
-component CompactProductNavItem inherits Rectangle {
-    in property <string> label;
-    in property <image> outline-icon;
-    in property <image> filled-icon;
-    in property <bool> active: false;
-    in property <color> accent-color;
-    in property <color> active-background;
-    in property <color> muted-color;
+// The look draws a destination: its face is the base of the item's root
+// (`CompactNavItemFace`), which takes the icons, the name, the bar's colors
+// and whether it is the open one. The item is what is pressed and what the
+// accessibility tree hears of.
+component CompactProductNavItem inherits CompactNavItemFace {
     in property <bool> interactive: true;
     callback clicked;
 
-    min-width: 64px;
-    height: 64px;
-    background: transparent;
+    hovered: nav-hit.has-hover;
 
-    // The selected destination uses a compact indicator behind the icon.
-    // Keeping the label outside it prevents the active item from looking like
-    // an oversized card at narrow window widths.
-    Rectangle {
-        x: (parent.width - 56px) / 2;
-        y: 6px;
-        width: 56px;
-        height: 32px;
-        border-radius: LayoutMetrics.corner-base * 1.6;
-        background: root.active || nav-hit.has-hover ? root.active-background : transparent;
-        animate background { duration: 140ms; easing: ease-out; }
-
-        Image {
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            width: root.active ? 24px : 22px;
-            height: root.active ? 24px : 22px;
-            source: root.active ? root.filled-icon : root.outline-icon;
-            colorize: root.active ? (RailMetrics.current-in-accent ? root.accent-color : AppTheme.title) : root.muted-color;
-            animate colorize { duration: 140ms; easing: ease-out; }
-            animate width, height { duration: 180ms; easing: spring(0.12); enabled: MotionSettings.movement; }
-            image-fit: contain;
-            accessible-role: none;
-        }
-    }
-    // The label may use the item's full width and bottom inset as the
-    // platform font grows.
-    Text {
-        x: 0px;
-        y: 40px;
-        width: parent.width;
-        height: min(parent.height - self.y, max(18px, self.preferred-height));
-        text: root.label;
-        color: root.active ? (RailMetrics.current-in-accent ? root.accent-color : AppTheme.title) : root.muted-color;
-        font-size: TypeScale.caption;
-        font-weight: root.active ? 700 : 600;
-        animate color { duration: 140ms; easing: ease-out; }
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        overflow: elide;
-    }
     // Make the complete navigation item interactive, including the space
     // around its indicator and label.
     nav-hit := TouchArea {
@@ -234,7 +188,11 @@ component CompactProductNavItem inherits Rectangle {
     }
 }
 
-export component CompactProductNav inherits Rectangle {
+// The look draws what the navigation stands on and says where its
+// destinations stand: its surface is the base of this root
+// (`CompactNavSurface`), and the destinations below are that surface's
+// children, in the row it gives them.
+export component CompactProductNav inherits CompactNavSurface {
     in-out property <string> active-view: "mail";
     in property <color> background-color;
     in property <color> divider-color;
@@ -245,75 +203,61 @@ export component CompactProductNav inherits Rectangle {
     callback select-view(string);
 
     height: LayoutMetrics.compact-navigation-height;
-    background: root.background-color;
+    fill: root.background-color;
+    line: root.divider-color;
     accessible-role: navigation;
     accessible-label: @tr("Primary navigation");
 
-    Rectangle {
-        x: 0px;
-        y: 0px;
-        width: parent.width;
-        height: 1px;
-        background: root.divider-color;
+    // A destination's filled icon is its `nav-` role, the filled drawing in
+    // every look: a look that draws its icons in one weight fills the glyphs
+    // of this bar all the same, as a tab bar's are.
+    CompactProductNavItem {
+        horizontal-stretch: 1;
+        label: @tr("Mail");
+        outline-icon: Icons.mail;
+        filled-icon: Icons.nav-mail;
+        active: root.active-view == "mail";
+        accent-color: root.accent-color;
+        active-background: root.accent-background;
+        muted-color: root.muted-color;
+        interactive: root.interactive;
+        clicked => { root.select-view("mail"); }
     }
-
-    HorizontalBox {
-        x: 4px;
-        y: 1px;
-        width: parent.width - 8px;
-        height: 79px;
-        padding-top: 7px;
-        padding-bottom: 8px;
-        spacing: 2px;
-
-        CompactProductNavItem {
-            horizontal-stretch: 1;
-            label: @tr("Mail");
-            outline-icon: Icons.mail;
-            filled-icon: Icons.mail-filled;
-            active: root.active-view == "mail";
-            accent-color: root.accent-color;
-            active-background: root.accent-background;
-            muted-color: root.muted-color;
-            interactive: root.interactive;
-            clicked => { root.select-view("mail"); }
-        }
-        CompactProductNavItem {
-            horizontal-stretch: 1;
-            label: @tr("Calendar");
-            outline-icon: Icons.calendar;
-            filled-icon: Icons.calendar-filled;
-            active: root.active-view == "calendar";
-            accent-color: root.accent-color;
-            active-background: root.accent-background;
-            muted-color: root.muted-color;
-            interactive: root.interactive;
-            clicked => { root.select-view("calendar"); }
-        }
-        CompactProductNavItem {
-            horizontal-stretch: 1;
-            label: @tr("Files");
-            outline-icon: Icons.files;
-            filled-icon: Icons.files-filled;
-            active: root.active-view == "files";
-            accent-color: root.accent-color;
-            active-background: root.accent-background;
-            muted-color: root.muted-color;
-            interactive: root.interactive;
-            clicked => { root.select-view("files"); }
-        }
-        CompactProductNavItem {
-            horizontal-stretch: 1;
-            label: @tr("Contacts");
-            outline-icon: Icons.contacts;
-            filled-icon: Icons.contacts-filled;
-            active: root.active-view == "contacts";
-            accent-color: root.accent-color;
-            active-background: root.accent-background;
-            muted-color: root.muted-color;
-            interactive: root.interactive;
-            clicked => { root.select-view("contacts"); }
-        }
+    CompactProductNavItem {
+        horizontal-stretch: 1;
+        label: @tr("Calendar");
+        outline-icon: Icons.calendar;
+        filled-icon: Icons.nav-calendar;
+        active: root.active-view == "calendar";
+        accent-color: root.accent-color;
+        active-background: root.accent-background;
+        muted-color: root.muted-color;
+        interactive: root.interactive;
+        clicked => { root.select-view("calendar"); }
+    }
+    CompactProductNavItem {
+        horizontal-stretch: 1;
+        label: @tr("Files");
+        outline-icon: Icons.files;
+        filled-icon: Icons.nav-files;
+        active: root.active-view == "files";
+        accent-color: root.accent-color;
+        active-background: root.accent-background;
+        muted-color: root.muted-color;
+        interactive: root.interactive;
+        clicked => { root.select-view("files"); }
+    }
+    CompactProductNavItem {
+        horizontal-stretch: 1;
+        label: @tr("Contacts");
+        outline-icon: Icons.contacts;
+        filled-icon: Icons.nav-contacts;
+        active: root.active-view == "contacts";
+        accent-color: root.accent-color;
+        active-background: root.accent-background;
+        muted-color: root.muted-color;
+        interactive: root.interactive;
+        clicked => { root.select-view("contacts"); }
     }
 }
 

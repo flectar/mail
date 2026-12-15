@@ -3167,6 +3167,12 @@ export component AppWindow inherits Window {
             opacity: root.compact-nav-opacity;
             interactive: root.compact-nav-shown;
             active-view <=> root.active_view;
+            // A navigation that floats has the open view's floating button at
+            // its end and makes room for it. The files view keeps a line about
+            // its list above the navigation, with its button over that line, so
+            // its list ends there and none of it shows under the navigation.
+            action-beside: root.active_view == "mail" ? LocalMailUi.can-send : root.active_view != "files";
+            grounded: root.active_view == "files";
             background-color: root.sidebar-bg;
             divider-color: root.border;
             accent-color: root.accent;

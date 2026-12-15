@@ -14,7 +14,9 @@ export global LayoutMetrics {
     out property <length> detail-pane-min-width: 300px;
     out property <length> pane-resize-hit-width: 9px;
     out property <length> pane-resize-keyboard-step: 16px;
-    out property <length> compact-navigation-height: 84px;
+    // The capsule of the bar at the bottom of a phone, with 16 px under it
+    // and 8 px over it (compact-nav-surface.slint).
+    out property <length> compact-navigation-height: 80px;
     out property <length> compact-header-height: 52px;
     out property <length> touch-target: 44px;
     // A toolbar's button is a size larger than a control, with a larger
@@ -283,9 +285,11 @@ export global RailMetrics {
     out property <bool> names-shown: false;
     // A destination's help starts this far below the top of its row.
     out property <length> tooltip-offset: 6px;
-    // The current destination's icon and name have the accent in the bar at
-    // the bottom of a phone, as a tab bar's have.
-    out property <bool> current-in-accent: true;
+    // The bar at the bottom of a phone floats over what scrolls under it, a
+    // capsule of glass (compact-nav-surface.slint). A view's list runs on
+    // under it to the window's edge, and the view's floating button stands
+    // at the capsule's end, on its line.
+    out property <bool> compact-bar-floats: true;
     // A pointer layout shows the destinations in the head of the open
     // sidebar's panel, and in a column of their own while no panel
     // shows (switcher.slint). The rail itself is for the phone alone.
@@ -531,6 +535,9 @@ export global ProfilePillMetrics {
 export global ControlMetrics {
     // A floating button is its glyph, and its help names it.
     out property <bool> floating-button-named: false;
+    // It is a round button of glass, as tall as the capsule of the bar at
+    // the bottom of a phone, which it stands beside.
+    out property <length> floating-button-size: 56px;
     // A button, an icon button and a select show keyboard focus with the
     // look's ring, which each face draws around its own shape: a push button's
     // corners grow with it, and the control doesn't know them.

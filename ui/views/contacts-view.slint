@@ -8,7 +8,7 @@ import { FloatingActionButton, LineEdit, TextEdit, ToolbarIconButton } from "../
 import { SidebarGroupLabel, SidebarItem, SidebarSectionHeader } from "../components/sidebar-controls.slint";
 import { SidebarStyle } from "../components/sidebar-row.slint";
 import { TypeScale } from "../typography.slint";
-import { AppTheme, LayoutMetrics, MailIconPalette, SettingsIconPalette, SidebarMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, MailIconPalette, RailMetrics, SettingsIconPalette, SidebarMetrics } from "../design-system.slint";
 import { ContactImport } from "../contact-import.slint";
 import { ScrollFade } from "../components/scroll-fade.slint";
 import { CollapsibleWorkspaceSidebar, WorkspacePaneResizeHandle, WorkspaceSearchToolbar } from "../components/workspace-layout.slint";
@@ -641,7 +641,9 @@ export component ContactsView inherits Rectangle {
                         x: contact-list.x;
                         y: contact-list.y + root.list-top-cover;
                         width: contact-list.visible-width;
-                        height: max(0px, contact-list.visible-height - root.list-top-cover - root.navigation-cover);
+                        // To the window's edge under a navigation that floats.
+                        height: RailMetrics.compact-bar-floats ? max(0px, contact-list.visible-height - root.list-top-cover)
+                            : max(0px, contact-list.visible-height - root.list-top-cover - root.navigation-cover);
                         surface-color: root.surface;
                         content-y: contact-list.content-y;
                         content-height: contact-list.content-height;
@@ -653,8 +655,10 @@ export component ContactsView inherits Rectangle {
                         // contact groups are collapsed or unavailable.
                         visible: root.compact || root.sidebar-collapsed;
                         x: parent.width - self.width - 16px;
-                        // Above the navigation, riding along as it slides.
-                        y: parent.height - self.height - 16px - root.navigation-cover;
+                        // Above the navigation, riding along as it slides, or
+                        // at the end of one that floats.
+                        y: RailMetrics.compact-bar-floats ? parent.height - self.height - 16px
+                            : parent.height - self.height - 16px - root.navigation-cover;
                         icon: Icons.person-add-filled;
                         tooltip-text: @tr("New contact");
                         accessible-id: "contacts-new-button";

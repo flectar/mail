@@ -10,7 +10,7 @@ import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
 import { LabelChip } from "../components/label-chip.slint";
 import { MailboxWords } from "../mailbox-words.slint";
 import { TypeScale } from "../typography.slint";
-import { AppTheme, AvatarTones, LayoutMetrics, MailIconPalette, MailListMetrics, MotionSettings } from "../design-system.slint";
+import { AppTheme, AvatarTones, LayoutMetrics, MailIconPalette, MailListMetrics, MotionSettings, RailMetrics } from "../design-system.slint";
 import { ScrollFade } from "../components/scroll-fade.slint";
 import { WorkspaceSearchToolbar } from "../components/workspace-layout.slint";
 import { WorkspaceListLoadingRow, WorkspaceListTransition } from "../components/workspace-list.slint";
@@ -2227,12 +2227,14 @@ export component MailListPane inherits FocusScope {
                             }
                         }
 
-                        // From below the bars and above the navigation.
+                        // From below the bars and above the navigation, or to
+                        // the window's edge under a navigation that floats.
                         ScrollFade {
                             x: mail-list-scroll.x;
                             y: mail-list-scroll.y + root.list-top-cover;
                             width: mail-list-scroll.visible-width;
-                            height: max(0px, mail-list-scroll.visible-height - root.list-top-cover - root.navigation-cover);
+                            height: RailMetrics.compact-bar-floats ? max(0px, mail-list-scroll.visible-height - root.list-top-cover)
+                                : max(0px, mail-list-scroll.visible-height - root.list-top-cover - root.navigation-cover);
                             surface-color: root.surface;
                             content-y: mail-list-scroll.content-y;
                             content-height: mail-list-scroll.content-height;
@@ -2246,8 +2248,10 @@ export component MailListPane inherits FocusScope {
                             visible: (MailListMetrics.titled-head ? root.compact : true)
                                 && (root.single-pane-navigation || root.mail_sidebar_collapsed) && LocalMailUi.can-send;
                             x: parent.width - self.width - 16px;
-                            // Above the navigation, riding along as it slides.
-                            y: parent.height - self.height - 16px - root.navigation-cover;
+                            // Above the navigation, riding along as it slides,
+                            // or at the end of one that floats.
+                            y: RailMetrics.compact-bar-floats ? parent.height - self.height - 16px
+                                : parent.height - self.height - 16px - root.navigation-cover;
                             icon: Icons.compose-filled;
                             tooltip-text: @tr("New email");
                             accessible-id: "mail-compose-button";

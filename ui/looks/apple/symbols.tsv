@@ -112,6 +112,10 @@ mail-filled	envelope 2019
 mail-open	envelope.open 2019
 mail-open-filled	envelope.open 2019
 mail-x	xmark.bin 2020
+nav-calendar	calendar 2019
+nav-contacts	person.crop.rectangle.stack.fill 2021
+nav-files	doc.on.doc.fill 2019
+nav-mail	envelope.fill 2019
 paper-airplane	paperplane 2019
 paper-airplane-filled	paperplane 2019
 paperclip	paperclip 2019
