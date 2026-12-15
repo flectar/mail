@@ -2429,7 +2429,9 @@ fn persist_attachment_parts(
         retained.push(id);
     }
     let old = {
-        let mut q = db.prepare("SELECT id FROM attachments WHERE message_id=?1")?;
+        // The files inside an attachment go with it.
+        let mut q =
+            db.prepare("SELECT id FROM attachments WHERE message_id=?1 AND parent_id IS NULL")?;
         q.query_map([message], |r| r.get::<_, i64>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?
     };

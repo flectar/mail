@@ -813,6 +813,14 @@ in, or says it's no longer on this device.
 
 The Files view browses JMAP and WebDAV storage, searches mail attachments, keeps
 files offline, and previews PDFs, images and text.
+
+Outlook sometimes sends a message's files packed in one `winmail.dat`
+attachment. Opening the message unpacks it, up to 16 MB in all, and lists the
+files inside in its place with their own names and types, so they open,
+preview, forward and show in the Files view like any other. A larger one says
+**Open to see the files inside** until you open it, and one with no files
+inside, such as one that only carries formatting, stays a file.
+
 [Contacts and CardDAV](carddav-contacts.md) describes how contacts are stored
 and synced. To sync an account's contacts with a CardDAV server, open its card
 in Settings → Accounts and choose **Connect** under Contacts. A Gmail account

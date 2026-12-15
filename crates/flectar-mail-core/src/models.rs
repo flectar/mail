@@ -1943,6 +1943,9 @@ pub struct AttachmentMeta {
     /// exactly; until the body is here, the part's headers do
     /// ([`crate::mime::is_file_part`]).
     pub in_body: bool,
+    /// A winmail.dat not read yet (#257): once it's downloaded, the files
+    /// inside it show in its place ([`crate::Core::get_attachment`]).
+    pub holds_files: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

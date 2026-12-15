@@ -14676,6 +14676,11 @@ msgstr ""
 msgid "Link: {}"
 msgstr ""
 
+#. Under a winmail.dat attachment, which opens as the files inside it.
+#: ui/views/mail-reading-pane.slint
+msgid "Open to see the files inside."
+msgstr ""
+
 #: ui/views/mail-reading-pane.slint
 msgid "Heading: {}"
 msgstr ""
