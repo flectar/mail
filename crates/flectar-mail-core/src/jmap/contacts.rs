@@ -14,9 +14,10 @@ use crate::db::repo::{
 use crate::error::{CoreError, Result};
 use crate::events::CoreEvent;
 use crate::jscontact::{self, changes};
-use crate::models::now_ms;
+use crate::models::{AddressBookChange, JmapAddressBook, JmapAddressBooks, now_ms};
 use crate::sync::engine::SyncCtx;
 use futures::{StreamExt, TryStreamExt};
+use jmap_client::core::session::Capabilities;
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 
@@ -193,6 +194,143 @@ async fn sync_contacts(ctx: &SyncCtx, account_id: i64, c: &ConnectedClient) -> R
     Err(CoreError::Jmap(
         "ContactCard/set kept finding the cards changed; retrying later".into(),
     ))
+}
+
+/// The address books of the account's contacts on its server, for the
+/// user to manage.
+pub(crate) async fn address_books(c: &ConnectedClient) -> Result<JmapAddressBooks> {
+    let remote = remote_account(c).ok_or_else(not_offered)?;
+    let get = json!({"accountId": remote, "ids": null});
+    let answer = c
+        .calls(&USING, vec![(BOOKS.get, get)])
+        .await
+        .map_err(client::map_error)?
+        .remove(0);
+    Ok(managed_books(c, &remote, objects(answer, BOOKS.get)?))
+}
+
+/// Makes `change` to the account's address books on its server, and lists
+/// them as they are then. Cards follow at the account's next sync, which
+/// sees the change as one made elsewhere: it lists the cards of an address
+/// book the user subscribes to again, and drops those that went with one.
+pub(crate) async fn change_address_books(
+    c: &ConnectedClient,
+    change: &AddressBookChange,
+) -> Result<JmapAddressBooks> {
+    const SET: &str = "AddressBook/set";
+    let remote = remote_account(c).ok_or_else(not_offered)?;
+    let mut set = Map::new();
+    set.insert("accountId".into(), json!(remote));
+    // The key the server answers for the change under, and where.
+    let (key, answered) = match change {
+        AddressBookChange::Create { name } => {
+            // Subscribed, as RFC 9610 section 2 has new ones of the user's.
+            let book = json!({"name": name, "isSubscribed": true});
+            set.insert("create".into(), json!({ "book": book }));
+            ("book", "created")
+        }
+        AddressBookChange::Rename { id, name } => {
+            set.insert("update".into(), json!({ id.as_str(): {"name": name} }));
+            (id.as_str(), "updated")
+        }
+        AddressBookChange::Subscribe { id, subscribed } => {
+            let patch = json!({"isSubscribed": subscribed});
+            set.insert("update".into(), json!({ id.as_str(): patch }));
+            (id.as_str(), "updated")
+        }
+        // Example 4.2: the server sets it after a set that changes nothing,
+        // or leaves the default as it was, which the list then shows.
+        AddressBookChange::MakeDefault { id } => {
+            set.insert("onSuccessSetIsDefault".into(), json!(id));
+            ("", "")
+        }
+        // Its cards that are in no other address book go with it.
+        AddressBookChange::Delete { id } => {
+            set.insert("destroy".into(), json!([id]));
+            set.insert("onDestroyRemoveContents".into(), json!(true));
+            (id.as_str(), "destroyed")
+        }
+    };
+    let get = json!({"accountId": remote, "ids": null});
+    let mut answers = c
+        .calls(&USING, vec![(SET, Value::Object(set)), (BOOKS.get, get)])
+        .await
+        .map_err(client::map_error)?
+        .into_iter();
+    let mut answer = || answers.next().expect("calls answers every call");
+    let response = done(answer(), SET)?;
+    if !answered.is_empty() && !took(&response, answered, key) {
+        let error = ["notCreated", "notUpdated", "notDestroyed"]
+            .iter()
+            .map(|refused| &response[refused][key])
+            .find(|error| !error.is_null())
+            .unwrap_or(&Value::Null);
+        return Err(CoreError::Jmap(reason(error)));
+    }
+    Ok(managed_books(c, &remote, objects(answer(), BOOKS.get)?))
+}
+
+/// Whether a /set's response has the change under `key` in `answered`: a
+/// map of those created or updated, or a list of those destroyed.
+fn took(response: &Value, answered: &str, key: &str) -> bool {
+    match &response[answered] {
+        Value::Object(changes) => changes.contains_key(key),
+        Value::Array(ids) => ids.iter().any(|id| id == key),
+        _ => false,
+    }
+}
+
+fn not_offered() -> CoreError {
+    CoreError::NotFound("the server no longer offers contacts".into())
+}
+
+/// Address books as the user manages them, in the order RFC 9610 section 2
+/// gives: by `sortOrder`, then by name.
+fn managed_books(c: &ConnectedClient, remote: &str, listed: Vec<Value>) -> JmapAddressBooks {
+    let mut books = listed
+        .iter()
+        .filter_map(|value| {
+            let book = book(value)?;
+            let shared = value["shareWith"]
+                .as_object()
+                .is_some_and(|principals| !principals.is_empty());
+            Some((
+                book.sort_order,
+                JmapAddressBook {
+                    id: book.remote_id,
+                    name: book.name,
+                    is_default: book.is_default,
+                    is_subscribed: book.is_subscribed,
+                    may_write: book.may_write,
+                    may_delete: value["myRights"]["mayDelete"].as_bool().unwrap_or(false),
+                    shared,
+                },
+            ))
+        })
+        .collect::<Vec<_>>();
+    books.sort_by_cached_key(|(order, book)| (*order, book.name.to_lowercase(), book.id.clone()));
+    JmapAddressBooks {
+        may_create: may_create_books(c, remote),
+        // A server without `isDefault` doesn't know `onSuccessSetIsDefault`
+        // either, and refuses a set with it.
+        has_default: listed.iter().any(|value| value["isDefault"].is_boolean()),
+        books: books.into_iter().map(|(_, book)| book).collect(),
+    }
+}
+
+/// Whether the user may create address books in the server's account
+/// `remote` (RFC 9610 section 1.4.1).
+fn may_create_books(c: &ConnectedClient, remote: &str) -> bool {
+    let session = c.client.session();
+    match session
+        .account(remote)
+        .and_then(|account| account.capability(CAPABILITY))
+    {
+        Some(Capabilities::Other(capability)) => capability["mayCreateAddressBook"]
+            .as_bool()
+            .unwrap_or(false),
+        _ => false,
+    }
 }
 
 /// What uploading changes came to.
@@ -1303,10 +1441,21 @@ fn retry(sending: &Sending, error: &Value) -> Retry {
     Retry::Adapted(SendKind::Create(card))
 }
 
+/// What became of a change the server refused.
+fn refusal(sending: &Sending, error: &Value) -> Outcome {
+    let reason = reason(error);
+    match (&sending.kind, error["type"].as_str()) {
+        // The server deleted the card the change goes to.
+        (SendKind::Update { .. }, Some("notFound")) => Outcome::Gone(remote_id(&sending.upload)),
+        (SendKind::Destroy, Some("notFound")) => Outcome::Destroyed(sending.upload.id),
+        _ => Outcome::Refused(sending.upload.id, reason),
+    }
+}
+
 /// What a refusal of a change shows: the server's description of its
 /// SetError, or else its type.
-fn refusal(sending: &Sending, error: &Value) -> Outcome {
-    let reason = error["description"]
+fn reason(error: &Value) -> String {
+    error["description"]
         .as_str()
         .filter(|description| !description.trim().is_empty())
         .map(str::to_owned)
@@ -1315,13 +1464,7 @@ fn refusal(sending: &Sending, error: &Value) -> Outcome {
                 .as_str()
                 .map(|kind| format!("the server refused the change ({kind})"))
         })
-        .unwrap_or_else(|| "the server didn't answer for the change".into());
-    match (&sending.kind, error["type"].as_str()) {
-        // The server deleted the card the change goes to.
-        (SendKind::Update { .. }, Some("notFound")) => Outcome::Gone(remote_id(&sending.upload)),
-        (SendKind::Destroy, Some("notFound")) => Outcome::Destroyed(sending.upload.id),
-        _ => Outcome::Refused(sending.upload.id, reason),
-    }
+        .unwrap_or_else(|| "the server didn't answer for the change".into())
 }
 
 fn book(value: &Value) -> Option<Book> {
