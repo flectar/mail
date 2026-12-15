@@ -46,6 +46,8 @@ import { TabsUi } from "../components/workspace-navigation.slint";
 import { AccountProfilePicker, ProfileColorChoice, ProfileMemberChoice, ProfilePalette } from "../components/profile-controls.slint";
 import { FolderRoles, FolderRolesDialog } from "../folder-roles.slint";
 import { FolderVisibility, FoldersDialog } from "../folder-visibility.slint";
+import { AddressBooksDialog, AddressBooksUi } from "../address-books.slint";
+import { FolderDialog } from "folder-dialog.slint";
 import { SharedMailboxes, SharedMailboxDialog } from "../shared-mailboxes.slint";
 import { SenderPicker } from "../components/sender-picker.slint";
 import { RuntimeColorPicker, ThemeEditor } from "../components/theme-editor.slint";
@@ -745,6 +747,10 @@ export component SettingsDialog inherits Rectangle {
     private property <int> folders-id: -1;
     private property <int> folders-index: -1;
     private property <AccountRow> folders-account: root.connected_accounts[root.folders-index];
+    // The account whose address books are open (#909), or -1.
+    private property <int> address-books-id: -1;
+    private property <int> address-books-index: -1;
+    private property <AccountRow> address-books-account: root.connected_accounts[root.address-books-index];
     private property <string> profile-editor-error: "";
     callback save_theme(string);
     callback save_theme_preset(string);
@@ -895,6 +901,7 @@ export component SettingsDialog inherits Rectangle {
             && root.account-profile-picker-account.id == root.account-profile-picker-id)
         || AccountMailPreferences.default-sender-picker-open
         || (root.folders-id >= 0 && root.folders-account.id == root.folders-id)
+        || (root.address-books-id >= 0 && root.address-books-account.id == root.address-books-id)
         || (root.folder-roles-id >= 0 && root.folder-roles-account.id == root.folder-roles-id)
         || SharedMailboxes.account-id >= 0
         || root.delete_data_confirmation
@@ -1589,6 +1596,18 @@ export component SettingsDialog inherits Rectangle {
         root.folders-index = -1;
     }
 
+    function open-address-books(account: AccountRow, index: int) {
+        root.address-books-id = account.id;
+        root.address-books-index = index;
+        AddressBooksUi.load(account.id);
+    }
+
+    function close-address-books() {
+        root.address-books-id = -1;
+        root.address-books-index = -1;
+        AddressBooksUi.step = "";
+    }
+
     function add-caldav(account: AccountRow) {
         root.caldav_account_id = account.id;
         root.caldav_connection_id = -1;
@@ -1658,6 +1677,7 @@ export component SettingsDialog inherits Rectangle {
         || root.account-profile-picker-open
         || AccountMailPreferences.default-sender-picker-open
         || root.folders-id >= 0
+        || root.address-books-id >= 0
         || root.folder-roles-id >= 0
         || SharedMailboxes.account-id >= 0
         || root.delete_data_confirmation
@@ -4188,6 +4208,12 @@ export component SettingsDialog inherits Rectangle {
                                                         text: @tr("Switch to JMAP");
                                                         clicked => { root.use_jmap_contacts(account.id); }
                                                     }
+                                                    if !root.compact && contacts-row.jmap-syncs : Button {
+                                                        width: max(136px, self.content-width);
+                                                        height: LayoutMetrics.medium-control-height;
+                                                        text: @tr("Address books");
+                                                        clicked => { root.open-address-books(account, account-index); }
+                                                    }
                                                 }
                                                 contacts-error := CopyableDiagnostic {
                                                     visible: contacts-row.shows-error;
@@ -4228,6 +4254,11 @@ export component SettingsDialog inherits Rectangle {
                                                         height: LayoutMetrics.touch-target;
                                                         text: @tr("Switch to JMAP");
                                                         clicked => { root.use_jmap_contacts(account.id); }
+                                                    }
+                                                    if contacts-row.jmap-syncs : Button {
+                                                        height: LayoutMetrics.touch-target;
+                                                        text: @tr("Address books");
+                                                        clicked => { root.open-address-books(account, account-index); }
                                                     }
                                                 }
                                             }
@@ -5877,6 +5908,46 @@ export component SettingsDialog inherits Rectangle {
                 compact: root.compact;
                 account: root.folder-roles-account;
                 close => { root.close-folder-roles(); }
+            }
+        }
+
+        if root.address-books-id >= 0
+            && root.address-books-account.id == root.address-books-id : Rectangle {
+            width: parent.width;
+            height: parent.height;
+            background: AppTheme.scrim;
+            z: 950;
+            accessible-role: groupbox;
+            accessible-label: @tr("Address books of {}", root.address-books-account.email);
+
+            TouchArea { clicked => { root.close-address-books(); } }
+            AddressBooksDialog {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: min(480px, parent.width - 24px);
+                height: min(self.content-height, parent.height - 24px);
+                compact: root.compact;
+                account: root.address-books-account;
+                close => { root.close-address-books(); }
+            }
+            // Names a new address book or another name for one, or deletes
+            // one, over the list.
+            if AddressBooksUi.step != "" : FolderDialog {
+                backdrop: transparent;
+                item-kind: "address-book";
+                mode: AddressBooksUi.step;
+                name <=> AddressBooksUi.step-name;
+                parent-name: root.address-books-account.email;
+                shared: AddressBooksUi.step-shared;
+                error: AddressBooksUi.step-error;
+                busy: AddressBooksUi.busy;
+                surface-color: AppTheme.surface;
+                ui-border-color: AppTheme.border;
+                title-color: AppTheme.title;
+                muted-color: AppTheme.muted;
+                cancel => { AddressBooksUi.step = ""; }
+                submit(name) => { AddressBooksUi.submit-step(root.address-books-id, name); }
+                confirm-delete => { AddressBooksUi.submit-step(root.address-books-id, ""); }
             }
         }
 

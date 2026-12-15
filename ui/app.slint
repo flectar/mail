@@ -18,6 +18,7 @@ export { SharedMailboxes } from "shared-mailboxes.slint";
 import { SharedMailboxes } from "shared-mailboxes.slint";
 export { MessageSource } from "message-source.slint";
 export { FolderVisibility, FolderShownRow } from "folder-visibility.slint";
+export { AddressBooksUi, AddressBookRow } from "address-books.slint";
 export { Translation, TranslationLanguage } from "translation.slint";
 export { Ai, AiPromptRow } from "ai.slint";
 export { AiSummary } from "ai-summary.slint";
@@ -658,6 +659,14 @@ export global I18n {
         if (key == "Could not update JMAP contacts sync: {}") { return @tr("Could not update JMAP contacts sync: {}", argument); }
         if (key == "Contacts now sync over JMAP.") { return @tr("Contacts now sync over JMAP."); }
         if (key == "Could not switch contacts to JMAP: {}") { return @tr("Could not switch contacts to JMAP: {}", argument); }
+        if (key == "Could not read the address books: {}") { return @tr("Could not read the address books: {}", argument); }
+        if (key == "Could not create the address book: {}") { return @tr("Could not create the address book: {}", argument); }
+        if (key == "Could not rename the address book: {}") { return @tr("Could not rename the address book: {}", argument); }
+        if (key == "Could not delete the address book: {}") { return @tr("Could not delete the address book: {}", argument); }
+        if (key == "Could not sync the address book: {}") { return @tr("Could not sync the address book: {}", argument); }
+        if (key == "Could not stop syncing the address book: {}") { return @tr("Could not stop syncing the address book: {}", argument); }
+        if (key == "Could not make the address book the default: {}") { return @tr("Could not make the address book the default: {}", argument); }
+        if (key == "The server kept its default address book.") { return @tr("The server kept its default address book."); }
         // What an account downloads ahead of time (#253).
         if (key == "Updating download settings…") { return @tr("Updating download settings…"); }
         if (key == "Download settings updated.") { return @tr("Download settings updated."); }

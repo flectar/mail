@@ -2,6 +2,7 @@ mod account_controller;
 mod account_discovery;
 mod account_mail_preferences;
 mod account_status;
+mod address_books;
 #[cfg(desktop)]
 pub mod agents;
 mod ai_features;
@@ -7420,6 +7421,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     shared_mailboxes::install(&app, &state, &runtime, &ui_task_tx);
     message_source::install(&app, &state, &runtime, platform.documents.clone());
     folder_visibility::install(&app, &state, &runtime);
+    address_books::install(&app, &state, &runtime);
     translation::install(&app, &state, &runtime);
     plain_text_view::install(&app, &state, &runtime);
     ai_features::install(&app, &state, &runtime);
