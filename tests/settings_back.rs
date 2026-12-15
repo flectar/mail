@@ -3,8 +3,8 @@
 //! once nothing is (#965).
 
 use flectar_mail::{
-    AccountMailPreferences, AccountRow, AppWindow, MailRules, MotionSettings, SharedMailboxes,
-    SyncUi,
+    AccountMailPreferences, AccountRow, AddressBooksUi, AppWindow, MailRules, MotionSettings,
+    SharedMailboxes, SyncUi,
 };
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::ItemRc;
@@ -137,9 +137,19 @@ const OVERLAYS: [Overlay; 11] = [
 
 /// The shown element whose accessible label is exactly `label`.
 fn shown(app: &AppWindow, label: &str) -> Option<ItemRc> {
+    find(app, label, true)
+}
+
+/// The element whose accessible label is exactly `label`, shown or scrolled
+/// out of view.
+fn labelled(app: &AppWindow, label: &str) -> Option<ItemRc> {
+    find(app, label, false)
+}
+
+fn find(app: &AppWindow, label: &str, shown_only: bool) -> Option<ItemRc> {
     let inner = WindowInner::from_pub(app.window());
     ItemRc::new_root(inner.component()).visit_descendants(|item| {
-        if item.is_visible()
+        if (!shown_only || item.is_visible())
             && item
                 .accessible_string_property(AccessibleStringProperty::Label)
                 .as_deref()
@@ -222,6 +232,47 @@ fn back_closes_the_sections_menu_first() {
     assert!(app.invoke_navigate_back());
     draw();
     assert!(shown(&app, "Network").is_none(), "Back closes the menu");
+    assert_eq!(app.get_active_view(), "settings");
+    app.hide().unwrap();
+}
+
+/// A JMAP account's address books close on Back as on Escape. A name asked
+/// over them goes first, once it is no longer being saved.
+#[test]
+fn back_closes_the_address_books_and_a_name_asked_over_them() {
+    let (app, draw) = settings(390, 844);
+    app.set_connected_accounts(ModelRc::new(VecModel::from(vec![AccountRow {
+        id: 1,
+        email: "person@example.com".into(),
+        jmap_contacts: true,
+        jmap_contacts_enabled: true,
+        ..Default::default()
+    }])));
+    app.set_settings_tab("Accounts".into());
+    draw();
+    labelled(&app, "Address books")
+        .expect("a JMAP account offers its address books")
+        .accessible_action(&AccessibilityAction::Default);
+    draw();
+    let list = "Address books of person@example.com";
+    assert!(shown(&app, list).is_some(), "the address books open");
+
+    let books = app.global::<AddressBooksUi>();
+    books.set_step("create".into());
+    books.set_busy(true);
+    draw();
+    assert!(app.invoke_navigate_back());
+    draw();
+    assert_eq!(books.get_step(), "create", "a name being saved stays");
+    books.set_busy(false);
+    draw();
+    assert!(app.invoke_navigate_back());
+    draw();
+    assert!(books.get_step().is_empty(), "Back leaves the name first");
+    assert!(shown(&app, list).is_some(), "and keeps the address books");
+    assert!(app.invoke_navigate_back());
+    draw();
+    assert!(shown(&app, list).is_none(), "Back closes them next");
     assert_eq!(app.get_active_view(), "settings");
     app.hide().unwrap();
 }

@@ -1724,7 +1724,9 @@ export component SettingsDialog inherits Rectangle {
         || root.sync-delete-confirmation
         || root.sync-remove-confirmation;
     // A form, picker or confirmation open over the settings page. Escape
-    // closes that first, and never closes Settings behind it.
+    // closes that first, and never closes Settings behind it. Back closes
+    // each one too, in `changed back-presses` below, so a new one needs its
+    // own step there.
     private property <bool> overlay-open: root.compact-nav-open
         || root.caldav_account_id > 0
         || root.carddav_account_id > 0
@@ -1758,6 +1760,14 @@ export component SettingsDialog inherits Rectangle {
             DialogBack.presses += 1;
         } else if SharedMailboxes.account-id >= 0 {
             root.close-shared-mailbox();
+        } else if root.address-books-id >= 0 {
+            // A name or a deletion asked over the list closes first, and
+            // waits while it is saved, as it does for Escape.
+            if AddressBooksUi.step != "" {
+                if !AddressBooksUi.busy { AddressBooksUi.step = ""; }
+            } else {
+                root.close-address-books();
+            }
         } else if root.folder-roles-id >= 0 {
             root.close-folder-roles();
         } else if root.folders-id >= 0 {
