@@ -1093,6 +1093,83 @@ pub fn set_has_attachments_from_rows(conn: &Connection, message_id: i64) -> Resu
     )? > 0)
 }
 
+/// A file inside a winmail.dat (#257).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileInside {
+    pub name: Option<String>,
+    pub mime_type: String,
+    pub content_id: Option<String>,
+    pub size: i64,
+}
+
+/// Records, once, what winmail.dat `container_id` holds (#257): `files`,
+/// which then list in its place, each by its place among them, or None when
+/// it couldn't be read or holds none, so it lists as itself. Gives the
+/// thread of its message when this changed what lists.
+pub fn set_files_inside(
+    conn: &mut Connection,
+    container_id: i64,
+    files: Option<&[FileInside]>,
+) -> Result<Option<i64>> {
+    let files = files.filter(|files| !files.is_empty());
+    let tx = conn.transaction()?;
+    if tx.execute(
+        "UPDATE attachments SET unpacked = ?2
+         WHERE id = ?1 AND unpacked IS NULL AND parent_id IS NULL",
+        params![container_id, files.is_some()],
+    )? == 0
+    {
+        return Ok(None);
+    }
+    let message_id: i64 = tx.query_row(
+        "SELECT message_id FROM attachments WHERE id = ?1",
+        [container_id],
+        |row| row.get(0),
+    )?;
+    if let Some(files) = files {
+        let mut insert = tx.prepare_cached(
+            "INSERT INTO attachments (
+               message_id, parent_id, part_id, filename, mime_type, size, content_id, is_inline
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0)",
+        )?;
+        for (index, file) in files.iter().enumerate() {
+            insert.execute(params![
+                message_id,
+                container_id,
+                index.to_string(),
+                file.name,
+                file.mime_type,
+                file.size,
+                file.content_id,
+            ])?;
+        }
+    }
+    set_has_attachments_from_rows(&tx, message_id)?;
+    let thread_id = get_row(&tx, message_id)?.and_then(|row| row.thread_id);
+    if let Some(thread_id) = thread_id {
+        super::threads::recompute(&tx, thread_id)?;
+    }
+    tx.commit()?;
+    Ok(thread_id)
+}
+
+/// What attachment `id` lists as: the files inside it once it's read and
+/// holds some (#257), else itself.
+pub fn listed_as(conn: &Connection, id: i64) -> Result<Vec<AttachmentMeta>> {
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT {ATTACHMENT_META_COLUMNS} FROM attachments a
+         WHERE a.parent_id = ?1
+           AND EXISTS (SELECT 1 FROM attachments p WHERE p.id = ?1 AND p.unpacked = 1)
+         UNION ALL
+         SELECT {ATTACHMENT_META_COLUMNS} FROM attachments a
+         WHERE a.id = ?1 AND {LISTED_ATTACHMENTS}
+         ORDER BY 1"
+    ))?;
+    Ok(stmt
+        .query_map([id], |row| attachment_meta_from_row(row, 0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
 pub fn store_body(
     conn: &Connection,
     id: i64,
@@ -1479,7 +1556,7 @@ pub fn replace_attachments(
         let mut stmt = conn.prepare(
             "SELECT id, part_id, filename, mime_type, size, content_id,
                     file_path IS NOT NULL, imap_section IS NOT NULL
-             FROM attachments WHERE message_id = ?1 ORDER BY id",
+             FROM attachments WHERE message_id = ?1 AND parent_id IS NULL ORDER BY id",
         )?;
         let rows = stmt.query_map(params![message_id], |row| {
             Ok(Existing {
@@ -1635,7 +1712,7 @@ pub fn upsert_planned_attachments(
                 .query_row(
                     "SELECT id FROM attachments
                      WHERE message_id = ?1 AND imap_section IS NULL
-                       AND content_id = ?2
+                       AND parent_id IS NULL AND content_id = ?2
                      ORDER BY (file_path IS NOT NULL) DESC, id
                      LIMIT 1",
                     params![message_id, attachment.content_id],
@@ -1650,7 +1727,7 @@ pub fn upsert_planned_attachments(
                 .query_row(
                     "SELECT id FROM attachments
                      WHERE message_id = ?1 AND imap_section IS NULL
-                       AND filename = ?2
+                       AND parent_id IS NULL AND filename = ?2
                        AND (mime_type = ?3 OR mime_type IS NULL)
                      ORDER BY (file_path IS NOT NULL) DESC, id
                      LIMIT 1",
@@ -1890,22 +1967,33 @@ const DETAIL_MESSAGE_COLS: &str = "
     EXISTS (SELECT 1 FROM blocked_senders b WHERE b.address = LOWER(m.from_addr))
         AS sender_blocked";
 
-/// An attachment from its id, filename, mime_type, size, is_inline and
-/// content_id, in that order from `first_col`.
+/// The columns [`attachment_meta_from_row`] reads, of the attachments
+/// table as `a`, and what the reader leaves out and in which order it lists
+/// the rest: an attachment whose files show in its place isn't listed, and
+/// those files are listed where it would be.
+const ATTACHMENT_META_COLUMNS: &str = "a.id, a.filename, a.mime_type, a.size, a.is_inline,
+     a.content_id, a.unpacked IS NULL AND a.parent_id IS NULL";
+const LISTED_ATTACHMENTS: &str = "COALESCE(a.unpacked, 0) = 0";
+const ATTACHMENT_ORDER: &str = "COALESCE(a.parent_id, a.id), a.id";
+
+/// An attachment from its columns ([`ATTACHMENT_META_COLUMNS`]), from
+/// `first_col`.
 fn attachment_meta_from_row(
     row: &rusqlite::Row,
     first_col: usize,
 ) -> rusqlite::Result<AttachmentMeta> {
+    let filename: Option<String> = row.get(first_col + 1)?;
     let mime_type: Option<String> = row.get(first_col + 2)?;
     let is_inline = row.get::<_, i64>(first_col + 4)? != 0;
     let content_id: Option<String> = row.get(first_col + 5)?;
+    let unread = row.get::<_, i64>(first_col + 6)? != 0;
     Ok(AttachmentMeta {
         id: row.get(first_col)?,
+        holds_files: unread
+            && crate::mime::tnef::is_tnef(mime_type.as_deref(), filename.as_deref()),
         // Cleaned at read time, so rows stored by older versions show the
         // same name as new ones.
-        filename: row
-            .get::<_, Option<String>>(first_col + 1)?
-            .map(|name| crate::mime::shown_attachment_name(&name)),
+        filename: filename.map(|name| crate::mime::shown_attachment_name(&name)),
         in_body: !crate::mime::is_file_part(is_inline, content_id.as_deref(), mime_type.as_deref()),
         mime_type,
         size: row.get(first_col + 3)?,
@@ -1957,10 +2045,11 @@ pub fn detail(conn: &Connection, id: i64) -> Result<MessageDetail> {
         .optional()?
         .ok_or_else(|| CoreError::NotFound(format!("message {id}")))?;
 
-    let mut astmt = conn.prepare(
-        "SELECT id, filename, mime_type, size, is_inline, content_id
-         FROM attachments WHERE message_id = ?1",
-    )?;
+    let mut astmt = conn.prepare(&format!(
+        "SELECT {ATTACHMENT_META_COLUMNS} FROM attachments a
+         WHERE a.message_id = ?1 AND {LISTED_ATTACHMENTS}
+         ORDER BY {ATTACHMENT_ORDER}"
+    ))?;
     let atts = astmt.query_map(params![id], |row| attachment_meta_from_row(row, 0))?;
     for a in atts {
         detail.attachments.push(a?);
@@ -2039,11 +2128,12 @@ pub fn list_for_thread(conn: &Connection, thread_id: i64) -> Result<Vec<MessageD
         return Ok(out);
     }
 
-    let mut astmt = conn.prepare(
-        "SELECT a.message_id, a.id, a.filename, a.mime_type, a.size, a.is_inline, a.content_id
+    let mut astmt = conn.prepare(&format!(
+        "SELECT a.message_id, {ATTACHMENT_META_COLUMNS}
          FROM attachments a JOIN messages m ON m.id = a.message_id
-         WHERE m.thread_id = ?1",
-    )?;
+         WHERE m.thread_id = ?1 AND {LISTED_ATTACHMENTS}
+         ORDER BY {ATTACHMENT_ORDER}"
+    ))?;
     let mut by_message: std::collections::HashMap<i64, Vec<AttachmentMeta>> =
         std::collections::HashMap::new();
     let atts = astmt.query_map(params![thread_id], |row| {
@@ -3722,5 +3812,155 @@ mod tests {
             .unwrap();
         assert_eq!(folders, [1, 2, 3, 6]);
         assert_eq!(oldest_relink_pending(&conn, 1).unwrap(), None);
+    }
+
+    /// A winmail.dat on its own, as a full parse of message `message_id`
+    /// stores it (#257).
+    fn parse_winmail(conn: &Connection, message_id: i64) {
+        replace_attachments(
+            conn,
+            message_id,
+            &[NewAttachment {
+                message_id,
+                part_id: Some("0"),
+                filename: Some("winmail.dat"),
+                mime_type: Some("application/ms-tnef"),
+                size: Some(900),
+                content_id: None,
+                is_inline: false,
+            }],
+        )
+        .unwrap();
+    }
+
+    fn listed(conn: &Connection, message_id: i64) -> Vec<(Option<String>, bool)> {
+        detail(conn, message_id)
+            .unwrap()
+            .attachments
+            .into_iter()
+            .map(|file| (file.filename, file.holds_files))
+            .collect()
+    }
+
+    /// A winmail.dat read once lists the files inside it in its place, by
+    /// their places in it. A full parse of its message leaves them, and they
+    /// go with it (#257).
+    #[test]
+    fn a_winmail_dat_lists_the_files_inside_it_in_its_place() {
+        let mut c = testutil::conn();
+        testutil::seed_account(&c);
+        let (thread_id, message_id) =
+            testutil::seed_message(&c, "sender@example.com", "Report", false);
+        parse_winmail(&c, message_id);
+        let container: i64 = c
+            .query_row(
+                "SELECT id FROM attachments WHERE message_id = ?1",
+                [message_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(listed(&c, message_id), [(Some("winmail.dat".into()), true)]);
+        let first = |c: &Connection| {
+            crate::db::repo::threads::get_summary(c, thread_id)
+                .unwrap()
+                .unwrap()
+                .first_attachment
+                .unwrap()
+        };
+        assert!(first(&c).holds_files);
+
+        let files = [
+            FileInside {
+                name: Some("report.pdf".into()),
+                mime_type: "application/pdf".into(),
+                content_id: None,
+                size: 15,
+            },
+            FileInside {
+                name: None,
+                mime_type: "application/octet-stream".into(),
+                content_id: Some("image001.png@01DB4F2A".into()),
+                size: 3,
+            },
+        ];
+        assert_eq!(
+            set_files_inside(&mut c, container, Some(&files)).unwrap(),
+            Some(thread_id)
+        );
+        // It's read once.
+        assert_eq!(set_files_inside(&mut c, container, None).unwrap(), None);
+        assert_eq!(
+            listed(&c, message_id),
+            [(Some("report.pdf".into()), false), (None, false)]
+        );
+        let places = c
+            .prepare("SELECT part_id, size FROM attachments WHERE parent_id = ?1 ORDER BY id")
+            .unwrap()
+            .query_map([container], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(places, [("0".into(), 15), ("1".into(), 3)]);
+        assert_eq!(
+            listed_as(&c, container)
+                .unwrap()
+                .into_iter()
+                .map(|file| file.filename)
+                .collect::<Vec<_>>(),
+            [Some("report.pdf".into()), None]
+        );
+        let shown = first(&c);
+        assert_eq!(shown.filename.as_deref(), Some("report.pdf"));
+        assert!(!shown.holds_files);
+        assert!(carries_files(&c, message_id).unwrap());
+
+        // A full parse again keeps them.
+        parse_winmail(&c, message_id);
+        assert_eq!(listed(&c, message_id).len(), 2);
+        // Without the winmail.dat, they're gone.
+        c.execute("DELETE FROM attachments WHERE id = ?1", [container])
+            .unwrap();
+        assert!(listed(&c, message_id).is_empty());
+        assert!(!carries_files(&c, message_id).unwrap());
+    }
+
+    /// A winmail.dat that can't be read, or holds no files, lists as itself,
+    /// as any other file (#257).
+    #[test]
+    fn a_winmail_dat_without_files_lists_as_itself() {
+        for files in [None, Some(Vec::new())] {
+            let mut c = testutil::conn();
+            testutil::seed_account(&c);
+            let (thread_id, message_id) =
+                testutil::seed_message(&c, "sender@example.com", "Rich text", false);
+            parse_winmail(&c, message_id);
+            set_has_attachments_from_rows(&c, message_id).unwrap();
+            let container: i64 = c
+                .query_row(
+                    "SELECT id FROM attachments WHERE message_id = ?1",
+                    [message_id],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(
+                set_files_inside(&mut c, container, files.as_deref()).unwrap(),
+                Some(thread_id)
+            );
+            assert_eq!(
+                listed(&c, message_id),
+                [(Some("winmail.dat".into()), false)]
+            );
+            assert_eq!(
+                listed_as(&c, container)
+                    .unwrap()
+                    .into_iter()
+                    .map(|file| file.id)
+                    .collect::<Vec<_>>(),
+                [container]
+            );
+            assert!(carries_files(&c, message_id).unwrap());
+        }
     }
 }

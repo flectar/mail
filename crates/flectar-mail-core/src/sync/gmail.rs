@@ -3488,7 +3488,7 @@ async fn store_hydrated_body(
                         tx.query_row(
                             "SELECT id FROM attachments
                          WHERE message_id = ?1 AND part_id = ?2
-                           AND provider_attachment_id IS NULL",
+                           AND provider_attachment_id IS NULL AND parent_id IS NULL",
                             params![local_message_id, attachment.part_id],
                             |row| row.get(0),
                         )
@@ -3548,7 +3548,8 @@ async fn store_hydrated_body(
             let stale = {
                 let mut stmt = tx.prepare(
                     "SELECT id FROM attachments
-                     WHERE message_id = ?1 AND imap_section IS NULL",
+                     WHERE message_id = ?1 AND imap_section IS NULL
+                       AND parent_id IS NULL",
                 )?;
                 stmt.query_map(params![local_message_id], |row| row.get::<_, i64>(0))?
                     .collect::<rusqlite::Result<Vec<_>>>()?
