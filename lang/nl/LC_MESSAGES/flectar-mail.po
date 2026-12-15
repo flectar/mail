@@ -300,7 +300,7 @@ msgstr "API-sleutel, als de server er een vraagt"
 
 #: ui/ai.slint:209 ui/components/account-mail-preferences.slint:665
 #: ui/dialogs/saved-search-dialog.slint:121 ui/network.slint:423
-#: ui/translation.slint:390 ui/views/mail-reading-pane.slint:2868
+#: ui/translation.slint:390 ui/views/mail-reading-pane.slint:2958
 msgid "Save"
 msgstr "Opslaan"
 
@@ -835,7 +835,7 @@ msgstr "Openen"
 
 #: ui/app.slint:312 ui/components/rule-editor.slint:69
 #: ui/views/mail-list-pane.slint:1103 ui/views/mail-list-pane.slint:2083
-#: ui/views/mail-reading-pane.slint:1246
+#: ui/views/mail-reading-pane.slint:1362
 msgid "Mark as read"
 msgstr "Markeren als gelezen"
 
@@ -853,7 +853,7 @@ msgstr[1] "{n} ongelezen gesprekken"
 
 #: ui/app.slint:319 ui/components/rule-editor.slint:71
 #: ui/dialogs/settings-dialog.slint:4335 ui/views/mail-list-pane.slint:1885
-#: ui/views/mail-reading-pane.slint:613
+#: ui/views/mail-reading-pane.slint:691
 msgid "Archive"
 msgstr "Archief"
 
@@ -3796,8 +3796,8 @@ msgstr "Paginering van e-mail mislukt: {}"
 msgid "Could not mark message as read: {}"
 msgstr "Kon bericht niet als gelezen markeren: {}"
 
-#: ui/app.slint:1078 ui/views/mail-reading-pane.slint:349
-#: ui/views/mail-reading-pane.slint:1893
+#: ui/app.slint:1078 ui/views/mail-reading-pane.slint:425
+#: ui/views/mail-reading-pane.slint:2009
 msgid "Loading message…"
 msgstr "Bericht wordt geladen…"
 
@@ -4106,7 +4106,7 @@ msgid "Add CalDAV calendar"
 msgstr "CalDAV-agenda toevoegen"
 
 #: ui/components/account-mail-preferences.slint:276
-#: ui/views/mail-reading-pane.slint:276
+#: ui/views/mail-reading-pane.slint:352
 msgid "Cc"
 msgstr "Cc"
 
@@ -4313,7 +4313,7 @@ msgstr "Afzenderadres toevoegen"
 #: ui/dialogs/settings-dialog.slint:5362 ui/dialogs/settings-dialog.slint:5695
 #: ui/link-services.slint:132 ui/network.slint:434
 #: ui/shared-mailboxes.slint:163 ui/views/files-view.slint:697
-#: ui/views/mail-reading-pane.slint:2863
+#: ui/views/mail-reading-pane.slint:2953
 msgid "Cancel"
 msgstr "Annuleren"
 
@@ -4825,7 +4825,7 @@ msgid "Setup for the chosen app"
 msgstr "Instellingen voor de gekozen app"
 
 #: ui/components/agent-access-page.slint:277 ui/device-sync.slint:1225
-#: ui/views/mail-reading-pane.slint:2229
+#: ui/views/mail-reading-pane.slint:2299
 msgid "Copy"
 msgstr "Kopiëren"
 
@@ -5604,18 +5604,18 @@ msgstr "Het bericht en de bijlagen worden uit dit opstelvenster verwijderd."
 msgid "Keep"
 msgstr "Behouden"
 
-#: ui/components/composer-fields.slint:14 ui/views/mail-reading-pane.slint:595
-#: ui/views/mail-reading-pane.slint:2592
+#: ui/components/composer-fields.slint:14 ui/views/mail-reading-pane.slint:671
+#: ui/views/mail-reading-pane.slint:2682
 msgid "Reply"
 msgstr "Antwoorden"
 
-#: ui/components/composer-fields.slint:15 ui/views/mail-reading-pane.slint:596
-#: ui/views/mail-reading-pane.slint:2600
+#: ui/components/composer-fields.slint:15 ui/views/mail-reading-pane.slint:672
+#: ui/views/mail-reading-pane.slint:2690
 msgid "Reply all"
 msgstr "Allen beantwoorden"
 
-#: ui/components/composer-fields.slint:16 ui/views/mail-reading-pane.slint:597
-#: ui/views/mail-reading-pane.slint:2608
+#: ui/components/composer-fields.slint:16 ui/views/mail-reading-pane.slint:673
+#: ui/views/mail-reading-pane.slint:2698
 msgid "Forward"
 msgstr "Doorsturen"
 
@@ -5623,7 +5623,7 @@ msgstr "Doorsturen"
 msgid "Edit draft"
 msgstr "Concept bewerken"
 
-#: ui/components/composer-fields.slint:18 ui/views/mail-reading-pane.slint:599
+#: ui/components/composer-fields.slint:18 ui/views/mail-reading-pane.slint:675
 msgid "Edit as new"
 msgstr "Bewerken als nieuw"
 
@@ -5647,7 +5647,7 @@ msgstr "Openen in een nieuw venster"
 msgid "No signature"
 msgstr "Geen handtekening"
 
-#: ui/components/composer-fields.slint:201 ui/views/mail-reading-pane.slint:264
+#: ui/components/composer-fields.slint:201 ui/views/mail-reading-pane.slint:340
 msgid "From"
 msgstr "Van"
 
@@ -5667,7 +5667,7 @@ msgstr "OpenPGP: digitaal ondertekend, niet versleuteld"
 msgid "Choose another address…"
 msgstr "Een ander adres kiezen…"
 
-#: ui/components/composer-fields.slint:743 ui/views/mail-reading-pane.slint:270
+#: ui/components/composer-fields.slint:743 ui/views/mail-reading-pane.slint:346
 msgid "To"
 msgstr "Aan"
 
@@ -6709,18 +6709,18 @@ msgid "Add label"
 msgstr "Label toevoegen"
 
 #: ui/components/rule-editor.slint:70 ui/components/rule-editor.slint:80
-#: ui/views/mail-list-pane.slint:1863 ui/views/mail-reading-pane.slint:600
+#: ui/views/mail-list-pane.slint:1863 ui/views/mail-reading-pane.slint:676
 msgid "Star message"
 msgstr "Bericht een ster geven"
 
 #: ui/components/rule-editor.slint:72 ui/components/rule-editor.slint:82
 #: ui/views/mail-list-pane.slint:1077 ui/views/mail-list-pane.slint:2093
-#: ui/views/mail-reading-pane.slint:1265
+#: ui/views/mail-reading-pane.slint:1381
 msgid "Move to trash"
 msgstr "Naar Prullenbak verplaatsen"
 
 #: ui/components/rule-editor.slint:73 ui/components/rule-editor.slint:83
-#: ui/views/mail-list-pane.slint:1068 ui/views/mail-reading-pane.slint:619
+#: ui/views/mail-list-pane.slint:1068 ui/views/mail-reading-pane.slint:697
 msgid "Move to spam"
 msgstr "Naar spam verplaatsen"
 
@@ -7498,23 +7498,29 @@ msgstr "Andere tabbladen sluiten"
 msgid "Close tabs to the right"
 msgstr "Tabbladen rechts sluiten"
 
-#: ui/components/zoom-controls.slint:20 ui/dialogs/settings-dialog.slint:4351
+#: ui/components/zoom-controls.slint:30 ui/dialogs/settings-dialog.slint:4351
 msgid "Zoom out"
 msgstr "Uitzoomen"
 
-#: ui/components/zoom-controls.slint:21
+#: ui/components/zoom-controls.slint:31
 msgid "Reset zoom ({}%)"
 msgstr "Zoom herstellen ({}%)"
 
-#: ui/components/zoom-controls.slint:34
+#: ui/components/zoom-controls.slint:44
 msgid "Zoom percentage"
 msgstr "Zoompercentage"
 
-#: ui/components/zoom-controls.slint:39 ui/dialogs/settings-dialog.slint:4350
+#: ui/components/zoom-controls.slint:49 ui/dialogs/settings-dialog.slint:4350
 msgid "Zoom in"
 msgstr "Inzoomen"
 
-#: ui/components/zoom-controls.slint:40
+#: ui/components/zoom-controls.slint:50
+#, fuzzy
+#| msgid "Zoom out"
+msgid "Zoom to fit"
+msgstr "Uitzoomen"
+
+#: ui/components/zoom-controls.slint:50
 msgid "Fit to width"
 msgstr "Aan breedte aanpassen"
 
@@ -8710,7 +8716,7 @@ msgstr "Op het hoogste niveau maken"
 msgid "Inside “{}”"
 msgstr "In „{}”"
 
-#: ui/dialogs/folder-dialog.slint:188 ui/views/mail-reading-pane.slint:2810
+#: ui/dialogs/folder-dialog.slint:188 ui/views/mail-reading-pane.slint:2900
 msgid "Create label"
 msgstr "Label maken"
 
@@ -9561,7 +9567,7 @@ msgid "Save settings"
 msgstr "Instellingen opslaan"
 
 #: ui/dialogs/rendering-info-dialog.slint:30
-#: ui/views/mail-reading-pane.slint:2696
+#: ui/views/mail-reading-pane.slint:2786
 msgid "About email rendering"
 msgstr "Over e-mailweergave"
 
@@ -9647,8 +9653,8 @@ msgstr "Opslaggebruik kon niet worden berekend. Probeer het opnieuw."
 msgid "Open Storage to calculate local usage."
 msgstr "Open Opslag om het lokale gebruik te berekenen."
 
-#: ui/dialogs/settings-dialog.slint:267 ui/views/mail-reading-pane.slint:1828
-#: ui/views/mail-reading-pane.slint:2363
+#: ui/dialogs/settings-dialog.slint:267 ui/views/mail-reading-pane.slint:1944
+#: ui/views/mail-reading-pane.slint:2453
 msgid "Attachments"
 msgstr "Bijlagen"
 
@@ -9777,7 +9783,7 @@ msgctxt "message view"
 msgid "Original"
 msgstr "Origineel"
 
-#: ui/dialogs/settings-dialog.slint:851 ui/views/mail-reading-pane.slint:1843
+#: ui/dialogs/settings-dialog.slint:851 ui/views/mail-reading-pane.slint:687
 msgid "Reader mode"
 msgstr "Leesmodus"
 
@@ -11899,7 +11905,8 @@ msgstr "Wisselen tussen lijst en bericht"
 msgid "Reading"
 msgstr "Lezen"
 
-#: ui/dialogs/settings-dialog.slint:4349 ui/views/mail-reading-pane.slint:1841
+#: ui/dialogs/settings-dialog.slint:4349 ui/views/mail-reading-pane.slint:685
+#: ui/views/mail-reading-pane.slint:1964
 msgid "Find in message"
 msgstr "Zoeken in bericht"
 
@@ -11907,7 +11914,7 @@ msgstr "Zoeken in bericht"
 msgid "Reset zoom"
 msgstr "Zoom herstellen"
 
-#: ui/dialogs/settings-dialog.slint:4353 ui/views/mail-reading-pane.slint:2277
+#: ui/dialogs/settings-dialog.slint:4353 ui/views/mail-reading-pane.slint:2367
 msgid "Caret browsing"
 msgstr "Cursornavigatie"
 
@@ -12322,7 +12329,7 @@ msgstr "Profielnaam"
 msgid "Personal or Work"
 msgstr "Persoonlijk of Werk"
 
-#: ui/dialogs/settings-dialog.slint:5459 ui/views/mail-reading-pane.slint:2832
+#: ui/dialogs/settings-dialog.slint:5459 ui/views/mail-reading-pane.slint:2922
 msgid "Color"
 msgstr "Kleur"
 
@@ -12705,7 +12712,7 @@ msgstr "Over een week"
 msgid "Don't remind me"
 msgstr "Herinner mij niet"
 
-#: ui/dialogs/when-dialog.slint:166 ui/views/mail-reading-pane.slint:282
+#: ui/dialogs/when-dialog.slint:166 ui/views/mail-reading-pane.slint:358
 msgid "Date"
 msgstr "Datum"
 
@@ -13358,7 +13365,7 @@ msgstr "Vertaald vanuit {}."
 msgid "Translated into {}."
 msgstr "Vertaald naar {}."
 
-#: ui/translation.slint:155 ui/views/mail-reading-pane.slint:610
+#: ui/translation.slint:155 ui/views/mail-reading-pane.slint:688
 msgid "Show original"
 msgstr "Origineel tonen"
 
@@ -14294,7 +14301,7 @@ msgid "Delete selected permanently"
 msgstr "Geselecteerde definitief verwijderen"
 
 #: ui/views/mail-list-pane.slint:1090 ui/views/mail-list-pane.slint:1096
-#: ui/views/mail-reading-pane.slint:1485
+#: ui/views/mail-reading-pane.slint:1601
 msgid "More message actions"
 msgstr "Meer berichtacties"
 
@@ -14314,7 +14321,7 @@ msgstr "Verplaatsen naar…"
 msgid "Copy to…"
 msgstr "Kopiëren naar…"
 
-#: ui/views/mail-list-pane.slint:1101 ui/views/mail-reading-pane.slint:598
+#: ui/views/mail-list-pane.slint:1101 ui/views/mail-reading-pane.slint:674
 msgid "Forward as attachment"
 msgstr "Doorsturen als bijlage"
 
@@ -14327,12 +14334,12 @@ msgid "Snooze…"
 msgstr "Uitstellen…"
 
 #: ui/views/mail-list-pane.slint:1104 ui/views/mail-list-pane.slint:1874
-#: ui/views/mail-reading-pane.slint:612
+#: ui/views/mail-reading-pane.slint:690
 msgid "Mark as unread"
 msgstr "Markeren als ongelezen"
 
 #: ui/views/mail-list-pane.slint:1106 ui/views/mail-list-pane.slint:1863
-#: ui/views/mail-reading-pane.slint:600
+#: ui/views/mail-reading-pane.slint:676
 msgid "Remove star"
 msgstr "Ster verwijderen"
 
@@ -14360,7 +14367,7 @@ msgstr "Verificatiecode {}"
 msgid "Replied"
 msgstr "Beantwoord"
 
-#: ui/views/mail-list-pane.slint:1312 ui/views/mail-reading-pane.slint:571
+#: ui/views/mail-list-pane.slint:1312 ui/views/mail-reading-pane.slint:647
 msgid "No reply yet"
 msgstr "Nog geen antwoord"
 
@@ -14408,364 +14415,364 @@ msgstr "Openen in nieuw venster"
 msgid "Rendering message…"
 msgstr "Bericht wordt weergegeven…"
 
-#: ui/views/mail-reading-pane.slint:348
+#: ui/views/mail-reading-pane.slint:424
 msgid "Message from {}"
 msgstr "Bericht van {}"
 
-#: ui/views/mail-reading-pane.slint:348 ui/views/mail-reading-pane.slint:384
+#: ui/views/mail-reading-pane.slint:424 ui/views/mail-reading-pane.slint:460
 msgid "You"
 msgstr "Jij"
 
-#: ui/views/mail-reading-pane.slint:350
+#: ui/views/mail-reading-pane.slint:426
 msgid "Show who it was sent to"
 msgstr "Tonen aan wie het is verzonden"
 
-#: ui/views/mail-reading-pane.slint:400
+#: ui/views/mail-reading-pane.slint:476
 msgid "Verified brand with BIMI authority evidence"
 msgstr "Geverifieerd merk met BIMI-bewijs van autoriteit"
 
-#: ui/views/mail-reading-pane.slint:402
+#: ui/views/mail-reading-pane.slint:478
 msgid "BIMI-authenticated sender"
 msgstr "BIMI-geverifieerde afzender"
 
-#: ui/views/mail-reading-pane.slint:404
+#: ui/views/mail-reading-pane.slint:480
 msgid "Sender authenticated by Microsoft"
 msgstr "Afzender geverifieerd door Microsoft"
 
-#: ui/views/mail-reading-pane.slint:405
+#: ui/views/mail-reading-pane.slint:481
 msgid "Sender domain authenticated with DMARC and DKIM"
 msgstr "Afzenderdomein geverifieerd met DMARC en DKIM"
 
-#: ui/views/mail-reading-pane.slint:428
+#: ui/views/mail-reading-pane.slint:504
 msgid "to {}"
 msgstr "aan {}"
 
-#: ui/views/mail-reading-pane.slint:473
+#: ui/views/mail-reading-pane.slint:549
 msgid "Copy email address"
 msgstr "E-mailadres kopiëren"
 
-#: ui/views/mail-reading-pane.slint:474
+#: ui/views/mail-reading-pane.slint:550
 msgid "Copy name and email address"
 msgstr "Naam en e-mailadres kopiëren"
 
-#: ui/views/mail-reading-pane.slint:488
+#: ui/views/mail-reading-pane.slint:564
 msgid "Close message"
 msgstr "Bericht sluiten"
 
-#: ui/views/mail-reading-pane.slint:562
+#: ui/views/mail-reading-pane.slint:638
 msgid "May have gone out. Check Sent first."
 msgstr "Mogelijk verzonden. Controleer eerst Verzonden."
 
 #. The send is tried again later. {} says why it hasn't gone out yet.
-#: ui/views/mail-reading-pane.slint:565
+#: ui/views/mail-reading-pane.slint:641
 #, fuzzy
 #| msgid "Not sent: {}"
 msgid "Not sent yet: {}"
 msgstr "Niet verzonden: {}"
 
-#: ui/views/mail-reading-pane.slint:567
+#: ui/views/mail-reading-pane.slint:643
 msgid "Not sent: {}"
 msgstr "Niet verzonden: {}"
 
-#: ui/views/mail-reading-pane.slint:568
+#: ui/views/mail-reading-pane.slint:644
 msgid "Sends {}"
 msgstr "Verzendt {}"
 
-#: ui/views/mail-reading-pane.slint:576
+#: ui/views/mail-reading-pane.slint:652
 msgid "Reminds you {}"
 msgstr "Herinnert je {}"
 
-#: ui/views/mail-reading-pane.slint:594 ui/views/mail-reading-pane.slint:2616
+#: ui/views/mail-reading-pane.slint:670 ui/views/mail-reading-pane.slint:2706
 msgid "Continue editing"
 msgstr "Doorgaan met bewerken"
 
-#: ui/views/mail-reading-pane.slint:601 ui/views/mail-reading-pane.slint:1285
+#: ui/views/mail-reading-pane.slint:677 ui/views/mail-reading-pane.slint:1401
 msgid "Manage labels"
 msgstr "Labels beheren"
 
-#: ui/views/mail-reading-pane.slint:602
+#: ui/views/mail-reading-pane.slint:678
 msgid "Decrypt / verify OpenPGP"
 msgstr "OpenPGP ontsleutelen / verifiëren"
 
-#: ui/views/mail-reading-pane.slint:603
+#: ui/views/mail-reading-pane.slint:679
 msgid "Print message"
 msgstr "Bericht afdrukken"
 
-#: ui/views/mail-reading-pane.slint:604 ui/views/mail-reading-pane.slint:2689
+#: ui/views/mail-reading-pane.slint:680 ui/views/mail-reading-pane.slint:2779
 msgid "Open in browser"
 msgstr "Openen in browser"
 
-#: ui/views/mail-reading-pane.slint:606
+#: ui/views/mail-reading-pane.slint:682
 msgid "Show rendered message"
 msgstr "Weergegeven bericht tonen"
 
-#: ui/views/mail-reading-pane.slint:606
+#: ui/views/mail-reading-pane.slint:682
 msgid "Show HTML source"
 msgstr "HTML-bron tonen"
 
-#: ui/views/mail-reading-pane.slint:607
+#: ui/views/mail-reading-pane.slint:683
 msgid "Show message source"
 msgstr "Bron van het bericht tonen"
 
-#: ui/views/mail-reading-pane.slint:608
+#: ui/views/mail-reading-pane.slint:684
 msgid "Show formatted message"
 msgstr "Opgemaakt bericht tonen"
 
-#: ui/views/mail-reading-pane.slint:608
+#: ui/views/mail-reading-pane.slint:684
 msgid "View plain text"
 msgstr "Platte tekst bekijken"
 
-#: ui/views/mail-reading-pane.slint:609 ui/views/mail-reading-pane.slint:1842
+#: ui/views/mail-reading-pane.slint:686 ui/views/mail-reading-pane.slint:1958
 msgid "Use message appearance"
 msgstr "Berichtweergave gebruiken"
 
-#: ui/views/mail-reading-pane.slint:609 ui/views/mail-reading-pane.slint:1842
+#: ui/views/mail-reading-pane.slint:686 ui/views/mail-reading-pane.slint:1958
 msgid "Show original colors"
 msgstr "Oorspronkelijke kleuren tonen"
 
-#: ui/views/mail-reading-pane.slint:610
-msgid "Translate message"
-msgstr "Bericht vertalen"
-
-#: ui/views/mail-reading-pane.slint:611
-msgid "Summarize conversation"
-msgstr "Gesprek samenvatten"
-
-#: ui/views/mail-reading-pane.slint:615
-msgid "Change reminder…"
-msgstr "Herinnering wijzigen…"
-
-#: ui/views/mail-reading-pane.slint:615
-msgid "Remind me if no reply…"
-msgstr "Herinner mij als er geen antwoord komt…"
-
-#: ui/views/mail-reading-pane.slint:618
-msgid "Unsubscribe…"
-msgstr "Afmelden…"
-
-#: ui/views/mail-reading-pane.slint:620
-msgid "Unblock sender"
-msgstr "Blokkade van afzender opheffen"
-
-#: ui/views/mail-reading-pane.slint:620
-msgid "Block sender…"
-msgstr "Afzender blokkeren…"
-
-#: ui/views/mail-reading-pane.slint:621
-msgid "Create rule…"
-msgstr "Regel maken…"
-
-#: ui/views/mail-reading-pane.slint:1164
-msgid "Close conversation"
-msgstr "Gesprek sluiten"
-
-#: ui/views/mail-reading-pane.slint:1174
-msgid "Previous conversation"
-msgstr "Vorig gesprek"
-
-#: ui/views/mail-reading-pane.slint:1184
-msgid "Next conversation"
-msgstr "Volgend gesprek"
-
-#: ui/views/mail-reading-pane.slint:1225
-msgid "Archive message"
-msgstr "Bericht archiveren"
-
-#: ui/views/mail-reading-pane.slint:1328
-msgid "Search labels"
-msgstr "Labels zoeken"
-
-#: ui/views/mail-reading-pane.slint:1345
-msgid "Available labels"
-msgstr "Beschikbare labels"
-
-#: ui/views/mail-reading-pane.slint:1384
-msgid "Smart category"
-msgstr "Slimme categorie"
-
-#: ui/views/mail-reading-pane.slint:1425 ui/views/mail-reading-pane.slint:2810
-msgid "Edit label"
-msgstr "Label bewerken"
-
-#: ui/views/mail-reading-pane.slint:1444
-msgid "No matching labels"
-msgstr "Geen overeenkomende labels"
-
-#: ui/views/mail-reading-pane.slint:1456
-msgid "Create label…"
-msgstr "Label maken…"
-
-#: ui/views/mail-reading-pane.slint:1843
+#: ui/views/mail-reading-pane.slint:687 ui/views/mail-reading-pane.slint:1959
 msgid "Show original layout"
 msgstr "Oorspronkelijke indeling tonen"
 
-#: ui/views/mail-reading-pane.slint:1850
+#: ui/views/mail-reading-pane.slint:688
+msgid "Translate message"
+msgstr "Bericht vertalen"
+
+#: ui/views/mail-reading-pane.slint:689
+msgid "Summarize conversation"
+msgstr "Gesprek samenvatten"
+
+#: ui/views/mail-reading-pane.slint:693
+msgid "Change reminder…"
+msgstr "Herinnering wijzigen…"
+
+#: ui/views/mail-reading-pane.slint:693
+msgid "Remind me if no reply…"
+msgstr "Herinner mij als er geen antwoord komt…"
+
+#: ui/views/mail-reading-pane.slint:696
+msgid "Unsubscribe…"
+msgstr "Afmelden…"
+
+#: ui/views/mail-reading-pane.slint:698
+msgid "Unblock sender"
+msgstr "Blokkade van afzender opheffen"
+
+#: ui/views/mail-reading-pane.slint:698
+msgid "Block sender…"
+msgstr "Afzender blokkeren…"
+
+#: ui/views/mail-reading-pane.slint:699
+msgid "Create rule…"
+msgstr "Regel maken…"
+
+#: ui/views/mail-reading-pane.slint:1280
+msgid "Close conversation"
+msgstr "Gesprek sluiten"
+
+#: ui/views/mail-reading-pane.slint:1290
+msgid "Previous conversation"
+msgstr "Vorig gesprek"
+
+#: ui/views/mail-reading-pane.slint:1300
+msgid "Next conversation"
+msgstr "Volgend gesprek"
+
+#: ui/views/mail-reading-pane.slint:1341
+msgid "Archive message"
+msgstr "Bericht archiveren"
+
+#: ui/views/mail-reading-pane.slint:1444
+msgid "Search labels"
+msgstr "Labels zoeken"
+
+#: ui/views/mail-reading-pane.slint:1461
+msgid "Available labels"
+msgstr "Beschikbare labels"
+
+#: ui/views/mail-reading-pane.slint:1500
+msgid "Smart category"
+msgstr "Slimme categorie"
+
+#: ui/views/mail-reading-pane.slint:1541 ui/views/mail-reading-pane.slint:2900
+msgid "Edit label"
+msgstr "Label bewerken"
+
+#: ui/views/mail-reading-pane.slint:1560
+msgid "No matching labels"
+msgstr "Geen overeenkomende labels"
+
+#: ui/views/mail-reading-pane.slint:1572
+msgid "Create label…"
+msgstr "Label maken…"
+
+#: ui/views/mail-reading-pane.slint:1966
 msgid "Previous match"
 msgstr "Vorige overeenkomst"
 
-#: ui/views/mail-reading-pane.slint:1851
+#: ui/views/mail-reading-pane.slint:1967
 msgid "Next match"
 msgstr "Volgende overeenkomst"
 
-#: ui/views/mail-reading-pane.slint:1852
+#: ui/views/mail-reading-pane.slint:1968
 msgid "Close find"
 msgstr "Zoeken sluiten"
 
-#: ui/views/mail-reading-pane.slint:1888
+#: ui/views/mail-reading-pane.slint:2004
 msgid "Some images could not be loaded."
 msgstr "Sommige afbeeldingen konden niet worden geladen."
 
-#: ui/views/mail-reading-pane.slint:1889 ui/views/mail-reading-pane.slint:2279
+#: ui/views/mail-reading-pane.slint:2005 ui/views/mail-reading-pane.slint:2369
 msgid "Retry images"
 msgstr "Afbeeldingen opnieuw proberen"
 
-#: ui/views/mail-reading-pane.slint:1894
+#: ui/views/mail-reading-pane.slint:2010
 msgid "Reload message"
 msgstr "Bericht opnieuw laden"
 
-#: ui/views/mail-reading-pane.slint:1953
+#: ui/views/mail-reading-pane.slint:2069
 msgid "Remote images were blocked to protect your privacy."
 msgstr "Externe afbeeldingen zijn geblokkeerd om je privacy te beschermen."
 
-#: ui/views/mail-reading-pane.slint:1962
+#: ui/views/mail-reading-pane.slint:2078
 msgid "Load images"
 msgstr "Afbeeldingen laden"
 
-#: ui/views/mail-reading-pane.slint:2003
+#: ui/views/mail-reading-pane.slint:2119
 msgid "Loading image…"
 msgstr "Afbeelding wordt geladen…"
 
-#: ui/views/mail-reading-pane.slint:2003
+#: ui/views/mail-reading-pane.slint:2119
 msgid "Blocked image"
 msgstr "Geblokkeerde afbeelding"
 
-#: ui/views/mail-reading-pane.slint:2003
+#: ui/views/mail-reading-pane.slint:2119
 msgid "Image exceeds limits"
 msgstr "Afbeelding overschrijdt de limieten"
 
-#: ui/views/mail-reading-pane.slint:2003
+#: ui/views/mail-reading-pane.slint:2119
 msgid "Image unavailable"
 msgstr "Afbeelding niet beschikbaar"
 
-#: ui/views/mail-reading-pane.slint:2157
+#: ui/views/mail-reading-pane.slint:2273
 msgid "Show rendered email"
 msgstr "Weergegeven e-mail tonen"
 
-#: ui/views/mail-reading-pane.slint:2183
+#: ui/views/mail-reading-pane.slint:2296
 msgid "Copy this HTML into your GitHub rendering issue."
 msgstr "Kopieer deze HTML naar je GitHub-issue over weergave."
 
-#: ui/views/mail-reading-pane.slint:2200 ui/views/mail-reading-pane.slint:2247
+#: ui/views/mail-reading-pane.slint:2300 ui/views/mail-reading-pane.slint:2327
 msgid "Show email"
 msgstr "E-mail tonen"
 
-#: ui/views/mail-reading-pane.slint:2217
+#: ui/views/mail-reading-pane.slint:2319
 msgid "Reading the message source…"
 msgstr "Bron van het bericht wordt gelezen…"
 
-#: ui/views/mail-reading-pane.slint:2219
+#: ui/views/mail-reading-pane.slint:2321
 msgid "Only the start. Save it to see all of it."
 msgstr "Alleen het begin. Sla het op om alles te zien."
 
-#: ui/views/mail-reading-pane.slint:2220
+#: ui/views/mail-reading-pane.slint:2322
 msgid "The message as it arrived"
 msgstr "Het bericht zoals het aankwam"
 
-#: ui/views/mail-reading-pane.slint:2240
+#: ui/views/mail-reading-pane.slint:2326
 msgid "Save…"
 msgstr "Opslaan…"
 
 #. A picture in the message, opened or saved like an attachment.
-#: ui/views/mail-reading-pane.slint:2268
+#: ui/views/mail-reading-pane.slint:2358
 #, fuzzy
 #| msgid "Open message"
 msgid "Open image"
 msgstr "Bericht openen"
 
-#: ui/views/mail-reading-pane.slint:2269
+#: ui/views/mail-reading-pane.slint:2359
 #, fuzzy
 #| msgid "Remove image"
 msgid "Save image"
 msgstr "Afbeelding verwijderen"
 
-#: ui/views/mail-reading-pane.slint:2270
+#: ui/views/mail-reading-pane.slint:2360
 msgid "Copy selected text"
 msgstr "Geselecteerde tekst kopiëren"
 
-#: ui/views/mail-reading-pane.slint:2271
+#: ui/views/mail-reading-pane.slint:2361
 msgid "Copy formatted selection"
 msgstr "Opgemaakte selectie kopiëren"
 
-#: ui/views/mail-reading-pane.slint:2272
+#: ui/views/mail-reading-pane.slint:2362
 msgid "Copy all email text"
 msgstr "Alle e-mailtekst kopiëren"
 
-#: ui/views/mail-reading-pane.slint:2273
+#: ui/views/mail-reading-pane.slint:2363
 msgid "Select all email text"
 msgstr "Alle e-mailtekst selecteren"
 
 #. The user's prompts on the selected text (#241).
-#: ui/views/mail-reading-pane.slint:2275
+#: ui/views/mail-reading-pane.slint:2365
 msgid "Ask AI"
 msgstr "Vraag AI"
 
-#: ui/views/mail-reading-pane.slint:2276
+#: ui/views/mail-reading-pane.slint:2366
 msgid "Explain"
 msgstr "Uitleggen"
 
-#: ui/views/mail-reading-pane.slint:2328
+#: ui/views/mail-reading-pane.slint:2418
 msgid "Link: {}"
 msgstr "Link: {}"
 
-#: ui/views/mail-reading-pane.slint:2541
+#: ui/views/mail-reading-pane.slint:2631
 msgid "Heading: {}"
 msgstr "Kop: {}"
 
-#: ui/views/mail-reading-pane.slint:2625
+#: ui/views/mail-reading-pane.slint:2715
 msgid "Send now"
 msgstr "Nu verzenden"
 
-#: ui/views/mail-reading-pane.slint:2632
+#: ui/views/mail-reading-pane.slint:2722
 msgid "Change time"
 msgstr "Tijd wijzigen"
 
-#: ui/views/mail-reading-pane.slint:2640
+#: ui/views/mail-reading-pane.slint:2730
 msgid "Cancel send"
 msgstr "Verzenden annuleren"
 
-#: ui/views/mail-reading-pane.slint:2657
+#: ui/views/mail-reading-pane.slint:2747
 msgid "Cancel reminder"
 msgstr "Herinnering annuleren"
 
-#: ui/views/mail-reading-pane.slint:2681
+#: ui/views/mail-reading-pane.slint:2771
 msgid "This message is from a mailing list."
 msgstr "Dit bericht is van een mailinglijst."
 
-#: ui/views/mail-reading-pane.slint:2774
+#: ui/views/mail-reading-pane.slint:2864
 msgid "No message selected"
 msgstr "Geen bericht geselecteerd"
 
-#: ui/views/mail-reading-pane.slint:2775
+#: ui/views/mail-reading-pane.slint:2865
 msgid "Choose an email to read it here."
 msgstr "Kies een e-mail om die hier te lezen."
 
-#: ui/views/mail-reading-pane.slint:2819 ui/views/mail-reading-pane.slint:2824
+#: ui/views/mail-reading-pane.slint:2909 ui/views/mail-reading-pane.slint:2914
 msgid "Label name"
 msgstr "Labelnaam"
 
-#: ui/views/mail-reading-pane.slint:2844
+#: ui/views/mail-reading-pane.slint:2934
 msgid "Pink"
 msgstr "Roze"
 
-#: ui/views/mail-reading-pane.slint:2846
+#: ui/views/mail-reading-pane.slint:2936
 msgid "Amber"
 msgstr "Amber"
 
-#: ui/views/mail-reading-pane.slint:2849
+#: ui/views/mail-reading-pane.slint:2939
 msgid "Slate"
 msgstr "Leigrijs"
 
-#: ui/views/mail-reading-pane.slint:2854
+#: ui/views/mail-reading-pane.slint:2944
 msgid "Use across all accounts (local only)"
 msgstr "Gebruiken voor alle accounts (alleen lokaal)"
 
