@@ -439,6 +439,25 @@ or an icon that the default one has, and when a `slint!` test draws the app's
 UI without naming the look. Its `--fix` writes each look's list of icons and
 turns each icon named by file into its role.
 
+### Choosing a look
+
+A look with faces of its own is built in, one to a build (see One look in a
+build). A look that keeps the build's faces and changes only values they
+already read while the app runs, the theme, the corners and the sidebar icons,
+costs nothing to switch to, so it can be chosen in the app.
+
+**Look** in Settings picks such a look where the system offers one, and each
+device keeps its choice. `LookSettings.name` in `ui/design-system.slint` is the
+one that shows.
+
+Omarchy's is the first. `src/look.rs` reads the colors of the theme Omarchy
+shows and sets them as the custom palette of the theme's mode, with square
+corners and sidebar icons of one color, and sets them again when Omarchy
+changes its theme. The saved theme, corners and icon style stay as they are,
+so they show again with the default look and on the user's other devices.
+While such a look shows, `LookSettings.follows-system-theme` is true and
+Settings leaves those three out.
+
 ### Keeping a face free
 
 Slint builds a face into its control, so the code it generates for a control

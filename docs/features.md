@@ -700,6 +700,14 @@ zoom and the text size of new messages stay separate.
 rows follow it together, while avatars, switches and dots stay round. It follows
 you to your other devices, like the theme.
 
+On Omarchy, **Look** in Settings → General → Appearance offers **Omarchy**
+beside Flectar Mail's own look. It shows the colors of the theme Omarchy shows,
+light or dark as that theme is, with square corners and sidebar icons of one
+color, and follows the theme as soon as you change it. Your own theme, corners
+and icon style stay saved and show again with **Default**, and each device
+keeps its own look. It needs Omarchy 3.3 or later, whose themes name their
+colors, and the Flatpak, which can't read them, doesn't offer it.
+
 **Message list density**, also there, makes the list's rows **Compact** to fit
 more messages on the screen, and **Message preview** shows up to three lines of
 each message's text below its subject. With **None**, a row is the sender and
@@ -1588,7 +1596,7 @@ also join with your recovery code. Each device keeps its own mail checking, how
 much mail history it downloads and what it downloads ahead of time, which
 folders of an IMAP account it syncs, its proxy and server timeout, its
 notifications and event reminders, and settings that belong to the device
-itself, such as reduced motion and text size.
+itself, such as reduced motion, text size and the look.
 
 Accounts arrive with their passwords, so they work on a new device at once.
 Google and Microsoft sign-ins go only to devices of the same kind. A
