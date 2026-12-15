@@ -21,9 +21,11 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # The same as quality.yml's, since they go into the cache key below.
+  # The same as quality.yml's test job, since they go into the cache key below.
   CARGO_TERM_COLOR: always
   CARGO_BUILD_JOBS: "1"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
 
 jobs:
   # quality.yml's test job has this id too, and the cache key includes it, so

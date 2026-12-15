@@ -158,6 +158,12 @@ jobs:
       contents: read
       # The Flectar Mail Sync server image, for the end-to-end sync tests.
       packages: read
+    env:
+      # Without debug info the tests build faster and the cache is smaller.
+      # Nothing here runs a debugger, and a failing test still reports the
+      # file and line where it failed.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - uses: ./.github/actions/linux-build-setup
