@@ -116,8 +116,13 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!("migrations/091_label_keywords.sql")),
     Migration::TableRebuild(include_str!("migrations/092_exchange_accounts.sql")),
     Migration::Plain(include_str!("migrations/093_files_inside_files.sql")),
-    Migration::Plain(include_str!("migrations/094_messages_inside_files.sql")),
-    Migration::Plain(include_str!("migrations/095_attached_messages_shown.sql")),
+    Migration::Plain(include_str!("migrations/094_contacts_read_again.sql")),
+    Migration::Plain(include_str!("migrations/095_jmap_contacts.sql")),
+    Migration::Plain(include_str!("migrations/096_jmap_contact_edits.sql")),
+    Migration::Plain(include_str!("migrations/097_jmap_contacts_switch.sql")),
+    Migration::Plain(include_str!("migrations/098_kept_contact_revisions.sql")),
+    Migration::Plain(include_str!("migrations/099_messages_inside_files.sql")),
+    Migration::Plain(include_str!("migrations/100_attached_messages_shown.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -136,6 +141,7 @@ fn convert(conn: &Connection, version: i64) -> Result<()> {
             recount_files(conn)
         }
         91 => rekey_labels(conn),
+        94 | 95 => super::repo::contact_entries::read_again(conn),
         _ => Ok(()),
     }
 }
@@ -664,6 +670,10 @@ mod tests {
             "gmail_labels",
             "gmail_sync_state",
             "html_bodies_to_read_again",
+            "jmap_address_books",
+            "jmap_card_books",
+            "jmap_cards",
+            "jmap_contact_accounts",
             "jmap_full_sync_stored",
             "jmap_sync_state",
             "labels",
@@ -3135,7 +3145,7 @@ mod tests {
 
     #[test]
     fn issue_257_attached_messages_upgrade_marks_their_files_and_reads_bodies_again() {
-        let mut conn = staged(94);
+        let mut conn = staged(99);
         seed_mail_graph(&conn);
         conn.execute_batch(
             "INSERT INTO messages (id, account_id, thread_id, folder_id, subject, date,
@@ -3157,7 +3167,7 @@ mod tests {
                     (10, 3, '1', NULL, NULL, 'Kept.eml', 'message/rfc822');",
         )
         .unwrap();
-        upgrade_to(&mut conn, 95).unwrap();
+        upgrade_to(&mut conn, 100).unwrap();
         let ids = |sql: &str| -> Vec<i64> {
             conn.prepare(sql)
                 .unwrap()

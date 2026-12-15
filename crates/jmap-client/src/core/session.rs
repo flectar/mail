@@ -128,7 +128,10 @@ pub struct SieveCapabilities {
     ext_lists: Option<Vec<String>>,
 }
 
+/// A capability with no fields. One that has fields this crate doesn't
+/// model comes through as `Capabilities::Other`, with them.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EmptyCapabilities {}
 
 impl Session {
