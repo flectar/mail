@@ -60,6 +60,7 @@ mod folder_roles;
 mod folder_visibility;
 mod han_fallback;
 mod import_controller;
+mod installed_fonts;
 mod invitation;
 mod kept_messages;
 mod keyboard_keys;
@@ -2141,6 +2142,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // A chosen text size follows the system's, which Linux's desktop portal
     // reports only once the event loop runs.
     let _system_text_size = text_size::follow_system(&app);
+    installed_fonts::connect(&app);
     // The first frame shows the saved look, language and mail list. Slint
     // runs the changed handlers this sets off, such as the color scheme's,
     // before it draws.

@@ -34,7 +34,7 @@ import { CopyableDiagnostic } from "../components/copyable-diagnostic.slint";
 import { AccountDiscovery, AccountDiscoveryNotice, DavLookup, DavLookupNotice } from "../account-discovery.slint";
 import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
 import { ProviderButton } from "../components/provider-button.slint";
-import { FormField, SettingsCard, SettingsLinkRow, SettingsNavItem, SettingsSelectRow, SettingsSidebarViewRow, SettingsSwitchRow, SettingsTextRow, ShortcutRow, ShortcutSection } from "../components/settings-components.slint";
+import { FormField, SettingsCard, SettingsLinkRow, SettingsNavItem, SettingsPickerRow, SettingsSelectRow, SettingsSidebarViewRow, SettingsSwitchRow, SettingsTextRow, ShortcutRow, ShortcutSection } from "../components/settings-components.slint";
 import { SidebarViewsUi } from "../sidebar-views.slint";
 import { SidebarGroupLabel, SidebarSearch } from "../components/sidebar-controls.slint";
 import { SidebarStyle } from "../components/sidebar-row.slint";
@@ -47,9 +47,10 @@ import { AccountProfilePicker, ProfileColorChoice, ProfileMemberChoice, ProfileP
 import { FolderRoles, FolderRolesDialog } from "../folder-roles.slint";
 import { FolderVisibility, FoldersDialog } from "../folder-visibility.slint";
 import { SharedMailboxes, SharedMailboxDialog } from "../shared-mailboxes.slint";
-import { SenderPicker } from "../components/sender-picker.slint";
+import { SenderPicker } from "../components/search-picker.slint";
 import { RuntimeColorPicker, ThemeEditor } from "../components/theme-editor.slint";
 import { InterfaceText, TypeScale } from "../typography.slint";
+import { FontPicker, InstalledFonts } from "../components/font-picker.slint";
 import { AppTheme, LayoutMetrics, MotionSettings, SettingsIconPalette, ServiceIconPalette } from "../design-system.slint";
 import { CompactPageHeader, WorkspaceSidebarSurface } from "../components/workspace-layout.slint";
 import { TabSwitcherButton } from "../components/tab-overview.slint";
@@ -892,6 +893,7 @@ export component SettingsDialog inherits Rectangle {
         || (root.account-profile-picker-open
             && root.account-profile-picker-account.id == root.account-profile-picker-id)
         || AccountMailPreferences.default-sender-picker-open
+        || root.font-picker-open
         || (root.folders-id >= 0 && root.folders-account.id == root.folders-id)
         || (root.folder-roles-id >= 0 && root.folder-roles-account.id == root.folder-roles-id)
         || SharedMailboxes.account-id >= 0
@@ -974,13 +976,32 @@ export component SettingsDialog inherits Rectangle {
         : root.undo_send_seconds <= 5 ? 1
         : root.undo_send_seconds <= 10 ? 2
         : root.undo_send_seconds <= 20 ? 3 : 4;
-    private property <[string]> compose-font-options: [
+    // Phones don't list their fonts, so there one chosen on another device is a
+    // choice of its own.
+    private property <[string]> compose-font-options: InstalledFonts.offered ? [
+        @tr("font" => "Default"),
+        @tr("font" => "Serif"),
+        @tr("font" => "Fixed width"),
+        @tr("font" => "Installed font"),
+    ] : root.compose-font-named ? [
+        @tr("font" => "Default"),
+        @tr("font" => "Serif"),
+        @tr("font" => "Fixed width"),
+        root.compose_font,
+    ] : [
         @tr("font" => "Default"),
         @tr("font" => "Serif"),
         @tr("font" => "Fixed width"),
     ];
+    // The default font is one installed here, by name, or about to be.
+    private property <bool> compose-font-named: root.compose_font != ""
+        && root.compose_font != "default" && root.compose_font != "serif"
+        && root.compose_font != "monospace";
+    private property <bool> choosing-installed-font: false;
+    private property <bool> font-picker-open: false;
     private property <int> compose-font-index: root.compose_font == "serif" ? 1
-        : root.compose_font == "monospace" ? 2 : 0;
+        : root.compose_font == "monospace" ? 2
+        : root.compose-font-named || root.choosing-installed-font ? 3 : 0;
     private property <[string]> compose-size-options: [
         @tr("text size" => "Small"),
         @tr("text size" => "Normal"),
@@ -1134,6 +1155,7 @@ export component SettingsDialog inherits Rectangle {
             : card == 7 ? @tr("Remote images")
             : card == 8 ? @tr("Links") + " " + @tr("Remove tracking from links") + " " + @tr("links tracking utm clicks")
             : card == 9 ? @tr("Send new messages from") + " " + @tr("Font") + " " + @tr("Text size")
+                + (InstalledFonts.offered ? " " + @tr("Installed font") : "")
                 + (WindowChrome.available ? " " + @tr("Write in a new window") : "")
                 + (root.spelling_available ? " " + @tr("Check spelling") + " " + @tr("spelling spell check dictionary misspelled words") : "")
                 + " " + @tr("writing default text style font typeface text size")
@@ -1268,7 +1290,19 @@ export component SettingsDialog inherits Rectangle {
     }
 
     function select-compose-font(index: int) {
+        // An installed font is saved once it's chosen in the picker its row opens. On a
+        // phone the fourth choice is the font already set.
+        root.choosing-installed-font = index == 3 && InstalledFonts.offered;
+        if index == 3 {
+            return;
+        }
         root.compose_font = index == 1 ? "serif" : index == 2 ? "monospace" : "default";
+        root.save_compose_text_style(root.compose_font, root.compose_text_size);
+    }
+
+    function select-installed-font(family: string) {
+        root.choosing-installed-font = false;
+        root.compose_font = family;
         root.save_compose_text_style(root.compose_font, root.compose_text_size);
     }
 
@@ -1655,6 +1689,7 @@ export component SettingsDialog inherits Rectangle {
         || MailRules.editing
         || root.account-profile-picker-open
         || AccountMailPreferences.default-sender-picker-open
+        || root.font-picker-open
         || root.folders-id >= 0
         || root.folder-roles-id >= 0
         || SharedMailboxes.account-id >= 0
@@ -2301,6 +2336,25 @@ export component SettingsDialog inherits Rectangle {
                                             title-color: root.body-text;
                                             description-color: root.faint-text;
                                             selected(index, value) => { root.select-compose-font(index); }
+                                        }
+                                        if InstalledFonts.offered && root.compose-font-index == 3 : Rectangle { height: 1px; background: root.border-subtle; }
+                                        if InstalledFonts.offered && root.compose-font-index == 3 : SettingsPickerRow {
+                                            compact: root.compact;
+                                            title: @tr("Installed font");
+                                            description: @tr("Any font on this device. Readers who don't have it see a similar one of their own.");
+                                            // Also a font chosen on another device that this one lacks.
+                                            value: root.compose-font-named ? root.compose_font : "";
+                                            placeholder: @tr("Choose a font");
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            // Lists the installed fonts ahead of their picker.
+                                            init => { InstalledFonts.wanted(); }
+                                            clicked => {
+                                                InstalledFonts.query = "";
+                                                InstalledFonts.current = root.compose_font;
+                                                InstalledFonts.search("");
+                                                root.font-picker-open = true;
+                                            }
                                         }
                                         Rectangle { height: 1px; background: root.border-subtle; }
                                         SettingsSelectRow {
@@ -5810,6 +5864,19 @@ export component SettingsDialog inherits Rectangle {
                 AccountMailPreferences.default-sender-index = index;
             }
             close => { AccountMailPreferences.default-sender-picker-open = false; }
+        }
+
+        // The installed font new messages start in (#840).
+        if root.font-picker-open : FontPicker {
+            width: parent.width;
+            height: parent.height;
+            z: 950;
+            compact: root.compact;
+            choose(index) => {
+                root.font-picker-open = false;
+                root.select-installed-font(InstalledFonts.families[index]);
+            }
+            close => { root.font-picker-open = false; }
         }
 
         if root.folders-id >= 0
