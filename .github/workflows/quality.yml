@@ -205,8 +205,15 @@ jobs:
               exit 1
             fi
           fi
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          # Checksum-verified release binary, never built from source.
+          tool: cargo-nextest@0.9.152
+          fallback: none
       - name: Run the default test suite
-        run: cargo test --workspace --all-targets --locked
+        # Nextest runs each test in a process of its own, and the tests of
+        # different binaries at the same time. Cargo runs one binary at a time.
+        run: cargo nextest run --workspace --all-targets --locked --no-fail-fast
       - name: Test the vendored Blitz patches
         run: cargo test -p blitz-dom --lib --locked
       - name: Exercise the mobile PDF renderer with bundled PDFium on the host
