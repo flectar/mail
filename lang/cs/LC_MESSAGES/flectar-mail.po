@@ -3,8 +3,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: 2026-12-07 19:33+0000\n"
-"Last-Translator: MoeShinX <lajimao520@gmail.com>\n"
+"PO-Revision-Date: 2026-12-12 19:28+0000\n"
+"Last-Translator: Lukas Zlesak <lzlesak@gmail.com>\n"
 "Language-Team: Czech <https://translate.flectar.com/projects/flectar-mail/"
 "mail/cs/>\n"
 "Language: cs\n"
@@ -1420,10 +1420,8 @@ msgid "Could not save the corners: {}"
 msgstr "Rohy se nepodařilo uložit: {}"
 
 #: ui/app.slint:482
-#, fuzzy
-#| msgid "Could not save the file: {}"
 msgid "Could not save the sidebar: {}"
-msgstr "Soubor se nepodařilo uložit: {}"
+msgstr "Nepodařilo se uložit postranní panel: {}"
 
 #: ui/app.slint:483
 msgid "Could not save theme: {}"
@@ -1494,22 +1492,16 @@ msgid "Could not save time format: {}"
 msgstr "Nepodařilo se uložit formát času: {}"
 
 #: ui/app.slint:500
-#, fuzzy
-#| msgid "App icon updated for this session."
 msgid "First day of week updated for this session."
-msgstr "Ikona aplikace byla pro tuto relaci aktualizována."
+msgstr "První den v týdnu byl pro tuto relaci aktualizován."
 
 #: ui/app.slint:501
-#, fuzzy
-#| msgid "Custom theme saved."
 msgid "First day of week saved."
-msgstr "Vlastní motiv byl uložen."
+msgstr "První den týdne uložen."
 
 #: ui/app.slint:502
-#, fuzzy
-#| msgid "Could not save custom theme: {}"
 msgid "Could not save first day of week: {}"
-msgstr "Nepodařilo se uložit vlastní motiv: {}"
+msgstr "Nepodařilo se uložit první den v týdnu: {}"
 
 #: ui/app.slint:503
 msgid "Sidebar icon style updated for this session."
@@ -1774,52 +1766,36 @@ msgid "Saving close behavior…"
 msgstr "Ukládání chování při zavírání…"
 
 #: ui/app.slint:571
-#, fuzzy
-#| msgid "App icon updated for this session."
 msgid "Tray icon updated for this session."
-msgstr "Ikona aplikace byla pro tuto relaci aktualizována."
+msgstr "Ikona v oznamovací oblasti byla pro tuto relaci aktualizována."
 
 #: ui/app.slint:572
-#, fuzzy
-#| msgid "Profile changes require local mail data."
 msgid "Startup changes require local mail data."
-msgstr "Změny profilu vyžadují místní poštovní data."
+msgstr "Změny při spuštění vyžadují lokální poštovní data."
 
 #: ui/app.slint:573
-#, fuzzy
-#| msgid "Flectar Mail will start when you sign in."
 msgid "Flectar Mail will show its icon in the system tray."
-msgstr "Flectar Mail se spustí, jakmile se přihlásíte."
+msgstr "Flectar Mail zobrazí svou ikonu v oznamovací oblasti."
 
 #: ui/app.slint:574
-#, fuzzy
-#| msgid "Flectar Mail will no longer start when you sign in."
 msgid "Flectar Mail will no longer show its icon in the system tray."
-msgstr "Flectar Mail se po přihlášení již nebude spouštět."
+msgstr "Flectar Mail již nebude zobrazovat svou ikonu v oznamovací oblasti."
 
 #: ui/app.slint:575
-#, fuzzy
-#| msgid "Could not save sidebar icon preference: {}"
 msgid "Could not save tray icon preference: {}"
-msgstr "Nepodařilo se uložit předvolbu ikony postranního panelu: {}"
+msgstr "Nepodařilo se uložit předvolbu pro ikonu v oznamovací oblasti: {}"
 
 #: ui/app.slint:576
-#, fuzzy
-#| msgid "Starts Flectar Mail in the system tray when you sign in."
 msgid "Flectar Mail will start in the system tray when you sign in."
-msgstr "Spustí aplikaci Flectar Mail v oznamovací oblasti po přihlášení."
+msgstr "Flectar Mail se po přihlášení spustí v oznamovací oblasti."
 
 #: ui/app.slint:577
-#, fuzzy
-#| msgid "Starts Flectar Mail in the background when you sign in."
 msgid "Flectar Mail will start in the background when you sign in."
-msgstr "Spustí aplikaci Flectar Mail na pozadí po přihlášení."
+msgstr "Flectar Mail se při přihlášení spustí na pozadí."
 
 #: ui/app.slint:578
-#, fuzzy
-#| msgid "Flectar Mail will start when you sign in."
 msgid "Flectar Mail will open its window when you sign in."
-msgstr "Flectar Mail se spustí, jakmile se přihlásíte."
+msgstr "Flectar Mail otevře své okno, jakmile se přihlásíte."
 
 #: ui/app.slint:579
 msgid "Closing the window will now keep Flectar Mail in the tray."
@@ -2128,49 +2104,58 @@ msgstr "Nepodařilo se vybrat složku: {}"
 
 #: ui/app.slint:660
 msgid "Enter the shared mailbox's email address."
-msgstr ""
+msgstr "Zadejte e-mailovou adresu sdílené schránky."
 
 #: ui/app.slint:661
 msgid "Only work or school Outlook accounts open shared mailboxes."
 msgstr ""
+"Sdílené schránky lze otevřít pouze pomocí pracovních nebo školních účtů "
+"Outlook."
 
 #: ui/app.slint:662
 msgid "That's this account's own address. Enter the shared mailbox's."
-msgstr ""
+msgstr "To je vlastní adresa tohoto účtu. Zadejte adresu sdílené schránky."
 
 #: ui/app.slint:663
 msgid "{} is added already."
-msgstr ""
+msgstr "{} je již přidáno."
 
 #: ui/app.slint:664
 msgid ""
 "{} is already an account on this device. Remove it first to add it as a "
 "shared mailbox."
 msgstr ""
+"{} je na tomto zařízení již existující účet. Chcete-li jej přidat jako "
+"sdílenou schránku, nejprve jej odeberte."
 
 #: ui/app.slint:665
 msgid ""
 "{} needs to sign in again first. Choose Reconnect on its card, then add the "
 "mailbox."
 msgstr ""
+"{} se musí nejprve znovu přihlásit. Na jeho kartě zvolte možnost Znovu "
+"připojit a poté přidejte poštovní schránku."
 
 #: ui/app.slint:666
 msgid ""
 "Microsoft signed in {} but didn't open {}. Check that it's the mailbox's "
 "main address, not an alias, and that this account has Full Access to it."
 msgstr ""
+"Microsoft se přihlásil k {}, ale neotevřel {}. Zkontrolujte, zda se jedná o "
+"hlavní adresu poštovní schránky (nikoli o alias) a zda má tento účet k dané "
+"schránce oprávnění k úplnému přístupu (Full Access)."
 
 #: ui/app.slint:667
 msgid ""
 "Microsoft refused to open {}. Check the address, and that this account has "
 "Full Access to it."
 msgstr ""
+"Společnost Microsoft odmítla otevřít {}. Zkontrolujte adresu a ověřte, zda "
+"má tento účet k dané položce úplný přístup."
 
 #: ui/app.slint:668
-#, fuzzy
-#| msgid "Could not add the event: {}"
 msgid "Could not add the shared mailbox: {}"
-msgstr "Událost se nepodařilo přidat: {}"
+msgstr "Nepodařilo se přidat sdílenou schránku: {}"
 
 #: ui/app.slint:673
 msgid "Connect an account before creating a backup."
@@ -2317,10 +2302,8 @@ msgid "Calendar"
 msgstr "Kalendář"
 
 #: ui/app.slint:720
-#, fuzzy
-#| msgid "Close calendar details"
 msgid "Choose a calendar before saving."
-msgstr "Zavřít podrobnosti kalendáře"
+msgstr "Před uložením vyberte kalendář."
 
 #: ui/app.slint:721
 msgid "Could not load calendar: {}"
@@ -2485,10 +2468,8 @@ msgid "Could not mark all as read: {}"
 msgstr "Nepodařilo se označit vše jako přečtené: {}"
 
 #: ui/app.slint:762
-#, fuzzy
-#| msgid "Event title"
 msgid "Add an event title."
-msgstr "Název události"
+msgstr "Přidejte název události."
 
 #: ui/app.slint:763
 msgid "This event changed since you opened it. Open it again to edit it."
@@ -2507,10 +2488,14 @@ msgstr "Událost uložena, ale obnovení selhalo: {}"
 #: ui/app.slint:766
 msgid "Event saved on this device only. It will not sync to a calendar server."
 msgstr ""
+"Událost je uložena pouze v tomto zařízení. Nebude synchronizována se "
+"serverem kalendáře."
 
 #: ui/app.slint:767
 msgid "Event saved. Changes are queued for its calendar server."
 msgstr ""
+"Událost byla uložena. Změny jsou zařazeny do fronty pro příslušný "
+"kalendářový server."
 
 #: ui/app.slint:772
 msgid "Email resource render failed: {}"
@@ -3654,6 +3639,9 @@ msgid ""
 "the web, open the mailbox with Open another mailbox, then set them in its "
 "settings."
 msgstr ""
+"Flectar Mail neumožňuje nastavit automatické odpovědi pro sdílenou schránku. "
+"V aplikaci Outlook na webu otevřete danou schránku pomocí funkce „Otevřít "
+"jinou schránku“ a následně je nastavte v jejím nastavení."
 
 #: ui/app.slint:1043
 msgid ""
@@ -3763,6 +3751,8 @@ msgid ""
 "Gmail can’t sign in with Google in this copy of the app. Add it with a "
 "Google app password instead."
 msgstr ""
+"V této verzi aplikace se nelze do služby Gmail přihlásit pomocí účtu Google. "
+"Přidejte jej namísto toho pomocí hesla aplikace Google."
 
 #: ui/app.slint:1063
 msgid "Choose Gmail or Outlook OAuth."
@@ -4403,10 +4393,8 @@ msgid "Save signature defaults"
 msgstr "Uložit výchozí nastavení podpisu"
 
 #: ui/components/account-mail-preferences.slint:547
-#, fuzzy
-#| msgid "Save signature"
 msgid "Separator line above signature"
-msgstr "Uložit podpis"
+msgstr "Oddělovací čára nad podpisem"
 
 #. Keep “-- ” as it is. Mail apps look for two hyphens and a space.
 #: ui/components/account-mail-preferences.slint:549
@@ -4414,6 +4402,8 @@ msgid ""
 "Adds the standard “-- ” line, which lets mail apps leave your signature out "
 "when they quote your message."
 msgstr ""
+"Přidává standardní řádek „-- “, díky němuž mohou e-mailové aplikace při "
+"citování vaší zprávy vynechat váš podpis."
 
 #: ui/components/account-mail-preferences.slint:561
 msgid "Message format"
@@ -5736,10 +5726,8 @@ msgstr "Vybrat"
 
 #. The clear button's tooltip, also what screen readers announce.
 #: ui/components/controls.slint:629
-#, fuzzy
-#| msgid "Clear settings search"
 msgid "Clear search"
-msgstr "Vymazat hledání v nastavení"
+msgstr "Vymazat vyhledávání"
 
 #: ui/components/controls.slint:776
 msgid "Hide password"
@@ -5750,52 +5738,36 @@ msgid "Show password"
 msgstr "Zobrazit heslo"
 
 #: ui/components/date-field.slint:326
-#, fuzzy
-#| msgid "Show tabs"
 msgid "Show the days"
-msgstr "Zobrazit karty"
+msgstr "Zobrazit dny"
 
 #: ui/components/date-field.slint:326
-#, fuzzy
-#| msgid "Choose a model first."
 msgid "Choose a month"
-msgstr "Nejprve si vyberte model."
+msgstr "Vyberte měsíc"
 
 #: ui/components/date-field.slint:346
-#, fuzzy
-#| msgid "Previous tab"
 msgid "Previous year"
-msgstr "Předchozí karta"
+msgstr "Předchozí rok"
 
 #: ui/components/date-field.slint:362
-#, fuzzy
-#| msgid "Next tab"
 msgid "Next year"
-msgstr "Další karta"
+msgstr "Příští rok"
 
 #: ui/components/date-field.slint:532 ui/dialogs/when-dialog.slint:196
-#, fuzzy
-#| msgid "Enter the date as YYYY-MM-DD and a time, such as {}."
 msgid "Enter a date such as {}"
-msgstr "Zadejte datum ve formátu YYYY-MM-DD a čas, například {}."
+msgstr "Zadejte datum, například {}"
 
 #: ui/components/date-field.slint:546
-#, fuzzy
-#| msgid "Choose a profile for {}"
 msgid "Choose a date from {} to {}"
-msgstr "Zvolte profil pro {}"
+msgstr "Vyberte datum od {} do {}"
 
 #: ui/components/date-field.slint:547
-#, fuzzy
-#| msgid "Choose a time in the future."
 msgid "Choose a date on or after {}"
-msgstr "Zvolte čas v budoucnosti."
+msgstr "Vyberte datum {} nebo pozdější"
 
 #: ui/components/date-field.slint:548
-#, fuzzy
-#| msgid "Choose a profile for {}"
 msgid "Choose a date on or before {}"
-msgstr "Zvolte profil pro {}"
+msgstr "Vyberte datum, které je {} nebo dřívější"
 
 #: ui/components/document-preview.slint:17
 msgid "Previous page"
@@ -6336,7 +6308,7 @@ msgstr "Enter"
 #: ui/components/kbd.slint:31
 msgctxt "Keyboard key"
 msgid "Space"
-msgstr "Space"
+msgstr "Mezerník"
 
 #: ui/components/mail-security-fields.slint:79
 msgid "Connection security"
@@ -7062,11 +7034,11 @@ msgstr "Vždy"
 
 #: ui/components/settings-components.slint:254
 msgid "If not empty"
-msgstr ""
+msgstr "Pokud není prázdné"
 
 #: ui/components/settings-components.slint:254
 msgid "Under More"
-msgstr ""
+msgstr "V sekci Více"
 
 #: ui/components/settings-components.slint:448
 msgid "or"
@@ -7146,10 +7118,8 @@ msgstr "Smazat uložené hledání…"
 
 #. When the sidebar shows the mailbox, in every account (#665).
 #: ui/components/sidebar-controls.slint:306
-#, fuzzy
-#| msgid "Show in calendar"
 msgid "Show in sidebar"
-msgstr "Zobrazit v kalendáři"
+msgstr "Zobrazit v postranním panelu"
 
 #: ui/components/sidebar-controls.slint:395
 msgid "Collapse label"
@@ -7178,10 +7148,8 @@ msgid "Check for new mail"
 msgstr "Zkontrolovat novou poštu"
 
 #: ui/components/sidebar-controls.slint:580
-#, fuzzy
-#| msgid "Add email"
 msgid "Add shared mailbox…"
-msgstr "Přidat e-mail"
+msgstr "Přidat sdílenou schránku…"
 
 #: ui/components/sidebar.slint:72
 msgid "New version available"
@@ -7265,13 +7233,11 @@ msgstr "Více"
 
 #: ui/components/sidebar.slint:815
 msgid "Labels Gmail's label list doesn't show"
-msgstr ""
+msgstr "Štítky – seznam štítků v Gmailu se nezobrazuje"
 
 #: ui/components/sidebar.slint:840
-#, fuzzy
-#| msgid "Label hidden. It's under More."
 msgid "Mailboxes kept under More"
-msgstr "Štítek byl skryt. Najdete ho v nabídce Další."
+msgstr "Schránky umístěné v sekci Více"
 
 #: ui/components/sidebar.slint:861 ui/dialogs/folder-dialog.slint:46
 #: ui/views/files-view.slint:518 ui/views/files-view.slint:811
@@ -7483,10 +7449,8 @@ msgid "Save palette"
 msgstr "Uložit paletu"
 
 #: ui/components/time-field.slint:41
-#, fuzzy
-#| msgid "At the same time as {}"
 msgid "Enter a time such as {}"
-msgstr "Současně s {}"
+msgstr "Zadejte čas, například {}"
 
 #: ui/components/workspace-layout.slint:466
 msgid "Newest first"
@@ -7529,10 +7493,8 @@ msgid "Zoom in"
 msgstr "Zvětšit"
 
 #: ui/components/zoom-controls.slint:50
-#, fuzzy
-#| msgid "Zoom out"
 msgid "Zoom to fit"
-msgstr "Zmenšit"
+msgstr "Přizpůsobit velikosti"
 
 #: ui/components/zoom-controls.slint:50
 msgid "Fit to width"
@@ -7561,7 +7523,7 @@ msgstr "Ročně"
 
 #: ui/device-sync.slint:379 ui/dialogs/settings-dialog.slint:4482
 msgid "Flectar Mail Sync"
-msgstr "Flectar Mail Sync"
+msgstr "Synchronizace Flectar Mail"
 
 #: ui/device-sync.slint:415
 msgid "All your devices, one subscription"
@@ -7731,19 +7693,14 @@ msgid "{}."
 msgstr "{}."
 
 #: ui/device-sync.slint:661
-#, fuzzy
-#| msgid ""
-#| "You get a recovery code to keep somewhere safe. Passwords sync too, and "
-#| "Google and Microsoft sign-ins and app keys go to your devices of the same "
-#| "kind."
 msgid ""
 "You get a recovery code to keep somewhere safe. Passwords sync too, and "
 "Google and Microsoft sign-ins and your own app keys go to your devices of "
 "the same kind."
 msgstr ""
 "Získáte kód pro obnovení, který si uložte na bezpečné místo. Synchronizují "
-"se i hesla a přihlášení Google a Microsoft a klíče aplikací se přenesou do "
-"zařízení stejného druhu."
+"se také hesla; přihlašovací údaje ke službám Google a Microsoft i vaše "
+"vlastní klíče k aplikacím se přenesou do vašich zařízení stejného typu."
 
 #: ui/device-sync.slint:670
 msgid "Turn on sync"
@@ -7976,19 +7933,15 @@ msgstr ""
 "všechna zařízení výše vaše."
 
 #: ui/device-sync.slint:898
-#, fuzzy
-#| msgid ""
-#| "Passwords go to all your devices. Google and Microsoft sign-ins and app "
-#| "keys go to your devices of the same kind. Anyone with your recovery code "
-#| "can sign in to your accounts."
 msgid ""
 "Passwords go to all your devices. Google and Microsoft sign-ins and your own "
 "app keys go to your devices of the same kind. Anyone with your recovery code "
 "can sign in to your accounts."
 msgstr ""
-"Hesla se přenesou do všech vašich zařízení. Přihlášení Google a Microsoft a "
-"klíče aplikací se přenesou do zařízení stejného druhu. Kdokoli s vaším kódem "
-"pro obnovení se může přihlásit k vašim účtům."
+"Hesla se přenášejí do všech vašich zařízení. Přihlašovací údaje ke službám "
+"Google a Microsoft i vaše vlastní klíče k aplikacím se přenášejí do zařízení "
+"stejného typu. Kdokoli, kdo má váš kód pro obnovení přístupu, se může "
+"přihlásit k vašim účtům."
 
 #: ui/device-sync.slint:911 ui/device-sync.slint:926
 msgid "Sync passwords and sign-ins"
@@ -8488,103 +8441,78 @@ msgid "Event title"
 msgstr "Název události"
 
 #: ui/dialogs/calendar-event-dialog.slint:276
-#, fuzzy
-#| msgid "Add action"
 msgid "Add a location"
-msgstr "Přidat akci"
+msgstr "Přidat místo"
 
 #: ui/dialogs/calendar-event-dialog.slint:277
 msgid "Location"
-msgstr "Umístění"
+msgstr "Místo"
 
 #: ui/dialogs/calendar-event-dialog.slint:293
-#, fuzzy
-#| msgid ""
-#| "POP3 mail is stored only on this device. Nothing is deleted from Gmail, "
-#| "Outlook, or IMAP servers."
 msgid "Saved only on this device. Not synced to a calendar server."
 msgstr ""
-"Pošta POP3 je uložena pouze v tomto zařízení. Z Gmailu, Outlooku ani serverů "
-"IMAP se nic nemaže."
+"Uloženo pouze v tomto zařízení. Nesynchronizováno se serverem kalendáře."
 
 #: ui/dialogs/calendar-event-dialog.slint:294
 msgid ""
 "Sync is paused for this calendar. Changes wait until you turn it back on in "
 "Settings."
 msgstr ""
+"Synchronizace je pro tento kalendář pozastavena. Změny budou čekat, dokud ji "
+"znovu nezapnete v Nastavení."
 
 #: ui/dialogs/calendar-event-dialog.slint:306
 msgid "FROM"
-msgstr ""
+msgstr "OD"
 
 #: ui/dialogs/calendar-event-dialog.slint:307
-#, fuzzy
-#| msgid "Smart category"
 msgid "Start date"
-msgstr "Chytrá kategorie"
+msgstr "Datum zahájení"
 
 #: ui/dialogs/calendar-event-dialog.slint:308
-#, fuzzy
-#| msgid "Star message"
 msgid "Start time"
-msgstr "Označit zprávu hvězdičkou"
+msgstr "Čas zahájení"
 
 #: ui/dialogs/calendar-event-dialog.slint:309
 msgid "Choose start date"
-msgstr ""
+msgstr "Zvolte datum zahájení"
 
 #: ui/dialogs/calendar-event-dialog.slint:310
-#, fuzzy
-#| msgid "Choose profile"
 msgid "Choose start time"
-msgstr "Zvolit profil"
+msgstr "Zvolte čas zahájení"
 
 #: ui/dialogs/calendar-event-dialog.slint:315
 msgid "That local time does not exist in the current time zone."
 msgstr "Tento místní čas v aktuálním časovém pásmu neexistuje."
 
 #: ui/dialogs/calendar-event-dialog.slint:321
-#, fuzzy
-#| msgctxt "Tuesday initial"
-#| msgid "T"
 msgid "TO"
-msgstr "Ú"
+msgstr "KOMU"
 
 #: ui/dialogs/calendar-event-dialog.slint:322
-#, fuzzy
-#| msgid "Today's date"
 msgid "End date"
-msgstr "Dnešní datum"
+msgstr "Datum ukončení"
 
 #: ui/dialogs/calendar-event-dialog.slint:323
-#, fuzzy
-#| msgid "Change time"
 msgid "End time"
-msgstr "Změnit čas"
+msgstr "Čas ukončení"
 
 #: ui/dialogs/calendar-event-dialog.slint:324
-#, fuzzy
-#| msgid "Choose folders"
 msgid "Choose end date"
-msgstr "Zvolit složky"
+msgstr "Vyberte datum ukončení"
 
 #: ui/dialogs/calendar-event-dialog.slint:325
-#, fuzzy
-#| msgid "Choose folders"
 msgid "Choose end time"
-msgstr "Zvolit složky"
+msgstr "Vyberte čas ukončení"
 
 #: ui/dialogs/calendar-event-dialog.slint:330
-#, fuzzy
-#| msgid "Choose a reminder after the time the message goes out."
 msgid "Choose an end date on or after the start date."
-msgstr "Zvolte připomínku po čase, kdy má být zpráva odeslána."
+msgstr ""
+"Zvolte datum ukončení, které je stejné jako datum zahájení nebo pozdější."
 
 #: ui/dialogs/calendar-event-dialog.slint:330
-#, fuzzy
-#| msgid "Choose a reminder after the time the message goes out."
 msgid "Choose an end date and time after the start."
-msgstr "Zvolte připomínku po čase, kdy má být zpráva odeslána."
+msgstr "Zvolte datum a čas ukončení, které následují po začátku."
 
 #: ui/dialogs/calendar-event-dialog.slint:346
 msgid "Create"
@@ -9355,10 +9283,8 @@ msgid "Sign-in settings"
 msgstr "Nastavení přihlášení"
 
 #: ui/dialogs/oauth-setup-dialog.slint:126
-#, fuzzy
-#| msgid "Use your own OAuth app registration for Gmail or Outlook."
 msgid "Use your own OAuth app registration for Outlook."
-msgstr "Použijte vlastní registraci aplikace OAuth pro Gmail nebo Outlook."
+msgstr "Pro Outlook použijte vlastní registraci aplikace OAuth."
 
 #: ui/dialogs/oauth-setup-dialog.slint:127
 msgid "Use your own OAuth app registration for Gmail or Outlook."
@@ -9374,7 +9300,7 @@ msgstr "Microsoft"
 
 #: ui/dialogs/oauth-setup-dialog.slint:143
 msgid "This copy is signed with your own key"
-msgstr ""
+msgstr "Tato kopie je podepsána vaším vlastním klíčem"
 
 #: ui/dialogs/oauth-setup-dialog.slint:143
 msgid "Using the app’s built-in Google keys"
@@ -9382,7 +9308,7 @@ msgstr "Používají se vestavěné klíče Google v aplikaci"
 
 #: ui/dialogs/oauth-setup-dialog.slint:143
 msgid "Your own Google keys can’t be used here"
-msgstr ""
+msgstr "Zde nelze použít vaše vlastní klíče Google"
 
 #: ui/dialogs/oauth-setup-dialog.slint:144
 msgid "Using your saved Google app keys"
@@ -9459,6 +9385,10 @@ msgid ""
 "and only one project can register each key. This copy is signed by Flectar, "
 "so it can’t use another project."
 msgstr ""
+"V systému Android Google vybírá cloudový projekt na základě klíče, kterým "
+"byla aplikace podepsána, přičemž každý klíč může být registrován pouze u "
+"jednoho projektu. Tato kopie je podepsána společností Flectar, a proto "
+"nemůže využívat jiný projekt."
 
 #: ui/dialogs/oauth-setup-dialog.slint:179
 msgid ""
@@ -9466,6 +9396,10 @@ msgid ""
 "registered. Create an Android client there with the package and SHA-1 below, "
 "and enable the Gmail API."
 msgstr ""
+"Přihlašování přes Google probíhá prostřednictvím projektu v Google Cloud, ve "
+"kterém je tento klíč zaregistrován. V tomto projektu vytvořte klienta pro "
+"Android s níže uvedeným názvem balíčku a otiskem SHA-1 a povolte rozhraní "
+"Gmail API."
 
 #: ui/dialogs/oauth-setup-dialog.slint:180
 msgid ""
@@ -9509,22 +9443,16 @@ msgstr ""
 "klíč klienta není potřeba."
 
 #: ui/dialogs/oauth-setup-dialog.slint:190
-#, fuzzy
-#| msgid "Label name"
 msgid "Package name"
-msgstr "Název štítku"
+msgstr "Název balíčku"
 
 #: ui/dialogs/oauth-setup-dialog.slint:194
-#, fuzzy
-#| msgid "Import certificate file"
 msgid "SHA-1 certificate fingerprint"
-msgstr "Importovat soubor certifikátu"
+msgstr "Otisk certifikátu SHA-1"
 
 #: ui/dialogs/oauth-setup-dialog.slint:199
-#, fuzzy
-#| msgid "Signatures"
 msgid "Signature hash"
-msgstr "Podpisy"
+msgstr "Haš podpisu"
 
 #: ui/dialogs/oauth-setup-dialog.slint:204
 msgid ""
@@ -9537,6 +9465,8 @@ msgstr ""
 #: ui/dialogs/oauth-setup-dialog.slint:208
 msgid "To use your own Google Cloud project, sign the app with your own key."
 msgstr ""
+"Chcete-li použít vlastní projekt Google Cloud, podepište aplikaci vlastním "
+"klíčem."
 
 #: ui/dialogs/oauth-setup-dialog.slint:213
 msgid ""
@@ -9547,15 +9477,12 @@ msgstr ""
 "dispozici. Klíče jsou sdíleny s Nastavením."
 
 #: ui/dialogs/oauth-setup-dialog.slint:217
-#, fuzzy
-#| msgid ""
-#| "With Flectar Mail Sync, your other devices of this kind get these keys "
-#| "too."
 msgid ""
 "With Flectar Mail Sync, the keys you save here go to your other devices of "
 "this kind too."
 msgstr ""
-"S Flectar Mail Sync získají tyto klíče i Vaše další zařízení tohoto druhu."
+"Díky Flectar Mail Sync se klíče, které zde uložíte, přenesou i do vašich "
+"dalších zařízení tohoto typu."
 
 #: ui/dialogs/oauth-setup-dialog.slint:231
 msgid "Save settings"
@@ -10047,6 +9974,8 @@ msgid ""
 "first day of week start calendar date pickers message list sunday monday "
 "saturday"
 msgstr ""
+"výběr data v kalendáři, první den týdne, seznam zpráv, neděle, pondělí, "
+"sobota"
 
 #: ui/dialogs/settings-dialog.slint:1026
 msgid "spelling spell check dictionary misspelled words"
@@ -10069,6 +9998,9 @@ msgid ""
 "sidebar mailboxes show hide more if not empty starred snoozed sent scheduled "
 "archive spam junk trash drafts"
 msgstr ""
+"boční panel poštovní schránky zobrazit skrýt více pokud není prázdné "
+"označené hvězdičkou odložené odesláno naplánované archivovat spam nevyžádané "
+"zprávy koš koncepty"
 
 #: ui/dialogs/settings-dialog.slint:1031
 msgid "mark read opened delay receipts"
@@ -10079,6 +10011,8 @@ msgid ""
 "system integration tray icon notification area close window minimized start "
 "automatically default email app mailto links"
 msgstr ""
+"systémová integrace, ikona v oznamovací oblasti, zavření okna, minimalizace, "
+"automatické spuštění, výchozí e-mailová aplikace, odkazy typu „mailto“"
 
 #: ui/dialogs/settings-dialog.slint:1034
 msgid ""
@@ -10090,7 +10024,7 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint:1035
 msgid "signature separator line dashes --"
-msgstr ""
+msgstr "oddělovač podpisu (pomlčky) --"
 
 #: ui/dialogs/settings-dialog.slint:1037
 msgid ""
@@ -10397,13 +10331,16 @@ msgstr "Minimální"
 
 #: ui/dialogs/settings-dialog.slint:1828
 msgid "Sidebar"
-msgstr ""
+msgstr "Postranní panel"
 
 #: ui/dialogs/settings-dialog.slint:1830
 msgid ""
 "Choose when the sidebar shows each mailbox, in every account. The Inbox "
 "always shows, and so does the mailbox you have open."
 msgstr ""
+"Zvolte, kdy se v postranním panelu zobrazí jednotlivé schránky v rámci "
+"každého účtu. Složka Doručená pošta se zobrazuje vždy, stejně jako schránka, "
+"kterou máte právě otevřenou."
 
 #: ui/dialogs/settings-dialog.slint:1859
 msgid "Language and time"
@@ -10434,20 +10371,17 @@ msgid "Times appear as {}."
 msgstr "Časy se zobrazují jako {}."
 
 #: ui/dialogs/settings-dialog.slint:1884
-#, fuzzy
-#| msgid "First day"
 msgid "First day of week"
-msgstr "První den"
+msgstr "První den v týdnu"
 
 #: ui/dialogs/settings-dialog.slint:1885
-#, fuzzy
-#| msgid "Follow your region, for example {}."
 msgid "Follow your region, which starts weeks on {}."
-msgstr "Podle Vaší oblasti, například {}."
+msgstr "Řiďte se svým regionem, ve kterém týdny začínají {}."
 
 #: ui/dialogs/settings-dialog.slint:1885
 msgid "Weeks start on this day in the calendar, date pickers and message list."
 msgstr ""
+"Týdny v kalendáři, ve výběrech data a v seznamu zpráv začínají tímto dnem."
 
 #: ui/dialogs/settings-dialog.slint:1897
 msgid ""
@@ -10694,78 +10628,69 @@ msgstr ""
 "spotřeba paměti."
 
 #: ui/dialogs/settings-dialog.slint:2211
-#, fuzzy
-#| msgid "System settings"
 msgid "System integration"
-msgstr "Systémové nastavení"
+msgstr "Systémová integrace"
 
 #: ui/dialogs/settings-dialog.slint:2217
-#, fuzzy
-#| msgid "Show in"
 msgid "Show tray icon"
-msgstr "Zobrazit v"
+msgstr "Zobrazit ikonu v oznamovací oblasti"
 
 #: ui/dialogs/settings-dialog.slint:2218
-#, fuzzy
-#| msgid "Starts Flectar Mail in the system tray when you sign in."
 msgid "Keeps a Flectar Mail icon in the system tray with the unread count."
-msgstr "Spustí aplikaci Flectar Mail v oznamovací oblasti po přihlášení."
+msgstr ""
+"Nechat ikonu Flectar Mail v oznamovací oblasti s počtem nepřečtených zpráv."
 
 #: ui/dialogs/settings-dialog.slint:2230
 msgid "Minimize to tray on close"
-msgstr ""
+msgstr "Při zavření minimalizovat do oznamovací oblasti"
 
 #: ui/dialogs/settings-dialog.slint:2230
 msgid "Keep running in the background"
 msgstr "Ponechat běžet na pozadí"
 
 #: ui/dialogs/settings-dialog.slint:2232
-#, fuzzy
-#| msgid "Closing the window hides Flectar Mail while mail continues syncing."
 msgid ""
 "Closing the window hides Flectar Mail while mail continues syncing. Quit "
 "from the tray menu stops the app."
 msgstr ""
-"Zavřením okna se aplikace Flectar Mail skryje a pošta se dál synchronizuje."
+"Zavřením okna se Flectar Mail skryje, zatímco synchronizace pošty pokračuje. "
+"Ukončení aplikace přes nabídku v oznamovací oblasti ji zcela vypne."
 
 #: ui/dialogs/settings-dialog.slint:2233
-#, fuzzy
-#| msgid "Closing the window hides Flectar Mail while mail continues syncing."
 msgid ""
 "Closing the window hides Flectar Mail while mail continues syncing. Open "
 "Flectar Mail again to bring its window back."
 msgstr ""
-"Zavřením okna se aplikace Flectar Mail skryje a pošta se dál synchronizuje."
+"Zavřením okna se aplikace Flectar Mail skryje, zatímco synchronizace pošty "
+"pokračuje. Chcete-li okno znovu zobrazit, otevřete Flectar Mail."
 
 #: ui/dialogs/settings-dialog.slint:2245
 msgid "Start automatically"
 msgstr "Spouštět automaticky"
 
 #: ui/dialogs/settings-dialog.slint:2246
-#, fuzzy
-#| msgid "Disabled by default; also listed in your system's startup apps."
 msgid ""
 "Opens Flectar Mail when you sign in. It's also listed in your system's "
 "startup apps."
 msgstr ""
-"Ve výchozím nastavení vypnuto; je uvedeno také mezi aplikacemi spouštěnými "
-"po přihlášení ve Vašem systému."
+"Po přihlášení otevře Flectar Mail. Aplikace je rovněž uvedena v seznamu "
+"programů spouštěných při startu systému."
 
 #: ui/dialogs/settings-dialog.slint:2255
 msgid "Start minimized to tray"
-msgstr ""
+msgstr "Spustit minimalizované do oznamovací oblasti"
 
 #: ui/dialogs/settings-dialog.slint:2255
-#, fuzzy
-#| msgid "Keep running in the background"
 msgid "Start in the background"
-msgstr "Ponechat běžet na pozadí"
+msgstr "Spustit na pozadí"
 
 #: ui/dialogs/settings-dialog.slint:2256
 msgid ""
 "When Flectar Mail starts automatically, its window stays closed while mail "
 "syncs. Opening it yourself always shows the window."
 msgstr ""
+"Když se Flectar Mail spustí automaticky, jeho okno zůstane během "
+"synchronizace pošty zavřené. Pokud jej otevřete sami, okno se vždy zobrazí."
 
 #: ui/dialogs/settings-dialog.slint:2281
 msgid "Default email app"
@@ -11255,11 +11180,8 @@ msgid "Add Gmail"
 msgstr "Přidat Gmail"
 
 #: ui/dialogs/settings-dialog.slint:3186 ui/dialogs/settings-dialog.slint:3229
-#, fuzzy
-#| msgid "For Gmail with an app password, use Connect another provider."
 msgid "For Gmail with an app password, use Add mail account."
-msgstr ""
-"Pro Gmail s heslem aplikace použijte možnost Připojit jiného poskytovatele."
+msgstr "Pro Gmail s heslem aplikace použijte možnost Přidat e-mailový účet."
 
 #: ui/dialogs/settings-dialog.slint:3196 ui/dialogs/settings-dialog.slint:3230
 msgid "Add Outlook"
@@ -11278,10 +11200,8 @@ msgid "Couldn't check mail · Retrying automatically"
 msgstr "Poštu se nepodařilo zkontrolovat · Zkouší se to automaticky znovu"
 
 #: ui/dialogs/settings-dialog.slint:3440
-#, fuzzy
-#| msgid "Connected · Gmail"
 msgid "Connected · Shared mailbox"
-msgstr "Připojeno · Gmail"
+msgstr "Připojeno · Sdílená schránka"
 
 #: ui/dialogs/settings-dialog.slint:3440
 msgid "Connected · Gmail"
@@ -11329,10 +11249,8 @@ msgstr "Stav účtu: {}"
 
 #. A shared mailbox names the account whose sign-in opens it.
 #: ui/dialogs/settings-dialog.slint:3442
-#, fuzzy
-#| msgid "Opened {}"
 msgid "Opened with {}"
-msgstr "Otevřeno {}"
+msgstr "Otevřeno pomocí {}"
 
 #: ui/dialogs/settings-dialog.slint:3452 ui/dialogs/settings-dialog.slint:3507
 #: ui/dialogs/settings-dialog.slint:3934 ui/dialogs/settings-dialog.slint:5175
@@ -11532,24 +11450,22 @@ msgid "Which folders show in the sidebar"
 msgstr "Které složky se zobrazují v postranním panelu"
 
 #: ui/dialogs/settings-dialog.slint:3804
-#, fuzzy
-#| msgid "Shared lock"
 msgid "Shared mailboxes"
-msgstr "Sdílený zámek"
+msgstr "Sdílené poštovní schránky"
 
 #: ui/dialogs/settings-dialog.slint:3813
 msgid "Mailboxes your organization shares with you, such as a team's"
 msgstr ""
+"Poštovní schránky, které s vámi sdílí vaše organizace, například schránky "
+"týmu"
 
 #: ui/dialogs/settings-dialog.slint:3824
 msgid "Add…"
-msgstr ""
+msgstr "Přidat…"
 
 #: ui/dialogs/settings-dialog.slint:3825 ui/dialogs/settings-dialog.slint:5648
-#, fuzzy
-#| msgid "Add email"
 msgid "Add a shared mailbox"
-msgstr "Přidat e-mail"
+msgstr "Přidat sdílenou poštovní schránku"
 
 #: ui/dialogs/settings-dialog.slint:3867
 msgid "Sync contacts with your Google account."
@@ -11612,12 +11528,8 @@ msgstr ""
 "Microsoft."
 
 #: ui/dialogs/settings-dialog.slint:4020
-#, fuzzy
-#| msgid "Advanced: use your own Gmail or Microsoft desktop app registration."
 msgid "Advanced: use your own Microsoft app registration."
-msgstr ""
-"Pokročilé: použít vlastní registraci desktopové aplikace Gmail nebo "
-"Microsoft."
+msgstr "Pokročilé: použijte vlastní registraci aplikace u Microsoftu."
 
 #: ui/dialogs/settings-dialog.slint:4020
 msgid "Custom desktop app credentials are configured."
@@ -12438,17 +12350,21 @@ msgid "Remove account?"
 msgstr "Odebrat účet?"
 
 #: ui/dialogs/settings-dialog.slint:5735
-#, fuzzy
-#| msgid "Remove this account and its downloaded mail from this device."
 msgid ""
 "Remove this account and its downloaded mail from this device, with the "
 "shared mailbox it opens."
 msgid_plural ""
 "Remove this account and its downloaded mail from this device, with the {n} "
 "shared mailboxes it opens."
-msgstr[0] "Odebrat tento účet a jeho staženou poštu z tohoto zařízení."
-msgstr[1] "Odebrat tento účet a jeho staženou poštu z tohoto zařízení."
-msgstr[2] "Odebrat tento účet a jeho staženou poštu z tohoto zařízení."
+msgstr[0] ""
+"Odeberte tento účet a jeho staženou poštu z tohoto zařízení, včetně sdílené "
+"schránky, kterou tento účet otevírá."
+msgstr[1] ""
+"Odeberte tento účet a jeho staženou poštu z tohoto zařízení, včetně {n} "
+"sdílených poštovních schránek, které se s ním otevírají."
+msgstr[2] ""
+"Odeberte tento účet a jeho staženou poštu z tohoto zařízení, včetně {n} "
+"sdílených poštovních schránek, které se s ním otevírají."
 
 #: ui/dialogs/settings-dialog.slint:5736
 msgid "Remove this account and its downloaded mail from this device."
@@ -12567,16 +12483,13 @@ msgstr ""
 "je, abyste se mohli přihlásit."
 
 #: ui/dialogs/settings-dialog.slint:5905
-#, fuzzy
-#| msgid ""
-#| "Gmail also works without app keys. Close this, choose Connect another "
-#| "provider, and sign in with a Google app password."
 msgid ""
 "Gmail can’t sign in with Google in this copy of the app. To use this account "
 "here, remove it and add it again with a Google app password."
 msgstr ""
-"Gmail funguje i bez klíčů aplikace. Zavřete toto okno, zvolte Připojit "
-"jiného poskytovatele a přihlaste se heslem aplikace Google."
+"V této verzi aplikace se nelze k Gmailu přihlásit pomocí účtu Google. Chcete-"
+"li tento účet v aplikaci používat, odeberte jej a znovu přidejte s použitím "
+"hesla aplikace Google."
 
 #: ui/dialogs/unsubscribe-dialog.slint:17
 msgid "Could not unsubscribe"
@@ -12698,20 +12611,16 @@ msgid "Date"
 msgstr "Datum"
 
 #: ui/dialogs/when-dialog.slint:167
-#, fuzzy
-#| msgid "Choose folders"
 msgid "Choose date"
-msgstr "Zvolit složky"
+msgstr "Vyberte datum"
 
 #: ui/dialogs/when-dialog.slint:181
 msgid "Time"
 msgstr "Čas"
 
 #: ui/dialogs/when-dialog.slint:182
-#, fuzzy
-#| msgid "Choose folders"
 msgid "Choose time"
-msgstr "Zvolit složky"
+msgstr "Vyberte čas"
 
 #: ui/dialogs/when-dialog.slint:195
 msgid "Choose a time in the future."
@@ -13264,22 +13173,25 @@ msgid ""
 "Open a mailbox your organization shares with you, such as a team's address. "
 "It signs in with this account."
 msgstr ""
+"Otevřete poštovní schránku, kterou s vámi vaše organizace sdílí – například "
+"týmovou adresu. Přihlášení proběhne pomocí tohoto účtu."
 
 #: ui/shared-mailboxes.slint:136
 msgid ""
 "This account needs Full Access to the mailbox, and Send As to send from it. "
 "New permissions can take up to an hour to apply."
 msgstr ""
+"Tento účet vyžaduje oprávnění „Úplný přístup“ (Full Access) ke schránce a "
+"oprávnění „Odesílat jako“ (Send As), aby z ní mohl odesílat zprávy. "
+"Projevení nových oprávnění může trvat až hodinu."
 
 #: ui/shared-mailboxes.slint:153 ui/shared-mailboxes.slint:168
-#, fuzzy
-#| msgid "Sending…"
 msgid "Adding…"
-msgstr "Odesílání…"
+msgstr "Přidávání…"
 
 #: ui/shared-mailboxes.slint:153 ui/shared-mailboxes.slint:168
 msgid "Add"
-msgstr ""
+msgstr "Přidat"
 
 #: ui/translation.slint:76
 msgid "Choose a translation service in Settings to translate messages."
@@ -14316,11 +14228,9 @@ msgstr "Odebrat hvězdičku"
 
 #. Read out first for an unread message, as its dot comes first in the row.
 #: ui/views/mail-list-pane.slint:1302
-#, fuzzy
-#| msgid "Unread"
 msgctxt "state of one message"
 msgid "Unread"
-msgstr "Nepřečtené"
+msgstr "Nepřečtený"
 
 #: ui/views/mail-list-pane.slint:1305
 msgid "Profile: {}"
@@ -14436,10 +14346,8 @@ msgstr "Možná to odešlo. Nejdřív zkontroluj složku Odeslané."
 
 #. The send is tried again later. {} says why it hasn't gone out yet.
 #: ui/views/mail-reading-pane.slint:641
-#, fuzzy
-#| msgid "Not sent: {}"
 msgid "Not sent yet: {}"
-msgstr "Neodesláno: {}"
+msgstr "Zatím neodesláno: {}"
 
 #: ui/views/mail-reading-pane.slint:643
 msgid "Not sent: {}"
@@ -14656,16 +14564,12 @@ msgstr "Uložit…"
 
 #. A picture in the message, opened or saved like an attachment.
 #: ui/views/mail-reading-pane.slint:2358
-#, fuzzy
-#| msgid "Open message"
 msgid "Open image"
-msgstr "Otevřít zprávu"
+msgstr "Otevřít obrázek"
 
 #: ui/views/mail-reading-pane.slint:2359
-#, fuzzy
-#| msgid "Remove image"
 msgid "Save image"
-msgstr "Odebrat obrázek"
+msgstr "Uložit obrázek"
 
 #: ui/views/mail-reading-pane.slint:2360
 msgid "Copy selected text"
