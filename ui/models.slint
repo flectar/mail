@@ -421,6 +421,8 @@ export struct AccountRow {
     has_account_color: bool,
     username: string,
     jmap_url: string,
+    // An Exchange account's Exchange Web Services address.
+    ews_url: string,
     incoming_security: string,
     smtp_security: string,
     trusted_certificate_pem: string,
@@ -529,6 +531,9 @@ export struct CalendarEventRow {
     join_url: string,
     // The event's web page, when it has one.
     url: string,
+    // The email the event was made from, as a mid: address (RFC 2392),
+    // when it links to one. Its url is empty then.
+    message_link: string,
     rsvp_status: string,
     recurrence: string,
     status: string,
@@ -773,6 +778,9 @@ export global EmailReader {
     callback find-closed();
     // Opens or closes the section that a "section" row of `items` stands for.
     callback toggle-section(int);
+    // Native touch selection magnifier (Android API 28+), in window logical pixels.
+    callback show-magnifier(float, float);
+    callback dismiss-magnifier();
     in-out property <bool> auto-fit: true;
     in-out property <float> zoom: 1;
     in-out property <int> zoom-revision: 0;
@@ -812,6 +820,8 @@ export struct MailAttachment {
     kind: string,
     thumbnail: image,
     has_thumbnail: bool,
+    // A winmail.dat whose files show in its place once it's opened (#257).
+    holds_files: bool,
 }
 export global MailAttachments {
     callback deliver();

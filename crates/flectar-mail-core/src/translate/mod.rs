@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 
 mod detect;
 pub(crate) mod document;
+pub(crate) use detect::own_text;
 mod languages;
 mod service;
 #[cfg(test)]

@@ -1014,6 +1014,39 @@ fn send_answers_up(
     Ok(())
 }
 
+/// The link to the message an event was made from (#260), kept by the row
+/// a server's copy of the event updates, as [`upsert_remote`] finds it.
+/// Outlook calendars have no field for it, so their copies come without.
+pub fn message_link_of_remote(
+    conn: &Connection,
+    account_id: i64,
+    calendar_id: i64,
+    href: &str,
+    uid: &str,
+) -> Result<Option<String>> {
+    let url: Option<Option<String>> = conn
+        .query_row(
+            "SELECT url FROM calendar_events
+             WHERE (calendar_id = ?1 AND caldav_href = ?2)
+                OR (account_id = ?3 AND ical_uid = ?4
+                    AND (calendar_id = ?1 OR calendar_id IS NULL))
+             ORDER BY CASE
+                        WHEN calendar_id = ?1 AND caldav_href = ?2 THEN 0
+                        WHEN calendar_id = ?1 THEN 1
+                        WHEN message_id IS NOT NULL THEN 2
+                        ELSE 3
+                      END,
+                      id
+             LIMIT 1",
+            params![calendar_id, href, account_id, uid],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(url
+        .flatten()
+        .filter(|url| crate::mid_url::message_id(url).is_some()))
+}
+
 /// Upsert an event pulled from a CalDAV collection, keyed by (calendar_id,
 /// href), then by UID within that same collection (resource renames), with an
 /// unfiled UID fallback that adopts rows which arrived first as mail invites.
@@ -1063,6 +1096,9 @@ pub fn upsert_remote(
         // server wins and the update below revives it (deleted = 0).
         Some((id, _, _, _, choice_waits)) => {
             let attendees = attendees_over(conn, id, ev)?;
+            // The link to the message the event was made from (#260) stays
+            // when the server's copy comes without a URL, as a calendar that
+            // doesn't keep the property sends it.
             conn.execute(
                 "UPDATE calendar_events SET
                     deleted = 0,
@@ -1070,7 +1106,8 @@ pub fn upsert_remote(
                     ical_uid = ?6, summary = ?7, location = ?8, organizer = ?9,
                     description = ?10, attendees_json = ?11, join_url = ?12,
                     sequence = ?13, rrule = ?14, tzid = ?15, starts_at = ?16,
-                    ends_at = ?17, all_day = ?18, status = ?19, url = ?20,
+                    ends_at = ?17, all_day = ?18, status = ?19,
+                    url = CASE WHEN ?20 IS NULL AND url LIKE 'mid:%' THEN url ELSE ?20 END,
                     reminder_minutes = ?21, server_raw = NULL
                  WHERE id = ?1",
                 params![
@@ -1154,6 +1191,7 @@ pub fn insert_local(
     location: Option<&str>,
     description: Option<&str>,
     join_url: Option<&str>,
+    url: Option<&str>,
     organizer: &str,
     attendees: &[EventAttendee],
     starts_at: i64,
@@ -1164,9 +1202,9 @@ pub fn insert_local(
     conn.execute(
         "INSERT INTO calendar_events
             (account_id, calendar_id, ical_uid, method, summary, location, organizer,
-             description, attendees_json, join_url, is_local,
+             description, attendees_json, join_url, url, is_local,
              starts_at, ends_at, all_day, status)
-         VALUES (?1,?2,?3,'REQUEST',?4,?5,?6,?7,?8,?9,1,?10,?11,?12,'CONFIRMED')",
+         VALUES (?1,?2,?3,'REQUEST',?4,?5,?6,?7,?8,?9,?10,1,?11,?12,?13,'CONFIRMED')",
         params![
             account_id,
             calendar_id,
@@ -1177,6 +1215,7 @@ pub fn insert_local(
             description,
             attendees_json,
             join_url,
+            url,
             starts_at,
             ends_at,
             all_day as i64,
@@ -2347,6 +2386,7 @@ mod tests {
             None,
             None,
             None,
+            None,
             "me@test.dev",
             &attendees,
             5_000,
@@ -2447,6 +2487,7 @@ mod tests {
             None,
             "meet-1",
             "Review",
+            None,
             None,
             None,
             None,
@@ -3040,6 +3081,7 @@ mod tests {
             Some("Room 9"),
             None,
             None,
+            None,
             "me@test.dev",
             &[],
             5_000,
@@ -3064,6 +3106,7 @@ mod tests {
             Some(cal),
             "hidden-1@flectar-mail",
             "Hidden event",
+            None,
             None,
             None,
             None,
@@ -3118,6 +3161,7 @@ mod tests {
                 None,
                 None,
                 Some("https://meet.google.com/aaa-bbbb-ccc"),
+                None,
                 "me@test.dev",
                 &[],
                 5_000,
@@ -3269,6 +3313,7 @@ mod tests {
             None,
             Some("Agenda"),
             None,
+            None,
             "me@test.dev",
             std::slice::from_ref(&ana),
             5_000,
@@ -3333,6 +3378,7 @@ mod tests {
             None,
             None,
             None,
+            None,
             "me@test.dev",
             &[],
             5_000,
@@ -3389,6 +3435,7 @@ mod tests {
             Some(cal),
             "u1@flectar-mail",
             "Edit me",
+            None,
             None,
             None,
             None,
@@ -3797,6 +3844,7 @@ mod tests {
             None,
             "bad-attendees@flectar-mail",
             "Corrupt",
+            None,
             None,
             None,
             None,

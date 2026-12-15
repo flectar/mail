@@ -401,6 +401,13 @@ async fn sync_calendar(
                         if let Some(master) = &master {
                             ics.recurrence_id_ms = original_start(ev, master);
                         }
+                        ics.url = repo::calendar::message_link_of_remote(
+                            &tx,
+                            account_id,
+                            calendar_id,
+                            &ev.id,
+                            &ics.uid,
+                        )?;
                         let raw = graph_event_copy(&ics, &ev.editor)?;
                         let inserted = repo::calendar::upsert_remote(
                             &tx,

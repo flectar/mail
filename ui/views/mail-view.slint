@@ -109,6 +109,9 @@ export component MailView inherits FocusScope {
     // The shown list's offset, saved with the tab when it is left.
     private property <length> list-scroll-offset: -(root.single-pane ? compact-list-pane.scroll-y : desktop-list-pane.scroll-y);
     changed list-scroll-offset => { TabsUi.list-offset = root.list-scroll-offset; }
+    // Whether the shown list's loaded rows end near the ones it shows.
+    private property <bool> list-near-end: root.single-pane ? compact-list-pane.near-end : desktop-list-pane.near-end;
+    changed list-near-end => { TabsUi.list-near-end = root.list-near-end; }
     private property <length> list-pane-maximum-width: max(
         LayoutMetrics.list-pane-width,
         root.available-width - root.desktop-sidebar-width - LayoutMetrics.divider-width - LayoutMetrics.detail-pane-min-width
@@ -272,6 +275,7 @@ export component MailView inherits FocusScope {
     init => {
         // A new mail view starts at the top; an earlier view's offset is stale.
         TabsUi.list-offset = root.list-scroll-offset;
+        TabsUi.list-near-end = root.list-near-end;
         if root.single-pane && root.compact-page == "message" { root.focus-reader(); }
         else { root.focus-list(false); }
     }

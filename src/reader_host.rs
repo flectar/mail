@@ -91,6 +91,29 @@ pub(crate) fn shown_message(state: &RefCell<InboxState>, key: ReaderKey) -> Opti
     }
 }
 
+/// The message of the conversation a reader shows, once the conversation is
+/// here: not the list's row, which stands in for it while it loads.
+pub(crate) fn shown_conversation_message(
+    state: &RefCell<InboxState>,
+    key: ReaderKey,
+) -> Option<i64> {
+    match key {
+        ReaderKey::Main => {
+            let state = state.borrow();
+            let row = state.selected_id?;
+            if state.conversation_owner_id != Some(row) {
+                return None;
+            }
+            state
+                .conversation_messages
+                .get(state.conversation_selected_index)
+                .map(|message| i64::from(message.id))
+        }
+        #[cfg(desktop)]
+        ReaderKey::Window(id) => crate::reader_window::shown_conversation_message(id),
+    }
+}
+
 /// Every message of the conversations the readers keep, to change what they
 /// keep of it, as whether its sender is blocked.
 pub(crate) fn each_kept_message(state: &RefCell<InboxState>, f: &mut impl FnMut(&mut MailMessage)) {

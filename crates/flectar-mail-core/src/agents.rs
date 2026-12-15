@@ -263,18 +263,21 @@ impl Core {
 /// for agents moving mail. On IMAP that takes working out; with every other
 /// protocol each folder is the account's own. Gmail labels belong to one
 /// account, Flectar Mail reads only the JMAP account the user signed in to,
-/// which JMAP keeps apart from the accounts of mailboxes others share, and
-/// POP3 folders and mail on this device exist only here.
+/// which JMAP keeps apart from the accounts of mailboxes others share, the
+/// folder tree of an Exchange mailbox holds only its own folders, and POP3
+/// folders and mail on this device exist only here.
 pub fn own_folder_ids(protocol: MailProtocol, folders: &[&FolderInfo]) -> HashSet<i64> {
     match protocol {
         MailProtocol::Imap => own_imap_folder_ids(folders),
-        MailProtocol::Gmail | MailProtocol::Jmap | MailProtocol::Pop3 | MailProtocol::Local => {
-            folders
-                .iter()
-                .filter(|folder| folder.selectable)
-                .map(|folder| folder.id)
-                .collect()
-        }
+        MailProtocol::Gmail
+        | MailProtocol::Jmap
+        | MailProtocol::Pop3
+        | MailProtocol::Local
+        | MailProtocol::Exchange => folders
+            .iter()
+            .filter(|folder| folder.selectable)
+            .map(|folder| folder.id)
+            .collect(),
     }
 }
 
@@ -380,6 +383,7 @@ mod tests {
             size: Some(10),
             is_inline: false,
             in_body: false,
+            holds_files: false,
         }
     }
 
@@ -454,6 +458,7 @@ mod tests {
             MailProtocol::Jmap,
             MailProtocol::Pop3,
             MailProtocol::Local,
+            MailProtocol::Exchange,
         ] {
             assert_eq!(own(protocol, &in_inbox), [1, 2, 3, 4, 6]);
         }

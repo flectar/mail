@@ -1,6 +1,6 @@
 //! Contacts of JMAP accounts (RFC 9610) as this device keeps them: where
 //! each account keeps them on its server, its address books, and its cards
-//! with the entries that show them (see migration 92). Those entries are
+//! with the entries that show them (see migration 95). Those entries are
 //! read-only until edits upload.
 
 use super::contact_entries;
@@ -597,6 +597,7 @@ mod tests {
             username: "me",
             jmap_url: url,
             jmap_account_id: Some("remote"),
+            ews_url: "",
             incoming_host: "",
             incoming_port: 993,
             smtp_host: "",
