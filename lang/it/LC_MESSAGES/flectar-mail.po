@@ -3,7 +3,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: 2026-12-09 19:27+0000\n"
+"PO-Revision-Date: 2026-12-09 21:30+0000\n"
 "Last-Translator: PCAlfo <contatoalfonso@gmail.com>\n"
 "Language-Team: Italian <https://translate.flectar.com/projects/flectar-mail/"
 "mail/it/>\n"
@@ -1742,51 +1742,34 @@ msgid "Saving close behavior…"
 msgstr "Salvataggio del comportamento alla chiusura…"
 
 #: ui/app.slint:568
-#, fuzzy
-#| msgid "App icon updated for this session."
 msgid "Tray icon updated for this session."
 msgstr "Icona dell'app aggiornata per questa sessione."
 
 #: ui/app.slint:569
-#, fuzzy
-#| msgid "Profile changes require local mail data."
 msgid "Startup changes require local mail data."
-msgstr "Le modifiche al profilo richiedono i dati della posta locale."
+msgstr "Le modifiche all'avvio richiedono i dati della posta locale."
 
 #: ui/app.slint:570
-#, fuzzy
-#| msgid "Flectar Mail will start when you sign in."
 msgid "Flectar Mail will show its icon in the system tray."
-msgstr "Flectar Mail si avvierà quando effettui l'accesso."
+msgstr "Flectar Mail mostrerà la sua icona nell'area di notifica."
 
 #: ui/app.slint:571
-#, fuzzy
-#| msgid "Flectar Mail will no longer start when you sign in."
 msgid "Flectar Mail will no longer show its icon in the system tray."
-msgstr "Flectar Mail non si avvierà più quando effettui l'accesso."
+msgstr "Flectar Mail non mostrerà più la sua icona nell'area di notifica."
 
 #: ui/app.slint:572
-#, fuzzy
-#| msgid "Could not save sidebar icon preference: {}"
 msgid "Could not save tray icon preference: {}"
-msgstr ""
-"Impossibile salvare la preferenza per le icone della barra laterale: {}"
+msgstr "Impossibile salvare la preferenza per le icone della barra laterale: {}"
 
 #: ui/app.slint:573
-#, fuzzy
-#| msgid "Starts Flectar Mail in the system tray when you sign in."
 msgid "Flectar Mail will start in the system tray when you sign in."
 msgstr "Avvia Flectar Mail nell'area di notifica quando effettui l'accesso."
 
 #: ui/app.slint:574
-#, fuzzy
-#| msgid "Starts Flectar Mail in the background when you sign in."
 msgid "Flectar Mail will start in the background when you sign in."
 msgstr "Avvia Flectar Mail in background quando effettui l'accesso."
 
 #: ui/app.slint:575
-#, fuzzy
-#| msgid "Flectar Mail will start when you sign in."
 msgid "Flectar Mail will open its window when you sign in."
 msgstr "Flectar Mail si avvierà quando effettui l'accesso."
 
@@ -2305,10 +2288,8 @@ msgid "Calendar"
 msgstr "Calendario"
 
 #: ui/app.slint:717
-#, fuzzy
-#| msgid "Close calendar details"
 msgid "Choose a calendar before saving."
-msgstr "Chiudi dettagli calendario"
+msgstr "Scegli un calendario prima di salvare."
 
 #: ui/app.slint:718
 msgid "Could not load calendar: {}"
@@ -2469,10 +2450,8 @@ msgid "Could not mark all as read: {}"
 msgstr "Impossibile contrassegnare tutti come letti: {}"
 
 #: ui/app.slint:759
-#, fuzzy
-#| msgid "Event title"
 msgid "Add an event title."
-msgstr "Titolo evento"
+msgstr "Aggiungi un titolo dell'evento."
 
 #: ui/app.slint:760
 msgid "This event changed since you opened it. Open it again to edit it."
@@ -5728,52 +5707,36 @@ msgid "Show password"
 msgstr "Mostra password"
 
 #: ui/components/date-field.slint:326
-#, fuzzy
-#| msgid "Show tabs"
 msgid "Show the days"
-msgstr "Mostra schede"
+msgstr "Mostra i giorni"
 
 #: ui/components/date-field.slint:326
-#, fuzzy
-#| msgid "Choose a model first."
 msgid "Choose a month"
-msgstr "Scegli prima un modello."
+msgstr "Scegli un mese"
 
 #: ui/components/date-field.slint:346
-#, fuzzy
-#| msgid "Previous tab"
 msgid "Previous year"
-msgstr "Scheda precedente"
+msgstr "Anno precedente"
 
 #: ui/components/date-field.slint:362
-#, fuzzy
-#| msgid "Next tab"
 msgid "Next year"
-msgstr "Scheda successiva"
+msgstr "Anno successivo"
 
 #: ui/components/date-field.slint:532
-#, fuzzy
-#| msgid "Enter the date as YYYY-MM-DD and a time, such as {}."
 msgid "Enter a date such as {}"
-msgstr "Inserisci la data come YYYY-MM-DD e un'ora, ad esempio {}."
+msgstr "Inserisci una data come {}"
 
 #: ui/components/date-field.slint:544
-#, fuzzy
-#| msgid "Choose a profile for {}"
 msgid "Choose a date from {} to {}"
-msgstr "Scegli un profilo per {}"
+msgstr "Scegli una data da {} a {}"
 
 #: ui/components/date-field.slint:545
-#, fuzzy
-#| msgid "Choose a time in the future."
 msgid "Choose a date on or after {}"
-msgstr "Scegli un'ora nel futuro."
+msgstr "Scegli una data dal {} in poi"
 
 #: ui/components/date-field.slint:546
-#, fuzzy
-#| msgid "Choose a profile for {}"
 msgid "Choose a date on or before {}"
-msgstr "Scegli un profilo per {}"
+msgstr "Scegli una data entro il {}"
 
 #: ui/components/document-preview.slint:17
 msgid "Previous page"
@@ -7129,10 +7092,8 @@ msgstr "Elimina ricerca salvata…"
 
 #. When the sidebar shows the mailbox, in every account (#665).
 #: ui/components/sidebar-controls.slint:306
-#, fuzzy
-#| msgid "Show in calendar"
 msgid "Show in sidebar"
-msgstr "Mostra nel calendario"
+msgstr "Mostra nella barra laterale"
 
 #: ui/components/sidebar-controls.slint:395
 msgid "Collapse label"
@@ -7161,10 +7122,8 @@ msgid "Check for new mail"
 msgstr "Controllo della nuova posta"
 
 #: ui/components/sidebar-controls.slint:580
-#, fuzzy
-#| msgid "Add email"
 msgid "Add shared mailbox…"
-msgstr "Aggiungi e-mail"
+msgstr "Aggiungi casella di posta condivisa…"
 
 #: ui/components/sidebar.slint:72
 msgid "New version available"
@@ -7251,10 +7210,8 @@ msgid "Labels Gmail's label list doesn't show"
 msgstr "Etichette che l'elenco etichette di Gmail non mostra"
 
 #: ui/components/sidebar.slint:840
-#, fuzzy
-#| msgid "Label hidden. It's under More."
 msgid "Mailboxes kept under More"
-msgstr "Etichetta nascosta. È sotto Altro."
+msgstr "Caselle di posta mantenute in «Altro»"
 
 #: ui/components/sidebar.slint:861 ui/dialogs/folder-dialog.slint:46
 #: ui/views/files-view.slint:447 ui/views/files-view.slint:684
@@ -7465,10 +7422,8 @@ msgid "Save palette"
 msgstr "Salva palette"
 
 #: ui/components/time-field.slint:41
-#, fuzzy
-#| msgid "At the same time as {}"
 msgid "Enter a time such as {}"
-msgstr "Contemporaneamente a {}"
+msgstr "Inserisci un orario come {}"
 
 #: ui/components/workspace-layout.slint:450
 msgid "Newest first"
@@ -7712,11 +7667,6 @@ msgid "{}."
 msgstr "{}."
 
 #: ui/device-sync.slint:661
-#, fuzzy
-#| msgid ""
-#| "You get a recovery code to keep somewhere safe. Passwords sync too, and "
-#| "Google and Microsoft sign-ins and app keys go to your devices of the same "
-#| "kind."
 msgid ""
 "You get a recovery code to keep somewhere safe. Passwords sync too, and "
 "Google and Microsoft sign-ins and your own app keys go to your devices of "
@@ -7962,11 +7912,6 @@ msgstr ""
 "Condividili solo se tutti i dispositivi sopra sono tuoi."
 
 #: ui/device-sync.slint:898
-#, fuzzy
-#| msgid ""
-#| "Passwords go to all your devices. Google and Microsoft sign-ins and app "
-#| "keys go to your devices of the same kind. Anyone with your recovery code "
-#| "can sign in to your accounts."
 msgid ""
 "Passwords go to all your devices. Google and Microsoft sign-ins and your own "
 "app keys go to your devices of the same kind. Anyone with your recovery code "
@@ -9317,10 +9262,8 @@ msgid "Sign-in settings"
 msgstr "Impostazioni di accesso"
 
 #: ui/dialogs/oauth-setup-dialog.slint:126
-#, fuzzy
-#| msgid "Use your own OAuth app registration for Gmail or Outlook."
 msgid "Use your own OAuth app registration for Outlook."
-msgstr "Usa la tua registrazione dell'app OAuth per Gmail o Outlook."
+msgstr "Usa la tua registrazione dell'app OAuth per Outlook."
 
 #: ui/dialogs/oauth-setup-dialog.slint:127
 msgid "Use your own OAuth app registration for Gmail or Outlook."
@@ -9476,22 +9419,16 @@ msgstr ""
 "necessario un segreto client."
 
 #: ui/dialogs/oauth-setup-dialog.slint:190
-#, fuzzy
-#| msgid "Label name"
 msgid "Package name"
-msgstr "Nome etichetta"
+msgstr "Nome del pacchetto"
 
 #: ui/dialogs/oauth-setup-dialog.slint:194
-#, fuzzy
-#| msgid "Import certificate file"
 msgid "SHA-1 certificate fingerprint"
-msgstr "Importa file di certificato"
+msgstr "Impronta del certificato SHA-1"
 
 #: ui/dialogs/oauth-setup-dialog.slint:199
-#, fuzzy
-#| msgid "Signatures"
 msgid "Signature hash"
-msgstr "Firme"
+msgstr "Hash della firma"
 
 #: ui/dialogs/oauth-setup-dialog.slint:204
 msgid ""
@@ -9516,10 +9453,6 @@ msgstr ""
 "chiavi sono condivise con le Impostazioni."
 
 #: ui/dialogs/oauth-setup-dialog.slint:217
-#, fuzzy
-#| msgid ""
-#| "With Flectar Mail Sync, your other devices of this kind get these keys "
-#| "too."
 msgid ""
 "With Flectar Mail Sync, the keys you save here go to your other devices of "
 "this kind too."
@@ -10662,22 +10595,18 @@ msgstr ""
 "tracciamento e ridurre al minimo l'uso della memoria."
 
 #: ui/dialogs/settings-dialog.slint:2179
-#, fuzzy
-#| msgid "System settings"
 msgid "System integration"
 msgstr "Impostazioni di sistema"
 
 #: ui/dialogs/settings-dialog.slint:2185
-#, fuzzy
-#| msgid "Show in"
 msgid "Show tray icon"
-msgstr "Mostra in"
+msgstr "Mostra icona nell'area di notifica"
 
 #: ui/dialogs/settings-dialog.slint:2186
-#, fuzzy
-#| msgid "Starts Flectar Mail in the system tray when you sign in."
 msgid "Keeps a Flectar Mail icon in the system tray with the unread count."
-msgstr "Avvia Flectar Mail nell'area di notifica quando effettui l'accesso."
+msgstr ""
+"Mantiene un'icona di Flectar Mail nell'area di notifica con il conteggio dei "
+"non letti."
 
 #: ui/dialogs/settings-dialog.slint:2198
 msgid "Minimize to tray on close"
@@ -10688,8 +10617,6 @@ msgid "Keep running in the background"
 msgstr "Mantieni in esecuzione in background"
 
 #: ui/dialogs/settings-dialog.slint:2200
-#, fuzzy
-#| msgid "Closing the window hides Flectar Mail while mail continues syncing."
 msgid ""
 "Closing the window hides Flectar Mail while mail continues syncing. Quit "
 "from the tray menu stops the app."
@@ -10698,8 +10625,6 @@ msgstr ""
 "sincronizzarsi."
 
 #: ui/dialogs/settings-dialog.slint:2201
-#, fuzzy
-#| msgid "Closing the window hides Flectar Mail while mail continues syncing."
 msgid ""
 "Closing the window hides Flectar Mail while mail continues syncing. Open "
 "Flectar Mail again to bring its window back."
@@ -10712,22 +10637,18 @@ msgid "Start automatically"
 msgstr "Avvio automatico"
 
 #: ui/dialogs/settings-dialog.slint:2214
-#, fuzzy
-#| msgid "Disabled by default; also listed in your system's startup apps."
 msgid ""
 "Opens Flectar Mail when you sign in. It's also listed in your system's "
 "startup apps."
 msgstr ""
-"Disattivato per impostazione predefinita; compare anche tra le app di avvio "
-"del sistema."
+"Apre Flectar Mail quando accedi. È elencato anche tra le app di avvio del "
+"sistema."
 
 #: ui/dialogs/settings-dialog.slint:2223
 msgid "Start minimized to tray"
 msgstr "Avvia ridotto a icona nell'area di notifica"
 
 #: ui/dialogs/settings-dialog.slint:2223
-#, fuzzy
-#| msgid "Keep running in the background"
 msgid "Start in the background"
 msgstr "Mantieni in esecuzione in background"
 
@@ -11227,10 +11148,8 @@ msgid "Add Gmail"
 msgstr "Aggiungi Gmail"
 
 #: ui/dialogs/settings-dialog.slint:3154 ui/dialogs/settings-dialog.slint:3197
-#, fuzzy
-#| msgid "For Gmail with an app password, use Connect another provider."
 msgid "For Gmail with an app password, use Add mail account."
-msgstr "Per Gmail con una password dell'app, usa Collega un altro provider."
+msgstr "Per Gmail con una password dell'app, usa «Aggiungi account di posta»."
 
 #: ui/dialogs/settings-dialog.slint:3164 ui/dialogs/settings-dialog.slint:3198
 msgid "Add Outlook"
@@ -11249,10 +11168,8 @@ msgid "Couldn't check mail · Retrying automatically"
 msgstr "Impossibile controllare la posta · Nuovo tentativo automatico"
 
 #: ui/dialogs/settings-dialog.slint:3408
-#, fuzzy
-#| msgid "Connected · Gmail"
 msgid "Connected · Shared mailbox"
-msgstr "Collegato · Gmail"
+msgstr "Connessa · Casella condivisa"
 
 #: ui/dialogs/settings-dialog.slint:3408
 msgid "Connected · Gmail"
@@ -11300,10 +11217,8 @@ msgstr "Stato dell'account: {}"
 
 #. A shared mailbox names the account whose sign-in opens it.
 #: ui/dialogs/settings-dialog.slint:3410
-#, fuzzy
-#| msgid "Opened {}"
 msgid "Opened with {}"
-msgstr "Aperto {}"
+msgstr "Aperta {}"
 
 #: ui/dialogs/settings-dialog.slint:3420 ui/dialogs/settings-dialog.slint:3475
 #: ui/dialogs/settings-dialog.slint:3902 ui/dialogs/settings-dialog.slint:5143
@@ -11503,10 +11418,8 @@ msgid "Which folders show in the sidebar"
 msgstr "Quali cartelle mostrare nella barra laterale"
 
 #: ui/dialogs/settings-dialog.slint:3772
-#, fuzzy
-#| msgid "Shared lock"
 msgid "Shared mailboxes"
-msgstr "Blocco condiviso"
+msgstr "Caselle di posta condivise"
 
 #: ui/dialogs/settings-dialog.slint:3781
 msgid "Mailboxes your organization shares with you, such as a team's"
@@ -11519,10 +11432,8 @@ msgid "Add…"
 msgstr "Aggiungi…"
 
 #: ui/dialogs/settings-dialog.slint:3793 ui/dialogs/settings-dialog.slint:5616
-#, fuzzy
-#| msgid "Add email"
 msgid "Add a shared mailbox"
-msgstr "Aggiungi e-mail"
+msgstr "Aggiungi una casella di posta condivisa"
 
 #: ui/dialogs/settings-dialog.slint:3835
 msgid "Sync contacts with your Google account."
@@ -11585,10 +11496,8 @@ msgstr ""
 "dispositivo."
 
 #: ui/dialogs/settings-dialog.slint:3988
-#, fuzzy
-#| msgid "Advanced: use your own Gmail or Microsoft desktop app registration."
 msgid "Advanced: use your own Microsoft app registration."
-msgstr "Avanzate: usa la tua registrazione dell'app desktop Gmail o Microsoft."
+msgstr "Avanzate: usa la tua registrazione dell'app Microsoft."
 
 #: ui/dialogs/settings-dialog.slint:3988
 msgid "Custom desktop app credentials are configured."
@@ -12412,8 +12321,6 @@ msgid "Remove account?"
 msgstr "Rimuovere l'account?"
 
 #: ui/dialogs/settings-dialog.slint:5703
-#, fuzzy
-#| msgid "Remove this account and its downloaded mail from this device."
 msgid ""
 "Remove this account and its downloaded mail from this device, with the "
 "shared mailbox it opens."
@@ -12421,9 +12328,11 @@ msgid_plural ""
 "Remove this account and its downloaded mail from this device, with the {n} "
 "shared mailboxes it opens."
 msgstr[0] ""
-"Rimuove questo account e la sua posta scaricata da questo dispositivo."
+"Rimuove questo account e la sua posta scaricata da questo dispositivo, con "
+"la casella di posta condivisa che apre."
 msgstr[1] ""
-"Rimuove questo account e la sua posta scaricata da questo dispositivo."
+"Rimuove questo account e la sua posta scaricata da questo dispositivo, con "
+"le {n} caselle di posta condivise che apre."
 
 #: ui/dialogs/settings-dialog.slint:5704
 msgid "Remove this account and its downloaded mail from this device."
@@ -12543,16 +12452,13 @@ msgstr ""
 "Salvale per accedere."
 
 #: ui/dialogs/settings-dialog.slint:5873
-#, fuzzy
-#| msgid ""
-#| "Gmail also works without app keys. Close this, choose Connect another "
-#| "provider, and sign in with a Google app password."
 msgid ""
 "Gmail can’t sign in with Google in this copy of the app. To use this account "
 "here, remove it and add it again with a Google app password."
 msgstr ""
-"Gmail funziona anche senza chiavi dell'app. Chiudi questa finestra, scegli "
-"Collega un altro provider e accedi con una password dell'app Google."
+"Gmail non può accedere con Google in questa copia dell'app. Per usare questo "
+"account qui, rimuovilo e aggiungilo di nuovo con una password dell'app "
+"Google."
 
 #: ui/dialogs/unsubscribe-dialog.slint:17
 msgid "Could not unsubscribe"
@@ -13246,10 +13152,8 @@ msgstr ""
 "un'ora per essere attive."
 
 #: ui/shared-mailboxes.slint:153 ui/shared-mailboxes.slint:168
-#, fuzzy
-#| msgid "Sending…"
 msgid "Adding…"
-msgstr "Invio…"
+msgstr "Aggiunta…"
 
 #: ui/shared-mailboxes.slint:153 ui/shared-mailboxes.slint:168
 msgid "Add"
@@ -14300,8 +14204,6 @@ msgstr "Rimuovi stellina"
 
 #. Read out first for an unread message, as its dot comes first in the row.
 #: ui/views/mail-list-pane.slint:1199
-#, fuzzy
-#| msgid "Unread"
 msgctxt "state of one message"
 msgid "Unread"
 msgstr "Non letti"
@@ -14420,8 +14322,6 @@ msgstr "Potrebbe essere partito. Controlla prima Posta inviata."
 
 #. The send is tried again later. {} says why it hasn't gone out yet.
 #: ui/views/mail-reading-pane.slint:564
-#, fuzzy
-#| msgid "Not sent: {}"
 msgid "Not sent yet: {}"
 msgstr "Non inviato: {}"
 
