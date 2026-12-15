@@ -3,7 +3,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: 2026-12-01 22:35+0000\n"
+"PO-Revision-Date: 2026-12-07 03:32+0000\n"
 "Last-Translator: MoeShinX <lajimao520@gmail.com>\n"
 "Language-Team: Dutch <https://translate.flectar.com/projects/flectar-mail/"
 "mail/nl/>\n"
@@ -791,10 +791,8 @@ msgid "No account sends mail"
 msgstr "Geen account verzendt e-mail"
 
 #: ui/app.slint:292
-#, fuzzy
-#| msgid "Account order saved."
 msgid "Account you're viewing"
-msgstr "Accountvolgorde opgeslagen."
+msgstr "Account die je bekijkt"
 
 #: ui/app.slint:294
 msgid "{n} interaction"
@@ -1019,16 +1017,12 @@ msgid "Could not save the cleanup preference: {}"
 msgstr "Kon voorkeur voor opschonen niet opslaan: {}"
 
 #: ui/app.slint:387
-#, fuzzy
-#| msgid "Allow Flectar Mail to change Gmail settings in your browser."
 msgid "Allow Flectar Mail to change Outlook settings in your browser."
-msgstr "Sta Flectar Mail toe Gmail-instellingen te wijzigen in je browser."
+msgstr "Sta Flectar Mail toe Outlook-instellingen in je browser te wijzigen."
 
 #: ui/app.slint:388
-#, fuzzy
-#| msgid "Could not run the rule: {}"
 msgid "Could not run the rules on the server: {}"
-msgstr "Kon de regel niet uitvoeren: {}"
+msgstr "Kon de regels niet op de server uitvoeren: {}"
 
 #: ui/app.slint:389
 msgid "Notification preferences are active for this session."
@@ -1271,10 +1265,8 @@ msgid "Writing window preference saved."
 msgstr "Voorkeur voor schrijfvenster opgeslagen."
 
 #: ui/app.slint:442
-#, fuzzy
-#| msgid "Message list preference saved."
 msgid "New message preference saved."
-msgstr "Voorkeur voor berichtenlijst opgeslagen."
+msgstr "Voorkeur voor nieuwe berichten opgeslagen."
 
 #: ui/app.slint:443
 msgid "Could not save notifications: {}"
@@ -1297,10 +1289,8 @@ msgid "Could not save the writing window preference: {}"
 msgstr "Kon de voorkeur voor het schrijfvenster niet opslaan: {}"
 
 #: ui/app.slint:448
-#, fuzzy
-#| msgid "Could not save the undo send preference: {}"
 msgid "Could not save the new message preference: {}"
-msgstr "Kon voorkeur voor verzenden ongedaan maken niet opslaan: {}"
+msgstr "Kon de voorkeur voor nieuwe berichten niet opslaan: {}"
 
 #: ui/app.slint:449
 msgid "Could not save the signature: {}"
@@ -6731,62 +6721,44 @@ msgstr ""
 "voert diens regels eerst uit."
 
 #: ui/components/rule-editor.slint:482
-#, fuzzy
-#| msgid ""
-#| "Runs while Flectar Mail is open, as the server can't tell attachments the "
-#| "way Flectar Mail does."
 msgid ""
 "Runs while Flectar Mail is open, as the server doesn't compare text the way "
 "Flectar Mail does."
 msgstr ""
-"Draait terwijl Flectar Mail open is, omdat de server bijlagen niet op "
-"dezelfde manier als Flectar Mail kan herkennen."
+"Draait terwijl Flectar Mail open is, omdat de server tekst niet vergelijkt "
+"zoals Flectar Mail."
 
 #: ui/components/rule-editor.slint:483
-#, fuzzy
-#| msgid ""
-#| "Runs while Flectar Mail is open, as the server can't file mail into one "
-#| "of its folders."
 msgid ""
 "Runs while Flectar Mail is open, as the server only compares whole addresses "
 "in From, or in To or Cc."
 msgstr ""
-"Draait terwijl Flectar Mail open is, omdat de server e-mail niet in een van "
-"diens mappen kan opslaan."
+"Draait terwijl Flectar Mail open is, omdat de server in Van, of in Aan of Cc "
+"alleen volledige adressen vergelijkt."
 
 #: ui/components/rule-editor.slint:484
-#, fuzzy
-#| msgid ""
-#| "Runs while Flectar Mail is open, as the server can't tell attachments the "
-#| "way Flectar Mail does."
 msgid ""
 "Runs while Flectar Mail is open, as the server can't combine its conditions "
 "the way Flectar Mail does."
 msgstr ""
-"Draait terwijl Flectar Mail open is, omdat de server bijlagen niet op "
-"dezelfde manier als Flectar Mail kan herkennen."
+"Draait terwijl Flectar Mail open is, omdat de server zijn voorwaarden niet "
+"kan combineren zoals Flectar Mail."
 
 #: ui/components/rule-editor.slint:485
-#, fuzzy
-#| msgid "Runs while Flectar Mail is open, as the server can't do all it asks."
 msgid ""
 "Runs while Flectar Mail is open, as the server measures message size another "
 "way."
 msgstr ""
-"Draait terwijl Flectar Mail open is, omdat de server niet alles wat de regel "
-"vraagt kan doen."
+"Draait terwijl Flectar Mail open is, omdat de server de berichtgrootte "
+"anders meet."
 
 #: ui/components/rule-editor.slint:486
-#, fuzzy
-#| msgid ""
-#| "Runs while Flectar Mail is open, as the server can't file mail into one "
-#| "of its folders."
 msgid ""
 "Runs while Flectar Mail is open, as the server would run it even after a "
 "rule above it files mail away or stops the rules."
 msgstr ""
-"Draait terwijl Flectar Mail open is, omdat de server e-mail niet in een van "
-"diens mappen kan opslaan."
+"Draait terwijl Flectar Mail open is, omdat de server hem zou uitvoeren, ook "
+"nadat een regel erboven mail opbergt of de regels stopt."
 
 #: ui/components/rule-editor.slint:487
 msgid "Runs while Flectar Mail is open."
@@ -8126,10 +8098,8 @@ msgid "Block"
 msgstr "Blokkeren"
 
 #: ui/dialogs/calendar-details-dialog.slint:160
-#, fuzzy
-#| msgid "Continue editing"
 msgid "Join meeting"
-msgstr "Doorgaan met bewerken"
+msgstr "Deelnemen aan vergadering"
 
 #: ui/dialogs/calendar-details-dialog.slint:183
 #, fuzzy
@@ -8219,7 +8189,7 @@ msgstr "LOCATIE"
 
 #: ui/dialogs/calendar-details-dialog.slint:519
 msgid "LINK"
-msgstr ""
+msgstr "LINK"
 
 #: ui/dialogs/calendar-details-dialog.slint:520
 msgid "ORGANIZER"
@@ -9756,7 +9726,7 @@ msgstr "schrijven standaard tekststijl lettertype tekstgrootte"
 
 #: ui/dialogs/settings-dialog.slint:998
 msgid "send new messages from account sender address"
-msgstr ""
+msgstr "nieuwe berichten verzenden vanaf het afzenderadres van het account"
 
 #: ui/dialogs/settings-dialog.slint:999
 msgid "message list density compact comfortable rows preview lines"
@@ -10267,19 +10237,14 @@ msgid "Writing"
 msgstr "Schrijven"
 
 #: ui/dialogs/settings-dialog.slint:1957
-#, fuzzy
-#| msgid "{n} new message"
-#| msgid_plural "{n} new messages"
 msgid "Send new messages from"
-msgstr "{n} nieuw bericht"
+msgstr "Nieuwe berichten verzenden vanaf"
 
 #: ui/dialogs/settings-dialog.slint:1958
-#, fuzzy
-#| msgid "Replies and forwards to plain-text messages start as plain text."
 msgid "Replies and forwards still go from the address the message reached."
 msgstr ""
-"Antwoorden en doorsturen van berichten in platte tekst beginnen als platte "
-"tekst."
+"Antwoorden en doorgestuurde berichten gaan nog steeds vanaf het adres waarop "
+"het bericht binnenkwam."
 
 #: ui/dialogs/settings-dialog.slint:1972
 msgid ""
@@ -10684,18 +10649,27 @@ msgid ""
 "Gmail still runs filters Flectar Mail put there for {}. Google asks you to "
 "let Flectar Mail change Gmail settings again, so it can remove them."
 msgstr ""
+"Gmail voert nog steeds filters uit die Flectar Mail daar voor {} heeft "
+"geplaatst. Google vraagt je Flectar Mail opnieuw toe te staan Gmail-"
+"instellingen te wijzigen, zodat ze verwijderd kunnen worden."
 
 #: ui/dialogs/settings-dialog.slint:2702
 msgid ""
 "Outlook still runs inbox rules Flectar Mail put there for {}. Microsoft asks "
 "you to let Flectar Mail change Outlook settings again, so it can remove them."
 msgstr ""
+"Outlook voert nog steeds regels voor het postvak IN uit die Flectar Mail "
+"daar voor {} heeft geplaatst. Microsoft vraagt je Flectar Mail opnieuw toe "
+"te staan Outlook-instellingen te wijzigen, zodat ze verwijderd kunnen worden."
 
 #: ui/dialogs/settings-dialog.slint:2703
 msgid ""
 "Gmail can run some of these rules for {}, so they work while Flectar Mail is "
 "closed. Google asks you to let Flectar Mail change Gmail settings first."
 msgstr ""
+"Gmail kan sommige van deze regels voor {} uitvoeren, zodat ze werken terwijl "
+"Flectar Mail gesloten is. Google vraagt je eerst Flectar Mail toe te staan "
+"Gmail-instellingen te wijzigen."
 
 #: ui/dialogs/settings-dialog.slint:2704
 msgid ""
@@ -10703,28 +10677,23 @@ msgid ""
 "is closed. Microsoft asks you to let Flectar Mail change Outlook settings "
 "and see your folders first."
 msgstr ""
+"Outlook kan sommige van deze regels voor {} uitvoeren, zodat ze werken "
+"terwijl Flectar Mail gesloten is. Microsoft vraagt je eerst Flectar Mail toe "
+"te staan Outlook-instellingen te wijzigen en je mappen te zien."
 
 #: ui/dialogs/settings-dialog.slint:2705
-#, fuzzy
-#| msgid ""
-#| "The script Flectar Mail keeps on the server for {} was changed elsewhere, "
-#| "so the rules here run while Flectar Mail is open."
 msgid ""
 "The rules Flectar Mail put on the server for {} were changed elsewhere, so "
 "the rules here run while Flectar Mail is open."
 msgstr ""
-"Het script dat Flectar Mail op de server voor {} bewaart, is elders "
+"De regels die Flectar Mail voor {} op de server heeft geplaatst, zijn elders "
 "gewijzigd, dus de regels hier draaien terwijl Flectar Mail open is."
 
 #: ui/dialogs/settings-dialog.slint:2706
-#, fuzzy
-#| msgid ""
-#| "The script Flectar Mail keeps on the server for {} was changed elsewhere, "
-#| "so the rules here run while Flectar Mail is open."
 msgid "The rules Flectar Mail put on the server for {} were changed elsewhere."
 msgstr ""
-"Het script dat Flectar Mail op de server voor {} bewaart, is elders "
-"gewijzigd, dus de regels hier draaien terwijl Flectar Mail open is."
+"De regels die Flectar Mail voor {} op de server heeft geplaatst, zijn elders "
+"gewijzigd."
 
 #: ui/dialogs/settings-dialog.slint:2707
 msgid ""
@@ -10732,6 +10701,10 @@ msgid ""
 "can run its rules on Gmail too, so they work while it's closed, but Gmail "
 "would then run them on that mail as well."
 msgstr ""
+"Je eigen Gmail-filters voor {} verplaatsen sommige berichten uit het postvak "
+"IN. Flectar Mail kan zijn regels ook op Gmail uitvoeren, zodat ze werken "
+"terwijl het gesloten is, maar Gmail zou ze dan ook op die berichten "
+"toepassen."
 
 #: ui/dialogs/settings-dialog.slint:2708
 msgid ""
@@ -10739,6 +10712,10 @@ msgid ""
 "after them. Flectar Mail can run its rules on Outlook too, so they work "
 "while it's closed, but Outlook would then run them on that mail as well."
 msgstr ""
+"Je eigen Outlook-regels voor {} verplaatsen sommige berichten zonder de "
+"regels erna te stoppen. Flectar Mail kan zijn regels ook op Outlook "
+"uitvoeren, zodat ze werken terwijl het gesloten is, maar Outlook zou ze dan "
+"ook op die berichten toepassen."
 
 #: ui/dialogs/settings-dialog.slint:2709
 msgid "The rules couldn't go to the server for {}. {}"
@@ -10761,10 +10738,8 @@ msgid "Replace the changes"
 msgstr "De wijzigingen vervangen"
 
 #: ui/dialogs/settings-dialog.slint:2728
-#, fuzzy
-#| msgid "Yellow"
 msgid "Allow"
-msgstr "Geel"
+msgstr "Toestaan"
 
 #: ui/dialogs/settings-dialog.slint:2762
 msgid "No rules yet. New mail stays where it arrives."
