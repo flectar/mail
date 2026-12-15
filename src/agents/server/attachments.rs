@@ -4,9 +4,9 @@
 
 use super::{
     Failure,
-    save_attachment::{has_settings_name, in_hidden_folder, path_on_this_computer},
+    save_attachment::{TIME_TO_SAVE, has_settings_name, in_hidden_folder, path_on_this_computer},
 };
-use crate::agents::{flatpak_id, shell_word};
+use crate::agents::{flatpak_id, protocol::ANSWER_TIMEOUT, shell_word};
 use flectar_mail_core::{
     Core, MAX_DRAFT_ATTACHMENT_BYTES, MAX_DRAFT_ATTACHMENTS,
     mime::shown_attachment_name,
@@ -15,6 +15,7 @@ use flectar_mail_core::{
 use std::{
     io::ErrorKind,
     path::{Path, PathBuf},
+    time::Duration,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -46,6 +47,22 @@ pub(super) struct Attached {
     /// The copies of the files, read at the call. The draft keeps copies of
     /// its own when it saves, and the folder goes with this value.
     _copies: Option<tempfile::TempDir>,
+}
+
+impl Attached {
+    /// Refuses the save when the files took so long to read, `elapsed` after
+    /// the call came, that the bridge can stop its wait before the answer.
+    /// Then the agent does not get "didn't answer in time" for a draft that
+    /// saves, and makes no second draft when it tries again. The next call
+    /// is usually fast, because the files are on the disk by then.
+    pub(super) fn in_time(&self, elapsed: Duration) -> Result<(), Failure> {
+        if !self.names.is_empty() && elapsed + TIME_TO_SAVE > ANSWER_TIMEOUT {
+            return Err(Failure::Failed(
+                "Reading the files took too long, so the draft wasn't saved. Try again.".to_owned(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Adds the files at `paths` to the `attachments` of a draft. A file replaces
@@ -492,6 +509,25 @@ mod tests {
         assert!(error.contains("plan.txt doesn't fit"), "{error}");
         let size = open().await.copy_to(&folder.path().join("1"), 10).await;
         assert!(matches!(size, Ok(10)));
+    }
+
+    /// When the bridge can stop its wait before the answer, the draft does
+    /// not save. Thus an agent that tries again makes no second draft.
+    #[test]
+    fn a_draft_with_files_read_too_slowly_does_not_save() {
+        let attached = |names: &[&str]| Attached {
+            names: names.iter().map(|name| (*name).to_owned()).collect(),
+            _copies: None,
+        };
+        let last = ANSWER_TIMEOUT - TIME_TO_SAVE;
+        assert!(attached(&["plan.pdf"]).in_time(last).is_ok());
+        let late = last + Duration::from_millis(1);
+        assert!(matches!(
+            attached(&["plan.pdf"]).in_time(late),
+            Err(Failure::Failed(error)) if error.contains("took too long")
+        ));
+        // A call that attaches no file reads none.
+        assert!(attached(&[]).in_time(ANSWER_TIMEOUT).is_ok());
     }
 
     /// Only the folders of copies of an earlier run go. A copy that a draft

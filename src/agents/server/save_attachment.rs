@@ -22,8 +22,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// The time that the app keeps free to write the file and to answer.
-const TIME_TO_SAVE: Duration = Duration::from_secs(10);
+/// The time that the app keeps free to write the file and to answer. A draft
+/// with new files gets the same time to save.
+pub(super) const TIME_TO_SAVE: Duration = Duration::from_secs(10);
 
 pub(super) async fn save_attachment(
     core: &Core,
