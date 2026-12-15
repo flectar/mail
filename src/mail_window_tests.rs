@@ -1,6 +1,7 @@
 //! Lists whose open message is further down than one read goes: new mail a
 //! notification opens in a long inbox shown oldest first, and a message that
-//! much new mail pushes down while it is open.
+//! much new mail pushes down while it is open. And a list at its top, which
+//! new mail leaves as long as it was scrolled.
 use super::*;
 use flectar_mail_core::accounts::credentials::DevelopmentFileCredentialStore;
 use slint::platform::{
@@ -572,4 +573,168 @@ fn a_conversation_before_a_list_opened_further_down_returns_to_its_place() {
     assert!(on_its_own().is_empty());
     assert!(state.borrow().window_start.is_none());
     assert_eq!(state.borrow().selected_id, Some(300));
+}
+
+#[test]
+fn new_mail_leaves_a_list_at_its_top_as_long_as_it_was_scrolled() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window))).unwrap();
+    let app = AppWindow::new().unwrap();
+    app.set_startup_ready(true);
+    app.set_startup_hydrated(true);
+    app.set_active_view("mail".into());
+    app.global::<MotionSettings>().set_enabled(false);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let core = runtime
+        .block_on(CoreMailSource::start(
+            flectar_mail_core::config::Paths::for_tests(dir.path()),
+            Arc::new(DevelopmentFileCredentialStore::new(
+                dir.path().join("credentials.json"),
+            )),
+            Arc::new(flectar_mail_core::oauth::redirect::LoopbackRedirectBroker::default()),
+        ))
+        .unwrap();
+    seed_inbox(&runtime, &core, 30);
+    let inbox = Scope::UNIFIED_INBOX;
+    let (favicons, _) = bounded_ui_channel();
+    let (avatars, _) = bounded_ui_channel();
+    let mut state = InboxState::empty(
+        None,
+        UiSender::new(favicons, UiWake::new(app.as_weak(), |_| {})),
+        None,
+        UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
+        false,
+        false,
+        WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+    );
+    state.core = Some(core.clone());
+    state.using_core = true;
+    state.scope = inbox;
+    app.set_emails(ModelRc::from(state.email_rows.clone()));
+    app.set_mail_list_entries(ModelRc::from(state.mail_list_entries.clone()));
+    let state = Rc::new(RefCell::new(state));
+    mail_work::register(&app, &state, runtime.handle());
+    let list = app.global::<TabsUi>();
+    let start_over = || {
+        mail_work::refresh(&app, &state, runtime.handle(), false, &[]).unwrap();
+        settle(&app, &runtime, &state);
+    };
+    // More mail arrives, and the list hears of it.
+    let arrive = |ids: std::ops::RangeInclusive<i64>| {
+        add_conversations(&runtime, &core, ids);
+        mail_work::refresh(&app, &state, runtime.handle(), true, &[]).unwrap();
+        settle(&app, &runtime, &state);
+    };
+    let load_more = |limit: i64| {
+        let cursor = state.borrow().next_cursor.expect("more rows");
+        let page = runtime
+            .block_on(core.load_page(inbox, "", Some(cursor), limit, false))
+            .unwrap();
+        mail_view_model::append_mail_page(&app, &state, runtime.handle(), cursor, page).unwrap();
+    };
+    let on_its_own = || {
+        let state = state.borrow();
+        state
+            .messages
+            .iter()
+            .filter(|row| row.detached)
+            .map(|row| row.id)
+            .collect::<Vec<_>>()
+    };
+    let rows = |ids: std::ops::RangeInclusive<i32>| ids.rev().collect::<Vec<_>>();
+
+    // A list until its rows are laid out: they may all show, so new mail
+    // makes it longer.
+    start_over();
+    assert_eq!(row_ids(&state), rows(6..=30));
+    arrive(31..=35);
+    assert_eq!(row_ids(&state), rows(6..=35));
+
+    // The whole inbox, at its top, with rows further below than the list
+    // asks for more. New mail shows at the top, and the rows it pushes past
+    // the list's end leave it. They load again where the list goes on.
+    load_more(25);
+    assert_eq!(row_ids(&state), rows(1..=35));
+    assert!(state.borrow().next_cursor.is_none());
+    list.set_list_near_end(false);
+    arrive(36..=40);
+    assert_eq!(row_ids(&state), rows(6..=40));
+    load_more(25);
+    assert_eq!(row_ids(&state), rows(1..=40));
+    assert!(state.borrow().next_cursor.is_none());
+
+    // The newest page of a longer inbox stays a page.
+    add_conversations(&runtime, &core, 41..=135);
+    start_over();
+    assert_eq!(row_ids(&state), rows(111..=135));
+    arrive(136..=145);
+    assert_eq!(row_ids(&state), rows(121..=145));
+    load_more(25);
+    assert_eq!(row_ids(&state), rows(96..=145));
+
+    // A scrolled list keeps the rows it shows in place, wherever new mail
+    // moves them. So does one a tab is about to scroll.
+    list.set_list_offset(300.0);
+    arrive(146..=155);
+    assert_eq!(row_ids(&state), rows(96..=155));
+    list.set_list_offset(0.0);
+    list.set_list_restore(300.0);
+    arrive(156..=165);
+    assert_eq!(row_ids(&state), rows(96..=165));
+    list.set_list_restore(-1.0);
+
+    // Rows that end where the list asks for more stay too.
+    list.set_list_near_end(true);
+    arrive(166..=175);
+    assert_eq!(row_ids(&state), rows(96..=175));
+    list.set_list_near_end(false);
+
+    // A checked row stays, with the rows before it.
+    state.borrow_mut().checked_ids.insert(96);
+    arrive(176..=185);
+    assert_eq!(row_ids(&state), rows(96..=185));
+    state.borrow_mut().checked_ids.clear();
+
+    // Back at its top, the list is as long as it was scrolled.
+    arrive(186..=195);
+    assert_eq!(row_ids(&state), rows(106..=195));
+
+    // The reader's conversation stays in its place while one refresh reads
+    // that far, with the rows down to it.
+    mail_view_model::select_message(&app, &state, runtime.handle(), 110).unwrap();
+    arrive(196..=205);
+    assert_eq!(row_ids(&state), rows(110..=205));
+    arrive(206..=295);
+    assert_eq!(row_ids(&state), rows(110..=295));
+    assert!(on_its_own().is_empty());
+
+    // Further down than that, it is listed on its own after the rows the
+    // list had.
+    arrive(296..=315);
+    assert_eq!(row_ids(&state), [rows(130..=315), vec![110]].concat());
+    assert_eq!(on_its_own(), [110]);
+    assert_eq!(
+        (app.get_previous_email_id(), app.get_next_email_id()),
+        (-1, -1)
+    );
+    assert_eq!(state.borrow().rendered_id, Some(110));
+
+    // The rows between load as the list is scrolled, and bring it.
+    load_more(100);
+    assert_eq!(row_ids(&state), rows(30..=315));
+    assert!(on_its_own().is_empty());
+    assert!(state.borrow().next_cursor.is_some());
+
+    // Only a mailbox's rows tell where their list goes on, so a search keeps
+    // the rows new mail pushes down.
+    state.borrow_mut().query = "window".into();
+    start_over();
+    assert_eq!(row_ids(&state), rows(291..=315));
+    mail_view_model::select_message(&app, &state, runtime.handle(), 315).unwrap();
+    arrive(316..=325);
+    assert_eq!(row_ids(&state), rows(291..=325));
 }

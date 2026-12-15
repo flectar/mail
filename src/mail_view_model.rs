@@ -144,6 +144,7 @@ pub(super) fn apply_background_mail_page(
         open_row,
         ..
     } = page;
+    let end_out_of_sight = end_out_of_sight(app);
     let selection_removed = {
         let mut state = state.borrow_mut();
         state.labels = labels;
@@ -184,15 +185,38 @@ pub(super) fn apply_background_mail_page(
         }
         // The refresh goes on from the rows before a row listed on its own.
         let apart = old_messages.pop_if(|row| row.detached);
-        let (merged, retained_tail, replaced) =
+        let (had, read) = (old_messages.len(), messages.len());
+        let (mut merged, retained_tail, replaced) =
             merge_refreshed_mail_head(old_messages, messages, next_cursor, acted_on_ids);
-        state.messages = merged;
-        state.mailboxes = mailboxes;
-        state.next_cursor = if retained_tail {
+        let mut next = if retained_tail {
             old_next_cursor
         } else {
             next_cursor
         };
+        // A list at its top is as long as the user scrolled it. The rows
+        // that new mail pushed past its end leave it, and load again when
+        // the list is scrolled there. Only a mailbox's rows tell where their
+        // list goes on, so a search keeps them.
+        let kept = kept_conversation(&state);
+        if retained_tail
+            && end_out_of_sight
+            && matches!(
+                next_cursor,
+                Some(MailCursor::Thread(_) | MailCursor::Message(_))
+            )
+            && let Some(stay) = rows_that_stay(&merged, had.max(read), kept, &state)
+        {
+            let past = merged.split_off(stay);
+            next = merged.last().map(mail::cursor_of);
+            // The reader's conversation stays, listed on its own.
+            if let Some(mut row) = past.into_iter().find(|row| Some(row.id) == kept) {
+                row.detached = true;
+                merged.push(row);
+            }
+        }
+        state.messages = merged;
+        state.mailboxes = mailboxes;
+        state.next_cursor = next;
         // Mail that arrives pushes the reader's conversation down the list,
         // further than a refresh reads when there is much of it. Its row is
         // then missing from these rows without having left the list, which
@@ -267,6 +291,47 @@ pub(super) fn apply_background_mail_page(
     // A live refresh may change both the list height and its continuation
     // cursor. Let the one-shot viewport check prefetch again when necessary.
     app.set_mail_list_revision(app.get_mail_list_revision().wrapping_add(1));
+}
+
+/// Whether the rows that new mail pushes past the list's end leave it
+/// unseen. The list shows its first rows, where new ones show at once and
+/// move the others down, and its last rows are further below than where it
+/// asks for more. A list scrolled further keeps the rows it shows in place,
+/// wherever they end up, and a position still being restored counts as where
+/// the list is.
+fn end_out_of_sight(app: &AppWindow) -> bool {
+    let ui = app.global::<TabsUi>();
+    let restoring = ui.get_list_restore();
+    let offset = if restoring >= 0.0 {
+        restoring
+    } else {
+        ui.get_list_offset()
+    };
+    offset < 1.0 && !ui.get_list_near_end()
+}
+
+/// How many of `rows` stay when a refresh left the list longer than `had`,
+/// the rows it had or the rows the refresh read: those, and the rows down to
+/// the reader's conversation, `kept`, while one refresh still reads that far.
+/// None when all of them stay: the list is no longer, or a row past that is
+/// checked.
+fn rows_that_stay(
+    rows: &[MailMessage],
+    had: usize,
+    kept: Option<i32>,
+    state: &InboxState,
+) -> Option<usize> {
+    let most = usize::try_from(mail_work::refresh_limit(usize::MAX, &state.query)).ok()?;
+    let reader = kept
+        .and_then(|id| rows.iter().position(|row| row.id == id))
+        .filter(|at| *at < most)
+        .map_or(0, |at| at + 1);
+    let stay = had.max(reader);
+    (stay < rows.len()
+        && !rows[stay..]
+            .iter()
+            .any(|row| state.checked_ids.contains(&row.id)))
+    .then_some(stay)
 }
 
 /// Whether `page` leaves the conversation the list keeps out of its rows
