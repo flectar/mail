@@ -41,6 +41,16 @@ source is <https://github.com/linebender/vello>. Its bitmap strike fix, source
 checksum, and removal condition are documented in
 [`patches/vello/README.md`](patches/vello/README.md).
 
+## winit
+
+Slint's winit backend opens and drives windows through the locally patched
+`winit` 0.30.13 crate, copyright © the winit contributors and used under the
+Apache-2.0 license, whose text it retains in
+[`crates/winit/LICENSE`](crates/winit/LICENSE). The upstream source is
+<https://github.com/rust-windowing/winit>. Its macOS accent menu fix, source
+checksum, and removal condition are documented in
+[`patches/winit/README.md`](patches/winit/README.md).
+
 ## smithay-clipboard
 
 Slint's winit backend uses the locally patched `smithay-clipboard` 0.7.2 crate
