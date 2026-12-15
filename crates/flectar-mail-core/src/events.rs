@@ -170,6 +170,12 @@ pub enum CoreEvent {
     /// Another device blocked a sender, or stopped blocking one, through
     /// Flectar Mail Sync.
     BlockedSendersChanged,
+    /// SQLite called one of the stores' files damaged. It comes once for a
+    /// store while the app runs, and [`crate::Core::damaged_stores`] lists
+    /// the stores it came for.
+    StoreDamaged {
+        store: crate::db::StoreKind,
+    },
     /// Where Flectar Mail Sync stands on this device.
     DeviceSync(Box<crate::device_sync::DeviceSyncStatus>),
     /// Progress of adding a device to Flectar Mail Sync, in the pairing the call
