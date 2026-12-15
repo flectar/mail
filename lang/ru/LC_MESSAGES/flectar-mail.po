@@ -268,7 +268,7 @@ msgstr ""
 "Подойдёт любой сервер с chat API OpenAI. Ollama и LM Studio запускают модели "
 "на этом компьютере, поэтому отправляемое остаётся здесь."
 
-#: ui/ai.slint:136 ui/dialogs/settings-dialog.slint:4951
+#: ui/ai.slint:136 ui/dialogs/settings-dialog.slint:4939
 #: ui/link-services.slint:182
 msgid "Server address"
 msgstr "Адрес сервера"
@@ -344,7 +344,7 @@ msgid "Make it shorter, keeping what matters."
 msgstr "Сделать короче, сохранив главное."
 
 #: ui/ai.slint:276 ui/components/account-mail-preferences.slint:423
-#: ui/device-sync.slint:210 ui/dialogs/settings-dialog.slint:5867
+#: ui/device-sync.slint:210 ui/dialogs/settings-dialog.slint:5855
 #: ui/translation.slint:264
 msgid "Remove"
 msgstr "Убрать"
@@ -391,7 +391,7 @@ msgid "Graphite"
 msgstr "Графитовая"
 
 #: ui/app-icon.slint:21 ui/components/theme-editor.slint:612
-#: ui/dialogs/settings-dialog.slint:1601
+#: ui/dialogs/settings-dialog.slint:1589
 msgid "Light"
 msgstr "Светлая"
 
@@ -780,7 +780,7 @@ msgstr "История переписки доступна"
 msgid "New address-book entry"
 msgstr "Новая запись в адресной книге"
 
-#: ui/app.slint:296 ui/app.slint:1719 ui/components/composer-fields.slint:123
+#: ui/app.slint:296 ui/app.slint:1725 ui/components/composer-fields.slint:123
 #: ui/components/email-composer.slint:62
 msgid "No connected account"
 msgstr "Нет подключённой учётной записи"
@@ -849,7 +849,7 @@ msgstr[1] "{n} непрочитанные переписки"
 msgstr[2] "{n} непрочитанных переписок"
 
 #: ui/app.slint:319 ui/components/rule-editor.slint:71
-#: ui/dialogs/settings-dialog.slint:4315 ui/views/mail-list-pane.slint:1783
+#: ui/dialogs/settings-dialog.slint:4303 ui/views/mail-list-pane.slint:1783
 #: ui/views/mail-reading-pane.slint:612
 msgid "Archive"
 msgstr "Архивировать"
@@ -909,11 +909,11 @@ msgstr "Проверка новой почты"
 msgid "Last contacted {}"
 msgstr "Последний контакт: {}"
 
-#: ui/app.slint:337 ui/app.slint:772
+#: ui/app.slint:337 ui/app.slint:774
 msgid "Loading local data…"
 msgstr "Загрузка локальных данных…"
 
-#: ui/app.slint:338 ui/app.slint:773
+#: ui/app.slint:338 ui/app.slint:775
 msgid "Local data ready."
 msgstr "Локальные данные готовы."
 
@@ -1086,7 +1086,7 @@ msgstr "Показанные события календаря"
 msgid "Wrote a draft"
 msgstr "Написан черновик"
 
-#: ui/app.slint:411 ui/dialogs/settings-dialog.slint:4084
+#: ui/app.slint:411 ui/dialogs/settings-dialog.slint:4072
 msgid "Mail on this device"
 msgstr "Почта на этом устройстве"
 
@@ -2016,7 +2016,7 @@ msgstr "Разрешите доступ к контактам в браузер�
 msgid "Google Contacts connected and initial sync started."
 msgstr "Google Контакты подключены, начальная синхронизация запущена."
 
-#: ui/app.slint:635 ui/dialogs/settings-dialog.slint:3899
+#: ui/app.slint:635 ui/dialogs/settings-dialog.slint:3887
 msgid "Could not connect Google Contacts: {}"
 msgstr "Не удалось подключить Google Контакты: {}"
 
@@ -2427,54 +2427,58 @@ msgid "The AI server found nothing to change."
 msgstr "ИИ-сервер не нашёл, что изменить."
 
 #: ui/app.slint:755
+msgid "System language"
+msgstr "Системный язык"
+
+#: ui/app.slint:757
 msgid "Automatic ({})"
 msgstr "Автоматически ({})"
 
-#: ui/app.slint:756
+#: ui/app.slint:758
 msgid "Could not mark all as read: {}"
 msgstr "Не удалось пометить все как прочитанные: {}"
 
-#: ui/app.slint:757
+#: ui/app.slint:759
 #, fuzzy
 #| msgid "Event title"
 msgid "Add an event title."
 msgstr "Название события"
 
-#: ui/app.slint:758
+#: ui/app.slint:760
 msgid "This event changed since you opened it. Open it again to edit it."
 msgstr ""
 "Это событие изменилось после того, как вы его открыли. Откройте его снова, "
 "чтобы отредактировать."
 
-#: ui/app.slint:759
+#: ui/app.slint:761
 msgid "Could not save event: {}"
 msgstr "Не удалось сохранить событие: {}"
 
-#: ui/app.slint:760
+#: ui/app.slint:762
 msgid "Event saved, but refresh failed: {}"
 msgstr "Событие сохранено, но обновление не удалось: {}"
 
-#: ui/app.slint:761
+#: ui/app.slint:763
 msgid "Event saved on this device only. It will not sync to a calendar server."
 msgstr ""
 
-#: ui/app.slint:762
+#: ui/app.slint:764
 msgid "Event saved. Changes are queued for its calendar server."
 msgstr ""
 
-#: ui/app.slint:767
+#: ui/app.slint:769
 msgid "Email resource render failed: {}"
 msgstr "Ошибка отрисовки ресурса письма: {}"
 
-#: ui/app.slint:768
+#: ui/app.slint:770
 msgid "Message refresh failed: {}"
 msgstr "Обновление сообщения не удалось: {}"
 
-#: ui/app.slint:769
+#: ui/app.slint:771
 msgid "Message load failed: {}"
 msgstr "Загрузка сообщения не удалась: {}"
 
-#: ui/app.slint:770
+#: ui/app.slint:772
 msgid ""
 "Your local mailbox could not be opened. No account operation was started. "
 "Retry, or copy the diagnostics for support."
@@ -2483,247 +2487,247 @@ msgstr ""
 "запускалась. Повторите попытку или скопируйте диагностику для службы "
 "поддержки."
 
-#: ui/app.slint:771
+#: ui/app.slint:773
 msgid "Local storage startup failed."
 msgstr "Запуск локального хранилища не удался."
 
-#: ui/app.slint:778
+#: ui/app.slint:780
 msgid "Could not identify the dragged account."
 msgstr "Не удалось определить перетаскиваемую учётную запись."
 
-#: ui/app.slint:779
+#: ui/app.slint:781
 msgid "Account ordering requires local mail data."
 msgstr "Для упорядочивания учётных записей требуются локальные данные почты."
 
-#: ui/app.slint:780
+#: ui/app.slint:782
 msgid "Could not find the account to reorder."
 msgstr "Не удалось найти учётную запись для перестановки."
 
-#: ui/app.slint:781
+#: ui/app.slint:783
 msgid "Saving account order…"
 msgstr "Сохранение порядка учётных записей…"
 
-#: ui/app.slint:782
+#: ui/app.slint:784
 msgid "Sent copy settings require local mail data."
 msgstr "Для настройки копий отправленных писем нужны локальные данные почты."
 
-#: ui/app.slint:783
+#: ui/app.slint:785
 msgid "Updating Sent copy settings…"
 msgstr "Обновление настроек копий отправленных писем…"
 
-#: ui/app.slint:784
+#: ui/app.slint:786
 msgid "Sent copy settings updated."
 msgstr "Настройки копий отправленных писем обновлены."
 
-#: ui/app.slint:785
+#: ui/app.slint:787
 msgid "Could not update Sent copy settings: {}"
 msgstr "Не удалось обновить настройки копий отправленных писем: {}"
 
-#: ui/app.slint:786
+#: ui/app.slint:788
 msgid "Server mail settings require local mail data."
 msgstr "Для настроек почты на сервере нужны локальные данные почты."
 
-#: ui/app.slint:787
+#: ui/app.slint:789
 msgid "Updating server mail settings…"
 msgstr "Обновление настроек почты на сервере…"
 
-#: ui/app.slint:788
+#: ui/app.slint:790
 msgid "Server mail settings updated."
 msgstr "Настройки почты на сервере обновлены."
 
-#: ui/app.slint:789
+#: ui/app.slint:791
 msgid "Could not update server mail settings: {}"
 msgstr "Не удалось обновить настройки почты на сервере: {}"
 
-#: ui/app.slint:790
+#: ui/app.slint:792
 msgid "Folder settings require local mail data."
 msgstr "Настройкам папок нужны локальные данные почты."
 
-#: ui/app.slint:791
+#: ui/app.slint:793
 msgid "Updating folder settings…"
 msgstr "Обновление настроек папок…"
 
-#: ui/app.slint:792
+#: ui/app.slint:794
 msgid "Folder settings updated."
 msgstr "Настройки папок обновлены."
 
-#: ui/app.slint:793
+#: ui/app.slint:795
 msgid "Could not update folder settings: {}"
 msgstr "Не удалось обновить настройки папок: {}"
 
-#: ui/app.slint:794
+#: ui/app.slint:796
 msgid "Sync settings require local mail data."
 msgstr "Настройкам синхронизации нужны локальные данные почты."
 
-#: ui/app.slint:795
+#: ui/app.slint:797
 msgid "Updating sync settings…"
 msgstr "Обновление настроек синхронизации…"
 
-#: ui/app.slint:796
+#: ui/app.slint:798
 msgid "Sync settings updated."
 msgstr "Настройки синхронизации обновлены."
 
-#: ui/app.slint:797
+#: ui/app.slint:799
 msgid "Could not update sync settings: {}"
 msgstr "Не удалось обновить настройки синхронизации: {}"
 
-#: ui/app.slint:798
+#: ui/app.slint:800
 msgid "Account names require local mail data."
 msgstr "Имена аккаунтов требуют локальных данных почты."
 
-#: ui/app.slint:799
+#: ui/app.slint:801
 msgid "Saving the account name…"
 msgstr "Сохранение имени аккаунта…"
 
-#: ui/app.slint:800
+#: ui/app.slint:802
 msgid "Account name saved."
 msgstr "Имя аккаунта сохранено."
 
-#: ui/app.slint:801
+#: ui/app.slint:803
 msgid "Could not save the account name: {}"
 msgstr "Не удалось сохранить имя аккаунта: {}"
 
-#: ui/app.slint:802 ui/dialogs/contact-import-dialog.slint:22
+#: ui/app.slint:804 ui/dialogs/contact-import-dialog.slint:22
 msgid "Import contacts"
 msgstr "Импортировать контакты"
 
-#: ui/app.slint:803
+#: ui/app.slint:805
 msgid "Export contacts"
 msgstr "Экспортировать контакты"
 
-#: ui/app.slint:804
+#: ui/app.slint:806
 msgid "vCard contacts"
 msgstr "Контакты vCard"
 
-#: ui/app.slint:805
+#: ui/app.slint:807
 msgid "Could not read the contacts file: {}"
 msgstr "Не удалось прочитать файл контактов: {}"
 
-#: ui/app.slint:806
+#: ui/app.slint:808
 msgid "This file is larger than 64 MB."
 msgstr "Этот файл больше 64 МБ."
 
-#: ui/app.slint:807
+#: ui/app.slint:809
 msgid "This file has more than 25,000 contacts."
 msgstr "В этом файле больше 25 000 контактов."
 
-#: ui/app.slint:808
+#: ui/app.slint:810
 msgid "No contacts found in this file."
 msgstr "В этом файле не найдено контактов."
 
-#: ui/app.slint:809
+#: ui/app.slint:811
 msgid "Imported one contact."
 msgid_plural "Imported {0} contacts."
 msgstr[0] "Импортирован один контакт."
 msgstr[1] "Импортировано {0} контакта."
 msgstr[2] "Импортировано {0} контактов."
 
-#: ui/app.slint:810
+#: ui/app.slint:812
 msgid "No new contacts to import."
 msgstr "Нет новых контактов для импорта."
 
-#: ui/app.slint:811
+#: ui/app.slint:813
 msgid "Could not import contacts: {}"
 msgstr "Не удалось импортировать контакты: {}"
 
-#: ui/app.slint:812
+#: ui/app.slint:814
 msgid "Exported one contact."
 msgid_plural "Exported {0} contacts."
 msgstr[0] "Экспортирован один контакт."
 msgstr[1] "Экспортировано {0} контакта."
 msgstr[2] "Экспортировано {0} контактов."
 
-#: ui/app.slint:813
+#: ui/app.slint:815
 msgid "No saved contacts to export."
 msgstr "Нет сохранённых контактов для экспорта."
 
-#: ui/app.slint:814
+#: ui/app.slint:816
 msgid "Could not export contacts: {}"
 msgstr "Не удалось экспортировать контакты: {}"
 
-#: ui/app.slint:815
+#: ui/app.slint:817
 msgid "Mail history requires local mail data."
 msgstr "Для истории почты требуются локальные данные почты."
 
-#: ui/app.slint:816
+#: ui/app.slint:818
 msgid "Updating mail history…"
 msgstr "Обновление истории почты…"
 
-#: ui/app.slint:817
+#: ui/app.slint:819
 msgid "Remote images are unavailable in this minimal build."
 msgstr "Внешние изображения недоступны в этой минимальной сборке."
 
-#: ui/app.slint:818
+#: ui/app.slint:820
 msgid "Could not save remote-image setting: {}"
 msgstr "Не удалось сохранить настройку внешних изображений: {}"
 
-#: ui/app.slint:819
+#: ui/app.slint:821
 msgid "Remote sender icons unavailable: {}"
 msgstr "Внешние значки отправителей недоступны: {}"
 
-#: ui/app.slint:820
+#: ui/app.slint:822
 msgid "Remote images unavailable: {}"
 msgstr "Внешние изображения недоступны: {}"
 
-#: ui/app.slint:821
+#: ui/app.slint:823
 msgid "Remote body images and sender favicons enabled."
 msgstr ""
 "Загрузка внешних изображений в письмах и значков отправителей включена."
 
-#: ui/app.slint:822
+#: ui/app.slint:824
 msgid "Remote images blocked."
 msgstr "Внешние изображения заблокированы."
 
-#: ui/app.slint:823
+#: ui/app.slint:825
 msgid "Could not refresh message images: {}"
 msgstr "Не удалось обновить изображения сообщения: {}"
 
-#: ui/app.slint:824
+#: ui/app.slint:826
 msgid "Remote-image loading is disabled."
 msgstr "Загрузка внешних изображений отключена."
 
-#: ui/app.slint:825
+#: ui/app.slint:827
 msgid "Could not load message images: {}"
 msgstr "Не удалось загрузить изображения сообщения: {}"
 
-#: ui/app.slint:826
+#: ui/app.slint:828
 msgid "Sync finished, refresh failed: {}"
 msgstr "Синхронизация завершена, обновление не удалось: {}"
 
-#: ui/app.slint:827
+#: ui/app.slint:829
 msgid "Sync complete."
 msgstr "Синхронизация завершена."
 
-#: ui/app.slint:828
+#: ui/app.slint:830
 msgid "Sync failed: {}"
 msgstr "Синхронизация не удалась: {}"
 
-#: ui/app.slint:829
+#: ui/app.slint:831
 msgid "Local mail data is unavailable; preview data is read-only."
 msgstr ""
 "Локальные данные почты недоступны; данные предпросмотра доступны только для "
 "чтения."
 
-#: ui/app.slint:830
+#: ui/app.slint:832
 msgid "Synchronizing accounts…"
 msgstr "Синхронизация учётных записей…"
 
-#: ui/app.slint:835
+#: ui/app.slint:837
 msgid "Message action completed."
 msgstr "Действие с сообщением выполнено."
 
-#: ui/app.slint:836
+#: ui/app.slint:838
 msgid ""
 "Permanent deletion queued. Mail will disappear after the server confirms."
 msgstr ""
 "Безвозвратное удаление запланировано. Письма исчезнут после подтверждения "
 "сервера."
 
-#: ui/app.slint:837
+#: ui/app.slint:839
 msgid "Message action failed: {}"
 msgstr "Действие с сообщением не удалось: {}"
 
-#: ui/app.slint:838
+#: ui/app.slint:840
 msgid ""
 "Your message may have gone out, but the mail server didn't confirm it. Check "
 "Sent before you send it again."
@@ -2731,80 +2735,80 @@ msgstr ""
 "Сообщение могло уйти, но почтовый сервер это не подтвердил. Проверьте "
 "«Отправленные» перед повторной отправкой."
 
-#: ui/app.slint:839
+#: ui/app.slint:841
 msgid "Message action failed: message is no longer available"
 msgstr "Действие с сообщением не удалось: сообщение больше недоступно"
 
-#: ui/app.slint:840
+#: ui/app.slint:842
 msgid "Label added."
 msgstr "Метка добавлена."
 
-#: ui/app.slint:841
+#: ui/app.slint:843
 msgid "Label removed."
 msgstr "Метка удалена."
 
-#: ui/app.slint:842
+#: ui/app.slint:844
 msgid "Label created and added."
 msgstr "Метка создана и добавлена."
 
-#: ui/app.slint:843
+#: ui/app.slint:845
 msgid "Label created."
 msgstr "Метка создана."
 
-#: ui/app.slint:844
+#: ui/app.slint:846
 msgid "Label updated."
 msgstr "Метка обновлена."
 
-#: ui/app.slint:845
+#: ui/app.slint:847
 msgid "Label deleted."
 msgstr "Метка удалена."
 
-#: ui/app.slint:846
+#: ui/app.slint:848
 msgid "No other folder to move this mail to."
 msgstr "Нет другой папки, куда можно переместить это письмо."
 
-#: ui/app.slint:847
+#: ui/app.slint:849
 msgid "Could not move mail: {}"
 msgstr "Не удалось переместить письмо: {}"
 
-#: ui/app.slint:848
+#: ui/app.slint:850
 msgid "Snoozed until {}"
 msgstr "Отложено до {}"
 
-#: ui/app.slint:849
+#: ui/app.slint:851
 msgid "Could not snooze mail: {}"
 msgstr "Не удалось отложить письмо: {}"
 
-#: ui/app.slint:850
+#: ui/app.slint:852
 msgid "Scheduled to send {}"
 msgstr "Отправка запланирована на {}"
 
-#: ui/app.slint:851
+#: ui/app.slint:853
 msgid "Could not schedule the message: {}"
 msgstr "Не удалось запланировать сообщение: {}"
 
-#: ui/app.slint:852
+#: ui/app.slint:854
 msgid "Could not send the message: {}"
 msgstr "Не удалось отправить сообщение: {}"
 
-#: ui/app.slint:853
+#: ui/app.slint:855
 msgid "Could not cancel the send: {}"
 msgstr "Не удалось отменить отправку: {}"
 
-#: ui/app.slint:854
+#: ui/app.slint:856
 msgid "Send cancelled. The message is a draft again."
 msgstr "Отправка отменена. Сообщение снова черновик."
 
-#: ui/app.slint:855
+#: ui/app.slint:857
 msgid "Send cancelled here, but another of your devices may still send it."
 msgstr ""
 "Отправка отменена здесь, но другое ваше устройство ещё может его отправить."
 
-#: ui/app.slint:856
+#: ui/app.slint:858
 msgid "This message is no longer scheduled."
 msgstr "Это сообщение больше не запланировано."
 
-#: ui/app.slint:857
+#: ui/app.slint:859
 msgid ""
 "A scheduled message stays where it is until it's sent. Cancel send to move "
 "it."
@@ -2812,454 +2816,454 @@ msgstr ""
 "Запланированное письмо остаётся на месте до отправки. Отмените отправку, "
 "чтобы переместить его."
 
-#: ui/app.slint:858
+#: ui/app.slint:860
 msgid "A message that is being sent can't be moved."
 msgstr "Сообщение, которое отправляется, нельзя переместить."
 
-#: ui/app.slint:859
+#: ui/app.slint:861
 msgid "A message that is being sent can't be deleted."
 msgstr "Сообщение, которое отправляется, нельзя удалить."
 
-#: ui/app.slint:860
+#: ui/app.slint:862
 msgid "Choose a reminder after the time the message goes out."
 msgstr "Выберите напоминание после времени отправки сообщения."
 
-#: ui/app.slint:861 ui/components/composer-actions.slint:612
+#: ui/app.slint:863 ui/components/composer-actions.slint:612
 msgid "Reminds you {} if nobody replies"
 msgstr "Напомнит {}, если никто не ответит"
 
-#: ui/app.slint:862
+#: ui/app.slint:864
 msgid "Could not set the reminder: {}"
 msgstr "Не удалось установить напоминание: {}"
 
-#: ui/app.slint:863
+#: ui/app.slint:865
 msgid "Reminder removed."
 msgstr "Напоминание удалено."
 
-#: ui/app.slint:864
+#: ui/app.slint:866
 msgid "Save recovery code"
 msgstr "Сохранить код восстановления"
 
-#: ui/app.slint:865
+#: ui/app.slint:867
 msgid "Text files"
 msgstr "Текстовые файлы"
 
-#: ui/app.slint:866
+#: ui/app.slint:868
 msgid "No folder to copy this mail to."
 msgstr "Нет папки, в которую можно скопировать это письмо."
 
-#: ui/app.slint:867
+#: ui/app.slint:869
 msgid "Attaching the original's files…"
 msgstr "Прикрепление файлов исходного письма…"
 
-#: ui/app.slint:868
+#: ui/app.slint:870
 msgid "Could not attach the original's files: {}"
 msgstr "Не удалось прикрепить файлы исходного письма: {}"
 
-#: ui/app.slint:869
+#: ui/app.slint:871
 msgid "Some of the original's files are over the 25 MB limit for attachments."
 msgstr "Некоторые файлы исходного письма превышают лимит вложений в 25 МБ."
 
-#: ui/app.slint:870
+#: ui/app.slint:872
 msgid "Could not copy mail: {}"
 msgstr "Не удалось скопировать письмо: {}"
 
-#: ui/app.slint:871
+#: ui/app.slint:873
 msgid "Moving mail to the other account…"
 msgstr "Перемещение письма в другой аккаунт…"
 
-#: ui/app.slint:872
+#: ui/app.slint:874
 msgid "Copying mail to the other account…"
 msgstr "Копирование письма в другой аккаунт…"
 
-#: ui/app.slint:873
+#: ui/app.slint:875
 msgid "Conversation archived."
 msgid_plural "{0} conversations archived."
 msgstr[0] "Переписка заархивирована."
 msgstr[1] "Заархивировано {0} переписки."
 msgstr[2] "Заархивировано {0} переписок."
 
-#: ui/app.slint:874
+#: ui/app.slint:876
 msgid "Message archived."
 msgid_plural "{0} messages archived."
 msgstr[0] "Сообщение заархивировано."
 msgstr[1] "Заархивировано {0} сообщения."
 msgstr[2] "Заархивировано {0} сообщений."
 
-#: ui/app.slint:875
+#: ui/app.slint:877
 msgid "Conversation moved to Trash."
 msgid_plural "{0} conversations moved to Trash."
 msgstr[0] "Переписка перемещена в «Корзину»."
 msgstr[1] "Перемещено в «Корзину» {0} переписки."
 msgstr[2] "Перемещено в «Корзину» {0} переписок."
 
-#: ui/app.slint:876
+#: ui/app.slint:878
 msgid "Message moved to Trash."
 msgid_plural "{0} messages moved to Trash."
 msgstr[0] "Сообщение перемещено в «Корзину»."
 msgstr[1] "Перемещено в «Корзину» {0} сообщения."
 msgstr[2] "Перемещено в «Корзину» {0} сообщений."
 
-#: ui/app.slint:877
+#: ui/app.slint:879
 msgid "Conversation marked as spam."
 msgid_plural "{0} conversations marked as spam."
 msgstr[0] "Переписка помечена как спам."
 msgstr[1] "Помечено как спам {0} переписки."
 msgstr[2] "Помечено как спам {0} переписок."
 
-#: ui/app.slint:878
+#: ui/app.slint:880
 msgid "Message marked as spam."
 msgid_plural "{0} messages marked as spam."
 msgstr[0] "Сообщение помечено как спам."
 msgstr[1] "Помечено как спам {0} сообщения."
 msgstr[2] "Помечено как спам {0} сообщений."
 
-#: ui/app.slint:879
+#: ui/app.slint:881
 msgid "Conversation moved."
 msgid_plural "{0} conversations moved."
 msgstr[0] "Переписка перемещена."
 msgstr[1] "Перемещено {0} переписки."
 msgstr[2] "Перемещено {0} переписок."
 
-#: ui/app.slint:880
+#: ui/app.slint:882
 msgid "Message moved."
 msgid_plural "{0} messages moved."
 msgstr[0] "Сообщение перемещено."
 msgstr[1] "Перемещено {0} сообщения."
 msgstr[2] "Перемещено {0} сообщений."
 
-#: ui/app.slint:881
+#: ui/app.slint:883
 msgid "Conversation marked as read."
 msgid_plural "{0} conversations marked as read."
 msgstr[0] "Переписка помечена как прочитанная."
 msgstr[1] "Помечено как прочитанные {0} переписки."
 msgstr[2] "Помечено как прочитанные {0} переписок."
 
-#: ui/app.slint:882
+#: ui/app.slint:884
 msgid "Message marked as read."
 msgid_plural "{0} messages marked as read."
 msgstr[0] "Сообщение помечено как прочитанное."
 msgstr[1] "Помечено как прочитанные {0} сообщения."
 msgstr[2] "Помечено как прочитанные {0} сообщений."
 
-#: ui/app.slint:883
+#: ui/app.slint:885
 msgid "Conversation marked as unread."
 msgid_plural "{0} conversations marked as unread."
 msgstr[0] "Переписка помечена как непрочитанная."
 msgstr[1] "Помечено как непрочитанные {0} переписки."
 msgstr[2] "Помечено как непрочитанные {0} переписок."
 
-#: ui/app.slint:884
+#: ui/app.slint:886
 msgid "Message marked as unread."
 msgid_plural "{0} messages marked as unread."
 msgstr[0] "Сообщение помечено как непрочитанное."
 msgstr[1] "Помечено как непрочитанные {0} сообщения."
 msgstr[2] "Помечено как непрочитанные {0} сообщений."
 
-#: ui/app.slint:885
+#: ui/app.slint:887
 msgid "Conversation starred."
 msgid_plural "{0} conversations starred."
 msgstr[0] "Для переписки поставлена звезда."
 msgstr[1] "Поставлена звезда для {0} переписок."
 msgstr[2] "Поставлены звёзды для {0} переписок."
 
-#: ui/app.slint:886
+#: ui/app.slint:888
 msgid "Message starred."
 msgid_plural "{0} messages starred."
 msgstr[0] "Для сообщения поставлена звезда."
 msgstr[1] "Поставлена звезда для {0} сообщений."
 msgstr[2] "Поставлены звёзды для {0} сообщений."
 
-#: ui/app.slint:887
+#: ui/app.slint:889
 msgid "Conversation unstarred."
 msgid_plural "{0} conversations unstarred."
 msgstr[0] "Звезда снята с переписки."
 msgstr[1] "Снята звезда с {0} переписок."
 msgstr[2] "Сняты звёзды с {0} переписок."
 
-#: ui/app.slint:888
+#: ui/app.slint:890
 msgid "Message unstarred."
 msgid_plural "{0} messages unstarred."
 msgstr[0] "Звезда снята с сообщения."
 msgstr[1] "Снята звезда с {0} сообщений."
 msgstr[2] "Сняты звёзды с {0} сообщений."
 
-#: ui/app.slint:889
+#: ui/app.slint:891
 msgid "This can no longer be undone."
 msgstr "Это действие уже нельзя отменить."
 
-#: ui/app.slint:890
+#: ui/app.slint:892
 msgid "Could not undo: {}"
 msgstr "Не удалось отменить: {}"
 
-#: ui/app.slint:891
+#: ui/app.slint:893
 msgid "This message names no way to unsubscribe."
 msgstr "В этом сообщении не указан способ отписки."
 
-#: ui/app.slint:892
+#: ui/app.slint:894
 msgid "Could not unsubscribe: {}"
 msgstr "Не удалось отписаться: {}"
 
-#: ui/app.slint:893
+#: ui/app.slint:895
 msgid "Unsubscribed from {}."
 msgstr "Вы отписались от {}."
 
-#: ui/app.slint:894
+#: ui/app.slint:896
 msgid "Unsubscribe request sent to {}."
 msgstr "Запрос на отписку отправлен в {}."
 
-#: ui/app.slint:895
+#: ui/app.slint:897
 msgid "Blocked {}."
 msgstr "Заблокирован {}."
 
-#: ui/app.slint:896
+#: ui/app.slint:898
 msgid "Unblocked {}."
 msgstr "Разблокирован {}."
 
-#: ui/app.slint:897
+#: ui/app.slint:899
 msgid "Could not block: {}"
 msgstr "Не удалось заблокировать: {}"
 
-#: ui/app.slint:898
+#: ui/app.slint:900
 msgid "Could not unblock: {}"
 msgstr "Не удалось разблокировать: {}"
 
-#: ui/app.slint:899
+#: ui/app.slint:901
 msgid "Moved one message to the other account."
 msgid_plural "Moved {0} messages to the other account."
 msgstr[0] "Одно сообщение перемещено в другой аккаунт."
 msgstr[1] "Перемещено {0} сообщения в другой аккаунт."
 msgstr[2] "Перемещено {0} сообщений в другой аккаунт."
 
-#: ui/app.slint:900
+#: ui/app.slint:902
 msgid "Copied one message to the other account."
 msgid_plural "Copied {0} messages to the other account."
 msgstr[0] "Одно сообщение скопировано в другой аккаунт."
 msgstr[1] "Скопировано {0} сообщения в другой аккаунт."
 msgstr[2] "Скопировано {0} сообщений в другой аккаунт."
 
-#: ui/app.slint:901
+#: ui/app.slint:903
 msgid "Moved or copied one message to the other account."
 msgid_plural "Moved or copied {0} messages to the other account."
 msgstr[0] "Одно сообщение перемещено или скопировано в другой аккаунт."
 msgstr[1] "Перемещено или скопировано {0} сообщения в другой аккаунт."
 msgstr[2] "Перемещено или скопировано {0} сообщений в другой аккаунт."
 
-#: ui/app.slint:902
+#: ui/app.slint:904
 msgid "The other account had that message already."
 msgid_plural "The other account had those {0} messages already."
 msgstr[0] "В другом аккаунте это сообщение уже было."
 msgstr[1] "В другом аккаунте уже было {0} таких сообщения."
 msgstr[2] "В другом аккаунте уже было {0} таких сообщений."
 
-#: ui/app.slint:903
+#: ui/app.slint:905
 msgid "Could not move or copy one message: {1}"
 msgid_plural "Could not move or copy {0} messages: {1}"
 msgstr[0] "Не удалось переместить или скопировать одно сообщение: {1}"
 msgstr[1] "Не удалось переместить или скопировать {0} сообщения: {1}"
 msgstr[2] "Не удалось переместить или скопировать {0} сообщений: {1}"
 
-#: ui/app.slint:904
+#: ui/app.slint:906
 msgid "Could not update label: {}"
 msgstr "Не удалось обновить метку: {}"
 
-#: ui/app.slint:905
+#: ui/app.slint:907
 msgid "Could not save label: {}"
 msgstr "Не удалось сохранить метку: {}"
 
-#: ui/app.slint:906
+#: ui/app.slint:908
 msgid "Could not delete label: {}"
 msgstr "Не удалось удалить метку: {}"
 
-#: ui/app.slint:907
+#: ui/app.slint:909
 msgid "Folder created."
 msgstr "Папка создана."
 
-#: ui/app.slint:908
+#: ui/app.slint:910
 msgid "Folder renamed."
 msgstr "Папка переименована."
 
-#: ui/app.slint:909
+#: ui/app.slint:911
 msgid "Folder deleted."
 msgstr "Папка удалена."
 
-#: ui/app.slint:910
+#: ui/app.slint:912
 msgid "Could not create folder: {}"
 msgstr "Не удалось создать папку: {}"
 
-#: ui/app.slint:911
+#: ui/app.slint:913
 msgid "Could not rename folder: {}"
 msgstr "Не удалось переименовать папку: {}"
 
-#: ui/app.slint:912
+#: ui/app.slint:914
 msgid "Could not delete folder: {}"
 msgstr "Не удалось удалить папку: {}"
 
-#: ui/app.slint:913
+#: ui/app.slint:915
 msgid "Folder hidden. Show it again in Settings → Accounts."
 msgstr "Папка скрыта. Снова показать её можно в «Настройки → Учётные записи»."
 
-#: ui/app.slint:914
+#: ui/app.slint:916
 msgid "Could not hide folder: {}"
 msgstr "Не удалось скрыть папку: {}"
 
-#: ui/app.slint:915
+#: ui/app.slint:917
 msgid "Label shown."
 msgstr "Метка показана."
 
-#: ui/app.slint:916
+#: ui/app.slint:918
 msgid "Label hidden. It's under More."
 msgstr "Метка скрыта. Она находится в разделе «Ещё»."
 
-#: ui/app.slint:917
+#: ui/app.slint:919
 msgid "Could not show label: {}"
 msgstr "Не удалось показать метку: {}"
 
-#: ui/app.slint:918
+#: ui/app.slint:920
 msgid "Could not hide label: {}"
 msgstr "Не удалось скрыть метку: {}"
 
-#: ui/app.slint:919
+#: ui/app.slint:921
 msgid "Could not change the folder: {}"
 msgstr "Не удалось изменить папку: {}"
 
-#: ui/app.slint:920
+#: ui/app.slint:922
 msgid "Could not close preview: {}"
 msgstr "Не удалось закрыть предпросмотр: {}"
 
-#: ui/app.slint:921
+#: ui/app.slint:923
 msgid "Opened the system print view."
 msgstr "Открыт системный просмотр печати."
 
-#: ui/app.slint:922
+#: ui/app.slint:924
 msgid "Could not print message: {}"
 msgstr "Не удалось напечатать сообщение: {}"
 
-#: ui/app.slint:923
+#: ui/app.slint:925
 msgid "Opened the message in your browser."
 msgstr "Сообщение открыто в браузере."
 
-#: ui/app.slint:924
+#: ui/app.slint:926
 msgid "Could not open message in browser: {}"
 msgstr "Не удалось открыть сообщение в браузере: {}"
 
-#: ui/app.slint:925
+#: ui/app.slint:927
 msgid "Connect an account before replying or forwarding."
 msgstr "Подключите учётную запись перед ответом или пересылкой."
 
-#: ui/app.slint:926
+#: ui/app.slint:928
 msgid "Choose a message first."
 msgstr "Сначала выберите сообщение."
 
-#: ui/app.slint:927
+#: ui/app.slint:929
 msgid "Only drafts can be reopened for editing."
 msgstr "Только черновики можно снова открыть для редактирования."
 
-#: ui/app.slint:928
+#: ui/app.slint:930
 msgid "Could not open draft: {}"
 msgstr "Не удалось открыть черновик: {}"
 
-#: ui/app.slint:929
+#: ui/app.slint:931
 msgid "Could not open draft: invalid account identifier"
 msgstr "Не удалось открыть черновик: неверный идентификатор учётной записи"
 
-#: ui/app.slint:930
+#: ui/app.slint:932
 msgid "Connected account"
 msgstr "Подключённая учётная запись"
 
-#: ui/app.slint:931
+#: ui/app.slint:933
 msgid "Could not open composer: {}"
 msgstr "Не удалось открыть редактор письма: {}"
 
-#: ui/app.slint:932
+#: ui/app.slint:934
 msgid "Could not open the conversation's window: {}"
 msgstr "Не удалось открыть окно переписки: {}"
 
-#: ui/app.slint:933
+#: ui/app.slint:935
 msgid "Add an account to send mail."
 msgstr "Добавьте учётную запись, чтобы отправлять почту."
 
-#: ui/app.slint:934 ui/components/sidebar.slint:626
+#: ui/app.slint:936 ui/components/sidebar.slint:626
 #: ui/dialogs/move-dialog.slint:61 ui/views/mail-list-pane.slint:1145
 msgid "On this device"
 msgstr "На этом устройстве"
 
-#: ui/app.slint:935
+#: ui/app.slint:937
 msgid "Could not open composer: invalid account identifier"
 msgstr ""
 "Не удалось открыть редактор письма: неверный идентификатор учётной записи"
 
 #. Reply and forward quotation headers, written into the draft.
-#: ui/app.slint:941
+#: ui/app.slint:943
 msgid "On {}, {} wrote:"
 msgstr "{}, {} пишет:"
 
-#: ui/app.slint:942
+#: ui/app.slint:944
 msgid "{} wrote:"
 msgstr "{} пишет:"
 
-#: ui/app.slint:943 ui/components/email-composer.slint:1011
+#: ui/app.slint:945 ui/components/email-composer.slint:1011
 msgid "Forwarded message"
 msgstr "Пересылаемое сообщение"
 
-#: ui/app.slint:944
+#: ui/app.slint:946
 msgid "All profiles"
 msgstr "Все профили"
 
-#: ui/app.slint:945
+#: ui/app.slint:947
 msgid "A saved search named “{}” already exists."
 msgstr "Сохранённый поиск с именем «{}» уже есть."
 
-#: ui/app.slint:946
+#: ui/app.slint:948
 msgid "Couldn't save the search: {}"
 msgstr "Не удалось сохранить поиск: {}"
 
-#: ui/app.slint:947
+#: ui/app.slint:949
 msgctxt "forwarded message header"
 msgid "From: {}"
 msgstr "От: {}"
 
-#: ui/app.slint:948
+#: ui/app.slint:950
 msgctxt "forwarded message header"
 msgid "Date: {}"
 msgstr "Дата: {}"
 
-#: ui/app.slint:949
+#: ui/app.slint:951
 msgctxt "forwarded message header"
 msgid "Subject: {}"
 msgstr "Тема: {}"
 
-#: ui/app.slint:950
+#: ui/app.slint:952
 msgctxt "forwarded message header"
 msgid "To: {}"
 msgstr "Кому: {}"
 
-#: ui/app.slint:951
+#: ui/app.slint:953
 msgctxt "forwarded message header"
 msgid "Cc: {}"
 msgstr "Cc: {}"
 
-#: ui/app.slint:952
+#: ui/app.slint:954
 msgid "Attach files to this email"
 msgstr "Прикрепить файлы к этому письму"
 
-#: ui/app.slint:953
+#: ui/app.slint:955
 msgid "Could not add attachments: {}"
 msgstr "Не удалось добавить вложения: {}"
 
-#: ui/app.slint:954
+#: ui/app.slint:956
 msgid "Could not show the quoted message: {}"
 msgstr "Не удалось показать цитируемое сообщение: {}"
 
-#: ui/app.slint:955
+#: ui/app.slint:957
 msgid "Added 1 attachment."
 msgstr "Добавлено одно вложение."
 
-#: ui/app.slint:956
+#: ui/app.slint:958
 msgid "Added {} attachments."
 msgstr "Добавлено вложений: {}."
 
-#: ui/app.slint:957
+#: ui/app.slint:959
 msgid ""
 "Attachments added: {}. Skipped: {} (duplicate, unreadable, or over the 25 MB "
 "total limit)."
@@ -3267,69 +3271,69 @@ msgstr ""
 "Добавлено вложений: {}. Пропущено: {} (дубликаты, недоступные для чтения или "
 "превышающие общий лимит 25 МБ)."
 
-#: ui/app.slint:958
+#: ui/app.slint:960
 msgid "Attachment removed."
 msgstr "Вложение удалено."
 
-#: ui/app.slint:959
+#: ui/app.slint:961
 msgid "Insert images in this email"
 msgstr "Вставить изображения в это письмо"
 
-#: ui/app.slint:960
+#: ui/app.slint:962
 msgid "Images"
 msgstr "Изображения"
 
-#: ui/app.slint:961
+#: ui/app.slint:963
 msgid "Could not add images: {}"
 msgstr "Не удалось добавить изображения: {}"
 
-#: ui/app.slint:962
+#: ui/app.slint:964
 msgid "Attaching the message…"
 msgid_plural "Attaching {0} messages…"
 msgstr[0] "Прикрепление сообщения…"
 msgstr[1] "Прикрепление {0} сообщений…"
 msgstr[2] "Прикрепление {0} сообщений…"
 
-#: ui/app.slint:963
+#: ui/app.slint:965
 msgid "Could not attach a forwarded message: {}"
 msgstr "Не удалось прикрепить пересылаемое сообщение: {}"
 
-#: ui/app.slint:964
+#: ui/app.slint:966
 msgid "{} isn't a PNG, JPEG, GIF or WebP image."
 msgstr "{} — не изображение PNG, JPEG, GIF или WebP."
 
-#: ui/app.slint:965
+#: ui/app.slint:967
 msgid "Images and attachments can take up to 25 MB in all."
 msgstr "Изображения и вложения могут занимать в сумме до 25 МБ."
 
-#: ui/app.slint:966
+#: ui/app.slint:968
 msgid "At full size, the photos would take the message over 25 MB."
 msgstr "В полном размере фотографии превысят лимит сообщения в 25 МБ."
 
-#: ui/app.slint:967
+#: ui/app.slint:969
 msgid "Formatting and pictures removed. Undo restores them."
 msgstr "Форматирование и изображения удалены. Отмена вернёт их."
 
-#: ui/app.slint:968
+#: ui/app.slint:970
 msgid "Give the signature a name."
 msgstr "Задайте имя подписи."
 
-#: ui/app.slint:969
+#: ui/app.slint:971
 msgid "A signature can hold pictures, but not attachments."
 msgstr "Подпись может содержать изображения, но не вложения."
 
-#: ui/app.slint:970
+#: ui/app.slint:972
 msgid "Downloading the signature's pictures…"
 msgstr "Загрузка изображений подписи…"
 
-#: ui/app.slint:971
+#: ui/app.slint:973
 msgid "Couldn't download a picture for the signature."
 msgid_plural "Couldn't download {0} pictures for the signature."
 msgstr[0] "Не удалось загрузить изображение для подписи."
 msgstr[1] "Не удалось загрузить {0} изображения для подписи."
 msgstr[2] "Не удалось загрузить {0} изображений для подписи."
 
-#: ui/app.slint:972
+#: ui/app.slint:974
 msgid ""
 "The signature changed while its pictures were downloading, so nothing was "
 "added."
@@ -3337,170 +3341,170 @@ msgstr ""
 "Подпись изменилась во время загрузки её изображений, поэтому ничего не "
 "добавлено."
 
-#: ui/app.slint:973
+#: ui/app.slint:975
 msgid "Nothing in that HTML shows."
 msgstr "В этом HTML ничего не отображается."
 
-#: ui/app.slint:974
+#: ui/app.slint:976
 msgid "Choose the account this message should be sent from."
 msgstr "Выберите учётную запись, с которой нужно отправить это сообщение."
 
-#: ui/app.slint:975
+#: ui/app.slint:977
 msgid "Choose a verified sender identity for this message."
 msgstr "Выберите подтверждённые данные отправителя для этого письма."
 
-#: ui/app.slint:976
+#: ui/app.slint:978
 msgid "Connect an account before saving or sending mail."
 msgstr "Подключите учётную запись перед сохранением или отправкой почты."
 
-#: ui/app.slint:977
+#: ui/app.slint:979
 msgid "Message queued for delivery (action {})."
 msgstr "Сообщение поставлено в очередь на отправку (действие {})."
 
-#: ui/app.slint:978
+#: ui/app.slint:980
 msgid "Sending message…"
 msgstr "Отправка сообщения…"
 
-#: ui/app.slint:979
+#: ui/app.slint:981
 msgid "This message has already been sent."
 msgstr "Это сообщение уже отправлено."
 
-#: ui/app.slint:980
+#: ui/app.slint:982
 msgid "Could not take the message back: {}"
 msgstr "Не удалось вернуть сообщение: {}"
 
-#: ui/app.slint:981
+#: ui/app.slint:983
 msgid "Message sent."
 msgstr "Сообщение отправлено."
 
-#: ui/app.slint:982
+#: ui/app.slint:984
 msgid "Message was not sent: {} Your draft is preserved."
 msgstr "Сообщение не отправлено: {} Ваш черновик сохранён."
 
-#: ui/app.slint:983
+#: ui/app.slint:985
 msgid "Draft saved locally (#{})."
 msgstr "Черновик сохранён локально (#{})."
 
-#: ui/app.slint:984
+#: ui/app.slint:986
 msgid "Compose failed: {}"
 msgstr "Создание письма не удалось: {}"
 
-#: ui/app.slint:985
+#: ui/app.slint:987
 msgid "Could not open the message in its own window."
 msgstr "Не удалось открыть сообщение в отдельном окне."
 
-#: ui/app.slint:986
+#: ui/app.slint:988
 msgid ""
 "Could not open the message in its own window, so it was saved to Drafts."
 msgstr ""
 "Не удалось открыть сообщение в отдельном окне, поэтому оно сохранено в "
 "«Черновики»."
 
-#: ui/app.slint:987
+#: ui/app.slint:989
 msgid "Connect an account before managing email templates."
 msgstr "Подключите учётную запись перед управлением шаблонами писем."
 
-#: ui/app.slint:988
+#: ui/app.slint:990
 msgid "Could not load email templates: {}"
 msgstr "Не удалось загрузить шаблоны писем: {}"
 
-#: ui/app.slint:989
+#: ui/app.slint:991
 msgid "Enter a template name."
 msgstr "Введите имя шаблона."
 
-#: ui/app.slint:990
+#: ui/app.slint:992
 msgid "Add a subject or message to the template."
 msgstr "Добавьте тему или сообщение в шаблон."
 
-#: ui/app.slint:991
+#: ui/app.slint:993
 msgid "Email template saved."
 msgstr "Шаблон письма сохранён."
 
-#: ui/app.slint:992
+#: ui/app.slint:994
 msgid "Could not save email template: {}"
 msgstr "Не удалось сохранить шаблон письма: {}"
 
-#: ui/app.slint:993
+#: ui/app.slint:995
 msgid "Email template deleted."
 msgstr "Шаблон письма удалён."
 
-#: ui/app.slint:994
+#: ui/app.slint:996
 msgid "Could not delete email template: {}"
 msgstr "Не удалось удалить шаблон письма: {}"
 
-#: ui/app.slint:995
+#: ui/app.slint:997
 msgid "Email template is no longer available."
 msgstr "Шаблон письма больше недоступен."
 
-#: ui/app.slint:996
+#: ui/app.slint:998
 msgid "Email template inserted."
 msgstr "Шаблон письма вставлен."
 
-#: ui/app.slint:997 ui/components/composer-actions.slint:1005
+#: ui/app.slint:999 ui/components/composer-actions.slint:1005
 msgid "Share files by link"
 msgstr "Обмен файлами по ссылке"
 
-#: ui/app.slint:998
+#: ui/app.slint:1000
 msgid "Connect a storage service in Settings to send files by link."
 msgstr ""
 "Подключите облачную службу в настройках, чтобы отправлять файлы по ссылкам."
 
-#: ui/app.slint:999
+#: ui/app.slint:1001
 msgid "{} asks for the password {}. Pass it on another way."
 msgstr "{} запрашивает пароль {}. Передайте его другим способом."
 
-#: ui/app.slint:1000
+#: ui/app.slint:1002
 msgid "{} couldn't go up: {}"
 msgstr "{} не удалось выгрузить: {}"
 
-#: ui/app.slint:1001
+#: ui/app.slint:1003
 msgid "Uploading… {}%"
 msgstr "Выгрузка… {}%"
 
-#: ui/app.slint:1002 ui/app.slint:1035
+#: ui/app.slint:1004 ui/app.slint:1037
 msgid "{} · until {}"
 msgstr "{} · до {}"
 
-#: ui/app.slint:1003
+#: ui/app.slint:1005
 msgid "1 file shared by link"
 msgid_plural "{0} files shared by link"
 msgstr[0] "Один файл в общем доступе по ссылке"
 msgstr[1] "{0} файла в общем доступе по ссылке"
 msgstr[2] "{0} файлов в общем доступе по ссылке"
 
-#: ui/app.slint:1004
+#: ui/app.slint:1006
 msgid "available until {}"
 msgstr "доступно до {}"
 
-#: ui/app.slint:1005
+#: ui/app.slint:1007
 msgid "password protected"
 msgstr "защищено паролем"
 
-#: ui/app.slint:1006
+#: ui/app.slint:1008
 msgid "Remove {} to send the message."
 msgstr "Удалите {}, чтобы отправить сообщение."
 
-#: ui/app.slint:1007
+#: ui/app.slint:1009
 msgid "Files over the 25 MB limit go as links."
 msgstr "Файлы свыше лимита в 25 МБ отправляются как ссылки."
 
-#: ui/app.slint:1008
+#: ui/app.slint:1010
 msgid "Large files preference saved."
 msgstr "Настройка больших файлов сохранена."
 
-#: ui/app.slint:1009
+#: ui/app.slint:1011
 msgid "Could not save the large files preference: {}"
 msgstr "Не удалось сохранить настройку больших файлов: {}"
 
-#: ui/app.slint:1010
+#: ui/app.slint:1012
 msgid "Fill in {} before sending."
 msgstr "Заполните {} перед отправкой."
 
-#: ui/app.slint:1011
+#: ui/app.slint:1013
 msgid "Fill in {} or send again."
 msgstr "Заполните {} или отправьте снова."
 
-#: ui/app.slint:1012
+#: ui/app.slint:1014
 msgctxt ""
 "Comma-separated words that suggest a message has a file attached. Keep the "
 "English ones out: they always count."
@@ -3513,44 +3517,44 @@ msgstr ""
 "сопроводительное "
 "письмо, .pdf, .doc, .docx, .xls, .xlsx, .ppt, .pptx, .odt, .ods, .odp, .rtf, .zip"
 
-#: ui/app.slint:1013
+#: ui/app.slint:1015
 msgid "Email template inserted, but its usage could not be saved: {}"
 msgstr ""
 "Шаблон письма вставлен, но сведения о его использовании не сохранены: {}"
 
-#: ui/app.slint:1014
+#: ui/app.slint:1016
 msgid "Choose a supported account type and connection security."
 msgstr "Выберите поддерживаемый тип учётной записи и безопасность соединения."
 
-#: ui/app.slint:1015
+#: ui/app.slint:1017
 msgid "IMAP port must be between 1 and 65535."
 msgstr "Порт IMAP должен быть в диапазоне от 1 до 65535."
 
-#: ui/app.slint:1016
+#: ui/app.slint:1018
 msgid "POP3 port must be between 1 and 65535."
 msgstr "Порт POP3 должен быть в диапазоне от 1 до 65535."
 
-#: ui/app.slint:1017
+#: ui/app.slint:1019
 msgid "SMTP port must be between 1 and 65535."
 msgstr "Порт SMTP должен быть в диапазоне от 1 до 65535."
 
-#: ui/app.slint:1018
+#: ui/app.slint:1020
 msgid "Local mail data is unavailable. Retry startup."
 msgstr "Локальные данные почты недоступны. Повторите запуск."
 
-#: ui/app.slint:1019
+#: ui/app.slint:1021
 msgid "Discovering JMAP and checking capabilities…"
 msgstr "Обнаружение JMAP и проверка возможностей…"
 
-#: ui/app.slint:1020
+#: ui/app.slint:1022
 msgid "Certificate imported. Connect to verify the server."
 msgstr "Сертификат импортирован. Подключитесь для проверки сервера."
 
-#: ui/app.slint:1021
+#: ui/app.slint:1023
 msgid "Could not load account preferences: {}"
 msgstr "Не удалось загрузить настройки учётной записи: {}"
 
-#: ui/app.slint:1022
+#: ui/app.slint:1024
 msgid ""
 "Your edited signature was preserved. Choose No signature to keep it as "
 "message text before inserting another."
@@ -3558,27 +3562,27 @@ msgstr ""
 "Ваша изменённая подпись сохранена. Выберите «Без подписи», чтобы оставить её "
 "как текст сообщения перед вставкой другой."
 
-#: ui/app.slint:1023
+#: ui/app.slint:1025
 msgid "Certificate import failed: {}"
 msgstr "Импорт сертификата не удался: {}"
 
-#: ui/app.slint:1024
+#: ui/app.slint:1026
 msgid "Testing IMAP and SMTP connections…"
 msgstr "Проверка подключений IMAP и SMTP…"
 
-#: ui/app.slint:1025
+#: ui/app.slint:1027
 msgid "Testing POP3 and SMTP connections…"
 msgstr "Проверка подключений POP3 и SMTP…"
 
-#: ui/app.slint:1026
+#: ui/app.slint:1028
 msgid "Testing the IMAP connection…"
 msgstr "Проверка подключения IMAP…"
 
-#: ui/app.slint:1027
+#: ui/app.slint:1029
 msgid "Testing the POP3 connection…"
 msgstr "Проверка подключения POP3…"
 
-#: ui/app.slint:1032
+#: ui/app.slint:1034
 msgid ""
 "Another browser authorization is already in progress; finish it or choose "
 "Cancel."
@@ -3586,18 +3590,18 @@ msgstr ""
 "Другая авторизация в браузере уже выполняется; завершите её или выберите "
 "«Отмена»."
 
-#: ui/app.slint:1033
+#: ui/app.slint:1035
 msgid "{n} account"
 msgid_plural "{n} accounts"
 msgstr[0] "{n} аккаунт"
 msgstr[1] "{n} аккаунта"
 msgstr[2] "{n} аккаунтов"
 
-#: ui/app.slint:1034
+#: ui/app.slint:1036
 msgid "{} · from {}"
 msgstr "{} · из {}"
 
-#: ui/app.slint:1036
+#: ui/app.slint:1038
 msgid ""
 "POP3 accounts can't have automatic replies from Flectar Mail. Your "
 "provider's webmail may offer them."
@@ -3605,14 +3609,14 @@ msgstr ""
 "Для аккаунтов POP3 автоматические ответы Flectar Mail недоступны. Их может "
 "предлагать веб-почта вашего провайдера."
 
-#: ui/app.slint:1037
+#: ui/app.slint:1039
 msgid ""
 "Flectar Mail can't set a shared mailbox's automatic replies. In Outlook on "
 "the web, open the mailbox with Open another mailbox, then set them in its "
 "settings."
 msgstr ""
 
-#: ui/app.slint:1038
+#: ui/app.slint:1040
 msgid ""
 "Flectar Mail can't set this account's automatic replies yet. Your provider's "
 "webmail can."
@@ -3620,7 +3624,7 @@ msgstr ""
 "Flectar Mail пока не может настроить автоматические ответы для этого "
 "аккаунта. Это умеет веб-почта вашего провайдера."
 
-#: ui/app.slint:1039
+#: ui/app.slint:1041
 msgid ""
 "Gmail answers each sender once, and again after four days. Mailing lists and "
 "spam get no reply."
@@ -3628,20 +3632,20 @@ msgstr ""
 "Gmail отвечает каждому отправителю один раз и повторно через четыре дня. "
 "Списки рассылки и спам не получают ответа."
 
-#: ui/app.slint:1040
+#: ui/app.slint:1042
 msgid "Outlook answers each sender once while replies are on."
 msgstr ""
 "Outlook отвечает каждому отправителю один раз, пока автоматические ответы "
 "включены."
 
-#: ui/app.slint:1041
+#: ui/app.slint:1043
 msgid ""
 "Your server answers each sender once every few days, and never mailing lists."
 msgstr ""
 "Ваш сервер отвечает каждому отправителю один раз в несколько дней, а спискам "
 "рассылки не отвечает никогда."
 
-#: ui/app.slint:1042
+#: ui/app.slint:1044
 msgid ""
 "Your server answers each sender once, and again after four days. Mailing "
 "lists and spam get no reply."
@@ -3649,7 +3653,7 @@ msgstr ""
 "Ваш сервер отвечает каждому отправителю один раз и повторно через четыре "
 "дня. Списки рассылки и спам не получают ответа."
 
-#: ui/app.slint:1043
+#: ui/app.slint:1045
 msgid ""
 "Flectar Mail found no way to set automatic replies on this account's server. "
 "Your provider's webmail may offer them."
@@ -3657,206 +3661,206 @@ msgstr ""
 "Flectar Mail не нашёл способа настроить автоматические ответы на сервере "
 "этого аккаунта. Их может предлагать веб-почта вашего провайдера."
 
-#: ui/app.slint:1044
+#: ui/app.slint:1046
 msgid "Checking whether this account's server can send automatic replies…"
 msgstr ""
 "Проверка, может ли сервер этого аккаунта отправлять автоматические ответы…"
 
-#: ui/app.slint:1045
+#: ui/app.slint:1047
 msgid "Couldn't check this account's server: {}"
 msgstr "Не удалось проверить сервер этого аккаунта: {}"
 
-#: ui/app.slint:1046
+#: ui/app.slint:1048
 msgid "Outlook needs a last day with a first day."
 msgstr "Outlook требует последний день вместе с первым."
 
-#: ui/app.slint:1047
+#: ui/app.slint:1049
 msgid "Senders who aren't in your contacts get no reply."
 msgstr "Отправители, которых нет в ваших контактах, ответа не получат."
 
-#: ui/app.slint:1048
+#: ui/app.slint:1050
 msgid ""
 "Senders outside your organization who aren't in your contacts get no reply."
 msgstr ""
 "Отправители вне вашей организации, которых нет в ваших контактах, ответа не "
 "получат."
 
-#: ui/app.slint:1049
+#: ui/app.slint:1051
 msgid "Write the first day as YYYY-MM-DD."
 msgstr "Укажите первый день в формате YYYY-MM-DD."
 
-#: ui/app.slint:1050
+#: ui/app.slint:1052
 msgid "Write the last day as YYYY-MM-DD."
 msgstr "Укажите последний день в формате YYYY-MM-DD."
 
-#: ui/app.slint:1051
+#: ui/app.slint:1053
 msgid "The last day comes before the first."
 msgstr "Последний день раньше первого."
 
-#: ui/app.slint:1052
+#: ui/app.slint:1054
 msgid "Write the message to send."
 msgstr "Напишите текст сообщения."
 
-#: ui/app.slint:1053
+#: ui/app.slint:1055
 msgid "Allow Flectar Mail to change Gmail settings in your browser."
 msgstr "Разрешите Flectar Mail изменить настройки Gmail в браузере."
 
-#: ui/app.slint:1054 ui/network.slint:207
+#: ui/app.slint:1056 ui/network.slint:207
 msgid "Saved."
 msgstr "Сохранено."
 
-#: ui/app.slint:1055
+#: ui/app.slint:1057
 msgid "Could not save automatic replies: {}"
 msgstr "Не удалось сохранить автоматические ответы: {}"
 
-#: ui/app.slint:1056 ui/dialogs/settings-dialog.slint:3166
-#: ui/dialogs/settings-dialog.slint:3209 ui/views/onboarding-view.slint:191
+#: ui/app.slint:1058 ui/dialogs/settings-dialog.slint:3154
+#: ui/dialogs/settings-dialog.slint:3197 ui/views/onboarding-view.slint:191
 msgid "Add app keys in Sign-in settings to enable this provider."
 msgstr ""
 "Добавьте ключи приложения в настройках входа, чтобы включить этого "
 "провайдера."
 
-#: ui/app.slint:1057
+#: ui/app.slint:1059
 msgid ""
 "Gmail can’t sign in with Google in this copy of the app. Add it with a "
 "Google app password instead."
 msgstr ""
 
-#: ui/app.slint:1058
+#: ui/app.slint:1060
 msgid "Choose Gmail or Outlook OAuth."
 msgstr "Выберите OAuth Gmail или Outlook."
 
-#: ui/app.slint:1059
+#: ui/app.slint:1061
 msgid "Complete sign-in in your browser, or choose Cancel here."
 msgstr "Завершите вход в браузере или выберите «Отмена» здесь."
 
-#: ui/app.slint:1060
+#: ui/app.slint:1062
 msgid "Cancelling browser sign-in…"
 msgstr "Отмена входа через браузер…"
 
-#: ui/app.slint:1061
+#: ui/app.slint:1063
 msgid "Finishing browser sign-in…"
 msgstr "Завершение входа через браузер…"
 
-#: ui/app.slint:1062
+#: ui/app.slint:1064
 msgid "Could not use that browser address: {}"
 msgstr "Не удалось использовать этот адрес браузера: {}"
 
-#: ui/app.slint:1063
+#: ui/app.slint:1065
 msgid "Calendar core is unavailable."
 msgstr "Ядро календаря недоступно."
 
-#: ui/app.slint:1064
+#: ui/app.slint:1066
 msgid "Account no longer exists."
 msgstr "Учётная запись больше не существует."
 
-#: ui/app.slint:1065
+#: ui/app.slint:1067
 msgid "Authorize calendar access in your browser."
 msgstr "Авторизуйте доступ к календарю в браузере."
 
-#: ui/app.slint:1066
+#: ui/app.slint:1068
 msgid "OAuth app keys saved."
 msgstr "Ключи приложения OAuth сохранены."
 
-#: ui/app.slint:1067
+#: ui/app.slint:1069
 msgid "{} OAuth settings saved."
 msgstr "Настройки OAuth {} сохранены."
 
-#: ui/app.slint:1068
+#: ui/app.slint:1070
 msgid "OAuth settings failed: {}"
 msgstr "Настройки OAuth не удались: {}"
 
-#: ui/app.slint:1069
+#: ui/app.slint:1071
 msgid "Mail refresh failed: {}"
 msgstr "Обновление почты не удалось: {}"
 
-#: ui/app.slint:1070
+#: ui/app.slint:1072
 msgid "Mail filter failed: {}"
 msgstr "Фильтрация почты не удалась: {}"
 
-#: ui/app.slint:1071
+#: ui/app.slint:1073
 msgid "Mail pagination failed: {}"
 msgstr "Постраничная навигация по почте не удалась: {}"
 
-#: ui/app.slint:1072
+#: ui/app.slint:1074
 msgid "Could not mark message as read: {}"
 msgstr "Не удалось отметить сообщение как прочитанное: {}"
 
-#: ui/app.slint:1073 ui/views/mail-reading-pane.slint:348
+#: ui/app.slint:1075 ui/views/mail-reading-pane.slint:348
 #: ui/views/mail-reading-pane.slint:1796
 msgid "Loading message…"
 msgstr "Загрузка сообщения…"
 
-#: ui/app.slint:1167 ui/components/workspace-navigation.slint:754
+#: ui/app.slint:1169 ui/components/workspace-navigation.slint:754
 #: ui/tray.slint:23 ui/tray.slint:24 ui/tray.slint:26
 #: ui/views/onboarding-view.slint:157
 msgid "Flectar Mail"
 msgstr "Flectar Mail"
 
-#: ui/app.slint:1997 ui/app.slint:2010
+#: ui/app.slint:2003 ui/app.slint:2016
 msgid "Global Labels (local only)"
 msgstr "Глобальные метки (только локально)"
 
-#: ui/app.slint:3001
+#: ui/app.slint:3010
 msgid "Drop to start a new message"
 msgstr "Перетащите и отпустите, чтобы создать новое сообщение"
 
-#: ui/app.slint:3009 ui/components/email-composer.slint:1363
+#: ui/app.slint:3018 ui/components/email-composer.slint:1363
 msgid "Pictures go in the text, and other files are attached."
 msgstr ""
 "Изображения вставляются в текст, а остальные файлы прикладываются как "
 "вложения."
 
-#: ui/app.slint:3075
+#: ui/app.slint:3084
 msgid "Empty Trash?"
 msgstr "Очистить корзину?"
 
-#: ui/app.slint:3075 ui/reader-window.slint:157 ui/views/files-view.slint:684
+#: ui/app.slint:3084 ui/reader-window.slint:157 ui/views/files-view.slint:684
 msgid "Delete permanently?"
 msgstr "Удалить безвозвратно?"
 
-#: ui/app.slint:3079
+#: ui/app.slint:3088
 msgid ""
 "Permanently delete all messages in Trash across every connected account?"
 msgstr ""
 "Безвозвратно удалить все письма из корзины во всех подключённых учётных "
 "записях?"
 
-#: ui/app.slint:3080
+#: ui/app.slint:3089
 msgid "Permanently delete all messages in this account’s Trash?"
 msgstr "Безвозвратно удалить все письма из корзины этой учётной записи?"
 
-#: ui/app.slint:3082
+#: ui/app.slint:3091
 msgid "Permanently delete the selected conversations from Trash?"
 msgstr "Безвозвратно удалить выбранные переписки из корзины?"
 
-#: ui/app.slint:3083 ui/reader-window.slint:158
+#: ui/app.slint:3092 ui/reader-window.slint:158
 msgid "Permanently delete this conversation from Trash?"
 msgstr "Безвозвратно удалить эту переписку из корзины?"
 
-#: ui/app.slint:3084 ui/app.slint:3136 ui/components/calendar.slint:1307
+#: ui/app.slint:3093 ui/app.slint:3145 ui/components/calendar.slint:1307
 #: ui/reader-window.slint:159
 msgid "This action cannot be undone."
 msgstr "Это действие нельзя отменить."
 
-#: ui/app.slint:3085 ui/dialogs/settings-dialog.slint:2968
+#: ui/app.slint:3094 ui/dialogs/settings-dialog.slint:2956
 msgid "Empty Trash"
 msgstr "Очистить корзину"
 
-#: ui/app.slint:3085 ui/reader-window.slint:160 ui/views/files-view.slint:766
+#: ui/app.slint:3094 ui/reader-window.slint:160 ui/views/files-view.slint:766
 msgid "Delete permanently"
 msgstr "Удалить безвозвратно"
 
-#: ui/app.slint:3107
+#: ui/app.slint:3116
 msgid "Move to Trash?"
 msgstr "Переместить в корзину?"
 
-#: ui/app.slint:3110
+#: ui/app.slint:3119
 msgid "This message is scheduled to send. Moving it to Trash cancels the send."
 msgstr ""
 "Это письмо запланировано к отправке. Перемещение в корзину отменит отправку."
 
-#: ui/app.slint:3112
+#: ui/app.slint:3121
 msgid ""
 "This conversation has a scheduled message. Moving it to Trash cancels the "
 "send."
@@ -3873,7 +3877,7 @@ msgstr[2] ""
 "В этой переписке {n} запланированных писем. Перемещение в корзину отменит их "
 "отправку."
 
-#: ui/app.slint:3113
+#: ui/app.slint:3122
 msgid ""
 "The selected mail has a scheduled message. Moving it to Trash cancels the "
 "send."
@@ -3890,64 +3894,64 @@ msgstr[2] ""
 "В выбранной почте {n} запланированных писем. Перемещение в корзину отменит "
 "их отправку."
 
-#: ui/app.slint:3114
+#: ui/app.slint:3123
 msgid "Undo brings the mail back, but the send stays cancelled."
 msgid_plural "Undo brings the mail back, but the sends stay cancelled."
 msgstr[0] "Отмена вернёт письмо, но отправка останется отменённой."
 msgstr[1] "Отмена вернёт письма, но отправка останется отменённой."
 msgstr[2] "Отмена вернёт письма, но отправка останется отменённой."
 
-#: ui/app.slint:3115
+#: ui/app.slint:3124
 msgid "Move to Trash"
 msgstr "Переместить в корзину"
 
-#: ui/app.slint:3133
+#: ui/app.slint:3142
 msgid "Mark all as read?"
 msgstr "Пометить все как прочитанные?"
 
-#: ui/app.slint:3135
+#: ui/app.slint:3144
 msgid "All unread messages in {} will be marked as read."
 msgstr "Все непрочитанные сообщения в папке {} будут помечены как прочитанные."
 
-#: ui/app.slint:3137
+#: ui/app.slint:3146
 msgid "Mark all as read"
 msgstr "Пометить все как прочитанные"
 
-#: ui/app.slint:3155
+#: ui/app.slint:3164
 msgid "Run this rule on the Inbox?"
 msgstr "Применить это правило ко «Входящим»?"
 
-#: ui/app.slint:3157
+#: ui/app.slint:3166
 msgid "It matches one message there now."
 msgid_plural "It matches {n} messages there now."
 msgstr[0] "Сейчас оно совпадает там с одним сообщением."
 msgstr[1] "Сейчас оно совпадает там с {n} сообщениями."
 msgstr[2] "Сейчас оно совпадает там с {n} сообщениями."
 
-#: ui/app.slint:3159
+#: ui/app.slint:3168
 msgid "One more can only be checked once its body is downloaded."
 msgid_plural "{n} more can only be checked once their bodies are downloaded."
 msgstr[0] "Ещё одно можно проверить только после загрузки его текста."
 msgstr[1] "Ещё {n} можно проверить только после загрузки их текстов."
 msgstr[2] "Ещё {n} можно проверить только после загрузки их текстов."
 
-#: ui/app.slint:3160
+#: ui/app.slint:3169
 msgid "Undo takes it back."
 msgstr "Отмена вернёт его."
 
-#: ui/app.slint:3161
+#: ui/app.slint:3170
 msgid "Run rule"
 msgstr "Применить правило"
 
-#: ui/app.slint:3180
+#: ui/app.slint:3189
 msgid "Replace changes made elsewhere?"
 msgstr "Заменить изменения, сделанные в другом месте?"
 
-#: ui/app.slint:3181
+#: ui/app.slint:3190
 msgid "Run replies before your filters?"
 msgstr "Запускать ответы перед вашими фильтрами?"
 
-#: ui/app.slint:3184
+#: ui/app.slint:3193
 msgid ""
 "The automatic replies script Flectar Mail keeps on your server was changed "
 "outside Flectar Mail."
@@ -3955,7 +3959,7 @@ msgstr ""
 "Скрипт автоматических ответов, который Flectar Mail хранит на вашем сервере, "
 "был изменён вне Flectar Mail."
 
-#: ui/app.slint:3185
+#: ui/app.slint:3194
 msgid ""
 "Your server runs this filter script of yours. Flectar Mail would run the "
 "automatic replies first, then your script, unchanged."
@@ -3963,43 +3967,43 @@ msgstr ""
 "Ваш сервер выполняет этот ваш скрипт фильтра. Flectar Mail выполнит сначала "
 "автоматические ответы, затем ваш скрипт без изменений."
 
-#: ui/app.slint:3187
+#: ui/app.slint:3196
 msgid "Saving replaces those changes with what you set here."
 msgstr "При сохранении эти изменения будут заменены тем, что задано здесь."
 
-#: ui/app.slint:3188
+#: ui/app.slint:3197
 msgid "Your filters keep running, also once replies are off."
 msgstr "Ваши фильтры продолжат работать, в том числе после выключения ответов."
 
-#: ui/app.slint:3189
+#: ui/app.slint:3198
 msgid "Replace changes"
 msgstr "Заменить изменения"
 
-#: ui/app.slint:3189
+#: ui/app.slint:3198
 msgid "Run both"
 msgstr "Выполнять оба"
 
-#: ui/app.slint:3427
+#: ui/app.slint:3436
 msgid "Mailbox startup failed"
 msgstr "Запуск почтового ящика не удался"
 
-#: ui/app.slint:3433
+#: ui/app.slint:3442
 msgid "Flectar Mail could not open local storage"
 msgstr "Flectar Mail не смог открыть локальное хранилище"
 
-#: ui/app.slint:3446
+#: ui/app.slint:3455
 msgid "Diagnostic ID: {}"
 msgstr "Идентификатор диагностики: {}"
 
-#: ui/app.slint:3449
+#: ui/app.slint:3458
 msgid "Diagnostic ID {}"
 msgstr "Идентификатор диагностики {}"
 
-#: ui/app.slint:3454
+#: ui/app.slint:3463
 msgid "Retry"
 msgstr "Повторить"
 
-#: ui/app.slint:3462 ui/components/copyable-diagnostic.slint:43
+#: ui/app.slint:3471 ui/components/copyable-diagnostic.slint:43
 msgid "Copy diagnostics"
 msgstr "Копировать диагностику"
 
@@ -4048,7 +4052,7 @@ msgid "Paused"
 msgstr "Приостановлено"
 
 #: ui/components/account-calendars.slint:73
-#: ui/dialogs/settings-dialog.slint:3420
+#: ui/dialogs/settings-dialog.slint:3408
 msgid "Sign-in required"
 msgstr "Требуется вход"
 
@@ -4089,7 +4093,7 @@ msgid "Invitations for events you create here are sent from {}."
 msgstr "Приглашения на созданные здесь события отправляются с адреса {}."
 
 #: ui/components/account-calendars.slint:279
-#: ui/dialogs/settings-dialog.slint:4925
+#: ui/dialogs/settings-dialog.slint:4913
 msgid "Add CalDAV calendar"
 msgstr "Добавить календарь CalDAV"
 
@@ -4196,7 +4200,7 @@ msgid "Search sender addresses"
 msgstr "Поиск адресов отправителя"
 
 #: ui/components/account-mail-preferences.slint:422
-#: ui/dialogs/settings-dialog.slint:3432
+#: ui/dialogs/settings-dialog.slint:3420
 msgid "Edit"
 msgstr "Изменить"
 
@@ -4256,7 +4260,7 @@ msgstr ""
 "принял ли он последнее сообщение."
 
 #: ui/components/account-mail-preferences.slint:450
-#: ui/dialogs/settings-dialog.slint:5253 ui/shared-mailboxes.slint:119
+#: ui/dialogs/settings-dialog.slint:5241 ui/shared-mailboxes.slint:119
 #: ui/views/onboarding-view.slint:349
 msgid "Email address"
 msgstr "Адрес электронной почты"
@@ -4296,8 +4300,8 @@ msgstr "Добавить адрес отправителя"
 #: ui/components/account-mail-preferences.slint:465
 #: ui/components/rule-editor.slint:520 ui/device-sync.slint:1168
 #: ui/device-sync.slint:1419 ui/dialogs/block-sender-dialog.slint:120
-#: ui/dialogs/import-dialog.slint:317 ui/dialogs/settings-dialog.slint:5001
-#: ui/dialogs/settings-dialog.slint:5342 ui/dialogs/settings-dialog.slint:5675
+#: ui/dialogs/import-dialog.slint:317 ui/dialogs/settings-dialog.slint:4989
+#: ui/dialogs/settings-dialog.slint:5330 ui/dialogs/settings-dialog.slint:5663
 #: ui/link-services.slint:132 ui/network.slint:434
 #: ui/shared-mailboxes.slint:163 ui/views/files-view.slint:571
 #: ui/views/mail-reading-pane.slint:2732
@@ -4617,7 +4621,7 @@ msgstr "Экспортировать расшифрованное сообщен
 #: ui/components/rule-editor.slint:348 ui/device-sync.slint:1419
 #: ui/dialogs/import-dialog.slint:317
 #: ui/dialogs/rendering-info-dialog.slint:171
-#: ui/dialogs/settings-dialog.slint:5082 ui/dialogs/settings-dialog.slint:5428
+#: ui/dialogs/settings-dialog.slint:5070 ui/dialogs/settings-dialog.slint:5416
 #: ui/dialogs/when-dialog.slint:200 ui/folder-visibility.slint:137
 #: ui/views/files-view.slint:604 ui/views/files-view.slint:801
 #: ui/window-chrome.slint:201
@@ -4884,7 +4888,7 @@ msgid "Show calendars"
 msgstr "Показать календари"
 
 #: ui/components/calendar-agenda.slint:70 ui/components/theme-editor.slint:782
-#: ui/dialogs/settings-dialog.slint:2485
+#: ui/dialogs/settings-dialog.slint:2473
 msgid "Reset"
 msgstr "Сбросить"
 
@@ -5672,12 +5676,12 @@ msgstr "О чём это письмо?"
 msgid "Confirm"
 msgstr "Подтвердить"
 
-#: ui/components/controls.slint:151 ui/dialogs/settings-dialog.slint:1742
+#: ui/components/controls.slint:151 ui/dialogs/settings-dialog.slint:1730
 msgid "On"
 msgstr "Вкл."
 
-#: ui/components/controls.slint:151 ui/dialogs/settings-dialog.slint:862
-#: ui/dialogs/settings-dialog.slint:1742
+#: ui/components/controls.slint:151 ui/dialogs/settings-dialog.slint:867
+#: ui/dialogs/settings-dialog.slint:1730
 msgid "Off"
 msgstr "Выкл."
 
@@ -6772,11 +6776,11 @@ msgstr "всем этим условиям"
 msgid "any of these conditions"
 msgstr "любому из этих условий"
 
-#: ui/components/rule-editor.slint:335 ui/dialogs/settings-dialog.slint:2833
+#: ui/components/rule-editor.slint:335 ui/dialogs/settings-dialog.slint:2821
 msgid "New rule"
 msgstr "Новое правило"
 
-#: ui/components/rule-editor.slint:335 ui/dialogs/settings-dialog.slint:5515
+#: ui/components/rule-editor.slint:335 ui/dialogs/settings-dialog.slint:5503
 msgid "Edit rule"
 msgstr "Изменить правило"
 
@@ -7122,7 +7126,7 @@ msgid "Checking for new mail…"
 msgstr "Проверка новой почты…"
 
 #: ui/components/sidebar-controls.slint:579
-#: ui/dialogs/settings-dialog.slint:3589 ui/views/mail-list-pane.slint:885
+#: ui/dialogs/settings-dialog.slint:3577 ui/views/mail-list-pane.slint:885
 msgid "Check for new mail"
 msgstr "Проверять новую почту"
 
@@ -7136,7 +7140,7 @@ msgstr "Добавить адрес"
 msgid "New version available"
 msgstr "Доступна новая версия"
 
-#: ui/components/sidebar.slint:79 ui/dialogs/settings-dialog.slint:4573
+#: ui/components/sidebar.slint:79 ui/dialogs/settings-dialog.slint:4561
 msgid "Version {}"
 msgstr "Версия {}"
 
@@ -7250,12 +7254,12 @@ msgstr[2] "{n} вкладок открыто"
 msgid "Files"
 msgstr "Файлы"
 
-#: ui/components/tab-overview.slint:70 ui/dialogs/settings-dialog.slint:2509
-#: ui/dialogs/settings-dialog.slint:3870 ui/dialogs/settings-dialog.slint:4853
+#: ui/components/tab-overview.slint:70 ui/dialogs/settings-dialog.slint:2497
+#: ui/dialogs/settings-dialog.slint:3858 ui/dialogs/settings-dialog.slint:4841
 msgid "Contacts"
 msgstr "Контакты"
 
-#: ui/components/tab-overview.slint:72 ui/dialogs/settings-dialog.slint:4307
+#: ui/components/tab-overview.slint:72 ui/dialogs/settings-dialog.slint:4295
 msgid "Mail"
 msgstr "Почта"
 
@@ -7264,7 +7268,7 @@ msgid "Close tab"
 msgstr "Закрыть вкладку"
 
 #: ui/components/tab-overview.slint:200 ui/components/tab-overview.slint:224
-#: ui/dialogs/settings-dialog.slint:4335
+#: ui/dialogs/settings-dialog.slint:4323
 msgid "Tabs"
 msgstr "Вкладки"
 
@@ -7347,7 +7351,7 @@ msgstr "Тема"
 msgid "Color scheme"
 msgstr "Цветовая схема"
 
-#: ui/components/theme-editor.slint:610 ui/dialogs/settings-dialog.slint:1742
+#: ui/components/theme-editor.slint:610 ui/dialogs/settings-dialog.slint:1730
 msgid "System"
 msgstr "Системная"
 
@@ -7360,7 +7364,7 @@ msgid "Palette"
 msgstr "Палитра"
 
 #: ui/components/theme-editor.slint:621 ui/components/theme-editor.slint:633
-#: ui/dialogs/settings-dialog.slint:1773
+#: ui/dialogs/settings-dialog.slint:1761
 msgid "Default"
 msgstr "По умолчанию"
 
@@ -7462,7 +7466,7 @@ msgstr "Закрыть другие вкладки"
 msgid "Close tabs to the right"
 msgstr "Закрыть вкладки справа"
 
-#: ui/components/zoom-controls.slint:20 ui/dialogs/settings-dialog.slint:4331
+#: ui/components/zoom-controls.slint:20 ui/dialogs/settings-dialog.slint:4319
 msgid "Zoom out"
 msgstr "Уменьшить"
 
@@ -7474,7 +7478,7 @@ msgstr "Сбросить масштаб ({}%)"
 msgid "Zoom percentage"
 msgstr "Процент масштаба"
 
-#: ui/components/zoom-controls.slint:39 ui/dialogs/settings-dialog.slint:4330
+#: ui/components/zoom-controls.slint:39 ui/dialogs/settings-dialog.slint:4318
 msgid "Zoom in"
 msgstr "Увеличить"
 
@@ -7487,7 +7491,7 @@ msgstr "По ширине"
 msgid "Scan the QR code your other device shows."
 msgstr "Отсканируйте QR-код, который показывает другое устройство."
 
-#: ui/device-sync.slint:186 ui/dialogs/settings-dialog.slint:5863
+#: ui/device-sync.slint:186 ui/dialogs/settings-dialog.slint:5851
 msgid "Unnamed device"
 msgstr "Безымянное устройство"
 
@@ -7503,7 +7507,7 @@ msgstr "Ежемесячно"
 msgid "Yearly"
 msgstr "Ежегодно"
 
-#: ui/device-sync.slint:379 ui/dialogs/settings-dialog.slint:4462
+#: ui/device-sync.slint:379 ui/dialogs/settings-dialog.slint:4450
 msgid "Flectar Mail Sync"
 msgstr "Flectar Mail Sync"
 
@@ -7511,7 +7515,7 @@ msgstr "Flectar Mail Sync"
 msgid "All your devices, one subscription"
 msgstr "Все ваши устройства — одна подписка"
 
-#: ui/device-sync.slint:416 ui/dialogs/settings-dialog.slint:4466
+#: ui/device-sync.slint:416 ui/dialogs/settings-dialog.slint:4454
 msgid "Scheduled emails go out from any of your devices"
 msgstr "Запланированные письма уходят с любого из ваших устройств"
 
@@ -7524,7 +7528,7 @@ msgstr ""
 msgid "Accounts, sign-ins, signatures, profiles and preferences"
 msgstr "Аккаунты, данные для входа, подписи, профили и настройки"
 
-#: ui/device-sync.slint:419 ui/dialogs/settings-dialog.slint:4469
+#: ui/device-sync.slint:419 ui/dialogs/settings-dialog.slint:4457
 msgid "End-to-end encrypted: not even Flectar Mail can read it"
 msgstr "Сквозное шифрование: даже Flectar Mail не может это прочитать"
 
@@ -7585,7 +7589,7 @@ msgid "{} a year"
 msgstr "{} в год"
 
 #: ui/device-sync.slint:617 ui/dialogs/settings-dialog.slint:101
-#: ui/dialogs/settings-dialog.slint:4775 ui/folder-visibility.slint:186
+#: ui/dialogs/settings-dialog.slint:4763 ui/folder-visibility.slint:186
 msgid "Sync"
 msgstr "Синхронизация"
 
@@ -7773,7 +7777,7 @@ msgstr "Изменения, сделанные здесь, ждут отправ
 msgid "Syncing with {}"
 msgstr "Синхронизация с {}"
 
-#: ui/device-sync.slint:738 ui/dialogs/settings-dialog.slint:2365
+#: ui/device-sync.slint:738 ui/dialogs/settings-dialog.slint:2353
 msgid "Syncing…"
 msgstr "Синхронизация…"
 
@@ -7789,7 +7793,7 @@ msgstr "Последняя синхронизация в {}."
 msgid "Last synced on {}."
 msgstr "Последняя синхронизация {}."
 
-#: ui/device-sync.slint:751 ui/dialogs/settings-dialog.slint:2365
+#: ui/device-sync.slint:751 ui/dialogs/settings-dialog.slint:2353
 msgid "Sync now"
 msgstr "Синхронизировать сейчас"
 
@@ -7871,7 +7875,7 @@ msgstr "Включите продление снова или посмотрит
 msgid "Change your plan or payment method, see invoices, or cancel."
 msgstr "Измените тариф или способ оплаты, посмотрите счета или отмените."
 
-#: ui/device-sync.slint:808 ui/dialogs/settings-dialog.slint:3891
+#: ui/device-sync.slint:808 ui/dialogs/settings-dialog.slint:3879
 #: ui/views/files-view.slint:603
 msgid "Manage"
 msgstr "Управлять"
@@ -7880,7 +7884,7 @@ msgstr "Управлять"
 msgid "Devices"
 msgstr "Устройства"
 
-#: ui/device-sync.slint:820 ui/dialogs/settings-dialog.slint:5864
+#: ui/device-sync.slint:820 ui/dialogs/settings-dialog.slint:5852
 msgid "Removing a device stops it from reading anything new."
 msgstr "Удаление устройства лишает его доступа ко всему новому."
 
@@ -7964,7 +7968,7 @@ msgstr ""
 "удалении с сервера также удаляется зашифрованная копия; каждое устройство "
 "сохраняет свою."
 
-#: ui/device-sync.slint:946 ui/dialogs/settings-dialog.slint:4095
+#: ui/device-sync.slint:946 ui/dialogs/settings-dialog.slint:4083
 msgid "Delete…"
 msgstr "Удалить…"
 
@@ -8106,7 +8110,7 @@ msgstr "Устройство добавлено"
 
 #. Connecting once this device has scanned the other one's code.
 #: ui/device-sync.slint:1295 ui/device-sync.slint:1497
-#: ui/dialogs/settings-dialog.slint:5155 ui/views/onboarding-view.slint:501
+#: ui/dialogs/settings-dialog.slint:5143 ui/views/onboarding-view.slint:501
 msgid "Connecting…"
 msgstr "Подключение…"
 
@@ -8264,13 +8268,13 @@ msgstr ""
 "добавленные на других устройствах, попросят вас один раз войти."
 
 #: ui/device-sync.slint:1546 ui/device-sync.slint:1554
-#: ui/dialogs/settings-dialog.slint:3926 ui/dialogs/settings-dialog.slint:5155
+#: ui/dialogs/settings-dialog.slint:3914 ui/dialogs/settings-dialog.slint:5143
 #: ui/link-services.slint:225
 msgid "Connect"
 msgstr "Подключить"
 
 #: ui/dialogs/attachment-preview-dialog.slint:39
-#: ui/dialogs/settings-dialog.slint:4635 ui/views/files-view.slint:601
+#: ui/dialogs/settings-dialog.slint:4623 ui/views/files-view.slint:601
 msgid "Download"
 msgstr "Скачать"
 
@@ -8608,7 +8612,7 @@ msgid "Importing…"
 msgstr "Импорт…"
 
 #: ui/dialogs/contact-import-dialog.slint:170
-#: ui/dialogs/settings-dialog.slint:4123
+#: ui/dialogs/settings-dialog.slint:4111
 msgid "Import"
 msgstr "Импорт"
 
@@ -8825,11 +8829,11 @@ msgid "This account syncs with {} instead of downloading mail with POP3."
 msgstr ""
 "Эта учётная запись синхронизируется с {}, а не загружает почту по POP3."
 
-#: ui/dialogs/import-dialog.slint:156 ui/dialogs/settings-dialog.slint:3705
+#: ui/dialogs/import-dialog.slint:156 ui/dialogs/settings-dialog.slint:3693
 msgid "Mail is removed from the server once it's on this device."
 msgstr "Почта удаляется с сервера, как только она есть на этом устройстве."
 
-#: ui/dialogs/import-dialog.slint:157 ui/dialogs/settings-dialog.slint:3704
+#: ui/dialogs/import-dialog.slint:157 ui/dialogs/settings-dialog.slint:3692
 msgid "Mail you delete here is removed from the server too."
 msgstr "Почта, удалённая здесь, удаляется и с сервера."
 
@@ -9024,7 +9028,7 @@ msgstr "Остановить"
 msgid "Continue in background"
 msgstr "Продолжить в фоне"
 
-#: ui/dialogs/import-dialog.slint:338 ui/dialogs/settings-dialog.slint:2444
+#: ui/dialogs/import-dialog.slint:338 ui/dialogs/settings-dialog.slint:2432
 msgid "Choose folder…"
 msgstr "Выбрать папку…"
 
@@ -9303,7 +9307,7 @@ msgstr "Переместить в"
 msgid "Search folders"
 msgstr "Поиск папок"
 
-#: ui/dialogs/move-dialog.slint:256 ui/dialogs/settings-dialog.slint:3749
+#: ui/dialogs/move-dialog.slint:256 ui/dialogs/settings-dialog.slint:3737
 #: ui/folder-visibility.slint:200
 msgid "Folders"
 msgstr "Папки"
@@ -9671,246 +9675,222 @@ msgstr "Настроить"
 msgid "Learn more"
 msgstr "Подробнее"
 
-#: ui/dialogs/settings-dialog.slint:813
+#: ui/dialogs/settings-dialog.slint:818
 msgctxt "list density"
 msgid "Comfortable"
 msgstr "Просторный"
 
-#: ui/dialogs/settings-dialog.slint:814
+#: ui/dialogs/settings-dialog.slint:819
 msgctxt "list density"
 msgid "Compact"
 msgstr "Компактный"
 
-#: ui/dialogs/settings-dialog.slint:817
+#: ui/dialogs/settings-dialog.slint:822
 msgctxt "message preview"
 msgid "None"
 msgstr "Нет"
 
-#: ui/dialogs/settings-dialog.slint:818
+#: ui/dialogs/settings-dialog.slint:823
 msgctxt "message preview"
 msgid "1 line"
 msgstr "1 строка"
 
-#: ui/dialogs/settings-dialog.slint:819
+#: ui/dialogs/settings-dialog.slint:824
 msgctxt "message preview"
 msgid "2 lines"
 msgstr "2 строки"
 
-#: ui/dialogs/settings-dialog.slint:820
+#: ui/dialogs/settings-dialog.slint:825
 msgctxt "message preview"
 msgid "3 lines"
 msgstr "3 строки"
 
-#: ui/dialogs/settings-dialog.slint:824 ui/dialogs/settings-dialog.slint:835
+#: ui/dialogs/settings-dialog.slint:829 ui/dialogs/settings-dialog.slint:840
 msgid "Never"
 msgstr "Никогда"
 
-#: ui/dialogs/settings-dialog.slint:825
+#: ui/dialogs/settings-dialog.slint:830
 msgid "After 7 days"
 msgstr "Через 7 дней"
 
-#: ui/dialogs/settings-dialog.slint:826
+#: ui/dialogs/settings-dialog.slint:831
 msgid "After 14 days"
 msgstr "Через 14 дней"
 
-#: ui/dialogs/settings-dialog.slint:827
+#: ui/dialogs/settings-dialog.slint:832
 msgid "After 30 days"
 msgstr "Через 30 дней"
 
-#: ui/dialogs/settings-dialog.slint:828
+#: ui/dialogs/settings-dialog.slint:833
 msgid "After 60 days"
 msgstr "Через 60 дней"
 
-#: ui/dialogs/settings-dialog.slint:829
+#: ui/dialogs/settings-dialog.slint:834
 msgid "After 90 days"
 msgstr "Через 90 дней"
 
-#: ui/dialogs/settings-dialog.slint:832
+#: ui/dialogs/settings-dialog.slint:837
 msgid "Immediately"
 msgstr "Сразу"
 
-#: ui/dialogs/settings-dialog.slint:833
+#: ui/dialogs/settings-dialog.slint:838
 msgid "After 2 seconds"
 msgstr "Через 2 секунды"
 
-#: ui/dialogs/settings-dialog.slint:834
+#: ui/dialogs/settings-dialog.slint:839
 msgid "After 5 seconds"
 msgstr "Через 5 секунд"
 
-#: ui/dialogs/settings-dialog.slint:842
+#: ui/dialogs/settings-dialog.slint:847
 msgctxt "message view"
 msgid "Original"
 msgstr "Исходный вид"
 
-#: ui/dialogs/settings-dialog.slint:843 ui/views/mail-reading-pane.slint:1746
+#: ui/dialogs/settings-dialog.slint:848 ui/views/mail-reading-pane.slint:1746
 msgid "Reader mode"
 msgstr "Режим чтения"
 
-#: ui/dialogs/settings-dialog.slint:850
+#: ui/dialogs/settings-dialog.slint:855
 msgid "Never send"
 msgstr "Никогда не отправлять"
 
-#: ui/dialogs/settings-dialog.slint:851
+#: ui/dialogs/settings-dialog.slint:856
 msgid "Ask each time"
 msgstr "Спрашивать каждый раз"
 
-#: ui/dialogs/settings-dialog.slint:852
+#: ui/dialogs/settings-dialog.slint:857
 msgid "Always send"
 msgstr "Всегда отправлять"
 
-#: ui/dialogs/settings-dialog.slint:857 ui/dialogs/settings-dialog.slint:914
+#: ui/dialogs/settings-dialog.slint:862 ui/dialogs/settings-dialog.slint:919
 msgid "Every minute"
 msgstr "Каждую минуту"
 
-#: ui/dialogs/settings-dialog.slint:858 ui/dialogs/settings-dialog.slint:915
+#: ui/dialogs/settings-dialog.slint:863 ui/dialogs/settings-dialog.slint:920
 msgid "Every 5 minutes"
 msgstr "Каждые 5 минут"
 
-#: ui/dialogs/settings-dialog.slint:859 ui/dialogs/settings-dialog.slint:916
+#: ui/dialogs/settings-dialog.slint:864 ui/dialogs/settings-dialog.slint:921
 msgid "Every 15 minutes"
 msgstr "Каждые 15 минут"
 
-#: ui/dialogs/settings-dialog.slint:863
+#: ui/dialogs/settings-dialog.slint:868
 msgid "5 seconds"
 msgstr "5 секунд"
 
-#: ui/dialogs/settings-dialog.slint:864
+#: ui/dialogs/settings-dialog.slint:869
 msgid "10 seconds"
 msgstr "10 секунд"
 
-#: ui/dialogs/settings-dialog.slint:865
+#: ui/dialogs/settings-dialog.slint:870
 msgid "20 seconds"
 msgstr "20 секунд"
 
-#: ui/dialogs/settings-dialog.slint:866 ui/dialogs/settings-dialog.slint:907
+#: ui/dialogs/settings-dialog.slint:871 ui/dialogs/settings-dialog.slint:912
 msgid "30 seconds"
 msgstr "30 секунд"
 
-#: ui/dialogs/settings-dialog.slint:890
+#: ui/dialogs/settings-dialog.slint:895
 msgid "Important mail"
 msgstr "Важная почта"
 
-#: ui/dialogs/settings-dialog.slint:891
+#: ui/dialogs/settings-dialog.slint:896
 msgid "All new mail"
 msgstr "Вся новая почта"
 
-#: ui/dialogs/settings-dialog.slint:894
+#: ui/dialogs/settings-dialog.slint:899
 msgid "1 month"
 msgstr "1 месяц"
 
-#: ui/dialogs/settings-dialog.slint:895
+#: ui/dialogs/settings-dialog.slint:900
 msgid "3 months"
 msgstr "3 месяца"
 
-#: ui/dialogs/settings-dialog.slint:896
+#: ui/dialogs/settings-dialog.slint:901
 msgid "6 months · Recommended"
 msgstr "6 месяцев · Рекомендуется"
 
-#: ui/dialogs/settings-dialog.slint:897
+#: ui/dialogs/settings-dialog.slint:902
 msgid "1 year"
 msgstr "1 год"
 
-#: ui/dialogs/settings-dialog.slint:898 ui/views/mail-list-pane.slint:869
+#: ui/dialogs/settings-dialog.slint:903 ui/views/mail-list-pane.slint:869
 msgid "All mail"
 msgstr "Вся почта"
 
-#: ui/dialogs/settings-dialog.slint:902
+#: ui/dialogs/settings-dialog.slint:907
 msgid "Headers only"
 msgstr "Только заголовки"
 
-#: ui/dialogs/settings-dialog.slint:903 ui/translation.slint:432
+#: ui/dialogs/settings-dialog.slint:908 ui/translation.slint:432
 msgid "Messages"
 msgstr "Сообщения"
 
-#: ui/dialogs/settings-dialog.slint:904
+#: ui/dialogs/settings-dialog.slint:909
 msgid "Messages and attachments"
 msgstr "Сообщения и вложения"
 
-#: ui/dialogs/settings-dialog.slint:908
+#: ui/dialogs/settings-dialog.slint:913
 msgid "1 minute"
 msgstr "1 минута"
 
-#: ui/dialogs/settings-dialog.slint:909
+#: ui/dialogs/settings-dialog.slint:914
 msgid "2 minutes"
 msgstr "2 минуты"
 
-#: ui/dialogs/settings-dialog.slint:910
+#: ui/dialogs/settings-dialog.slint:915
 msgid "5 minutes"
 msgstr "5 минут"
 
-#: ui/dialogs/settings-dialog.slint:913
+#: ui/dialogs/settings-dialog.slint:918
 msgid "Same as all accounts"
 msgstr "Как у всех аккаунтов"
 
-#: ui/dialogs/settings-dialog.slint:917
+#: ui/dialogs/settings-dialog.slint:922
 msgid "Every 30 minutes"
 msgstr "Каждые 30 минут"
 
-#: ui/dialogs/settings-dialog.slint:918
+#: ui/dialogs/settings-dialog.slint:923
 msgid "Every hour"
 msgstr "Каждый час"
 
-#: ui/dialogs/settings-dialog.slint:919
+#: ui/dialogs/settings-dialog.slint:924
 msgid "Only when I ask"
 msgstr "Только по запросу"
 
-#: ui/dialogs/settings-dialog.slint:923
+#: ui/dialogs/settings-dialog.slint:928
 msgid "Until deleted here"
 msgstr "До удаления здесь"
 
-#: ui/dialogs/settings-dialog.slint:924 ui/link-services.slint:251
+#: ui/dialogs/settings-dialog.slint:929 ui/link-services.slint:251
 msgid "7 days"
 msgstr "7 дней"
 
-#: ui/dialogs/settings-dialog.slint:925 ui/link-services.slint:251
+#: ui/dialogs/settings-dialog.slint:930 ui/link-services.slint:251
 msgid "14 days"
 msgstr "14 дней"
 
-#: ui/dialogs/settings-dialog.slint:926 ui/link-services.slint:251
+#: ui/dialogs/settings-dialog.slint:931 ui/link-services.slint:251
 msgid "30 days"
 msgstr "30 дней"
 
-#: ui/dialogs/settings-dialog.slint:927
+#: ui/dialogs/settings-dialog.slint:932
 msgid "Until downloaded"
 msgstr "До загрузки"
 
-#: ui/dialogs/settings-dialog.slint:930
-msgid "System language"
-msgstr "Системный язык"
-
-#: ui/dialogs/settings-dialog.slint:931
-msgid "English"
-msgstr "Английский"
-
-#: ui/dialogs/settings-dialog.slint:932
-msgid "Spanish"
-msgstr "Испанский"
-
-#: ui/dialogs/settings-dialog.slint:933
-msgid "Turkish"
-msgstr "Турецкий"
-
-#: ui/dialogs/settings-dialog.slint:934
-msgid "Simplified Chinese"
-msgstr "Китайский (упрощённый)"
-
-#: ui/dialogs/settings-dialog.slint:935
-msgid "Russian"
-msgstr "Русский"
-
-#: ui/dialogs/settings-dialog.slint:939
+#: ui/dialogs/settings-dialog.slint:936
 msgid "12-hour"
 msgstr "12-часовой"
 
-#: ui/dialogs/settings-dialog.slint:940
+#: ui/dialogs/settings-dialog.slint:937
 msgid "24-hour"
 msgstr "24-часовой"
 
-#: ui/dialogs/settings-dialog.slint:953
+#: ui/dialogs/settings-dialog.slint:950
 msgid "Notifications from Flectar Mail are turned off in your system settings."
 msgstr "Уведомления Flectar Mail отключены в настройках системы."
 
-#: ui/dialogs/settings-dialog.slint:955
+#: ui/dialogs/settings-dialog.slint:952
 msgid ""
 "macOS doesn't allow notifications from Flectar Mail where it is now. Move it "
 "to the Applications folder, then open it again."
@@ -9918,7 +9898,7 @@ msgstr ""
 "macOS не разрешает уведомления от Flectar Mail в его текущем расположении. "
 "Переместите его в папку «Программы» и откройте снова."
 
-#: ui/dialogs/settings-dialog.slint:956
+#: ui/dialogs/settings-dialog.slint:953
 msgid ""
 "This system has no notification service running, so notifications can't be "
 "shown."
@@ -9926,35 +9906,35 @@ msgstr ""
 "В этой системе не запущена служба уведомлений, поэтому показать уведомления "
 "нельзя."
 
-#: ui/dialogs/settings-dialog.slint:962
+#: ui/dialogs/settings-dialog.slint:959
 msgid "Desktop notifications"
 msgstr "Уведомления на рабочем столе"
 
-#: ui/dialogs/settings-dialog.slint:962
+#: ui/dialogs/settings-dialog.slint:959
 msgid "New mail notifications"
 msgstr "Уведомления о новой почте"
 
-#: ui/dialogs/settings-dialog.slint:967
+#: ui/dialogs/settings-dialog.slint:964
 msgid "Flectar Mail {} is out."
 msgstr "Вышла версия Flectar Mail {}."
 
-#: ui/dialogs/settings-dialog.slint:968
+#: ui/dialogs/settings-dialog.slint:965
 msgid "Checking for a new version…"
 msgstr "Проверка новой версии…"
 
-#: ui/dialogs/settings-dialog.slint:969
+#: ui/dialogs/settings-dialog.slint:966
 msgid "GitHub couldn't be reached. Flectar Mail tries again later."
 msgstr "Не удалось связаться с GitHub. Flectar Mail повторит попытку позже."
 
-#: ui/dialogs/settings-dialog.slint:970
+#: ui/dialogs/settings-dialog.slint:967
 msgid "Flectar Mail is up to date."
 msgstr "Flectar Mail обновлён."
 
-#: ui/dialogs/settings-dialog.slint:971
+#: ui/dialogs/settings-dialog.slint:968
 msgid "Flectar Mail checks soon after it starts."
 msgstr "Flectar Mail проверяет вскоре после запуска."
 
-#: ui/dialogs/settings-dialog.slint:976
+#: ui/dialogs/settings-dialog.slint:973
 msgid ""
 "Android restricts Flectar Mail in the background, so new mail shows up only "
 "while the app is open."
@@ -9962,7 +9942,7 @@ msgstr ""
 "Android ограничивает Flectar Mail в фоне, поэтому новая почта появляется, "
 "только пока приложение открыто."
 
-#: ui/dialogs/settings-dialog.slint:978
+#: ui/dialogs/settings-dialog.slint:975
 msgid ""
 "Battery Saver pauses checking for new mail while Flectar Mail is in the "
 "background."
@@ -9970,7 +9950,7 @@ msgstr ""
 "Режим энергосбережения приостанавливает проверку новой почты, пока Flectar "
 "Mail работает в фоне."
 
-#: ui/dialogs/settings-dialog.slint:979
+#: ui/dialogs/settings-dialog.slint:976
 msgid ""
 "Flectar Mail checks for new mail about every 15 minutes in the background, "
 "and less often while your phone is idle."
@@ -9978,7 +9958,7 @@ msgstr ""
 "В фоне Flectar Mail проверяет новую почту примерно каждые 15 минут, а реже — "
 "когда телефон неактивен."
 
-#: ui/dialogs/settings-dialog.slint:981
+#: ui/dialogs/settings-dialog.slint:978
 msgid ""
 "Background App Refresh is off for Flectar Mail, so new mail shows up only "
 "while the app is open."
@@ -9986,7 +9966,7 @@ msgstr ""
 "Фоновое обновление отключено для Flectar Mail, поэтому новая почта "
 "появляется, только пока приложение открыто."
 
-#: ui/dialogs/settings-dialog.slint:983
+#: ui/dialogs/settings-dialog.slint:980
 msgid ""
 "Low Power Mode pauses checking for new mail while Flectar Mail is in the "
 "background."
@@ -9994,7 +9974,7 @@ msgstr ""
 "Режим энергосбережения приостанавливает проверку новой почты, пока Flectar "
 "Mail работает в фоне."
 
-#: ui/dialogs/settings-dialog.slint:984
+#: ui/dialogs/settings-dialog.slint:981
 msgid ""
 "iOS decides how often Flectar Mail checks for new mail in the background, so "
 "notifications can arrive late."
@@ -10002,7 +9982,7 @@ msgstr ""
 "iOS сама решает, как часто Flectar Mail проверяет новую почту в фоне, "
 "поэтому уведомления могут приходить с опозданием."
 
-#: ui/dialogs/settings-dialog.slint:1020
+#: ui/dialogs/settings-dialog.slint:1012
 msgid ""
 "general theme appearance palette app icon dock taskbar launcher language "
 "time clock 12-hour 24-hour workspace layout window frameless title bar "
@@ -10019,11 +9999,11 @@ msgstr ""
 "вкладки переписки цепочки уменьшение анимации специальные возможности размер "
 "текста шрифт"
 
-#: ui/dialogs/settings-dialog.slint:1020
+#: ui/dialogs/settings-dialog.slint:1012
 msgid "sending undo send delay take back"
 msgstr "отправка отмена отправки задержка вернуть"
 
-#: ui/dialogs/settings-dialog.slint:1020
+#: ui/dialogs/settings-dialog.slint:1012
 msgid ""
 "large files share by link cloud storage nextcloud owncloud google drive "
 "onedrive expiry password"
@@ -10031,40 +10011,40 @@ msgstr ""
 "большие файлы обмен по ссылке облачное хранилище nextcloud owncloud google "
 "drive onedrive срок действия пароль"
 
-#: ui/dialogs/settings-dialog.slint:1021
+#: ui/dialogs/settings-dialog.slint:1013
 msgid "spelling spell check dictionary misspelled words"
 msgstr "орфография проверка орфографии словарь слова с ошибками"
 
-#: ui/dialogs/settings-dialog.slint:1022
+#: ui/dialogs/settings-dialog.slint:1014
 msgid "writing default text style font typeface text size"
 msgstr "написание стиль текста по умолчанию шрифт гарнитура размер текста"
 
-#: ui/dialogs/settings-dialog.slint:1023
+#: ui/dialogs/settings-dialog.slint:1015
 msgid "send new messages from account sender address"
 msgstr "отправлять новые сообщения от учётная запись отправитель адрес"
 
-#: ui/dialogs/settings-dialog.slint:1024
+#: ui/dialogs/settings-dialog.slint:1016
 msgid "message list density compact comfortable rows preview lines"
 msgstr ""
 "плотность списка сообщений компактный просторный строки предпросмотр строки"
 
-#: ui/dialogs/settings-dialog.slint:1025
+#: ui/dialogs/settings-dialog.slint:1017
 msgid ""
 "sidebar mailboxes show hide more if not empty starred snoozed sent scheduled "
 "archive spam junk trash drafts"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:1026
+#: ui/dialogs/settings-dialog.slint:1018
 msgid "mark read opened delay receipts"
 msgstr "прочитано открыто задержка уведомления"
 
-#: ui/dialogs/settings-dialog.slint:1027
+#: ui/dialogs/settings-dialog.slint:1019
 msgid ""
 "system integration tray icon notification area close window minimized start "
 "automatically default email app mailto links"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:1029
+#: ui/dialogs/settings-dialog.slint:1021
 msgid ""
 "accounts profiles personal work colors providers gmail outlook imap pop3 "
 "jmap caldav carddav mail history server oauth security signatures"
@@ -10072,7 +10052,7 @@ msgstr ""
 "учётные записи профили личное работа цвета провайдеры gmail outlook imap "
 "pop3 jmap caldav carddav история почты сервер oauth безопасность подписи"
 
-#: ui/dialogs/settings-dialog.slint:1031
+#: ui/dialogs/settings-dialog.slint:1023
 msgid ""
 "sync devices phone computer pair qr code recovery code encrypted backup "
 "setup server subscription billing trial plan price redeem passwords sign-ins"
@@ -10081,7 +10061,7 @@ msgstr ""
 "шифрование резервная копия настройка сервер подписка оплата пробный период "
 "тариф цена активация пароли данные для входа"
 
-#: ui/dialogs/settings-dialog.slint:1033
+#: ui/dialogs/settings-dialog.slint:1025
 msgid ""
 "contacts people suggestions autocomplete recipients senders address book "
 "privacy clear"
@@ -10089,7 +10069,7 @@ msgstr ""
 "контакты люди предложения автодополнение получатели отправители адресная "
 "книга приватность очистить"
 
-#: ui/dialogs/settings-dialog.slint:1035
+#: ui/dialogs/settings-dialog.slint:1027
 msgid ""
 "rules filters sort incoming new mail automatically move folder label mark "
 "read star archive trash spam junk conditions actions"
@@ -10097,7 +10077,7 @@ msgstr ""
 "правила фильтры сортировка входящая новая почта автоматически переместить "
 "папка метка пометить прочитанным звезда архив корзина спам условия действия"
 
-#: ui/dialogs/settings-dialog.slint:1037
+#: ui/dialogs/settings-dialog.slint:1029
 msgid ""
 "translation translate languages foreign deepl libretranslate ai model ollama "
 "lm studio always never"
@@ -10105,7 +10085,7 @@ msgstr ""
 "перевод перевести языки иностранный deepl libretranslate ии модель ollama lm "
 "studio всегда никогда"
 
-#: ui/dialogs/settings-dialog.slint:1039
+#: ui/dialogs/settings-dialog.slint:1031
 msgid ""
 "ai artificial intelligence assistant model server ollama lm studio openai "
 "summary summarize replies writing proofread prompts"
@@ -10113,7 +10093,7 @@ msgstr ""
 "ии искусственный интеллект ассистент модель сервер ollama lm studio openai "
 "сводка обобщение ответы написание проверка текста промпты"
 
-#: ui/dialogs/settings-dialog.slint:1041
+#: ui/dialogs/settings-dialog.slint:1033
 msgid ""
 "notifications alerts sounds desktop new mail unread count badge app icon "
 "dock taskbar background app refresh low power mode battery saver"
@@ -10121,7 +10101,7 @@ msgstr ""
 "уведомления оповещения звуки рабочий стол новая почта счётчик непрочитанных "
 "значок приложения панель задач фоновое обновление режим энергосбережения"
 
-#: ui/dialogs/settings-dialog.slint:1043
+#: ui/dialogs/settings-dialog.slint:1035
 msgid ""
 "shortcuts keyboard keys compose search archive spam junk trash delete "
 "navigation messages reading find zoom caret tabs"
@@ -10129,7 +10109,7 @@ msgstr ""
 "горячие клавиши клавиатура клавиши написать поиск архив спам нежелательные "
 "корзина удалить навигация письма чтение найти масштаб курсор вкладки"
 
-#: ui/dialogs/settings-dialog.slint:1045
+#: ui/dialogs/settings-dialog.slint:1037
 msgid ""
 "storage data usage mail attachments files databases backup snapshot import "
 "export delete"
@@ -10137,7 +10117,7 @@ msgstr ""
 "хранилище данные использование почта вложения файлы базы данных резервная "
 "копия снимок импорт экспорт удалить"
 
-#: ui/dialogs/settings-dialog.slint:1047
+#: ui/dialogs/settings-dialog.slint:1039
 msgid ""
 "network proxy socks http connect internet connection firewall tor vpn office "
 "no proxy"
@@ -10145,7 +10125,7 @@ msgstr ""
 "сеть прокси socks http подключение интернет соединение файрвол tor vpn офис "
 "без прокси"
 
-#: ui/dialogs/settings-dialog.slint:1049
+#: ui/dialogs/settings-dialog.slint:1041
 msgid ""
 "ai agents assistant local model llm mcp model context protocol automation "
 "connected apps access activity"
@@ -10153,7 +10133,7 @@ msgstr ""
 "ии агенты ассистент локальная модель llm mcp model context protocol "
 "автоматизация подключённые приложения доступ активность"
 
-#: ui/dialogs/settings-dialog.slint:1051
+#: ui/dialogs/settings-dialog.slint:1043
 msgid ""
 "services flectar base account sign in subscription paid sync devices "
 "business email custom domain mailbox"
@@ -10161,275 +10141,275 @@ msgstr ""
 "сервисы flectar base аккаунт вход подписка платно синхронизация устройства "
 "корпоративная почта собственный домен почтовый ящик"
 
-#: ui/dialogs/settings-dialog.slint:1052
+#: ui/dialogs/settings-dialog.slint:1044
 msgid "about version credits contributors license flectar"
 msgstr "о программе версия благодарности участники лицензия flectar"
 
-#: ui/dialogs/settings-dialog.slint:1052 ui/dialogs/settings-dialog.slint:4728
+#: ui/dialogs/settings-dialog.slint:1044 ui/dialogs/settings-dialog.slint:4716
 msgid "Privacy policy"
 msgstr "Политика конфиденциальности"
 
-#: ui/dialogs/settings-dialog.slint:1053 ui/dialogs/settings-dialog.slint:4742
+#: ui/dialogs/settings-dialog.slint:1045 ui/dialogs/settings-dialog.slint:4730
 msgid "Withdraw consent…"
 msgstr "Отозвать согласие…"
 
-#: ui/dialogs/settings-dialog.slint:1054
+#: ui/dialogs/settings-dialog.slint:1046
 msgid "updates new version release download check"
 msgstr "обновления новая версия выпуск загрузка проверка"
 
-#: ui/dialogs/settings-dialog.slint:1542 ui/dialogs/settings-dialog.slint:4847
+#: ui/dialogs/settings-dialog.slint:1530 ui/dialogs/settings-dialog.slint:4835
 msgid "Search settings"
 msgstr "Поиск настроек"
 
-#: ui/dialogs/settings-dialog.slint:1542 ui/dialogs/settings-dialog.slint:4847
+#: ui/dialogs/settings-dialog.slint:1530 ui/dialogs/settings-dialog.slint:4835
 msgid "Clear settings search"
 msgstr "Очистить поиск настроек"
 
-#: ui/dialogs/settings-dialog.slint:1546 ui/dialogs/settings-dialog.slint:4848
+#: ui/dialogs/settings-dialog.slint:1534 ui/dialogs/settings-dialog.slint:4836
 msgid "SETTINGS"
 msgstr "НАСТРОЙКИ"
 
-#: ui/dialogs/settings-dialog.slint:1548 ui/dialogs/settings-dialog.slint:4849
+#: ui/dialogs/settings-dialog.slint:1536 ui/dialogs/settings-dialog.slint:4837
 msgid "No settings found"
 msgstr "Настройки не найдены"
 
-#: ui/dialogs/settings-dialog.slint:1549 ui/dialogs/settings-dialog.slint:1586
-#: ui/dialogs/settings-dialog.slint:4344 ui/dialogs/settings-dialog.slint:4850
+#: ui/dialogs/settings-dialog.slint:1537 ui/dialogs/settings-dialog.slint:1574
+#: ui/dialogs/settings-dialog.slint:4332 ui/dialogs/settings-dialog.slint:4838
 msgid "General"
 msgstr "Общие"
 
-#: ui/dialogs/settings-dialog.slint:1550 ui/dialogs/settings-dialog.slint:3011
-#: ui/dialogs/settings-dialog.slint:4851 ui/dialogs/settings-dialog.slint:5473
+#: ui/dialogs/settings-dialog.slint:1538 ui/dialogs/settings-dialog.slint:2999
+#: ui/dialogs/settings-dialog.slint:4839 ui/dialogs/settings-dialog.slint:5461
 msgid "Accounts"
 msgstr "Учётные записи"
 
-#: ui/dialogs/settings-dialog.slint:1553 ui/dialogs/settings-dialog.slint:2766
-#: ui/dialogs/settings-dialog.slint:4854
+#: ui/dialogs/settings-dialog.slint:1541 ui/dialogs/settings-dialog.slint:2754
+#: ui/dialogs/settings-dialog.slint:4842
 msgid "Rules"
 msgstr "Правила"
 
-#: ui/dialogs/settings-dialog.slint:1554 ui/dialogs/settings-dialog.slint:2707
-#: ui/dialogs/settings-dialog.slint:4855
+#: ui/dialogs/settings-dialog.slint:1542 ui/dialogs/settings-dialog.slint:2695
+#: ui/dialogs/settings-dialog.slint:4843
 msgid "Translation"
 msgstr "Перевод"
 
-#: ui/dialogs/settings-dialog.slint:1555 ui/dialogs/settings-dialog.slint:2738
-#: ui/dialogs/settings-dialog.slint:4856
+#: ui/dialogs/settings-dialog.slint:1543 ui/dialogs/settings-dialog.slint:2726
+#: ui/dialogs/settings-dialog.slint:4844
 msgid "AI"
 msgstr "ИИ"
 
-#: ui/dialogs/settings-dialog.slint:1556 ui/dialogs/settings-dialog.slint:4146
-#: ui/dialogs/settings-dialog.slint:4857
+#: ui/dialogs/settings-dialog.slint:1544 ui/dialogs/settings-dialog.slint:4134
+#: ui/dialogs/settings-dialog.slint:4845
 msgid "Notifications"
 msgstr "Уведомления"
 
-#: ui/dialogs/settings-dialog.slint:1557 ui/dialogs/settings-dialog.slint:4781
+#: ui/dialogs/settings-dialog.slint:1545 ui/dialogs/settings-dialog.slint:4769
 msgid "Shortcuts"
 msgstr "Горячие клавиши"
 
-#: ui/dialogs/settings-dialog.slint:1558 ui/dialogs/settings-dialog.slint:4055
-#: ui/dialogs/settings-dialog.slint:4859
+#: ui/dialogs/settings-dialog.slint:1546 ui/dialogs/settings-dialog.slint:4043
+#: ui/dialogs/settings-dialog.slint:4847
 msgid "Storage"
 msgstr "Хранилище"
 
-#: ui/dialogs/settings-dialog.slint:1559 ui/dialogs/settings-dialog.slint:4029
-#: ui/dialogs/settings-dialog.slint:4860
+#: ui/dialogs/settings-dialog.slint:1547 ui/dialogs/settings-dialog.slint:4017
+#: ui/dialogs/settings-dialog.slint:4848
 msgid "Network"
 msgstr "Сеть"
 
-#: ui/dialogs/settings-dialog.slint:1560 ui/dialogs/settings-dialog.slint:4393
-#: ui/dialogs/settings-dialog.slint:4861
+#: ui/dialogs/settings-dialog.slint:1548 ui/dialogs/settings-dialog.slint:4381
+#: ui/dialogs/settings-dialog.slint:4849
 msgid "AI agents"
 msgstr "ИИ-агенты"
 
-#: ui/dialogs/settings-dialog.slint:1561 ui/dialogs/settings-dialog.slint:4421
-#: ui/dialogs/settings-dialog.slint:4862
+#: ui/dialogs/settings-dialog.slint:1549 ui/dialogs/settings-dialog.slint:4409
+#: ui/dialogs/settings-dialog.slint:4850
 msgid "Services"
 msgstr "Сервисы"
 
-#: ui/dialogs/settings-dialog.slint:1562 ui/dialogs/settings-dialog.slint:4524
-#: ui/dialogs/settings-dialog.slint:4863
+#: ui/dialogs/settings-dialog.slint:1550 ui/dialogs/settings-dialog.slint:4512
+#: ui/dialogs/settings-dialog.slint:4851
 msgid "About"
 msgstr "О программе"
 
-#: ui/dialogs/settings-dialog.slint:1587
+#: ui/dialogs/settings-dialog.slint:1575
 msgid "Manage appearance, privacy, and synchronization."
 msgstr "Управление внешним видом, приватностью и синхронизацией."
 
-#: ui/dialogs/settings-dialog.slint:1599
+#: ui/dialogs/settings-dialog.slint:1587
 msgid "Message appearance"
 msgstr "Оформление писем"
 
-#: ui/dialogs/settings-dialog.slint:1600
+#: ui/dialogs/settings-dialog.slint:1588
 msgid "Choose the background and text colors used to read messages."
 msgstr "Выберите цвета фона и текста для чтения писем."
 
-#: ui/dialogs/settings-dialog.slint:1601
+#: ui/dialogs/settings-dialog.slint:1589
 msgid "Follow app theme"
 msgstr "Как в теме приложения"
 
-#: ui/dialogs/settings-dialog.slint:1660
+#: ui/dialogs/settings-dialog.slint:1648
 msgid "Interface"
 msgstr "Интерфейс"
 
-#: ui/dialogs/settings-dialog.slint:1663
+#: ui/dialogs/settings-dialog.slint:1651
 msgid "Monochrome sidebar icons"
 msgstr "Одноцветные значки боковой панели"
 
-#: ui/dialogs/settings-dialog.slint:1664
+#: ui/dialogs/settings-dialog.slint:1652
 msgid "Use one neutral color for mailbox and folder icons."
 msgstr ""
 "Использовать один нейтральный цвет для значков почтовых ящиков и папок."
 
-#: ui/dialogs/settings-dialog.slint:1676
+#: ui/dialogs/settings-dialog.slint:1664
 msgid "No avatars"
 msgstr "Без аватаров"
 
-#: ui/dialogs/settings-dialog.slint:1677
+#: ui/dialogs/settings-dialog.slint:1665
 msgid "Hide sender images in the message list and reader."
 msgstr ""
 "Скрывать изображения отправителей в списке сообщений и средстве чтения."
 
-#: ui/dialogs/settings-dialog.slint:1689
+#: ui/dialogs/settings-dialog.slint:1677
 msgid "Message list density"
 msgstr "Плотность списка сообщений"
 
-#: ui/dialogs/settings-dialog.slint:1690
+#: ui/dialogs/settings-dialog.slint:1678
 msgid "Compact rows fit more messages on the screen."
 msgstr "Компактные строки вмещают больше сообщений на экране."
 
-#: ui/dialogs/settings-dialog.slint:1703
+#: ui/dialogs/settings-dialog.slint:1691
 msgid "Message preview"
 msgstr "Предпросмотр сообщения"
 
-#: ui/dialogs/settings-dialog.slint:1704
+#: ui/dialogs/settings-dialog.slint:1692
 msgid "How many lines of each message's text the list shows below its subject."
 msgstr "Сколько строк текста каждого сообщения список показывает под темой."
 
-#: ui/dialogs/settings-dialog.slint:1718
+#: ui/dialogs/settings-dialog.slint:1706
 msgid "Keep several mailboxes, conversations and other places open in tabs."
 msgstr ""
 "Держите открытыми во вкладках несколько папок, переписок и других разделов."
 
-#: ui/dialogs/settings-dialog.slint:1730
+#: ui/dialogs/settings-dialog.slint:1718
 msgid "Frameless window"
 msgstr "Окно без рамки"
 
-#: ui/dialogs/settings-dialog.slint:1731
+#: ui/dialogs/settings-dialog.slint:1719
 msgid "Replace the system title bar with window controls in the toolbar."
 msgstr ""
 "Заменить системный заголовок окна кнопками управления окном на панели "
 "инструментов."
 
-#: ui/dialogs/settings-dialog.slint:1740
+#: ui/dialogs/settings-dialog.slint:1728
 msgid "Reduce motion"
 msgstr "Уменьшить анимацию"
 
-#: ui/dialogs/settings-dialog.slint:1741
+#: ui/dialogs/settings-dialog.slint:1729
 msgid "Show changes at once instead of sliding or growing."
 msgstr "Показывать изменения сразу, без скольжения и плавного увеличения."
 
-#: ui/dialogs/settings-dialog.slint:1754
+#: ui/dialogs/settings-dialog.slint:1742
 msgid "Interface text size"
 msgstr "Размер текста интерфейса"
 
-#: ui/dialogs/settings-dialog.slint:1755
+#: ui/dialogs/settings-dialog.slint:1743
 msgid "Text in menus, lists and settings. Message zoom stays separate."
 msgstr ""
 "Текст в меню, списках и настройках. Масштаб сообщений остаётся отдельным."
 
-#: ui/dialogs/settings-dialog.slint:1756
+#: ui/dialogs/settings-dialog.slint:1744
 msgid "Smaller"
 msgstr "Меньше"
 
-#: ui/dialogs/settings-dialog.slint:1756 ui/dialogs/settings-dialog.slint:1773
+#: ui/dialogs/settings-dialog.slint:1744 ui/dialogs/settings-dialog.slint:1761
 msgid "Large"
 msgstr "Большой"
 
-#: ui/dialogs/settings-dialog.slint:1756 ui/dialogs/settings-dialog.slint:1773
+#: ui/dialogs/settings-dialog.slint:1744 ui/dialogs/settings-dialog.slint:1761
 msgid "Larger"
 msgstr "Больше"
 
-#: ui/dialogs/settings-dialog.slint:1756
+#: ui/dialogs/settings-dialog.slint:1744
 msgid "Largest"
 msgstr "Наибольший"
 
-#: ui/dialogs/settings-dialog.slint:1771
+#: ui/dialogs/settings-dialog.slint:1759
 msgid "Corners"
 msgstr "Скругления"
 
-#: ui/dialogs/settings-dialog.slint:1772
+#: ui/dialogs/settings-dialog.slint:1760
 msgid "How round buttons, fields, cards and menus are."
 msgstr "Насколько скруглены кнопки, поля, карточки и меню."
 
-#: ui/dialogs/settings-dialog.slint:1773
+#: ui/dialogs/settings-dialog.slint:1761
 msgid "Square"
 msgstr "Прямые"
 
-#: ui/dialogs/settings-dialog.slint:1773
+#: ui/dialogs/settings-dialog.slint:1761
 msgid "Small"
 msgstr "Малые"
 
-#: ui/dialogs/settings-dialog.slint:1786
+#: ui/dialogs/settings-dialog.slint:1774
 msgid "Workspace layout"
 msgstr "Расположение рабочей области"
 
-#: ui/dialogs/settings-dialog.slint:1798
+#: ui/dialogs/settings-dialog.slint:1786
 msgid "Minimal"
 msgstr "Минимальное"
 
-#: ui/dialogs/settings-dialog.slint:1819
+#: ui/dialogs/settings-dialog.slint:1807
 msgid "Sidebar"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:1821
+#: ui/dialogs/settings-dialog.slint:1809
 msgid ""
 "Choose when the sidebar shows each mailbox, in every account. The Inbox "
 "always shows, and so does the mailbox you have open."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:1850
+#: ui/dialogs/settings-dialog.slint:1838
 msgid "Language and time"
 msgstr "Язык и время"
 
-#: ui/dialogs/settings-dialog.slint:1853
+#: ui/dialogs/settings-dialog.slint:1841
 msgid "Display language"
 msgstr "Язык интерфейса"
 
-#: ui/dialogs/settings-dialog.slint:1854
+#: ui/dialogs/settings-dialog.slint:1842
 msgid "Follow your device language when a translation is available."
 msgstr "Следовать языку устройства, когда доступен перевод."
 
-#: ui/dialogs/settings-dialog.slint:1854
+#: ui/dialogs/settings-dialog.slint:1842
 msgid "Choose the language used throughout Flectar Mail."
 msgstr "Выберите язык, используемый в Flectar Mail."
 
-#: ui/dialogs/settings-dialog.slint:1864
+#: ui/dialogs/settings-dialog.slint:1852
 msgid "Time format"
 msgstr "Формат времени"
 
-#: ui/dialogs/settings-dialog.slint:1865
+#: ui/dialogs/settings-dialog.slint:1853
 msgid "Follow your region, for example {}."
 msgstr "Как принято в вашем регионе, например {}."
 
-#: ui/dialogs/settings-dialog.slint:1865
+#: ui/dialogs/settings-dialog.slint:1853
 msgid "Times appear as {}."
 msgstr "Время отображается как {}."
 
-#: ui/dialogs/settings-dialog.slint:1877
+#: ui/dialogs/settings-dialog.slint:1865
 msgid ""
 "Add a language in Windows Settings, under Time & language, to check spelling."
 msgstr ""
 "Добавьте язык в Параметрах Windows, в разделе «Время и язык», чтобы "
 "проверять орфографию."
 
-#: ui/dialogs/settings-dialog.slint:1879
+#: ui/dialogs/settings-dialog.slint:1867
 msgid "Turn on the spell checker in Android's settings to check spelling."
 msgstr ""
 "Включите проверку орфографии в настройках Android, чтобы проверять "
 "орфографию."
 
-#: ui/dialogs/settings-dialog.slint:1881
+#: ui/dialogs/settings-dialog.slint:1869
 msgid ""
 "Install Hunspell dictionaries for your languages from your system's software "
 "to check spelling."
@@ -10437,7 +10417,7 @@ msgstr ""
 "Установите словари Hunspell для ваших языков из магазина приложений системы, "
 "чтобы проверять орфографию."
 
-#: ui/dialogs/settings-dialog.slint:1883
+#: ui/dialogs/settings-dialog.slint:1871
 msgid ""
 "Underline misspelled words in messages you write, in the languages set in "
 "System Settings. Right-click a word for corrections."
@@ -10446,7 +10426,7 @@ msgstr ""
 "Системных настройках. Щёлкните слово правой кнопкой мыши, чтобы увидеть "
 "исправления."
 
-#: ui/dialogs/settings-dialog.slint:1885
+#: ui/dialogs/settings-dialog.slint:1873
 msgid ""
 "Underline misspelled words in messages you write, in the language set for "
 "Android's spell checker. Tap a word for corrections."
@@ -10454,7 +10434,7 @@ msgstr ""
 "Подчёркивать слова с ошибками в создаваемых сообщениях на языке, заданном "
 "для проверки орфографии Android. Нажмите на слово, чтобы увидеть исправления."
 
-#: ui/dialogs/settings-dialog.slint:1887
+#: ui/dialogs/settings-dialog.slint:1875
 msgid ""
 "Underline misspelled words in messages you write, in your preferred "
 "languages from Settings. Tap a word for corrections."
@@ -10462,7 +10442,7 @@ msgstr ""
 "Подчёркивать слова с ошибками в создаваемых сообщениях на выбранных в "
 "настройках языках. Нажмите на слово, чтобы увидеть исправления."
 
-#: ui/dialogs/settings-dialog.slint:1888
+#: ui/dialogs/settings-dialog.slint:1876
 msgid ""
 "Underline misspelled words in messages you write. Right-click a word for "
 "corrections and languages."
@@ -10470,35 +10450,35 @@ msgstr ""
 "Подчёркивать слова с ошибками в создаваемых сообщениях. Щёлкните слово "
 "правой кнопкой мыши, чтобы увидеть исправления и языки."
 
-#: ui/dialogs/settings-dialog.slint:1912
+#: ui/dialogs/settings-dialog.slint:1900
 msgid "Inbox behavior"
 msgstr "Поведение входящих"
 
-#: ui/dialogs/settings-dialog.slint:1915 ui/mailbox-words.slint:55
+#: ui/dialogs/settings-dialog.slint:1903 ui/mailbox-words.slint:55
 msgid "Unified Inbox"
 msgstr "Объединённые входящие"
 
-#: ui/dialogs/settings-dialog.slint:1916
+#: ui/dialogs/settings-dialog.slint:1904
 msgid "DEFAULT"
 msgstr "ПО УМОЛЧАНИЮ"
 
-#: ui/dialogs/settings-dialog.slint:1918
+#: ui/dialogs/settings-dialog.slint:1906
 msgid "Combines incoming messages from every connected account."
 msgstr "Объединяет входящие сообщения со всех подключённых учётных записей."
 
-#: ui/dialogs/settings-dialog.slint:1922
+#: ui/dialogs/settings-dialog.slint:1910
 msgid "Group messages by date"
 msgstr "Группировать письма по дате"
 
-#: ui/dialogs/settings-dialog.slint:1923
+#: ui/dialogs/settings-dialog.slint:1911
 msgid "Show collapsible date sections in the mail list."
 msgstr "Показывать сворачиваемые разделы по датам в списке писем."
 
-#: ui/dialogs/settings-dialog.slint:1935
+#: ui/dialogs/settings-dialog.slint:1923
 msgid "Conversation view"
 msgstr "Цепочки писем"
 
-#: ui/dialogs/settings-dialog.slint:1936
+#: ui/dialogs/settings-dialog.slint:1924
 msgid ""
 "Group replies with the messages they answer. Turn this off to list, open and "
 "act on each message on its own."
@@ -10506,11 +10486,11 @@ msgstr ""
 "Объединять ответы с письмами, на которые они отвечают. Отключите, чтобы "
 "показывать, открывать и обрабатывать каждое письмо отдельно."
 
-#: ui/dialogs/settings-dialog.slint:1948
+#: ui/dialogs/settings-dialog.slint:1936
 msgid "Keep messages open"
 msgstr "Не закрывать сообщения"
 
-#: ui/dialogs/settings-dialog.slint:1949
+#: ui/dialogs/settings-dialog.slint:1937
 msgid ""
 "Messages you open in a conversation stay open when you open another. Turn "
 "this off to read one at a time."
@@ -10518,11 +10498,11 @@ msgstr ""
 "Сообщения, открытые в переписке, остаются открытыми, когда вы открываете "
 "другое. Выключите, чтобы читать по одному."
 
-#: ui/dialogs/settings-dialog.slint:1962
+#: ui/dialogs/settings-dialog.slint:1950
 msgid "Mark messages as read"
 msgstr "Помечать сообщения как прочитанные"
 
-#: ui/dialogs/settings-dialog.slint:1963
+#: ui/dialogs/settings-dialog.slint:1951
 msgid ""
 "When an unread message you open counts as read. With a delay, messages you "
 "only pass over stay unread. Never leaves them for you to mark."
@@ -10531,11 +10511,11 @@ msgstr ""
 "сообщения, которые вы лишь пролистываете, остаются непрочитанными. Вариант "
 "«Никогда» оставляет их для ручной пометки."
 
-#: ui/dialogs/settings-dialog.slint:1976
+#: ui/dialogs/settings-dialog.slint:1964
 msgid "Show messages as"
 msgstr "Показывать сообщения как"
 
-#: ui/dialogs/settings-dialog.slint:1977
+#: ui/dialogs/settings-dialog.slint:1965
 msgid ""
 "How messages show when you open them. Each one can switch to plain text or "
 "back in its menu."
@@ -10543,11 +10523,11 @@ msgstr ""
 "Как показывать сообщения при открытии. Каждое можно переключить на простой "
 "текст и обратно в его меню."
 
-#: ui/dialogs/settings-dialog.slint:1990
+#: ui/dialogs/settings-dialog.slint:1978
 msgid "Plain text in a fixed-width font"
 msgstr "Простой текст моноширинным шрифтом"
 
-#: ui/dialogs/settings-dialog.slint:1991
+#: ui/dialogs/settings-dialog.slint:1979
 msgid ""
 "Plain-text messages keep the columns their senders lined up. Each device "
 "keeps its own choice."
@@ -10555,11 +10535,11 @@ msgstr ""
 "Сообщения в простом тексте сохраняют столбцы, выровненные отправителями. "
 "Каждое устройство хранит свой выбор."
 
-#: ui/dialogs/settings-dialog.slint:2003 ui/read-receipts.slint:126
+#: ui/dialogs/settings-dialog.slint:1991 ui/read-receipts.slint:126
 msgid "Read receipts"
 msgstr "Уведомления о прочтении"
 
-#: ui/dialogs/settings-dialog.slint:2004
+#: ui/dialogs/settings-dialog.slint:1992
 msgid ""
 "When a sender asks to be notified that you read their message. Always send "
 "still asks when a request looks unusual."
@@ -10567,21 +10547,21 @@ msgstr ""
 "Когда отправитель просит уведомить о прочтении его сообщения. Даже при "
 "варианте «Всегда отправлять» запрос показывается, если он выглядит необычно."
 
-#: ui/dialogs/settings-dialog.slint:2028
+#: ui/dialogs/settings-dialog.slint:2016
 msgid "Writing"
 msgstr "Написание"
 
-#: ui/dialogs/settings-dialog.slint:2031
+#: ui/dialogs/settings-dialog.slint:2019
 msgid "Send new messages from"
 msgstr "Отправлять новые сообщения от"
 
-#: ui/dialogs/settings-dialog.slint:2032
+#: ui/dialogs/settings-dialog.slint:2020
 msgid "Replies and forwards still go from the address the message reached."
 msgstr ""
 "Ответы и пересылки по-прежнему отправляются с адреса, на который пришло "
 "сообщение."
 
-#: ui/dialogs/settings-dialog.slint:2046
+#: ui/dialogs/settings-dialog.slint:2034
 msgid ""
 "New messages, replies and forwards start in this font. Default names none, "
 "so each reader sees their own."
@@ -10589,15 +10569,15 @@ msgstr ""
 "Новые сообщения, ответы и пересылки начинаются этим шрифтом. Вариант «По "
 "умолчанию» шрифт не задаёт, и каждый читатель видит свой."
 
-#: ui/dialogs/settings-dialog.slint:2057
+#: ui/dialogs/settings-dialog.slint:2045
 msgid "New messages, replies and forwards start at this size."
 msgstr "Новые сообщения, ответы и пересылки начинаются с этого размера."
 
-#: ui/dialogs/settings-dialog.slint:2068
+#: ui/dialogs/settings-dialog.slint:2056
 msgid "Write in a new window"
 msgstr "Писать в новом окне"
 
-#: ui/dialogs/settings-dialog.slint:2069
+#: ui/dialogs/settings-dialog.slint:2057
 msgid ""
 "New messages, replies, forwards and drafts open in a window of their own, so "
 "your mail stays in view."
@@ -10605,85 +10585,85 @@ msgstr ""
 "Новые сообщения, ответы, пересылки и черновики открываются в отдельном окне, "
 "и ваша почта остаётся на виду."
 
-#: ui/dialogs/settings-dialog.slint:2109
+#: ui/dialogs/settings-dialog.slint:2097
 msgid "Sending"
 msgstr "Отправка"
 
-#: ui/dialogs/settings-dialog.slint:2112
+#: ui/dialogs/settings-dialog.slint:2100
 msgid "Undo send"
 msgstr "Отмена отправки"
 
-#: ui/dialogs/settings-dialog.slint:2113
+#: ui/dialogs/settings-dialog.slint:2101
 msgid ""
 "How long a sent message waits before it leaves, so that you can take it back."
 msgstr ""
 "Сколько времени отправленное сообщение ждёт перед отправкой, чтобы вы успели "
 "его вернуть."
 
-#: ui/dialogs/settings-dialog.slint:2138
+#: ui/dialogs/settings-dialog.slint:2126
 msgid "Add invitations to my calendar"
 msgstr "Добавлять приглашения в мой календарь"
 
-#: ui/dialogs/settings-dialog.slint:2139
+#: ui/dialogs/settings-dialog.slint:2127
 msgid "People you know are those you've emailed or saved as contacts."
 msgstr "Знакомые — те, кому вы писали или кого сохранили как контакты."
 
-#: ui/dialogs/settings-dialog.slint:2140
+#: ui/dialogs/settings-dialog.slint:2128
 msgid "From everyone"
 msgstr "От всех"
 
-#: ui/dialogs/settings-dialog.slint:2140
+#: ui/dialogs/settings-dialog.slint:2128
 msgid "Only from people I know"
 msgstr "Только от знакомых"
 
-#: ui/dialogs/settings-dialog.slint:2140
+#: ui/dialogs/settings-dialog.slint:2128
 msgid "Only when I answer"
 msgstr "Только когда я отвечаю"
 
-#: ui/dialogs/settings-dialog.slint:2166
+#: ui/dialogs/settings-dialog.slint:2154
 msgid "Remote images"
 msgstr "Внешние изображения"
 
-#: ui/dialogs/settings-dialog.slint:2167
+#: ui/dialogs/settings-dialog.slint:2155
 msgid "Load sender favicons and images embedded in message bodies."
 msgstr "Загружать значки отправителей и изображения из тел сообщений."
 
-#: ui/dialogs/settings-dialog.slint:2167
+#: ui/dialogs/settings-dialog.slint:2155
 msgid "Unavailable in this minimal build."
 msgstr "Недоступно в этой минимальной сборке."
 
-#: ui/dialogs/settings-dialog.slint:2168
+#: ui/dialogs/settings-dialog.slint:2156
 msgid "Off by default to block tracking pixels and minimize memory use."
 msgstr ""
 "Отключено по умолчанию для блокировки следящих пикселей и экономии памяти."
 
-#: ui/dialogs/settings-dialog.slint:2191
+#: ui/dialogs/settings-dialog.slint:2179
 #, fuzzy
 #| msgid "System settings"
 msgid "System integration"
 msgstr "Системные настройки"
 
-#: ui/dialogs/settings-dialog.slint:2197
+#: ui/dialogs/settings-dialog.slint:2185
 #, fuzzy
 #| msgid "Show in"
 msgid "Show tray icon"
 msgstr "Показывать в"
 
-#: ui/dialogs/settings-dialog.slint:2198
+#: ui/dialogs/settings-dialog.slint:2186
 #, fuzzy
 #| msgid "Starts Flectar Mail in the system tray when you sign in."
 msgid "Keeps a Flectar Mail icon in the system tray with the unread count."
 msgstr "Запускает Flectar Mail в системном трее при входе в систему."
 
-#: ui/dialogs/settings-dialog.slint:2210
+#: ui/dialogs/settings-dialog.slint:2198
 msgid "Minimize to tray on close"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:2210
+#: ui/dialogs/settings-dialog.slint:2198
 msgid "Keep running in the background"
 msgstr "Продолжать работу в фоне"
 
-#: ui/dialogs/settings-dialog.slint:2212
+#: ui/dialogs/settings-dialog.slint:2200
 #, fuzzy
 #| msgid "Closing the window hides Flectar Mail while mail continues syncing."
 msgid ""
@@ -10692,7 +10672,7 @@ msgid ""
 msgstr ""
 "Закрытие окна скрывает Flectar Mail, а почта продолжает синхронизироваться."
 
-#: ui/dialogs/settings-dialog.slint:2213
+#: ui/dialogs/settings-dialog.slint:2201
 #, fuzzy
 #| msgid "Closing the window hides Flectar Mail while mail continues syncing."
 msgid ""
@@ -10701,11 +10681,11 @@ msgid ""
 msgstr ""
 "Закрытие окна скрывает Flectar Mail, а почта продолжает синхронизироваться."
 
-#: ui/dialogs/settings-dialog.slint:2225
+#: ui/dialogs/settings-dialog.slint:2213
 msgid "Start automatically"
 msgstr "Запускать автоматически"
 
-#: ui/dialogs/settings-dialog.slint:2226
+#: ui/dialogs/settings-dialog.slint:2214
 #, fuzzy
 #| msgid "Disabled by default; also listed in your system's startup apps."
 msgid ""
@@ -10714,32 +10694,32 @@ msgid ""
 msgstr ""
 "Отключено по умолчанию; также отображается в списке автозагрузки системы."
 
-#: ui/dialogs/settings-dialog.slint:2235
+#: ui/dialogs/settings-dialog.slint:2223
 msgid "Start minimized to tray"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:2235
+#: ui/dialogs/settings-dialog.slint:2223
 #, fuzzy
 #| msgid "Keep running in the background"
 msgid "Start in the background"
 msgstr "Продолжать работу в фоне"
 
-#: ui/dialogs/settings-dialog.slint:2236
+#: ui/dialogs/settings-dialog.slint:2224
 msgid ""
 "When Flectar Mail starts automatically, its window stays closed while mail "
 "syncs. Opening it yourself always shows the window."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:2261
+#: ui/dialogs/settings-dialog.slint:2249
 msgid "Default email app"
 msgstr "Почтовое приложение по умолчанию"
 
-#: ui/dialogs/settings-dialog.slint:2269
+#: ui/dialogs/settings-dialog.slint:2257
 msgid "Email links in browsers and other apps open in Flectar Mail."
 msgstr ""
 "Почтовые ссылки в браузерах и других приложениях открываются в Flectar Mail."
 
-#: ui/dialogs/settings-dialog.slint:2270
+#: ui/dialogs/settings-dialog.slint:2258
 msgid ""
 "To open email links from browsers and other apps here, choose Flectar Mail "
 "for email in your system's default apps."
@@ -10747,7 +10727,7 @@ msgstr ""
 "Чтобы открывать почтовые ссылки из браузеров и других приложений здесь, "
 "выберите Flectar Mail для почты в приложениях по умолчанию системы."
 
-#: ui/dialogs/settings-dialog.slint:2271
+#: ui/dialogs/settings-dialog.slint:2259
 msgid ""
 "Add Flectar Mail to your applications menu to open email links from browsers "
 "and other apps here."
@@ -10755,29 +10735,29 @@ msgstr ""
 "Добавьте Flectar Mail в меню приложений, чтобы открывать почтовые ссылки из "
 "браузеров и других приложений здесь."
 
-#: ui/dialogs/settings-dialog.slint:2272
+#: ui/dialogs/settings-dialog.slint:2260
 msgid "Open email links from browsers and other apps in Flectar Mail."
 msgstr ""
 "Открывать почтовые ссылки из браузеров и других приложений в Flectar Mail."
 
-#: ui/dialogs/settings-dialog.slint:2279
+#: ui/dialogs/settings-dialog.slint:2267
 msgid "Opens Default apps in Windows Settings, where you choose Flectar Mail."
 msgstr ""
 "Открывает раздел «Приложения по умолчанию» в Параметрах Windows, где вы "
 "выбираете Flectar Mail."
 
-#: ui/dialogs/settings-dialog.slint:2280
+#: ui/dialogs/settings-dialog.slint:2268
 msgid "macOS asks you to confirm the change."
 msgstr "macOS попросит подтвердить изменение."
 
-#: ui/dialogs/settings-dialog.slint:2281
+#: ui/dialogs/settings-dialog.slint:2269
 msgid ""
 "Run the AppImage with --integrate, or add it with your AppImage manager."
 msgstr ""
 "Запустите AppImage с параметром --integrate или добавьте его через ваш "
 "менеджер AppImage."
 
-#: ui/dialogs/settings-dialog.slint:2282
+#: ui/dialogs/settings-dialog.slint:2270
 msgid ""
 "Links fill in a new message for you to review; files are never attached from "
 "them."
@@ -10785,73 +10765,73 @@ msgstr ""
 "Ссылки заполняют новое сообщение для проверки; файлы из них никогда не "
 "прикрепляются."
 
-#: ui/dialogs/settings-dialog.slint:2296
+#: ui/dialogs/settings-dialog.slint:2284
 msgid "Make default"
 msgstr "Сделать по умолчанию"
 
-#: ui/dialogs/settings-dialog.slint:2304
+#: ui/dialogs/settings-dialog.slint:2292
 msgid "Remove from Windows"
 msgstr "Удалить из Windows"
 
-#: ui/dialogs/settings-dialog.slint:2329
+#: ui/dialogs/settings-dialog.slint:2317
 msgid "Sync and notifications"
 msgstr "Синхронизация и уведомления"
 
-#: ui/dialogs/settings-dialog.slint:2333
+#: ui/dialogs/settings-dialog.slint:2321
 msgid "How often to refresh when an instant provider update is unavailable."
 msgstr ""
 "Как часто обновлять, когда мгновенное обновление провайдера недоступно."
 
-#: ui/dialogs/settings-dialog.slint:2344 ui/dialogs/settings-dialog.slint:4164
+#: ui/dialogs/settings-dialog.slint:2332 ui/dialogs/settings-dialog.slint:4152
 msgid "Choose which incoming messages can alert you."
 msgstr "Выберите, какие входящие сообщения могут вас уведомлять."
 
-#: ui/dialogs/settings-dialog.slint:2357
+#: ui/dialogs/settings-dialog.slint:2345
 msgid "Provider synchronization is ready."
 msgstr "Синхронизация провайдера готова."
 
-#: ui/dialogs/settings-dialog.slint:2384
+#: ui/dialogs/settings-dialog.slint:2372
 msgid "Renderer"
 msgstr "Движок отрисовки"
 
-#: ui/dialogs/settings-dialog.slint:2385
+#: ui/dialogs/settings-dialog.slint:2373
 msgid "Changes take effect after restarting Flectar Mail."
 msgstr "Изменения вступят в силу после перезапуска Flectar Mail."
 
-#: ui/dialogs/settings-dialog.slint:2385
+#: ui/dialogs/settings-dialog.slint:2373
 msgid "GPU mode is unavailable in this build."
 msgstr "Режим GPU недоступен в этой сборке."
 
-#: ui/dialogs/settings-dialog.slint:2386
+#: ui/dialogs/settings-dialog.slint:2374
 msgid "CPU — Low Memory"
 msgstr "CPU — экономия памяти"
 
-#: ui/dialogs/settings-dialog.slint:2386
+#: ui/dialogs/settings-dialog.slint:2374
 msgid "GPU — WGPU"
 msgstr "GPU — WGPU"
 
-#: ui/dialogs/settings-dialog.slint:2400
+#: ui/dialogs/settings-dialog.slint:2388
 msgid "GPU — WGPU could not start, so CPU — Low Memory is active."
 msgstr ""
 "Не удалось запустить GPU — WGPU, поэтому используется CPU — экономия памяти."
 
-#: ui/dialogs/settings-dialog.slint:2400
+#: ui/dialogs/settings-dialog.slint:2388
 msgid "Restart required. Your current renderer is still active."
 msgstr "Требуется перезапуск. Текущий движок отрисовки всё ещё активен."
 
-#: ui/dialogs/settings-dialog.slint:2400
+#: ui/dialogs/settings-dialog.slint:2388
 msgid "Active: GPU — WGPU"
 msgstr "Активен: GPU — WGPU"
 
-#: ui/dialogs/settings-dialog.slint:2400
+#: ui/dialogs/settings-dialog.slint:2388
 msgid "Active: CPU — Low Memory"
 msgstr "Активен: CPU — экономия памяти"
 
-#: ui/dialogs/settings-dialog.slint:2426 ui/dialogs/settings-dialog.slint:2459
+#: ui/dialogs/settings-dialog.slint:2414 ui/dialogs/settings-dialog.slint:2447
 msgid "Download location"
 msgstr "Папка для загрузок"
 
-#: ui/dialogs/settings-dialog.slint:2435 ui/dialogs/settings-dialog.slint:2468
+#: ui/dialogs/settings-dialog.slint:2423 ui/dialogs/settings-dialog.slint:2456
 msgid ""
 "Saving an attachment asks where to put it, starting in the folder your "
 "system suggests."
@@ -10859,7 +10839,7 @@ msgstr ""
 "При сохранении вложения приложение спрашивает, куда его поместить, и "
 "открывает папку, предложенную системой."
 
-#: ui/dialogs/settings-dialog.slint:2512
+#: ui/dialogs/settings-dialog.slint:2500
 msgid ""
 "Keep your address book clean while still making frequent recipients easy to "
 "find."
@@ -10867,11 +10847,11 @@ msgstr ""
 "Поддерживайте адресную книгу в порядке, сохраняя возможность легко находить "
 "частых получателей."
 
-#: ui/dialogs/settings-dialog.slint:2534
+#: ui/dialogs/settings-dialog.slint:2522
 msgid "Remember people I email"
 msgstr "Запоминать адресатов моих писем"
 
-#: ui/dialogs/settings-dialog.slint:2535
+#: ui/dialogs/settings-dialog.slint:2523
 msgid ""
 "While enabled, remember To, Cc, and Bcc recipients from new sends and synced "
 "Sent mail."
@@ -10879,11 +10859,11 @@ msgstr ""
 "Когда включено, запоминать получателей в полях «Кому», «Копия» и «Скрытая "
 "копия» из новых отправок и синхронизированной папки «Отправленные»."
 
-#: ui/dialogs/settings-dialog.slint:2550
+#: ui/dialogs/settings-dialog.slint:2538
 msgid "Remember incoming senders"
 msgstr "Запоминать отправителей входящих писем"
 
-#: ui/dialogs/settings-dialog.slint:2551
+#: ui/dialogs/settings-dialog.slint:2539
 msgid ""
 "Remember human senders from new mail. Automated, spam, trash, and existing "
 "mail are excluded."
@@ -10891,11 +10871,11 @@ msgstr ""
 "Запоминать реальных отправителей из новой почты. Автоматические сообщения, "
 "спам, корзина и уже существующая почта исключаются."
 
-#: ui/dialogs/settings-dialog.slint:2566
+#: ui/dialogs/settings-dialog.slint:2554
 msgid "Use suggestions from all accounts"
 msgstr "Предлагать контакты из всех учётных записей"
 
-#: ui/dialogs/settings-dialog.slint:2567
+#: ui/dialogs/settings-dialog.slint:2555
 msgid ""
 "Include people emailed from any connected account. Turn off to keep learned "
 "recipients account-specific."
@@ -10903,11 +10883,11 @@ msgstr ""
 "Предлагать адресатов писем из всех подключённых учётных записей. Отключите, "
 "чтобы использовать только адресатов текущей учётной записи."
 
-#: ui/dialogs/settings-dialog.slint:2582
+#: ui/dialogs/settings-dialog.slint:2570
 msgid "Use suggestions when composing"
 msgstr "Предлагать контакты при написании писем"
 
-#: ui/dialogs/settings-dialog.slint:2583
+#: ui/dialogs/settings-dialog.slint:2571
 msgid ""
 "Include learned people in recipient autocomplete. Saved and CardDAV contacts "
 "are always available."
@@ -10915,11 +10895,11 @@ msgstr ""
 "Предлагать запомненных адресатов при вводе получателей. Сохранённые контакты "
 "и контакты CardDAV доступны всегда."
 
-#: ui/dialogs/settings-dialog.slint:2604
+#: ui/dialogs/settings-dialog.slint:2592
 msgid "Suggested people"
 msgstr "Предлагаемые контакты"
 
-#: ui/dialogs/settings-dialog.slint:2607
+#: ui/dialogs/settings-dialog.slint:2595
 msgid ""
 "People you email remain available as local suggestions and never sync to "
 "CardDAV. Clear them any time to restart learning."
@@ -10928,19 +10908,19 @@ msgstr ""
 "не синхронизируются с CardDAV. Их можно удалить в любой момент, чтобы начать "
 "запоминание заново."
 
-#: ui/dialogs/settings-dialog.slint:2625
+#: ui/dialogs/settings-dialog.slint:2613
 msgid "Clear now"
 msgstr "Очистить сейчас"
 
-#: ui/dialogs/settings-dialog.slint:2625
+#: ui/dialogs/settings-dialog.slint:2613
 msgid "Clear suggested people"
 msgstr "Удалить предлагаемые контакты"
 
-#: ui/dialogs/settings-dialog.slint:2648
+#: ui/dialogs/settings-dialog.slint:2636
 msgid "Blocked senders"
 msgstr "Заблокированные отправители"
 
-#: ui/dialogs/settings-dialog.slint:2651
+#: ui/dialogs/settings-dialog.slint:2639
 msgid ""
 "Their mail goes to Spam when Flectar Mail receives it. Block a sender from "
 "the menu of one of their messages."
@@ -10948,19 +10928,19 @@ msgstr ""
 "Письма от них попадают в «Спам» при получении Flectar Mail. Заблокировать "
 "отправителя можно в меню одного из его сообщений."
 
-#: ui/dialogs/settings-dialog.slint:2657
+#: ui/dialogs/settings-dialog.slint:2645
 msgid "No one is blocked."
 msgstr "Никто не заблокирован."
 
-#: ui/dialogs/settings-dialog.slint:2679
+#: ui/dialogs/settings-dialog.slint:2667
 msgid "Unblock"
 msgstr "Разблокировать"
 
-#: ui/dialogs/settings-dialog.slint:2680
+#: ui/dialogs/settings-dialog.slint:2668
 msgid "Unblock {}"
 msgstr "Разблокировать {}"
 
-#: ui/dialogs/settings-dialog.slint:2769
+#: ui/dialogs/settings-dialog.slint:2757
 msgid ""
 "Rules sort new mail as it arrives in an Inbox, trying them from the top. "
 "Where the server can run a rule, it does, so the rule works while Flectar "
@@ -10971,7 +10951,7 @@ msgstr ""
 "правило работает, пока Flectar Mail закрыт. Остальные правила выполняются, "
 "пока Flectar Mail открыт."
 
-#: ui/dialogs/settings-dialog.slint:2787
+#: ui/dialogs/settings-dialog.slint:2775
 msgid ""
 "The server for {} runs your filter script “{}”. Flectar Mail can run its "
 "rules there too, before that script, so they work while Flectar Mail is "
@@ -10981,7 +10961,7 @@ msgstr ""
 "выполнять там и свои правила перед этим скриптом, чтобы они работали, пока "
 "Flectar Mail закрыт."
 
-#: ui/dialogs/settings-dialog.slint:2788
+#: ui/dialogs/settings-dialog.slint:2776
 msgid ""
 "The server for {} runs rules saved on another device, so the rules here run "
 "while Flectar Mail is open."
@@ -10989,12 +10969,12 @@ msgstr ""
 "Сервер аккаунта {} выполняет правила, сохранённые на другом устройстве, "
 "поэтому правила здесь выполняются, пока Flectar Mail открыт."
 
-#: ui/dialogs/settings-dialog.slint:2789
+#: ui/dialogs/settings-dialog.slint:2777
 msgid "The server for {} runs rules saved on another device."
 msgstr ""
 "Сервер аккаунта {} выполняет правила, сохранённые на другом устройстве."
 
-#: ui/dialogs/settings-dialog.slint:2790
+#: ui/dialogs/settings-dialog.slint:2778
 msgid ""
 "The script Flectar Mail keeps on the server for {} was changed elsewhere, so "
 "the rules here run while Flectar Mail is open."
@@ -11002,7 +10982,7 @@ msgstr ""
 "Скрипт, который Flectar Mail хранит на сервере аккаунта {}, был изменён в "
 "другом месте, поэтому правила здесь выполняются, пока Flectar Mail открыт."
 
-#: ui/dialogs/settings-dialog.slint:2791
+#: ui/dialogs/settings-dialog.slint:2779
 msgid ""
 "Gmail still runs filters Flectar Mail put there for {}. Google asks you to "
 "let Flectar Mail change Gmail settings again, so it can remove them."
@@ -11011,7 +10991,7 @@ msgstr ""
 "Google просит снова разрешить Flectar Mail изменять настройки Gmail, чтобы "
 "их можно было удалить."
 
-#: ui/dialogs/settings-dialog.slint:2792
+#: ui/dialogs/settings-dialog.slint:2780
 msgid ""
 "Outlook still runs inbox rules Flectar Mail put there for {}. Microsoft asks "
 "you to let Flectar Mail change Outlook settings again, so it can remove them."
@@ -11020,7 +11000,7 @@ msgstr ""
 "создал там для {}. Microsoft просит снова разрешить Flectar Mail изменять "
 "настройки Outlook, чтобы их можно было удалить."
 
-#: ui/dialogs/settings-dialog.slint:2793
+#: ui/dialogs/settings-dialog.slint:2781
 msgid ""
 "Gmail can run some of these rules for {}, so they work while Flectar Mail is "
 "closed. Google asks you to let Flectar Mail change Gmail settings first."
@@ -11029,7 +11009,7 @@ msgstr ""
 "когда Flectar Mail закрыт. Сначала Google просит разрешить Flectar Mail "
 "изменять настройки Gmail."
 
-#: ui/dialogs/settings-dialog.slint:2794
+#: ui/dialogs/settings-dialog.slint:2782
 msgid ""
 "Outlook can run some of these rules for {}, so they work while Flectar Mail "
 "is closed. Microsoft asks you to let Flectar Mail change Outlook settings "
@@ -11039,7 +11019,7 @@ msgstr ""
 "когда Flectar Mail закрыт. Сначала Microsoft просит разрешить Flectar Mail "
 "изменять настройки Outlook и видеть ваши папки."
 
-#: ui/dialogs/settings-dialog.slint:2795
+#: ui/dialogs/settings-dialog.slint:2783
 msgid ""
 "The rules Flectar Mail put on the server for {} were changed elsewhere, so "
 "the rules here run while Flectar Mail is open."
@@ -11047,13 +11027,13 @@ msgstr ""
 "Правила, которые Flectar Mail создал на сервере для {}, были изменены в "
 "другом месте, поэтому здешние правила применяются, пока Flectar Mail открыт."
 
-#: ui/dialogs/settings-dialog.slint:2796
+#: ui/dialogs/settings-dialog.slint:2784
 msgid "The rules Flectar Mail put on the server for {} were changed elsewhere."
 msgstr ""
 "Правила, которые Flectar Mail создал на сервере для {}, были изменены в "
 "другом месте."
 
-#: ui/dialogs/settings-dialog.slint:2797
+#: ui/dialogs/settings-dialog.slint:2785
 msgid ""
 "Your own Gmail filters for {} move some mail out of the Inbox. Flectar Mail "
 "can run its rules on Gmail too, so they work while it's closed, but Gmail "
@@ -11063,7 +11043,7 @@ msgstr ""
 "Flectar Mail может применять свои правила и в Gmail, чтобы они работали, "
 "когда он закрыт, но тогда Gmail будет применять их и к этим письмам."
 
-#: ui/dialogs/settings-dialog.slint:2798
+#: ui/dialogs/settings-dialog.slint:2786
 msgid ""
 "Your own Outlook rules for {} move some mail without stopping the rules "
 "after them. Flectar Mail can run its rules on Outlook too, so they work "
@@ -11074,77 +11054,77 @@ msgstr ""
 "правила и в Outlook, чтобы они работали, когда он закрыт, но тогда Outlook "
 "будет применять их и к этим письмам."
 
-#: ui/dialogs/settings-dialog.slint:2799
+#: ui/dialogs/settings-dialog.slint:2787
 msgid "The rules couldn't go to the server for {}. {}"
 msgstr "Не удалось отправить правила на сервер аккаунта {}. {}"
 
-#: ui/dialogs/settings-dialog.slint:2814 ui/dialogs/settings-dialog.slint:2821
+#: ui/dialogs/settings-dialog.slint:2802 ui/dialogs/settings-dialog.slint:2809
 msgid "Run rules there"
 msgstr "Выполнять правила там"
 
-#: ui/dialogs/settings-dialog.slint:2815 ui/dialogs/settings-dialog.slint:2819
+#: ui/dialogs/settings-dialog.slint:2803 ui/dialogs/settings-dialog.slint:2807
 msgid "Replace them"
 msgstr "Заменить их"
 
-#: ui/dialogs/settings-dialog.slint:2816 ui/dialogs/settings-dialog.slint:2820
+#: ui/dialogs/settings-dialog.slint:2804 ui/dialogs/settings-dialog.slint:2808
 msgid "Remove them"
 msgstr "Убрать их"
 
-#: ui/dialogs/settings-dialog.slint:2817
+#: ui/dialogs/settings-dialog.slint:2805
 msgid "Replace the changes"
 msgstr "Заменить изменения"
 
-#: ui/dialogs/settings-dialog.slint:2818
+#: ui/dialogs/settings-dialog.slint:2806
 msgid "Allow"
 msgstr "Разрешить"
 
-#: ui/dialogs/settings-dialog.slint:2852
+#: ui/dialogs/settings-dialog.slint:2840
 msgid "No rules yet. New mail stays where it arrives."
 msgstr "Правил пока нет. Новая почта остаётся там, куда приходит."
 
-#: ui/dialogs/settings-dialog.slint:2887
+#: ui/dialogs/settings-dialog.slint:2875
 msgid "A folder or label it uses is gone. Edit the rule to choose another."
 msgstr ""
 "Папка или метка, которую оно использует, исчезла. Измените правило, чтобы "
 "выбрать другую."
 
-#: ui/dialogs/settings-dialog.slint:2889
+#: ui/dialogs/settings-dialog.slint:2877
 msgid "{} · On the server"
 msgstr "{} · На сервере"
 
-#: ui/dialogs/settings-dialog.slint:2890
+#: ui/dialogs/settings-dialog.slint:2878
 msgid "{} · On some servers"
 msgstr "{} · На некоторых серверах"
 
-#: ui/dialogs/settings-dialog.slint:2891
+#: ui/dialogs/settings-dialog.slint:2879
 msgid "{} · On this device"
 msgstr "{} · На этом устройстве"
 
-#: ui/dialogs/settings-dialog.slint:2899
+#: ui/dialogs/settings-dialog.slint:2887
 msgid "On the server"
 msgstr "На сервере"
 
-#: ui/dialogs/settings-dialog.slint:2900
+#: ui/dialogs/settings-dialog.slint:2888
 msgid "On some servers"
 msgstr "На некоторых серверах"
 
-#: ui/dialogs/settings-dialog.slint:2915
+#: ui/dialogs/settings-dialog.slint:2903
 msgid "Move {} up"
 msgstr "Переместить {} вверх"
 
-#: ui/dialogs/settings-dialog.slint:2926
+#: ui/dialogs/settings-dialog.slint:2914
 msgid "Move {} down"
 msgstr "Переместить {} вниз"
 
-#: ui/dialogs/settings-dialog.slint:2932 ui/dialogs/settings-dialog.slint:2943
+#: ui/dialogs/settings-dialog.slint:2920 ui/dialogs/settings-dialog.slint:2931
 msgid "Edit {}"
 msgstr "Изменить {}"
 
-#: ui/dialogs/settings-dialog.slint:2952
+#: ui/dialogs/settings-dialog.slint:2940
 msgid "Clean up"
 msgstr "Очистка"
 
-#: ui/dialogs/settings-dialog.slint:2969
+#: ui/dialogs/settings-dialog.slint:2957
 msgid ""
 "Deletes mail for good once it has been in Trash this long. Starred mail "
 "stays."
@@ -11152,18 +11132,18 @@ msgstr ""
 "Безвозвратно удаляет письма после столь долгого пребывания в «Корзине». "
 "Письма со звездой остаются."
 
-#: ui/dialogs/settings-dialog.slint:2979
+#: ui/dialogs/settings-dialog.slint:2967
 msgid "Empty Junk"
 msgstr "Очищать «Спам»"
 
-#: ui/dialogs/settings-dialog.slint:2980
+#: ui/dialogs/settings-dialog.slint:2968
 msgid ""
 "Deletes mail for good once it has been in Junk this long. Starred mail stays."
 msgstr ""
 "Безвозвратно удаляет письма после столь долгого пребывания в «Спаме». Письма "
 "со звездой остаются."
 
-#: ui/dialogs/settings-dialog.slint:2991
+#: ui/dialogs/settings-dialog.slint:2979
 msgid ""
 "Flectar Mail empties them while it's open, counting from when mail went into "
 "each folder. Gmail and Outlook.com empty both after 30 days themselves."
@@ -11172,7 +11152,7 @@ msgstr ""
 "письма в каждую папку. Gmail и Outlook.com сами очищают обе папки через 30 "
 "дней."
 
-#: ui/dialogs/settings-dialog.slint:3012
+#: ui/dialogs/settings-dialog.slint:3000
 msgid ""
 "Manage connected mailboxes and add providers. Drag an account to change its "
 "order everywhere."
@@ -11180,7 +11160,7 @@ msgstr ""
 "Управляйте подключёнными почтовыми ящиками и добавляйте провайдеров. "
 "Перетащите учётную запись, чтобы изменить её порядок везде."
 
-#: ui/dialogs/settings-dialog.slint:3039
+#: ui/dialogs/settings-dialog.slint:3027
 msgid ""
 "Group accounts as Personal or Work and identify them by color in the mail "
 "list."
@@ -11188,15 +11168,15 @@ msgstr ""
 "Группируйте учётные записи как «Личные» или «Рабочие» и определяйте их по "
 "цвету в списке почты."
 
-#: ui/dialogs/settings-dialog.slint:3048 ui/dialogs/settings-dialog.slint:3078
+#: ui/dialogs/settings-dialog.slint:3036 ui/dialogs/settings-dialog.slint:3066
 msgid "Add profile"
 msgstr "Добавить профиль"
 
-#: ui/dialogs/settings-dialog.slint:3062 ui/dialogs/settings-dialog.slint:3070
+#: ui/dialogs/settings-dialog.slint:3050 ui/dialogs/settings-dialog.slint:3058
 msgid "Show account color at the left edge of each message"
 msgstr "Показывать цвет учётной записи у левого края каждого сообщения"
 
-#: ui/dialogs/settings-dialog.slint:3092
+#: ui/dialogs/settings-dialog.slint:3080
 msgid ""
 "No profiles yet. Accounts keep their individual or generated colors until "
 "you create one."
@@ -11204,136 +11184,136 @@ msgstr ""
 "Профилей пока нет. Учётные записи сохраняют свои индивидуальные или "
 "автоматически сгенерированные цвета, пока вы не создадите профиль."
 
-#: ui/dialogs/settings-dialog.slint:3137 ui/dialogs/settings-dialog.slint:5369
+#: ui/dialogs/settings-dialog.slint:3125 ui/dialogs/settings-dialog.slint:5357
 msgid "Edit profile"
 msgstr "Редактировать профиль"
 
-#: ui/dialogs/settings-dialog.slint:3147 ui/dialogs/settings-dialog.slint:5743
+#: ui/dialogs/settings-dialog.slint:3135 ui/dialogs/settings-dialog.slint:5731
 msgid "Delete profile"
 msgstr "Удалить профиль"
 
-#: ui/dialogs/settings-dialog.slint:3163 ui/dialogs/settings-dialog.slint:3209
+#: ui/dialogs/settings-dialog.slint:3151 ui/dialogs/settings-dialog.slint:3197
 msgid "Add Gmail"
 msgstr "Добавить Gmail"
 
-#: ui/dialogs/settings-dialog.slint:3166 ui/dialogs/settings-dialog.slint:3209
+#: ui/dialogs/settings-dialog.slint:3154 ui/dialogs/settings-dialog.slint:3197
 #, fuzzy
 #| msgid "For Gmail with an app password, use Connect another provider."
 msgid "For Gmail with an app password, use Add mail account."
 msgstr ""
 "Для Gmail с паролем приложения используйте «Подключить другого провайдера»."
 
-#: ui/dialogs/settings-dialog.slint:3176 ui/dialogs/settings-dialog.slint:3210
+#: ui/dialogs/settings-dialog.slint:3164 ui/dialogs/settings-dialog.slint:3198
 msgid "Add Outlook"
 msgstr "Добавить Outlook"
 
-#: ui/dialogs/settings-dialog.slint:3189 ui/dialogs/settings-dialog.slint:3211
+#: ui/dialogs/settings-dialog.slint:3177 ui/dialogs/settings-dialog.slint:3199
 msgid "Add mail account"
 msgstr "Добавить учётную запись почты"
 
-#: ui/dialogs/settings-dialog.slint:3202 ui/dialogs/settings-dialog.slint:3212
+#: ui/dialogs/settings-dialog.slint:3190 ui/dialogs/settings-dialog.slint:3200
 msgid "Cancel sign-in"
 msgstr "Отменить вход"
 
-#: ui/dialogs/settings-dialog.slint:3420
+#: ui/dialogs/settings-dialog.slint:3408
 msgid "Couldn't check mail · Retrying automatically"
 msgstr "Не удалось проверить почту · Повтор автоматически"
 
-#: ui/dialogs/settings-dialog.slint:3420
+#: ui/dialogs/settings-dialog.slint:3408
 #, fuzzy
 #| msgid "Connected · Gmail"
 msgid "Connected · Shared mailbox"
 msgstr "Подключено · Gmail"
 
-#: ui/dialogs/settings-dialog.slint:3420
+#: ui/dialogs/settings-dialog.slint:3408
 msgid "Connected · Gmail"
 msgstr "Подключено · Gmail"
 
-#: ui/dialogs/settings-dialog.slint:3420
+#: ui/dialogs/settings-dialog.slint:3408
 msgid "Connected · JMAP"
 msgstr "Подключено · JMAP"
 
-#: ui/dialogs/settings-dialog.slint:3420
+#: ui/dialogs/settings-dialog.slint:3408
 msgid "Connected without encryption · POP3"
 msgstr "Подключено без шифрования · POP3"
 
-#: ui/dialogs/settings-dialog.slint:3420
+#: ui/dialogs/settings-dialog.slint:3408
 msgid "Connected · POP3"
 msgstr "Подключено · POP3"
 
-#: ui/dialogs/settings-dialog.slint:3420
+#: ui/dialogs/settings-dialog.slint:3408
 msgid "Connected without encryption · POP3 + SMTP"
 msgstr "Подключено без шифрования · POP3 + SMTP"
 
-#: ui/dialogs/settings-dialog.slint:3420
+#: ui/dialogs/settings-dialog.slint:3408
 msgid "Connected · POP3 + SMTP"
 msgstr "Подключено · POP3 + SMTP"
 
-#: ui/dialogs/settings-dialog.slint:3420
+#: ui/dialogs/settings-dialog.slint:3408
 msgid "Connected without encryption · IMAP"
 msgstr "Подключено без шифрования · IMAP"
 
-#: ui/dialogs/settings-dialog.slint:3420
+#: ui/dialogs/settings-dialog.slint:3408
 msgid "Connected · IMAP"
 msgstr "Подключено · IMAP"
 
-#: ui/dialogs/settings-dialog.slint:3420
+#: ui/dialogs/settings-dialog.slint:3408
 msgid "Connected without encryption · IMAP + SMTP"
 msgstr "Подключено без шифрования · IMAP + SMTP"
 
-#: ui/dialogs/settings-dialog.slint:3420
+#: ui/dialogs/settings-dialog.slint:3408
 msgid "Connected · IMAP + SMTP"
 msgstr "Подключено · IMAP + SMTP"
 
-#: ui/dialogs/settings-dialog.slint:3420
+#: ui/dialogs/settings-dialog.slint:3408
 msgid "Account status: {}"
 msgstr "Состояние учётной записи: {}"
 
 #. A shared mailbox names the account whose sign-in opens it.
-#: ui/dialogs/settings-dialog.slint:3422
+#: ui/dialogs/settings-dialog.slint:3410
 #, fuzzy
 #| msgid "Opened {}"
 msgid "Opened with {}"
 msgstr "Открыто {}"
 
-#: ui/dialogs/settings-dialog.slint:3432 ui/dialogs/settings-dialog.slint:3487
-#: ui/dialogs/settings-dialog.slint:3914 ui/dialogs/settings-dialog.slint:5155
+#: ui/dialogs/settings-dialog.slint:3420 ui/dialogs/settings-dialog.slint:3475
+#: ui/dialogs/settings-dialog.slint:3902 ui/dialogs/settings-dialog.slint:5143
 msgid "Reconnect"
 msgstr "Переподключить"
 
-#: ui/dialogs/settings-dialog.slint:3448
+#: ui/dialogs/settings-dialog.slint:3436
 msgid "Hide account settings"
 msgstr "Скрыть настройки аккаунта"
 
-#: ui/dialogs/settings-dialog.slint:3448
+#: ui/dialogs/settings-dialog.slint:3436
 msgid "Show account settings"
 msgstr "Показать настройки аккаунта"
 
-#: ui/dialogs/settings-dialog.slint:3465
+#: ui/dialogs/settings-dialog.slint:3453
 msgid "Mail synchronization error: {}"
 msgstr "Ошибка синхронизации почты: {}"
 
-#: ui/dialogs/settings-dialog.slint:3504
+#: ui/dialogs/settings-dialog.slint:3492
 msgid "Signatures"
 msgstr "Подписи"
 
-#: ui/dialogs/settings-dialog.slint:3504
+#: ui/dialogs/settings-dialog.slint:3492
 msgid "Composing"
 msgstr "Написание"
 
-#: ui/dialogs/settings-dialog.slint:3504
+#: ui/dialogs/settings-dialog.slint:3492
 msgid "OpenPGP"
 msgstr "OpenPGP"
 
-#: ui/dialogs/settings-dialog.slint:3504
+#: ui/dialogs/settings-dialog.slint:3492
 msgid "Automatic replies"
 msgstr "Автоматические ответы"
 
-#: ui/dialogs/settings-dialog.slint:3541
+#: ui/dialogs/settings-dialog.slint:3529
 msgid "Account name"
 msgstr "Имя аккаунта"
 
-#: ui/dialogs/settings-dialog.slint:3542
+#: ui/dialogs/settings-dialog.slint:3530
 msgid ""
 "Shown instead of the address in the sidebar and lists. People you email "
 "don't see it."
@@ -11341,11 +11321,11 @@ msgstr ""
 "Отображается вместо адреса в боковой панели и списках. Получатели ваших "
 "писем его не видят."
 
-#: ui/dialogs/settings-dialog.slint:3554
+#: ui/dialogs/settings-dialog.slint:3542
 msgid "Mail history"
 msgstr "История почты"
 
-#: ui/dialogs/settings-dialog.slint:3557
+#: ui/dialogs/settings-dialog.slint:3545
 msgid ""
 "Download the full mailbox. Large accounts can take considerable time and "
 "storage."
@@ -11353,64 +11333,64 @@ msgstr ""
 "Загрузить весь почтовый ящик. Для больших ящиков может потребоваться много "
 "времени и места."
 
-#: ui/dialogs/settings-dialog.slint:3558
+#: ui/dialogs/settings-dialog.slint:3546
 msgid "How far back to download. Mail already stored on this device is kept."
 msgstr ""
 "Насколько глубоко загружать. Почта, уже сохранённая на этом устройстве, "
 "сохраняется."
 
-#: ui/dialogs/settings-dialog.slint:3573
+#: ui/dialogs/settings-dialog.slint:3561
 msgid "Messages download when you open them."
 msgstr "Сообщения загружаются при открытии."
 
-#: ui/dialogs/settings-dialog.slint:3574
+#: ui/dialogs/settings-dialog.slint:3562
 msgid ""
 "Messages and their attachments up to 25 MB download ahead of time, to open "
 "them offline."
 msgstr ""
 "Сообщения и вложения до 25 МБ загружаются заранее, чтобы открывать их офлайн."
 
-#: ui/dialogs/settings-dialog.slint:3575
+#: ui/dialogs/settings-dialog.slint:3563
 msgid "Messages download ahead of time, and attachments when you open them."
 msgstr "Сообщения загружаются заранее, а вложения — при открытии."
 
-#: ui/dialogs/settings-dialog.slint:3590
+#: ui/dialogs/settings-dialog.slint:3578
 msgid "When the app starts, and when you check for new mail."
 msgstr "При запуске приложения и при проверке новой почты."
 
-#: ui/dialogs/settings-dialog.slint:3591
+#: ui/dialogs/settings-dialog.slint:3579
 msgid "As often as set in General."
 msgstr "Так часто, как задано в «Общих»."
 
-#: ui/dialogs/settings-dialog.slint:3592
+#: ui/dialogs/settings-dialog.slint:3580
 msgid "How often this account checks its server."
 msgstr "Как часто этот аккаунт проверяет свой сервер."
 
-#: ui/dialogs/settings-dialog.slint:3605
+#: ui/dialogs/settings-dialog.slint:3593
 msgid "Instant updates"
 msgstr "Мгновенные обновления"
 
-#: ui/dialogs/settings-dialog.slint:3608
+#: ui/dialogs/settings-dialog.slint:3596
 msgid "Off while the account checks only when you ask."
 msgstr "Выключено, пока аккаунт проверяется только по запросу."
 
-#: ui/dialogs/settings-dialog.slint:3609
+#: ui/dialogs/settings-dialog.slint:3597
 msgid "The server tells Flectar Mail of new mail as soon as it arrives."
 msgstr "Сервер сообщает Flectar Mail о новой почте, как только она приходит."
 
-#: ui/dialogs/settings-dialog.slint:3622
+#: ui/dialogs/settings-dialog.slint:3610
 msgid "Server timeout"
 msgstr "Тайм-аут сервера"
 
-#: ui/dialogs/settings-dialog.slint:3623
+#: ui/dialogs/settings-dialog.slint:3611
 msgid "How long to wait for a slow server before giving up."
 msgstr "Сколько ждать медленный сервер, прежде чем сдаться."
 
-#: ui/dialogs/settings-dialog.slint:3636
+#: ui/dialogs/settings-dialog.slint:3624
 msgid "Sent copies"
 msgstr "Копии отправленных писем"
 
-#: ui/dialogs/settings-dialog.slint:3638
+#: ui/dialogs/settings-dialog.slint:3626
 msgid ""
 "Choose who saves sent mail. Use Flectar Mail if your server does not save a "
 "copy."
@@ -11418,23 +11398,23 @@ msgstr ""
 "Выберите, кто сохраняет отправленные письма. Используйте Flectar Mail, если "
 "ваш сервер не сохраняет копию."
 
-#: ui/dialogs/settings-dialog.slint:3639
+#: ui/dialogs/settings-dialog.slint:3627
 msgid "Provider default"
 msgstr "По умолчанию для провайдера"
 
-#: ui/dialogs/settings-dialog.slint:3639
+#: ui/dialogs/settings-dialog.slint:3627
 msgid "Server saves a copy"
 msgstr "Копию сохраняет сервер"
 
-#: ui/dialogs/settings-dialog.slint:3639
+#: ui/dialogs/settings-dialog.slint:3627
 msgid "Flectar Mail saves a copy"
 msgstr "Копию сохраняет Flectar Mail"
 
-#: ui/dialogs/settings-dialog.slint:3654
+#: ui/dialogs/settings-dialog.slint:3642
 msgid "Subscribed folders only"
 msgstr "Только подписанные папки"
 
-#: ui/dialogs/settings-dialog.slint:3656
+#: ui/dialogs/settings-dialog.slint:3644
 msgid ""
 "Show and sync only the folders you subscribed to on the server, plus Inbox "
 "and the folders mail is filed into."
@@ -11442,42 +11422,42 @@ msgstr ""
 "Показывать и синхронизировать только папки, на которые вы подписаны на "
 "сервере, а также «Входящие» и папки, куда раскладывается почта."
 
-#: ui/dialogs/settings-dialog.slint:3672 ui/folder-roles.slint:132
+#: ui/dialogs/settings-dialog.slint:3660 ui/folder-roles.slint:132
 msgid "Special folders"
 msgstr "Специальные папки"
 
-#: ui/dialogs/settings-dialog.slint:3681
+#: ui/dialogs/settings-dialog.slint:3669
 msgid "Sent, Drafts, Trash, Spam and Archive"
 msgstr "Отправленные, Черновики, Корзина, Спам и Архив"
 
-#: ui/dialogs/settings-dialog.slint:3692 ui/dialogs/settings-dialog.slint:3769
+#: ui/dialogs/settings-dialog.slint:3680 ui/dialogs/settings-dialog.slint:3757
 msgid "Choose…"
 msgstr "Выбрать…"
 
-#: ui/dialogs/settings-dialog.slint:3702
+#: ui/dialogs/settings-dialog.slint:3690
 msgid "Keep mail on the server"
 msgstr "Хранить почту на сервере"
 
-#: ui/dialogs/settings-dialog.slint:3706
+#: ui/dialogs/settings-dialog.slint:3694
 msgid "Flectar Mail never removes mail from the server."
 msgstr "Flectar Mail никогда не удаляет почту с сервера."
 
-#: ui/dialogs/settings-dialog.slint:3707
+#: ui/dialogs/settings-dialog.slint:3695
 msgid "Mail is removed after this time, or once deleted here."
 msgstr "Почта удаляется по истечении этого срока или после удаления здесь."
 
-#: ui/dialogs/settings-dialog.slint:3722
+#: ui/dialogs/settings-dialog.slint:3710
 msgid "This server removes mail as soon as it's downloaded."
 msgstr "Этот сервер удаляет почту сразу после загрузки."
 
-#: ui/dialogs/settings-dialog.slint:3723
+#: ui/dialogs/settings-dialog.slint:3711
 msgid "This server removes downloaded mail after one day."
 msgid_plural "This server removes downloaded mail after {n} days."
 msgstr[0] "Этот сервер удаляет загруженную почту через {n} день."
 msgstr[1] "Этот сервер удаляет загруженную почту через {n} дня."
 msgstr[2] "Этот сервер удаляет загруженную почту через {n} дней."
 
-#: ui/dialogs/settings-dialog.slint:3734
+#: ui/dialogs/settings-dialog.slint:3722
 msgid ""
 "Mail removed from the server is kept only on this device. Database snapshots "
 "in Storage include it."
@@ -11485,96 +11465,96 @@ msgstr ""
 "Почта, удалённая с сервера, хранится только на этом устройстве. Она входит в "
 "снимки базы данных в разделе «Хранилище»."
 
-#: ui/dialogs/settings-dialog.slint:3758
+#: ui/dialogs/settings-dialog.slint:3746
 msgid "Which folders show in the sidebar and sync"
 msgstr "Какие папки показывать на боковой панели и синхронизировать"
 
-#: ui/dialogs/settings-dialog.slint:3758
+#: ui/dialogs/settings-dialog.slint:3746
 msgid "Which folders show in the sidebar"
 msgstr "Какие папки показывать на боковой панели"
 
-#: ui/dialogs/settings-dialog.slint:3784
+#: ui/dialogs/settings-dialog.slint:3772
 #, fuzzy
 #| msgid "Shared lock"
 msgid "Shared mailboxes"
 msgstr "Совместная блокировка"
 
-#: ui/dialogs/settings-dialog.slint:3793
+#: ui/dialogs/settings-dialog.slint:3781
 msgid "Mailboxes your organization shares with you, such as a team's"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:3804
+#: ui/dialogs/settings-dialog.slint:3792
 msgid "Add…"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:3805 ui/dialogs/settings-dialog.slint:5628
+#: ui/dialogs/settings-dialog.slint:3793 ui/dialogs/settings-dialog.slint:5616
 #, fuzzy
 #| msgid "Add email"
 msgid "Add a shared mailbox"
 msgstr "Добавить адрес"
 
-#: ui/dialogs/settings-dialog.slint:3847
+#: ui/dialogs/settings-dialog.slint:3835
 msgid "Sync contacts with your Google account."
 msgstr "Синхронизируйте контакты с аккаунтом Google."
 
-#: ui/dialogs/settings-dialog.slint:3848 ui/dialogs/settings-dialog.slint:5079
+#: ui/dialogs/settings-dialog.slint:3836 ui/dialogs/settings-dialog.slint:5067
 msgid "Sync contacts with a standards-compliant CardDAV server."
 msgstr ""
 "Синхронизируйте контакты с сервером CardDAV, соответствующим стандарту."
 
-#: ui/dialogs/settings-dialog.slint:3852
+#: ui/dialogs/settings-dialog.slint:3840
 msgid "Google Contacts"
 msgstr "Google Контакты"
 
-#: ui/dialogs/settings-dialog.slint:3876 ui/dialogs/settings-dialog.slint:3914
+#: ui/dialogs/settings-dialog.slint:3864 ui/dialogs/settings-dialog.slint:3902
 msgid "Connect Google Contacts"
 msgstr "Подключить Google Контакты"
 
-#: ui/dialogs/settings-dialog.slint:3883 ui/dialogs/settings-dialog.slint:3920
+#: ui/dialogs/settings-dialog.slint:3871 ui/dialogs/settings-dialog.slint:3908
 msgid "Disconnect"
 msgstr "Отключить"
 
-#: ui/dialogs/settings-dialog.slint:3889 ui/dialogs/settings-dialog.slint:3925
-#: ui/dialogs/settings-dialog.slint:5078
+#: ui/dialogs/settings-dialog.slint:3877 ui/dialogs/settings-dialog.slint:3913
+#: ui/dialogs/settings-dialog.slint:5066
 msgid "Connect CardDAV"
 msgstr "Подключить CardDAV"
 
-#: ui/dialogs/settings-dialog.slint:3891 ui/dialogs/settings-dialog.slint:3927
+#: ui/dialogs/settings-dialog.slint:3879 ui/dialogs/settings-dialog.slint:3915
 msgid "Fix CardDAV"
 msgstr "Исправить CardDAV"
 
-#: ui/dialogs/settings-dialog.slint:3900
+#: ui/dialogs/settings-dialog.slint:3888
 msgid "Contacts sync error: {}"
 msgstr "Ошибка синхронизации контактов: {}"
 
-#: ui/dialogs/settings-dialog.slint:3951
+#: ui/dialogs/settings-dialog.slint:3939
 msgid "Uses the {} color in the mail list"
 msgstr "Использует цвет {} в списке почты"
 
-#: ui/dialogs/settings-dialog.slint:3953
+#: ui/dialogs/settings-dialog.slint:3941
 msgid "Uses a custom account color"
 msgstr "Использует свой цвет учётной записи"
 
-#: ui/dialogs/settings-dialog.slint:3954
+#: ui/dialogs/settings-dialog.slint:3942
 msgid "Uses a generated account color"
 msgstr "Использует автоматически сгенерированный цвет учётной записи"
 
-#: ui/dialogs/settings-dialog.slint:4000
+#: ui/dialogs/settings-dialog.slint:3988
 msgid "OAuth app credentials"
 msgstr "Ключи приложения OAuth"
 
-#: ui/dialogs/settings-dialog.slint:4000
+#: ui/dialogs/settings-dialog.slint:3988
 msgid "Your own app keys are set up on this device."
 msgstr "Ваши собственные ключи приложения настроены на этом устройстве."
 
-#: ui/dialogs/settings-dialog.slint:4000
+#: ui/dialogs/settings-dialog.slint:3988
 msgid ""
 "Advanced: use your own Gmail or Microsoft app registration on this device."
 msgstr ""
 "Дополнительно: используйте собственную регистрацию приложения Gmail или "
 "Microsoft на этом устройстве."
 
-#: ui/dialogs/settings-dialog.slint:4000
+#: ui/dialogs/settings-dialog.slint:3988
 #, fuzzy
 #| msgid "Advanced: use your own Gmail or Microsoft desktop app registration."
 msgid "Advanced: use your own Microsoft app registration."
@@ -11582,59 +11562,59 @@ msgstr ""
 "Дополнительно: используйте собственную регистрацию настольного приложения "
 "Gmail или Microsoft."
 
-#: ui/dialogs/settings-dialog.slint:4000
+#: ui/dialogs/settings-dialog.slint:3988
 msgid "Custom desktop app credentials are configured."
 msgstr "Настроены собственные ключи настольного приложения."
 
-#: ui/dialogs/settings-dialog.slint:4000
+#: ui/dialogs/settings-dialog.slint:3988
 msgid "Advanced: use your own Gmail or Microsoft desktop app registration."
 msgstr ""
 "Дополнительно: используйте собственную регистрацию настольного приложения "
 "Gmail или Microsoft."
 
-#: ui/dialogs/settings-dialog.slint:4001
+#: ui/dialogs/settings-dialog.slint:3989
 msgid "Hide"
 msgstr "Скрыть"
 
-#: ui/dialogs/settings-dialog.slint:4001
+#: ui/dialogs/settings-dialog.slint:3989
 msgid "Configure"
 msgstr "Настроить"
 
-#: ui/dialogs/settings-dialog.slint:4004 ui/dialogs/settings-dialog.slint:4005
+#: ui/dialogs/settings-dialog.slint:3992 ui/dialogs/settings-dialog.slint:3993
 msgid "Gmail desktop client ID"
 msgstr "Идентификатор настольного клиента Gmail"
 
-#: ui/dialogs/settings-dialog.slint:4004 ui/dialogs/settings-dialog.slint:4005
+#: ui/dialogs/settings-dialog.slint:3992 ui/dialogs/settings-dialog.slint:3993
 msgid "Gmail client secret (optional)"
 msgstr "Секрет клиента Gmail (необязательно)"
 
-#: ui/dialogs/settings-dialog.slint:4004
+#: ui/dialogs/settings-dialog.slint:3992
 msgid "Save Gmail"
 msgstr "Сохранить Gmail"
 
-#: ui/dialogs/settings-dialog.slint:4005
+#: ui/dialogs/settings-dialog.slint:3993
 msgid "Save Gmail settings"
 msgstr "Сохранить настройки Gmail"
 
-#: ui/dialogs/settings-dialog.slint:4006
+#: ui/dialogs/settings-dialog.slint:3994
 msgid "Save Outlook"
 msgstr "Сохранить Outlook"
 
-#: ui/dialogs/settings-dialog.slint:4007
+#: ui/dialogs/settings-dialog.slint:3995
 msgid ""
 "Outlook public desktop clients use PKCE and do not need a client secret."
 msgstr ""
 "Общедоступные настольные клиенты Outlook используют PKCE и не требуют "
 "секрета клиента."
 
-#: ui/dialogs/settings-dialog.slint:4058
+#: ui/dialogs/settings-dialog.slint:4046
 msgid ""
 "See what Flectar Mail stores locally and manage the data on this device."
 msgstr ""
 "Посмотрите, какие данные Flectar Mail хранит локально, и управляйте данными "
 "на этом устройстве."
 
-#: ui/dialogs/settings-dialog.slint:4084
+#: ui/dialogs/settings-dialog.slint:4072
 msgid ""
 "Mail you imported or moved to this device. It is kept only here, so export "
 "it to keep a copy elsewhere."
@@ -11642,23 +11622,23 @@ msgstr ""
 "Почта, импортированная или перемещённая на это устройство. Она хранится "
 "только здесь, поэтому экспортируйте её, чтобы сохранить копию в другом месте."
 
-#: ui/dialogs/settings-dialog.slint:4086 ui/dialogs/settings-dialog.slint:5690
+#: ui/dialogs/settings-dialog.slint:4074 ui/dialogs/settings-dialog.slint:5678
 msgid "One message"
 msgid_plural "{} messages"
 msgstr[0] "{} письмо"
 msgstr[1] "{} письма"
 msgstr[2] "{} писем"
 
-#: ui/dialogs/settings-dialog.slint:4094 ui/dialogs/settings-dialog.slint:5652
-#: ui/dialogs/settings-dialog.slint:5720
+#: ui/dialogs/settings-dialog.slint:4082 ui/dialogs/settings-dialog.slint:5640
+#: ui/dialogs/settings-dialog.slint:5708
 msgid "Export mail…"
 msgstr "Экспортировать почту…"
 
-#: ui/dialogs/settings-dialog.slint:4103
+#: ui/dialogs/settings-dialog.slint:4091
 msgid "Database snapshot"
 msgstr "Снимок базы данных"
 
-#: ui/dialogs/settings-dialog.slint:4103
+#: ui/dialogs/settings-dialog.slint:4091
 msgid ""
 "Export verified copies of the mail and calendar databases with their schema "
 "versions."
@@ -11666,7 +11646,7 @@ msgstr ""
 "Экспортируйте проверенные копии баз данных почты и календаря с указанием "
 "версий их схем."
 
-#: ui/dialogs/settings-dialog.slint:4105
+#: ui/dialogs/settings-dialog.slint:4093
 msgid ""
 "The snapshot contains private local mail and settings, but not passwords or "
 "OAuth tokens. Store it securely."
@@ -11674,15 +11654,15 @@ msgstr ""
 "Снимок содержит личную почту и настройки, хранящиеся локально, но не пароли "
 "и токены OAuth. Храните его в безопасном месте."
 
-#: ui/dialogs/settings-dialog.slint:4106
+#: ui/dialogs/settings-dialog.slint:4094
 msgid "Export snapshot"
 msgstr "Экспорт снимка"
 
-#: ui/dialogs/settings-dialog.slint:4113
+#: ui/dialogs/settings-dialog.slint:4101
 msgid "Transfer account setup"
 msgstr "Перенос настроек учётной записи"
 
-#: ui/dialogs/settings-dialog.slint:4113
+#: ui/dialogs/settings-dialog.slint:4101
 msgid ""
 "Import accounts and mail from Thunderbird, K-9 Mail, mail files, or a "
 "backup, or export one connected account and your preferences."
@@ -11702,7 +11682,7 @@ msgstr[2] ""
 "или резервной копии либо экспортируйте {n} подключённых учётных записей и "
 "настройки."
 
-#: ui/dialogs/settings-dialog.slint:4115
+#: ui/dialogs/settings-dialog.slint:4103
 msgid ""
 "Passwords and OAuth tokens stay in the system keyring. A restored device "
 "asks you to sign in securely."
@@ -11710,15 +11690,15 @@ msgstr ""
 "Пароли и токены OAuth остаются в системном хранилище ключей. На новом "
 "устройстве потребуется безопасный вход в учётную запись."
 
-#: ui/dialogs/settings-dialog.slint:4124
+#: ui/dialogs/settings-dialog.slint:4112
 msgid "Export"
 msgstr "Экспорт"
 
-#: ui/dialogs/settings-dialog.slint:4131
+#: ui/dialogs/settings-dialog.slint:4119
 msgid "Delete all local data"
 msgstr "Удалить все локальные данные"
 
-#: ui/dialogs/settings-dialog.slint:4131
+#: ui/dialogs/settings-dialog.slint:4119
 msgid ""
 "Remove accounts, downloaded mail, calendars, contacts, preferences, and "
 "credentials from this device."
@@ -11726,7 +11706,7 @@ msgstr ""
 "Удалите с этого устройства учётные записи, загруженную почту, календари, "
 "контакты, настройки и учётные данные."
 
-#: ui/dialogs/settings-dialog.slint:4133
+#: ui/dialogs/settings-dialog.slint:4121
 msgid ""
 "Mail on this device and the mail of any POP3 account are stored only here. "
 "Nothing is deleted from Gmail, Outlook, or IMAP servers."
@@ -11734,7 +11714,7 @@ msgstr ""
 "Почта на этом устройстве и почта любого аккаунта POP3 хранятся только здесь. "
 "С серверов Gmail, Outlook и IMAP ничего не удаляется."
 
-#: ui/dialogs/settings-dialog.slint:4133
+#: ui/dialogs/settings-dialog.slint:4121
 msgid ""
 "POP3 mail is stored only on this device. Nothing is deleted from Gmail, "
 "Outlook, or IMAP servers."
@@ -11742,43 +11722,43 @@ msgstr ""
 "Почта POP3 хранится только на этом устройстве. Данные в Gmail, Outlook и на "
 "серверах IMAP не удаляются."
 
-#: ui/dialogs/settings-dialog.slint:4133
+#: ui/dialogs/settings-dialog.slint:4121
 msgid "This does not delete anything from Gmail, Outlook, or your IMAP server."
 msgstr "Это не удалит данные из Gmail, Outlook или с вашего сервера IMAP."
 
-#: ui/dialogs/settings-dialog.slint:4134 ui/dialogs/settings-dialog.slint:5656
+#: ui/dialogs/settings-dialog.slint:4122 ui/dialogs/settings-dialog.slint:5644
 msgid "Delete everything"
 msgstr "Удалить всё"
 
-#: ui/dialogs/settings-dialog.slint:4147
+#: ui/dialogs/settings-dialog.slint:4135
 msgid "Choose how Flectar Mail gets your attention."
 msgstr "Выберите, как Flectar Mail будет уведомлять вас."
 
-#: ui/dialogs/settings-dialog.slint:4191 ui/dialogs/settings-dialog.slint:4206
-#: ui/dialogs/settings-dialog.slint:4244
+#: ui/dialogs/settings-dialog.slint:4179 ui/dialogs/settings-dialog.slint:4194
+#: ui/dialogs/settings-dialog.slint:4232
 msgid "Open system settings"
 msgstr "Открыть настройки системы"
 
-#: ui/dialogs/settings-dialog.slint:4251
+#: ui/dialogs/settings-dialog.slint:4239
 msgid "Notification sounds"
 msgstr "Звуки уведомлений"
 
-#: ui/dialogs/settings-dialog.slint:4254
+#: ui/dialogs/settings-dialog.slint:4242
 msgid "Play a sound with new mail notifications."
 msgstr "Воспроизводить звук при уведомлениях о новой почте."
 
-#: ui/dialogs/settings-dialog.slint:4267
+#: ui/dialogs/settings-dialog.slint:4255
 msgid "Unread count on the app icon"
 msgstr "Количество непрочитанных на значке приложения"
 
-#: ui/dialogs/settings-dialog.slint:4272
+#: ui/dialogs/settings-dialog.slint:4260
 msgid ""
 "Show how many unread messages are in your Inbox, on docks that show counts."
 msgstr ""
 "Показывать количество непрочитанных во «Входящих» на панелях, которые "
 "отображают счётчики."
 
-#: ui/dialogs/settings-dialog.slint:4273
+#: ui/dialogs/settings-dialog.slint:4261
 msgid ""
 "Show how many unread Important messages are in your Inbox, on docks that "
 "show counts."
@@ -11786,115 +11766,115 @@ msgstr ""
 "Показывать количество непрочитанных важных писем во «Входящих» на панелях, "
 "которые отображают счётчики."
 
-#: ui/dialogs/settings-dialog.slint:4275
+#: ui/dialogs/settings-dialog.slint:4263
 msgid "Show how many unread messages are in your Inbox."
 msgstr "Показывать количество непрочитанных во «Входящих»."
 
-#: ui/dialogs/settings-dialog.slint:4276
+#: ui/dialogs/settings-dialog.slint:4264
 msgid "Show how many unread Important messages are in your Inbox."
 msgstr "Показывать количество непрочитанных важных писем во «Входящих»."
 
-#: ui/dialogs/settings-dialog.slint:4305
+#: ui/dialogs/settings-dialog.slint:4293
 msgid "Keyboard shortcuts"
 msgstr "Горячие клавиши"
 
-#: ui/dialogs/settings-dialog.slint:4306
+#: ui/dialogs/settings-dialog.slint:4294
 msgid "Move through mail without leaving the keyboard."
 msgstr "Управляйте почтой с помощью клавиатуры."
 
-#: ui/dialogs/settings-dialog.slint:4308
+#: ui/dialogs/settings-dialog.slint:4296
 msgid "Compose a new message"
 msgstr "Написать новое письмо"
 
-#: ui/dialogs/settings-dialog.slint:4309
+#: ui/dialogs/settings-dialog.slint:4297
 msgid "Edit a message as new"
 msgstr "Изменить сообщение как новое"
 
-#: ui/dialogs/settings-dialog.slint:4310
+#: ui/dialogs/settings-dialog.slint:4298
 msgid "Show a message's source"
 msgstr "Показать источник сообщения"
 
-#: ui/dialogs/settings-dialog.slint:4311
+#: ui/dialogs/settings-dialog.slint:4299
 msgid "Take back a message just sent"
 msgstr "Вернуть только что отправленное сообщение"
 
-#: ui/dialogs/settings-dialog.slint:4313
+#: ui/dialogs/settings-dialog.slint:4301
 msgid "Check every account for new mail"
 msgstr "Проверять все аккаунты на новую почту"
 
-#: ui/dialogs/settings-dialog.slint:4314 ui/views/mail-list-pane.slint:867
+#: ui/dialogs/settings-dialog.slint:4302 ui/views/mail-list-pane.slint:867
 msgid "Search mail"
 msgstr "Поиск почты"
 
-#: ui/dialogs/settings-dialog.slint:4316
+#: ui/dialogs/settings-dialog.slint:4304
 msgid "Move to a folder"
 msgstr "Переместить письмо в папку"
 
-#: ui/dialogs/settings-dialog.slint:4317
+#: ui/dialogs/settings-dialog.slint:4305
 msgid "Copy to a folder"
 msgstr "Копировать письмо в папку"
 
-#: ui/dialogs/settings-dialog.slint:4321
+#: ui/dialogs/settings-dialog.slint:4309
 msgid "Navigation"
 msgstr "Навигация"
 
-#: ui/dialogs/settings-dialog.slint:4322
+#: ui/dialogs/settings-dialog.slint:4310
 msgid "Move between messages"
 msgstr "Переход между письмами"
 
-#: ui/dialogs/settings-dialog.slint:4323
+#: ui/dialogs/settings-dialog.slint:4311
 msgid "Open message"
 msgstr "Открыть письмо"
 
-#: ui/dialogs/settings-dialog.slint:4324
+#: ui/dialogs/settings-dialog.slint:4312
 msgid "Open message in a new window"
 msgstr "Открыть сообщение в новом окне"
 
-#: ui/dialogs/settings-dialog.slint:4325
+#: ui/dialogs/settings-dialog.slint:4313
 msgid "Select message"
 msgstr "Выбрать письмо"
 
-#: ui/dialogs/settings-dialog.slint:4326
+#: ui/dialogs/settings-dialog.slint:4314
 msgid "Switch between list and message"
 msgstr "Переключение между списком и письмом"
 
-#: ui/dialogs/settings-dialog.slint:4328
+#: ui/dialogs/settings-dialog.slint:4316
 msgid "Reading"
 msgstr "Чтение"
 
-#: ui/dialogs/settings-dialog.slint:4329 ui/views/mail-reading-pane.slint:1744
+#: ui/dialogs/settings-dialog.slint:4317 ui/views/mail-reading-pane.slint:1744
 msgid "Find in message"
 msgstr "Найти в письме"
 
-#: ui/dialogs/settings-dialog.slint:4332
+#: ui/dialogs/settings-dialog.slint:4320
 msgid "Reset zoom"
 msgstr "Сбросить масштаб"
 
-#: ui/dialogs/settings-dialog.slint:4333 ui/views/mail-reading-pane.slint:2167
+#: ui/dialogs/settings-dialog.slint:4321 ui/views/mail-reading-pane.slint:2167
 msgid "Caret browsing"
 msgstr "Навигация с текстовым курсором"
 
-#: ui/dialogs/settings-dialog.slint:4339
+#: ui/dialogs/settings-dialog.slint:4327
 msgid "Next tab"
 msgstr "Следующая вкладка"
 
-#: ui/dialogs/settings-dialog.slint:4340
+#: ui/dialogs/settings-dialog.slint:4328
 msgid "Previous tab"
 msgstr "Предыдущая вкладка"
 
-#: ui/dialogs/settings-dialog.slint:4341
+#: ui/dialogs/settings-dialog.slint:4329
 msgid "Go to tab 1–8"
 msgstr "Перейти к вкладке 1–8"
 
-#: ui/dialogs/settings-dialog.slint:4342
+#: ui/dialogs/settings-dialog.slint:4330
 msgid "Go to last tab"
 msgstr "Перейти к последней вкладке"
 
-#: ui/dialogs/settings-dialog.slint:4345
+#: ui/dialogs/settings-dialog.slint:4333
 msgid "Quit Flectar Mail"
 msgstr "Выйти из Flectar Mail"
 
-#: ui/dialogs/settings-dialog.slint:4422
+#: ui/dialogs/settings-dialog.slint:4410
 msgid ""
 "Optional paid services from Flectar. Flectar Mail stays free and works "
 "without them."
@@ -11902,15 +11882,15 @@ msgstr ""
 "Дополнительные платные сервисы Flectar. Flectar Mail остаётся бесплатным и "
 "работает без них."
 
-#: ui/dialogs/settings-dialog.slint:4427
+#: ui/dialogs/settings-dialog.slint:4415
 msgid "Flectar account"
 msgstr "Аккаунт Flectar"
 
-#: ui/dialogs/settings-dialog.slint:4427
+#: ui/dialogs/settings-dialog.slint:4415
 msgid "Not signed in"
 msgstr "Вход не выполнен"
 
-#: ui/dialogs/settings-dialog.slint:4429
+#: ui/dialogs/settings-dialog.slint:4417
 msgid ""
 "A Flectar account is only needed for business email. Flectar Mail Sync works "
 "without one. Learn more at flectar.com/mail."
@@ -11918,19 +11898,19 @@ msgstr ""
 "Аккаунт Flectar нужен только для рабочей почты. Flectar Mail Sync работает "
 "без него. Подробнее на flectar.com/mail."
 
-#: ui/dialogs/settings-dialog.slint:4437
+#: ui/dialogs/settings-dialog.slint:4425
 msgid "Sign in with Flectar"
 msgstr "Войти с Flectar"
 
-#: ui/dialogs/settings-dialog.slint:4437 ui/dialogs/settings-dialog.slint:4449
+#: ui/dialogs/settings-dialog.slint:4425 ui/dialogs/settings-dialog.slint:4437
 msgid "Sign-in coming soon"
 msgstr "Вход — скоро"
 
-#: ui/dialogs/settings-dialog.slint:4463
+#: ui/dialogs/settings-dialog.slint:4451
 msgid "Your setup on every device"
 msgstr "Ваши настройки на каждом устройстве"
 
-#: ui/dialogs/settings-dialog.slint:4464
+#: ui/dialogs/settings-dialog.slint:4452
 msgid ""
 "Connect your phone and computers once. Your accounts, preferences, "
 "templates, snoozes and reply reminders stay the same on all of them, and any "
@@ -11940,19 +11920,19 @@ msgstr ""
 "отложенные письма и напоминания об ответе будут одинаковыми на всех из них, "
 "и любое из них отправит ваши запланированные письма."
 
-#: ui/dialogs/settings-dialog.slint:4467
+#: ui/dialogs/settings-dialog.slint:4455
 msgid "Snoozes, reply reminders and templates everywhere"
 msgstr "Отложенные письма, напоминания об ответе и шаблоны везде"
 
-#: ui/dialogs/settings-dialog.slint:4468
+#: ui/dialogs/settings-dialog.slint:4456
 msgid "Mail accounts, profiles, signatures and preferences"
 msgstr "Почтовые аккаунты, профили, подписи и настройки"
 
-#: ui/dialogs/settings-dialog.slint:4470
+#: ui/dialogs/settings-dialog.slint:4458
 msgid "No account needed: a recovery code restores it"
 msgstr "Аккаунт не нужен: код восстановления всё вернёт"
 
-#: ui/dialogs/settings-dialog.slint:4472
+#: ui/dialogs/settings-dialog.slint:4460
 msgid ""
 "Your mail stays with your mail provider. Flectar Mail Sync carries your "
 "setup and sign-ins, and a scheduled message until it goes out."
@@ -11960,110 +11940,110 @@ msgstr ""
 "Ваша почта остаётся у почтового провайдера. Flectar Mail Sync передаёт вашу "
 "настройку, данные для входа и запланированное сообщение до его отправки."
 
-#: ui/dialogs/settings-dialog.slint:4487
+#: ui/dialogs/settings-dialog.slint:4475
 msgid "Business email"
 msgstr "Корпоративная почта"
 
-#: ui/dialogs/settings-dialog.slint:4488
+#: ui/dialogs/settings-dialog.slint:4476
 msgid "Mailboxes on your own domain"
 msgstr "Почтовые ящики на вашем домене"
 
-#: ui/dialogs/settings-dialog.slint:4489
+#: ui/dialogs/settings-dialog.slint:4477
 msgid "Professional addresses such as you@yourcompany.com, hosted by Flectar."
 msgstr "Рабочие адреса, например вы@вашакомпания.com, с хостингом от Flectar."
 
-#: ui/dialogs/settings-dialog.slint:4491
+#: ui/dialogs/settings-dialog.slint:4479
 msgid "Connect a domain you already own"
 msgstr "Подключите уже имеющийся домен"
 
-#: ui/dialogs/settings-dialog.slint:4492
+#: ui/dialogs/settings-dialog.slint:4480
 msgid "Create and manage mailboxes for your team"
 msgstr "Создавайте почтовые ящики для команды и управляйте ими"
 
-#: ui/dialogs/settings-dialog.slint:4493
+#: ui/dialogs/settings-dialog.slint:4481
 msgid "New mailboxes appear in Flectar Mail automatically"
 msgstr "Новые почтовые ящики автоматически появляются в Flectar Mail"
 
-#: ui/dialogs/settings-dialog.slint:4495
+#: ui/dialogs/settings-dialog.slint:4483
 msgid "Billed per mailbox."
 msgstr "Оплата за каждый почтовый ящик."
 
-#: ui/dialogs/settings-dialog.slint:4507
+#: ui/dialogs/settings-dialog.slint:4495
 msgid "Plans and prices will be announced on flectar.com/mail."
 msgstr "Тарифы и цены будут объявлены на flectar.com/mail."
 
-#: ui/dialogs/settings-dialog.slint:4525
+#: ui/dialogs/settings-dialog.slint:4513
 msgid "Flectar Mail, its makers, and its community."
 msgstr "Flectar Mail, его создатели и сообщество."
 
-#: ui/dialogs/settings-dialog.slint:4541 ui/views/onboarding-view.slint:151
+#: ui/dialogs/settings-dialog.slint:4529 ui/views/onboarding-view.slint:151
 msgid "Flectar Mail logo"
 msgstr "Логотип Flectar Mail"
 
-#: ui/dialogs/settings-dialog.slint:4561
+#: ui/dialogs/settings-dialog.slint:4549
 msgid "A native mail client for a calm, private inbox."
 msgstr ""
 "Нативный почтовый клиент для спокойной работы с почтой и защиты вашей "
 "конфиденциальности."
 
-#: ui/dialogs/settings-dialog.slint:4584
+#: ui/dialogs/settings-dialog.slint:4572
 msgid "Updates"
 msgstr "Обновления"
 
-#: ui/dialogs/settings-dialog.slint:4584
+#: ui/dialogs/settings-dialog.slint:4572
 msgid "Flectar Mail looks for new versions once a day."
 msgstr "Flectar Mail ищет новые версии раз в день."
 
-#: ui/dialogs/settings-dialog.slint:4594
+#: ui/dialogs/settings-dialog.slint:4582
 msgid "Check for new versions"
 msgstr "Проверять новые версии"
 
-#: ui/dialogs/settings-dialog.slint:4595
+#: ui/dialogs/settings-dialog.slint:4583
 msgid "It asks GitHub, without any account or mail details."
 msgstr ""
 "Запрос отправляется на GitHub, без каких-либо данных аккаунта или почты."
 
-#: ui/dialogs/settings-dialog.slint:4642 ui/dialogs/settings-dialog.slint:4673
+#: ui/dialogs/settings-dialog.slint:4630 ui/dialogs/settings-dialog.slint:4661
 msgid "Check now"
 msgstr "Проверить сейчас"
 
-#: ui/dialogs/settings-dialog.slint:4684
+#: ui/dialogs/settings-dialog.slint:4672
 msgid "Credits"
 msgstr "Благодарности"
 
-#: ui/dialogs/settings-dialog.slint:4684
+#: ui/dialogs/settings-dialog.slint:4672
 msgid "Built by Flectar with help from the open-source community."
 msgstr "Разработано Flectar при участии сообщества открытого исходного кода."
 
-#: ui/dialogs/settings-dialog.slint:4693
+#: ui/dialogs/settings-dialog.slint:4681
 msgid "Flectar"
 msgstr "Flectar"
 
-#: ui/dialogs/settings-dialog.slint:4694
+#: ui/dialogs/settings-dialog.slint:4682
 msgid "Company website"
 msgstr "Сайт компании"
 
-#: ui/dialogs/settings-dialog.slint:4704
+#: ui/dialogs/settings-dialog.slint:4692
 msgid "Open-source contributors"
 msgstr "Участники разработки открытого исходного кода"
 
-#: ui/dialogs/settings-dialog.slint:4705
+#: ui/dialogs/settings-dialog.slint:4693
 msgid "Meet the people who have contributed on GitHub"
 msgstr "Познакомьтесь с участниками разработки на GitHub"
 
-#: ui/dialogs/settings-dialog.slint:4719
+#: ui/dialogs/settings-dialog.slint:4707
 msgid "Privacy"
 msgstr "Конфиденциальность"
 
-#: ui/dialogs/settings-dialog.slint:4719
+#: ui/dialogs/settings-dialog.slint:4707
 msgid "How Flectar Mail handles your data."
 msgstr "Как Flectar Mail обращается с вашими данными."
 
-#: ui/dialogs/settings-dialog.slint:4729
+#: ui/dialogs/settings-dialog.slint:4717
 msgid "Read it on flectar.com"
 msgstr "Прочитать на flectar.com"
 
-#: ui/dialogs/settings-dialog.slint:4741
+#: ui/dialogs/settings-dialog.slint:4729
 msgid ""
 "You agreed to this policy when you started Flectar Mail. Withdrawing consent "
 "closes the app until you agree again."
@@ -12071,15 +12051,15 @@ msgstr ""
 "Вы согласились с этой политикой при запуске Flectar Mail. Отзыв согласия "
 "закроет приложение до повторного согласия."
 
-#: ui/dialogs/settings-dialog.slint:4749
+#: ui/dialogs/settings-dialog.slint:4737
 msgid "License"
 msgstr "Лицензия"
 
-#: ui/dialogs/settings-dialog.slint:4749
+#: ui/dialogs/settings-dialog.slint:4737
 msgid "AGPL-3.0-only."
 msgstr "AGPL-3.0-only."
 
-#: ui/dialogs/settings-dialog.slint:4749
+#: ui/dialogs/settings-dialog.slint:4737
 msgid ""
 "Flectar Mail is released under the GNU Affero General Public License v3.0 "
 "only."
@@ -12087,31 +12067,31 @@ msgstr ""
 "Flectar Mail распространяется на условиях GNU Affero General Public License "
 "версии 3.0 (только эта версия)."
 
-#: ui/dialogs/settings-dialog.slint:4755
+#: ui/dialogs/settings-dialog.slint:4743
 msgid "Third-party components retain their own licenses and notices."
 msgstr "Сторонние компоненты сохраняют собственные лицензии и уведомления."
 
-#: ui/dialogs/settings-dialog.slint:4788
+#: ui/dialogs/settings-dialog.slint:4776
 msgid "Settings sections"
 msgstr "Разделы настроек"
 
-#: ui/dialogs/settings-dialog.slint:4800
+#: ui/dialogs/settings-dialog.slint:4788
 msgid "Close settings"
 msgstr "Закрыть настройки"
 
-#: ui/dialogs/settings-dialog.slint:4822
+#: ui/dialogs/settings-dialog.slint:4810
 msgid "Close settings sections"
 msgstr "Закрыть список разделов настроек"
 
-#: ui/dialogs/settings-dialog.slint:4876 ui/dialogs/settings-dialog.slint:4925
+#: ui/dialogs/settings-dialog.slint:4864 ui/dialogs/settings-dialog.slint:4913
 msgid "CalDAV settings"
 msgstr "Настройки CalDAV"
 
-#: ui/dialogs/settings-dialog.slint:4926
+#: ui/dialogs/settings-dialog.slint:4914
 msgid "Discover new calendars."
 msgstr "Найдите новые календари."
 
-#: ui/dialogs/settings-dialog.slint:4926
+#: ui/dialogs/settings-dialog.slint:4914
 msgid ""
 "Works with iCloud, Fastmail, Nextcloud, and standards-compliant CalDAV "
 "servers."
@@ -12119,11 +12099,11 @@ msgstr ""
 "Работает с iCloud, Fastmail, Nextcloud и серверами CalDAV, соответствующими "
 "стандарту."
 
-#: ui/dialogs/settings-dialog.slint:4953
+#: ui/dialogs/settings-dialog.slint:4941
 msgid "https://calendar.example.com/"
 msgstr "https://calendar.example.com/"
 
-#: ui/dialogs/settings-dialog.slint:4962
+#: ui/dialogs/settings-dialog.slint:4950
 msgid ""
 "To sync one calendar, such as a shared mailbox's, enter that calendar's own "
 "address."
@@ -12131,128 +12111,128 @@ msgstr ""
 "Чтобы синхронизировать один календарь, например календарь общего почтового "
 "ящика, введите его собственный адрес."
 
-#: ui/dialogs/settings-dialog.slint:4970 ui/dialogs/settings-dialog.slint:5117
-#: ui/dialogs/settings-dialog.slint:5254
+#: ui/dialogs/settings-dialog.slint:4958 ui/dialogs/settings-dialog.slint:5105
+#: ui/dialogs/settings-dialog.slint:5242
 msgid "Username"
 msgstr "Имя пользователя"
 
-#: ui/dialogs/settings-dialog.slint:4972 ui/dialogs/settings-dialog.slint:5119
-#: ui/dialogs/settings-dialog.slint:5254
+#: ui/dialogs/settings-dialog.slint:4960 ui/dialogs/settings-dialog.slint:5107
+#: ui/dialogs/settings-dialog.slint:5242
 msgid "Usually your email address"
 msgstr "Обычно ваш адрес электронной почты"
 
-#: ui/dialogs/settings-dialog.slint:4978
+#: ui/dialogs/settings-dialog.slint:4966
 msgid "New app password · Optional"
 msgstr "Новый пароль приложения · Необязательно"
 
-#: ui/dialogs/settings-dialog.slint:4978 ui/dialogs/settings-dialog.slint:5125
+#: ui/dialogs/settings-dialog.slint:4966 ui/dialogs/settings-dialog.slint:5113
 #: ui/link-services.slint:198
 msgid "App password"
 msgstr "Пароль приложения"
 
-#: ui/dialogs/settings-dialog.slint:4980
+#: ui/dialogs/settings-dialog.slint:4968
 msgid "Leave blank to keep the current password"
 msgstr "Оставьте пустым, чтобы сохранить текущий пароль"
 
-#: ui/dialogs/settings-dialog.slint:4980 ui/dialogs/settings-dialog.slint:5127
+#: ui/dialogs/settings-dialog.slint:4968 ui/dialogs/settings-dialog.slint:5115
 msgid "Stored securely in your system keyring"
 msgstr "Надёжно хранится в системном хранилище ключей"
 
-#: ui/dialogs/settings-dialog.slint:5024 ui/dialogs/settings-dialog.slint:5078
+#: ui/dialogs/settings-dialog.slint:5012 ui/dialogs/settings-dialog.slint:5066
 msgid "CardDAV settings"
 msgstr "Настройки CardDAV"
 
-#: ui/dialogs/settings-dialog.slint:5107
+#: ui/dialogs/settings-dialog.slint:5095
 msgid "https://contacts.example.com/"
 msgstr "https://contacts.example.com/"
 
-#: ui/dialogs/settings-dialog.slint:5174
+#: ui/dialogs/settings-dialog.slint:5162
 msgid "Edit mail account"
 msgstr "Изменить почтовую учётную запись"
 
-#: ui/dialogs/settings-dialog.slint:5174 ui/dialogs/settings-dialog.slint:5222
+#: ui/dialogs/settings-dialog.slint:5162 ui/dialogs/settings-dialog.slint:5210
 msgid "Connect a mail account"
 msgstr "Подключить почтовую учётную запись"
 
-#: ui/dialogs/settings-dialog.slint:5223
+#: ui/dialogs/settings-dialog.slint:5211
 msgid "Uses JMAP for mail sync and sending, with automatic discovery."
 msgstr ""
 "Использует JMAP для синхронизации и отправки почты с автоматическим "
 "обнаружением сервера."
 
-#: ui/dialogs/settings-dialog.slint:5223
+#: ui/dialogs/settings-dialog.slint:5211
 msgid ""
 "Downloads mail from a POP3 server to this device and sends through SMTP."
 msgstr ""
 "Загружает почту с сервера POP3 на это устройство и отправляет через SMTP."
 
-#: ui/dialogs/settings-dialog.slint:5223
+#: ui/dialogs/settings-dialog.slint:5211
 msgid "Uses separate IMAP and SMTP servers for mail sync and sending."
 msgstr ""
 "Использует отдельные серверы IMAP и SMTP для синхронизации и отправки почты."
 
-#: ui/dialogs/settings-dialog.slint:5246 ui/dialogs/settings-dialog.slint:5253
+#: ui/dialogs/settings-dialog.slint:5234 ui/dialogs/settings-dialog.slint:5241
 msgid "name@example.com"
 msgstr "name@example.com"
 
-#: ui/dialogs/settings-dialog.slint:5257 ui/views/onboarding-view.slint:367
+#: ui/dialogs/settings-dialog.slint:5245 ui/views/onboarding-view.slint:367
 msgid "Password, app password, or API token"
 msgstr "Пароль, пароль приложения или токен API"
 
-#: ui/dialogs/settings-dialog.slint:5257 ui/views/onboarding-view.slint:367
+#: ui/dialogs/settings-dialog.slint:5245 ui/views/onboarding-view.slint:367
 msgid "Password or app password"
 msgstr "Пароль или пароль приложения"
 
-#: ui/dialogs/settings-dialog.slint:5264 ui/views/onboarding-view.slint:380
+#: ui/dialogs/settings-dialog.slint:5252 ui/views/onboarding-view.slint:380
 msgid "IMAP"
 msgstr "IMAP"
 
-#: ui/dialogs/settings-dialog.slint:5265 ui/views/onboarding-view.slint:388
+#: ui/dialogs/settings-dialog.slint:5253 ui/views/onboarding-view.slint:388
 msgid "POP3"
 msgstr "POP3"
 
-#: ui/dialogs/settings-dialog.slint:5266 ui/views/onboarding-view.slint:396
+#: ui/dialogs/settings-dialog.slint:5254 ui/views/onboarding-view.slint:396
 msgid "JMAP"
 msgstr "JMAP"
 
-#: ui/dialogs/settings-dialog.slint:5270
+#: ui/dialogs/settings-dialog.slint:5258
 msgid "Server address · Optional"
 msgstr "Адрес сервера · Необязательно"
 
-#: ui/dialogs/settings-dialog.slint:5272
+#: ui/dialogs/settings-dialog.slint:5260
 msgid "Discovered from your email domain"
 msgstr "Определяется по домену вашей электронной почты"
 
-#: ui/dialogs/settings-dialog.slint:5279 ui/views/onboarding-view.slint:420
+#: ui/dialogs/settings-dialog.slint:5267 ui/views/onboarding-view.slint:420
 msgid "POP3 server"
 msgstr "Сервер POP3"
 
-#: ui/dialogs/settings-dialog.slint:5279 ui/views/onboarding-view.slint:420
+#: ui/dialogs/settings-dialog.slint:5267 ui/views/onboarding-view.slint:420
 msgid "IMAP server"
 msgstr "Сервер IMAP"
 
-#: ui/dialogs/settings-dialog.slint:5279
+#: ui/dialogs/settings-dialog.slint:5267
 msgid "pop.example.com"
 msgstr "pop.example.com"
 
-#: ui/dialogs/settings-dialog.slint:5279
+#: ui/dialogs/settings-dialog.slint:5267
 msgid "imap.example.com"
 msgstr "imap.example.com"
 
-#: ui/dialogs/settings-dialog.slint:5280 ui/dialogs/settings-dialog.slint:5287
+#: ui/dialogs/settings-dialog.slint:5268 ui/dialogs/settings-dialog.slint:5275
 #: ui/network.slint:164 ui/views/onboarding-view.slint:428
 msgid "Port"
 msgstr "Порт"
 
-#: ui/dialogs/settings-dialog.slint:5286 ui/views/onboarding-view.slint:442
+#: ui/dialogs/settings-dialog.slint:5274 ui/views/onboarding-view.slint:442
 msgid "SMTP server"
 msgstr "Сервер SMTP"
 
-#: ui/dialogs/settings-dialog.slint:5286
+#: ui/dialogs/settings-dialog.slint:5274
 msgid "smtp.example.com"
 msgstr "smtp.example.com"
 
-#: ui/dialogs/settings-dialog.slint:5290 ui/views/onboarding-view.slint:458
+#: ui/dialogs/settings-dialog.slint:5278 ui/views/onboarding-view.slint:458
 msgid ""
 "Proton Bridge: use the local servers, ports and password shown in Bridge, "
 "and match its encryption settings."
@@ -12260,67 +12240,67 @@ msgstr ""
 "Proton Bridge: используйте локальные серверы, порты и пароль, указанные в "
 "Bridge, и соответствующие им настройки шифрования."
 
-#: ui/dialogs/settings-dialog.slint:5348
+#: ui/dialogs/settings-dialog.slint:5336
 msgid "Save account"
 msgstr "Сохранить учётную запись"
 
-#: ui/dialogs/settings-dialog.slint:5348 ui/views/onboarding-view.slint:501
+#: ui/dialogs/settings-dialog.slint:5336 ui/views/onboarding-view.slint:501
 msgid "Connect account"
 msgstr "Подключить учётную запись"
 
-#: ui/dialogs/settings-dialog.slint:5369 ui/dialogs/settings-dialog.slint:5425
+#: ui/dialogs/settings-dialog.slint:5357 ui/dialogs/settings-dialog.slint:5413
 msgid "Create profile"
 msgstr "Создать профиль"
 
-#: ui/dialogs/settings-dialog.slint:5426
+#: ui/dialogs/settings-dialog.slint:5414
 msgid ""
 "Its color marks its accounts' mail, and choosing it shows only their mail."
 msgstr ""
 "Его цвет отмечает почту его учётных записей, а при выборе показывается "
 "только их почта."
 
-#: ui/dialogs/settings-dialog.slint:5431
+#: ui/dialogs/settings-dialog.slint:5419
 msgid "Profile name"
 msgstr "Название профиля"
 
-#: ui/dialogs/settings-dialog.slint:5433
+#: ui/dialogs/settings-dialog.slint:5421
 msgid "Personal or Work"
 msgstr "Личный или Рабочий"
 
-#: ui/dialogs/settings-dialog.slint:5439 ui/views/mail-reading-pane.slint:2701
+#: ui/dialogs/settings-dialog.slint:5427 ui/views/mail-reading-pane.slint:2701
 msgid "Color"
 msgstr "Цвет"
 
-#: ui/dialogs/settings-dialog.slint:5448
+#: ui/dialogs/settings-dialog.slint:5436
 msgid "Profile color {}"
 msgstr "Цвет профиля {}"
 
-#: ui/dialogs/settings-dialog.slint:5490
+#: ui/dialogs/settings-dialog.slint:5478
 msgid "Save profile"
 msgstr "Сохранить профиль"
 
-#: ui/dialogs/settings-dialog.slint:5498
+#: ui/dialogs/settings-dialog.slint:5486
 msgid "Could not save this profile. Check the name and try again."
 msgstr ""
 "Не удалось сохранить этот профиль. Проверьте название и попробуйте ещё раз."
 
-#: ui/dialogs/settings-dialog.slint:5536
+#: ui/dialogs/settings-dialog.slint:5524
 msgid "Choose a profile for {}"
 msgstr "Выберите профиль для {}"
 
-#: ui/dialogs/settings-dialog.slint:5587
+#: ui/dialogs/settings-dialog.slint:5575
 msgid "Folders of {}"
 msgstr "Папки {}"
 
-#: ui/dialogs/settings-dialog.slint:5608
+#: ui/dialogs/settings-dialog.slint:5596
 msgid "Special folders of {}"
 msgstr "Специальные папки {}"
 
-#: ui/dialogs/settings-dialog.slint:5645
+#: ui/dialogs/settings-dialog.slint:5633
 msgid "Delete all local data?"
 msgstr "Удалить все локальные данные?"
 
-#: ui/dialogs/settings-dialog.slint:5646
+#: ui/dialogs/settings-dialog.slint:5634
 msgid ""
 "This removes every account, downloaded message, calendar, contact, "
 "preference, and credential stored by Flectar Mail on this device."
@@ -12328,7 +12308,7 @@ msgstr ""
 "Будут удалены все учётные записи, загруженные письма, календари, контакты, "
 "настройки и учётные данные, которые Flectar Mail хранит на этом устройстве."
 
-#: ui/dialogs/settings-dialog.slint:5648
+#: ui/dialogs/settings-dialog.slint:5636
 msgid ""
 "Mail on this device and the mail of any POP3 account are stored only here "
 "and will be deleted. Mail and events on Gmail, Outlook, and IMAP servers "
@@ -12338,7 +12318,7 @@ msgstr ""
 "и будут удалены. Почта и события на серверах Gmail, Outlook и IMAP удалены "
 "не будут."
 
-#: ui/dialogs/settings-dialog.slint:5650
+#: ui/dialogs/settings-dialog.slint:5638
 msgid ""
 "POP3 mail is stored only on this device and will be deleted. Mail and events "
 "on Gmail, Outlook, and IMAP servers will not be deleted."
@@ -12346,31 +12326,31 @@ msgstr ""
 "Почта POP3 хранится только на этом устройстве и будет удалена. Почта и "
 "события в Gmail, Outlook и на серверах IMAP не будут удалены."
 
-#: ui/dialogs/settings-dialog.slint:5651
+#: ui/dialogs/settings-dialog.slint:5639
 msgid ""
 "Mail and events on Gmail, Outlook, and IMAP servers will not be deleted."
 msgstr "Почта и события в Gmail, Outlook и на серверах IMAP не будут удалены."
 
-#: ui/dialogs/settings-dialog.slint:5652
+#: ui/dialogs/settings-dialog.slint:5640
 msgid "Export POP3 mail…"
 msgstr "Экспортировать почту POP3…"
 
-#: ui/dialogs/settings-dialog.slint:5657
+#: ui/dialogs/settings-dialog.slint:5645
 msgid "Keep my data"
 msgstr "Сохранить мои данные"
 
-#: ui/dialogs/settings-dialog.slint:5671
+#: ui/dialogs/settings-dialog.slint:5659
 msgid "Withdraw privacy consent?"
 msgstr "Отозвать согласие на обработку данных?"
 
-#: ui/dialogs/settings-dialog.slint:5672
+#: ui/dialogs/settings-dialog.slint:5660
 msgid ""
 "Flectar Mail will stop and show the privacy consent screen the next time you "
 "open it."
 msgstr ""
 "Flectar Mail остановится и покажет экран согласия при следующем открытии."
 
-#: ui/dialogs/settings-dialog.slint:5673
+#: ui/dialogs/settings-dialog.slint:5661
 msgid ""
 "Your local mail and settings stay on this device. You can delete them on the "
 "Storage page in Settings."
@@ -12378,36 +12358,36 @@ msgstr ""
 "Локальная почта и настройки останутся на этом устройстве. Их можно удалить "
 "на странице «Хранилище» в настройках."
 
-#: ui/dialogs/settings-dialog.slint:5674
+#: ui/dialogs/settings-dialog.slint:5662
 msgid "Withdraw consent"
 msgstr "Отозвать согласие"
 
-#: ui/dialogs/settings-dialog.slint:5689
+#: ui/dialogs/settings-dialog.slint:5677
 msgid "Delete mail on this device?"
 msgstr "Удалить почту с этого устройства?"
 
-#: ui/dialogs/settings-dialog.slint:5691
+#: ui/dialogs/settings-dialog.slint:5679
 msgid "Delete this mail and its folders from this device."
 msgstr "Удалить эту почту и её папки с этого устройства."
 
-#: ui/dialogs/settings-dialog.slint:5692
+#: ui/dialogs/settings-dialog.slint:5680
 msgid "It exists only here. Export it first to keep a copy."
 msgstr ""
 "Она есть только здесь. Сначала экспортируйте её, чтобы сохранить копию."
 
-#: ui/dialogs/settings-dialog.slint:5697
+#: ui/dialogs/settings-dialog.slint:5685
 msgid "Delete mail"
 msgstr "Удалить почту"
 
-#: ui/dialogs/settings-dialog.slint:5698
+#: ui/dialogs/settings-dialog.slint:5686
 msgid "Keep mail"
 msgstr "Оставить почту"
 
-#: ui/dialogs/settings-dialog.slint:5712
+#: ui/dialogs/settings-dialog.slint:5700
 msgid "Remove account?"
 msgstr "Удалить учётную запись?"
 
-#: ui/dialogs/settings-dialog.slint:5715
+#: ui/dialogs/settings-dialog.slint:5703
 #, fuzzy
 #| msgid "Remove this account and its downloaded mail from this device."
 msgid ""
@@ -12423,11 +12403,11 @@ msgstr[1] ""
 msgstr[2] ""
 "Удалить эту учётную запись и её загруженную почту с этого устройства."
 
-#: ui/dialogs/settings-dialog.slint:5716
+#: ui/dialogs/settings-dialog.slint:5704
 msgid "Remove this account and its downloaded mail from this device."
 msgstr "Удалить эту учётную запись и её загруженную почту с этого устройства."
 
-#: ui/dialogs/settings-dialog.slint:5718
+#: ui/dialogs/settings-dialog.slint:5706
 msgid ""
 "This account's mail is stored only on this device. Export it first to keep a "
 "copy."
@@ -12435,23 +12415,23 @@ msgstr ""
 "Почта этой учётной записи хранится только на этом устройстве. Сначала "
 "экспортируйте её, чтобы сохранить копию."
 
-#: ui/dialogs/settings-dialog.slint:5719
+#: ui/dialogs/settings-dialog.slint:5707
 msgid "Messages on the mail server will not be deleted."
 msgstr "Письма на почтовом сервере не будут удалены."
 
-#: ui/dialogs/settings-dialog.slint:5724
+#: ui/dialogs/settings-dialog.slint:5712
 msgid "Remove account"
 msgstr "Удалить учётную запись"
 
-#: ui/dialogs/settings-dialog.slint:5725
+#: ui/dialogs/settings-dialog.slint:5713
 msgid "Keep account"
 msgstr "Оставить учётную запись"
 
-#: ui/dialogs/settings-dialog.slint:5739
+#: ui/dialogs/settings-dialog.slint:5727
 msgid "Delete profile?"
 msgstr "Удалить профиль?"
 
-#: ui/dialogs/settings-dialog.slint:5741
+#: ui/dialogs/settings-dialog.slint:5729
 msgid ""
 "Accounts assigned to this profile will return to their individual or "
 "generated account colors."
@@ -12459,35 +12439,35 @@ msgstr ""
 "Учётные записи этого профиля вернутся к своим индивидуальным или "
 "автоматически назначенным цветам."
 
-#: ui/dialogs/settings-dialog.slint:5742
+#: ui/dialogs/settings-dialog.slint:5730
 msgid "Accounts and provider data are not changed."
 msgstr "Учётные записи и данные у провайдера не изменятся."
 
-#: ui/dialogs/settings-dialog.slint:5744
+#: ui/dialogs/settings-dialog.slint:5732
 msgid "Keep profile"
 msgstr "Оставить профиль"
 
-#: ui/dialogs/settings-dialog.slint:5758
+#: ui/dialogs/settings-dialog.slint:5746
 msgid "Remove calendar?"
 msgstr "Удалить календарь?"
 
-#: ui/dialogs/settings-dialog.slint:5760
+#: ui/dialogs/settings-dialog.slint:5748
 msgid "Stop syncing it and remove its events from this device."
 msgstr "Прекратить его синхронизацию и удалить его события с этого устройства."
 
-#: ui/dialogs/settings-dialog.slint:5761
+#: ui/dialogs/settings-dialog.slint:5749
 msgid "Events on the server will not be deleted."
 msgstr "События на сервере не будут удалены."
 
-#: ui/dialogs/settings-dialog.slint:5763
+#: ui/dialogs/settings-dialog.slint:5751
 msgid "Keep calendar"
 msgstr "Оставить календарь"
 
-#: ui/dialogs/settings-dialog.slint:5843
+#: ui/dialogs/settings-dialog.slint:5831
 msgid "Delete sync for every device?"
 msgstr "Удалить синхронизацию для всех устройств?"
 
-#: ui/dialogs/settings-dialog.slint:5844
+#: ui/dialogs/settings-dialog.slint:5832
 msgid ""
 "Removes your encrypted setup from the sync server and turns sync off on all "
 "your devices."
@@ -12495,7 +12475,7 @@ msgstr ""
 "Удаляет вашу зашифрованную настройку с сервера синхронизации и выключает "
 "синхронизацию на всех устройствах."
 
-#: ui/dialogs/settings-dialog.slint:5845
+#: ui/dialogs/settings-dialog.slint:5833
 msgid ""
 "Each device keeps its own accounts and settings. Mail on your mail servers "
 "is not touched."
@@ -12503,19 +12483,19 @@ msgstr ""
 "Каждое устройство сохраняет свои аккаунты и настройки. Почта на ваших "
 "почтовых серверах не затрагивается."
 
-#: ui/dialogs/settings-dialog.slint:5846
+#: ui/dialogs/settings-dialog.slint:5834
 msgid "Delete sync"
 msgstr "Удалить синхронизацию"
 
-#: ui/dialogs/settings-dialog.slint:5847
+#: ui/dialogs/settings-dialog.slint:5835
 msgid "Keep syncing"
 msgstr "Продолжить синхронизацию"
 
-#: ui/dialogs/settings-dialog.slint:5862
+#: ui/dialogs/settings-dialog.slint:5850
 msgid "Remove device?"
 msgstr "Убрать устройство?"
 
-#: ui/dialogs/settings-dialog.slint:5866
+#: ui/dialogs/settings-dialog.slint:5854
 msgid ""
 "It may still be signed in to {}. If it's lost or not yours, change those "
 "passwords, and remove Flectar Mail's access in each account's security "
@@ -12525,21 +12505,21 @@ msgstr ""
 "эти пароли и отзовите доступ Flectar Mail в настройках безопасности каждой "
 "учётной записи."
 
-#: ui/dialogs/settings-dialog.slint:5883
+#: ui/dialogs/settings-dialog.slint:5871
 msgid ""
 "Outlook needs your app key to sign in on this device. Save it to sign in."
 msgstr ""
 "Outlook нужен ваш ключ приложения для входа на этом устройстве. Сохраните "
 "его, чтобы войти."
 
-#: ui/dialogs/settings-dialog.slint:5884
+#: ui/dialogs/settings-dialog.slint:5872
 msgid ""
 "Gmail needs your app keys to sign in on this device. Save them to sign in."
 msgstr ""
 "Gmail нужны ваши ключи приложения для входа на этом устройстве. Сохраните "
 "их, чтобы войти."
 
-#: ui/dialogs/settings-dialog.slint:5885
+#: ui/dialogs/settings-dialog.slint:5873
 #, fuzzy
 #| msgid ""
 #| "Gmail also works without app keys. Close this, choose Connect another "
@@ -14798,6 +14778,21 @@ msgstr ""
 #: ui/window-chrome.slint:202 ui/window-chrome.slint:239
 msgid "Restore"
 msgstr "Восстановить"
+
+#~ msgid "English"
+#~ msgstr "Английский"
+
+#~ msgid "Spanish"
+#~ msgstr "Испанский"
+
+#~ msgid "Turkish"
+#~ msgstr "Турецкий"
+
+#~ msgid "Simplified Chinese"
+#~ msgstr "Китайский (упрощённый)"
+
+#~ msgid "Russian"
+#~ msgstr "Русский"
 
 #~ msgid "Use YYYY-MM-DD for the date and a time such as {}."
 #~ msgstr "Используйте формат ГГГГ-ММ-ДД для даты и время, например {}."
