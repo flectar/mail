@@ -6,6 +6,10 @@ import { DialogBack } from "../dialog-back.slint";
 
 // Reusable destructive confirmation overlay. The scrim intentionally does
 // not dismiss the dialog: data deletion must end in an explicit choice.
+//
+// Each use sets `z`, 1000 unless its place asks for more. Slint orders an
+// element among its siblings by the `z` written where it is used, and reads
+// one written on a component's root only where it copies the component in.
 export component ConfirmationDialog inherits Rectangle {
     in-out property <bool> open: false;
     in property <string> title;
@@ -46,8 +50,6 @@ export component ConfirmationDialog inherits Rectangle {
     private property <bool> has-alternative: root.alternative-label != "";
     // Narrow panels stack their buttons, three sooner than two.
     private property <bool> stacked: root.stacked-buttons || panel.width < (root.has-alternative ? 420px : 360px);
-
-    z: 1000;
 
     function cancel() {
         root.open = false;
