@@ -761,6 +761,9 @@ struct InboxState {
     /// kept open beside the active message in `email_renderer` (#435).
     kept: kept_messages::KeptMessages,
     labels: Vec<Label>,
+    /// What the reader's label picker searches for, so that a refresh of the
+    /// list leaves it the labels it found.
+    label_search: String,
     email_rows: Rc<VecModel<EmailRow>>,
     mail_list_entries: Rc<VecModel<MailListEntry>>,
     mail_groups: MailGroupState,
@@ -1451,6 +1454,7 @@ impl InboxState {
             conversation_rows: Rc::new(VecModel::default()),
             kept: kept_messages::KeptMessages::default(),
             labels: Vec::new(),
+            label_search: String::new(),
             email_rows: Rc::new(VecModel::default()),
             mail_list_entries: Rc::new(VecModel::default()),
             mail_groups: MailGroupState::default(),
@@ -7312,19 +7316,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let app_weak = app.as_weak();
     let state_for_label_search = Rc::clone(&state);
     app.on_search_mail_labels(move |query| {
-        let Some(app) = app_weak.upgrade() else {
-            return;
-        };
-        let state = state_for_label_search.borrow();
-        let selected = state
-            .selected_id
-            .and_then(|id| state.messages.iter().find(|message| message.id == id));
-        app.global::<ReaderUi>()
-            .set_mail_label_results(ModelRc::new(VecModel::from(make_label_rows(
-                &state.labels,
-                selected,
-                query.as_str(),
-            ))));
+        if let Some(app) = app_weak.upgrade() {
+            mail_view_model::search_labels(&app, &state_for_label_search, &query);
+        }
     });
 
     let app_weak = app.as_weak();

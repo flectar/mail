@@ -14,6 +14,63 @@ impl Platform for Headless {
     }
 }
 
+#[test]
+fn label_rows_that_stay_keep_the_lists_the_reader_shows() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window))).unwrap();
+    let app = AppWindow::new().unwrap();
+    let reader = ReaderRef::main(&app);
+    let label = |id: i64, name: &str| flectar_mail_core::models::Label {
+        id,
+        name: name.into(),
+        color: "#6b7280".into(),
+        keyword: format!("label{id}"),
+        position: id,
+        owner_account_id: None,
+        is_auto: false,
+        list_visibility: Default::default(),
+    };
+    let labels = [label(1, "News"), label(2, "Work")];
+    let mut message = super::tests::message(7);
+    message.labels = vec![1];
+    let ids = |rows: &ModelRc<MailLabelRow>, applied: bool| {
+        rows.iter()
+            .filter(|row| row.applied == applied)
+            .map(|row| row.id)
+            .collect::<Vec<_>>()
+    };
+
+    apply_label_rows(&reader, &labels, Some(&message), "");
+    let ui = app.global::<ReaderUi>();
+    let (chips, picker) = (ui.get_mail_labels(), ui.get_mail_label_results());
+    assert_eq!(ids(&chips, true), [1]);
+    assert_eq!(
+        (ids(&picker, true), ids(&picker, false)),
+        (vec![1], vec![2])
+    );
+
+    // A refresh of the mail list projects the same rows again. The window
+    // keeps its lists, so nothing in the reader is built or painted again.
+    apply_label_rows(&reader, &labels, Some(&message), "");
+    assert!(ui.get_mail_labels() == chips);
+    assert!(ui.get_mail_label_results() == picker);
+
+    // A label the message gets shows in the same lists.
+    message.labels = vec![1, 2];
+    apply_label_rows(&reader, &labels, Some(&message), "");
+    assert!(ui.get_mail_labels() == chips);
+    assert!(ui.get_mail_label_results() == picker);
+    assert_eq!(ui.get_selected_mail_label_count(), 2);
+    assert_eq!(ids(&chips, true), [1, 2]);
+    assert_eq!(ids(&picker, true), [1, 2]);
+
+    // So does a closed reader, which has no chips.
+    apply_label_rows(&reader, &labels, None, "");
+    assert!(ui.get_mail_labels() == chips);
+    assert_eq!(chips.row_count(), 0);
+    assert_eq!(ids(&picker, false), [1, 2]);
+}
+
 #[derive(Default)]
 struct Case {
     name: &'static str,
