@@ -2,6 +2,7 @@
 //! mail, which accounts and folders, how to connect an agent's app, and
 //! what agents did.
 
+use super::shell_word;
 use crate::date_format::{self, DateStyle};
 use crate::ui_message::{AppWindowMessages, UiMessage, translated};
 use crate::{
@@ -753,22 +754,6 @@ fn uri_component(text: &str) -> String {
         }
     }
     encoded
-}
-
-/// A word for the user's shell: quoted when it needs to be.
-fn shell_word(word: &str) -> String {
-    let plain = !word.is_empty()
-        && word
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "/._-=:@+,".contains(c));
-    if plain {
-        word.to_owned()
-    } else if cfg!(windows) {
-        // Windows paths can't hold quotes, so double quotes always do.
-        format!("\"{word}\"")
-    } else {
-        format!("'{}'", word.replace('\'', r"'\''"))
-    }
 }
 
 fn toml_string(text: &str) -> String {

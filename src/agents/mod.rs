@@ -186,9 +186,53 @@ fn activity_recorded() {
     }
 }
 
+/// A word for the user's shell: quoted when it needs to be. The settings page
+/// uses it in the commands that add the server to an agent's app. The tools
+/// use it in the command that shares a folder with the Flatpak.
+fn shell_word(word: &str) -> String {
+    let plain = !word.is_empty()
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "/._-=:@+,".contains(c));
+    if plain {
+        word.to_owned()
+    } else if cfg!(windows) {
+        // Windows paths can't hold quotes, so double quotes always do.
+        format!("\"{word}\"")
+    } else {
+        format!("'{}'", word.replace('\'', r"'\''"))
+    }
+}
+
+/// The id of the app in the Flatpak, or `None` outside it.
+fn flatpak_id() -> Option<String> {
+    #[cfg(linux_desktop)]
+    {
+        if let Some(id) = std::env::var("FLATPAK_ID").ok().filter(|id| !id.is_empty()) {
+            return Some(id);
+        }
+        if cfg!(feature = "flatpak") || Path::new("/.flatpak-info").exists() {
+            return Some("com.flectar.mail".to_owned());
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The shell takes a quote, `$` or a backtick in a quoted word as text.
+    #[test]
+    fn odd_folders_stay_one_word_for_the_shell() {
+        assert_eq!(shell_word("/home/alex/Bills"), "/home/alex/Bills");
+        if !cfg!(windows) {
+            assert_eq!(
+                shell_word("/home/alex/Alex's \"$HOME\" `date`"),
+                r#"'/home/alex/Alex'\''s "$HOME" `date`'"#
+            );
+        }
+    }
 
     #[test]
     fn the_user_checks_one_draft_an_agent_asks_to_send_at_a_time() {

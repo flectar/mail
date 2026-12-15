@@ -6,7 +6,7 @@ use super::{
     Answer, Arguments, Changes, Failure, Scope, is_downloaded, listed_attachments,
     readable_message, turned_off,
 };
-use crate::agents::{protocol::ANSWER_TIMEOUT, tools::MAX_PATH_CHARS};
+use crate::agents::{flatpak_id, protocol::ANSWER_TIMEOUT, shell_word, tools::MAX_PATH_CHARS};
 use flectar_mail_core::{
     Core,
     agents::is_end_to_end_encrypted,
@@ -23,9 +23,6 @@ use std::{
 
 /// The time that the app keeps free to write the file and to answer.
 const TIME_TO_SAVE: Duration = Duration::from_secs(10);
-
-/// The id of the Flatpak, if `FLATPAK_ID` does not give it.
-const FLATPAK_APP_ID: &str = "com.flectar.mail";
 
 pub(super) async fn save_attachment(
     core: &Core,
@@ -364,24 +361,26 @@ fn folder_key(folder: &Path) -> String {
 /// What the error of the Flatpak adds when the sandbox can be the cause: how
 /// the user shares `folder` with the app.
 fn sandbox_hint(kind: ErrorKind, folder: &Path) -> String {
-    let app_id = std::env::var("FLATPAK_ID").unwrap_or_else(|_| FLATPAK_APP_ID.to_owned());
-    share_hint(cfg!(feature = "flatpak"), &app_id, kind, folder)
+    share_hint(flatpak_id().as_deref(), kind, folder)
 }
 
-fn share_hint(sandboxed: bool, app_id: &str, kind: ErrorKind, folder: &Path) -> String {
-    if !sandboxed
-        || !matches!(
-            kind,
-            ErrorKind::NotFound | ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem
-        )
-    {
+/// The hint for the Flatpak with the app id `flatpak_id`. Outside the
+/// Flatpak, there is no hint.
+fn share_hint(flatpak_id: Option<&str>, kind: ErrorKind, folder: &Path) -> String {
+    let Some(app_id) = flatpak_id else {
+        return String::new();
+    };
+    if !matches!(
+        kind,
+        ErrorKind::NotFound | ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem
+    ) {
         return String::new();
     }
     format!(
         " Flectar Mail runs in a Flatpak sandbox, and can save files only in the folders that the \
          user shares with it. To share this folder, the user can run flatpak override --user \
-         --filesystem=\"{}\" {app_id} and restart Flectar Mail, or use Flatseal.",
-        folder.display()
+         --filesystem={} {app_id} and restart Flectar Mail, or use Flatseal.",
+        shell_word(&folder.to_string_lossy())
     )
 }
 
@@ -620,33 +619,32 @@ mod tests {
 
     #[test]
     fn the_flatpak_says_how_to_share_a_folder() {
-        let folder = Path::new("/home/alex/Bills 2026");
-        let hint = share_hint(
-            true,
-            "com.flectar.mail",
-            ErrorKind::PermissionDenied,
-            folder,
-        );
+        let flatpak = Some("com.flectar.mail");
+        let folder = Path::new("/home/alex/Bills");
+        let hint = share_hint(flatpak, ErrorKind::PermissionDenied, folder);
         assert!(
-            hint.contains(
-                r#"flatpak override --user --filesystem="/home/alex/Bills 2026" com.flectar.mail"#
-            ),
+            hint.contains("flatpak override --user --filesystem=/home/alex/Bills com.flectar.mail"),
             "{hint}"
         );
         assert!(hint.contains("Flatseal"), "{hint}");
         for kind in [ErrorKind::NotFound, ErrorKind::ReadOnlyFilesystem] {
-            assert_eq!(share_hint(true, "com.flectar.mail", kind, folder), hint);
+            assert_eq!(share_hint(flatpak, kind, folder), hint);
         }
-        assert!(share_hint(true, "com.flectar.mail", ErrorKind::StorageFull, folder).is_empty());
-        assert!(
-            share_hint(
-                false,
-                "com.flectar.mail",
-                ErrorKind::PermissionDenied,
-                folder
-            )
-            .is_empty()
-        );
+        assert!(share_hint(flatpak, ErrorKind::StorageFull, folder).is_empty());
+        assert!(share_hint(None, ErrorKind::PermissionDenied, folder).is_empty());
+
+        // A quote, a `$` or a backtick in the folder does not break the
+        // command that the user pastes.
+        let folder = Path::new("/home/alex/Alex's \"$HOME\" `date` 2026");
+        let hint = share_hint(flatpak, ErrorKind::PermissionDenied, folder);
+        if !cfg!(windows) {
+            assert!(
+                hint.contains(
+                    r#"--filesystem='/home/alex/Alex'\''s "$HOME" `date` 2026' com.flectar.mail"#
+                ),
+                "{hint}"
+            );
+        }
     }
 
     #[test]
