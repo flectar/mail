@@ -6,6 +6,7 @@
 pub mod calendar_migrations;
 pub mod files_migrations;
 pub mod migrations;
+pub mod repair;
 pub mod repo;
 pub mod snapshot;
 
@@ -30,6 +31,9 @@ enum Command {
     /// Free the page cache but keep the connection open.
     ReleaseMemory(oneshot::Sender<()>),
     Inspect(oneshot::Sender<Result<Option<SqliteCacheUsage>>>),
+    /// Close the connection and do this while the thread has none. The next
+    /// job opens it again.
+    Closed(Box<dyn FnOnce() + Send + 'static>),
 }
 
 /// SQLite's allocated page-cache bytes for one live connection. This is not
@@ -50,6 +54,9 @@ pub struct DbConnectionCacheUsage {
 struct LazyStore {
     path: PathBuf,
     opened: tokio::sync::OnceCell<Db>,
+    /// Held while the store's first use opens it, and while its file is
+    /// rebuilt.
+    opening: tokio::sync::Mutex<()>,
 }
 
 // Backpressure keeps a burst of sync/UI work from retaining an unbounded
@@ -64,6 +71,9 @@ const MAIL_READER_MMAP_BYTES: i64 = 2_097_152;
 /// planner's statistics still describe the store. A look takes a few
 /// milliseconds on a large store, and an idle writer does not look.
 const STATISTICS_LOOK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+/// How long a rebuild waits for the store's reader to finish what it reads
+/// and close its connection.
+const READER_CLOSES_WITHIN: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// One of the app's stores, each a file of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -192,6 +202,8 @@ pub struct Db {
     read_tx: Option<mpsc::Sender<Command>>,
     lazy: Option<std::sync::Arc<LazyStore>>,
     damage: std::sync::Arc<Damage>,
+    /// The store's file.
+    path: std::sync::Arc<Path>,
 }
 
 /// What a connection thread's connection does for its store.
@@ -326,6 +338,13 @@ fn spawn_conn_thread(
                     }
                     Command::Inspect(reply) => {
                         let _ = reply.send(connection.as_ref().map(sqlite_cache_usage).transpose());
+                    }
+                    Command::Closed(work) => {
+                        // Serialized behind earlier work, as a release is.
+                        // The next job opens the file that has the store's
+                        // name by then.
+                        connection.take();
+                        work();
                     }
                     Command::Run(job) => {
                         let result = (|| {
@@ -466,6 +485,9 @@ fn slow_statement(shape: &str, took: std::time::Duration, scanned: i32) {
 }
 
 fn open_connection(path: &Path, kind: StoreKind) -> Result<Connection> {
+    // Opening a store whose rebuilt file still waits for its name would make
+    // an empty one beside it.
+    repair::finish_swap(path)?;
     let mut conn = Connection::open(path)?;
     // Timing every statement costs two clock reads each, so only where
     // someone reads the result.
@@ -606,10 +628,12 @@ impl Db {
             write_tx: None,
             read_tx: None,
             lazy: Some(std::sync::Arc::new(LazyStore {
-                path,
+                path: path.clone(),
                 opened: tokio::sync::OnceCell::new(),
+                opening: tokio::sync::Mutex::new(()),
             })),
             damage: Damage::new(kind),
+            path: path.into(),
         }
     }
 
@@ -635,6 +659,10 @@ impl Db {
                 // The store that opens tells of damage as this one.
                 let damage = self.damage.clone();
                 tokio::spawn(async move {
+                    // Not while the store's file is being rebuilt, and held
+                    // until the store counts as opened: a rebuild closes the
+                    // connections of an opened store first.
+                    let _opening = initializing.opening.lock().await;
                     initializing
                         .opened
                         .get_or_try_init(|| async {
@@ -743,6 +771,10 @@ impl Db {
     /// Open the store `damage` is of. No connection thread sees a store that
     /// can't open, so SQLite's word of damage is taken here for it.
     fn open_store(path: &Path, damage: std::sync::Arc<Damage>) -> Result<Self> {
+        // Nothing has the store open yet, so what a rebuild left can go.
+        if let Err(error) = repair::tidy(path) {
+            tracing::warn!(store = %damage.kind, %error, "could not clear away what a rebuild left");
+        }
         let opened = match damage.kind {
             StoreKind::Mail => Self::mail_store(path, &damage),
             StoreKind::Calendar => Self::calendar_store(path, &damage),
@@ -787,6 +819,7 @@ impl Db {
             read_tx: Some(read_tx),
             lazy: None,
             damage: damage.clone(),
+            path: path.into(),
         })
     }
 
@@ -815,6 +848,7 @@ impl Db {
             write_tx: Some(write_tx),
             lazy: None,
             damage: damage.clone(),
+            path: path.into(),
         })
     }
 
@@ -844,6 +878,7 @@ impl Db {
             read_tx: Some(read_tx),
             lazy: None,
             damage: damage.clone(),
+            path: path.into(),
         })
     }
 
@@ -866,6 +901,86 @@ impl Db {
         if found {
             tell();
         }
+    }
+
+    /// Rebuild this store's file from what can be read of it ([`repair`]):
+    /// whole, or not at all. The store's connections are closed for it. Jobs
+    /// sent meanwhile wait, and then run on the store as the rebuild left it.
+    pub async fn rebuild(&self) -> Result<repair::Rebuild> {
+        let (path, damage) = (self.path.clone(), self.damage.clone());
+        let work = move || {
+            let outcome = repair::rebuild(&path, damage.kind);
+            if matches!(outcome, Ok(repair::Rebuild::Whole(_))) {
+                // A store that is whole again tells of new damage as it
+                // told of its first.
+                damage.state().found = None;
+            }
+            outcome
+        };
+        match &self.lazy {
+            None => self.while_closed(work).await?,
+            Some(store) => {
+                // No first use opens the store while its file is replaced.
+                let _opening = store.opening.lock().await;
+                match store.opened.get() {
+                    Some(opened) => opened.while_closed(work).await?,
+                    None => tokio::task::spawn_blocking(work)
+                        .await
+                        .map_err(|error| CoreError::Other(error.to_string()))?,
+                }
+            }
+        }
+    }
+
+    /// How far [`Db::rebuild`] has got, from 0 to 1. `None` when it fills no
+    /// new file.
+    pub fn rebuild_progress(&self) -> Option<f32> {
+        repair::progress(&self.path)
+    }
+
+    /// Do `work` while none of this opened store's threads has a connection.
+    /// The writer comes to it in its turn, and only then asks the reader to
+    /// close, so reads go on until the writer is ready.
+    async fn while_closed<T, F>(&self, work: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> T + Send + 'static,
+    {
+        let writer = self.write_tx.as_ref().unwrap();
+        let reader = self
+            .read_tx
+            .clone()
+            .filter(|reader| !reader.same_channel(writer));
+        let (reply_tx, reply_rx) = oneshot::channel();
+        let gone = || CoreError::Other("db thread gone".into());
+        writer
+            .send(Command::Closed(Box::new(move || {
+                let (parked_tx, parked_rx) = std::sync::mpsc::channel::<()>();
+                // Dropped when this returns, which lets the reader go on.
+                let (resume_tx, resume_rx) = std::sync::mpsc::channel::<()>();
+                if let Some(reader) = reader {
+                    let parked = reader
+                        .blocking_send(Command::Closed(Box::new(move || {
+                            let _ = parked_tx.send(());
+                            let _ = resume_rx.recv();
+                        })))
+                        .is_ok()
+                        && parked_rx.recv_timeout(READER_CLOSES_WITHIN).is_ok();
+                    if !parked {
+                        let _ = reply_tx.send(Err(CoreError::Other(
+                            "the store's reader did not close its connection".into(),
+                        )));
+                        return;
+                    }
+                }
+                let _ = reply_tx.send(Ok(work()));
+                drop(resume_tx);
+            })))
+            .await
+            .map_err(|_| gone())?;
+        reply_rx
+            .await
+            .map_err(|_| CoreError::Other("db call dropped".into()))?
     }
 
     async fn call<T, F>(&self, tx: &mpsc::Sender<Command>, f: F) -> Result<T>
