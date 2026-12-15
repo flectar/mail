@@ -123,8 +123,10 @@ entry that shows it. A card can be in several address books
 
 The entry's document is the card converted to vCard (RFC 9555, `jscontact`),
 so the contacts view, the editor, import and export treat it like a CardDAV
-card. An edit is converted back and compared with the card, and only the
-members that changed go up, as a patch.
+card. A JSContact map has no order but `pref`, so emails, numbers and the
+other entries go into the vCard most preferred first, then by key. An edit is
+converted back and compared with the card, and only the members that changed
+go up, as a patch.
 
 - Contacts sync in the account's JMAP connection when the mail leaves it
   idle. With push on, one event stream carries the changes of mail, address

@@ -354,6 +354,26 @@ fn figure_16_to_20_communications() {
 }
 
 #[test]
+fn map_entries_go_out_most_preferred_first() {
+    // A JSContact map has no order but `pref` (RFC 9553 sections 1.4.1 and
+    // 1.5.3), so the vCard lists the preferred number first, whatever keys
+    // the server gave, such as Cyrus's hashes.
+    let vcard = round_trip(&json!({
+        "phones": {
+            "0cbd": { "number": "+1 555 0101" },
+            "f642": { "number": "+1 555 0100", "pref": 1 },
+            "a7e0": { "number": "+1 555 0102", "pref": 2 }
+        }
+    }));
+    let numbers = lines(&vcard)
+        .into_iter()
+        .filter(|line| line.starts_with("TEL"))
+        .map(|line| line.rsplit(':').next().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(numbers, ["+1 555 0100", "+1 555 0102", "+1 555 0101"]);
+}
+
+#[test]
 fn figure_22_to_27_organizational() {
     assert_eq!(
         import(&[
