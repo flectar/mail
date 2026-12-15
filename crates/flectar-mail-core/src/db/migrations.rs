@@ -116,6 +116,11 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!("migrations/091_label_keywords.sql")),
     Migration::TableRebuild(include_str!("migrations/092_exchange_accounts.sql")),
     Migration::Plain(include_str!("migrations/093_files_inside_files.sql")),
+    Migration::Plain(include_str!("migrations/094_contacts_read_again.sql")),
+    Migration::Plain(include_str!("migrations/095_jmap_contacts.sql")),
+    Migration::Plain(include_str!("migrations/096_jmap_contact_edits.sql")),
+    Migration::Plain(include_str!("migrations/097_jmap_contacts_switch.sql")),
+    Migration::Plain(include_str!("migrations/098_kept_contact_revisions.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -134,6 +139,7 @@ fn convert(conn: &Connection, version: i64) -> Result<()> {
             recount_files(conn)
         }
         91 => rekey_labels(conn),
+        94 | 95 => super::repo::contact_entries::read_again(conn),
         _ => Ok(()),
     }
 }
@@ -667,6 +673,10 @@ mod tests {
             "gmail_labels",
             "gmail_sync_state",
             "html_bodies_to_read_again",
+            "jmap_address_books",
+            "jmap_card_books",
+            "jmap_cards",
+            "jmap_contact_accounts",
             "jmap_full_sync_stored",
             "jmap_sync_state",
             "labels",

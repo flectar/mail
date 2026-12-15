@@ -129,6 +129,13 @@ fn requested_gl_api() -> i_slint_core::graphics::RequestedGraphicsAPI {
     // settings start with only suit WebGL2 deployments. This mirrors the
     // desktop GPU path (`require_wgpu_30` with the same limits).
     settings.device_required_limits = wgpu::Limits::default();
+    // wgpu's "auto" GL-debug setting only knows about Mali's broken
+    // `glPushDebugGroup`; Huawei's vendor driver (`libhvgr_v210.so`) crashes in
+    // `glPopDebugGroup` the same way. wgpu wraps every labelled command buffer
+    // in a debug group, and a debug build died on its first frame. Disable the
+    // GL debug functions explicitly instead of shipping software rendering to
+    // every debug build.
+    settings.backend_options.gl.debug_fns = wgpu::GlDebugFns::Disabled;
     i_slint_core::graphics::RequestedGraphicsAPI::WGPU30(WGPUConfiguration::Automatic(settings))
 }
 
