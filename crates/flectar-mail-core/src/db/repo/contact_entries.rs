@@ -1,6 +1,7 @@
 //! Saved contacts. Each entry's vCard document is authoritative; its columns
 //! and contact_values are a projection rewritten whenever the document is.
-//! A synced entry is one that a CardDAV object refers to (see repo::carddav).
+//! A synced entry is one that a CardDAV object or a JMAP card refers to (see
+//! repo::carddav and repo::jmap_contacts).
 
 use crate::{
     carddav::vcard::{self, Card},
@@ -136,13 +137,24 @@ pub fn load_details(conn: &Connection, records: &mut [ContactRecord]) -> Result<
     let mut states = conn
         .prepare(&format!(
             "SELECT e.id, e.revision, e.photo_hash, e.detached_unsynced,
-                    o.id IS NOT NULL, COALESCE(b.display_name, b.url), a.email,
-                    COALESCE(b.read_only, 0), COALESCE(b.available, 1), COALESCE(o.dirty, 0),
-                    o.conflict_vcard IS NOT NULL OR COALESCE(o.conflict_deleted, 0), o.last_error
+                    o.id IS NOT NULL OR j.id IS NOT NULL,
+                    COALESCE(b.display_name, b.url,
+                      (SELECT group_concat(jb.name, ', ' ORDER BY jb.sort_order,
+                                           jb.name COLLATE NOCASE)
+                       FROM jmap_card_books l JOIN jmap_address_books jb ON jb.id = l.book_id
+                       WHERE l.card_id = j.id)),
+                    a.email,
+                    -- JMAP cards are read-only until edits upload.
+                    COALESCE(b.read_only, j.id IS NOT NULL), COALESCE(b.available, ja.available, 1),
+                    COALESCE(o.dirty, 0),
+                    o.conflict_vcard IS NOT NULL OR COALESCE(o.conflict_deleted, 0),
+                    COALESCE(o.last_error, j.last_error)
              FROM contact_entries e
              LEFT JOIN carddav_objects o ON o.entry_id = e.id
              LEFT JOIN carddav_addressbooks b ON b.id = o.addressbook_id
-             LEFT JOIN accounts a ON a.id = b.account_id
+             LEFT JOIN jmap_cards j ON j.entry_id = e.id
+             LEFT JOIN jmap_contact_accounts ja ON ja.account_id = j.account_id
+             LEFT JOIN accounts a ON a.id = COALESCE(b.account_id, j.account_id)
              WHERE e.id IN ({placeholders})"
         ))?
         .query_map(params_from_iter(&ids), |row| {
@@ -166,12 +178,13 @@ pub fn load_details(conn: &Connection, records: &mut [ContactRecord]) -> Result<
             } else {
                 ContactSync::Synced
             };
+            // A JMAP card's address books may not be known yet.
             let source = match (
                 row.get::<_, Option<String>>(5)?,
                 row.get::<_, Option<String>>(6)?,
             ) {
                 (Some(book), Some(account)) => Some(format!("{book} · {account}")),
-                (book, _) => book,
+                (book, account) => book.or(account),
             };
             Ok((
                 row.get::<_, i64>(0)?,
@@ -817,16 +830,17 @@ pub fn migrate(conn: &Connection) -> Result<()> {
 }
 
 /// Rewrite the fields of each entry whose card reads differently now that
-/// cards are read another way (migration 94). An editor saves the fields it
-/// was shown, so a field that no longer matches its card would look edited
-/// and replace the card's value. A card that no longer reads keeps its
-/// fields.
+/// cards are read another way (migrations 94 and 95). An editor saves the
+/// fields it was shown, so a field that no longer matches its card would look
+/// edited and replace the card's value, and a stale UID would miss the card's
+/// duplicates and the server's copy of a kept contact. A card that no longer
+/// reads keeps its fields.
 pub fn read_again(conn: &Connection) -> Result<()> {
     type Value = (i64, String, String, String, u8);
     let entries = conn
         .prepare(
             "SELECT id, document, name, email, phone, company, job_title, website, birthday,
-                    postal_address, notes, tags
+                    postal_address, notes, tags, uid
              FROM contact_entries",
         )?
         .query_map([], |row| {
@@ -834,14 +848,19 @@ pub fn read_again(conn: &Connection) -> Result<()> {
             for column in 2..12 {
                 fields.push(row.get::<_, String>(column)?);
             }
-            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, fields))
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                fields,
+                row.get::<_, Option<String>>(12)?,
+            ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut stored_values = conn.prepare(
         "SELECT line, kind, value, label, preference FROM contact_values
          WHERE contact_id = ?1 ORDER BY line, kind",
     )?;
-    for (id, document, fields) in entries {
+    for (id, document, fields, uid) in entries {
         let Ok(card) = Card::parse(document) else {
             continue;
         };
@@ -885,7 +904,7 @@ pub fn read_again(conn: &Connection) -> Result<()> {
                 ))
             })?
             .collect::<rusqlite::Result<Vec<Value>>>()?;
-        if fields.iter().eq(read) && stored == values {
+        if fields.iter().eq(read) && stored == values && uid == vcard::uid(card.document()) {
             continue;
         }
         store(conn, Some(id), &card)?;

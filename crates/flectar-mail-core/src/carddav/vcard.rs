@@ -375,14 +375,12 @@ pub fn parse(input: &str) -> Result<ContactRecord> {
                 && !value.trim().is_empty()
         })
     });
-    let has_fn = lines.iter().any(|line| {
-        split_line(line).is_some_and(|(head, value)| {
-            head.split(';')
-                .next()
-                .is_some_and(|name| name.eq_ignore_ascii_case("FN"))
-                && !value.trim().is_empty()
-        })
-    });
+    // FN may be empty: RFC 6350 requires the property, not a value, and a
+    // JSContact card without a name converts to an empty one (RFC 9555
+    // section 3.1).
+    let has_fn = lines
+        .iter()
+        .any(|line| property_name(line).is_some_and(|name| name.eq_ignore_ascii_case("FN")));
     if !has_uid || !has_fn {
         return Err(super::err("vCard is missing its required UID or FN"));
     }
@@ -490,8 +488,14 @@ pub fn parse(input: &str) -> Result<ContactRecord> {
     record.details.emails = values(input, "EMAIL");
     record.details.phones = values(input, "TEL");
     record.refresh_primary_values();
+    // A card without a name shows its address or else its number, as the
+    // editor names one (contact_entries::save).
     if record.name.is_empty() {
-        record.name = record.email.clone();
+        record.name = [&record.email, &record.phone]
+            .into_iter()
+            .find(|value| !value.is_empty())
+            .cloned()
+            .unwrap_or_default();
     }
     Ok(record)
 }
@@ -551,13 +555,15 @@ pub fn new_uid() -> String {
     )
 }
 
-/// The document's UID, which also names a new resource on the server.
+/// The document's UID, which also names a new resource on the server. One
+/// that isn't a URI comes with VALUE=TEXT (RFC 6350 section 6.7.6).
 pub fn uid(input: &str) -> Option<String> {
     unfold(input).iter().find_map(|line| {
+        if !property_name(line)?.eq_ignore_ascii_case("UID") {
+            return None;
+        }
         let (head, value) = split_line(line)?;
-        (property_name(line)?.eq_ignore_ascii_case("UID") && !head.contains(';'))
-            .then(|| unescape(value.trim()))
-            .filter(|uid| !uid.is_empty())
+        Some(unescape(decoded_value(head, value).trim())).filter(|uid| !uid.is_empty())
     })
 }
 
@@ -580,7 +586,16 @@ pub fn values(input: &str, name: &str) -> Vec<ContactValue> {
                 return None;
             }
             let (head, raw) = split_line(line)?;
-            let value = unescape(&decoded_value(head, raw)).trim().to_owned();
+            let mut value = unescape(&decoded_value(head, raw)).trim().to_owned();
+            // A number written as a tel: URI (RFC 6350 section 6.4.1) shows
+            // as the number.
+            if name.eq_ignore_ascii_case("TEL")
+                && value
+                    .get(..4)
+                    .is_some_and(|scheme| scheme.eq_ignore_ascii_case("tel:"))
+            {
+                value = value[4..].trim().to_owned();
+            }
             if value.is_empty() {
                 return None;
             }
@@ -795,6 +810,8 @@ pub fn update(existing: &str, record: &ContactRecord) -> Result<String> {
                     };
                     let mut parts = head_parts(head).into_iter();
                     let property = parts.next().unwrap_or(name);
+                    // An edited number is text, which TEL may be (RFC 6350
+                    // section 6.4.1), so a VALUE=uri of the old one goes.
                     let extra = parts
                         .filter(|p| {
                             !describes_value(p)
@@ -802,6 +819,7 @@ pub fn update(existing: &str, record: &ContactRecord) -> Result<String> {
                                     && ["TYPE", "PREF"]
                                         .iter()
                                         .any(|key| param_name(p).eq_ignore_ascii_case(key)))
+                                && !(name == "TEL" && param_name(p).eq_ignore_ascii_case("VALUE"))
                         })
                         .collect::<Vec<_>>();
                     let mut head = value_head(property, next, version3);
@@ -1150,5 +1168,42 @@ mod tests {
         record.name = "Engines Ltd".into();
         let edited = update(card, &record).unwrap();
         assert!(edited.contains("\r\nFN:Engines Ltd\r\n"), "{edited}");
+    }
+
+    #[test]
+    fn text_uids_empty_names_and_tel_uris_read_as_written() {
+        // As a JSContact card converts: a UID that isn't a URI, no name and
+        // a number as a tel: URI.
+        let card = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID;VALUE=TEXT:abc-123\r\nFN:\r\nEMAIL:ada@example.test\r\nTEL;VALUE=uri;TYPE=cell:tel:+1-555-0100\r\nEND:VCARD\r\n";
+        assert_eq!(uid(card).as_deref(), Some("abc-123"));
+        let mut record = parse(card).unwrap();
+        // Like any card without a name, it shows its address, or else its
+        // number.
+        assert_eq!(record.name, "ada@example.test");
+        let numbered =
+            "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:n\r\nFN:\r\nTEL:+1 555 0100\r\nEND:VCARD\r\n";
+        assert_eq!(parse(numbered).unwrap().name, "+1 555 0100");
+        assert_eq!(record.details.phones[0].value, "+1-555-0100");
+        // A number left alone stays as it was written, and so does the name.
+        record.notes = "Met at the fair".into();
+        let noted = update(card, &record).unwrap();
+        assert!(
+            noted.contains("\r\nTEL;VALUE=uri;TYPE=cell:tel:+1-555-0100\r\n"),
+            "{noted}"
+        );
+        assert!(noted.contains("\r\nFN:\r\n"), "{noted}");
+        // An edited one is text.
+        record.details.phones[0].value = "+1 555 0199".into();
+        let edited = update(card, &record).unwrap();
+        assert!(
+            edited.contains("\r\nTEL;TYPE=cell:+1 555 0199\r\n"),
+            "{edited}"
+        );
+        assert_eq!(
+            parse(&edited).unwrap().details.phones[0].value,
+            "+1 555 0199"
+        );
+        // A card without FN is still refused.
+        assert!(parse("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:x\r\nEND:VCARD\r\n").is_err());
     }
 }

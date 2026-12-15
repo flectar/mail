@@ -11436,10 +11436,21 @@ impl Core {
     pub async fn sync_contacts_now(&self) {
         let handles: Vec<carddav::task::CardDavTaskHandle> =
             self.card_handles.read().await.values().cloned().collect();
-        futures::future::join_all(
-            handles
-                .iter()
-                .map(carddav::task::CardDavTaskHandle::sync_now),
+        // JMAP accounts sync their contacts in their mail worker.
+        let jmap: Vec<_> = self
+            .handles
+            .read()
+            .await
+            .values()
+            .filter_map(AccountHandle::sync_contacts)
+            .collect();
+        futures::future::join(
+            futures::future::join_all(
+                handles
+                    .iter()
+                    .map(carddav::task::CardDavTaskHandle::sync_now),
+            ),
+            futures::future::join_all(jmap),
         )
         .await;
     }
