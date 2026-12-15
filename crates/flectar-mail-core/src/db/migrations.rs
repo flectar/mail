@@ -115,7 +115,8 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!("migrations/090_no_subject_threading.sql")),
     Migration::Plain(include_str!("migrations/091_label_keywords.sql")),
     Migration::TableRebuild(include_str!("migrations/092_exchange_accounts.sql")),
-    Migration::Plain(include_str!("migrations/093_exchange_mail.sql")),
+    Migration::Plain(include_str!("migrations/093_files_inside_files.sql")),
+    Migration::Plain(include_str!("migrations/094_exchange_mail.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -199,14 +200,15 @@ fn reads_as_quoted_printable(text: &str) -> bool {
 
 /// Recounts the paperclip of each message whose stored files describe it as
 /// it is, by the rule that leaves out only the images a body shows
-/// ([`super::repo::is_a_file!`]), and the conversations' file counts with
-/// it. A JMAP message's files can describe a version it no longer is until
+/// ([`super::repo::is_a_file_part!`], the rule of 083 and 089, before
+/// attachments held files of their own), and the conversations' file counts
+/// with it. A JMAP message's files can describe a version it no longer is until
 /// they're listed again, and a draft's files may be staged here instead.
 fn recount_files(conn: &Connection) -> Result<()> {
     conn.execute_batch(concat!(
         "UPDATE messages SET has_attachments = EXISTS (
              SELECT 1 FROM attachments a WHERE a.message_id = messages.id AND ",
-        super::repo::is_a_file!("a"),
+        super::repo::is_a_file_part!("a"),
         ")
          WHERE is_draft = 0
            AND EXISTS (SELECT 1 FROM attachments a WHERE a.message_id = messages.id)
@@ -214,7 +216,7 @@ fn recount_files(conn: &Connection) -> Result<()> {
                 OR body_state = 'cached')
            AND has_attachments IS NOT EXISTS (
                SELECT 1 FROM attachments a WHERE a.message_id = messages.id AND ",
-        super::repo::is_a_file!("a"),
+        super::repo::is_a_file_part!("a"),
         ");
          UPDATE threads SET attachment_count = (
              SELECT COUNT(*) FROM messages m
