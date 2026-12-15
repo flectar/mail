@@ -1359,6 +1359,154 @@ async fn reload_removes_deleted_messages_even_outside_flag_window() {
     server.await.unwrap();
 }
 
+/// A server that turns every search down, as one whose search index broke
+/// does, and opens INBOX with three messages up to UID 44.
+async fn refusing_search_server() -> (u16, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut stream = BufReader::new(tls_acceptor().accept(tcp).await.unwrap());
+        stream.write_all(b"* OK fixture ready\r\n").await.unwrap();
+        loop {
+            let command = read_line(&mut stream).await;
+            let fields: Vec<_> = command.split_whitespace().collect();
+            let tag = fields[0];
+            let response = match fields[1] {
+                "LOGIN" => format!("{tag} OK logged in\r\n"),
+                "CAPABILITY" => format!("* CAPABILITY IMAP4rev1\r\n{tag} OK capability\r\n"),
+                "SELECT" => format!(
+                    "* 3 EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\n* OK [UIDNEXT 45] next\r\n{tag} OK selected\r\n"
+                ),
+                "UID" if fields[2] == "SEARCH" => {
+                    format!("{tag} NO [SERVERBUG] Internal error occurred\r\n")
+                }
+                "LOGOUT" => {
+                    stream
+                        .write_all(format!("* BYE closing\r\n{tag} OK logout\r\n").as_bytes())
+                        .await
+                        .unwrap();
+                    break;
+                }
+                other => panic!("unexpected command {other}: {command}"),
+            };
+            stream.write_all(response.as_bytes()).await.unwrap();
+        }
+    });
+    (port, server)
+}
+
+/// A search the server turns down says nothing of what the folder holds, so
+/// the mail kept here stays, and every search the sync runs reports the
+/// refusal (#939).
+#[tokio::test]
+async fn a_refused_search_removes_no_mail() {
+    let (port, server) = refusing_search_server().await;
+    let (_dir, ctx, config, folder) = deleted_mail_context(port).await;
+    store_headers(
+        &ctx,
+        &config,
+        &folder,
+        vec![
+            deletion_header(42, false),
+            deletion_header(43, false),
+            deletion_header(44, false),
+        ],
+        None,
+        NewHeaders::Insert,
+    )
+    .await
+    .unwrap();
+    let mut session = connect(&ctx, &config).await.unwrap();
+    imap::select(&mut session, "INBOX").await.unwrap();
+
+    let reconciled = reconcile_mailbox(&ctx, &config, &mut session, &folder).await;
+    let folder_id = folder.id;
+    let kept = ctx
+        .db
+        .read(move |conn| repo::messages::uids_in_folder(conn, folder_id))
+        .await
+        .unwrap();
+    assert_eq!(kept.len(), 3, "a refused search must not remove mail");
+    assert!(
+        matches!(reconciled, Err(CoreError::ImapRefused(_))),
+        "{reconciled:?}"
+    );
+    let since = chrono::NaiveDate::from_ymd_opt(2026, 10, 1).unwrap();
+    for result in [
+        imap::uid_search_all(&mut session).await,
+        imap::uid_search_undeleted(&mut session).await,
+        imap::uid_search_after(&mut session, 42).await,
+        imap::uid_search_since(&mut session, since).await,
+        imap::uid_search_header(&mut session, "Message-ID", "<deletion-42@example.test>").await,
+    ] {
+        assert!(
+            matches!(result, Err(CoreError::ImapRefused(_))),
+            "{result:?}"
+        );
+    }
+    imap::logout(session).await;
+    server.await.unwrap();
+}
+
+/// New mail the server won't search for isn't passed over: the UIDs past
+/// the last one seen wait for a search that answers. Taking the refusal for
+/// "nothing new" skipped them for good (#939).
+#[tokio::test]
+async fn a_refused_search_for_new_mail_skips_none() {
+    let (port, server) = refusing_search_server().await;
+    let (_dir, ctx, config, folder) = deleted_mail_context(port).await;
+    store_headers(
+        &ctx,
+        &config,
+        &folder,
+        vec![deletion_header(41, false), deletion_header(42, false)],
+        None,
+        NewHeaders::Insert,
+    )
+    .await
+    .unwrap();
+    let folder_id = folder.id;
+    let folder = ctx
+        .db
+        .write(move |conn| {
+            repo::folders::set_last_seen_uid(conn, folder_id, 42)?;
+            Ok(repo::folders::get(conn, folder_id)?.unwrap())
+        })
+        .await
+        .unwrap();
+    let mut session = connect(&ctx, &config).await.unwrap();
+    let (hist_tx, _hist_rx) = mpsc::channel(1);
+
+    let synced = sync_folder(
+        &ctx,
+        &config,
+        &mut session,
+        &folder,
+        FolderCheck {
+            flags: false,
+            removals: false,
+            reported: None,
+            known: None,
+        },
+        &hist_tx,
+        &mut None,
+    )
+    .await;
+    let last_seen = ctx
+        .db
+        .read(move |conn| Ok(repo::folders::get(conn, folder_id)?.unwrap().last_seen_uid))
+        .await
+        .unwrap();
+    assert_eq!(last_seen, 42, "UIDs no search returned must stay unseen");
+    assert!(
+        matches!(synced, Err(CoreError::ImapRefused(_))),
+        "{synced:?}"
+    );
+    imap::logout(session).await;
+    server.await.unwrap();
+}
+
 /// A message of the account that waits to be matched with its copy on the
 /// server, as a server change or a recreated mailbox leaves it.
 fn seed_waiting(

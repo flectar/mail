@@ -1089,7 +1089,17 @@ async fn append_sent_action(
         .ok_or_else(|| CoreError::NotFound("outgoing Message-ID".into()))?;
     let sent_uid = match existing_uid {
         Some(uid) => Some(uid),
-        None => find_sent_uid(session, rfc_message_id).await?,
+        None => match find_sent_uid(session, rfc_message_id).await {
+            Ok(uid) => uid,
+            // A server that won't search its Sent folder can't show a copy is
+            // there: a first APPEND goes ahead, and one interrupted before
+            // stays held back below.
+            Err(CoreError::ImapRefused(reply)) => {
+                tracing::warn!(account_id = config.id, "Sent copy search refused: {reply}");
+                None
+            }
+            Err(error) => return Err(error),
+        },
     };
     if let Some(uid) = sent_uid {
         return finish_sent_filing(ctx, action, sent.id, selected.uid_validity, Some(uid)).await;
@@ -1158,15 +1168,25 @@ async fn find_sent_uid(session: &mut Session, message_id: &str) -> Result<Option
 
 /// The copies of a submission in the selected mailbox, by its Message-ID or
 /// by the submission id that stays when a provider replaces the Message-ID.
+/// A copy either search finds is one. A search the server turned down may
+/// have missed one, so with none found, that refusal is the answer.
 async fn sent_uids(session: &mut Session, message_id: &str) -> Result<Vec<u32>> {
     let bare = message_id.trim_matches(['<', '>']);
     if bare.is_empty() {
         return Err(CoreError::NotFound("outgoing Message-ID".into()));
     }
-    let mut candidates =
-        imap::uid_search_header(session, "Message-ID", &format!("<{bare}>")).await?;
-    candidates
-        .extend(imap::uid_search_header(session, crate::mime::SUBMISSION_ID_HEADER, bare).await?);
+    let mut candidates = Vec::new();
+    let mut refused = None;
+    for (header, value) in [
+        ("Message-ID", format!("<{bare}>")),
+        (crate::mime::SUBMISSION_ID_HEADER, bare.to_owned()),
+    ] {
+        match imap::uid_search_header(session, header, &value).await {
+            Ok(uids) => candidates.extend(uids),
+            Err(CoreError::ImapRefused(reply)) => refused = Some(reply),
+            Err(error) => return Err(error),
+        }
+    }
     candidates.sort_unstable();
     candidates.dedup();
     let mut found = Vec::new();
@@ -1187,7 +1207,10 @@ async fn sent_uids(session: &mut Session, message_id: &str) -> Result<Vec<u32>> 
             }
         }
     }
-    Ok(found)
+    match refused {
+        Some(reply) if found.is_empty() => Err(CoreError::ImapRefused(reply)),
+        _ => Ok(found),
+    }
 }
 
 /// Whether the account's mail server shows a message went out, or `None`
@@ -1211,8 +1234,18 @@ async fn went_out(ctx: &SyncCtx, config: &AccountConfig, message_id: &str) -> Re
     imap::select(&mut session, &sent.path).await?;
     let copies = sent_uids(&mut session, message_id).await;
     let _ = session.logout().await;
+    let copies = match copies {
+        Ok(copies) => copies,
+        // A server that won't search its Sent folder can't show whether it
+        // went out.
+        Err(CoreError::ImapRefused(reply)) => {
+            tracing::warn!(account_id, "Sent search refused: {reply}");
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    };
     let files_sent_mail = !config.appends_sent_copies();
-    Ok(match copies?.is_empty() {
+    Ok(match copies.is_empty() {
         false => Some(true),
         true if files_sent_mail => Some(false),
         true => None,
