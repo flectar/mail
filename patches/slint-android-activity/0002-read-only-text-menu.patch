@@ -1,5 +1,5 @@
 diff --git a/crates/i-slint-backend-android-activity/androidwindowadapter.rs b/crates/i-slint-backend-android-activity/androidwindowadapter.rs
-index cefef75a..d4f3dcc5 100644
+index 4424af2a..c48776df 100644
 --- a/crates/i-slint-backend-android-activity/androidwindowadapter.rs
 +++ b/crates/i-slint-backend-android-activity/androidwindowadapter.rs
 @@ -47,6 +47,12 @@ pub struct AndroidWindowAdapter {
