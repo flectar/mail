@@ -1600,6 +1600,15 @@ export component AppWindow inherits Window {
     // The join dialog was opened from the welcome screen, which has no
     // Settings to show it in.
     private property <bool> welcome-join;
+    // The dialog stays until it's closed, also once the accounts that arrive
+    // replace the welcome screen. Settings shows its own copy, and exists
+    // only once there is mail.
+    private property <bool> welcome-join-shown: root.welcome-join && SyncUi.dialog == "join" && !(root.has-mail && root.settings-open);
+    function close-welcome-join() {
+        root.welcome-join = false;
+        SyncUi.dialog = "";
+        SyncUi.cancel-pairing();
+    }
     changed settings-open => {
         // Leaving Settings destroys the dialog before its own change handlers
         // run, so an unsaved palette and open forms are discarded here. The
@@ -1927,7 +1936,7 @@ export component AppWindow inherits Window {
         || WhenUi.open
         || SavedSearchUi.stage != ""
         || root.folder-dialog-open
-        || (root.welcome-join && SyncUi.dialog == "join" && !(root.has-mail && root.settings-open))
+        || root.welcome-join-shown
         || (!root.compact-layout && (ComposerUi.modal || root.calendar-editor-shown || MailAttachments.open));
     // The views report where their own dialogs open. Only the view on screen
     // counts, since a view that goes away can't take its report back.
@@ -2125,6 +2134,10 @@ export component AppWindow inherits Window {
         if root.folder-dialog-open { return "folder-dialog"; }
         if root.trash-delete-open { return "trash-delete"; }
         if root.send-trash-open { return "send-trash"; }
+        if root.welcome-join-shown { return "welcome-join"; }
+        // Sign-in settings over the welcome screen. Settings shows a copy of
+        // its own.
+        if !root.has-mail && root.oauth_setup_open { return "oauth-setup"; }
         if !root.compact-layout && !navigating { return ""; }
         // The welcome screen, shown until there is mail, opens its account
         // form over the welcome page.
@@ -2168,6 +2181,11 @@ export component AppWindow inherits Window {
         } else if step == "send-trash" {
             root.send-trash-open = false;
             root.send_trash_cancelled();
+        } else if step == "welcome-join" {
+            root.close-welcome-join();
+        } else if step == "oauth-setup" {
+            // As Escape in the dialog, which waits while the keys save.
+            if !root.oauth_settings_saving { root.oauth_setup_open = false; }
         } else if step == "account-form" {
             // As the form's own Back button, which waits while the account
             // connects.
@@ -3567,10 +3585,8 @@ export component AppWindow inherits Window {
         privacy-policy-url: root.privacy-policy-url;
         open-link(url) => { root.open_email_link(url); }
     }
-    // Joining from the welcome screen: the dialog stays until it's closed,
-    // also once the accounts that arrive replace the welcome screen. Settings
-    // shows its own copy, and exists only once there is mail.
-    if root.welcome-join && SyncUi.dialog == "join" && !(root.has-mail && root.settings-open) : JoinDeviceDialog {
+    // Joining from the welcome screen.
+    if root.welcome-join-shown : JoinDeviceDialog {
         x: root.content-x;
         y: root.content-y;
         width: root.content-width;
@@ -3582,11 +3598,7 @@ export component AppWindow inherits Window {
         body-text: root.body-text;
         secondary-text: root.secondary-text;
         fill: root.page-bg;
-        closed => {
-            root.welcome-join = false;
-            SyncUi.dialog = "";
-            SyncUi.cancel-pairing();
-        }
+        closed => { root.close-welcome-join(); }
     }
 
     Timer {

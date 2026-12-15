@@ -2,7 +2,7 @@
 //! the welcome page, as its own Back or Cancel button does, and lets the app
 //! go only from the welcome page itself.
 
-use flectar_mail::{AppWindow, MotionSettings};
+use flectar_mail::{AppWindow, MotionSettings, SyncUi};
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::ItemRc;
 use i_slint_core::window::WindowInner;
@@ -11,7 +11,7 @@ use slint::platform::{
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
 use slint::{ComponentHandle, Rgb8Pixel};
-use std::{ops::ControlFlow, rc::Rc};
+use std::{cell::Cell, ops::ControlFlow, rc::Rc};
 
 struct Headless(Rc<MinimalSoftwareWindow>);
 
@@ -71,6 +71,7 @@ fn press(app: &AppWindow, label: &str) {
 
 const FORM: &str = "Connect a mail account";
 const OTHER_PROVIDER: &str = "Connect another provider";
+const JOIN: &str = "Connect this device";
 
 /// On a phone, Back closes the account form, which keeps its place while the
 /// account connects, and then lets the app go (#956).
@@ -114,5 +115,63 @@ fn desktop_back_closes_the_account_form_but_the_close_button_does_not() {
     draw();
     assert!(shown(&app, FORM).is_none());
     assert!(shown(&app, OTHER_PROVIDER).is_some());
+    app.hide().unwrap();
+}
+
+/// On a phone, Back closes Sign-in settings, which stay open while the keys
+/// save, as they do for Escape, and the dialog that joins a sync, which stops
+/// the pairing as its Cancel button does.
+#[test]
+fn phone_back_closes_the_welcome_screens_dialogs() {
+    let (app, draw) = welcome(390, 844);
+    press(&app, "Sign-in settings");
+    draw();
+    assert!(app.get_oauth_setup_open());
+    app.set_oauth_settings_saving(true);
+    assert!(app.invoke_navigate_back());
+    assert!(
+        app.get_oauth_setup_open(),
+        "the keys being saved keep it open"
+    );
+    app.set_oauth_settings_saving(false);
+    assert!(app.invoke_navigate_back());
+    assert!(!app.get_oauth_setup_open());
+    draw();
+
+    let sync = app.global::<SyncUi>();
+    let cancelled = Rc::new(Cell::new(0));
+    let count = cancelled.clone();
+    sync.on_cancel_pairing(move || count.set(count.get() + 1));
+    press(&app, "Enter code");
+    draw();
+    assert!(shown(&app, JOIN).is_some());
+    assert!(app.invoke_navigate_back());
+    draw();
+    assert!(shown(&app, JOIN).is_none());
+    assert!(sync.get_dialog().is_empty());
+    assert_eq!(cancelled.get(), 1, "closing stops the pairing");
+    assert!(
+        !app.invoke_navigate_back(),
+        "the welcome page lets the app go"
+    );
+    app.hide().unwrap();
+}
+
+/// On a desktop, the window's own close button closes those dialogs first,
+/// as it closes the import dialog.
+#[test]
+fn desktop_close_button_closes_the_welcome_screens_dialogs_first() {
+    let (app, draw) = welcome(1320, 800);
+    press(&app, "Sign-in settings");
+    draw();
+    assert!(app.invoke_system_back_requested());
+    assert!(!app.get_oauth_setup_open());
+    draw();
+    press(&app, "Enter code");
+    draw();
+    assert!(app.invoke_system_back_requested());
+    draw();
+    assert!(shown(&app, JOIN).is_none());
+    assert!(!app.invoke_system_back_requested());
     app.hide().unwrap();
 }
