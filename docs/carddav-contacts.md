@@ -1,4 +1,4 @@
-# Contacts and CardDAV
+# Contacts, CardDAV and JMAP
 
 ## Storage
 
@@ -110,6 +110,58 @@ can disappear when Google's version comes back. An account syncs one contacts
 server, so a Gmail account syncs either Google Contacts or another CardDAV
 server.
 
+## JMAP
+
+A JMAP account whose server offers contacts (RFC 9610) syncs them over its
+JMAP connection, with nothing to set up. They may live in another account of
+the session than the mail, the one `primaryAccounts` names for
+`urn:ietf:params:jmap:contacts`. `jmap_contact_accounts` keeps that account
+and how far the sync got, `jmap_address_books` the address books, and
+`jmap_cards` each card with the JSContact object the server last sent and the
+entry that shows it. A card can be in several address books
+(`jmap_card_books`).
+
+The entry's document is the card converted to vCard (RFC 9555, `jscontact`),
+so the contacts view, the editor, import and export treat it like a CardDAV
+card. An edit is converted back and compared with the card, and only the
+members that changed go up, as a patch.
+
+- Contacts sync in the account's JMAP connection when the mail leaves it
+  idle. With push on, one event stream carries the changes of mail, address
+  books and cards, and a push of contacts alone checks only contacts.
+  Checking for mail now, or at the account's interval, checks contacts too.
+- The first sync lists the address books, then the cards of those the user
+  subscribes to (`isSubscribed`), with ContactCard/query and /get in pages of
+  at most 500. Later syncs ask for both kinds of changes in one request. A
+  server that can't tell its changes any more (`cannotCalculateChanges`) lists
+  its cards again, and the ones it no longer has go.
+- Photos the server keeps as blobs download once, up to 1 MiB, and stay while
+  their blob does. Edits never change a card's photos, and those of new
+  contacts go up inline as `data:` URIs.
+- Uploads start after a pull. ContactCard/set carries `ifInState`, and a
+  `stateMismatch` pulls and sends again, three times at most. A change the
+  server made meanwhile merges when it touches other members, or waits beside
+  the local one for the user's choice, as CardDAV conflicts do. A refused
+  change shows the server's reason and goes again at every sync.
+- New contacts go to the default address book with their UID and
+  `addressBookIds`. Cyrus 3.12 refuses version 2.0 and takes one
+  `addressBookId` instead, and Stalwart refuses the vCard members at the top,
+  so a new card refused for those goes once more without them. One refused
+  for a UID the server has already, as when the answer to an earlier upload
+  got lost, links to that card.
+- **Address books** in the account's settings reads and changes the address
+  books on the server, then asks for a contacts sync, which brings the cards
+  along. Make default shows only where the server lists `isDefault`.
+
+An account syncs its contacts over CardDAV or JMAP. While CardDAV is
+connected, its JMAP contacts stay off, and **Switch to JMAP** runs a last
+CardDAV sync, disconnects it keeping the entries, and turns JMAP on. The
+first JMAP sync links each kept entry to the card with its UID, and an entry
+that differs from its card waits for the user's choice. Turned off, an
+account's JMAP contacts stay as they are and changes made here wait. Removing
+the account or moving it to another server keeps its entries as contacts on
+this device.
+
 ## Upgrading from earlier versions
 
 Migration 13 converts the old email-keyed directory in one transaction:
@@ -154,3 +206,10 @@ Before release, test against a disposable Nextcloud address book:
    in Google Contacts appears, that one added here shows up in Google once and
    stays one contact here after two syncs, that edits go both ways, and that a
    deletion here removes it from Google.
+8. Run the ignored core test
+   `stalwart_takes_contacts_and_address_books_both_ways` against a disposable
+   Stalwart account, named by `FLECTAR_CONTACTS_TEST_URL`,
+   `FLECTAR_CONTACTS_TEST_USER` and `FLECTAR_CONTACTS_TEST_PASSWORD`. Then, with
+   a JMAP account on Cyrus, check that its contacts and address books show, that
+   edits go both ways, and that **Switch to JMAP** moves the contacts of an
+   account connected to CardDAV without copies.
