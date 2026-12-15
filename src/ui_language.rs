@@ -10,8 +10,8 @@ use crate::translation::names;
 use crate::ui_message::{UiMessage, translated};
 
 /// The UI's languages, by their catalogs' names.
-pub(crate) const UI_LANGUAGES: [&str; 12] = [
-    "en", "da", "de", "es", "fr", "it", "ja", "nl", "pt_BR", "ru", "tr", "zh_Hans",
+pub(crate) const UI_LANGUAGES: [&str; 14] = [
+    "en", "cs", "da", "de", "es", "fr", "it", "ja", "ko", "nl", "pt_BR", "ru", "tr", "zh_Hans",
 ];
 
 /// Catalogs Weblate is still translating, which the UI doesn't offer yet, so
@@ -19,7 +19,7 @@ pub(crate) const UI_LANGUAGES: [&str; 12] = [
 /// moves to [`UI_LANGUAGES`] once Weblate has it nearly complete. A code can
 /// be listed before Weblate's pull request brings its catalog.
 #[cfg(test)]
-const CATALOGS_IN_PROGRESS: [&str; 4] = ["cs", "ko", "pt", "zh_Hant"];
+const CATALOGS_IN_PROGRESS: [&str; 2] = ["pt", "zh_Hant"];
 
 /// A stored or synced preference as one of [`UI_LANGUAGES`], or "system".
 pub(crate) fn normalized_language_preference(language: &str) -> &'static str {
@@ -128,6 +128,8 @@ mod tests {
         for (locale, expected) in [
             ("en_US", Some("en")),
             ("en-GB", Some("en")),
+            ("cs-CZ", Some("cs")),
+            ("cs_CZ.UTF-8", Some("cs")),
             ("es_MX.UTF-8", Some("es")),
             ("tr-TR", Some("tr")),
             ("ru", Some("ru")),
@@ -154,7 +156,8 @@ mod tests {
             ("zh_HK", None),
             ("zh_MO", None),
             ("zh-Hant-CN", None),
-            ("ko-KR", None),
+            ("ko-KR", Some("ko")),
+            ("pl-PL", None),
             ("C", None),
             ("POSIX", None),
             // Catalog names are not language subtags.
@@ -172,7 +175,8 @@ mod tests {
         assert_eq!(first_bundled(locales(&["uk-UA", "ru-RU", "en-US"])), "ru");
         assert_eq!(first_bundled(locales(&["en-US", "it-IT"])), "en");
         assert_eq!(first_bundled(locales(&["zh-TW", "ja-JP"])), "ja");
-        assert_eq!(first_bundled(locales(&["ko-KR"])), "en");
+        assert_eq!(first_bundled(locales(&["ko-KR"])), "ko");
+        assert_eq!(first_bundled(locales(&["pl-PL"])), "en");
         assert_eq!(first_bundled(locales(&[])), "en");
     }
 
@@ -250,9 +254,11 @@ mod tests {
                 "Nederlands",
                 "Português",
                 "Türkçe",
+                "Čeština",
                 "Русский",
                 "日本語",
                 "简体中文",
+                "한국어",
             ]
         );
         let codes = list(app.get_language_codes());
