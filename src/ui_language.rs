@@ -1,6 +1,7 @@
-//! The languages the UI is in: English and each catalog in lang/. Settings'
-//! picker, the system language and everything that follows the UI language
-//! read this one list, so a catalog Weblate adds needs only its code here.
+//! The languages the UI is in: English and each catalog in lang/ that Weblate
+//! has translated. Settings' picker, the system language and everything that
+//! follows the UI language read this one list. A catalog Weblate is still
+//! translating waits in `CATALOGS_IN_PROGRESS` until it's nearly complete.
 
 use slint::{ModelRc, SharedString, VecModel};
 
@@ -12,6 +13,13 @@ use crate::ui_message::{UiMessage, translated};
 pub(crate) const UI_LANGUAGES: [&str; 12] = [
     "en", "da", "de", "es", "fr", "it", "ja", "nl", "pt_BR", "ru", "tr", "zh_Hans",
 ];
+
+/// Catalogs Weblate is still translating, which the UI doesn't offer yet, so
+/// no language is listed under its own name while it's mostly English. One
+/// moves to [`UI_LANGUAGES`] once Weblate has it nearly complete. A code can
+/// be listed before Weblate's pull request brings its catalog.
+#[cfg(test)]
+const CATALOGS_IN_PROGRESS: [&str; 4] = ["cs", "ko", "pt", "zh_Hant"];
 
 /// A stored or synced preference as one of [`UI_LANGUAGES`], or "system".
 pub(crate) fn normalized_language_preference(language: &str) -> &'static str {
@@ -39,8 +47,9 @@ pub(crate) fn bundled_language_for_locale(locale: &str) -> Option<&'static str> 
             });
             (!is_traditional).then_some("zh_Hans")
         }
-        // The one Portuguese catalog serves every region, as Firefox's
-        // language negotiation matches a requested region to another one.
+        // Brazilian Portuguese serves every region while lang/pt is in
+        // progress, as Firefox's language negotiation matches a requested
+        // region to another one.
         "pt" => Some("pt_BR"),
         language => UI_LANGUAGES.into_iter().find(|code| *code == language),
     }
@@ -168,22 +177,31 @@ mod tests {
     }
 
     #[test]
-    fn every_catalog_is_a_ui_language() {
+    fn every_catalog_is_offered_or_in_progress() {
         let lang = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("lang");
-        let mut catalogs: Vec<String> = std::fs::read_dir(&lang)
+        let catalogs: Vec<String> = std::fs::read_dir(&lang)
             .unwrap()
             .map(|entry| entry.unwrap())
             .filter(|entry| entry.path().is_dir())
             .map(|entry| entry.file_name().into_string().unwrap())
             .collect();
-        catalogs.push("en".to_owned());
-        catalogs.sort();
-        let mut languages = UI_LANGUAGES.map(str::to_owned).to_vec();
-        languages.sort();
-        assert_eq!(
-            catalogs, languages,
-            "each catalog in lang/ needs its code in UI_LANGUAGES"
-        );
+        for catalog in &catalogs {
+            assert!(
+                UI_LANGUAGES.contains(&catalog.as_str())
+                    || CATALOGS_IN_PROGRESS.contains(&catalog.as_str()),
+                "lang/{catalog} needs its code in UI_LANGUAGES or CATALOGS_IN_PROGRESS"
+            );
+        }
+        for code in UI_LANGUAGES {
+            assert!(
+                code == "en" || catalogs.iter().any(|catalog| catalog == code),
+                "UI language {code} has no catalog in lang/"
+            );
+            assert!(
+                !CATALOGS_IN_PROGRESS.contains(&code),
+                "{code} is both offered and in progress"
+            );
+        }
     }
 
     #[test]
