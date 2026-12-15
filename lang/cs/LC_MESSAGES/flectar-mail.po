@@ -3,7 +3,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: 2026-12-13 20:25+0000\n"
+"PO-Revision-Date: 2026-12-14 14:01+0000\n"
 "Last-Translator: Lukas Zlesak <lzlesak@gmail.com>\n"
 "Language-Team: Czech <https://translate.flectar.com/projects/flectar-mail/"
 "mail/cs/>\n"
@@ -10172,17 +10172,14 @@ msgstr "Bez účtu: obnoví to kód pro obnovení"
 
 #: ui/dialogs/settings-dialog.slint:451 ui/dialogs/settings-dialog.slint:457
 msgid "Status"
-msgstr ""
+msgstr "Stav"
 
 #: ui/dialogs/settings-dialog.slint:485
-#, fuzzy
-#| msgid "{n} event"
-#| msgid_plural "{n} events"
 msgid "{n} device"
 msgid_plural "{n} devices"
-msgstr[0] "{n} událost"
-msgstr[1] "{n} události"
-msgstr[2] "{n} událostí"
+msgstr[0] "{n} zařízení"
+msgstr[1] "{n} zařízení"
+msgstr[2] "{n} zařízení"
 
 #: ui/dialogs/settings-dialog.slint:494 ui/dialogs/settings-dialog.slint:499
 msgid ""
@@ -10197,10 +10194,8 @@ msgid "Set up"
 msgstr "Nastavit"
 
 #: ui/dialogs/settings-dialog.slint:575
-#, fuzzy
-#| msgid "Message appearance"
 msgid "Appearance"
-msgstr "Vzhled zpráv"
+msgstr "Vzhled"
 
 #: ui/dialogs/settings-dialog.slint:575 ui/dialogs/settings-dialog.slint:4636
 msgid "Reading"
@@ -10212,8 +10207,6 @@ msgstr "Psaní zpráv"
 
 #. The tab of General settings for language, startup and notifications.
 #: ui/dialogs/settings-dialog.slint:577
-#, fuzzy
-#| msgid "System"
 msgctxt "settings tab"
 msgid "System"
 msgstr "Systém"
