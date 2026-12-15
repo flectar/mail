@@ -84,6 +84,7 @@ async fn first_sync_drains_bodies_fast_and_updates_live() {
         password: "pass".into(),
         mail_protocol: flectar_mail_core::models::MailProtocol::Imap,
         jmap_url: String::new(),
+        ews_url: String::new(),
         incoming_host: "127.0.0.1".into(),
         incoming_port: 10993,
         smtp_host: "127.0.0.1".into(),

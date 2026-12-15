@@ -138,9 +138,17 @@ up changes that one function.
 
 | Tier | Platforms | Expectations |
 | --- | --- | --- |
-| 1 | Linux, Windows, macOS | Release packages. Lint and tests pass on every pull request. |
-| 2 | Android, iOS | Experimental builds. Lint passes on every pull request; a broken build blocks merging. |
+| 1 | Linux, Windows, macOS | Release packages. Lint and tests pass on every pull request, macOS as described below. |
+| 2 | Android, iOS | Experimental builds. Lint passes on every pull request, iOS as described below; a broken build blocks merging. |
 | 3 | OpenHarmony | In-tree with a named maintainer listed in the host README. Built by a manually dispatched workflow, not on pull requests. A port that stays broken while its maintainer can't be reached is marked unmaintained, and is removed only if nobody takes it over. |
+
+macOS and iOS lint on GitHub's macOS machines, which are scarce. A pull
+request lints them when it changes Apple code or how every target builds, such
+as the Apple hosts, files named for an Apple system, the manifests, the
+lockfile, build scripts, the toolchain or the quality workflow. Main lints them
+after every merge and release tags before they build, so a break that gets
+past a pull request shows on main and is fixed there. To lint them on a branch,
+run the quality workflow on it by hand.
 
 New platforms start at tier 3. A maintainer may promote a platform once it has
 been kept green for several releases and has an owner for its release builds.

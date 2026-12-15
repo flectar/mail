@@ -795,6 +795,124 @@ export component LineEdit inherits Rectangle {
     }
 }
 
+// Email addresses separated by commas, such as an event's attendees: a text
+// field that wraps the addresses onto more lines as they grow, up to five,
+// and then scrolls to the caret, as the composer's recipient rows do. Return
+// never starts a new line.
+export component AddressField inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder-text;
+    in property <string> input-label;
+    // What screen readers say after the label, such as what is wrong with
+    // the text.
+    in property <string> input-description;
+    in property <bool> enabled: true;
+    in property <bool> invalid: false;
+    // As tall as a text field with one line of addresses.
+    in property <length> line-box: LayoutMetrics.medium-control-height;
+    out property <bool> has-focus: editor.has-focus;
+    callback edited(string);
+    forward-focus: editor;
+
+    private property <length> line-height: line-probe.preferred-height;
+    private property <length> inset: max(0px, (root.line-box - root.line-height) / 2);
+    private property <length> most-text-height: five-line-probe.preferred-height;
+
+    // Typing goes on after text the field was given, such as the address a
+    // suggestion completed.
+    public function move-caret-to-end() {
+        // Offsets past the end of the text land at its end.
+        editor.set-selection-offsets(2147483647, 2147483647);
+    }
+
+    height: max(root.line-box, min(editor.preferred-height, root.most-text-height) + 2 * root.inset);
+    min-width: 80px;
+    border-radius: LayoutMetrics.corner-radius;
+
+    line-probe := Text {
+        visible: false;
+        text: "Ag";
+        font-size: TypeScale.body;
+    }
+
+    five-line-probe := Text {
+        visible: false;
+        text: "Ag\nAg\nAg\nAg\nAg";
+        font-size: TypeScale.body;
+    }
+
+    // The face draws the control and the root stays a plain box, as in
+    // LineEdit.
+    face := Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: root.border-radius;
+        border-width: 1px;
+        border-color: root.invalid ? AppTheme.destructive
+            : editor.has-focus ? AppTheme.focus-ring : AppTheme.input-border;
+        background: AppTheme.input-bg;
+        drop-shadow-blur: 2px;
+        drop-shadow-offset-y: 1px;
+        drop-shadow-color: AppTheme.control-shadow;
+        opacity: root.enabled ? 1 : 0.5;
+
+        Text {
+            x: 12px;
+            y: root.inset;
+            width: max(0px, parent.width - 24px);
+            height: root.line-height;
+            visible: root.text == "";
+            text: root.placeholder-text;
+            color: AppTheme.placeholder;
+            font-size: TypeScale.body;
+            overflow: elide;
+        }
+
+        scroller := Flickable {
+            x: 12px;
+            y: root.inset;
+            width: max(0px, parent.width - 24px);
+            height: max(0px, parent.height - 2 * root.inset);
+            content-height: editor.height;
+
+            editor := TextInput {
+                width: scroller.width;
+                height: max(scroller.height, self.preferred-height);
+                text <=> root.text;
+                color: AppTheme.heading;
+                selection-background-color: AppTheme.accent;
+                selection-foreground-color: white;
+                font-size: TypeScale.body;
+                single-line: false;
+                wrap: word-wrap;
+                accessible-label: root.input-label;
+                accessible-description: root.input-description;
+                enabled: root.enabled;
+                edited => { root.edited(self.text); }
+                cursor-position-changed(position) => {
+                    if position.y + scroller.content-y < 0px {
+                        scroller.content-y = -position.y;
+                    } else if position.y + root.line-height + scroller.content-y > scroller.height {
+                        scroller.content-y = min(0px, scroller.height - position.y - root.line-height);
+                    }
+                }
+                key-pressed(event) => {
+                    if event.text == Key.Return {
+                        return accept;
+                    }
+                    reject
+                }
+            }
+        }
+    }
+
+    if editor.has-focus && root.enabled : FocusRing {
+        radius: root.border-radius;
+        around-width: root.width;
+        around-height: root.height;
+    }
+}
+
 export component FloatingActionButton inherits IconButton {
     width: LayoutMetrics.touch-target + 8px;
     height: LayoutMetrics.touch-target + 8px;

@@ -12,6 +12,7 @@ pub mod alarms;
 pub(crate) mod edit;
 pub mod editor;
 mod timezones;
+pub use timezones::{WrittenZone, written_zone};
 mod windows_zones;
 
 #[cfg(test)]
@@ -673,7 +674,7 @@ const MEETING_HOSTS: &[&str] = &[
 ];
 
 /// `value` when it is a web address.
-fn web_address(value: &str) -> Option<&str> {
+pub(crate) fn web_address(value: &str) -> Option<&str> {
     let value = value.trim();
     let scheme = value.get(..8).unwrap_or(value).to_ascii_lowercase();
     let rest = if scheme.starts_with("https://") {
@@ -816,6 +817,9 @@ pub fn parse_ics(text: &str) -> Vec<IcsEvent> {
                             if is_meeting_link(url) {
                                 offer_join_link(&mut join_link, 5, url);
                             }
+                        } else if ev.url.is_none() && crate::mid_url::message_id(value).is_some() {
+                            // The message an event was made from (#260).
+                            ev.url = Some(value.trim().to_owned());
                         }
                     }
                     // RFC 7986 §5.11; it may come more than once, for

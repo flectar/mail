@@ -7,6 +7,7 @@ use crate::{
 };
 use chrono::{Datelike, Local, NaiveDate, NaiveDateTime, TimeZone};
 use flectar_mail_core::calendar::editor::{EventEditorDetails, EventEditorPatch};
+use flectar_mail_core::models::Address;
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::{cell::RefCell, rc::Rc};
 
@@ -306,6 +307,45 @@ impl RepeatForm {
     }
 }
 
+/// The addresses in an attendees field, each once, as a recipient field
+/// reads them, or the first entry that isn't an email address.
+pub(crate) fn parse_attendees(field: &str) -> Result<Vec<Address>, String> {
+    let mut attendees: Vec<Address> = Vec::new();
+    for entry in crate::mail::recipient_entries(field) {
+        let address = crate::mail::parse_address(entry)
+            .ok()
+            .filter(|address| flectar_mail_core::carddav::vcard::usable_email(&address.email))
+            .ok_or_else(|| entry.to_owned())?;
+        if !attendees
+            .iter()
+            .any(|known| known.email.eq_ignore_ascii_case(&address.email))
+        {
+            attendees.push(address);
+        }
+    }
+    Ok(attendees)
+}
+
+/// People as an attendees field shows them, which [`parse_attendees`] reads
+/// back: "Name <address>", the name quoted when it has a separator.
+pub(crate) fn attendees_text(people: &[Address]) -> String {
+    people
+        .iter()
+        .map(|person| {
+            let name = person.name.as_deref().map(str::trim).unwrap_or_default();
+            if name.is_empty() || name.eq_ignore_ascii_case(&person.email) {
+                person.email.clone()
+            } else if name.contains([',', ';', '"', '<', '>', '\\']) {
+                let quoted = name.replace('\\', "\\\\").replace('"', "\\\"");
+                format!("\"{quoted}\" <{}>", person.email)
+            } else {
+                format!("{name} <{}>", person.email)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// Rendered HTML may normalize paragraph spacing, CRLF and non-breaking
 /// spaces. Those differences are harmless; different words are not.
 fn same_description_text(a: &str, b: &str) -> bool {
@@ -398,6 +438,10 @@ pub(crate) struct CalendarForm {
     reminder_labels: Rc<VecModel<slint::SharedString>>,
     choices: Vec<i64>,
     creating: bool,
+    opened_attendees: String,
+    // The message a new event was made from, as its `mid:` address, which
+    // the event keeps.
+    link: Option<String>,
 }
 
 impl CalendarForm {
@@ -466,6 +510,12 @@ impl CalendarForm {
             },
         );
         ui.set_categories_error("".into());
+        ui.set_attendees("".into());
+        ui.set_attendees_error("".into());
+        ui.set_inviting(false);
+        ui.set_attendee_suggestions(ModelRc::default());
+        self.opened_attendees.clear();
+        self.link = None;
         ui.set_other_reminders(other_reminders);
         self.opened_repeat = Some(RepeatForm::read(app));
         let times =
@@ -479,6 +529,40 @@ impl CalendarForm {
             .get_current_index();
         self.apply_reminders(app);
         self.apply(app);
+    }
+
+    /// A new event from a message (#260): the people it invites, as the
+    /// attendees field shows them, and the message's `mid:` address, which
+    /// the event keeps. The editor opened with them.
+    pub(crate) fn invite(&mut self, app: &AppWindow, attendees: &str, link: Option<String>) {
+        let ui = app.global::<CalendarEditorForm>();
+        ui.set_attendees(attendees.into());
+        ui.set_inviting(!attendees.trim().is_empty());
+        self.opened_attendees = attendees.to_owned();
+        self.link = link;
+    }
+
+    /// The message a new event was made from, as its `mid:` address.
+    pub(crate) fn link(&self) -> Option<String> {
+        self.link.clone()
+    }
+
+    /// Whom a new event invites, from the attendees field: nobody from an
+    /// event only on this device, whose editor has no such field. Anything
+    /// there that isn't an email address shows under the field, and the
+    /// event isn't saved.
+    pub(crate) fn attendees(&self, app: &AppWindow) -> Result<Vec<Address>, ()> {
+        let ui = app.global::<CalendarEditorForm>();
+        ui.set_attendees_error("".into());
+        if !self.creating || app.global::<crate::CalendarEditorCalendars>().get_local() {
+            return Ok(Vec::new());
+        }
+        parse_attendees(&ui.get_attendees()).map_err(|entry| {
+            ui.set_attendees_error(crate::ui_message::translated(
+                app,
+                &crate::UiMessage::detail("“{}” is not an email address.", entry),
+            ));
+        })
     }
 
     pub(crate) fn defaults(app: &AppWindow) -> Vec<i64> {
@@ -635,6 +719,7 @@ impl CalendarForm {
             && ui.get_categories().as_str() == self.opened_categories
             && !self.reminders_changed()
             && ui.get_custom_reminder().trim().is_empty()
+            && ui.get_attendees().trim() == self.opened_attendees.trim()
             && !self.description_changed()
             && self
                 .opened_repeat
@@ -654,7 +739,10 @@ impl CalendarForm {
     }
 
     pub(crate) fn changed_description(&self) -> Option<String> {
-        self.description_changed().then(|| {
+        // A new event keeps the description it opened with, as one made
+        // from a message has, even unchanged.
+        let opened_with_one = self.creating && !self.opened_text.trim().is_empty();
+        (self.description_changed() || opened_with_one).then(|| {
             self.document.body_html().map_or_else(
                 || self.document.plain_text(),
                 |html| {
@@ -704,7 +792,13 @@ impl CalendarForm {
         };
         ui.set_active_color(color(marks.color));
         ui.set_active_highlight(color(marks.highlight));
-        ui.set_active_family(marks.family.map_or("", |family| family.name()).into());
+        ui.set_active_family(
+            marks
+                .family
+                .as_ref()
+                .map_or("", |family| family.name())
+                .into(),
+        );
         ui.set_active_size(marks.size.map_or("", |size| size.name()).into());
         ui.set_active_align(marks.align.name().into());
         ui.set_active_link(self.document.active_link().unwrap_or_default().into());
@@ -1050,6 +1144,15 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
             .is_some_and(|app| kept.try_borrow().is_ok_and(|state| state.unchanged(&app)))
     });
     let weak = app.as_weak();
+    let kept = state.clone();
+    app.global::<CalendarEditorForm>()
+        .on_check_attendees(move || {
+            weak.upgrade().is_some_and(|app| {
+                kept.try_borrow()
+                    .is_ok_and(|state| state.attendees(&app).is_ok())
+            })
+        });
+    let weak = app.as_weak();
     app.global::<CalendarEditorForm>()
         .on_select_category(move |category| {
             if let Some(app) = weak.upgrade() {
@@ -1082,6 +1185,61 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn person(name: Option<&str>, email: &str) -> Address {
+        Address {
+            name: name.map(str::to_owned),
+            email: email.to_owned(),
+        }
+    }
+
+    #[test]
+    fn an_attendees_field_reads_back_the_people_it_shows() {
+        let people = [
+            person(Some("Ana Pérez"), "ana@example.com"),
+            person(Some(r#"Doe, "JJ" Jane"#), "jane@example.org"),
+            person(Some(r"Sales\EMEA"), "sales@example.net"),
+            person(None, "team@example.net"),
+            // A name that only repeats the address isn't shown.
+            person(Some("bob@example.com"), "bob@example.com"),
+        ];
+        let text = attendees_text(&people);
+        assert_eq!(
+            text,
+            r#"Ana Pérez <ana@example.com>, "Doe, \"JJ\" Jane" <jane@example.org>, "Sales\\EMEA" <sales@example.net>, team@example.net, bob@example.com"#
+        );
+        let mut expected = people.to_vec();
+        expected[4].name = None;
+        assert_eq!(parse_attendees(&text), Ok(expected));
+    }
+
+    #[test]
+    fn an_attendees_field_takes_each_address_once_or_names_what_is_not_one() {
+        let emails = |field: &str| {
+            parse_attendees(field).map(|people| {
+                people
+                    .into_iter()
+                    .map(|person| person.email)
+                    .collect::<Vec<_>>()
+            })
+        };
+        // Commas, semicolons and new lines separate, as in a recipient field.
+        assert_eq!(
+            emails("ana@example.com; ANA@example.com\nteam@example.net, "),
+            Ok(vec![
+                "ana@example.com".to_owned(),
+                "team@example.net".to_owned()
+            ])
+        );
+        assert_eq!(emails(" , "), Ok(Vec::new()));
+        assert_eq!(emails("ana@example.com, Ana, jane@"), Err("Ana".to_owned()));
+        assert_eq!(emails("jane@"), Err("jane@".to_owned()));
+        assert_eq!(
+            emails("ana maria@example.com"),
+            Err("ana maria@example.com".to_owned())
+        );
+    }
+
     #[test]
     fn recurrence_controls_build_valid_rules_without_discarding_custom_ones() {
         let mut form = RepeatForm {
@@ -1443,6 +1601,37 @@ mod tests {
             && x + width <= outer_x + outer_width + 1.
             && y >= outer_y - 1.
             && y + height <= outer_y + outer_height + 1.
+    }
+
+    // Whether the form's viewport shows all of the check box called `label`,
+    // as clicking its middle needs. It is found even while clipped away.
+    fn check_box_in_view(app: &AppWindow, label: &str) -> bool {
+        use i_slint_core::{
+            accessibility::AccessibleStringProperty, item_tree::ItemRc, window::WindowInner,
+        };
+        use std::ops::ControlFlow;
+        let inner = WindowInner::from_pub(app.window());
+        let check_box = ItemRc::new_root(inner.component()).visit_descendants(|item| {
+            if item
+                .accessible_string_property(AccessibleStringProperty::Label)
+                .as_deref()
+                == Some(label)
+                && item
+                    .accessible_string_property(AccessibleStringProperty::Checked)
+                    .is_some()
+            {
+                ControlFlow::Break(item.clone())
+            } else {
+                ControlFlow::Continue(())
+            }
+        });
+        let Some(check_box) = check_box else {
+            return false;
+        };
+        let (_, outer) = description_scroll_surfaces(app);
+        let [_, y, _, height] = screen_bounds(&check_box);
+        let [_, outer_y, _, outer_height] = screen_bounds(&outer);
+        check_box.is_visible() && y >= outer_y - 1. && y + height <= outer_y + outer_height + 1.
     }
 
     fn scroll_diagnostics(app: &AppWindow) -> String {
@@ -1952,6 +2141,18 @@ mod tests {
                 })
                 .unwrap()
         };
+        // A new event's attendees field puts the weekdays below the fold.
+        for _ in 0..12 {
+            if check_box_in_view(&app, "Fri") {
+                break;
+            }
+            scroll_outer(-120., 1320, 1000);
+        }
+        assert!(
+            check_box_in_view(&app, "Fri"),
+            "wheel scrolling reaches the weekdays: {}",
+            scroll_diagnostics(&app)
+        );
         assert_eq!(checked("Thu"), "true");
         click_action(&app, "Fri");
         assert_eq!(checked("Fri"), "true");
@@ -2057,6 +2258,7 @@ mod tests {
                         ends_at: instant(times.get_end_date(), times.get_end_minutes()),
                         all_day: times.get_all_day(),
                         attendees: vec![],
+                        url: None,
                     },
                     patch,
                 ))

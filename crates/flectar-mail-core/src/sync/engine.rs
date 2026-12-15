@@ -452,7 +452,12 @@ pub struct SyncCtx {
 
 pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
     let account_id = config.id;
-    if config.mail_protocol != MailProtocol::Local {
+    // Neither mail on this device nor, until it syncs, an Exchange account
+    // connects.
+    if !matches!(
+        config.mail_protocol,
+        MailProtocol::Local | MailProtocol::Exchange
+    ) {
         ctx.pace.starting(account_id);
     }
     let (tx, rx) = mpsc::channel(SYNC_COMMAND_QUEUE_CAPACITY);
@@ -575,6 +580,11 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
                 vec![tokio::spawn(crate::sync::local::run(
                     ctx, account_id, rx, body_rx,
                 ))],
+                None,
+                None,
+            ),
+            MailProtocol::Exchange => (
+                vec![tokio::spawn(crate::sync::exchange::run(rx, body_rx))],
                 None,
                 None,
             ),
@@ -1402,16 +1412,16 @@ async fn run_actor(
                 // Historical content is explicitly background work. It may
                 // continue for hours without keeping the foreground account
                 // state (and the top-bar spinner) stuck on syncing.
-                let (done, total) = ctx
+                let text_waits = ctx
                     .db
                     .read(move |conn| {
                         let cutoff = repo::accounts::get_config(conn, account_id)?
                             .and_then(|config| config.settings.mail_history.cutoff_ms_at(now_ms()));
-                        repo::messages::body_progress_since(conn, account_id, cutoff)
+                        repo::messages::text_waits_since(conn, account_id, cutoff)
                     })
                     .await
-                    .unwrap_or((0, 0));
-                if done < total {
+                    .unwrap_or(false);
+                if text_waits {
                     let _ = pool_tx.try_send(());
                 }
                 if work_remaining {
@@ -1420,13 +1430,6 @@ async fn run_actor(
                     rerun_immediately = true;
                 } else {
                     set_state(&ctx, account_id, "idle").await;
-                    ctx.bus.emit(CoreEvent::SyncProgress(SyncProgress {
-                        account_id,
-                        folder: String::new(),
-                        phase: "idle".into(),
-                        done,
-                        total,
-                    }));
                 }
                 for waiter in sync_waiters.drain(..) {
                     let _ = waiter.send(Ok(()));
@@ -1880,12 +1883,12 @@ async fn set_state_inner(
         sync_error: event_error,
         sync_retry_at: retry_at,
     });
-    emit_sync_status(ctx, account_id).await;
 }
 
-/// Build the authoritative per-account foreground/background snapshot used by
-/// both the event stream and `get_sync_status`. Historical work is deliberately
-/// separate from the account's foreground readiness state.
+/// Build the authoritative per-account foreground/background snapshot for
+/// `get_sync_status`. Historical work is deliberately separate from the
+/// account's foreground readiness state. Its counts read all the account's
+/// mail, so it is built when asked for and not as mail comes in.
 pub async fn status_for_account(db: &Db, account_id: i64) -> Result<SyncStatus> {
     db.read(move |conn| {
         let account = repo::accounts::get(conn, account_id)?
@@ -1899,13 +1902,14 @@ pub async fn status_for_account(db: &Db, account_id: i64) -> Result<SyncStatus> 
             MailProtocol::Gmail | MailProtocol::Imap => {
                 repo::messages::content_progress_since(conn, account_id, cutoff)?
             }
-            MailProtocol::Jmap | MailProtocol::Pop3 | MailProtocol::Local => {
-                repo::messages::ContentProgress {
-                    done: 0,
-                    total: 0,
-                    failed: 0,
-                }
-            }
+            MailProtocol::Jmap
+            | MailProtocol::Pop3
+            | MailProtocol::Exchange
+            | MailProtocol::Local => repo::messages::ContentProgress {
+                done: 0,
+                total: 0,
+                failed: 0,
+            },
         };
         let gmail = account.mail_protocol == MailProtocol::Gmail;
         let (header_done, header_total): (i64, i64) = match account.mail_protocol {
@@ -1929,9 +1933,10 @@ pub async fn status_for_account(db: &Db, account_id: i64) -> Result<SyncStatus> 
                 rusqlite::params![account_id, account.mail_protocol == MailProtocol::Jmap],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )?,
-            // POP3 downloads whole messages in its foreground sync, and
-            // imported mail has nothing to download.
-            MailProtocol::Pop3 | MailProtocol::Local => (0, 0),
+            // POP3 downloads whole messages in its foreground sync, imported
+            // mail has nothing to download, and Exchange mail doesn't sync
+            // yet.
+            MailProtocol::Pop3 | MailProtocol::Local | MailProtocol::Exchange => (0, 0),
         };
         let header_failed: i64 = conn.query_row(
             "SELECT COUNT(*)
@@ -1997,12 +2002,6 @@ pub async fn status_for_account(db: &Db, account_id: i64) -> Result<SyncStatus> 
         })
     })
     .await
-}
-
-pub(super) async fn emit_sync_status(ctx: &SyncCtx, account_id: i64) {
-    if let Ok(status) = status_for_account(&ctx.db, account_id).await {
-        ctx.bus.emit(CoreEvent::SyncStatus(Box::new(status)));
-    }
 }
 
 pub(crate) async fn connect(ctx: &SyncCtx, config: &AccountConfig) -> Result<Session> {
@@ -3408,7 +3407,6 @@ async fn bounded_history_backfill(
         done: already_present.saturating_add(fetched).min(total),
         total,
     }));
-    emit_sync_status(ctx, account_id).await;
     Ok(())
 }
 
@@ -3463,7 +3461,6 @@ async fn extend_history(
         done: 0,
         total: 0,
     }));
-    emit_sync_status(ctx, config.id).await;
     Ok(())
 }
 
@@ -3934,8 +3931,16 @@ async fn search_server(
                 next: None,
             });
         }
+        // Spelled as RFC 3501 writes it: some servers refuse `utf-8`.
         ImapSearch::Criteria { criteria, utf8 } if utf8 => format!("CHARSET UTF-8 {criteria}"),
         ImapSearch::Criteria { criteria, .. } => criteria,
+    };
+    // Literals hold the only line breaks in the criteria. They go without
+    // waiting where the server takes them so.
+    let literals = if criteria.contains('\n') {
+        imap::capabilities(session).await?.literals
+    } else {
+        imap::Literals::default()
     };
     let scope = server::imap_folders(tree);
     let account_id = config.id;
@@ -3977,7 +3982,7 @@ async fn search_server(
             }
             Err(error) => return Err(error),
         }
-        let mut uids = imap::uid_search_matching(session, &criteria).await?;
+        let mut uids = imap::uid_search_matching(session, &criteria, literals).await?;
         uids.retain(|uid| below.is_none_or(|below| *uid < below));
         let folder_id = folder.id;
         let wanted = uids.clone();
@@ -5032,23 +5037,6 @@ async fn body_worker(
                         "body backfill: selective batch cached"
                     );
                 }
-                // Live "Sync x/total": one COUNT per chunk, not per message.
-                let progress_cutoff = settings_rx.borrow().mail_history.cutoff_ms_at(now_ms());
-                let (done, total) = ctx
-                    .db
-                    .read(move |conn| {
-                        repo::messages::body_progress_since(conn, account_id, progress_cutoff)
-                    })
-                    .await
-                    .unwrap_or((0, 0));
-                ctx.bus.emit(CoreEvent::SyncProgress(SyncProgress {
-                    account_id,
-                    folder: chunk.folder_name.clone(),
-                    phase: "bodies".into(),
-                    done,
-                    total,
-                }));
-                emit_sync_status(&ctx, account_id).await;
             }
             Err(BodyChunkError::Reconnect(error @ CoreError::RateLimited { .. })) => {
                 // The chunk waits with the account; asking again now would
@@ -5977,12 +5965,16 @@ async fn persist_body(
     if !remote_location_is_current(ctx, message_id, folder_id, i64::from(uid)).await? {
         return Ok(false);
     }
-    let dir = ctx.paths.mail_dir(config.id);
-    tokio::fs::create_dir_all(&dir).await?;
     // Include the guarded remote identity so a stale in-flight read can never
     // overwrite a newer location's raw cache file for the same local row.
-    let path = dir.join(format!("{message_id}.{folder_id}.{uid}.eml"));
-    crate::file_io::write_atomic(&path, raw, "IMAP message cache").await?;
+    let path = crate::mail_files::write(
+        &ctx.paths,
+        config.id,
+        &format!("{message_id}.{folder_id}.{uid}.eml"),
+        raw,
+        "IMAP message cache",
+    )
+    .await?;
     let path_str = path.to_string_lossy().to_string();
 
     let parsed = crate::mime::parse_message(raw)?;

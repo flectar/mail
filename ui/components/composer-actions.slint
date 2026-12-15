@@ -3,6 +3,7 @@ import { ComposeAttachment, ComposeLink } from "../models.slint";
 import { Button } from "button.slint";
 import { IconButton, LineEdit, Switch, TextEdit } from "controls.slint";
 import { TypeScale } from "../typography.slint";
+import { InstalledFonts } from "font-picker.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { SettingsSelect } from "settings-components.slint";
@@ -410,6 +411,8 @@ export component ComposerToolbar inherits Rectangle {
     in property <bool> code-shown: true;
     in property <bool> fit-popups-to-window: false;
     callback apply-format(string);
+    // Font's Installed fonts…: the picker that finds one by its name.
+    callback choose-installed-font();
     callback plain-text-chosen(bool);
     callback insert-image();
     callback open-templates();
@@ -504,17 +507,38 @@ export component ComposerToolbar inherits Rectangle {
                         icon-color: root.secondary-color;
                         hover-background: root.control-hover-color;
                         tooltip-text: @tr("Font");
-                        clicked => { font-menu.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible); }
+                        clicked => {
+                            // Lists the installed fonts ahead of their picker.
+                            InstalledFonts.wanted();
+                            font-menu.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible);
+                        }
                     }
 
                     font-menu := PopupMenu {
                         label: @tr("Font");
+                        // Installed fonts… lines up with the fonts above it.
+                        inset: true;
                         entries: [
                             { id: "family:default", title: @tr("font" => "Default"), checkable: true, checked: root.active-family == "default" },
                             { id: "family:serif", title: @tr("font" => "Serif"), checkable: true, checked: root.active-family == "serif" },
                             { id: "family:monospace", title: @tr("font" => "Fixed width"), checkable: true, checked: root.active-family == "monospace" },
+                            // The installed font the selection is in, by name.
+                            {
+                                id: "family:" + root.active-family,
+                                title: root.active-family,
+                                checkable: true,
+                                checked: true,
+                                hidden: root.active-family == "" || root.active-family == "default" || root.active-family == "serif" || root.active-family == "monospace",
+                            },
+                            { id: "installed-fonts", title: @tr("Installed fonts…"), group: 1, hidden: !InstalledFonts.offered },
                         ];
-                        activated(id, index) => { root.apply-format(id); }
+                        activated(id, index) => {
+                            if id == "installed-fonts" {
+                                root.choose-installed-font();
+                            } else {
+                                root.apply-format(id);
+                            }
+                        }
                     }
                 }
 

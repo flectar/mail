@@ -45,6 +45,9 @@
     "calendar.svg": {
       "source": "calendar-days"
     },
+    "calendar-plus.svg": {
+      "source": "calendar-plus"
+    },
     "check.svg": {
       "source": "check"
     },
