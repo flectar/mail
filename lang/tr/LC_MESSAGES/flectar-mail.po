@@ -3,7 +3,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: 2026-12-07 03:32+0000\n"
+"PO-Revision-Date: 2026-12-07 18:00+0000\n"
 "Last-Translator: MoeShinX <lajimao520@gmail.com>\n"
 "Language-Team: Turkish <https://translate.flectar.com/projects/flectar-mail/"
 "mail/tr/>\n"
@@ -863,18 +863,14 @@ msgid "Join"
 msgstr "Katıl"
 
 #: ui/app.slint:321
-#, fuzzy
-#| msgid "Snooze"
 msgctxt "a reminder's button that shows it again a few minutes later"
 msgid "Snooze"
 msgstr "Ertele"
 
 #: ui/app.slint:323
-#, fuzzy
-#| msgid "Dismiss"
 msgctxt "a reminder's button that takes it away"
 msgid "Dismiss"
-msgstr "Yoksay"
+msgstr "Yok say"
 
 #: ui/app.slint:324 ui/components/calendar-agenda.slint:211
 #: ui/components/calendar.slint:1038
@@ -887,16 +883,12 @@ msgstr "Yarın"
 
 #. Android's notification channels for reminders, with and without sound.
 #: ui/app.slint:327 ui/components/event-reminder-settings.slint:59
-#, fuzzy
-#| msgid "Cancel reminder"
 msgid "Event reminders"
-msgstr "Hatırlatmayı iptal et"
+msgstr "Etkinlik hatırlatıcıları"
 
 #: ui/app.slint:328
-#, fuzzy
-#| msgid "New mail without sound"
 msgid "Event reminders without sound"
-msgstr "Sessiz yeni e-posta"
+msgstr "Sessiz etkinlik hatırlatıcıları"
 
 #: ui/app.slint:329
 msgid "Checking for new mail"
@@ -2213,16 +2205,12 @@ msgid "Could not answer: {}"
 msgstr "Yanıt verilemedi: {}"
 
 #: ui/app.slint:703
-#, fuzzy
-#| msgid "Could not add the event: {}"
 msgid "Could not load the event's reminders: {}"
-msgstr "Etkinlik eklenemedi: {}"
+msgstr "Etkinliğin hatırlatıcıları yüklenemedi: {}"
 
 #: ui/app.slint:704
-#, fuzzy
-#| msgid "Could not set the reminder: {}"
 msgid "Could not change the event's reminders: {}"
-msgstr "Hatırlatma ayarlanamadı: {}"
+msgstr "Etkinliğin hatırlatıcıları değiştirilemedi: {}"
 
 #: ui/app.slint:705
 msgid "Could not remove the event: {}"
@@ -2343,7 +2331,7 @@ msgstr "Bu yerel saat geçerli saat diliminde mevcut değil."
 
 #: ui/app.slint:735
 msgid "This event changed since you opened it. Open it again to edit it."
-msgstr ""
+msgstr "Bu etkinlik siz açtıktan sonra değişti. Düzenlemek için yeniden açın."
 
 #: ui/app.slint:736
 msgid "Could not save event: {}"
@@ -2699,16 +2687,16 @@ msgid ""
 "A scheduled message stays where it is until it's sent. Cancel send to move "
 "it."
 msgstr ""
+"Planlanmış bir ileti gönderilene kadar olduğu yerde kalır. Taşımak için "
+"gönderimi iptal edin."
 
 #: ui/app.slint:834
 msgid "A message that is being sent can't be moved."
-msgstr ""
+msgstr "Gönderilmekte olan bir ileti taşınamaz."
 
 #: ui/app.slint:835
-#, fuzzy
-#| msgid "Messages on the mail server will not be deleted."
 msgid "A message that is being sent can't be deleted."
-msgstr "E-posta sunucusundaki iletiler silinmez."
+msgstr "Gönderilmekte olan bir ileti silinemez."
 
 #: ui/app.slint:836
 msgid "Choose a reminder after the time the message goes out."
@@ -3685,16 +3673,14 @@ msgid "Delete permanently"
 msgstr "Kalıcı olarak sil"
 
 #: ui/app.slint:3057
-#, fuzzy
-#| msgid "Move to trash"
 msgid "Move to Trash?"
-msgstr "Çöp kutusuna taşı"
+msgstr "Çöp Kutusu'na taşınsın mı?"
 
 #: ui/app.slint:3060
-#, fuzzy
-#| msgid "This message is too long to translate."
 msgid "This message is scheduled to send. Moving it to Trash cancels the send."
-msgstr "Bu ileti çevrilmek için çok uzun."
+msgstr ""
+"Bu ileti gönderilmek üzere planlandı. Çöp Kutusu'na taşımak gönderimi iptal "
+"eder."
 
 #: ui/app.slint:3062
 msgid ""
@@ -3704,7 +3690,11 @@ msgid_plural ""
 "This conversation has {n} scheduled messages. Moving it to Trash cancels "
 "their sends."
 msgstr[0] ""
+"Bu görüşmede planlanmış bir ileti var. Çöp Kutusu'na taşımak gönderimi iptal "
+"eder."
 msgstr[1] ""
+"Bu görüşmede {n} planlanmış ileti var. Çöp Kutusu'na taşımak gönderimlerini "
+"iptal eder."
 
 #: ui/app.slint:3063
 msgid ""
@@ -3714,19 +3704,21 @@ msgid_plural ""
 "The selected mail has {n} scheduled messages. Moving it to Trash cancels "
 "their sends."
 msgstr[0] ""
+"Seçilen postada planlanmış bir ileti var. Çöp Kutusu'na taşımak gönderimi "
+"iptal eder."
 msgstr[1] ""
+"Seçilen postada {n} planlanmış ileti var. Çöp Kutusu'na taşımak "
+"gönderimlerini iptal eder."
 
 #: ui/app.slint:3064
 msgid "Undo brings the mail back, but the send stays cancelled."
 msgid_plural "Undo brings the mail back, but the sends stay cancelled."
-msgstr[0] ""
-msgstr[1] ""
+msgstr[0] "Geri al postayı geri getirir, ancak gönderim iptal edilmiş kalır."
+msgstr[1] "Geri al postayı geri getirir, ancak gönderimler iptal edilmiş kalır."
 
 #: ui/app.slint:3065
-#, fuzzy
-#| msgid "Move to trash"
 msgid "Move to Trash"
-msgstr "Çöp kutusuna taşı"
+msgstr "Çöp Kutusu'na taşı"
 
 #: ui/app.slint:3083
 msgid "Mark all as read?"
@@ -4926,10 +4918,8 @@ msgstr "Bu tarihte etkinlik yok"
 
 #. One event of a repeating series goes alone, or with all the others.
 #: ui/components/calendar.slint:1303
-#, fuzzy
-#| msgid "Delete this event?"
 msgid "Delete a repeating event?"
-msgstr "Bu etkinlik silinsin mi?"
+msgstr "Yinelenen bir etkinlik silinsin mi?"
 
 #. One event of a repeating series goes alone, or with all the others.
 #: ui/components/calendar.slint:1303
@@ -4937,32 +4927,24 @@ msgid "Delete this event?"
 msgstr "Bu etkinlik silinsin mi?"
 
 #: ui/components/calendar.slint:1305
-#, fuzzy
-#| msgid "Answer for only this event, or for every event in the series?"
 msgid "Delete only this event, or every event in the series?"
-msgstr ""
-"Yalnızca bu etkinlik için mi, yoksa serideki her etkinlik için mi yanıt "
-"verilsin?"
+msgstr "Yalnızca bu etkinlik mi silinsin, yoksa serideki tüm etkinlikler mi?"
 
 #: ui/components/calendar.slint:1306
 msgid "This event will be removed from your calendar."
 msgstr "Bu etkinlik takviminizden kaldırılacak."
 
 #: ui/components/calendar.slint:1308
-#, fuzzy
-#| msgid "Delete this event?"
 msgid "Delete this event"
-msgstr "Bu etkinlik silinsin mi?"
+msgstr "Bu etkinliği sil"
 
 #: ui/components/calendar.slint:1308
 msgid "Delete event"
 msgstr "Etkinliği sil"
 
 #: ui/components/calendar.slint:1309
-#, fuzzy
-#| msgid "Delete event"
 msgid "Delete all events"
-msgstr "Etkinliği sil"
+msgstr "Tüm etkinlikleri sil"
 
 #: ui/components/calendar.slint:1310
 msgid "Keep event"
@@ -5352,10 +5334,8 @@ msgid "https://example.com"
 msgstr "https://ornek.com"
 
 #: ui/components/composer-actions.slint:1601
-#, fuzzy
-#| msgid "Sign-in address"
 msgid "Link address"
-msgstr "Oturum açma adresi"
+msgstr "Bağlantı adresi"
 
 #: ui/components/composer-actions.slint:1683
 msgid "Translate the selection"
@@ -5433,10 +5413,8 @@ msgid "Minimize"
 msgstr "Simge durumuna küçült"
 
 #: ui/components/composer-fields.slint:93
-#, fuzzy
-#| msgid "Restore"
 msgid "Restore size"
-msgstr "Önceki boyuta getir"
+msgstr "Boyutu geri yükle"
 
 #: ui/components/composer-fields.slint:93 ui/window-chrome.slint:202
 msgid "Maximize"
@@ -5778,72 +5756,54 @@ msgid "Delete this template from this device?"
 msgstr "Bu şablon bu cihazdan silinsin mi?"
 
 #: ui/components/event-reminder-settings.slint:18
-#, fuzzy
-#| msgid "Default calendar"
 msgid "Default reminder"
-msgstr "Varsayılan takvim"
+msgstr "Varsayılan hatırlatıcı"
 
 #: ui/components/event-reminder-settings.slint:27
-#, fuzzy
-#| msgid "Cancel reminder"
 msgid "Add reminder"
-msgstr "Hatırlatmayı iptal et"
+msgstr "Hatırlatıcı ekle"
 
 #: ui/components/event-reminder-settings.slint:65
-#, fuzzy
-#| msgid "Used for the Dock and the menu bar while Flectar Mail is running."
 msgid "Remind me before events start."
-msgstr "Flectar Mail çalışırken Dock ve menü çubuğu için kullanılır."
+msgstr "Etkinlikler başlamadan önce hatırlat."
 
 #: ui/components/event-reminder-settings.slint:66
-#, fuzzy
-#| msgid "Used for the Dock and the menu bar while Flectar Mail is running."
 msgid "Remind me before events start, while Flectar Mail is running."
-msgstr "Flectar Mail çalışırken Dock ve menü çubuğu için kullanılır."
+msgstr "Flectar Mail çalışırken etkinlikler başlamadan önce hatırlat."
 
 #: ui/components/event-reminder-settings.slint:83
-#, fuzzy
-#| msgid "Default calendar"
 msgid "Default reminders"
-msgstr "Varsayılan takvim"
+msgstr "Varsayılan hatırlatıcılar"
 
 #: ui/components/event-reminder-settings.slint:91
 msgid ""
 "For events you make here and invitations you answer from mail. Events from a "
 "calendar server keep the reminders set there."
 msgstr ""
+"Burada oluşturduğunuz etkinlikler ve e-postadan yanıtladığınız davetler "
+"için. Takvim sunucusundaki etkinlikler, orada ayarlanan hatırlatıcıları "
+"korur."
 
 #: ui/components/event-reminder-settings.slint:124
-#, fuzzy
-#| msgid "Snooze"
 msgid "Snooze for"
-msgstr "Ertele"
+msgstr "Erteleme süresi"
 
 #: ui/components/event-reminder-settings.slint:125
-#, fuzzy
-#| msgid ""
-#| "How long a sent message waits before it leaves, so that you can take it "
-#| "back."
 msgid "How long a snoozed reminder waits before it shows again."
 msgstr ""
-"Gönderilen bir iletinin, geri alabilmen için ayrılmadan önce ne kadar "
-"bekleyeceği."
+"Ertelenen bir hatırlatıcının yeniden görünmeden önce ne kadar bekleyeceği."
 
 #: ui/components/event-reminder-settings.slint:135
-#, fuzzy
-#| msgid "Reminder removed."
 msgid "Reminder sound"
-msgstr "Hatırlatma kaldırıldı."
+msgstr "Hatırlatıcı sesi"
 
 #: ui/components/event-reminder-settings.slint:137
 msgid "Your desktop decides whether notifications play a sound."
 msgstr "Bildirimlerin ses çalıp çalmamasına masaüstün karar verir."
 
 #: ui/components/event-reminder-settings.slint:138
-#, fuzzy
-#| msgid "Play a sound with new mail notifications."
 msgid "Play a sound with reminders."
-msgstr "Yeni e-posta bildirimleriyle birlikte ses çal."
+msgstr "Hatırlatıcılarda ses çal."
 
 #: ui/components/invitation-card.slint:72
 msgid "You sent this invitation"
@@ -6340,10 +6300,8 @@ msgid "Edit profiles…"
 msgstr "Profilleri düzenle…"
 
 #: ui/components/reminder-row.slint:31
-#, fuzzy
-#| msgid "Remove email"
 msgid "Remove reminder"
-msgstr "E-postayı kaldır"
+msgstr "Hatırlatıcıyı kaldır"
 
 #: ui/components/rule-editor.slint:15
 msgctxt "rule field"
@@ -8045,30 +8003,26 @@ msgid "Join meeting"
 msgstr "Toplantıya katıl"
 
 #: ui/dialogs/calendar-details-dialog.slint:183
-#, fuzzy
-#| msgid "Remind me"
 msgid "Reminder"
-msgstr "Hatırlat"
+msgstr "Hatırlatıcı"
 
 #: ui/dialogs/calendar-details-dialog.slint:213
 msgid "REMINDERS"
-msgstr ""
+msgstr "HATIRLATICILAR"
 
 #: ui/dialogs/calendar-details-dialog.slint:239
 msgid "Your default reminders, from Settings."
-msgstr ""
+msgstr "Ayarlar'dan varsayılan hatırlatıcılarınız."
 
 #: ui/dialogs/calendar-details-dialog.slint:245
 msgid "It also has reminders set in another app, which stay as they are."
 msgstr ""
+"Başka bir uygulamada ayarlanmış hatırlatıcıları da vardır ve bunlar olduğu "
+"gibi kalır."
 
 #: ui/dialogs/calendar-details-dialog.slint:251
-#, fuzzy
-#| msgid "Answer for only this event, or for every event in the series?"
 msgid "Reminders are for every event in the series."
-msgstr ""
-"Yalnızca bu etkinlik için mi, yoksa serideki her etkinlik için mi yanıt "
-"verilsin?"
+msgstr "Hatırlatıcılar serideki her etkinlik için geçerlidir."
 
 #: ui/dialogs/calendar-details-dialog.slint:274
 msgid "MY RESPONSE"
@@ -8222,25 +8176,20 @@ msgstr "Oluştur"
 
 #: ui/dialogs/calendar-event-dialog.slint:124
 msgid "Save a repeating event?"
-msgstr ""
+msgstr "Yinelenen bir etkinlik kaydedilsin mi?"
 
 #: ui/dialogs/calendar-event-dialog.slint:125
-#, fuzzy
-#| msgid "Answer for only this event, or for every event in the series?"
 msgid "Change only this event, or every event in the series?"
 msgstr ""
-"Yalnızca bu etkinlik için mi, yoksa serideki her etkinlik için mi yanıt "
-"verilsin?"
+"Yalnızca bu etkinlik mi değiştirilsin, yoksa serideki tüm etkinlikler mi?"
 
 #: ui/dialogs/calendar-event-dialog.slint:126
 msgid "Events changed on their own keep those changes."
-msgstr ""
+msgstr "Kendiliğinden değişen etkinlikler bu değişiklikleri korur."
 
 #: ui/dialogs/compose-dialog.slint:118 ui/dialogs/compose-dialog.slint:160
-#, fuzzy
-#| msgid "Show the quoted message"
 msgid "Show the message"
-msgstr "Alıntılanan iletiyi göster"
+msgstr "İletiyi göster"
 
 #: ui/dialogs/contact-import-dialog.slint:101
 msgid "{n} new contact"
@@ -8317,10 +8266,8 @@ msgid "Delete “{}” from “{}”? Messages will not be deleted."
 msgstr "“{}”, “{}” altından silinsin mi? İletiler silinmeyecek."
 
 #: ui/dialogs/folder-dialog.slint:114
-#, fuzzy
-#| msgid "Delete “{}” and its contents from the mail server?"
 msgid "Delete “{}” and its contents from this device? This can't be undone."
-msgstr "“{}” ve içeriği e-posta sunucusundan silinsin mi?"
+msgstr "“{}” ve içeriği bu cihazdan silinsin mi? Bu işlem geri alınamaz."
 
 #: ui/dialogs/folder-dialog.slint:115
 msgid "Delete “{}” and its contents from the mail server?"
@@ -8339,10 +8286,8 @@ msgid "Create a label in “{}”."
 msgstr "“{}” içinde bir etiket oluşturun."
 
 #: ui/dialogs/folder-dialog.slint:123
-#, fuzzy
-#| msgid "Mail is removed from the server once it's on this device."
 msgid "Mail in this folder is kept only on this device."
-msgstr "E-posta bu cihaza geldiğinde sunucudan kaldırılır."
+msgstr "Bu klasördeki postalar yalnızca bu cihazda saklanır."
 
 #: ui/dialogs/folder-dialog.slint:125
 msgid "Create at the top level"
@@ -8353,10 +8298,8 @@ msgid "Inside “{}”"
 msgstr "“{}” içinde"
 
 #: ui/dialogs/folder-dialog.slint:138
-#, fuzzy
-#| msgid "Notifications"
 msgid "Location"
-msgstr "Bildirimler"
+msgstr "Konum"
 
 #: ui/dialogs/folder-dialog.slint:188 ui/views/mail-reading-pane.slint:2646
 msgid "Create label"
@@ -8960,10 +8903,8 @@ msgid "Recent"
 msgstr "Son kullanılanlar"
 
 #: ui/dialogs/move-dialog.slint:63
-#, fuzzy
-#| msgid "New folder"
 msgid "New folder…"
-msgstr "Yeni klasör"
+msgstr "Yeni klasör…"
 
 #: ui/dialogs/move-dialog.slint:89 ui/dialogs/move-dialog.slint:222
 msgid "Copy to"
@@ -11158,16 +11099,12 @@ msgstr ""
 "verileri yönetin."
 
 #: ui/dialogs/settings-dialog.slint:3932
-#, fuzzy
-#| msgid ""
-#| "Mail you imported. It is kept only here, so export it to keep a copy "
-#| "elsewhere."
 msgid ""
 "Mail you imported or moved to this device. It is kept only here, so export "
 "it to keep a copy elsewhere."
 msgstr ""
-"İçe aktardığın e-posta. Yalnızca burada tutulur; başka bir yere kopya "
-"saklamak için dışa aktar."
+"Bu cihaza içe aktardığınız veya taşıdığınız postalar. Yalnızca burada "
+"saklanır; başka bir yerde kopya tutmak için dışa aktarın."
 
 #: ui/dialogs/settings-dialog.slint:3934 ui/dialogs/settings-dialog.slint:5516
 msgid "One message"
@@ -11247,17 +11184,12 @@ msgstr ""
 "bilgilerini bu cihazdan kaldırır."
 
 #: ui/dialogs/settings-dialog.slint:3981
-#, fuzzy
-#| msgid ""
-#| "Imported mail and the mail of any POP3 account are stored only on this "
-#| "device. Nothing is deleted from Gmail, Outlook, or IMAP servers."
 msgid ""
 "Mail on this device and the mail of any POP3 account are stored only here. "
 "Nothing is deleted from Gmail, Outlook, or IMAP servers."
 msgstr ""
-"İçe aktarılan e-posta ve herhangi bir POP3 hesabının e-postası yalnızca bu "
-"cihazda saklanır. Gmail, Outlook veya IMAP sunucularından hiçbir şey "
-"silinmez."
+"Bu cihazdaki postalar ve tüm POP3 hesap postaları yalnızca burada saklanır. "
+"Gmail, Outlook veya IMAP sunucularından hiçbir şey silinmez."
 
 #: ui/dialogs/settings-dialog.slint:3981
 msgid ""
@@ -11849,19 +11781,14 @@ msgstr ""
 "iletileri, takvimleri, kişileri, tercihleri ve kimlik bilgilerini kaldırır."
 
 #: ui/dialogs/settings-dialog.slint:5474
-#, fuzzy
-#| msgid ""
-#| "Imported mail and the mail of any POP3 account are stored only on this "
-#| "device and will be deleted. Mail and events on Gmail, Outlook, and IMAP "
-#| "servers will not be deleted."
 msgid ""
 "Mail on this device and the mail of any POP3 account are stored only here "
 "and will be deleted. Mail and events on Gmail, Outlook, and IMAP servers "
 "will not be deleted."
 msgstr ""
-"İçe aktarılan e-posta ve herhangi bir POP3 hesabının e-postası yalnızca bu "
-"cihazda saklanır ve silinecek. Gmail, Outlook ve IMAP sunucularındaki e-"
-"posta ve etkinlikler silinmeyecek."
+"Bu cihazdaki postalar ve tüm POP3 hesap postaları yalnızca burada saklanır "
+"ve silinecek. Gmail, Outlook ve IMAP sunucularındaki postalar ve etkinlikler "
+"silinmez."
 
 #: ui/dialogs/settings-dialog.slint:5476
 msgid ""
@@ -11914,10 +11841,8 @@ msgid "Delete mail on this device?"
 msgstr "Bu cihazdaki e-posta silinsin mi?"
 
 #: ui/dialogs/settings-dialog.slint:5517
-#, fuzzy
-#| msgid "Delete the mail you imported and its folders from this device."
 msgid "Delete this mail and its folders from this device."
-msgstr "İçe aktardığın e-postayı ve klasörlerini bu cihazdan sil."
+msgstr "Bu postaları ve klasörlerini bu cihazdan sil."
 
 #: ui/dialogs/settings-dialog.slint:5518
 msgid "It exists only here. Export it first to keep a copy."
@@ -12203,63 +12128,46 @@ msgid "Enter the date as YYYY-MM-DD and a time, such as {}."
 msgstr "Tarihi YYYY-MM-DD biçiminde ve {} gibi bir saat olarak gir."
 
 #: ui/event-reminders.slint:21 ui/event-reminders.slint:52
-#, fuzzy
-#| msgid "At the same time as {} and one other event"
-#| msgid_plural "At the same time as {} and {n} other events"
 msgid "At the time of the event"
-msgstr "{} ile ve bir başka etkinlikle aynı zamanda"
+msgstr "Etkinlik saatinde"
 
 #: ui/event-reminders.slint:22 ui/event-reminders.slint:23
 #: ui/event-reminders.slint:25
-#, fuzzy
-#| msgid "+{n} more"
-#| msgid_plural "+{n} more"
 msgid "{n} minute before"
 msgid_plural "{n} minutes before"
-msgstr[0] "+{n} daha"
-msgstr[1] "+{n} daha"
+msgstr[0] "{n} dakika önce"
+msgstr[1] "{n} dakika önce"
 
 #: ui/event-reminders.slint:26 ui/event-reminders.slint:27
-#, fuzzy
-#| msgid "{n} more file"
-#| msgid_plural "{n} more files"
 msgid "{n} hour before"
 msgid_plural "{n} hours before"
-msgstr[0] "{n} dosya daha"
-msgstr[1] "{n} dosya daha"
+msgstr[0] "{n} saat önce"
+msgstr[1] "{n} saat önce"
 
 #: ui/event-reminders.slint:28 ui/event-reminders.slint:29
-#, fuzzy
-#| msgid "{n} tab open"
-#| msgid_plural "{n} tabs open"
 msgid "{n} day before"
 msgid_plural "{n} days before"
-msgstr[0] "{n} sekme açık"
-msgstr[1] "{n} sekme açık"
+msgstr[0] "{n} gün önce"
+msgstr[1] "{n} gün önce"
 
 #: ui/event-reminders.slint:30 ui/event-reminders.slint:55
 msgid "{n} week before"
 msgid_plural "{n} weeks before"
-msgstr[0] ""
-msgstr[1] ""
+msgstr[0] "{n} hafta önce"
+msgstr[1] "{n} hafta önce"
 
 #: ui/event-reminders.slint:34 ui/event-reminders.slint:35
 #: ui/event-reminders.slint:37
-#, fuzzy
-#| msgid "1 minute"
 msgid "{n} minute"
 msgid_plural "{n} minutes"
-msgstr[0] "1 dakika"
-msgstr[1] "1 dakika"
+msgstr[0] "{n} dakika"
+msgstr[1] "{n} dakika"
 
 #: ui/event-reminders.slint:38
-#, fuzzy
-#| msgid "+{n} more"
-#| msgid_plural "+{n} more"
 msgid "{n} hour"
 msgid_plural "{n} hours"
-msgstr[0] "+{n} daha"
-msgstr[1] "+{n} daha"
+msgstr[0] "{n} saat"
+msgstr[1] "{n} saat"
 
 #: ui/folder-roles.slint:158
 msgid ""

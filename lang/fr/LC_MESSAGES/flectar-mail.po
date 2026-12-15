@@ -3,7 +3,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: 2026-12-07 03:32+0000\n"
+"PO-Revision-Date: 2026-12-07 18:00+0000\n"
 "Last-Translator: MoeShinX <lajimao520@gmail.com>\n"
 "Language-Team: French <https://translate.flectar.com/projects/flectar-mail/"
 "mail/fr/>\n"
@@ -876,18 +876,14 @@ msgid "Join"
 msgstr "Rejoindre"
 
 #: ui/app.slint:321
-#, fuzzy
-#| msgid "Snooze"
 msgctxt "a reminder's button that shows it again a few minutes later"
 msgid "Snooze"
 msgstr "Reporter"
 
 #: ui/app.slint:323
-#, fuzzy
-#| msgid "Dismiss"
 msgctxt "a reminder's button that takes it away"
 msgid "Dismiss"
-msgstr "Masquer"
+msgstr "Ignorer"
 
 #: ui/app.slint:324 ui/components/calendar-agenda.slint:211
 #: ui/components/calendar.slint:1038
@@ -900,16 +896,12 @@ msgstr "Demain"
 
 #. Android's notification channels for reminders, with and without sound.
 #: ui/app.slint:327 ui/components/event-reminder-settings.slint:59
-#, fuzzy
-#| msgid "Cancel reminder"
 msgid "Event reminders"
-msgstr "Annuler le rappel"
+msgstr "Rappels d'événements"
 
 #: ui/app.slint:328
-#, fuzzy
-#| msgid "New mail without sound"
 msgid "Event reminders without sound"
-msgstr "Nouveaux messages sans son"
+msgstr "Rappels d'événements sans son"
 
 #: ui/app.slint:329
 msgid "Checking for new mail"
@@ -2263,16 +2255,12 @@ msgid "Could not answer: {}"
 msgstr "Impossible de répondre : {}"
 
 #: ui/app.slint:703
-#, fuzzy
-#| msgid "Could not add the event: {}"
 msgid "Could not load the event's reminders: {}"
-msgstr "Impossible d’ajouter l’événement : {}"
+msgstr "Impossible de charger les rappels de l'événement : {}"
 
 #: ui/app.slint:704
-#, fuzzy
-#| msgid "Could not set the reminder: {}"
 msgid "Could not change the event's reminders: {}"
-msgstr "Impossible de définir le rappel : {}"
+msgstr "Impossible de modifier les rappels de l'événement : {}"
 
 #: ui/app.slint:705
 msgid "Could not remove the event: {}"
@@ -2395,6 +2383,8 @@ msgstr "Cette heure locale n’existe pas dans le fuseau horaire courant."
 #: ui/app.slint:735
 msgid "This event changed since you opened it. Open it again to edit it."
 msgstr ""
+"Cet événement a changé depuis que vous l'avez ouvert. Rouvrez-le pour le "
+"modifier."
 
 #: ui/app.slint:736
 msgid "Could not save event: {}"
@@ -2762,16 +2752,16 @@ msgid ""
 "A scheduled message stays where it is until it's sent. Cancel send to move "
 "it."
 msgstr ""
+"Un message programmé reste où il est jusqu'à son envoi. Annulez l'envoi pour "
+"le déplacer."
 
 #: ui/app.slint:834
 msgid "A message that is being sent can't be moved."
-msgstr ""
+msgstr "Un message en cours d'envoi ne peut pas être déplacé."
 
 #: ui/app.slint:835
-#, fuzzy
-#| msgid "Messages on the mail server will not be deleted."
 msgid "A message that is being sent can't be deleted."
-msgstr "Les messages sur le serveur de messagerie ne seront pas effacés."
+msgstr "Un message en cours d'envoi ne peut pas être supprimé."
 
 #: ui/app.slint:836
 msgid "Choose a reminder after the time the message goes out."
@@ -3777,16 +3767,14 @@ msgid "Delete permanently"
 msgstr "Effacer définitivement"
 
 #: ui/app.slint:3057
-#, fuzzy
-#| msgid "Move to trash"
 msgid "Move to Trash?"
-msgstr "Déplacer dans la corbeille"
+msgstr "Déplacer vers la corbeille ?"
 
 #: ui/app.slint:3060
-#, fuzzy
-#| msgid "This message is too long to translate."
 msgid "This message is scheduled to send. Moving it to Trash cancels the send."
-msgstr "Ce message est trop long pour être traduit."
+msgstr ""
+"Ce message est programmé pour l'envoi. Le déplacer vers la corbeille annule "
+"l'envoi."
 
 #: ui/app.slint:3062
 msgid ""
@@ -3796,7 +3784,11 @@ msgid_plural ""
 "This conversation has {n} scheduled messages. Moving it to Trash cancels "
 "their sends."
 msgstr[0] ""
+"Cette conversation a un message programmé. Le déplacer vers la corbeille "
+"annule l'envoi."
 msgstr[1] ""
+"Cette conversation a {n} messages programmés. Les déplacer vers la corbeille "
+"annule leurs envois."
 
 #: ui/app.slint:3063
 msgid ""
@@ -3806,19 +3798,21 @@ msgid_plural ""
 "The selected mail has {n} scheduled messages. Moving it to Trash cancels "
 "their sends."
 msgstr[0] ""
+"Le courrier sélectionné contient un message programmé. Le déplacer vers la "
+"corbeille annule l'envoi."
 msgstr[1] ""
+"Le courrier sélectionné contient {n} messages programmés. Les déplacer vers "
+"la corbeille annule leurs envois."
 
 #: ui/app.slint:3064
 msgid "Undo brings the mail back, but the send stays cancelled."
 msgid_plural "Undo brings the mail back, but the sends stay cancelled."
-msgstr[0] ""
-msgstr[1] ""
+msgstr[0] "Annuler récupère le message, mais l'envoi reste annulé."
+msgstr[1] "Annuler récupère les messages, mais les envois restent annulés."
 
 #: ui/app.slint:3065
-#, fuzzy
-#| msgid "Move to trash"
 msgid "Move to Trash"
-msgstr "Déplacer dans la corbeille"
+msgstr "Déplacer vers la corbeille"
 
 #: ui/app.slint:3083
 msgid "Mark all as read?"
@@ -5036,10 +5030,8 @@ msgstr "Aucun événement pour cette date"
 
 #. One event of a repeating series goes alone, or with all the others.
 #: ui/components/calendar.slint:1303
-#, fuzzy
-#| msgid "Delete this event?"
 msgid "Delete a repeating event?"
-msgstr "Effacer cet événement ?"
+msgstr "Supprimer un événement récurrent ?"
 
 #. One event of a repeating series goes alone, or with all the others.
 #: ui/components/calendar.slint:1303
@@ -5047,32 +5039,24 @@ msgid "Delete this event?"
 msgstr "Effacer cet événement ?"
 
 #: ui/components/calendar.slint:1305
-#, fuzzy
-#| msgid "Answer for only this event, or for every event in the series?"
 msgid "Delete only this event, or every event in the series?"
-msgstr ""
-"Répondre seulement pour cet événement, ou pour tous les événements de la "
-"série ?"
+msgstr "Supprimer uniquement cet événement ou tous ceux de la série ?"
 
 #: ui/components/calendar.slint:1306
 msgid "This event will be removed from your calendar."
 msgstr "Cet événement sera supprimé de votre calendrier."
 
 #: ui/components/calendar.slint:1308
-#, fuzzy
-#| msgid "Delete this event?"
 msgid "Delete this event"
-msgstr "Effacer cet événement ?"
+msgstr "Supprimer cet événement"
 
 #: ui/components/calendar.slint:1308
 msgid "Delete event"
 msgstr "Effacer l’événement"
 
 #: ui/components/calendar.slint:1309
-#, fuzzy
-#| msgid "Delete event"
 msgid "Delete all events"
-msgstr "Effacer l’événement"
+msgstr "Supprimer tous les événements"
 
 #: ui/components/calendar.slint:1310
 msgid "Keep event"
@@ -5463,10 +5447,8 @@ msgid "https://example.com"
 msgstr "https://exemple.com"
 
 #: ui/components/composer-actions.slint:1601
-#, fuzzy
-#| msgid "Sign-in address"
 msgid "Link address"
-msgstr "Adresse d’authentification"
+msgstr "Adresse du lien"
 
 #: ui/components/composer-actions.slint:1683
 msgid "Translate the selection"
@@ -5550,10 +5532,8 @@ msgid "Minimize"
 msgstr "Réduire"
 
 #: ui/components/composer-fields.slint:93
-#, fuzzy
-#| msgid "Restore"
 msgid "Restore size"
-msgstr "Restaurer"
+msgstr "Rétablir la taille"
 
 #: ui/components/composer-fields.slint:93 ui/window-chrome.slint:202
 msgid "Maximize"
@@ -5895,66 +5875,47 @@ msgid "Delete this template from this device?"
 msgstr "Retirer ce modèle de cet appareil ?"
 
 #: ui/components/event-reminder-settings.slint:18
-#, fuzzy
-#| msgid "Default calendar"
 msgid "Default reminder"
-msgstr "Agenda par défaut"
+msgstr "Rappel par défaut"
 
 #: ui/components/event-reminder-settings.slint:27
-#, fuzzy
-#| msgid "Cancel reminder"
 msgid "Add reminder"
-msgstr "Annuler le rappel"
+msgstr "Ajouter un rappel"
 
 #: ui/components/event-reminder-settings.slint:65
-#, fuzzy
-#| msgid "Used for the Dock and the menu bar while Flectar Mail is running."
 msgid "Remind me before events start."
-msgstr ""
-"Utilisée pour le Dock et la barre des menus pendant l’exécution de Flectar "
-"Mail."
+msgstr "Me rappeler avant le début des événements."
 
 #: ui/components/event-reminder-settings.slint:66
-#, fuzzy
-#| msgid "Used for the Dock and the menu bar while Flectar Mail is running."
 msgid "Remind me before events start, while Flectar Mail is running."
 msgstr ""
-"Utilisée pour le Dock et la barre des menus pendant l’exécution de Flectar "
-"Mail."
+"Me rappeler avant le début des événements, pendant que Flectar Mail est en "
+"cours d'exécution."
 
 #: ui/components/event-reminder-settings.slint:83
-#, fuzzy
-#| msgid "Default calendar"
 msgid "Default reminders"
-msgstr "Agenda par défaut"
+msgstr "Rappels par défaut"
 
 #: ui/components/event-reminder-settings.slint:91
 msgid ""
 "For events you make here and invitations you answer from mail. Events from a "
 "calendar server keep the reminders set there."
 msgstr ""
+"Pour les événements que vous créez ici et les invitations auxquelles vous "
+"répondez par courrier. Les événements d'un serveur de calendrier conservent "
+"les rappels qui y sont définis."
 
 #: ui/components/event-reminder-settings.slint:124
-#, fuzzy
-#| msgid "Snooze"
 msgid "Snooze for"
-msgstr "Reporter"
+msgstr "Reporter pendant"
 
 #: ui/components/event-reminder-settings.slint:125
-#, fuzzy
-#| msgid ""
-#| "How long a sent message waits before it leaves, so that you can take it "
-#| "back."
 msgid "How long a snoozed reminder waits before it shows again."
-msgstr ""
-"Durée pendant laquelle un message envoyé attend avant de partir, pour que "
-"vous puissiez le récupérer."
+msgstr "Combien de temps un rappel reporté attend avant de réapparaître."
 
 #: ui/components/event-reminder-settings.slint:135
-#, fuzzy
-#| msgid "Reminder removed."
 msgid "Reminder sound"
-msgstr "Rappel retiré."
+msgstr "Son du rappel"
 
 #: ui/components/event-reminder-settings.slint:137
 msgid "Your desktop decides whether notifications play a sound."
@@ -5962,10 +5923,8 @@ msgstr ""
 "Votre environnement de bureau décide si les notifications émettent un son."
 
 #: ui/components/event-reminder-settings.slint:138
-#, fuzzy
-#| msgid "Play a sound with new mail notifications."
 msgid "Play a sound with reminders."
-msgstr "Émettre un son lors des notifications de nouveaux messages."
+msgstr "Jouer un son avec les rappels."
 
 #: ui/components/invitation-card.slint:72
 msgid "You sent this invitation"
@@ -6467,10 +6426,8 @@ msgid "Edit profiles…"
 msgstr "Modifier les profils…"
 
 #: ui/components/reminder-row.slint:31
-#, fuzzy
-#| msgid "Remove email"
 msgid "Remove reminder"
-msgstr "Supprimer l’adresse e-mail"
+msgstr "Supprimer le rappel"
 
 #: ui/components/rule-editor.slint:15
 msgctxt "rule field"
@@ -8212,30 +8169,26 @@ msgid "Join meeting"
 msgstr "Rejoindre la réunion"
 
 #: ui/dialogs/calendar-details-dialog.slint:183
-#, fuzzy
-#| msgid "Remind me"
 msgid "Reminder"
-msgstr "Me rappeler"
+msgstr "Rappel"
 
 #: ui/dialogs/calendar-details-dialog.slint:213
 msgid "REMINDERS"
-msgstr ""
+msgstr "RAPPELS"
 
 #: ui/dialogs/calendar-details-dialog.slint:239
 msgid "Your default reminders, from Settings."
-msgstr ""
+msgstr "Vos rappels par défaut, depuis les Paramètres."
 
 #: ui/dialogs/calendar-details-dialog.slint:245
 msgid "It also has reminders set in another app, which stay as they are."
 msgstr ""
+"Il a aussi des rappels définis dans une autre application, qui restent tels "
+"quels."
 
 #: ui/dialogs/calendar-details-dialog.slint:251
-#, fuzzy
-#| msgid "Answer for only this event, or for every event in the series?"
 msgid "Reminders are for every event in the series."
-msgstr ""
-"Répondre seulement pour cet événement, ou pour tous les événements de la "
-"série ?"
+msgstr "Les rappels concernent chaque événement de la série."
 
 #: ui/dialogs/calendar-details-dialog.slint:274
 msgid "MY RESPONSE"
@@ -8389,25 +8342,19 @@ msgstr "Ajouter"
 
 #: ui/dialogs/calendar-event-dialog.slint:124
 msgid "Save a repeating event?"
-msgstr ""
+msgstr "Enregistrer un événement récurrent ?"
 
 #: ui/dialogs/calendar-event-dialog.slint:125
-#, fuzzy
-#| msgid "Answer for only this event, or for every event in the series?"
 msgid "Change only this event, or every event in the series?"
-msgstr ""
-"Répondre seulement pour cet événement, ou pour tous les événements de la "
-"série ?"
+msgstr "Modifier uniquement cet événement ou tous ceux de la série ?"
 
 #: ui/dialogs/calendar-event-dialog.slint:126
 msgid "Events changed on their own keep those changes."
-msgstr ""
+msgstr "Les événements modifiés d'eux-mêmes conservent ces modifications."
 
 #: ui/dialogs/compose-dialog.slint:118 ui/dialogs/compose-dialog.slint:160
-#, fuzzy
-#| msgid "Show the quoted message"
 msgid "Show the message"
-msgstr "Afficher le message cité"
+msgstr "Afficher le message"
 
 #: ui/dialogs/contact-import-dialog.slint:101
 msgid "{n} new contact"
@@ -8484,10 +8431,10 @@ msgid "Delete “{}” from “{}”? Messages will not be deleted."
 msgstr "Supprimer « {} » de « {} » ? Aucun message ne sera supprimé."
 
 #: ui/dialogs/folder-dialog.slint:114
-#, fuzzy
-#| msgid "Delete “{}” and its contents from the mail server?"
 msgid "Delete “{}” and its contents from this device? This can't be undone."
-msgstr "Effacer « {} » et son contenu du serveur de messagerie ?"
+msgstr ""
+"Supprimer « {} » et son contenu de cet appareil ? Cette action est "
+"irréversible."
 
 #: ui/dialogs/folder-dialog.slint:115
 msgid "Delete “{}” and its contents from the mail server?"
@@ -8506,10 +8453,8 @@ msgid "Create a label in “{}”."
 msgstr "Créer un libellé dans « {} »."
 
 #: ui/dialogs/folder-dialog.slint:123
-#, fuzzy
-#| msgid "Mail is removed from the server once it's on this device."
 msgid "Mail in this folder is kept only on this device."
-msgstr "Les messages sont retirés du serveur dès qu’ils sont sur cet appareil."
+msgstr "Le courrier de ce dossier n'est conservé que sur cet appareil."
 
 #: ui/dialogs/folder-dialog.slint:125
 msgid "Create at the top level"
@@ -8520,10 +8465,8 @@ msgid "Inside “{}”"
 msgstr "À l’intérieur de « {} »"
 
 #: ui/dialogs/folder-dialog.slint:138
-#, fuzzy
-#| msgid "Notifications"
 msgid "Location"
-msgstr "Notifications"
+msgstr "Emplacement"
 
 #: ui/dialogs/folder-dialog.slint:188 ui/views/mail-reading-pane.slint:2646
 msgid "Create label"
@@ -9146,10 +9089,8 @@ msgid "Recent"
 msgstr "Récents"
 
 #: ui/dialogs/move-dialog.slint:63
-#, fuzzy
-#| msgid "New folder"
 msgid "New folder…"
-msgstr "Créer un dossier"
+msgstr "Nouveau dossier…"
 
 #: ui/dialogs/move-dialog.slint:89 ui/dialogs/move-dialog.slint:222
 msgid "Copy to"
@@ -11405,16 +11346,12 @@ msgstr ""
 "appareil."
 
 #: ui/dialogs/settings-dialog.slint:3932
-#, fuzzy
-#| msgid ""
-#| "Mail you imported. It is kept only here, so export it to keep a copy "
-#| "elsewhere."
 msgid ""
 "Mail you imported or moved to this device. It is kept only here, so export "
 "it to keep a copy elsewhere."
 msgstr ""
-"Les messages que vous avez importés. Ils ne sont conservés qu’ici, exportez-"
-"les pour en garder une copie ailleurs."
+"Courrier que vous avez importé ou déplacé sur cet appareil. Il n'est "
+"conservé qu'ici, exportez-le pour en garder une copie ailleurs."
 
 #: ui/dialogs/settings-dialog.slint:3934 ui/dialogs/settings-dialog.slint:5516
 msgid "One message"
@@ -11496,17 +11433,12 @@ msgstr ""
 "les préférences et les identifiants de cet appareil."
 
 #: ui/dialogs/settings-dialog.slint:3981
-#, fuzzy
-#| msgid ""
-#| "Imported mail and the mail of any POP3 account are stored only on this "
-#| "device. Nothing is deleted from Gmail, Outlook, or IMAP servers."
 msgid ""
 "Mail on this device and the mail of any POP3 account are stored only here. "
 "Nothing is deleted from Gmail, Outlook, or IMAP servers."
 msgstr ""
-"Les messages importés et les messages d’un compte POP3 ne sont stockés que "
-"sur cet appareil. Rien n’est supprimé de Gmail, d’Outlook ou des serveurs "
-"IMAP."
+"Le courrier de cet appareil et celui de tout compte POP3 ne sont stockés "
+"qu'ici. Rien n'est supprimé des serveurs Gmail, Outlook ou IMAP."
 
 #: ui/dialogs/settings-dialog.slint:3981
 msgid ""
@@ -12108,19 +12040,14 @@ msgstr ""
 "identifiants stockés par Flectar Mail sur cet appareil seront effacés."
 
 #: ui/dialogs/settings-dialog.slint:5474
-#, fuzzy
-#| msgid ""
-#| "Imported mail and the mail of any POP3 account are stored only on this "
-#| "device and will be deleted. Mail and events on Gmail, Outlook, and IMAP "
-#| "servers will not be deleted."
 msgid ""
 "Mail on this device and the mail of any POP3 account are stored only here "
 "and will be deleted. Mail and events on Gmail, Outlook, and IMAP servers "
 "will not be deleted."
 msgstr ""
-"Les messages importés et les messages d’un compte POP3 ne sont stockés que "
-"sur cet appareil et seront supprimés. Les messages et événements sur Gmail, "
-"Outlook et les serveurs IMAP ne seront pas supprimés."
+"Le courrier de cet appareil et celui de tout compte POP3 ne sont stockés "
+"qu'ici et seront supprimés. Le courrier et les événements des serveurs "
+"Gmail, Outlook et IMAP ne seront pas supprimés."
 
 #: ui/dialogs/settings-dialog.slint:5476
 msgid ""
@@ -12175,12 +12102,8 @@ msgid "Delete mail on this device?"
 msgstr "Supprimer les messages sur cet appareil ?"
 
 #: ui/dialogs/settings-dialog.slint:5517
-#, fuzzy
-#| msgid "Delete the mail you imported and its folders from this device."
 msgid "Delete this mail and its folders from this device."
-msgstr ""
-"Supprime de cet appareil les messages que vous avez importés et leurs "
-"dossiers."
+msgstr "Supprimer ce courrier et ses dossiers de cet appareil."
 
 #: ui/dialogs/settings-dialog.slint:5518
 msgid "It exists only here. Export it first to keep a copy."
@@ -12470,63 +12393,46 @@ msgid "Enter the date as YYYY-MM-DD and a time, such as {}."
 msgstr "Saisissez la date au format YYYY-MM-DD et une heure, par exemple {}."
 
 #: ui/event-reminders.slint:21 ui/event-reminders.slint:52
-#, fuzzy
-#| msgid "At the same time as {} and one other event"
-#| msgid_plural "At the same time as {} and {n} other events"
 msgid "At the time of the event"
-msgstr "Au même moment que {} et un autre événement"
+msgstr "À l'heure de l'événement"
 
 #: ui/event-reminders.slint:22 ui/event-reminders.slint:23
 #: ui/event-reminders.slint:25
-#, fuzzy
-#| msgid "+{n} more"
-#| msgid_plural "+{n} more"
 msgid "{n} minute before"
 msgid_plural "{n} minutes before"
-msgstr[0] "+{n} autres"
-msgstr[1] "+{n} autres"
+msgstr[0] "{n} minute avant"
+msgstr[1] "{n} minutes avant"
 
 #: ui/event-reminders.slint:26 ui/event-reminders.slint:27
-#, fuzzy
-#| msgid "{n} more file"
-#| msgid_plural "{n} more files"
 msgid "{n} hour before"
 msgid_plural "{n} hours before"
-msgstr[0] "{n} autre fichier"
-msgstr[1] "{n} autres fichiers"
+msgstr[0] "{n} heure avant"
+msgstr[1] "{n} heures avant"
 
 #: ui/event-reminders.slint:28 ui/event-reminders.slint:29
-#, fuzzy
-#| msgid "{n} tab open"
-#| msgid_plural "{n} tabs open"
 msgid "{n} day before"
 msgid_plural "{n} days before"
-msgstr[0] "{n} onglet ouvert"
-msgstr[1] "{n} onglets ouverts"
+msgstr[0] "{n} jour avant"
+msgstr[1] "{n} jours avant"
 
 #: ui/event-reminders.slint:30 ui/event-reminders.slint:55
 msgid "{n} week before"
 msgid_plural "{n} weeks before"
-msgstr[0] ""
-msgstr[1] ""
+msgstr[0] "{n} semaine avant"
+msgstr[1] "{n} semaines avant"
 
 #: ui/event-reminders.slint:34 ui/event-reminders.slint:35
 #: ui/event-reminders.slint:37
-#, fuzzy
-#| msgid "1 minute"
 msgid "{n} minute"
 msgid_plural "{n} minutes"
-msgstr[0] "1 minute"
-msgstr[1] "1 minute"
+msgstr[0] "{n} minute"
+msgstr[1] "{n} minutes"
 
 #: ui/event-reminders.slint:38
-#, fuzzy
-#| msgid "+{n} more"
-#| msgid_plural "+{n} more"
 msgid "{n} hour"
 msgid_plural "{n} hours"
-msgstr[0] "+{n} autres"
-msgstr[1] "+{n} autres"
+msgstr[0] "{n} heure"
+msgstr[1] "{n} heures"
 
 #: ui/folder-roles.slint:158
 msgid ""

@@ -3,7 +3,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: 2026-12-07 03:33+0000\n"
+"PO-Revision-Date: 2026-12-07 18:00+0000\n"
 "Last-Translator: MoeShinX <lajimao520@gmail.com>\n"
 "Language-Team: Japanese <https://translate.flectar.com/projects/flectar-mail/"
 "mail/ja/>\n"
@@ -861,15 +861,11 @@ msgid "Join"
 msgstr "参加"
 
 #: ui/app.slint:321
-#, fuzzy
-#| msgid "Snooze"
 msgctxt "a reminder's button that shows it again a few minutes later"
 msgid "Snooze"
 msgstr "スヌーズ"
 
 #: ui/app.slint:323
-#, fuzzy
-#| msgid "Dismiss"
 msgctxt "a reminder's button that takes it away"
 msgid "Dismiss"
 msgstr "閉じる"
@@ -885,16 +881,12 @@ msgstr "明日"
 
 #. Android's notification channels for reminders, with and without sound.
 #: ui/app.slint:327 ui/components/event-reminder-settings.slint:59
-#, fuzzy
-#| msgid "Cancel reminder"
 msgid "Event reminders"
-msgstr "リマインダーをキャンセル"
+msgstr "予定のリマインダー"
 
 #: ui/app.slint:328
-#, fuzzy
-#| msgid "New mail without sound"
 msgid "Event reminders without sound"
-msgstr "サウンドなしの新着メール"
+msgstr "サウンドなしの予定リマインダー"
 
 #: ui/app.slint:329
 msgid "Checking for new mail"
@@ -2215,16 +2207,12 @@ msgid "Could not answer: {}"
 msgstr "回答できませんでした：{}"
 
 #: ui/app.slint:703
-#, fuzzy
-#| msgid "Could not add the event: {}"
 msgid "Could not load the event's reminders: {}"
-msgstr "予定を追加できませんでした：{}"
+msgstr "予定のリマインダーを読み込めませんでした: {}"
 
 #: ui/app.slint:704
-#, fuzzy
-#| msgid "Could not set the reminder: {}"
 msgid "Could not change the event's reminders: {}"
-msgstr "リマインダーを設定できませんでした：{}"
+msgstr "予定のリマインダーを変更できませんでした: {}"
 
 #: ui/app.slint:705
 msgid "Could not remove the event: {}"
@@ -2346,7 +2334,7 @@ msgstr "その現地時刻は現在のタイムゾーンに存在しません。
 
 #: ui/app.slint:735
 msgid "This event changed since you opened it. Open it again to edit it."
-msgstr ""
+msgstr "この予定は開いた後に変更されました。編集するにはもう一度開いてください。"
 
 #: ui/app.slint:736
 msgid "Could not save event: {}"
@@ -2699,16 +2687,16 @@ msgid ""
 "A scheduled message stays where it is until it's sent. Cancel send to move "
 "it."
 msgstr ""
+"予約送信されたメッセージは送信されるまでその場所に残ります。移動するには送信"
+"をキャンセルしてください。"
 
 #: ui/app.slint:834
 msgid "A message that is being sent can't be moved."
-msgstr ""
+msgstr "送信中のメッセージは移動できません。"
 
 #: ui/app.slint:835
-#, fuzzy
-#| msgid "Messages on the mail server will not be deleted."
 msgid "A message that is being sent can't be deleted."
-msgstr "メールサーバー上のメールは削除されません。"
+msgstr "送信中のメッセージは削除できません。"
 
 #: ui/app.slint:836
 msgid "Choose a reminder after the time the message goes out."
@@ -3659,16 +3647,14 @@ msgid "Delete permanently"
 msgstr "完全に削除"
 
 #: ui/app.slint:3057
-#, fuzzy
-#| msgid "Move to trash"
 msgid "Move to Trash?"
-msgstr "ゴミ箱に移動"
+msgstr "ごみ箱に移動しますか?"
 
 #: ui/app.slint:3060
-#, fuzzy
-#| msgid "This message is too long to translate."
 msgid "This message is scheduled to send. Moving it to Trash cancels the send."
-msgstr "このメールは長すぎて翻訳できません。"
+msgstr ""
+"このメッセージは予約送信されています。ごみ箱に移動すると送信がキャンセルされ"
+"ます。"
 
 #: ui/app.slint:3062
 msgid ""
@@ -3678,6 +3664,8 @@ msgid_plural ""
 "This conversation has {n} scheduled messages. Moving it to Trash cancels "
 "their sends."
 msgstr[0] ""
+"この会話には {n} 件の予約送信メッセージがあります。ごみ箱に移動すると送信が"
+"キャンセルされます。"
 
 #: ui/app.slint:3063
 msgid ""
@@ -3687,17 +3675,17 @@ msgid_plural ""
 "The selected mail has {n} scheduled messages. Moving it to Trash cancels "
 "their sends."
 msgstr[0] ""
+"選択したメールには {n} 件の予約送信メッセージがあります。ごみ箱に移動すると送"
+"信がキャンセルされます。"
 
 #: ui/app.slint:3064
 msgid "Undo brings the mail back, but the send stays cancelled."
 msgid_plural "Undo brings the mail back, but the sends stay cancelled."
-msgstr[0] ""
+msgstr[0] "元に戻すとメールは戻りますが、送信はキャンセルされたままです。"
 
 #: ui/app.slint:3065
-#, fuzzy
-#| msgid "Move to trash"
 msgid "Move to Trash"
-msgstr "ゴミ箱に移動"
+msgstr "ごみ箱に移動"
 
 #: ui/app.slint:3083
 msgid "Mark all as read?"
@@ -4890,10 +4878,8 @@ msgstr "この日の予定はありません"
 
 #. One event of a repeating series goes alone, or with all the others.
 #: ui/components/calendar.slint:1303
-#, fuzzy
-#| msgid "Delete this event?"
 msgid "Delete a repeating event?"
-msgstr "この予定を削除しますか？"
+msgstr "繰り返し予定を削除しますか?"
 
 #. One event of a repeating series goes alone, or with all the others.
 #: ui/components/calendar.slint:1303
@@ -4901,31 +4887,24 @@ msgid "Delete this event?"
 msgstr "この予定を削除しますか？"
 
 #: ui/components/calendar.slint:1305
-#, fuzzy
-#| msgid "Answer for only this event, or for every event in the series?"
 msgid "Delete only this event, or every event in the series?"
-msgstr ""
-"この予定のみに回答しますか、それともシリーズのすべての予定に回答しますか？"
+msgstr "この予定だけを削除しますか、それともシリーズ内のすべての予定を削除しますか?"
 
 #: ui/components/calendar.slint:1306
 msgid "This event will be removed from your calendar."
 msgstr "この予定はカレンダーから削除されます。"
 
 #: ui/components/calendar.slint:1308
-#, fuzzy
-#| msgid "Delete this event?"
 msgid "Delete this event"
-msgstr "この予定を削除しますか？"
+msgstr "この予定を削除"
 
 #: ui/components/calendar.slint:1308
 msgid "Delete event"
 msgstr "予定を削除"
 
 #: ui/components/calendar.slint:1309
-#, fuzzy
-#| msgid "Delete event"
 msgid "Delete all events"
-msgstr "予定を削除"
+msgstr "すべての予定を削除"
 
 #: ui/components/calendar.slint:1310
 msgid "Keep event"
@@ -5313,10 +5292,8 @@ msgid "https://example.com"
 msgstr "https://example.com"
 
 #: ui/components/composer-actions.slint:1601
-#, fuzzy
-#| msgid "Sign-in address"
 msgid "Link address"
-msgstr "サインインアドレス"
+msgstr "リンク先アドレス"
 
 #: ui/components/composer-actions.slint:1683
 msgid "Translate the selection"
@@ -5395,10 +5372,8 @@ msgid "Minimize"
 msgstr "最小化"
 
 #: ui/components/composer-fields.slint:93
-#, fuzzy
-#| msgid "Restore"
 msgid "Restore size"
-msgstr "元に戻す"
+msgstr "サイズを元に戻す"
 
 #: ui/components/composer-fields.slint:93 ui/window-chrome.slint:202
 msgid "Maximize"
@@ -5740,71 +5715,53 @@ msgid "Delete this template from this device?"
 msgstr "このテンプレートをこのデバイスから削除しますか？"
 
 #: ui/components/event-reminder-settings.slint:18
-#, fuzzy
-#| msgid "Default calendar"
 msgid "Default reminder"
-msgstr "デフォルトのカレンダー"
+msgstr "既定のリマインダー"
 
 #: ui/components/event-reminder-settings.slint:27
-#, fuzzy
-#| msgid "Cancel reminder"
 msgid "Add reminder"
-msgstr "リマインダーをキャンセル"
+msgstr "リマインダーを追加"
 
 #: ui/components/event-reminder-settings.slint:65
-#, fuzzy
-#| msgid "Used for the Dock and the menu bar while Flectar Mail is running."
 msgid "Remind me before events start."
-msgstr "Flectar Mail の実行中は Dock とメニューバーに使用されます。"
+msgstr "予定の開始前に通知します。"
 
 #: ui/components/event-reminder-settings.slint:66
-#, fuzzy
-#| msgid "Used for the Dock and the menu bar while Flectar Mail is running."
 msgid "Remind me before events start, while Flectar Mail is running."
-msgstr "Flectar Mail の実行中は Dock とメニューバーに使用されます。"
+msgstr "Flectar Mail の実行中、予定の開始前に通知します。"
 
 #: ui/components/event-reminder-settings.slint:83
-#, fuzzy
-#| msgid "Default calendar"
 msgid "Default reminders"
-msgstr "デフォルトのカレンダー"
+msgstr "既定のリマインダー"
 
 #: ui/components/event-reminder-settings.slint:91
 msgid ""
 "For events you make here and invitations you answer from mail. Events from a "
 "calendar server keep the reminders set there."
 msgstr ""
+"ここで作成した予定と、メールから返信した招待に適用されます。"
+"カレンダーサーバーの予定は、そこで設定されたリマインダーをそのまま使用します"
+"。"
 
 #: ui/components/event-reminder-settings.slint:124
-#, fuzzy
-#| msgid "Snooze"
 msgid "Snooze for"
-msgstr "スヌーズ"
+msgstr "スヌーズ時間"
 
 #: ui/components/event-reminder-settings.slint:125
-#, fuzzy
-#| msgid ""
-#| "How long a sent message waits before it leaves, so that you can take it "
-#| "back."
 msgid "How long a snoozed reminder waits before it shows again."
-msgstr ""
-"送信したメールが実際に送られるまで待つ時間です。この間なら取り消せます。"
+msgstr "スヌーズしたリマインダーが再表示されるまでの時間です。"
 
 #: ui/components/event-reminder-settings.slint:135
-#, fuzzy
-#| msgid "Reminder removed."
 msgid "Reminder sound"
-msgstr "リマインダーを削除しました。"
+msgstr "リマインダーのサウンド"
 
 #: ui/components/event-reminder-settings.slint:137
 msgid "Your desktop decides whether notifications play a sound."
 msgstr "通知のサウンドの有無はデスクトップ環境が決定します。"
 
 #: ui/components/event-reminder-settings.slint:138
-#, fuzzy
-#| msgid "Play a sound with new mail notifications."
 msgid "Play a sound with reminders."
-msgstr "新着メールの通知でサウンドを再生します。"
+msgstr "リマインダーとともにサウンドを再生します。"
 
 #: ui/components/invitation-card.slint:72
 msgid "You sent this invitation"
@@ -6298,10 +6255,8 @@ msgid "Edit profiles…"
 msgstr "プロファイルを編集…"
 
 #: ui/components/reminder-row.slint:31
-#, fuzzy
-#| msgid "Remove email"
 msgid "Remove reminder"
-msgstr "メールアドレスを削除"
+msgstr "リマインダーを削除"
 
 #: ui/components/rule-editor.slint:15
 msgctxt "rule field"
@@ -8010,29 +7965,24 @@ msgid "Join meeting"
 msgstr "会議に参加"
 
 #: ui/dialogs/calendar-details-dialog.slint:183
-#, fuzzy
-#| msgid "Remind me"
 msgid "Reminder"
 msgstr "リマインダー"
 
 #: ui/dialogs/calendar-details-dialog.slint:213
 msgid "REMINDERS"
-msgstr ""
+msgstr "リマインダー"
 
 #: ui/dialogs/calendar-details-dialog.slint:239
 msgid "Your default reminders, from Settings."
-msgstr ""
+msgstr "設定から取得した既定のリマインダーです。"
 
 #: ui/dialogs/calendar-details-dialog.slint:245
 msgid "It also has reminders set in another app, which stay as they are."
-msgstr ""
+msgstr "別のアプリで設定されたリマインダーもあり、それらはそのまま維持されます。"
 
 #: ui/dialogs/calendar-details-dialog.slint:251
-#, fuzzy
-#| msgid "Answer for only this event, or for every event in the series?"
 msgid "Reminders are for every event in the series."
-msgstr ""
-"この予定のみに回答しますか、それともシリーズのすべての予定に回答しますか？"
+msgstr "リマインダーはこのシリーズのすべての予定に適用されます。"
 
 #: ui/dialogs/calendar-details-dialog.slint:274
 msgid "MY RESPONSE"
@@ -8185,24 +8135,19 @@ msgstr "作成"
 
 #: ui/dialogs/calendar-event-dialog.slint:124
 msgid "Save a repeating event?"
-msgstr ""
+msgstr "繰り返し予定を保存しますか?"
 
 #: ui/dialogs/calendar-event-dialog.slint:125
-#, fuzzy
-#| msgid "Answer for only this event, or for every event in the series?"
 msgid "Change only this event, or every event in the series?"
-msgstr ""
-"この予定のみに回答しますか、それともシリーズのすべての予定に回答しますか？"
+msgstr "この予定だけを変更しますか、それともシリーズ内のすべての予定を変更しますか?"
 
 #: ui/dialogs/calendar-event-dialog.slint:126
 msgid "Events changed on their own keep those changes."
-msgstr ""
+msgstr "自動的に変更された予定は、その変更をそのまま保持します。"
 
 #: ui/dialogs/compose-dialog.slint:118 ui/dialogs/compose-dialog.slint:160
-#, fuzzy
-#| msgid "Show the quoted message"
 msgid "Show the message"
-msgstr "引用メールを表示"
+msgstr "メッセージを表示"
 
 #: ui/dialogs/contact-import-dialog.slint:101
 msgid "{n} new contact"
@@ -8276,10 +8221,8 @@ msgid "Delete “{}” from “{}”? Messages will not be deleted."
 msgstr "「{}」を「{}」から削除しますか？メールは削除されません。"
 
 #: ui/dialogs/folder-dialog.slint:114
-#, fuzzy
-#| msgid "Delete “{}” and its contents from the mail server?"
 msgid "Delete “{}” and its contents from this device? This can't be undone."
-msgstr "「{}」とその内容をメールサーバーから削除しますか？"
+msgstr "このデバイスから「{}」とその内容を削除しますか?この操作は元に戻せません。"
 
 #: ui/dialogs/folder-dialog.slint:115
 msgid "Delete “{}” and its contents from the mail server?"
@@ -8298,10 +8241,8 @@ msgid "Create a label in “{}”."
 msgstr "「{}」内にラベルを作成します。"
 
 #: ui/dialogs/folder-dialog.slint:123
-#, fuzzy
-#| msgid "Mail is removed from the server once it's on this device."
 msgid "Mail in this folder is kept only on this device."
-msgstr "メールはこのデバイスに取り込まれると、サーバーから削除されます。"
+msgstr "このフォルダーのメールはこのデバイスにのみ保存されます。"
 
 #: ui/dialogs/folder-dialog.slint:125
 msgid "Create at the top level"
@@ -8312,10 +8253,8 @@ msgid "Inside “{}”"
 msgstr "「{}」内"
 
 #: ui/dialogs/folder-dialog.slint:138
-#, fuzzy
-#| msgid "Notifications"
 msgid "Location"
-msgstr "通知"
+msgstr "場所"
 
 #: ui/dialogs/folder-dialog.slint:188 ui/views/mail-reading-pane.slint:2646
 msgid "Create label"
@@ -8905,10 +8844,8 @@ msgid "Recent"
 msgstr "最近"
 
 #: ui/dialogs/move-dialog.slint:63
-#, fuzzy
-#| msgid "New folder"
 msgid "New folder…"
-msgstr "新しいフォルダー"
+msgstr "新しいフォルダー…"
 
 #: ui/dialogs/move-dialog.slint:89 ui/dialogs/move-dialog.slint:222
 msgid "Copy to"
@@ -11122,16 +11059,12 @@ msgstr ""
 "ます。"
 
 #: ui/dialogs/settings-dialog.slint:3932
-#, fuzzy
-#| msgid ""
-#| "Mail you imported. It is kept only here, so export it to keep a copy "
-#| "elsewhere."
 msgid ""
 "Mail you imported or moved to this device. It is kept only here, so export "
 "it to keep a copy elsewhere."
 msgstr ""
-"インポートしたメールです。ここにのみ保持されるため、別の場所にコピーを残すに"
-"はエクスポートしてください。"
+"このデバイスにインポートまたは移動したメールです。ここにのみ保存されるため、"
+"他の場所にコピーを残すにはエクスポートしてください。"
 
 #: ui/dialogs/settings-dialog.slint:3934 ui/dialogs/settings-dialog.slint:5516
 msgid "One message"
@@ -11208,16 +11141,12 @@ msgstr ""
 "定、資格情報を削除します。"
 
 #: ui/dialogs/settings-dialog.slint:3981
-#, fuzzy
-#| msgid ""
-#| "Imported mail and the mail of any POP3 account are stored only on this "
-#| "device. Nothing is deleted from Gmail, Outlook, or IMAP servers."
 msgid ""
 "Mail on this device and the mail of any POP3 account are stored only here. "
 "Nothing is deleted from Gmail, Outlook, or IMAP servers."
 msgstr ""
-"インポートしたメールと POP3 アカウントのメールは、このデバイスにのみ保存され"
-"ます。Gmail、Outlook、IMAP サーバーからは何も削除されません。"
+"このデバイスのメールと POP3 アカウントのメールはここにのみ保存されます。Gmail"
+"、Outlook、IMAP サーバーからは何も削除されません。"
 
 #: ui/dialogs/settings-dialog.slint:3981
 msgid ""
@@ -11805,19 +11734,13 @@ msgstr ""
 "メール、カレンダー、連絡先、設定、認証情報が削除されます。"
 
 #: ui/dialogs/settings-dialog.slint:5474
-#, fuzzy
-#| msgid ""
-#| "Imported mail and the mail of any POP3 account are stored only on this "
-#| "device and will be deleted. Mail and events on Gmail, Outlook, and IMAP "
-#| "servers will not be deleted."
 msgid ""
 "Mail on this device and the mail of any POP3 account are stored only here "
 "and will be deleted. Mail and events on Gmail, Outlook, and IMAP servers "
 "will not be deleted."
 msgstr ""
-"インポートしたメールと POP3 アカウントのメールは、このデバイスにのみ保存され"
-"ており、削除されます。Gmail、Outlook、IMAP サーバー上のメールと予定は削除され"
-"ません。"
+"このデバイスのメールと POP3 アカウントのメールはここにのみ保存され、削除され"
+"ます。Gmail、Outlook、IMAP サーバーのメールと予定は削除されません。"
 
 #: ui/dialogs/settings-dialog.slint:5476
 msgid ""
@@ -11868,10 +11791,8 @@ msgid "Delete mail on this device?"
 msgstr "このデバイスのメールを削除しますか？"
 
 #: ui/dialogs/settings-dialog.slint:5517
-#, fuzzy
-#| msgid "Delete the mail you imported and its folders from this device."
 msgid "Delete this mail and its folders from this device."
-msgstr "インポートしたメールとそのフォルダーをこのデバイスから削除します。"
+msgstr "このメールとそのフォルダーをこのデバイスから削除します。"
 
 #: ui/dialogs/settings-dialog.slint:5518
 msgid "It exists only here. Export it first to keep a copy."
@@ -12156,57 +12077,40 @@ msgid "Enter the date as YYYY-MM-DD and a time, such as {}."
 msgstr "日付は YYYY-MM-DD、時刻は {} のように入力してください。"
 
 #: ui/event-reminders.slint:21 ui/event-reminders.slint:52
-#, fuzzy
-#| msgid "At the same time as {} and one other event"
-#| msgid_plural "At the same time as {} and {n} other events"
 msgid "At the time of the event"
-msgstr "{} と他 {n}件の予定が同時刻"
+msgstr "予定の時刻"
 
 #: ui/event-reminders.slint:22 ui/event-reminders.slint:23
 #: ui/event-reminders.slint:25
-#, fuzzy
-#| msgid "+{n} more"
-#| msgid_plural "+{n} more"
 msgid "{n} minute before"
 msgid_plural "{n} minutes before"
-msgstr[0] "他 {n}件"
+msgstr[0] "{n} 分前"
 
 #: ui/event-reminders.slint:26 ui/event-reminders.slint:27
-#, fuzzy
-#| msgid "{n} more file"
-#| msgid_plural "{n} more files"
 msgid "{n} hour before"
 msgid_plural "{n} hours before"
-msgstr[0] "他 {n}件のファイル"
+msgstr[0] "{n} 時間前"
 
 #: ui/event-reminders.slint:28 ui/event-reminders.slint:29
-#, fuzzy
-#| msgid "{n} tab open"
-#| msgid_plural "{n} tabs open"
 msgid "{n} day before"
 msgid_plural "{n} days before"
-msgstr[0] "開いているタブ：{n}個"
+msgstr[0] "{n} 日前"
 
 #: ui/event-reminders.slint:30 ui/event-reminders.slint:55
 msgid "{n} week before"
 msgid_plural "{n} weeks before"
-msgstr[0] ""
+msgstr[0] "{n} 週間前"
 
 #: ui/event-reminders.slint:34 ui/event-reminders.slint:35
 #: ui/event-reminders.slint:37
-#, fuzzy
-#| msgid "1 minute"
 msgid "{n} minute"
 msgid_plural "{n} minutes"
-msgstr[0] "1分"
+msgstr[0] "{n} 分"
 
 #: ui/event-reminders.slint:38
-#, fuzzy
-#| msgid "+{n} more"
-#| msgid_plural "+{n} more"
 msgid "{n} hour"
 msgid_plural "{n} hours"
-msgstr[0] "他 {n}件"
+msgstr[0] "{n} 時間"
 
 #: ui/folder-roles.slint:158
 msgid ""
