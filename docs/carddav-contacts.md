@@ -153,7 +153,10 @@ members that changed go up, as a patch.
   upload got lost, links to that card.
 - **Address books** in the account's settings reads and changes the address
   books on the server, then asks for a contacts sync, which brings the cards
-  along. Make default shows only where the server lists `isDefault`.
+  along. Make default shows only where the server lists `isDefault`, and
+  Delete only where `myRights` has `mayDelete`, which Cyrus never gives its
+  default address book. Cyrus also keeps the user's own address books synced,
+  so turning one off there says the server always keeps it synced.
 
 An account syncs its contacts over CardDAV or JMAP. While CardDAV is
 connected, its JMAP contacts stay off, and **Switch to JMAP** runs a last

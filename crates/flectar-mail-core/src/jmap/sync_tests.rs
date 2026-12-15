@@ -5778,6 +5778,18 @@ async fn address_book_changes_go_to_the_server_and_contacts_follow() {
     .await
     .unwrap_err();
     assert!(error.to_string().contains("(forbidden)"), "{error}");
+    // Cyrus keeps the user subscribed to their own address books.
+    server.lock().unwrap().refuse_books =
+        Some(json!({"type": "invalidProperties", "properties": ["isSubscribed"]}));
+    let hidden = Subscribe {
+        id: "personal".into(),
+        subscribed: false,
+    };
+    let error = change_books(&mock, hidden).await.unwrap_err();
+    assert!(
+        error.to_string().contains("always keeps it synced"),
+        "{error}"
+    );
     mock.task.abort();
 }
 

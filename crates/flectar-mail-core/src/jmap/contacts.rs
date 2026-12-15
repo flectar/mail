@@ -265,6 +265,18 @@ pub(crate) async fn change_address_books(
             .map(|refused| &response[refused][key])
             .find(|error| !error.is_null())
             .unwrap_or(&Value::Null);
+        // Cyrus keeps the user subscribed to their own address books.
+        let kept = matches!(
+            change,
+            AddressBookChange::Subscribe {
+                subscribed: false,
+                ..
+            }
+        ) && error["type"] == "invalidProperties"
+            && strings(&error["properties"]) == ["isSubscribed"];
+        if kept {
+            return Err(CoreError::Jmap("the server always keeps it synced".into()));
+        }
         return Err(CoreError::Jmap(reason(error)));
     }
     Ok(managed_books(c, &remote, objects(answer(), BOOKS.get)?))
