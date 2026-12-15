@@ -5,6 +5,7 @@ import { ComposerText } from "../components/composer-fields.slint";
 import { ToolbarIconButton } from "../components/controls.slint";
 import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
 import { WindowChrome } from "../window-chrome.slint";
+import { Icons } from "../look.slint";
 
 // The composer inside the main window, where every message starts. On the
 // desktop it can move into a ComposerWindow of its own, fill the window, or
@@ -154,7 +155,7 @@ export component ComposeDialog inherits Rectangle {
             opacity: bar-face.opacity;
             ToolbarIconButton {
                 interactive: root.minimized;
-                icon: @image-url("../icons/lucide/outline/chevron-up.svg");
+                icon: Icons.chevron-up;
                 icon-color: AppTheme.secondary;
                 hover-background: AppTheme.muted-control-bg;
                 tooltip-text: @tr("Show the message");
@@ -164,7 +165,7 @@ export component ComposeDialog inherits Rectangle {
             }
             ToolbarIconButton {
                 interactive: root.minimized;
-                icon: @image-url("../icons/lucide/outline/x.svg");
+                icon: Icons.x;
                 icon-color: AppTheme.secondary;
                 hover-background: AppTheme.muted-control-bg;
                 tooltip-text: @tr("Close");

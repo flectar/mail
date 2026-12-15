@@ -2,6 +2,7 @@ import { RecipientChip, RecipientChips } from "../models.slint";
 import { PopupMenu } from "popup-menu.slint";
 import { TypeScale } from "../typography.slint";
 import { AppTheme, LayoutMetrics, ThemeUtilities } from "../design-system.slint";
+import { Icons } from "../look.slint";
 
 // One address in a recipient row. Clicking it asks the row for its menu, and
 // its × removes it.
@@ -91,7 +92,7 @@ component RecipientChipView inherits Rectangle {
                 y: 3px;
                 width: 12px;
                 height: 12px;
-                source: @image-url("../icons/lucide/outline/x.svg");
+                source: Icons.x;
                 colorize: root.lit ? root.lit-ink
                     : root.invalid ? AppTheme.destructive-text
                     : root.muted-color;

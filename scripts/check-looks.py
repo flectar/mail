@@ -1,0 +1,268 @@
+#!/usr/bin/env python3
+"""Keeps the app's looks behind one line (docs/design-system.md, Looks).
+
+A look is a folder in ui/looks with the values, the font, a face for each
+control and the icons by role. A build takes one as the `look` library, and
+the rest of the UI reaches it through the files that hand it on, so nothing
+else has to know which look it is. This fails when
+
+- a view or a control names an icon's file instead of its role, `Icons.archive`,
+- a look's list of icons doesn't match the files of its icon set in ui/icons,
+- a file imports from a look's folder, or from the `look` library, instead of
+  from the files that hand it on,
+- a face handles the pointer, the keyboard or the accessibility tree, which
+  are its control's to handle,
+- a look lacks a file, a face, a value or an icon the default look has, or
+  gives one other properties,
+- a `slint!` test that draws the app's UI doesn't name the default look,
+- slint-project.json names another folder than the default look's.
+
+--fix writes each look's list of icons and turns each icon named by file into
+its role.
+"""
+import json
+import os
+import pathlib
+import re
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+UI = ROOT / "ui"
+LOOKS = UI / "looks"
+DEFAULT = LOOKS / "flectar"
+ENTRY = UI / "look.slint"
+# The files that hand a look on, the only ones to import from the library.
+HANDS_ON = {ENTRY, UI / "look-parts.slint", UI / "design-system.slint", UI / "typography.slint",
+            UI / "typeface.slint"}
+# Each look's icon set, a folder in ui/icons. The default look's names the roles.
+ICON_SETS = {"flectar": "lucide"}
+LUCIDE = UI / "icons" / ICON_SETS[DEFAULT.name]
+FAMILIES = {"outline": "", "filled": "-filled"}
+MACRO = re.compile(r"\bslint!\s*\{")
+LOOK_ATTRIBUTE = '#[library_path(look) = "ui/looks/flectar"]'
+
+ICON_FILE = re.compile(r'@image-url\("[^"]*icons/[a-z0-9-]+/(outline|filled)/([^/"]+)\.svg"\)')
+IMPORT = re.compile(r'^import\s*\{([^}]*)\}\s*from\s*"([^"]+)"\s*;[ \t]*\n', re.M)
+LOOK_IMPORT = re.compile(r'from\s*"(?:@look\b|[^"]*\blooks/)[^"]*"')
+BEHAVIOR = re.compile(r"\b(TouchArea|FocusScope|FocusVisibleScope|SwipeGestureHandler|TextInput)\b"
+                      r"|\baccessible-(?!role:\s*none\b)[a-z-]+\s*(?::|=>)")
+COMPONENT = re.compile(r"^export (?:component|global) ([A-Za-z0-9_]+)[^\n]*\{\n(.*?)^\}", re.M | re.S)
+MEMBER = re.compile(r"^    (?:(in|out|in-out) property <([^>]+)> ([a-z0-9-]+)"
+                    r"|(?:pure )?(callback) ([a-z0-9-]+)"
+                    r"|public (?:pure )?(function) ([a-z0-9-]+))", re.M)
+
+
+def sources():
+    files = sorted(UI.rglob("*.slint")) + sorted((ROOT / "docs" / "design-system").glob("*.slint"))
+    return [path for path in files if not any(part.startswith(".") for part in path.relative_to(ROOT).parts)]
+
+
+def name(path):
+    return path.relative_to(ROOT).as_posix()
+
+
+def roles():
+    """The icons the app names, from the two families of the default look's set."""
+    found = []
+    for family, suffix in FAMILIES.items():
+        for icon in sorted((LUCIDE / family).glob("*.svg")):
+            if not re.fullmatch(r"[a-z][a-z0-9-]*", icon.stem):
+                raise SystemExit(f"{name(icon)}: an icon's name is lowercase letters, digits and dashes")
+            found.append((icon.stem + suffix, family, icon.name))
+    names = [role for role, _, _ in found]
+    twice = sorted({role for role in names if names.count(role) > 1})
+    if twice:
+        raise SystemExit("Two icons would share the role " + ", ".join(twice))
+    return sorted(found)
+
+
+def look_icons(look):
+    """A look's icons.slint, from its icon set, and the drawings the set lacks.
+
+    Another look's set draws each role under the default set's file name. Where
+    it has no filled drawing, the role shows its outline, as a design that
+    keeps one weight does."""
+    icon_set = ICON_SETS[look.name]
+    lines, missing = [], []
+    for role, family, file in roles():
+        if look != DEFAULT and family == "filled" and not (UI / "icons" / icon_set / family / file).exists():
+            family = "outline"
+        if not (UI / "icons" / icon_set / family / file).exists():
+            missing.append(f"ui/icons/{icon_set}/{family}/{file}")
+        lines.append(f'    out property <image> {role}: @image-url("../../icons/{icon_set}/{family}/{file}");\n')
+    if look == DEFAULT:
+        head = ("// The default look's icons by role: Lucide's outlines, and the filled family\n"
+                "// made from them as `-filled` (docs/design-system.md, Looks). The list comes\n"
+                "// from ui/icons/lucide; scripts/check-looks.py --fix writes it.\n")
+    else:
+        head = (f"// This look's icons by role, from ui/icons/{icon_set} (docs/design-system.md,\n"
+                "// Looks). A role without a filled drawing there shows its outline.\n"
+                "// scripts/check-looks.py --fix writes the list.\n")
+    return head + "export global Icons {\n" + "".join(lines) + "}\n", missing
+
+
+def check_sources(look):
+    """A set taken from elsewhere says where each drawing is from, in its sources.json."""
+    icon_set = UI / "icons" / ICON_SETS[look.name]
+    listed = icon_set / "sources.json"
+    if look == DEFAULT or not listed.exists():
+        return []
+    known = set(json.loads(listed.read_text(encoding="utf-8"))["icons"])
+    drawn = {f"{family}/{icon.name}" for family in FAMILIES for icon in (icon_set / family).glob("*.svg")}
+    return ([f"{name(listed)} doesn't say where {file} is from." for file in sorted(drawn - known)]
+            + [f"{name(listed)} lists {file}, which isn't there." for file in sorted(known - drawn)])
+
+
+def icons_import(path):
+    """Where `path` imports Icons from: its own look, or the app's look."""
+    if LOOKS in path.parents:
+        return "icons.slint"
+    return pathlib.PurePosixPath(os.path.relpath(ENTRY, path.parent)).as_posix()
+
+
+def with_roles(path, text):
+    """`text` with each icon named by file turned into its role, and the import it needs."""
+    replaced = ICON_FILE.sub(lambda found: "Icons." + found.group(2) + FAMILIES[found.group(1)], text)
+    if replaced == text:
+        return text
+    source = icons_import(path)
+    for found in IMPORT.finditer(replaced):
+        if found.group(2) == source:
+            names = {part.strip() for part in found.group(1).split(",") if part.strip()} | {"Icons"}
+            line = "import { " + ", ".join(sorted(names)) + ' } from "' + source + '";\n'
+            return replaced[:found.start()] + line + replaced[found.end():]
+    line = 'import { Icons } from "' + source + '";\n'
+    imports = list(re.finditer(r"^import\b[^;]*;[ \t]*\n", replaced, re.M))
+    at = imports[-1].end() if imports else 0
+    return replaced[:at] + line + replaced[at:]
+
+
+def members(path):
+    """What each exported component of a look's file offers its control."""
+    found = {}
+    for component in COMPONENT.finditer(path.read_text(encoding="utf-8")):
+        offers = set()
+        for member in MEMBER.finditer(component.group(2)):
+            if member.group(1):
+                offers.add(f"{member.group(1)} property <{member.group(2)}> {member.group(3)}")
+            else:
+                offers.add(f"{member.group(4) or member.group(6)} {member.group(5) or member.group(7)}")
+        found[component.group(1)] = offers
+    return found
+
+
+def check_looks():
+    problems = []
+    wanted = {path.name: members(path) for path in sorted(DEFAULT.glob("*.slint"))}
+    for look in sorted(path for path in LOOKS.iterdir() if path.is_dir()):
+        for path in sorted(look.glob("*.slint")):
+            if path.name == "icons.slint":
+                continue
+            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                if BEHAVIOR.search(line):
+                    problems.append(f"{name(path)}:{number}: a face only draws. The pointer, the keyboard "
+                                    "and the accessibility tree belong to its control.")
+        if look == DEFAULT:
+            continue
+        for file, components in wanted.items():
+            path = look / file
+            if not path.exists():
+                problems.append(f"{name(look)}: no {file}, which the default look has.")
+                continue
+            has = members(path)
+            for component, offers in components.items():
+                if component not in has:
+                    problems.append(f"{name(path)}: no {component}, which the default look has.")
+                    continue
+                for member in sorted(offers - has[component]):
+                    problems.append(f"{name(path)}: {component} lacks `{member}`, which the default look has.")
+                for member in sorted(has[component] - offers):
+                    problems.append(f"{name(path)}: {component} has `{member}`, which the default look doesn't.")
+    return problems
+
+
+def check_macros():
+    """A `slint!` macro reads no project file, so one that draws the app's UI names the look."""
+    problems = []
+    for path in sorted((ROOT / "tests").glob("*.rs")) + sorted((ROOT / "src").rglob("*.rs")):
+        text = path.read_text(encoding="utf-8")
+        for found in MACRO.finditer(text):
+            depth, end = 1, found.end()
+            while depth and end < len(text):
+                depth += {"{": 1, "}": -1}.get(text[end], 0)
+                end += 1
+            body = text[found.end():end]
+            if re.search(r'from\s*"\.\./(?:ui|docs)/', body) and LOOK_ATTRIBUTE not in body:
+                line = text.count("\n", 0, found.start()) + 1
+                problems.append(f"{name(path)}:{line}: this `slint!` draws the app's UI without naming the "
+                                f"look. Add `{LOOK_ATTRIBUTE}` under its edition.")
+    return problems
+
+
+def check_project():
+    """slint-project.json tells the build, the tools and editors which look is the default one."""
+    wanted = DEFAULT.relative_to(ROOT).as_posix()
+    try:
+        project = json.loads((ROOT / "slint-project.json").read_text(encoding="utf-8"))
+        named = project.get("library-paths", {}).get("look")
+    except (OSError, ValueError) as error:
+        return [f"slint-project.json can't be read: {error}"]
+    if named != wanted:
+        return [f'slint-project.json names {named!r} as the `look` library. The default look is "{wanted}".']
+    return []
+
+
+def main():
+    fix = sys.argv[1:] == ["--fix"]
+    if sys.argv[1:] and not fix:
+        print(__doc__, file=sys.stderr)
+        return 2
+    problems = []
+    for look in sorted(path for path in LOOKS.iterdir() if path.is_dir()):
+        if look.name not in ICON_SETS:
+            problems.append(f"{name(look)}: scripts/check-looks.py doesn't name this look's icon set.")
+            continue
+        icons = look / "icons.slint"
+        expected, missing = look_icons(look)
+        problems += [f"{file} is missing: the look {look.name} has no drawing for this role." for file in missing]
+        problems += check_sources(look)
+        if not icons.exists() or icons.read_text(encoding="utf-8") != expected:
+            if fix:
+                icons.write_text(expected, encoding="utf-8")
+                print(f"wrote {name(icons)}")
+            else:
+                problems.append(f"{name(icons)} doesn't list the icons in ui/icons/{ICON_SETS[look.name]}. "
+                                "Run scripts/check-looks.py --fix.")
+    changed = 0
+    for path in sources():
+        if path.name == "icons.slint" and LOOKS in path.parents:
+            continue
+        text = path.read_text(encoding="utf-8")
+        if fix:
+            replaced = with_roles(path, text)
+            if replaced != text:
+                path.write_text(replaced, encoding="utf-8")
+                changed += 1
+                text = replaced
+        for number, line in enumerate(text.splitlines(), 1):
+            for found in ICON_FILE.finditer(line):
+                problems.append(f"{name(path)}:{number}: names an icon's file. Use "
+                                f"Icons.{found.group(2)}{FAMILIES[found.group(1)]} instead, or run "
+                                "scripts/check-looks.py --fix (docs/design-system.md, Looks).")
+            if LOOKS not in path.parents and path not in HANDS_ON and LOOK_IMPORT.search(line):
+                problems.append(f"{name(path)}:{number}: imports from a look. Import its faces and icons "
+                                "from ui/look.slint, its parts from ui/look-parts.slint, its values "
+                                "from ui/design-system.slint and ui/typography.slint, and its font "
+                                "from ui/typeface.slint.")
+    if fix:
+        print(f"{changed} files now name their icons by role")
+    problems += check_looks()
+    problems += check_macros()
+    problems += check_project()
+    for problem in problems:
+        print(problem, file=sys.stderr)
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

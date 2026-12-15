@@ -3,7 +3,8 @@ import { Button } from "components/button.slint";
 import { LineEdit } from "components/controls.slint";
 import { SettingsSelect } from "components/settings-components.slint";
 import { TypeScale } from "typography.slint";
-import { LayoutMetrics } from "design-system.slint";
+import { LayoutMetrics, SettingsMetrics } from "design-system.slint";
+import { CardSurface } from "look.slint";
 
 // A prompt the user saved: its name in menus, and what it asks for.
 export struct AiPromptRow {
@@ -112,12 +113,10 @@ export component AiPage inherits VerticalLayout {
         wrap: word-wrap;
     }
 
-    Rectangle {
+    CardSurface {
         height: max(120px, server-box.preferred-height);
-        background: root.surface;
-        border-radius: LayoutMetrics.corner-radius;
-        border-width: 1px;
-        border-color: root.border-subtle;
+        fill: root.surface;
+        edge: root.border-subtle;
         server-box := VerticalBox {
             padding-top: 15px;
             padding-right: 20px;
@@ -233,12 +232,10 @@ export component AiPage inherits VerticalLayout {
         }
     }
 
-    Rectangle {
+    CardSurface {
         height: max(60px, prompts-box.preferred-height);
-        background: root.surface;
-        border-radius: LayoutMetrics.corner-radius;
-        border-width: 1px;
-        border-color: root.border-subtle;
+        fill: root.surface;
+        edge: root.border-subtle;
         prompts-box := VerticalBox {
             padding-top: 15px;
             padding-right: 20px;
@@ -254,7 +251,7 @@ export component AiPage inherits VerticalLayout {
             }
             for prompt[index] in Ai.prompts : VerticalLayout {
                 spacing: 6px;
-                if index > 0 : Rectangle { height: 1px; background: root.border-subtle; }
+                if index > 0 : Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
                 Field {
                     label: @tr("Name");
                     placeholder: @tr("Shorter");
@@ -303,12 +300,10 @@ export component AiPage inherits VerticalLayout {
         }
     }
 
-    Rectangle {
+    CardSurface {
         height: max(60px, privacy-box.preferred-height);
-        background: root.surface;
-        border-radius: LayoutMetrics.corner-radius;
-        border-width: 1px;
-        border-color: root.border-subtle;
+        fill: root.surface;
+        edge: root.border-subtle;
         privacy-box := VerticalBox {
             padding-top: 15px;
             padding-right: 20px;

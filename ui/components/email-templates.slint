@@ -6,6 +6,7 @@ import { IconButton, LineEdit, TextEdit } from "controls.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { PopupMenu } from "popup-menu.slint";
+import { Icons } from "../look.slint";
 
 export component EmailTemplates inherits Rectangle {
     in-out property <bool> open: false;
@@ -141,7 +142,7 @@ export component EmailTemplates inherits Rectangle {
                     y: 8px + (40px - self.height) / 2;
                     width: LayoutMetrics.desktop-icon-button-size;
                     height: LayoutMetrics.desktop-icon-button-size;
-                    icon: @image-url("../icons/lucide/outline/x.svg");
+                    icon: Icons.x;
                     icon-color: root.muted-color;
                     hover-background: root.hover-color;
                     tooltip-text: @tr("Close");
@@ -161,7 +162,7 @@ export component EmailTemplates inherits Rectangle {
                     width: 144px;
                     height: LayoutMetrics.medium-control-height;
                     text: @tr("New template");
-                    icon: @image-url("../icons/lucide/outline/plus.svg");
+                    icon: Icons.plus;
                     has-icon: true;
                     primary: true;
                     clicked => { root.new-template(); }
@@ -259,7 +260,7 @@ export component EmailTemplates inherits Rectangle {
                         IconButton {
                             x: parent.width - 66px;
                             y: 16px;
-                            icon: @image-url("../icons/lucide/outline/compose.svg");
+                            icon: Icons.compose;
                             icon-color: root.muted-color;
                             hover-background: root.hover-color;
                             tooltip-text: @tr("Edit template");
@@ -269,7 +270,7 @@ export component EmailTemplates inherits Rectangle {
                         IconButton {
                             x: parent.width - 32px;
                             y: 16px;
-                            icon: @image-url("../icons/lucide/outline/trash.svg");
+                            icon: Icons.trash;
                             icon-color: root.muted-color;
                             hover-background: root.hover-color;
                             tooltip-text: @tr("Delete template");
@@ -410,7 +411,7 @@ export component EmailTemplates inherits Rectangle {
         subject: root.delete-name;
         description: @tr("Delete this template from this device?");
         confirm-label: @tr("Delete");
-        icon: @image-url("../icons/lucide/outline/trash.svg");
+        icon: Icons.trash;
         surface: root.surface-color;
         dialog-border-color: root.ui-border-color;
         title-color: root.title-color;

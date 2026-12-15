@@ -85,6 +85,8 @@ jobs:
         run: python3 scripts/check-platform-gates.py
       - name: Keep corners on the design system's values
         run: python3 scripts/check-design-corners.py
+      - name: Keep faces and icons behind the look
+        run: python3 scripts/check-looks.py
       - name: Verify the Blitz patch queue
         run: bash scripts/blitz-patches.sh verify
       - name: Verify the Slint winit file drop patch
