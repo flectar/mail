@@ -325,6 +325,31 @@ const ADR_GROUPS: [&[usize]; 7] = [
     &[6],
 ];
 
+/// Where the property of an unfolded vCard line goes in the card it
+/// converts to: the name, the keywords, or the entry its PROP-ID (RFC 9554
+/// section 4.7) keys. `None` for a line that keys no entry.
+pub(crate) fn converted_path(line: &str) -> Option<Vec<String>> {
+    let line = super::line::parse_line(line)?;
+    match line.name.as_str() {
+        "FN" | "N" => Some(vec!["name".into()]),
+        "CATEGORIES" => Some(vec!["keywords".into()]),
+        name => {
+            let id = line.param("PROP-ID")?.text();
+            let entry = entry(name)?;
+            is_id(&id).then(|| entry.path(&id))
+        }
+    }
+}
+
+/// The pointer of an unfolded JSPROP line (RFC 9555 section 3.2.1).
+pub(crate) fn jsprop_pointer(line: &str) -> Option<Vec<String>> {
+    let line = super::line::parse_line(line)?;
+    if line.name != "JSPROP" {
+        return None;
+    }
+    Some(patch::tokens(&line.param("JSPTR")?.text()))
+}
+
 /// The text of an unfolded ADR line as one postal address, empty when the
 /// line has none. A valid JSCOMPS orders the values and separates them
 /// (RFC 9555 section 3.3.1), with a space where it names no separator

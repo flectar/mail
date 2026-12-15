@@ -9,6 +9,7 @@
 //! JSPROP lines (RFC 9555 section 3.2.1), and anything JSContact has no
 //! member for travels in `vCardProps` and `vCardParams` (section 2.15).
 
+pub mod changes;
 mod export;
 mod import;
 mod line;
@@ -21,8 +22,8 @@ mod tests;
 use serde_json::{Map, Value};
 
 pub use export::to_vcard;
-pub(crate) use import::address_text;
 pub use import::from_vcard;
+pub(crate) use import::{address_text, converted_path, jsprop_pointer};
 
 /// A JSContact Card as a JSON object.
 pub type Card = Map<String, Value>;

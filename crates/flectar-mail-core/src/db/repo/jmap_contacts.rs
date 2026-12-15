@@ -1,12 +1,15 @@
 //! Contacts of JMAP accounts (RFC 9610) as this device keeps them: where
 //! each account keeps them on its server, its address books, and its cards
-//! with the entries that show them (see migration 95). Those entries are
-//! read-only until edits upload.
+//! with the entries that show them (see migrations 95 and 96). A change of
+//! an entry waits in its card until it uploads, as with CardDAV (see
+//! repo::carddav).
 
 use super::contact_entries;
 use crate::carddav::vcard::{self, Card};
-use crate::error::Result;
+use crate::error::{CoreError, Result};
+use crate::jscontact::changes;
 use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::Value;
 use std::collections::HashSet;
 
 /// Where an account's contacts are on its server, and how far their sync
@@ -77,17 +80,41 @@ pub fn open(conn: &Connection, account_id: i64, remote_account_id: &str) -> Resu
 }
 
 /// Forgets an account's JMAP contacts with the entries that showed them, as
-/// when another way of syncing them takes over. Returns whether it had any.
+/// when another way of syncing them takes over. Changes that never reached
+/// the server stay on this device, in contacts kept from the account that
+/// the same card links again. Returns whether it had any.
 pub fn forget(conn: &Connection, account_id: i64) -> Result<bool> {
+    keep_unsynced(conn, account_id)?;
+    conn.execute(
+        "UPDATE contact_entries SET detached_from = (SELECT email FROM accounts WHERE id = ?1)
+         WHERE id IN (SELECT entry_id FROM jmap_cards WHERE account_id = ?1 AND dirty = 1)",
+        [account_id],
+    )?;
     conn.execute(
         "DELETE FROM contact_entries
-         WHERE id IN (SELECT entry_id FROM jmap_cards WHERE account_id = ?1)",
+         WHERE id IN (SELECT entry_id FROM jmap_cards WHERE account_id = ?1 AND dirty = 0)",
         [account_id],
     )?;
     Ok(conn.execute(
         "DELETE FROM jmap_contact_accounts WHERE account_id = ?1",
         [account_id],
     )? > 0)
+}
+
+/// Drops the entries whose deletion never reached the server, and marks the
+/// others whose changes didn't, as the account's contacts leave its sync.
+fn keep_unsynced(conn: &Connection, account_id: i64) -> Result<()> {
+    conn.execute(
+        "DELETE FROM contact_entries
+         WHERE id IN (SELECT entry_id FROM jmap_cards WHERE account_id = ?1 AND deleted = 1)",
+        [account_id],
+    )?;
+    conn.execute(
+        "UPDATE contact_entries SET detached_unsynced = 1
+         WHERE id IN (SELECT entry_id FROM jmap_cards WHERE account_id = ?1 AND dirty = 1)",
+        [account_id],
+    )?;
+    Ok(())
 }
 
 /// Records that the server stopped offering the account's contacts, whose
@@ -252,38 +279,129 @@ pub fn subscribed_books(conn: &Connection, account_id: i64) -> Result<HashSet<St
 }
 
 /// Removes the cards no address book the user subscribed to holds any
-/// more, with their entries. Returns whether there were any.
+/// more, with their entries, except those whose changes wait to upload.
+/// Returns whether there were any.
 pub fn remove_unsubscribed(conn: &Connection, account_id: i64) -> Result<bool> {
     let cards = conn
         .prepare(
-            "SELECT remote_id FROM jmap_cards c WHERE account_id = ?1 AND NOT EXISTS (
-               SELECT 1 FROM jmap_card_books l JOIN jmap_address_books b ON b.id = l.book_id
-               WHERE l.card_id = c.id AND b.is_subscribed = 1)",
+            "SELECT id, entry_id FROM jmap_cards c WHERE account_id = ?1 AND dirty = 0
+               AND NOT EXISTS (
+                 SELECT 1 FROM jmap_card_books l JOIN jmap_address_books b ON b.id = l.book_id
+                 WHERE l.card_id = c.id AND b.is_subscribed = 1)",
         )?
-        .query_map([account_id], |row| row.get::<_, String>(0))?
+        .query_map([account_id], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    for card in &cards {
-        remove_card(conn, account_id, card)?;
+    for (card, entry) in &cards {
+        forget_card(conn, *card, *entry)?;
     }
     Ok(!cards.is_empty())
 }
 
-/// The account's cards on this device, by remote id.
+/// The account's cards on this device that the server has, by remote id.
 pub fn card_ids(conn: &Connection, account_id: i64) -> Result<HashSet<String>> {
     Ok(conn
-        .prepare("SELECT remote_id FROM jmap_cards WHERE account_id = ?1")?
+        .prepare(
+            "SELECT remote_id FROM jmap_cards WHERE account_id = ?1 AND remote_id IS NOT NULL",
+        )?
         .query_map([account_id], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?)
 }
 
+/// Whether a change of the card waits to upload.
+pub fn has_change(conn: &Connection, account_id: i64, remote_id: &str) -> Result<bool> {
+    Ok(conn
+        .query_row(
+            "SELECT dirty FROM jmap_cards WHERE account_id = ?1 AND remote_id = ?2",
+            params![account_id, remote_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or(false))
+}
+
+/// The versions of a card this device keeps, as the server sent them, with
+/// the vCards that show them: the one its entry shows and one in conflict
+/// with a change. A photo the server keeps as a blob is in them as data.
+pub fn shown_versions(
+    conn: &Connection,
+    account_id: i64,
+    remote_id: &str,
+) -> Result<Vec<(String, String)>> {
+    let versions = conn
+        .query_row(
+            "SELECT c.card, e.document, c.conflict_card, c.conflict_document
+             FROM jmap_cards c JOIN contact_entries e ON e.id = c.entry_id
+             WHERE c.account_id = ?1 AND c.remote_id = ?2",
+            params![account_id, remote_id],
+            |row| {
+                Ok([
+                    (
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                    ),
+                    (
+                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                    ),
+                ])
+            },
+        )
+        .optional()?;
+    Ok(versions
+        .into_iter()
+        .flatten()
+        .filter_map(|(card, document)| Some((card?, document?)))
+        .collect())
+}
+
+/// A card as this device keeps it.
+struct Stored {
+    id: i64,
+    entry: Option<i64>,
+    document: Option<String>,
+    card: Option<String>,
+    dirty: bool,
+    deleted: bool,
+    conflict_card: Option<String>,
+    conflict_deleted: bool,
+}
+
+impl Stored {
+    fn find(conn: &Connection, account_id: i64, remote_id: &str) -> Result<Option<Self>> {
+        Ok(conn
+            .query_row(
+                "SELECT c.id, c.entry_id, e.document, c.card, c.dirty, c.deleted,
+                        c.conflict_card, c.conflict_deleted
+                 FROM jmap_cards c LEFT JOIN contact_entries e ON e.id = c.entry_id
+                 WHERE c.account_id = ?1 AND c.remote_id = ?2",
+                params![account_id, remote_id],
+                |row| {
+                    Ok(Self {
+                        id: row.get(0)?,
+                        entry: row.get(1)?,
+                        document: row.get(2)?,
+                        card: row.get(3)?,
+                        dirty: row.get(4)?,
+                        deleted: row.get(5)?,
+                        conflict_card: row.get(6)?,
+                        conflict_deleted: row.get(7)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+}
+
 /// Shows a card the server sent: `card` is its JSON, kept as is, and
 /// `converted` the card as a vCard, or why it couldn't be converted, in
-/// which case an entry it had keeps its last good version. The card goes
-/// into the entry that showed it, or else into a contact kept on this
-/// device from this account (see [`note_kept_contacts`]) with its UID and
-/// the same document, or else into a new entry. A kept contact changed
-/// while the account was gone stays apart, as nothing would tell its
-/// changes from the server's. Returns whether an entry changed.
+/// which case an entry it had keeps its last good version. A change of the
+/// entry that waits to upload stays: merged with the server's when they
+/// change different members, and otherwise beside it for the user to
+/// choose. A card no entry shows yet goes into a contact made on this
+/// device with its UID, as when the answer to its creation got lost, or
+/// into a contact kept on this device from this account (see
+/// [`note_kept_contacts`]), or else into a new entry. Returns whether an
+/// entry changed.
 pub fn put_card(
     conn: &Connection,
     account_id: i64,
@@ -292,57 +410,22 @@ pub fn put_card(
     books: &[String],
     converted: std::result::Result<&Card, &str>,
 ) -> Result<bool> {
-    let existing = conn
-        .query_row(
-            "SELECT c.entry_id, e.document FROM jmap_cards c
-             LEFT JOIN contact_entries e ON e.id = c.entry_id
-             WHERE c.account_id = ?1 AND c.remote_id = ?2",
-            params![account_id, remote_id],
-            |row| {
-                Ok((
-                    row.get::<_, Option<i64>>(0)?,
-                    row.get::<_, Option<String>>(1)?,
-                ))
-            },
-        )
-        .optional()?;
-    let (entry, changed, error) = match converted {
-        Err(error) => (existing.and_then(|(entry, _)| entry), false, Some(error)),
-        Ok(converted) => {
-            let target = match existing {
-                Some((Some(entry), document)) => Some((entry, document)),
-                _ => kept(conn, account_id, converted)?.map(|entry| (entry, None)),
-            };
-            let (entry, changed) = match target {
-                Some((entry, Some(document)))
-                    if vcard::equivalent(&document, converted.document()) =>
-                {
-                    (entry, false)
-                }
-                Some((entry, Some(_))) => {
-                    (contact_entries::store(conn, Some(entry), converted)?, true)
-                }
-                // A kept contact holds the card already.
-                Some((entry, None)) => (entry, true),
-                None => (contact_entries::store(conn, None, converted)?, true),
-            };
-            conn.execute(
-                "UPDATE contact_entries SET detached_unsynced = 0, detached_from = NULL
-                 WHERE id = ?1",
-                [entry],
-            )?;
-            (Some(entry), changed, None)
+    let (card_id, changed) = match Stored::find(conn, account_id, remote_id)? {
+        Some(stored) if stored.entry.is_some() && stored.dirty => {
+            (stored.id, put_over_change(conn, &stored, card, converted)?)
         }
+        Some(stored) if stored.entry.is_some() => {
+            (stored.id, put_over(conn, &stored, card, converted)?)
+        }
+        stored => put_new(
+            conn,
+            account_id,
+            remote_id,
+            stored.map(|stored| stored.id),
+            card,
+            converted,
+        )?,
     };
-    let card_id: i64 = conn.query_row(
-        "INSERT INTO jmap_cards (account_id, remote_id, entry_id, card, last_error)
-         VALUES (?1, ?2, ?3, ?4, ?5)
-         ON CONFLICT (account_id, remote_id) DO UPDATE SET entry_id = excluded.entry_id,
-           card = excluded.card, last_error = excluded.last_error
-         RETURNING id",
-        params![account_id, remote_id, entry, card, error],
-        |row| row.get(0),
-    )?;
     conn.execute("DELETE FROM jmap_card_books WHERE card_id = ?1", [card_id])?;
     for book in books {
         conn.execute(
@@ -354,42 +437,273 @@ pub fn put_card(
     Ok(changed)
 }
 
-/// A contact kept on this device from the account (see
-/// [`note_kept_contacts`]) that has the card's UID and document and shows
-/// no other card.
-fn kept(conn: &Connection, account_id: i64, card: &Card) -> Result<Option<i64>> {
-    let Some(uid) = vcard::uid(card.document()) else {
-        return Ok(None);
+/// Shows the server's version of a card whose entry has no change waiting.
+fn put_over(
+    conn: &Connection,
+    stored: &Stored,
+    card: &str,
+    converted: std::result::Result<&Card, &str>,
+) -> Result<bool> {
+    let converted = match converted {
+        Ok(converted) => converted,
+        Err(error) => {
+            conn.execute(
+                "UPDATE jmap_cards SET card = ?2, last_error = ?3 WHERE id = ?1",
+                params![stored.id, card, error],
+            )?;
+            return Ok(false);
+        }
     };
-    let found = conn
+    let changed = !stored
+        .document
+        .as_deref()
+        .is_some_and(|document| vcard::equivalent(document, converted.document()));
+    if changed {
+        contact_entries::store(conn, stored.entry, converted)?;
+    }
+    conn.execute(
+        "UPDATE jmap_cards SET card = ?2, last_error = NULL WHERE id = ?1",
+        params![stored.id, card],
+    )?;
+    Ok(changed)
+}
+
+/// Shows the server's version of a card whose entry has a change waiting.
+fn put_over_change(
+    conn: &Connection,
+    stored: &Stored,
+    card: &str,
+    converted: std::result::Result<&Card, &str>,
+) -> Result<bool> {
+    let converted = match converted {
+        Ok(converted) => converted,
+        // The change waits for a version it can go to.
+        Err(error) => {
+            conn.execute(
+                "UPDATE jmap_cards SET last_error = ?2 WHERE id = ?1",
+                params![stored.id, error],
+            )?;
+            return Ok(false);
+        }
+    };
+    let known = |version: &Option<String>| {
+        version
+            .as_deref()
+            .is_some_and(|known| same_json(known, card))
+    };
+    if known(&stored.conflict_card) {
+        conn.execute(
+            "UPDATE jmap_cards SET last_error = NULL WHERE id = ?1",
+            [stored.id],
+        )?;
+        return Ok(false);
+    }
+    if stored.conflict_card.is_none() && known(&stored.card) {
+        // The server still has the version the change goes to, so a card
+        // that seemed gone is back.
+        conn.execute(
+            "UPDATE jmap_cards SET conflict_deleted = 0, last_error = NULL WHERE id = ?1",
+            [stored.id],
+        )?;
+        if stored.conflict_deleted {
+            bump_entry_revision(conn, stored.entry)?;
+        }
+        return Ok(stored.conflict_deleted);
+    }
+    let in_conflict = stored.conflict_card.is_some() || stored.conflict_deleted;
+    let merged = match (&stored.card, &stored.document) {
+        (Some(base), Some(document)) if !in_conflict && !stored.deleted => {
+            serde_json::from_str(base)
+                .ok()
+                .and_then(|base| changes::rebase(&base, converted.document(), document).ok())
+                .flatten()
+                .and_then(|merged| Card::parse(merged).ok())
+        }
+        _ => None,
+    };
+    match merged {
+        Some(merged) => {
+            contact_entries::store(conn, stored.entry, &merged)?;
+            conn.execute(
+                "UPDATE jmap_cards SET card = ?2, last_error = NULL WHERE id = ?1",
+                params![stored.id, card],
+            )?;
+        }
+        None => {
+            conn.execute(
+                "UPDATE jmap_cards SET conflict_card = ?2, conflict_document = ?3,
+                   conflict_deleted = 0, last_error = NULL
+                 WHERE id = ?1",
+                params![stored.id, card, converted.document()],
+            )?;
+            bump_entry_revision(conn, stored.entry)?;
+        }
+    }
+    Ok(true)
+}
+
+/// Shows a card no entry shows, as `row` when it has one already.
+fn put_new(
+    conn: &Connection,
+    account_id: i64,
+    remote_id: &str,
+    row: Option<i64>,
+    card: &str,
+    converted: std::result::Result<&Card, &str>,
+) -> Result<(i64, bool)> {
+    let insert = |entry: Option<i64>, error: Option<&str>| -> Result<i64> {
+        Ok(conn.query_row(
+            "INSERT INTO jmap_cards (account_id, remote_id, entry_id, card, last_error)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (account_id, remote_id) DO UPDATE SET entry_id = excluded.entry_id,
+               card = excluded.card, last_error = excluded.last_error
+             RETURNING id",
+            params![account_id, remote_id, entry, card, error],
+            |row| row.get(0),
+        )?)
+    };
+    let converted = match converted {
+        Ok(converted) => converted,
+        Err(error) => return Ok((insert(None, Some(error))?, false)),
+    };
+    if let Some(uid) = vcard::uid(converted.document()) {
+        if let Some((made, entry)) = made_here(conn, account_id, &uid)? {
+            if let Some(row) = row {
+                conn.execute("DELETE FROM jmap_cards WHERE id = ?1", [row])?;
+            }
+            return Ok((made, link(conn, made, entry, remote_id, card, converted)?));
+        }
+        if let Some(entry) = kept(conn, account_id, &uid)? {
+            let id = insert(Some(entry), None)?;
+            return Ok((id, link(conn, id, entry, remote_id, card, converted)?));
+        }
+    }
+    let entry = contact_entries::store(conn, None, converted)?;
+    Ok((insert(Some(entry), None)?, true))
+}
+
+/// A contact made on this device for the account, with this UID, that
+/// waits for the server to create its card.
+fn made_here(conn: &Connection, account_id: i64, uid: &str) -> Result<Option<(i64, i64)>> {
+    Ok(conn
         .query_row(
-            "SELECT id, document FROM contact_entries e WHERE uid = ?1
+            "SELECT c.id, c.entry_id FROM jmap_cards c JOIN contact_entries e ON e.id = c.entry_id
+             WHERE c.account_id = ?1 AND c.remote_id IS NULL AND e.uid = ?2
+             ORDER BY c.id LIMIT 1",
+            params![account_id, uid],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?)
+}
+
+/// A contact kept on this device from the account (see
+/// [`note_kept_contacts`]) with this UID that shows no other card.
+fn kept(conn: &Connection, account_id: i64, uid: &str) -> Result<Option<i64>> {
+    Ok(conn
+        .query_row(
+            "SELECT id FROM contact_entries e WHERE uid = ?1
                AND detached_from = (SELECT email FROM accounts WHERE id = ?2) COLLATE NOCASE
                AND NOT EXISTS (SELECT 1 FROM carddav_objects o WHERE o.entry_id = e.id)
                AND NOT EXISTS (SELECT 1 FROM jmap_cards c WHERE c.entry_id = e.id)
              ORDER BY id LIMIT 1",
             params![uid, account_id],
-            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+            |row| row.get(0),
         )
-        .optional()?;
-    Ok(found
-        .filter(|(_, document)| vcard::equivalent(document, card.document()))
-        .map(|(id, _)| id))
+        .optional()?)
 }
 
-/// Removes a card the server no longer has, or that no address book the
-/// user subscribed to holds, with its entry. Returns whether it had one.
+/// Makes `entry`, a contact the card didn't show yet, show it in the row
+/// `card_id`. The server's version replaces one whose fields are the same,
+/// and otherwise waits beside it for the user to choose, as nothing tells
+/// which is newer. Returns whether the entry changed.
+fn link(
+    conn: &Connection,
+    card_id: i64,
+    entry: i64,
+    remote_id: &str,
+    card: &str,
+    converted: &Card,
+) -> Result<bool> {
+    let document: String = conn.query_row(
+        "SELECT document FROM contact_entries WHERE id = ?1",
+        [entry],
+        |row| row.get(0),
+    )?;
+    conn.execute(
+        "UPDATE contact_entries SET detached_unsynced = 0, detached_from = NULL WHERE id = ?1",
+        [entry],
+    )?;
+    let same = Card::parse(document.as_str())
+        .is_ok_and(|local| contact_entries::same_fields(local.record(), converted.record()));
+    if !same {
+        conn.execute(
+            "UPDATE jmap_cards SET remote_id = ?2, entry_id = ?3, card = ?4, dirty = 1,
+               refused = NULL, last_error = NULL, conflict_card = ?4, conflict_document = ?5,
+               conflict_deleted = 0
+             WHERE id = ?1",
+            params![card_id, remote_id, entry, card, converted.document()],
+        )?;
+        bump_entry_revision(conn, Some(entry))?;
+        return Ok(true);
+    }
+    conn.execute(
+        "UPDATE jmap_cards SET remote_id = ?2, entry_id = ?3, card = ?4, dirty = 0, deleted = 0,
+           refused = NULL, last_error = NULL, conflict_card = NULL, conflict_document = NULL,
+           conflict_deleted = 0
+         WHERE id = ?1",
+        params![card_id, remote_id, entry, card],
+    )?;
+    if vcard::equivalent(&document, converted.document()) {
+        return Ok(false);
+    }
+    contact_entries::store(conn, Some(entry), converted)?;
+    Ok(true)
+}
+
+/// Whether two JSON texts hold the same value.
+fn same_json(a: &str, b: &str) -> bool {
+    a == b
+        || serde_json::from_str::<Value>(a)
+            .ok()
+            .zip(serde_json::from_str::<Value>(b).ok())
+            .is_some_and(|(a, b)| a == b)
+}
+
+fn bump_entry_revision(conn: &Connection, entry: Option<i64>) -> Result<()> {
+    if let Some(entry) = entry {
+        conn.execute(
+            "UPDATE contact_entries SET revision = revision + 1 WHERE id = ?1",
+            [entry],
+        )?;
+    }
+    Ok(())
+}
+
+/// Removes a card the server no longer has, with its entry, or makes a
+/// change of it that waits to upload a conflict. Returns whether an entry
+/// changed.
 pub fn remove_card(conn: &Connection, account_id: i64, remote_id: &str) -> Result<bool> {
-    let Some((card_id, entry)) = conn
-        .query_row(
-            "SELECT id, entry_id FROM jmap_cards WHERE account_id = ?1 AND remote_id = ?2",
-            params![account_id, remote_id],
-            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?)),
-        )
-        .optional()?
-    else {
+    let Some(stored) = Stored::find(conn, account_id, remote_id)? else {
         return Ok(false);
     };
+    if stored.dirty && !stored.deleted && stored.entry.is_some() {
+        if stored.conflict_deleted {
+            return Ok(false);
+        }
+        conn.execute(
+            "UPDATE jmap_cards SET conflict_deleted = 1, conflict_card = NULL,
+               conflict_document = NULL, last_error = NULL
+             WHERE id = ?1",
+            [stored.id],
+        )?;
+        bump_entry_revision(conn, stored.entry)?;
+        return Ok(true);
+    }
+    forget_card(conn, stored.id, stored.entry)
+}
+
+/// Removes a card and its entry. Returns whether it had one.
+fn forget_card(conn: &Connection, card_id: i64, entry: Option<i64>) -> Result<bool> {
     if let Some(entry) = entry {
         conn.execute("DELETE FROM contact_entries WHERE id = ?1", [entry])?;
     }
@@ -397,10 +711,295 @@ pub fn remove_card(conn: &Connection, account_id: i64, remote_id: &str) -> Resul
     Ok(entry.is_some())
 }
 
+/// A change of a contact to upload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Upload {
+    pub id: i64,
+    /// The card's id on the server, `None` for a contact made on this
+    /// device that the server has no card of yet.
+    pub remote_id: Option<String>,
+    /// The card as the server last sent it, which the change is to.
+    pub card: Option<String>,
+    /// The vCard of the entry.
+    pub document: String,
+    pub deleted: bool,
+    pub revision: i64,
+}
+
+/// The changes of an account's contacts ready to upload, the earliest
+/// first, but none in `skipped`: at most `limit`, and as many more than
+/// one as `budget` bytes of cards hold. Conflicts, and cards whose last
+/// version couldn't be read, wait for the user or the server. A refused
+/// change goes again, as the server may take it now.
+pub fn pending_uploads(
+    conn: &Connection,
+    account_id: i64,
+    skipped: &[i64],
+    limit: usize,
+    budget: usize,
+) -> Result<Vec<Upload>> {
+    const READY: &str = "FROM jmap_cards c JOIN contact_entries e ON e.id = c.entry_id
+         JOIN jmap_contact_accounts a ON a.account_id = c.account_id
+         WHERE c.account_id = ?1 AND a.available = 1 AND c.dirty = 1
+           AND c.last_error IS NULL AND c.conflict_card IS NULL AND c.conflict_deleted = 0
+           AND (c.remote_id IS NULL OR EXISTS (
+             SELECT 1 FROM jmap_card_books l JOIN jmap_address_books b ON b.id = l.book_id
+             WHERE l.card_id = c.id AND b.may_write = 1))
+           AND c.id NOT IN (SELECT value FROM json_each(?2))";
+    let skipped = serde_json::to_string(skipped)?;
+    let sizes = conn
+        .prepare(&format!(
+            "SELECT c.id, length(e.document) + COALESCE(length(c.card), 0) {READY}
+             ORDER BY c.id LIMIT ?3"
+        ))?
+        .query_map(params![account_id, skipped, limit as i64], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut total: usize = 0;
+    let ids = sizes
+        .into_iter()
+        .take_while(|(_, size)| {
+            let first = total == 0;
+            total = total.saturating_add(usize::try_from(*size).unwrap_or(usize::MAX).max(1));
+            first || total <= budget
+        })
+        .map(|(id, _)| id)
+        .collect::<Vec<_>>();
+    let mut statement = conn.prepare(
+        "SELECT c.id, c.remote_id, c.card, e.document, c.deleted, c.revision
+         FROM jmap_cards c JOIN contact_entries e ON e.id = c.entry_id
+         WHERE c.id IN (SELECT value FROM json_each(?1)) ORDER BY c.id",
+    )?;
+    Ok(statement
+        .query_map([serde_json::to_string(&ids)?], |row| {
+            Ok(Upload {
+                id: row.get(0)?,
+                remote_id: row.get(1)?,
+                card: row.get(2)?,
+                document: row.get(3)?,
+                deleted: row.get(4)?,
+                revision: row.get(5)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// The address book that is to hold the card of a new contact: the one it
+/// was made for while the user subscribes to it and may add to it, or else
+/// the account's default such one, which it then goes to. `None` when the
+/// account has none.
+pub fn creation_book(conn: &Connection, account_id: i64, card_id: i64) -> Result<Option<String>> {
+    let Some((book, remote_id)) = conn
+        .query_row(
+            "SELECT b.id, b.remote_id FROM jmap_address_books b
+             LEFT JOIN jmap_card_books l ON l.book_id = b.id AND l.card_id = ?2
+             WHERE b.account_id = ?1 AND b.is_subscribed = 1 AND b.may_write = 1
+             ORDER BY l.card_id IS NULL, b.is_default DESC, b.sort_order, b.id LIMIT 1",
+            params![account_id, card_id],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+        )
+        .optional()?
+    else {
+        return Ok(None);
+    };
+    conn.execute(
+        "DELETE FROM jmap_card_books WHERE card_id = ?1 AND book_id <> ?2",
+        params![card_id, book],
+    )?;
+    conn.execute(
+        "INSERT OR IGNORE INTO jmap_card_books (card_id, book_id) VALUES (?1, ?2)",
+        params![card_id, book],
+    )?;
+    Ok(Some(remote_id))
+}
+
+/// Whether the server names the one address book of each card in
+/// `addressBookId`, as Cyrus 3.12 does, which RFC 9610 replaced with
+/// `addressBookIds`.
+pub fn names_one_book(conn: &Connection, account_id: i64) -> Result<bool> {
+    // A server names them one way only.
+    Ok(conn
+        .query_row(
+            "SELECT card ->> '$.addressBookId' IS NOT NULL FROM jmap_cards
+             WHERE account_id = ?1 AND card IS NOT NULL LIMIT 1",
+            [account_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or(false))
+}
+
+/// Whether the card is of a contact made on this device that the server
+/// has no card of yet.
+pub fn is_new(conn: &Connection, account_id: i64, card_id: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM jmap_cards
+           WHERE id = ?1 AND account_id = ?2 AND remote_id IS NULL)",
+        params![card_id, account_id],
+        |row| row.get(0),
+    )?)
+}
+
+/// Records that the server took a change: created the card of a new
+/// contact as `remote_id`, or updated it, which is now `card`. A change
+/// made since `revision` still waits.
+pub fn uploaded(
+    conn: &Connection,
+    card_id: i64,
+    revision: i64,
+    remote_id: &str,
+    card: &str,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE jmap_cards SET remote_id = ?2, card = ?3, refused = NULL,
+           dirty = CASE WHEN revision = ?4 THEN 0 ELSE 1 END
+         WHERE id = ?1",
+        params![card_id, remote_id, card, revision],
+    )?;
+    Ok(())
+}
+
+/// Forgets a card the server destroyed as asked, with its entry.
+pub fn destroyed(conn: &Connection, card_id: i64) -> Result<()> {
+    conn.execute(
+        "DELETE FROM contact_entries WHERE id = (SELECT entry_id FROM jmap_cards WHERE id = ?1)",
+        [card_id],
+    )?;
+    conn.execute("DELETE FROM jmap_cards WHERE id = ?1", [card_id])?;
+    Ok(())
+}
+
+/// Records why the server refused a change, which goes again next time.
+/// Returns whether that changed.
+pub fn refused(conn: &Connection, card_id: i64, reason: &str) -> Result<bool> {
+    Ok(conn.execute(
+        "UPDATE jmap_cards SET refused = ?2 WHERE id = ?1 AND refused IS NOT ?2",
+        params![card_id, reason],
+    )? > 0)
+}
+
+/// Queues a contact made on this device for upload to the account's
+/// default address book among those the user subscribed to and may add
+/// to. Returns false when the account has none.
+pub fn attach_new_contact(conn: &Connection, account_id: i64, entry_id: i64) -> Result<bool> {
+    if conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM jmap_cards WHERE entry_id = ?1)",
+        [entry_id],
+        |row| row.get::<_, bool>(0),
+    )? {
+        return Ok(true);
+    }
+    let Some(book) = conn
+        .query_row(
+            "SELECT b.id FROM jmap_address_books b
+             JOIN jmap_contact_accounts a ON a.account_id = b.account_id
+             WHERE b.account_id = ?1 AND a.available = 1 AND b.is_subscribed = 1
+               AND b.may_write = 1
+             ORDER BY b.is_default DESC, b.sort_order, b.id LIMIT 1",
+            [account_id],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()?
+    else {
+        return Ok(false);
+    };
+    let card: i64 = conn.query_row(
+        "INSERT INTO jmap_cards (account_id, entry_id, dirty, revision) VALUES (?1, ?2, 1, 1)
+         RETURNING id",
+        params![account_id, entry_id],
+        |row| row.get(0),
+    )?;
+    conn.execute(
+        "INSERT INTO jmap_card_books (card_id, book_id) VALUES (?1, ?2)",
+        params![card, book],
+    )?;
+    bump_entry_revision(conn, Some(entry_id))?;
+    Ok(true)
+}
+
+/// Keeps one version of a contact whose change conflicts with the server's
+/// version. Keeping this device's uploads it over the server's next time,
+/// as a new card when the server deleted it. Returns false when no JMAP
+/// card shows the entry.
+pub fn resolve_conflict(
+    conn: &Connection,
+    entry: i64,
+    revision: i64,
+    keep_local: bool,
+) -> Result<bool> {
+    let Some((card_id, actual, server, document, server_deleted, writable)) = conn
+        .query_row(
+            "SELECT c.id, e.revision, c.conflict_card, c.conflict_document, c.conflict_deleted,
+                    a.available = 1 AND (c.conflict_deleted = 1 OR EXISTS (
+                      SELECT 1 FROM jmap_card_books l
+                      JOIN jmap_address_books b ON b.id = l.book_id
+                      WHERE l.card_id = c.id AND b.may_write = 1))
+             FROM jmap_cards c JOIN contact_entries e ON e.id = c.entry_id
+             JOIN jmap_contact_accounts a ON a.account_id = c.account_id
+             WHERE c.entry_id = ?1",
+            [entry],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, bool>(4)?,
+                    row.get::<_, bool>(5)?,
+                ))
+            },
+        )
+        .optional()?
+    else {
+        return Ok(false);
+    };
+    if actual != revision {
+        return Err(CoreError::Other(
+            "Contact changed; reopen the conflict".into(),
+        ));
+    }
+    if server.is_none() && !server_deleted {
+        return Err(CoreError::Other(
+            "Conflict has already been resolved".into(),
+        ));
+    }
+    if keep_local {
+        if !writable {
+            return Err(CoreError::Other(
+                "This address book is read-only or unavailable".into(),
+            ));
+        }
+        conn.execute(
+            "UPDATE jmap_cards SET
+               remote_id = CASE WHEN conflict_deleted = 1 THEN NULL ELSE remote_id END,
+               card = CASE WHEN conflict_deleted = 1 THEN NULL ELSE conflict_card END,
+               conflict_card = NULL, conflict_document = NULL, conflict_deleted = 0,
+               dirty = 1, revision = revision + 1, refused = NULL, last_error = NULL
+             WHERE id = ?1",
+            [card_id],
+        )?;
+        bump_entry_revision(conn, Some(entry))?;
+        return Ok(true);
+    }
+    let Some(document) = document else {
+        forget_card(conn, card_id, Some(entry))?;
+        return Ok(true);
+    };
+    contact_entries::store(conn, Some(entry), &Card::parse(document)?)?;
+    conn.execute(
+        "UPDATE jmap_cards SET card = conflict_card, conflict_card = NULL,
+           conflict_document = NULL, dirty = 0, deleted = 0, refused = NULL, last_error = NULL
+         WHERE id = ?1",
+        [card_id],
+    )?;
+    Ok(true)
+}
+
 /// Keeps the contacts of the account's cards on this device as local
 /// contacts, as removing the account does, when the account moves to
 /// another JMAP server or account, whose cards are other cards. One of
-/// those with a kept contact's UID and document links it again.
+/// those with a kept contact's UID links it again.
 pub fn keep_contacts(conn: &Connection, account_id: i64) -> Result<()> {
     note_kept_contacts(conn, account_id)?;
     conn.execute(
@@ -412,8 +1011,10 @@ pub fn keep_contacts(conn: &Connection, account_id: i64) -> Result<()> {
 
 /// Notes on the contacts of an account's JMAP cards, which stay on this
 /// device when the account goes, the account they were kept from, as
-/// `repo::carddav::note_kept_contacts` does for CardDAV cards.
+/// `repo::carddav::note_kept_contacts` does for CardDAV cards. Those whose
+/// deletion never reached the server go.
 pub(super) fn note_kept_contacts(conn: &Connection, account_id: i64) -> Result<()> {
+    keep_unsynced(conn, account_id)?;
     conn.execute(
         "UPDATE contact_entries SET detached_from = (SELECT email FROM accounts WHERE id = ?1)
          WHERE id IN (SELECT entry_id FROM jmap_cards WHERE account_id = ?1)",
@@ -473,7 +1074,7 @@ mod tests {
     }
 
     #[test]
-    fn cards_show_as_read_only_entries_of_their_account() {
+    fn cards_show_as_entries_of_their_account() {
         let conn = testutil::conn();
         testutil::seed_account(&conn);
         add_account(&conn, 2, "other@test.dev");
@@ -520,7 +1121,7 @@ mod tests {
             record.details.source.as_deref(),
             Some("Personal, Work · me@test.dev")
         );
-        assert!(record.details.read_only);
+        assert!(!record.details.read_only);
         assert_eq!(record.details.sync, ContactSync::Synced);
         let accounts = conn
             .prepare("SELECT account_id FROM directory_accounts WHERE contact_id = ?1")
@@ -530,6 +1131,25 @@ mod tests {
             .collect::<rusqlite::Result<Vec<_>>>()
             .unwrap();
         assert_eq!(accounts, [1]);
+        // In address books the user may not change, it is read-only.
+        let read_only = |book: Book| Book {
+            may_write: false,
+            ..book
+        };
+        put_books(
+            &conn,
+            1,
+            &[
+                read_only(book("personal", "Personal", true)),
+                read_only(Book {
+                    sort_order: 1,
+                    ..book("work", "Work", true)
+                }),
+            ],
+        )
+        .unwrap();
+        let record = contacts::get_record(&conn, id).unwrap().unwrap();
+        assert!(record.details.read_only);
         // A card that no longer converts keeps its entry's last good version.
         assert!(
             !put_card(
@@ -550,6 +1170,324 @@ mod tests {
         assert!(!remove_card(&conn, 1, "c1").unwrap());
     }
 
+    fn pending(conn: &Connection) -> Vec<Upload> {
+        pending_uploads(conn, 1, &[], 100, 1 << 20).unwrap()
+    }
+
+    fn rename(conn: &Connection, id: i64, name: &str) {
+        let mut record = contacts::get_record(conn, id).unwrap().unwrap();
+        record.name = name.into();
+        contact_entries::save(conn, &record).unwrap();
+    }
+
+    fn state(conn: &Connection, id: i64) -> (String, ContactSync) {
+        let record = contacts::get_record(conn, id).unwrap().unwrap();
+        (record.name, record.details.sync)
+    }
+
+    #[test]
+    fn changes_wait_until_the_server_takes_them() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        open(&conn, 1, "remote").unwrap();
+        put_books(&conn, 1, &[book("personal", "Personal", true)]).unwrap();
+        let synced = |name: &str| r#"{"id":"c1"}"#.replace("c1", name);
+        put_card(
+            &conn,
+            1,
+            "c1",
+            &synced("c1"),
+            &books(&["personal"]),
+            Ok(&card("ada", "Ada")),
+        )
+        .unwrap();
+        let id = entry(&conn, 1, "c1").unwrap();
+        assert!(pending(&conn).is_empty());
+        rename(&conn, id, "Ada Lovelace");
+        assert_eq!(state(&conn, id).1, ContactSync::Pending);
+        let [upload] = &pending(&conn)[..] else {
+            panic!("one change waits");
+        };
+        assert_eq!(
+            (upload.remote_id.as_deref(), upload.deleted),
+            (Some("c1"), false)
+        );
+        assert_eq!(vcard::parse(&upload.document).unwrap().name, "Ada Lovelace");
+        // An edit made while the first went up waits for the next upload.
+        rename(&conn, id, "Countess");
+        uploaded(&conn, upload.id, upload.revision, "c1", &synced("c1")).unwrap();
+        let [again] = &pending(&conn)[..] else {
+            panic!("the later edit waits");
+        };
+        // The server refused it: that shows, and it goes again.
+        assert!(refused(&conn, again.id, "too large").unwrap());
+        assert!(!refused(&conn, again.id, "too large").unwrap());
+        let record = contacts::get_record(&conn, id).unwrap().unwrap();
+        assert_eq!(record.details.sync, ContactSync::Failed("too large".into()));
+        assert!(!record.details.read_only);
+        let [again] = &pending(&conn)[..] else {
+            panic!("a refused change goes again");
+        };
+        uploaded(&conn, again.id, again.revision, "c1", &synced("c1")).unwrap();
+        assert!(pending(&conn).is_empty());
+        assert_eq!(state(&conn, id), ("Countess".into(), ContactSync::Synced));
+        // Uploads that wouldn't fit in a request wait for the next.
+        put_card(
+            &conn,
+            1,
+            "c2",
+            &synced("c2"),
+            &books(&["personal"]),
+            Ok(&card("bob", "Bob")),
+        )
+        .unwrap();
+        let bob = entry(&conn, 1, "c2").unwrap();
+        rename(&conn, id, "Ada");
+        rename(&conn, bob, "Robert");
+        assert_eq!(pending(&conn).len(), 2);
+        let first = pending_uploads(&conn, 1, &[], 100, 1).unwrap();
+        assert_eq!(first.len(), 1);
+        assert_eq!(pending_uploads(&conn, 1, &[], 1, 1 << 20).unwrap().len(), 1);
+        let rest = pending_uploads(&conn, 1, &[first[0].id], 100, 1 << 20).unwrap();
+        assert_eq!(rest.len(), 1);
+        assert_ne!(rest[0].id, first[0].id);
+        // A deletion hides the contact until the server destroys the card.
+        let revision = contacts::get_record(&conn, id)
+            .unwrap()
+            .unwrap()
+            .details
+            .revision;
+        contact_entries::delete(&conn, id, revision).unwrap();
+        let listed: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM contact_directory WHERE id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(listed, 0);
+        let deletion = pending(&conn)
+            .into_iter()
+            .find(|upload| upload.deleted)
+            .unwrap();
+        destroyed(&conn, deletion.id).unwrap();
+        assert!(contacts::get_record(&conn, id).unwrap().is_none());
+        assert_eq!(
+            card_ids(&conn, 1).unwrap(),
+            HashSet::from(["c2".to_owned()])
+        );
+    }
+
+    #[test]
+    fn new_contacts_go_to_an_address_book_the_user_may_add_to() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        open(&conn, 1, "remote").unwrap();
+        put_books(
+            &conn,
+            1,
+            &[Book {
+                is_default: true,
+                may_write: false,
+                ..book("shared", "Shared", true)
+            }],
+        )
+        .unwrap();
+        let ada = contact_entries::store(&conn, None, &card("ada", "Ada")).unwrap();
+        assert!(!attach_new_contact(&conn, 1, ada).unwrap());
+        put_books(
+            &conn,
+            1,
+            &[
+                Book {
+                    sort_order: 1,
+                    ..book("personal", "Personal", true)
+                },
+                Book {
+                    sort_order: 2,
+                    ..book("hidden", "Hidden", false)
+                },
+            ],
+        )
+        .unwrap();
+        assert!(attach_new_contact(&conn, 1, ada).unwrap());
+        assert!(attach_new_contact(&conn, 1, ada).unwrap());
+        let record = contacts::get_record(&conn, ada).unwrap().unwrap();
+        assert!(!record.details.read_only);
+        assert_eq!(record.details.sync, ContactSync::Pending);
+        let [upload] = &pending(&conn)[..] else {
+            panic!("the new contact waits");
+        };
+        assert_eq!(
+            (upload.remote_id.as_deref(), upload.card.as_deref()),
+            (None, None)
+        );
+        assert!(is_new(&conn, 1, upload.id).unwrap());
+        assert_eq!(
+            creation_book(&conn, 1, upload.id).unwrap().as_deref(),
+            Some("personal")
+        );
+        // Unsubscribed, it goes to another the user may add to.
+        put_books(&conn, 1, &[book("personal", "Personal", false)]).unwrap();
+        put_books(&conn, 1, &[book("hidden", "Hidden", true)]).unwrap();
+        assert_eq!(
+            creation_book(&conn, 1, upload.id).unwrap().as_deref(),
+            Some("hidden")
+        );
+        // Deleted before it went up, it just goes.
+        let bob = contact_entries::store(&conn, None, &card("bob", "Bob")).unwrap();
+        assert!(attach_new_contact(&conn, 1, bob).unwrap());
+        let revision = contacts::get_record(&conn, bob)
+            .unwrap()
+            .unwrap()
+            .details
+            .revision;
+        contact_entries::delete(&conn, bob, revision).unwrap();
+        assert!(contacts::get_record(&conn, bob).unwrap().is_none());
+        assert_eq!(pending(&conn).len(), 1);
+        // Created, it shows the server's card.
+        uploaded(&conn, upload.id, upload.revision, "c1", r#"{"id":"c1"}"#).unwrap();
+        assert_eq!(entry(&conn, 1, "c1"), Some(ada));
+        assert!(!is_new(&conn, 1, upload.id).unwrap());
+        assert_eq!(state(&conn, ada), ("Ada".into(), ContactSync::Synced));
+        // A card the server has already with a new contact's UID shows in
+        // it, as when the answer to its creation got lost.
+        let cyd = contact_entries::store(&conn, None, &card("cyd", "Cyd")).unwrap();
+        assert!(attach_new_contact(&conn, 1, cyd).unwrap());
+        assert!(
+            !put_card(
+                &conn,
+                1,
+                "c3",
+                "{}",
+                &books(&["hidden"]),
+                Ok(&card("cyd", "Cyd"))
+            )
+            .unwrap()
+        );
+        assert_eq!(entry(&conn, 1, "c3"), Some(cyd));
+        assert_eq!(state(&conn, cyd), ("Cyd".into(), ContactSync::Synced));
+        assert!(pending(&conn).is_empty());
+    }
+
+    #[test]
+    fn conflicts_wait_for_the_user_to_choose() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        open(&conn, 1, "remote").unwrap();
+        put_books(&conn, 1, &[book("personal", "Personal", true)]).unwrap();
+        let put = |conn: &Connection, json: &str, name: &str| {
+            put_card(
+                conn,
+                1,
+                "c1",
+                json,
+                &books(&["personal"]),
+                Ok(&card("ada", name)),
+            )
+            .unwrap()
+        };
+        put(&conn, r#"{"v":1}"#, "Ada");
+        let id = entry(&conn, 1, "c1").unwrap();
+        rename(&conn, id, "Ada Lovelace");
+        // The server's version again changes nothing.
+        assert!(!put(&conn, r#"{"v":1}"#, "Ada"));
+        assert_eq!(state(&conn, id).1, ContactSync::Pending);
+        // A version the change can't go to waits beside it.
+        assert!(put(&conn, r#"{"v":2}"#, "Countess"));
+        assert!(!put(&conn, r#"{"v":2}"#, "Countess"));
+        assert_eq!(
+            state(&conn, id),
+            ("Ada Lovelace".into(), ContactSync::Conflict)
+        );
+        assert!(pending(&conn).is_empty());
+        let revision = contacts::get_record(&conn, id)
+            .unwrap()
+            .unwrap()
+            .details
+            .revision;
+        assert!(resolve_conflict(&conn, id, revision - 1, false).is_err());
+        assert!(resolve_conflict(&conn, id, revision, false).unwrap());
+        assert_eq!(state(&conn, id), ("Countess".into(), ContactSync::Synced));
+        assert!(pending(&conn).is_empty());
+        let revision = contacts::get_record(&conn, id)
+            .unwrap()
+            .unwrap()
+            .details
+            .revision;
+        assert!(resolve_conflict(&conn, id, revision, false).is_err());
+        // Deleted on the server, an edit waits for the user too, and kept,
+        // it goes up as a new card.
+        rename(&conn, id, "Ada");
+        assert!(remove_card(&conn, 1, "c1").unwrap());
+        assert!(!remove_card(&conn, 1, "c1").unwrap());
+        assert_eq!(state(&conn, id), ("Ada".into(), ContactSync::Conflict));
+        let revision = contacts::get_record(&conn, id)
+            .unwrap()
+            .unwrap()
+            .details
+            .revision;
+        assert!(resolve_conflict(&conn, id, revision, true).unwrap());
+        let [upload] = &pending(&conn)[..] else {
+            panic!("the kept contact goes up again");
+        };
+        assert_eq!(
+            (upload.remote_id.as_deref(), upload.card.as_deref()),
+            (None, None)
+        );
+        assert_eq!(state(&conn, id), ("Ada".into(), ContactSync::Pending));
+        // Deleted on both sides, it goes.
+        uploaded(&conn, upload.id, upload.revision, "c2", "{}").unwrap();
+        let revision = contacts::get_record(&conn, id)
+            .unwrap()
+            .unwrap()
+            .details
+            .revision;
+        contact_entries::delete(&conn, id, revision).unwrap();
+        assert!(remove_card(&conn, 1, "c2").unwrap());
+        assert!(contacts::get_record(&conn, id).unwrap().is_none());
+        assert!(pending(&conn).is_empty());
+        // A contact no JMAP card shows is left to CardDAV.
+        let local = contact_entries::store(&conn, None, &card("bob", "Bob")).unwrap();
+        assert!(!resolve_conflict(&conn, local, 1, true).unwrap());
+    }
+
+    #[test]
+    fn changes_that_never_uploaded_stay_when_another_sync_takes_over() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        open(&conn, 1, "remote").unwrap();
+        put_books(&conn, 1, &[book("personal", "Personal", true)]).unwrap();
+        for (remote_id, uid) in [("c1", "ada"), ("c2", "bob"), ("c3", "cyd")] {
+            put_card(
+                &conn,
+                1,
+                remote_id,
+                "{}",
+                &books(&["personal"]),
+                Ok(&card(uid, uid)),
+            )
+            .unwrap();
+        }
+        let [ada, bob, cyd] = ["c1", "c2", "c3"].map(|id| entry(&conn, 1, id).unwrap());
+        rename(&conn, bob, "Bob");
+        let revision = contacts::get_record(&conn, cyd)
+            .unwrap()
+            .unwrap()
+            .details
+            .revision;
+        contact_entries::delete(&conn, cyd, revision).unwrap();
+        let dee = contact_entries::store(&conn, None, &card("dee", "Dee")).unwrap();
+        assert!(attach_new_contact(&conn, 1, dee).unwrap());
+        assert!(forget(&conn, 1).unwrap());
+        assert!(contacts::get_record(&conn, ada).unwrap().is_none());
+        assert!(contacts::get_record(&conn, cyd).unwrap().is_none());
+        for kept in [bob, dee] {
+            let record = contacts::get_record(&conn, kept).unwrap().unwrap();
+            assert_eq!(record.details.sync, ContactSync::Detached);
+        }
+    }
+
     #[test]
     fn a_contact_kept_from_a_removed_account_shows_its_card_again() {
         let conn = testutil::conn();
@@ -559,13 +1497,31 @@ mod tests {
         let (ada, bob) = (card("ada", "Ada"), card("bob", "Bob"));
         put_card(&conn, 1, "c1", "{}", &books(&["personal"]), Ok(&ada)).unwrap();
         put_card(&conn, 1, "c2", "{}", &books(&["personal"]), Ok(&bob)).unwrap();
-        let (kept_ada, kept_bob) = (
+        put_card(
+            &conn,
+            1,
+            "c3",
+            "{}",
+            &books(&["personal"]),
+            Ok(&card("cyd", "Cyd")),
+        )
+        .unwrap();
+        let (kept_ada, kept_bob, cyd) = (
             entry(&conn, 1, "c1").unwrap(),
             entry(&conn, 1, "c2").unwrap(),
+            entry(&conn, 1, "c3").unwrap(),
         );
+        // A deletion that never reached the server goes with the account.
+        let revision = contacts::get_record(&conn, cyd)
+            .unwrap()
+            .unwrap()
+            .details
+            .revision;
+        contact_entries::delete(&conn, cyd, revision).unwrap();
         accounts::delete(&conn, 1).unwrap();
         let record = contacts::get_record(&conn, kept_ada).unwrap().unwrap();
         assert_eq!(record.details.sync, ContactSync::Local);
+        assert!(contacts::get_record(&conn, cyd).unwrap().is_none());
         // Changed on this device while the account was gone.
         contact_entries::store(&conn, Some(kept_bob), &card("bob", "Robert")).unwrap();
         // The account comes back under another id.
@@ -575,11 +1531,14 @@ mod tests {
         put_card(&conn, 3, "c1", "{}", &books(&["personal"]), Ok(&ada)).unwrap();
         put_card(&conn, 3, "c2", "{}", &books(&["personal"]), Ok(&bob)).unwrap();
         assert_eq!(entry(&conn, 3, "c1"), Some(kept_ada));
-        assert_ne!(entry(&conn, 3, "c2"), Some(kept_bob));
+        let record = contacts::get_record(&conn, kept_ada).unwrap().unwrap();
+        assert_eq!(record.details.sync, ContactSync::Synced);
+        // One changed meanwhile waits beside the card for the user to choose.
+        assert_eq!(entry(&conn, 3, "c2"), Some(kept_bob));
         let record = contacts::get_record(&conn, kept_bob).unwrap().unwrap();
         assert_eq!(
             (record.name.as_str(), record.details.sync),
-            ("Robert", ContactSync::Local)
+            ("Robert", ContactSync::Conflict)
         );
     }
 
