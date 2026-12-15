@@ -1628,6 +1628,7 @@ export component AppWindow inherits Window {
             root.carddav_manage_existing = false;
             SharedMailboxes.account-id = -1;
             root.settings-add-shared-account = -1;
+            root.oauth_setup_open = false;
         }
     }
     // Settings appeared, whichever way it was opened.
@@ -2122,6 +2123,15 @@ export component AppWindow inherits Window {
         root.folder-dialog-open = true;
     }
 
+    // Whether a form, picker or question is open over the Settings page, as
+    // the page reports it, and the presses of Back sent to the page to close
+    // them. A page that goes away can't take its report back, so it counts
+    // only while the page is there.
+    private property <bool> settings-overlay-report;
+    private property <bool> settings-overlay: root.has-mail && root.settings-pages-shown
+        && root.settings-overlay-report;
+    private property <int> settings-back-presses;
+
     // One step back through the app's screens: what Android's back and a
     // mouse's back button do. "" when there's nothing to go back to, and then
     // Android leaves the app. Without `navigating` it's what the window's own
@@ -2149,6 +2159,8 @@ export component AppWindow inherits Window {
         // A question or a picker over the content closes as Escape closes
         // it, and keeps back from what lies beneath it.
         if root.question-open || LinkWarning.open { return "question"; }
+        // So does one over Settings, which the page closes itself.
+        if root.settings-overlay { return "settings-overlay"; }
         if !root.compact-layout && !navigating { return ""; }
         if TabsUi.overview-open { return "tab-overview"; }
         if root.compact-layout && ComposerUi.open { return "composer"; }
@@ -2193,6 +2205,8 @@ export component AppWindow inherits Window {
             root.send_trash_cancelled();
         } else if step == "question" {
             DialogBack.presses += 1;
+        } else if step == "settings-overlay" {
+            root.settings-back-presses += 1;
         } else if step == "tab-overview" {
             TabsUi.overview-open = false;
         } else if step == "composer" {
@@ -2796,8 +2810,13 @@ export component AppWindow inherits Window {
             available-height: parent.height;
 
         SettingsDialog {
-            init => { root.settings-dialog = self.dialog-area; }
+            init => {
+                root.settings-dialog = self.dialog-area;
+                root.settings-overlay-report = self.overlay-shown;
+            }
             changed dialog-area => { root.settings-dialog = self.dialog-area; }
+            changed overlay-shown => { root.settings-overlay-report = self.overlay-shown; }
+            back-presses: root.settings-back-presses;
             compact: root.compact-layout;
             x: 0px;
             y: 0px;
