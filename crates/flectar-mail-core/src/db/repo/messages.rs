@@ -1295,6 +1295,30 @@ pub fn store_written_body(
                                                html_body = excluded.html_body",
         params![id, written.text, written.html],
     )?;
+    // A code is the reader's to enter only where the sender wrote it, not
+    // in a message the mail carries, which was sent to someone else.
+    let subject: Option<String> = conn
+        .query_row(
+            "SELECT subject FROM messages
+             WHERE id = ?1 AND is_outgoing = 0 AND is_draft = 0 AND sender_verification != ''",
+            [id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(subject) = subject {
+        conn.execute(
+            "UPDATE messages SET verification_code = ?2 WHERE id = ?1",
+            params![
+                id,
+                find_verification_code(
+                    &subject,
+                    written.text.as_deref(),
+                    written.html.as_deref(),
+                    "",
+                )
+            ],
+        )?;
+    }
     Ok(())
 }
 
@@ -3856,6 +3880,42 @@ mod tests {
         c.execute("DELETE FROM message_bodies WHERE message_id = ?1", [id])
             .unwrap();
         assert_eq!(written_body(&c, id).unwrap(), None);
+    }
+
+    /// A code in a message the mail carries was sent to someone else, so
+    /// only what the sender wrote offers one (#257).
+    #[test]
+    fn issue_257_a_code_in_a_carried_message_is_not_offered() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        conn.execute(
+            "INSERT INTO threads (id, account_id, subject_norm) VALUES (10, 1, 'fwd')",
+            [],
+        )
+        .unwrap();
+        let code = |id: i64| -> Option<String> {
+            conn.query_row(
+                "SELECT verification_code FROM messages WHERE id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        let carried = "See below.\n\nFrom: Acme\nSubject: Your Acme code\n\n\
+                       Your verification code is 482913";
+        let id = insert(&conn, &received("Fwd: Acme", "See below.", false), 10).unwrap();
+        store_body(&conn, id, Some(carried), None, None, true, Some(carried)).unwrap();
+        assert_eq!(code(id).as_deref(), Some("482913"));
+        let written = |text: &str| crate::mime::WrittenBody {
+            text: Some(text.into()),
+            html: None,
+        };
+        store_written_body(&conn, id, &written("See below.")).unwrap();
+        assert_eq!(code(id), None);
+        // One the sender wrote still counts.
+        store_body(&conn, id, Some(carried), None, None, true, Some(carried)).unwrap();
+        store_written_body(&conn, id, &written("Your verification code is 551203")).unwrap();
+        assert_eq!(code(id).as_deref(), Some("551203"));
     }
 
     #[test]
