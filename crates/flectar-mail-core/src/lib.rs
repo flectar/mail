@@ -32,6 +32,7 @@ mod http_body;
 pub mod imap;
 mod invitation_card;
 pub mod jmap;
+pub mod jscontact;
 pub mod link_safety;
 pub mod links;
 mod mail_files;
@@ -351,6 +352,42 @@ fn validate_folder_leaf(value: &str) -> Result<String> {
         ));
     }
     Ok(value.to_owned())
+}
+
+/// A JMAP address book's name, which RFC 9610 section 2 has non-empty and
+/// at most 255 bytes long in UTF-8.
+fn address_book_name(value: &str) -> Result<String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Err(CoreError::Other("address book name cannot be empty".into()));
+    }
+    if value.len() > 255 {
+        return Err(CoreError::Other("address book name is too long".into()));
+    }
+    if value.chars().any(char::is_control) {
+        return Err(CoreError::Other(
+            "address book name cannot contain control characters".into(),
+        ));
+    }
+    Ok(value.to_owned())
+}
+
+#[cfg(test)]
+mod address_book_name_tests {
+    use super::*;
+
+    /// Names are trimmed and keep to RFC 9610's limits: not empty, and at
+    /// most 255 bytes in UTF-8.
+    #[test]
+    fn address_book_names_keep_to_rfc_9610() {
+        assert_eq!(address_book_name("  Team  ").unwrap(), "Team");
+        assert!(address_book_name("   ").is_err());
+        assert!(address_book_name("a\u{7}b").is_err());
+        // 127 letters of two bytes fit, and one more doesn't.
+        let fits = "é".repeat(127);
+        assert_eq!(address_book_name(&fits).unwrap(), fits);
+        assert!(address_book_name(&"é".repeat(128)).is_err());
+    }
 }
 
 pub use crate::db::repo::notifications::{
@@ -1909,6 +1946,8 @@ impl Core {
         }
     }
 
+    /// Starts a sync of the contacts of the account, or of every account,
+    /// so that changes made on this device upload.
     async fn nudge_card(&self, account_id: Option<i64>) {
         let handles = self.card_handles.read().await;
         for handle in handles
@@ -1916,6 +1955,16 @@ impl Core {
             .filter(|handle| account_id.is_none_or(|id| id == handle.account_id))
         {
             handle.nudge();
+        }
+        // JMAP accounts sync their contacts in their mail worker.
+        for handle in self
+            .handles
+            .read()
+            .await
+            .values()
+            .filter(|handle| account_id.is_none_or(|id| id == handle.account_id))
+        {
+            let _ = handle.sync_contacts();
         }
     }
 
@@ -8997,7 +9046,9 @@ impl Core {
         self.db
             .write(move |conn| {
                 let tx = conn.transaction()?;
-                repo::carddav::resolve_conflict(&tx, id, revision, keep_local)?;
+                if !repo::jmap_contacts::resolve_conflict(&tx, id, revision, keep_local)? {
+                    repo::carddav::resolve_conflict(&tx, id, revision, keep_local)?;
+                }
                 tx.commit()?;
                 Ok(())
             })
@@ -9017,8 +9068,9 @@ impl Core {
                 let id = repo::contact_entries::save(&tx, &record)?;
                 if let [account_id] = record.account_ids[..]
                     && record.id <= 0
+                    && !repo::carddav::attach_new_contact(&tx, account_id, id)?
                 {
-                    repo::carddav::attach_new_contact(&tx, account_id, id)?;
+                    repo::jmap_contacts::attach_new_contact(&tx, account_id, id)?;
                 }
                 let saved = repo::contacts::get_record(&tx, id)?
                     .ok_or_else(|| CoreError::Other("Contact no longer exists".into()))?;
@@ -9087,8 +9139,10 @@ impl Core {
                 };
                 let add = |tx: &rusqlite::Connection, card: &carddav::vcard::Card| -> Result<()> {
                     let id = repo::contact_entries::store(tx, None, card)?;
-                    if let Some(account_id) = account_id {
-                        repo::carddav::attach_new_contact(tx, account_id, id)?;
+                    if let Some(account_id) = account_id
+                        && !repo::carddav::attach_new_contact(tx, account_id, id)?
+                    {
+                        repo::jmap_contacts::attach_new_contact(tx, account_id, id)?;
                     }
                     Ok(())
                 };
@@ -9297,6 +9351,111 @@ impl Core {
                 .await;
         self.bus.emit(CoreEvent::ContactsUpdated { account_id });
         Ok(())
+    }
+
+    /// The JMAP accounts whose servers offer contacts (RFC 9610), and
+    /// whether they sync on this device.
+    pub async fn list_jmap_contacts(&self) -> Result<Vec<JmapContacts>> {
+        self.db
+            .read(|conn| repo::jmap_contacts::offered(conn))
+            .await
+    }
+
+    /// Turns the contacts of a JMAP account's server on or off on this
+    /// device. Off, they stay as they are and changes made here wait, as
+    /// with a CardDAV connection that is off.
+    pub async fn set_jmap_contacts_enabled(&self, account_id: i64, enabled: bool) -> Result<()> {
+        let found = self
+            .db
+            .write(move |conn| repo::jmap_contacts::set_enabled(conn, account_id, enabled))
+            .await?;
+        if !found {
+            return Err(CoreError::NotFound("JMAP contacts".into()));
+        }
+        if enabled {
+            self.nudge_card(Some(account_id)).await;
+        }
+        Ok(())
+    }
+
+    /// Syncs a JMAP account's contacts over JMAP rather than CardDAV. A last
+    /// CardDAV sync uploads the changes waiting, and disconnecting keeps the
+    /// contacts on this device, where the server's cards link them again by
+    /// UID instead of showing them twice. A change that still didn't upload
+    /// waits beside the server's card for the user to choose.
+    pub async fn use_jmap_contacts(&self, account_id: i64) -> Result<()> {
+        /// How long the last CardDAV sync may take before the switch goes on
+        /// without it.
+        const LAST_CARDDAV_SYNC: std::time::Duration = std::time::Duration::from_secs(30);
+        let offered = self
+            .db
+            .read(move |conn| {
+                Ok(repo::jmap_contacts::offered(conn)?
+                    .iter()
+                    .any(|contacts| contacts.account_id == account_id))
+            })
+            .await?;
+        if !offered {
+            return Err(CoreError::NotFound("JMAP contacts".into()));
+        }
+        let card = self.card_handles.read().await.get(&account_id).cloned();
+        if let Some(card) = card {
+            let _ = tokio::time::timeout(LAST_CARDDAV_SYNC, card.sync_now()).await;
+        }
+        self.disconnect_carddav(account_id).await?;
+        self.set_jmap_contacts_enabled(account_id, true).await
+    }
+
+    /// The address books of a JMAP account's contacts, as its server has
+    /// them now, for the user to manage.
+    pub async fn jmap_address_books(&self, account_id: i64) -> Result<JmapAddressBooks> {
+        let connected = self.jmap_contacts_client(account_id).await?;
+        jmap::contacts::address_books(&connected).await
+    }
+
+    /// Makes `change` to a JMAP account's address books on its server, and
+    /// returns them as they are then. The contacts on this device follow in
+    /// a sync of the account's contacts, which this starts.
+    pub async fn change_jmap_address_books(
+        &self,
+        account_id: i64,
+        change: AddressBookChange,
+    ) -> Result<JmapAddressBooks> {
+        let change = match change {
+            AddressBookChange::Create { name } => AddressBookChange::Create {
+                name: address_book_name(&name)?,
+            },
+            AddressBookChange::Rename { id, name } => AddressBookChange::Rename {
+                id,
+                name: address_book_name(&name)?,
+            },
+            change => change,
+        };
+        let connected = self.jmap_contacts_client(account_id).await?;
+        let books = jmap::contacts::change_address_books(&connected, &change).await?;
+        self.nudge_card(Some(account_id)).await;
+        Ok(books)
+    }
+
+    /// A connection to the server of a JMAP account whose contacts sync
+    /// over JMAP on this device.
+    async fn jmap_contacts_client(&self, account_id: i64) -> Result<jmap::client::ConnectedClient> {
+        let syncs = self
+            .db
+            .read(move |conn| {
+                Ok(repo::carddav::get_config(conn, account_id)?.is_none()
+                    && repo::jmap_contacts::offered(conn)?
+                        .iter()
+                        .any(|contacts| contacts.account_id == account_id && contacts.enabled))
+            })
+            .await?;
+        if !syncs {
+            return Err(CoreError::NotFound("JMAP contacts".into()));
+        }
+        let config = self.folder_account_config(account_id).await?;
+        let secret =
+            credentials::load_async(self.credentials.clone(), account_id, Slot::Password).await?;
+        jmap::client::connect(&config, &secret).await
     }
 
     /// Google Contacts over CardDAV (#423): re-run the account's Google
@@ -11451,10 +11610,21 @@ impl Core {
     pub async fn sync_contacts_now(&self) {
         let handles: Vec<carddav::task::CardDavTaskHandle> =
             self.card_handles.read().await.values().cloned().collect();
-        futures::future::join_all(
-            handles
-                .iter()
-                .map(carddav::task::CardDavTaskHandle::sync_now),
+        // JMAP accounts sync their contacts in their mail worker.
+        let jmap: Vec<_> = self
+            .handles
+            .read()
+            .await
+            .values()
+            .filter_map(AccountHandle::sync_contacts)
+            .collect();
+        futures::future::join(
+            futures::future::join_all(
+                handles
+                    .iter()
+                    .map(carddav::task::CardDavTaskHandle::sync_now),
+            ),
+            futures::future::join_all(jmap),
         )
         .await;
     }
@@ -20271,6 +20441,19 @@ fn account_setup_is_send(core: &Core, args: AddPasswordAccountArgs) {
 fn device_folder_is_send(core: &Core) {
     fn send<T: Send>(_: T) {}
     send(core.create_device_folder(String::new()));
+}
+
+/// And it reads, switches and moves the contacts of JMAP accounts there,
+/// and manages their address books.
+#[cfg(test)]
+#[allow(dead_code)]
+fn jmap_contacts_actions_are_send(core: &Core) {
+    fn send<T: Send>(_: T) {}
+    send(core.list_jmap_contacts());
+    send(core.set_jmap_contacts_enabled(1, true));
+    send(core.use_jmap_contacts(1));
+    send(core.jmap_address_books(1));
+    send(core.change_jmap_address_books(1, AddressBookChange::MakeDefault { id: "a".into() }));
 }
 
 #[cfg(test)]
