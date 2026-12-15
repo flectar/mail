@@ -89,6 +89,7 @@ mod message_source;
 mod motion;
 mod move_picker;
 mod network;
+mod notification_claim;
 mod notifications;
 /// What Android asks of the app without its window.
 #[cfg(background_engine)]

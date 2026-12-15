@@ -216,9 +216,6 @@ fn open(row_id: i32) {
     let Some(windows) = registry() else {
         return;
     };
-    let Some(app) = windows.app.upgrade() else {
-        return;
-    };
     let (row, scope) = {
         let state = windows.state.borrow();
         let Some(row) = state.messages.iter().find(|row| row.id == row_id).cloned() else {
@@ -226,8 +223,104 @@ fn open(row_id: i32) {
         };
         (row, state.scope)
     };
-    if MailTarget::of(&row).is_none() {
+    open_row(&windows, row, None, scope);
+}
+
+/// Open the conversation of a notification, which names its message rather
+/// than a row of the list the window shows. The row comes from the mail, so
+/// the window opens the conversation even where the list doesn't show it.
+///
+/// When the conversation cannot be opened, the main window comes up instead:
+/// the user clicked a notification and must see the mail it is about, even if
+/// it is in the main window rather than a window of its own.
+pub(crate) fn open_notified(account_id: i64, thread_id: i64, message_id: Option<i64>) {
+    let Some(windows) = registry() else {
+        fall_back_to_main_window();
         return;
+    };
+    // A window that already shows the conversation comes forward instead of
+    // a second one opening on the same mail.
+    if let Some(open) = windows
+        .open
+        .borrow()
+        .iter()
+        .find(|reader| {
+            let row = reader.row.borrow();
+            row.account_id == account_id && row.thread_id == Some(thread_id)
+        })
+        .cloned()
+    {
+        bring_forward(&open.window);
+        return;
+    }
+    let Some(core) = windows.state.borrow().core.clone() else {
+        fall_back_to_main_window();
+        return;
+    };
+    let runtime = windows.runtime.clone();
+    runtime.spawn(async move {
+        let folder = StandardMailbox::Inbox.label();
+        match core.row_for_thread(account_id, thread_id, folder).await {
+            Ok(row) => {
+                let _ = slint::invoke_from_event_loop(move || {
+                    let Some(windows) = registry() else {
+                        fall_back_to_main_window();
+                        return;
+                    };
+                    let opened = open_row(
+                        &windows,
+                        row,
+                        message_id,
+                        Scope::Account {
+                            account_id,
+                            mailbox: StandardMailbox::Inbox,
+                        },
+                    );
+                    if !opened {
+                        fall_back_to_main_window();
+                    }
+                });
+            }
+            Err(error) => {
+                tracing::warn!(%error, "notifications: could not open the conversation");
+                fall_back_to_main_window();
+            }
+        }
+    });
+}
+
+/// The conversation could not be opened in a window of its own: the main
+/// window comes up instead, with the mail the notification is about.
+fn fall_back_to_main_window() {
+    crate::notification_claim::release();
+    // The window handle is not `Send`, so only the weak one crosses into the
+    // event loop.
+    let Some(app) = registry().map(|windows| windows.app.clone()) else {
+        return;
+    };
+    let _ = app.upgrade_in_event_loop(move |app| {
+        crate::window_controller::activate(&app, None);
+    });
+}
+
+/// Open `row`'s conversation in a window of its own, or bring forward the
+/// window that shows it, on the message `message_id` where the conversation
+/// holds it.
+///
+/// Returns whether the conversation is now on screen. A window that could
+/// not be made leaves the user looking at nothing, so the caller falls back
+/// to the main window.
+fn open_row(
+    windows: &Rc<Windows>,
+    row: MailMessage,
+    message_id: Option<i64>,
+    scope: Scope,
+) -> bool {
+    let Some(app) = windows.app.upgrade() else {
+        return false;
+    };
+    if MailTarget::of(&row).is_none() {
+        return false;
     }
     let open = windows
         .open
@@ -237,7 +330,7 @@ fn open(row_id: i32) {
         .cloned();
     if let Some(open) = open {
         bring_forward(&open.window);
-        return;
+        return true;
     }
     let window = match crate::window_chrome::secondary_window(ReaderWindow::new) {
         Ok(window) => window,
@@ -246,7 +339,7 @@ fn open(row_id: i32) {
                 "Could not open the conversation's window: {}",
                 error,
             ));
-            return;
+            return false;
         }
     };
     let id = windows.next_id.get() + 1;
@@ -257,7 +350,7 @@ fn open(row_id: i32) {
         .set_single_keys(app.global::<Shortcuts>().get_single_keys());
     crate::date_fields_ui::install(&window, crate::date_format::current);
     crate::date_fields_ui::set_today(&window, chrono::Local::now().date_naive());
-    let renderer = new_renderer(&windows, &window, id);
+    let renderer = new_renderer(windows, &window, id);
     let reader = Rc::new(WindowReader {
         id,
         window,
@@ -275,9 +368,9 @@ fn open(row_id: i32) {
         read_wait: Timer::default(),
     });
     windows.open.borrow_mut().push(Rc::clone(&reader));
-    connect(&windows, &app, &reader);
+    connect(windows, &app, &reader);
     // The row shows while the conversation loads, as in the main window.
-    render(&windows, &reader);
+    render(windows, &reader);
     crate::window_places::restore(crate::window_places::Kind::Reader, &reader.window);
     if let Err(error) = reader.window.show() {
         close(id);
@@ -285,11 +378,12 @@ fn open(row_id: i32) {
             "Could not open the conversation's window: {}",
             error,
         ));
-        return;
+        return false;
     }
     crate::window_places::shown(crate::window_places::Kind::Reader, &reader.window);
-    load(&windows, &reader, None);
-    mark_read(&windows, &reader);
+    load(windows, &reader, message_id);
+    mark_read(windows, &reader);
+    true
 }
 
 /// The reader's own renderer, which paints on the CPU like the composer's

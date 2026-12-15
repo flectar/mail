@@ -1304,6 +1304,7 @@ export component AppWindow inherits Window {
     callback save_sidebar_icon_style(bool);
     callback save_notification_settings(bool, bool, string);
     callback save_unread_badge(bool);
+    callback save_notification_open_in_window(bool);
     callback save_sync_interval(int);
     callback save_undo_send(int);
     callback save_compose_text_style(string, string);
@@ -1736,6 +1737,9 @@ export component AppWindow inherits Window {
     in-out property <bool> notification_sound_enabled: true;
     in-out property <bool> unread_badge_enabled: true;
     in-out property <string> notification_scope: "important";
+    // On the desktop, a click on a new-mail notification opens the
+    // conversation in a window of its own instead of the main window.
+    in-out property <bool> notification_open_in_window: false;
     in-out property <int> sync_interval_minutes: 5;
     in-out property <int> undo_send_seconds: 10;
     // The font and size new messages start in.
@@ -2850,6 +2854,7 @@ export component AppWindow inherits Window {
             notification_sound_enabled <=> root.notification_sound_enabled;
             unread_badge_enabled <=> root.unread_badge_enabled;
             notification_scope <=> root.notification_scope;
+            notification_open_in_window <=> root.notification_open_in_window;
             sync_interval_minutes <=> root.sync_interval_minutes;
             undo_send_seconds <=> root.undo_send_seconds;
             compose_font <=> root.compose_font;
@@ -2976,6 +2981,7 @@ export component AppWindow inherits Window {
                 root.save_notification_settings(enabled, sound-enabled, scope);
             }
             save_unread_badge(enabled) => { root.save_unread_badge(enabled); }
+            save_notification_open_in_window(enabled) => { root.save_notification_open_in_window(enabled); }
             save_sync_interval(minutes) => { root.save_sync_interval(minutes); }
             save_undo_send(seconds) => { root.save_undo_send(seconds); }
             save_compose_text_style(font, size) => { root.save_compose_text_style(font, size); }

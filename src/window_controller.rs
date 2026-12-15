@@ -105,9 +105,35 @@ pub(super) fn create_and_register_window_lifecycle(
         let app = app.as_weak();
         slint::Timer::single_shot(Duration::ZERO, move || {
             macos::on_reopen(move || {
-                if let Some(app) = app.upgrade() {
+                let Some(app) = app.upgrade() else {
+                    return;
+                };
+                // macOS sends a reopen with the click on a notification too,
+                // which brings the app to the front. When the user has
+                // notifications open conversations in a window of their own,
+                // the main window must stay down here. The click may come
+                // second, so the window waits a moment for it to say so.
+                if !app.get_notification_open_in_window() {
                     activate(&app, None);
+                    return;
                 }
+                let app = app.as_weak();
+                slint::Timer::single_shot(
+                    crate::notification_claim::REOPEN_WAIT,
+                    move || {
+                        let Some(app) = app.upgrade() else {
+                            return;
+                        };
+                        if !crate::notification_claim::may_raise_main_window() {
+                            return;
+                        }
+                        // Only a window that was hidden is one this reopen
+                        // raised, and only that one goes back down.
+                        let was_hidden = !app.window().is_visible();
+                        crate::notification_claim::note_raised(was_hidden);
+                        activate(&app, None);
+                    },
+                );
             });
         });
     }
@@ -295,6 +321,24 @@ fn double_click_time() -> Duration {
     #[cfg(not(target_os = "windows"))]
     {
         Duration::from_millis(500)
+    }
+}
+
+/// Put the main window back down, as it was before a reopen raised it.
+///
+/// macOS answers a click on a notification with a reopen that brings the app
+/// to the front, which raises the main window. The notification opens the
+/// conversation in a window of its own, so the main window goes back down
+/// where it was.
+///
+/// Only a window the reopen raised is put back down: the caller knows the
+/// window was hidden before, because the reopen is what made it visible. A
+/// window the user already had open stays visible.
+#[cfg(desktop)]
+pub(super) fn hide_again(app: &AppWindow) {
+    prepare_for_tray(app);
+    if let Err(error) = app.hide() {
+        eprintln!("could not hide window: {error}");
     }
 }
 

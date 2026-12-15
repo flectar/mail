@@ -1543,6 +1543,39 @@ impl CoreMailSource {
         ))
     }
 
+    /// A mail-list row for the conversation a notification names, built from
+    /// its thread: a click on a notification names the account, thread and
+    /// message, not the list row it was shown in.
+    ///
+    /// The row is the one the list shows for the conversation, so a window
+    /// opened from a notification behaves as one opened from the list. It
+    /// carries no message of its own, so it opens the whole conversation, as
+    /// a list of conversations does.
+    pub async fn row_for_thread(
+        &self,
+        account_id: i64,
+        thread_id: i64,
+        folder: &str,
+    ) -> Result<MailMessage, String> {
+        let thread = self
+            .core
+            .get_thread_outline(thread_id)
+            .await
+            .map_err(|error| error.to_string())?;
+        if thread.thread.account_id != account_id {
+            return Err(format!(
+                "thread {thread_id} is not in account {account_id}"
+            ));
+        }
+        let accounts = self
+            .core
+            .list_accounts()
+            .await
+            .map_err(|error| error.to_string())?;
+        summary_to_message(thread.thread, &accounts, folder)
+            .ok_or_else(|| "thread id is out of range".to_owned())
+    }
+
     /// Load the selected thread as independent messages. Bodies are still
     /// fetched lazily by the core and the UI expands only one message at a
     /// time, so opening a long conversation does not create a renderer per
@@ -2239,6 +2272,11 @@ impl CoreMailSource {
 
     pub async fn set_unread_badge(&self, enabled: bool) -> Result<(), String> {
         self.update_settings(move |settings| settings.unread_badge_enabled = enabled)
+            .await
+    }
+
+    pub async fn set_notification_open_in_window(&self, enabled: bool) -> Result<(), String> {
+        self.update_settings(move |settings| settings.notification_open_in_window = enabled)
             .await
     }
 

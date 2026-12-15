@@ -358,6 +358,12 @@ fn fixed_words(app: &AppWindow) -> FixedWords {
 
 /// A click on a notification: bring the window up and open what it is
 /// about. Buttons don't come here; their actions need only the stores.
+///
+/// A phone has one window, so a click always brings the app up. On the
+/// desktop a mail notification opens its conversation in a window of its
+/// own, as a conversation of the list opens when the user asks for one in a
+/// window: the main window keeps showing whatever the user was reading, and
+/// a notification about a message the list no longer shows still opens.
 fn respond(app: &AppWindow, response: Response) {
     let Some(state) = WINDOW.with(|window| window.borrow().as_ref()?.state.upgrade()) else {
         return;
@@ -368,6 +374,24 @@ fn respond(app: &AppWindow, response: Response) {
         activation_token,
     } = response;
     if act != Act::Open {
+        return;
+    }
+    #[cfg(desktop)]
+    if app.get_notification_open_in_window()
+        && route.event.is_none()
+        && let Some(thread_id) = route.thread_id
+    {
+        // macOS brings the app to the front with this click, and answers
+        // with a reopen that would raise the main window beside the window
+        // this opens. The claim keeps the main window down.
+        crate::notification_claim::claim();
+        // The reopen may have arrived first and already raised the main
+        // window; it goes back down where it was.
+        if crate::notification_claim::raised_moments_ago() {
+            crate::window_controller::hide_again(app);
+        }
+        // The window brings itself forward once it is open.
+        crate::reader_window::open_notified(route.account_id, thread_id, route.message_id);
         return;
     }
     crate::window_controller::activate(app, activation_token);

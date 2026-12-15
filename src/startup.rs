@@ -1218,6 +1218,7 @@ fn apply_device_settings(app: &AppWindow, settings: &Settings) {
     app.set_notifications_enabled(settings.notifications_enabled);
     app.set_notification_sound_enabled(settings.sound_enabled);
     app.set_unread_badge_enabled(settings.unread_badge_enabled);
+    app.set_notification_open_in_window(settings.notification_open_in_window);
     crate::settings_controller::apply_single_keys(app, settings.single_key_shortcuts);
     app.global::<Updates>()
         .set_enabled(settings.check_for_updates);

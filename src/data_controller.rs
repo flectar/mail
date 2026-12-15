@@ -566,6 +566,12 @@ fn restore_preferences(
         settings.notification_scope = scope.to_owned();
     }
     if let Some(enabled) = preferences
+        .get("notificationOpenInWindow")
+        .and_then(|value| value.as_bool())
+    {
+        settings.notification_open_in_window = enabled;
+    }
+    if let Some(enabled) = preferences
         .get("soundEnabled")
         .and_then(|value| value.as_bool())
     {
@@ -1406,6 +1412,7 @@ pub(super) fn register_data_management_callbacks(
                     "ai": settings.ai,
                     "notificationsEnabled": settings.notifications_enabled,
                     "notificationScope": settings.notification_scope,
+                    "notificationOpenInWindow": settings.notification_open_in_window,
                     "soundEnabled": settings.sound_enabled,
                     "syncIntervalMinutes": settings.sync_interval_minutes,
                     "closeToTray": settings.close_to_tray,
