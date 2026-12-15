@@ -63,13 +63,7 @@ pub(super) async fn save_attachment(
         .await;
     let typed_folder = destination.typed_folder.clone();
     let saved = tokio::task::spawn_blocking(move || {
-        let size = destination
-            .folder
-            .save_new(&destination.name, &mut source)?;
-        // While the folder is open, no other program can move it.
-        #[cfg(windows)]
-        crate::documents::mark_of_the_web(&destination.folder.path().join(&destination.name));
-        Ok::<_, std::io::Error>(size)
+        destination.folder.save_new(&destination.name, &mut source)
     })
     .await
     .map_err(|error| Failure::Failed(format!("Flectar Mail can't save the attachment: {error}")))?;

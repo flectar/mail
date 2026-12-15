@@ -52,7 +52,8 @@ impl Folder {
     /// which then gets the name in one step that never replaces an item. If
     /// the folder has an item with that name, this fails with
     /// [`io::ErrorKind::AlreadyExists`]. The new file can be read and written
-    /// only by the user, and it never has permission to run.
+    /// only by the user, and it never has permission to run. On Windows, it
+    /// has the Mark of the Web from the start.
     pub fn save_new(&self, name: &OsStr, source: &mut dyn Read) -> io::Result<u64> {
         platform::save_new(self, one_name(name)?, source)
     }
@@ -73,6 +74,20 @@ fn one_name(name: &OsStr) -> io::Result<&OsStr> {
 /// A hidden name for the temporary file, which no other file has.
 fn temporary_name() -> String {
     format!(".flectar-{:016x}.partial", rand::random::<u64>())
+}
+
+/// Marks a saved file as downloaded from the internet, the way browsers mark
+/// their downloads, so Windows warns before it runs a program from a message
+/// and Office opens its documents in Protected View. Drives without
+/// alternate data streams, such as most USB sticks, keep files unmarked.
+#[cfg(windows)]
+pub fn mark_of_the_web(path: &Path) {
+    let mut stream = path.as_os_str().to_owned();
+    stream.push(":Zone.Identifier");
+    // Zone 3 is the internet.
+    if let Err(error) = std::fs::write(&stream, "[ZoneTransfer]\r\nZoneId=3\r\n") {
+        tracing::debug!(%error, "saved file left without a mark of the web");
+    }
 }
 
 #[cfg(rename_noreplace)]
@@ -196,7 +211,7 @@ mod platform {
 
 #[cfg(windows)]
 mod platform {
-    use super::{Entry, Folder, temporary_name};
+    use super::{Entry, Folder, mark_of_the_web, temporary_name};
     use std::{
         ffi::{OsStr, OsString},
         io::{self, Read},
@@ -313,6 +328,11 @@ mod platform {
         let written = io::copy(source, &mut file).and_then(|size| file.sync_all().map(|()| size));
         // Windows renames only a closed file.
         drop(file);
+        // The stream moves with the file, so the file never has its name
+        // without the mark.
+        if written.is_ok() {
+            mark_of_the_web(&temporary);
+        }
         match written.and_then(|size| move_no_replace(&temporary, &target).map(|()| size)) {
             Ok(size) => Ok(size),
             Err(error) => {
@@ -354,6 +374,20 @@ mod platform {
                 PathBuf::from(r"\\files.example\share\bills")
             );
             assert_eq!(usual_form(r"D:\bills".into()), PathBuf::from(r"D:\bills"));
+        }
+
+        #[test]
+        fn new_files_have_the_mark_of_the_web() {
+            let dir = tempfile::tempdir().unwrap();
+            let folder = Folder::open(dir.path()).unwrap();
+            let name = OsStr::new("invoice.pdf");
+            folder.save_new(name, &mut &b"%PDF-1.7"[..]).unwrap();
+            let mut stream = folder.path().join(name).into_os_string();
+            stream.push(":Zone.Identifier");
+            assert_eq!(
+                std::fs::read_to_string(stream).unwrap(),
+                "[ZoneTransfer]\r\nZoneId=3\r\n"
+            );
         }
     }
 }
