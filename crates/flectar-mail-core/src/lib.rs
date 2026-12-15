@@ -22005,6 +22005,88 @@ mod body_image_tests {
             .collect::<Vec<_>>();
         assert_eq!(files, ["chart.png", "notes.pdf"]);
     }
+
+    /// An agent saves a synced draft whose HTML shows an image by Content-ID.
+    /// The image stays in the HTML, so the draft that goes back to the server
+    /// still shows it. The parts that the HTML does not show stay files, and
+    /// no synced part stays to come back as a file.
+    #[tokio::test]
+    async fn an_agent_save_keeps_the_images_of_a_synced_draft() {
+        use mail_parser::MimeHeaders;
+
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let (id, _) = seeded(&core, temp.path(), true).await;
+        // An agent changes only the drafts that an agent wrote.
+        core.db
+            .write(move |conn| repo::agent_drafts::record(conn, id, "Claude"))
+            .await
+            .unwrap();
+
+        let draft = core.get_draft(id).await.unwrap();
+        core.save_agent_draft(
+            SaveDraftArgs {
+                draft_id: Some(id),
+                subject: "Logo, again".into(),
+                // The seeded message came from someone else.
+                from: None,
+                ..draft
+            },
+            "Claude".into(),
+        )
+        .await
+        .unwrap();
+        let parts = core
+            .db
+            .read(move |conn| {
+                Ok(conn.query_row(
+                    "SELECT COUNT(*) FROM attachments WHERE message_id = ?1",
+                    [id],
+                    |row| row.get::<_, i64>(0),
+                )?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(parts, 0);
+
+        let draft = core.get_draft(id).await.unwrap();
+        let html = draft.body_html.unwrap();
+        assert!(html.contains("data:image/png;base64,AQID"), "{html}");
+        let files = draft
+            .attachments
+            .iter()
+            .map(|file| file.filename.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(files, ["chart.png", "notes.pdf"]);
+
+        // The message shows the logo through a part of its own.
+        let raw = core.draft_message(id).await.unwrap();
+        let message = mail_parser::MessageParser::default().parse(&raw).unwrap();
+        let html = message.body_html(0).unwrap();
+        let cid = crate::mime::referenced_cids(&html)
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| panic!("no cid link in {html}"));
+        let is_logo = |part: &mail_parser::MessagePart<'_>| {
+            part.content_id().map(crate::mime::normalize_cid).as_ref() == Some(&cid)
+        };
+        assert!(
+            message
+                .parts
+                .iter()
+                .any(|part| is_logo(part) && part.contents() == [1, 2, 3]),
+            "no part for {cid}"
+        );
+        let mut files = message
+            .attachments()
+            .filter(|part| !is_logo(part))
+            .filter_map(|part| part.attachment_name())
+            .collect::<Vec<_>>();
+        files.sort();
+        assert_eq!(files, ["chart.png", "notes.pdf"]);
+    }
 }
 
 #[cfg(test)]
