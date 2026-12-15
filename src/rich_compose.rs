@@ -32,6 +32,8 @@ pub(crate) fn marked_as_copied(html: &str) -> String {
 }
 /// The line a signature starts under, after a blank line, as mail has long marked them.
 pub(crate) const SIGNATURE_SEPARATOR: &str = "\n\n-- \n";
+/// What a signature starts after without the separator line.
+const SIGNATURE_GAP: &str = "\n\n";
 /// Holds the place of an image or a layout block in the text, as the object replacement
 /// character does in other rich text: its style carries what it holds.
 pub(crate) const OBJECT_PLACEHOLDER: char = '\u{fffc}';
@@ -62,7 +64,7 @@ impl InlineImage {
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         use image::{ImageDecoder, metadata::Orientation};
         let (mime_type, width, height) = {
-            let reader = image::ImageReader::new(std::io::Cursor::new(&data))
+            let reader = image::ImageReader::new(std::io::Cursor::new(data.as_slice()))
                 .with_guessed_format()
                 .ok()?;
             let mime_type = match reader.format()? {
@@ -443,48 +445,130 @@ impl TextSize {
 }
 
 /// The font families the composer offers: none, which leaves each reader their own font as
-/// plain text does, or a serif or monospace one, sent with the font lists Thunderbird uses.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// plain text does; a serif or monospace one, sent with the font lists Thunderbird uses; or a
+/// font installed on the device, by name.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) enum FontFamily {
     #[default]
     Default,
     Serif,
     Monospace,
+    /// A font by its family name, one `FontFamily::named` accepts. It's sent with a generic
+    /// family after it, for readers who don't have it.
+    Named(Arc<str>),
 }
 
-impl FontFamily {
-    pub(crate) const ALL: [Self; 3] = [Self::Default, Self::Serif, Self::Monospace];
+/// The longest font name the composer takes. Installed families' names are far shorter.
+const MAX_FONT_NAME_CHARS: usize = 100;
 
-    pub(crate) fn name(self) -> &'static str {
+/// CSS's generic families and keywords, which aren't the names of fonts, and the composer's
+/// own `default`.
+const RESERVED_FONT_NAMES: [&str; 19] = [
+    "default",
+    "serif",
+    "sans-serif",
+    "monospace",
+    "cursive",
+    "fantasy",
+    "system-ui",
+    "ui-serif",
+    "ui-sans-serif",
+    "ui-monospace",
+    "ui-rounded",
+    "math",
+    "emoji",
+    "fangsong",
+    "inherit",
+    "initial",
+    "unset",
+    "revert",
+    "revert-layer",
+];
+
+impl FontFamily {
+    /// What settings and the toolbar call it: `default`, `serif`, `monospace`, or a font's
+    /// own name.
+    pub(crate) fn name(&self) -> &str {
         match self {
             Self::Default => "default",
             Self::Serif => "serif",
             Self::Monospace => "monospace",
+            Self::Named(name) => name,
         }
     }
 
     pub(crate) fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|family| family.name() == name)
+        match name {
+            "default" => Some(Self::Default),
+            "serif" => Some(Self::Serif),
+            "monospace" => Some(Self::Monospace),
+            _ => Self::named(name),
+        }
     }
 
-    fn css(self) -> Option<&'static str> {
+    /// The font with the family name `name`, or `None` for a name the composer can't write
+    /// into a style attribute as it is: empty, padded with spaces, over 100 characters, a CSS
+    /// keyword, or with control characters or any of `"&'\,;<>{}`.
+    pub(crate) fn named(name: &str) -> Option<Self> {
+        let usable = !name.is_empty()
+            && name.trim() == name
+            && name.chars().count() <= MAX_FONT_NAME_CHARS
+            && !name.chars().any(|character| {
+                character.is_control()
+                    || matches!(
+                        character,
+                        '"' | '&' | '\'' | '\\' | ',' | ';' | '<' | '>' | '{' | '}'
+                    )
+            })
+            && !RESERVED_FONT_NAMES
+                .iter()
+                .any(|reserved| reserved.eq_ignore_ascii_case(name));
+        usable.then(|| Self::Named(name.into()))
+    }
+
+    /// The generic family a named font is sent with, for readers without it: monospace or
+    /// serif when its name says so, as pasted fonts are sorted, or else sans-serif.
+    fn fallback(name: &str) -> &'static str {
+        match crate::compose_paste::classify_family(name) {
+            Self::Monospace => "monospace",
+            Self::Serif => "serif",
+            _ => "sans-serif",
+        }
+    }
+
+    fn css(&self) -> Option<Cow<'static, str>> {
         match self {
             Self::Default => None,
-            Self::Serif => Some("Times New Roman, Times, serif"),
-            Self::Monospace => Some("Courier New, Courier, monospace"),
+            Self::Serif => Some(Cow::Borrowed("Times New Roman, Times, serif")),
+            Self::Monospace => Some(Cow::Borrowed("Courier New, Courier, monospace")),
+            Self::Named(name) => Some(Cow::Owned(format!("'{name}', {}", Self::fallback(name)))),
         }
     }
 
     fn from_css(value: &str) -> Option<Self> {
         // A saved signature comes back as its cleaner writes CSS, with spaces around commas.
-        let value = value
-            .split(',')
-            .map(str::trim)
-            .collect::<Vec<_>>()
-            .join(", ");
-        [Self::Serif, Self::Monospace]
+        let parts = value.split(',').map(str::trim).collect::<Vec<_>>();
+        let value = parts.join(", ");
+        if let Some(family) = [Self::Serif, Self::Monospace]
             .into_iter()
-            .find(|family| family.css() == Some(value.as_str()))
+            .find(|family| family.css().as_deref() == Some(value.as_str()))
+        {
+            return Some(family);
+        }
+        // A named font and its generic family. A cleaner may write the name in double
+        // quotes, or in none. Any family the composer sends one with will do, so a font
+        // stays when how names are sorted changes.
+        let [name, generic] = parts[..] else {
+            return None;
+        };
+        let name = ["'", "\""]
+            .into_iter()
+            .find_map(|quote| name.strip_prefix(quote)?.strip_suffix(quote))
+            .unwrap_or(name);
+        if !["sans-serif", "serif", "monospace"].contains(&generic) {
+            return None;
+        }
+        Self::named(name)
     }
 }
 
@@ -619,7 +703,7 @@ pub(crate) struct ComposeMemoryUsage {
     pub(crate) total_bytes: usize,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ActiveMarks {
     pub bold: bool,
     pub italic: bool,
@@ -1170,15 +1254,17 @@ impl RichComposeDocument {
 
     /// Swaps the signature block `old`, which the text holds once, for the signature `html`
     /// under a `-- ` line, in its formatting or as `plain` text, or puts that block at `at` when
-    /// there's no old one, as one undoable edit that leaves the caret where it was. Returns the
-    /// block it put in, which marks the signature for the next swap, or `None` when `html` holds
-    /// no text.
+    /// there's no old one, as one undoable edit that leaves the caret where it was. Without the
+    /// `separator`, or when the signature has a `-- ` line of its own, it goes in after a blank
+    /// line. Returns the block it put in, which marks the signature for the next swap, or `None`
+    /// when `html` holds no text.
     pub(crate) fn replace_signature(
         &mut self,
         old: Option<&str>,
         at: usize,
         html: Option<&str>,
         plain: bool,
+        separator: bool,
     ) -> (ComposeSelection, Option<String>) {
         let range =
             match old.and_then(|old| self.text.find(old).map(|start| start..start + old.len())) {
@@ -1197,7 +1283,7 @@ impl RichComposeDocument {
                         .into_iter()
                         .map(|mut run| {
                             if run.style.family == FontFamily::Default {
-                                run.style.family = self.base.family;
+                                run.style.family = self.base.family.clone();
                             }
                             if run.style.size == TextSize::Normal {
                                 run.style.size = self.base.size;
@@ -1219,9 +1305,17 @@ impl RichComposeDocument {
         let mut block = String::new();
         let mut runs = Vec::new();
         if let Some((text, signature_runs)) = signature {
-            block.push_str(SIGNATURE_SEPARATOR);
+            // One written for apps that leave the line out may have its own, which is enough.
+            let opening = if separator
+                && !has_separator_line(&objects_as_text(&text, &signature_runs, false))
+            {
+                SIGNATURE_SEPARATOR
+            } else {
+                SIGNATURE_GAP
+            };
+            block.push_str(opening);
             runs.push(ComposeStyleRun {
-                range: 0..SIGNATURE_SEPARATOR.len(),
+                range: 0..opening.len(),
                 style: self.base.clone(),
             });
             let shift = block.len();
@@ -1342,6 +1436,21 @@ impl RichComposeDocument {
 
     /// The text in `range` as [`Self::make_plain`] writes it.
     pub(crate) fn plain_text_in(&self, range: Range<usize>) -> String {
+        self.plain_text_range(range, false)
+    }
+
+    /// [`Self::plain_text`] of the text before offset `at` and of the rest, for something to go
+    /// in between, as the block of files shared by link goes in above the signature.
+    pub(crate) fn plain_text_around(&self, at: usize) -> (String, String) {
+        (
+            self.plain_text_range(0..at, true),
+            self.plain_text_range(at..self.text.len(), true),
+        )
+    }
+
+    /// The text in `range` as plain text, each picture as its description, or as its alt text
+    /// alone when `described` is false.
+    fn plain_text_range(&self, range: Range<usize>, described: bool) -> String {
         let range = valid_offset(&self.text, to_i32(range.start))
             ..valid_offset(&self.text, to_i32(range.end));
         let runs = self
@@ -1356,7 +1465,7 @@ impl RichComposeDocument {
                 })
             })
             .collect::<Vec<_>>();
-        plain_text_of(&self.text[range], &runs, false, 0).0
+        plain_text_of(&self.text[range], &runs, described, 0).0
     }
 
     /// Takes all formatting out of the text, as one undoable edit that keeps the caret in its
@@ -1502,7 +1611,7 @@ impl RichComposeDocument {
             }
             Some(("family", value)) => {
                 if let Some(family) = FontFamily::from_name(value) {
-                    self.set_text_style(start, end, |style| style.family = family);
+                    self.set_text_style(start, end, |style| style.family = family.clone());
                 }
             }
             Some(("align", value)) => {
@@ -1649,7 +1758,7 @@ impl RichComposeDocument {
             .reduce(|common, value| common & value)
             .unwrap_or_default();
         /// The value every selected character shares, if they share one.
-        fn shared<T: PartialEq + Copy>(
+        fn shared<T: PartialEq>(
             styles: &[&CharacterStyle],
             value: impl Fn(&CharacterStyle) -> T,
         ) -> Option<T> {
@@ -1669,7 +1778,7 @@ impl RichComposeDocument {
             color: shared(&selected, |style| style.color),
             highlight: shared(&selected, |style| style.highlight),
             size: shared(&selected, |style| style.size),
-            family: shared(&selected, |style| style.family),
+            family: shared(&selected, |style| style.family.clone()),
             align: if start == end && line_start == self.text.len() {
                 self.typing_style.align
             } else {
@@ -1755,16 +1864,18 @@ impl RichComposeDocument {
     }
 
     pub fn body_html(&self) -> Option<String> {
-        self.html_for(&self.text, &self.styles)
+        self.html_for(&self.text, &self.styles, None)
     }
 
     /// [`Self::body_html`], or the HTML for what the user wrote above the original a reply
     /// quotes, without the blank lines the text ends with, with the images `file` gives
     /// another file for written with that one, as photos go out shrunk. They show at the same
-    /// size.
+    /// size. The HTML of `block` goes above the first line that starts at its offset or after
+    /// it, as the block of files shared by link goes in above the signature.
     pub(crate) fn body_html_with(
         &self,
         above_quote: bool,
+        block: Option<(usize, &str)>,
         file: impl Fn(&InlineImage) -> Option<Arc<[u8]>>,
     ) -> Option<String> {
         let styles = self
@@ -1788,11 +1899,17 @@ impl RichComposeDocument {
         } else {
             &self.text
         };
-        self.html_for(text, &styles)
+        self.html_for(text, &styles, block)
     }
 
-    /// The HTML for `text`, the document's text or the start of it, in `styles`.
-    fn html_for(&self, text: &str, styles: &[ComposeStyleRun]) -> Option<String> {
+    /// The HTML for `text`, the document's text or the start of it, in `styles`, with the HTML
+    /// of `inserted` above the first line that starts at its offset or after it, or at the end.
+    fn html_for(
+        &self,
+        text: &str,
+        styles: &[ComposeStyleRun],
+        mut inserted: Option<(usize, &str)>,
+    ) -> Option<String> {
         if text.trim().is_empty() {
             return None;
         }
@@ -1802,6 +1919,11 @@ impl RichComposeDocument {
         let mut line_start = 0;
 
         for line in text.split('\n') {
+            if let Some((_, extra)) = inserted.filter(|(at, _)| line_start >= *at) {
+                close_html_block(&mut html, &mut open);
+                html.push_str(extra);
+                inserted = None;
+            }
             let block = html_line_block(line);
             let skip = block.map_or(0, |(_, bytes)| bytes);
             // Text pasted from Windows ends its lines with CRLF.
@@ -1854,6 +1976,9 @@ impl RichComposeDocument {
             line_start += line.len() + 1;
         }
         close_html_block(&mut html, &mut open);
+        if let Some((_, extra)) = inserted {
+            html.push_str(extra);
+        }
         Some(html)
     }
 
@@ -2890,7 +3015,7 @@ fn run_css(style: &CharacterStyle) -> Option<String> {
         declare("font-size", size);
     }
     if let Some(family) = style.family.css() {
-        declare("font-family", family);
+        declare("font-family", &family);
     }
     (!css.is_empty()).then_some(css)
 }
@@ -3180,7 +3305,7 @@ struct HtmlImport {
 }
 
 /// The color, highlight, size and font a span gives the text in it.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct SpanStyle {
     color: Option<Rgb>,
     highlight: Option<Rgb>,
@@ -3247,7 +3372,7 @@ impl HtmlImport {
                 .and_then(|span| span.size)
                 .unwrap_or_default(),
             family: span(|span| span.family.is_some())
-                .and_then(|span| span.family)
+                .and_then(|span| span.family.clone())
                 .unwrap_or_default(),
             align: Alignment::default(),
             embed: None,
@@ -3565,6 +3690,11 @@ fn signature_runs(html: &str, base: &CharacterStyle) -> Option<(String, Vec<Comp
         .or_else(|| crate::compose_paste::styled_text(html, base))
         .map(|(text, runs)| trimmed_runs(text, runs))
         .filter(|(text, _)| !text.is_empty())
+}
+
+/// Whether a signature's `text` has a `-- ` line, or the dashes without their space.
+fn has_separator_line(text: &str) -> bool {
+    text.lines().any(|line| line.trim_end() == "--")
 }
 
 /// `text`, styled by `runs`, with each image in its place as its description, or as its alt
@@ -5357,6 +5487,82 @@ mod tests {
     }
 
     #[test]
+    fn installed_fonts_go_out_by_name_with_a_generic_family_and_reopen() {
+        let text = "Comic code book";
+        let mut document = RichComposeDocument::default();
+        document.load(text, 0, 0);
+        document.format("family:Comic Sans MS", text, 0, 5);
+        document.format("family:Fira Code", text, 6, 10);
+        document.format("family:Georgia", text, 11, 15);
+        let html = document.body_html().unwrap();
+        assert_eq!(
+            html,
+            "<div><span style=\"font-family:'Comic Sans MS', sans-serif\">Comic</span> \
+             <span style=\"font-family:'Fira Code', monospace\">code</span> \
+             <span style=\"font-family:'Georgia', serif\">book</span></div>"
+        );
+        assert_eq!(
+            document.style_at(0).unwrap().family,
+            FontFamily::Named("Comic Sans MS".into())
+        );
+        let reopened = reopened(&document);
+        assert_eq!(reopened.styles, document.styles);
+        assert_eq!(reopened.body_html().unwrap(), html);
+    }
+
+    #[test]
+    fn font_names_the_composer_cannot_write_are_not_fonts() {
+        assert_eq!(FontFamily::from_name("serif"), Some(FontFamily::Serif));
+        assert_eq!(
+            FontFamily::from_name("Noto Sans CJK JP"),
+            Some(FontFamily::Named("Noto Sans CJK JP".into()))
+        );
+        for name in [
+            "",
+            " Arial",
+            "Arial ",
+            "Sans-Serif",
+            "inherit",
+            "Default",
+            "Arial, Helvetica",
+            "Bob's Font",
+            "Q&A",
+            "Quoted \"Font\"",
+            "Back\\slash",
+            "Semi;colon",
+            "<b>",
+            "Tab\tFont",
+            &"x".repeat(101),
+        ] {
+            assert_eq!(FontFamily::from_name(name), None, "{name:?}");
+        }
+        // An unknown name leaves the text as it is.
+        let mut document = RichComposeDocument::default();
+        document.load("Hi", 0, 0);
+        document.format("family:Arial, Helvetica", "Hi", 0, 2);
+        assert_eq!(document.style_at(0).unwrap().family, FontFamily::Default);
+    }
+
+    #[test]
+    fn a_named_font_reopens_with_a_generic_family_the_composer_sends() {
+        let comic = Some(FontFamily::Named("Comic Sans MS".into()));
+        for (css, family) in [
+            ("'Comic Sans MS', sans-serif", comic.clone()),
+            ("\"Comic Sans MS\" , sans-serif", comic.clone()),
+            ("Comic Sans MS,sans-serif", comic.clone()),
+            // As sent before its name was sorted otherwise.
+            ("'Comic Sans MS', serif", comic),
+            ("Comic Sans MS", None),
+            ("'Comic Sans MS', cursive", None),
+            ("'Comic Sans MS', Arial, sans-serif", None),
+            ("'Comic Sans MS\", sans-serif", None),
+            ("'sans-serif', sans-serif", None),
+        ] {
+            assert_eq!(FontFamily::from_css(css), family, "{css}");
+        }
+    }
+
+    #[test]
     fn a_paragraph_keeps_its_alignment_through_typing_and_reopening() {
         let mut document = RichComposeDocument::default();
         document.load("Title", 5, 5);
@@ -5886,7 +6092,7 @@ mod tests {
             "<div><b>Zoë</b> · <a href=\"https://example.org\">Example</a><br>\
              <img src=\"data:image/png;base64,{logo}\" alt=\"Logo\"></div>"
         );
-        let (_, block) = document.replace_signature(None, 6, Some(&html), true);
+        let (_, block) = document.replace_signature(None, 6, Some(&html), true, true);
         let signature = "\n\n-- \nZoë · Example <https://example.org>\nLogo";
         assert_eq!(document.text(), format!("Thanks{signature}"));
         assert_eq!(block.as_deref(), Some(signature));
@@ -5909,7 +6115,7 @@ mod tests {
         let smaller: Arc<[u8]> = png(4, 2).into();
         let encoded = base64::engine::general_purpose::STANDARD.encode(&smaller);
         let swap = |image: &InlineImage| (image.id == swapped).then(|| Arc::clone(&smaller));
-        let html = document.body_html_with(false, swap).unwrap();
+        let html = document.body_html_with(false, None, swap).unwrap();
         // The other file, at the size the image shows, and the image left as it was.
         assert!(
             html.contains(&format!(
@@ -5920,7 +6126,7 @@ mod tests {
         );
         assert_eq!(html.matches("<img ").count(), 2);
         assert!(html.ends_with("<div><br></div><div><br></div>"), "{html}");
-        let above = document.body_html_with(true, swap).unwrap();
+        let above = document.body_html_with(true, None, swap).unwrap();
         assert!(above.contains(&encoded) && !above.ends_with("<div><br></div>"));
         // The document keeps its own files.
         assert_eq!(
@@ -5928,9 +6134,52 @@ mod tests {
             png(40, 20).len()
         );
         assert_eq!(
-            document.body_html_with(false, |_| None),
+            document.body_html_with(false, None, |_| None),
             document.body_html()
         );
+    }
+
+    #[test]
+    fn a_block_goes_in_between_lines_in_both_parts() {
+        let text = "See the plan\n• Ship it\n\n-- \nAlex";
+        let mut document = RichComposeDocument::default();
+        document.load(text, 0, 0);
+        document.set_link("https://example.org/plan", text, 8, 12);
+        let at = text.find("\n\n-- ").unwrap();
+        let block = "<div>Files</div>";
+        // It goes in above the next line, after a list it ends, and at the end when no line
+        // starts at its offset or after it.
+        let html = document
+            .body_html_with(false, Some((at, block)), |_| None)
+            .unwrap();
+        assert_eq!(html.replacen(block, "", 1), document.body_html().unwrap());
+        let (list, files, line) = (
+            html.find("</ul>").unwrap(),
+            html.find(block).unwrap(),
+            html.find("<div>--&nbsp;</div>").unwrap(),
+        );
+        assert!(list < files && files < line, "{html}");
+        let end = document
+            .body_html_with(true, Some((text.len(), block)), |_| None)
+            .unwrap();
+        assert!(end.ends_with(block));
+        // Or first, above a line that starts the text.
+        let mut signed = RichComposeDocument::default();
+        signed.load("-- \nAlex", 0, 0);
+        let first = signed
+            .body_html_with(false, Some((0, block)), |_| None)
+            .unwrap();
+        assert_eq!(first, format!("{block}{}", signed.body_html().unwrap()));
+        // In plain text, a link keeps its address with its text, above the split.
+        assert_eq!(
+            document.plain_text_around(at),
+            (
+                "See the plan <https://example.org/plan>\n• Ship it".to_owned(),
+                "\n\n-- \nAlex".to_owned()
+            )
+        );
+        let (above, below) = document.plain_text_around(at);
+        assert_eq!(above + &below, document.plain_text());
     }
 
     #[test]
@@ -6059,7 +6308,7 @@ mod tests {
         reopened.format("clear", "Hello", 0, 5);
         let style = reopened.style_at(0).unwrap();
         assert_eq!(
-            (style.family, style.size, style.marks),
+            (style.family.clone(), style.size, style.marks),
             (FontFamily::Serif, TextSize::Large, 0)
         );
     }
@@ -6113,7 +6362,7 @@ mod tests {
 
         let mut document = RichComposeDocument::default();
         document.load("", 0, 0);
-        let (selection, block) = document.replace_signature(None, 0, Some(&rich), false);
+        let (selection, block) = document.replace_signature(None, 0, Some(&rich), false, true);
         let block = block.unwrap();
         assert_eq!(block, "\n\n-- \nZoë Ortiz\nEngineer\n\u{fffc}");
         assert_eq!(document.text(), block);
@@ -6127,7 +6376,8 @@ mod tests {
         // Writing goes on above it, and another signature takes its place.
         let written = format!("Hello{}", document.text());
         document.synchronize(&written, 5, 5);
-        let (selection, swapped) = document.replace_signature(Some(&block), 0, Some(plain), false);
+        let (selection, swapped) =
+            document.replace_signature(Some(&block), 0, Some(plain), false, true);
         let swapped = swapped.unwrap();
         assert_eq!(document.text(), "Hello\n\n-- \nPat Lee\nSupport");
         assert_eq!(swapped, "\n\n-- \nPat Lee\nSupport");
@@ -6138,13 +6388,55 @@ mod tests {
         document.history("undo");
         assert_eq!(document.text(), format!("Hello{block}"));
         document.history("redo");
-        let (_, none) = document.replace_signature(Some(&swapped), 0, None, false);
+        let (_, none) = document.replace_signature(Some(&swapped), 0, None, false, true);
         assert_eq!((document.text(), none), ("Hello", None));
         // Nothing to swap is no edit.
-        let (_, none) = document.replace_signature(None, 5, Some("<div> </div>"), false);
+        let (_, none) = document.replace_signature(None, 5, Some("<div> </div>"), false, true);
         assert_eq!((document.text(), none), ("Hello", None));
         document.history("undo");
         assert_eq!(document.text(), format!("Hello{swapped}"));
+    }
+
+    #[test]
+    fn a_signature_can_go_in_without_the_separator_line() {
+        let plain = "<div>Pat Lee<br>Support</div>";
+        let mut document = RichComposeDocument::default();
+        document.load("Hello", 5, 5);
+        let (_, block) = document.replace_signature(None, 5, Some(plain), false, false);
+        let block = block.unwrap();
+        assert_eq!(block, "\n\nPat Lee\nSupport");
+        assert_eq!(document.text(), "Hello\n\nPat Lee\nSupport");
+        // A block from an account with the line swaps for one without, and back.
+        let (_, with_line) = document.replace_signature(Some(&block), 5, Some(plain), false, true);
+        assert_eq!(document.text(), "Hello\n\n-- \nPat Lee\nSupport");
+        let (_, without) =
+            document.replace_signature(with_line.as_deref(), 5, Some(plain), false, false);
+        assert_eq!(
+            (document.text(), without.as_deref()),
+            ("Hello\n\nPat Lee\nSupport", Some(block.as_str()))
+        );
+    }
+
+    #[test]
+    fn a_signature_with_a_separator_line_of_its_own_gets_no_second_one() {
+        for (html, plain) in [
+            ("<div>-- <br>Pat Lee</div>", false),
+            ("<div>-- <br>Pat Lee</div>", true),
+            ("<div>Best,<br>--<br>Pat Lee</div>", false),
+        ] {
+            let mut document = RichComposeDocument::default();
+            document.load("Hello", 5, 5);
+            let (_, block) = document.replace_signature(None, 5, Some(html), plain, true);
+            let block = block.unwrap();
+            assert!(!block.starts_with(SIGNATURE_SEPARATOR), "{block:?}");
+            assert_eq!(block.matches("--").count(), 1, "{block:?}");
+        }
+        // Dashes inside a line aren't one.
+        let mut document = RichComposeDocument::default();
+        document.load("Hello", 5, 5);
+        let (_, block) =
+            document.replace_signature(None, 5, Some("<div>Pat -- Lee</div>"), false, true);
+        assert_eq!(block.as_deref(), Some("\n\n-- \nPat -- Lee"));
     }
 
     #[test]
@@ -6179,12 +6471,12 @@ mod tests {
         let mut message = RichComposeDocument::default();
         message.set_base_style(FontFamily::Serif, TextSize::Large);
         message.load("", 0, 0);
-        let (_, block) = message.replace_signature(None, 0, Some(&html), false);
+        let (_, block) = message.replace_signature(None, 0, Some(&html), false, true);
         assert!(block.is_some());
         let name = message.text().find("Zoë").unwrap();
         let style = message.style_at(name).unwrap();
         assert_eq!(
-            (style.family, style.size, style.color),
+            (style.family.clone(), style.size, style.color),
             (FontFamily::Serif, TextSize::Large, Some(0x0b5394))
         );
     }
@@ -6364,11 +6656,11 @@ mod tests {
         // In a message, it goes in under the separator as a block, and as text in plain text.
         let mut message = RichComposeDocument::default();
         message.load("", 0, 0);
-        let (_, inserted) = message.replace_signature(None, 0, Some(thunderbird), false);
+        let (_, inserted) = message.replace_signature(None, 0, Some(thunderbird), false, true);
         assert_eq!(inserted.as_deref(), Some("\n\n-- \n\u{fffc}"));
         let mut plain = RichComposeDocument::default();
         plain.load("", 0, 0);
-        let (_, inserted) = plain.replace_signature(None, 0, Some(thunderbird), true);
+        let (_, inserted) = plain.replace_signature(None, 0, Some(thunderbird), true, true);
         assert_eq!(
             inserted.as_deref(),
             Some("\n\n-- \nBest,\nAna\tList moderator")
@@ -6401,7 +6693,13 @@ mod tests {
             .paste_html(&layout_signature(), PastedLayout::Keep)
             .unwrap();
         let end = document.text().len();
-        document.replace_signature(None, end, Some(&signature.body_html().unwrap()), false);
+        document.replace_signature(
+            None,
+            end,
+            Some(&signature.body_html().unwrap()),
+            false,
+            true,
+        );
 
         let html = document.body_html().unwrap();
         let sent = with_plain_text_quotes(&document.plain_text());
@@ -6450,8 +6748,8 @@ mod tests {
         let html = signature.body_html().unwrap();
         let mut message = RichComposeDocument::default();
         message.load("Thanks", 6, 6);
-        message.replace_signature(None, 6, Some(&html), false);
-        let draft_html = message.body_html_with(false, |_| None).unwrap();
+        message.replace_signature(None, 6, Some(&html), false, true);
+        let draft_html = message.body_html_with(false, None, |_| None).unwrap();
         let draft_text = message.text().to_owned();
         assert_eq!(draft_text, "Thanks\n\n-- \n\u{fffc}");
 
@@ -6586,5 +6884,20 @@ mod tests {
         let mut reopened = RichComposeDocument::default();
         reopened.load_signature_html(&saved);
         assert_eq!(reopened.style_at(0).unwrap().family, FontFamily::Serif);
+
+        // So does an installed font, by name.
+        written.format(
+            "family:Comic Sans MS",
+            "Zoë Ortiz\n",
+            0,
+            "Zoë Ortiz".len() as i32,
+        );
+        let saved = flectar_mail_core::signatures::sanitize_html(&written.body_html().unwrap());
+        assert!(import_body_html(&saved).is_some(), "{saved}");
+        reopened.load_signature_html(&saved);
+        assert_eq!(
+            reopened.style_at(0).unwrap().family,
+            FontFamily::Named("Comic Sans MS".into())
+        );
     }
 }

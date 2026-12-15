@@ -16,6 +16,8 @@ import { PopupMenu, PopupMenuEntry } from "../components/popup-menu.slint";
 import { WorkspaceListLoadingRow, WorkspaceListTransition } from "../components/workspace-list.slint";
 import { CheckBox, FloatingActionButton, LineEdit, ToolbarIconButton } from "../components/controls.slint";
 import { WindowChrome, WindowDragArea } from "../window-chrome.slint";
+import { HideOnScroll, ListScrollbar, SlidingBars } from "../components/hide-on-scroll.slint";
+import { PullRefresh, PullToRefresh } from "../components/pull-to-refresh.slint";
 
 export struct FileRow {
     identity: string, name: string, detail: string, size: string, date: string, directory: bool,
@@ -270,6 +272,40 @@ export component FilesView inherits Rectangle {
     private property <bool> showing-details: false;
     private property <string> search-text: FilesUi.query;
     private property <bool> search-pending: false;
+    // A phone's navigation along the bottom of the window covers the bottom
+    // of the list, which keeps room for it below its last row.
+    in property <length> navigation-height: 0px;
+    // How much of the list's bottom the navigation covers now, as it slides.
+    // The status line, the new button and the edge fade stay above it.
+    in property <length> navigation-cover: 0px;
+    // The bars above the list have slid away, and the window's navigation
+    // follows them.
+    out property <bool> bars-hidden: bars-scroll.hidden;
+    // Phones refresh files by pulling the list down.
+    private property <bool> pull-refreshes: root.compact && PullRefresh.native;
+    // On phones the bars above the list slide away while the user scrolls it
+    // down and come back as soon as they scroll it up. The list keeps room
+    // for them above its first row and shows from below them, so the rows
+    // don't move.
+    private property <bool> bars-overlay: root.compact;
+    private property <length> bars-height: bars-layout.preferred-height;
+    private property <length> bars-room: root.bars-overlay ? root.bars-height : 0px;
+    bars-scroll := HideOnScroll {
+        // Not while the user types a search.
+        enabled: root.bars-overlay && !search-toolbar.search-focused;
+        bars-height: root.bars-height;
+        content-y: file-list.content-y;
+        keep-near-top: root.bars-room;
+    }
+    // How much of the list's scroll the bars cover. None on desktops, where
+    // the list starts below them.
+    private property <length> list-top-cover: bars-scroll.bars-cover - root.bars-height + root.bars-room;
+    // The status line below the list. On phones it goes over the list's
+    // bottom, riding above the navigation, and the list keeps room for it
+    // below its last row too.
+    private property <length> status-height: status-line.height;
+    private property <length> list-bottom-room: root.bars-overlay ? root.navigation-height + root.status-height : 0px;
+    private property <length> list-bottom-cover: root.bars-overlay ? root.navigation-cover + root.status-height : 0px;
     changed active => { if !root.active { root.search-pending = false; FilesUi.command("release-preview", "", ""); FilesUi.preview-open = false; } }
     public function close-navigation() -> bool {
         if root.setup { root.setup = false; return true; }
@@ -305,8 +341,22 @@ export component FilesView inherits Rectangle {
         load-more => { FilesUi.command("more", "", ""); }
     }
     function reset-pagination() {
-        file-list.content-y = 0px;
+        root.scroll-to-top();
         pagination.reset();
+    }
+    function list-scrolled() {
+        pagination.user-scrolled();
+        bars-scroll.user-scrolled();
+    }
+    // On phones the list seeks its first row itself. Moved there by its
+    // offset alone, it would put that row where its estimate for the rows
+    // above says, which leaves out the room above it.
+    function scroll-to-top() {
+        if root.bars-overlay && FilesUi.rows.length > 0 {
+            file-list.ensure-row-visible(0, ScrollBehavior.instant);
+        } else {
+            file-list.content-y = 0px;
+        }
     }
     private property <string> list-scope: "\{FilesUi.account}:\{FilesUi.attachments ? 1 : 0}:\{FilesUi.storage-account}:\{FilesUi.path}:\{FilesUi.query}:\{FilesUi.server-attachments ? 1 : 0}";
     changed list-scope => { root.reset-pagination(); }
@@ -317,15 +367,19 @@ export component FilesView inherits Rectangle {
     }
 
     Timer { interval: 60s; running: root.active && FilesUi.connected && !FilesUi.attachments && !FilesUi.busy && FilesUi.dialog == "" && !FilesUi.preview-open; triggered => { FilesUi.command("poll", "", ""); } }
+    // Rust keeps the sync worker on the profile in use and says how far a
+    // transfer has come. It does both on these, so neither runs at rest.
+    Timer { interval: 500ms; running: root.active; triggered => { FilesUi.command("worker", "", ""); } }
+    Timer { interval: 100ms; running: FilesUi.busy; triggered => { FilesUi.command("progress", "", ""); } }
     in-out property <bool> setup <=> FilesUi.setup-open;
-    // The dialogs below cover the whole view. The window dims around it
-    // while one is open.
+    // The dialogs below cover the whole view above the navigation. The
+    // window dims around it while one is open.
     out property <DialogArea> dialog-area: {
         open: FilesUi.dialog != "" || root.setup,
         x: root.absolute-position.x,
         y: root.absolute-position.y,
         width: root.width,
-        height: root.height,
+        height: root.height - root.navigation-cover,
     };
     private property <bool> connection-attempted: false;
     changed setup => { root.connection-attempted = false; }
@@ -379,20 +433,30 @@ export component FilesView inherits Rectangle {
                 setup => { root.setup = !root.setup; FilesUi.preview-open = false; FilesUi.command("release-preview", "", ""); }
             }
         }
-        Rectangle {
+        list-column := Rectangle {
             visible: root.list-visible;
             min-width: root.single-surface ? 0px : root.effective-list-pane-width;
             preferred-width: root.single-surface ? 0px : root.effective-list-pane-width;
             max-width: !root.list-visible ? 0px : root.single-surface ? root.available-width : root.effective-list-pane-width;
             horizontal-stretch: root.list-visible && root.single-surface ? 1 : 0;
-            VerticalBox {
-                padding: 0px; spacing: 0px;
+
+            // Ahead of the list, so that they're read first.
+            SlidingBars {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: root.bars-height;
+                bars-cover: bars-scroll.bars-cover;
+                bars-opacity: bars-scroll.bars-opacity;
+                background: AppTheme.surface;
+
+            bars-layout := VerticalLayout {
                 Rectangle {
                     height: root.compact ? LayoutMetrics.compact-header-height : LayoutMetrics.desktop-mail-toolbar-height;
                     // The view's focus scope takes the first click, so the
                     // window-wide drag band below never sees it here.
                     if WindowChrome.controls-visible : WindowDragArea { width: parent.width; height: parent.height; }
-                    WorkspaceSearchToolbar {
+                    search-toolbar := WorkspaceSearchToolbar {
                         x: root.compact ? LayoutMetrics.compact-inset : LayoutMetrics.content-inset;
                         y: (parent.height - self.height) / 2;
                         width: parent.width - 2 * self.x;
@@ -402,9 +466,10 @@ export component FilesView inherits Rectangle {
                         leading-accessible-id: "files-sidebar-button";
                         text <=> root.search-text;
                         placeholder-text: @tr("Search files");
+                        show-refresh: !root.pull-refreshes;
                         refresh-enabled: !FilesUi.busy;
                         refresh-tooltip: @tr("Refresh"); refresh-accessible-id: "files-refresh-button";
-                        filter-tooltip: @tr("Filter and sort files"); filter-accessible-id: "files-filter-button";
+                        filter-tooltip: @tr("Filter and sort files"); filter-accessible-id: "files-filter-button"; clear-accessible-id: "files-clear-search-button";
                         filter-active: FilesUi.attachments ? FilesUi.server-attachments : FilesUi.file-kind != 0 || FilesUi.file-sort != 0 || FilesUi.descending || FilesUi.min-size != "" || FilesUi.max-size != "";
                         private property <[PopupMenuEntry]> attachment-filters: [
                             { id: "local", title: @tr("Synchronized mail") },
@@ -417,6 +482,7 @@ export component FilesView inherits Rectangle {
                         edited(value) => { root.search-pending = true; search-delay.restart(); }
                         submitted(value) => { root.search-pending = false; if !FilesUi.busy { FilesUi.command("search", value, ""); } else { root.search-pending = true; } }
                         refresh => { if !root.search-pending { FilesUi.command("refresh", "", ""); } }
+                        keyboard-entered => { bars-scroll.show(); }
                         filter-selected(value) => {
                             if !FilesUi.busy {
                                 if value == "filter" { FilesUi.dialog = "filter"; }
@@ -431,6 +497,11 @@ export component FilesView inherits Rectangle {
                             tooltip-text: @tr("Back");
                             interactive: !FilesUi.busy;
                             clicked => { root.navigate("up", "", ""); }
+                            changed focus-visible => {
+                                if self.focus-visible {
+                                    bars-scroll.show();
+                                }
+                            }
                         }
                         // Phones keep both actions behind the floating "+" below,
                         // which leaves the search field room.
@@ -450,13 +521,36 @@ export component FilesView inherits Rectangle {
                         }
                     }
                 }
+            }
+            }
+
+            // The list shows from below the bars. On phones its scroll keeps
+            // its place and size while they slide over it, so the rows don't
+            // move.
             Rectangle {
-                vertical-stretch: 1;
+                y: bars-scroll.bars-cover;
+                width: parent.width;
+                height: max(0px, (root.bars-overlay ? parent.height : status-line.y) - self.y);
+                clip: true;
+
+            PullToRefresh {
+                y: root.bars-height - root.bars-room - bars-scroll.bars-cover;
+                width: parent.width;
+                height: max(0px, (root.bars-overlay ? list-column.height : status-line.y) - root.bars-height + root.bars-room);
+                // The spinner comes down from under the bars.
+                top-inset: root.bars-room;
+                background: AppTheme.surface;
+                // On phones, pulling the list down from its top refreshes it.
+                enabled: root.bars-overlay && !FilesUi.busy && !root.search-pending;
+                at-top: file-list.content-y >= -1px;
+                refreshing: FilesUi.busy;
+                refresh => { FilesUi.command("refresh", "", ""); }
+
                 if FilesUi.list-loading : Rectangle {
                     x: LayoutMetrics.list-row-inset;
-                    y: 0px;
+                    y: root.bars-room;
                     width: max(0px, parent.width - 2 * LayoutMetrics.list-row-inset);
-                    height: parent.height;
+                    height: max(0px, parent.height - root.bars-room);
                     background: AppTheme.surface;
                     clip: true;
 
@@ -473,6 +567,8 @@ export component FilesView inherits Rectangle {
                     }
                 }
                 if FilesUi.rows.length == 0 && !FilesUi.list-loading : VerticalBox {
+                    y: root.bars-room;
+                    height: max(0px, parent.height - root.bars-room - root.list-bottom-room);
                     alignment: center; padding: 24px; spacing: 12px;
                     Image { source: @image-url("../icons/lucide/outline/files.svg"); width: 40px; height: 40px; colorize: AppTheme.muted; horizontal-stretch: 0; }
                     Text { text: @tr("No files to show"); color: AppTheme.heading; font-weight: 600; font-size: TypeScale.body; horizontal-alignment: center; }
@@ -490,12 +586,19 @@ export component FilesView inherits Rectangle {
                     x: 0px; y: 0px; width: parent.width; height: parent.height;
                     mouse-drag-pan-enabled: root.compact;
                     accessible-label: @tr("Files"); accessible-item-count: FilesUi.rows.length;
-                    scrolled => { pagination.user-scrolled(); }
+                    scrolled => { root.list-scrolled(); }
                     visible: FilesUi.rows.length > 0 && !FilesUi.list-loading;
                     horizontal-scrollbar-policy: always-off;
+                    vertical-scrollbar-policy: root.bars-overlay ? always-off : as-needed;
                     content-width: self.visible-width;
+                    // Room for the bars above the first row, and for the
+                    // status line and the navigation below the last.
                     for row[index] in FilesUi.rows : Rectangle {
-                        x: LayoutMetrics.list-row-inset; width: max(0px, parent.visible-width - 2 * LayoutMetrics.list-row-inset); height: 82px; border-radius: LayoutMetrics.small-radius; background: FilesUi.selected == index ? AppTheme.accent-soft : hit.has-hover ? AppTheme.sidebar-tint : transparent;
+                        height: (index == 0 ? root.bars-room : 0px) + file-row.height
+                            + (index == FilesUi.rows.length - 1 ? root.list-bottom-room : 0px);
+                    file-row := Rectangle {
+                        y: index == 0 ? root.bars-room : 0px;
+                        x: LayoutMetrics.list-row-inset; width: max(0px, file-list.visible-width - 2 * LayoutMetrics.list-row-inset); height: 82px; border-radius: LayoutMetrics.small-radius; background: FilesUi.selected == index ? AppTheme.accent-soft : hit.has-hover ? AppTheme.sidebar-tint : transparent;
                         HorizontalBox {
                             padding: 12px; spacing: 12px;
                             Image { width: 24px; height: 24px; source: row.directory ? @image-url("../icons/lucide/outline/file-directory.svg") : row.attachment ? @image-url("../icons/lucide/outline/paperclip.svg") : @image-url("../icons/lucide/outline/file.svg"); colorize: row.directory ? AppTheme.accent : AppTheme.secondary; }
@@ -523,10 +626,24 @@ export component FilesView inherits Rectangle {
                         }
                         }
                     }
+                    }
                 }
                 }
+                // The list's scrollbar, from below the bars while they show.
+                ListScrollbar {
+                    visible: root.bars-overlay;
+                    x: file-list.x + file-list.width - self.width;
+                    y: file-list.y + root.list-top-cover;
+                    height: max(0px, file-list.visible-height - root.list-top-cover - root.list-bottom-cover);
+                    list-content-height: file-list.content-height;
+                    list-visible-height: file-list.visible-height;
+                    content-y <=> file-list.content-y;
+                    scrolled => { root.list-scrolled(); }
+                }
+                // From below the bars and above the status line.
                 ScrollFade {
-                    x: file-list.x; y: file-list.y; width: file-list.visible-width; height: file-list.visible-height;
+                    x: file-list.x; y: file-list.y + root.list-top-cover; width: file-list.visible-width;
+                    height: max(0px, file-list.visible-height - root.list-top-cover - root.list-bottom-cover);
                     surface-color: AppTheme.surface; content-y: file-list.content-y;
                     content-height: file-list.content-height; visible-height: file-list.visible-height;
                 }
@@ -534,7 +651,9 @@ export component FilesView inherits Rectangle {
                 // floating "+", like the mail and contacts create actions.
                 if root.compact && !FilesUi.attachments : Rectangle {
                     x: parent.width - self.width - 16px;
-                    y: parent.height - self.height - 16px;
+                    // Above the status line, riding along as the navigation
+                    // slides.
+                    y: parent.height - self.height - 16px - root.list-bottom-cover;
                     width: new-button.width;
                     height: new-button.height;
                     z: 100;
@@ -565,13 +684,20 @@ export component FilesView inherits Rectangle {
                     }
                 }
             }
-            HorizontalBox {
+            }
+            status-line := Rectangle {
+                // Above the navigation on phones.
+                y: parent.height - self.height - root.navigation-cover;
+                width: parent.width;
+                height: status-layout.preferred-height;
+                background: AppTheme.surface;
+            status-layout := HorizontalBox {
                 padding: 12px;
                 Text { text: FilesUi.busy ? (FilesUi.transfer-status!="" ? FilesUi.transfer-status : @tr("Working…")) : FilesUi.status; color: AppTheme.secondary; wrap: word-wrap; font-size: TypeScale.caption; horizontal-stretch: 1; }
                 if FilesUi.busy : Button { text: @tr("Cancel"); clicked => { FilesUi.command("cancel", "", ""); } }
                 if FilesUi.can-more && !FilesUi.busy && FilesUi.pagination-failed : Button { text: @tr("Load more"); clicked => { pagination.user-scrolled(); } }
             }
-        }
+            }
         }
         if !root.single-surface && root.list-visible && root.detail-visible : WorkspacePaneResizeHandle {
             leading-width: root.effective-list-pane-width;
@@ -671,6 +797,7 @@ export component FilesView inherits Rectangle {
     }
 
     if FilesUi.dialog != "" : Rectangle {
+        y: 0px; height: parent.height - root.navigation-cover;
         background: AppTheme.scrim;
         TouchArea { }
         Rectangle {
@@ -782,6 +909,7 @@ export component FilesView inherits Rectangle {
         }
     }
     if root.setup : Rectangle {
+        y: 0px; height: parent.height - root.navigation-cover;
         background: AppTheme.scrim; z: 100;
         TouchArea {}
         Rectangle {
@@ -824,6 +952,7 @@ export component FilesView inherits Rectangle {
     }
     }
     if FilesUi.transfers-open : Rectangle {
+        y: 0px; height: parent.height - root.navigation-cover;
         background: AppTheme.surface;
         VerticalBox {
             padding: 16px; spacing: 12px;

@@ -140,7 +140,7 @@ pub(crate) async fn account_auth(
 ) -> Result<SmtpAuth> {
     Ok(match config.auth_kind {
         AuthKind::Oauth2 => {
-            SmtpAuth::XOAuth2(ctx.tokens.access_token(config.id, config.provider).await?)
+            SmtpAuth::XOAuth2(crate::sync::engine::access_token(ctx, config).await?)
         }
         AuthKind::Password if config.settings.connection.smtp_login == LoginMethod::None => {
             SmtpAuth::None
@@ -346,7 +346,42 @@ fn expect_smtp_status(response: &str, expected: &str, stage: &str) -> Result<()>
 /// TLS is negotiated before lettre sees the connection, so its errors are
 /// protocol and sign-in failures.
 fn map_smtp_error(cfg: &AccountConfig, error: lettre::transport::smtp::Error) -> CoreError {
-    CoreError::Smtp(format!("{}:{}: {error}", cfg.smtp_host, cfg.smtp_port))
+    let full = error.to_string();
+    let reply = without_exchange_diagnostics(&full);
+    if reply.len() < full.len() {
+        // Only Microsoft can read the diagnostics, so only the log keeps them.
+        tracing::warn!(account_id = cfg.id, reply = %full, "SMTP reply with Exchange diagnostics");
+    }
+    CoreError::Smtp(format!("{}:{}: {reply}", cfg.smtp_host, cfg.smtp_port))
+}
+
+/// `reply` without the diagnostics Exchange Online adds when it refuses a
+/// message: its internal exception ("STOREDRV.Submission.Exception:..."),
+/// hundreds of hex codes after "[BeginDiagnosticData]" and its server's
+/// name. They run to thousands of characters and tell the person sending
+/// nothing. The cause stays: the clause before the exception, as in
+/// "5.2.252 SendAsDenied; megan@contoso.com not allowed to send as
+/// sales@contoso.com", or the exception itself when the reply starts with
+/// it, as Exchange's older "5.2.0 STOREDRV.Submission.Exception:
+/// SendAsDeniedException.MapiExceptionSendAsDenied" does.
+fn without_exchange_diagnostics(reply: &str) -> &str {
+    let exception = reply.find("STOREDRV.").map(|start| {
+        if reply[..start].trim_end().ends_with(';') {
+            start
+        } else {
+            reply[start..]
+                .find(';')
+                .map_or(reply.len(), |end| start + end)
+        }
+    });
+    let marker = ["[BeginDiagnosticData]", "[Hostname="]
+        .into_iter()
+        .filter_map(|marker| reply.find(marker))
+        .min();
+    match exception.into_iter().chain(marker).min() {
+        Some(end) => reply[..end].trim_end_matches(|c: char| c.is_whitespace() || c == ';'),
+        None => reply,
+    }
 }
 
 /// A failed AUTH. Only this reply can reject credentials, and only with 535
@@ -364,9 +399,19 @@ fn map_smtp_sign_in_error(
     match error.status().map(u16::from) {
         // Not an Auth error, which holds a send until the account signs in
         // again. The 535 in its text fails the send for good instead.
-        Some(535) if smtp_auth_turned_off(&error) => CoreError::Smtp(format!(
-            "{host} has Authenticated SMTP turned off for this mailbox, so apps can't send mail from it. An administrator can turn it on for the mailbox ({error})"
-        )),
+        Some(535) if smtp_auth_turned_off(&error) => {
+            CoreError::Smtp(match cfg.shared_mailbox_owner() {
+                // The reply comes before the sender is named, so it's about
+                // the account that signs in: a shared mailbox's Outlook
+                // account.
+                Some(owner) => format!(
+                    "{host} has Authenticated SMTP turned off for {owner}, the account this shared mailbox sends through, so apps can't send mail from either. An administrator can turn it on for {owner} ({error})"
+                ),
+                None => format!(
+                    "{host} has Authenticated SMTP turned off for this mailbox, so apps can't send mail from it. An administrator can turn it on for the mailbox ({error})"
+                ),
+            })
+        }
         Some(535) => CoreError::Auth(match auth {
             SmtpAuth::Password(_) | SmtpAuth::None => {
                 format!("{host} rejected the username {user} or its password ({error})")
@@ -374,7 +419,7 @@ fn map_smtp_sign_in_error(
             SmtpAuth::XOAuth2(_) => {
                 format!(
                     "{host} rejected the OAuth sign-in for {} ({error})",
-                    cfg.username
+                    cfg.smtp_oauth_username()
                 )
             }
         }),
@@ -419,7 +464,7 @@ fn smtp_auth(auth: &SmtpAuth, cfg: &AccountConfig) -> Option<(Credentials, Vec<M
             },
         )),
         SmtpAuth::XOAuth2(token) => Some((
-            Credentials::new(cfg.username.clone(), token.clone()),
+            Credentials::new(cfg.smtp_oauth_username().to_owned(), token.clone()),
             vec![Mechanism::Xoauth2],
         )),
         SmtpAuth::None => None,

@@ -5,11 +5,17 @@ use tokio::sync::broadcast;
 
 use crate::models::SyncStatus;
 
-/// Opt-in receive diagnostics. Callers supply fixed stages/error codes only;
-/// addresses, server responses, credentials and message content stay out.
-pub(crate) fn sync_diagnostic(stage: &'static str, account_id: Option<i64>, outcome: &str) {
+/// Whether `FLECTAR_SYNC_DIAGNOSTICS=1` asks for [`sync_diagnostic`]'s lines.
+pub(crate) fn diagnostics_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !ENABLED.get_or_init(|| std::env::var("FLECTAR_SYNC_DIAGNOSTICS").as_deref() == Ok("1")) {
+    *ENABLED.get_or_init(|| std::env::var("FLECTAR_SYNC_DIAGNOSTICS").as_deref() == Ok("1"))
+}
+
+/// Opt-in receive diagnostics. Callers supply fixed stages/error codes only,
+/// or a slow statement's text without its values; addresses, server
+/// responses, credentials and message content stay out.
+pub(crate) fn sync_diagnostic(stage: &'static str, account_id: Option<i64>, outcome: &str) {
+    if !diagnostics_enabled() {
         return;
     }
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();

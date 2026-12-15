@@ -13,6 +13,7 @@ A closer look at what the [README](../README.md) summarizes.
 - [Choosing folders](#choosing-folders)
 - [Mailboxes in the sidebar](#mailboxes-in-the-sidebar)
 - [Sender addresses](#sender-addresses)
+- [Shared mailboxes](#shared-mailboxes)
 - [Automatic Cc and Bcc](#automatic-cc-and-bcc)
 - [New-mail notifications](#new-mail-notifications)
 - [Event reminders](#event-reminders)
@@ -50,17 +51,31 @@ A closer look at what the [README](../README.md) summarizes.
 
 Replies stay grouped in chronological order, with the active message expanded
 inside the reading pane. To list, open and act on every message on its own, turn
-off **Conversation view** in Settings → General.
+off **Conversation view** in Settings → General → Reading.
 
-With **Keep messages open** in Settings → General, a message you open stays open
-when you open another one, so you can read several at once. The one you opened
-last has the zoom and find controls and the reply buttons, and clicking another
-open message moves them there. The arrow at the right of an open message's
-header closes it.
+With **Keep messages open** in Settings → General → Reading, a message you open
+stays open when you open another one, so you can read several at once. The one
+you opened last has the zoom and find controls and the reply buttons, and
+clicking another open message moves them there. The arrow at the right of an
+open message's header closes it.
 
 Opening an unread message marks it read. **Mark messages as read** in Settings →
-General can wait 2 or 5 seconds instead, so messages you only pass over, such
-as with the arrow keys, stay unread. **Never** leaves marking to you.
+General → Reading can wait 2 or 5 seconds instead, so messages you only pass
+over, such as with the arrow keys, stay unread. **Never** leaves marking to you.
+
+From the keyboard, **M** marks the message read or unread, and **S** stars it
+or takes its star away. **Shift+I** marks it read, **Shift+U** marks it unread
+and **Insert** stars it too. With messages checked, **M** marks them all read,
+or all unread when they're all read already, and **S** stars them all, or takes
+all their stars away when they all have one. **Ctrl+R** replies,
+**Ctrl+Shift+R** replies to everyone, and **Ctrl+L** or **Ctrl+Shift+F**
+forwards. On a Mac they're **Command-R**, **Shift-Command-R** and
+**Shift-Command-F**, **Shift-Command-U** marks mail read or unread too, and
+**Shift-Command-L** stars it in place of **Insert**.
+
+Settings → Keyboard shortcuts lists every key. Letter keys, such as **A** to
+archive or **M**, and **/** for search can be turned off there with
+**Single-key shortcuts**, for when they get pressed by accident.
 
 To mark everything in a mailbox read, right-click it in the sidebar, or press
 and hold it on a phone, and choose **Mark all as read…**. In an Inbox, a folder
@@ -125,7 +140,7 @@ how many tabs are open and lays them out as cards. Tap a card to switch to it,
 tap × or swipe it aside to close it, and use **+** for a new tab. Select
 messages and choose **Open in new tabs** from the selection menu to open them
 in the background. If you'd rather work without tabs, turn off **Tabs** in
-Settings → General.
+Settings → General → Appearance.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../resources/screenshots/desktop-tabs-dark.png">
@@ -149,7 +164,8 @@ own. A conversation window opens at the size the last one had.
 The search field finds mail stored on this device. Every word has to match,
 in the subject, the sender and recipients, or the text, and a word also finds
 the longer words it starts. Put words in quotes to find them as a phrase. When
-nothing has every word, the list shows mail with any of them.
+nothing has every word, the list shows mail with any of them. To start over,
+clear the field with the × at its end or with **Esc**.
 
 Operators narrow a search, as in Gmail:
 
@@ -166,6 +182,8 @@ Operators narrow a search, as in Gmail:
   (`y`).
 - `larger:5M` and `smaller:100K` keep mail of at least, or under, that many
   bytes, with `K`, `M` and `G` for thousands, millions and billions.
+- `rfc822msgid:` finds the message with that Message-ID, written with or
+  without its angle brackets.
 
 `OR` in capitals finds either part, as in `from:ana OR from:ben`, and binds
 tighter than the space between parts, so `invoice OR receipt 2026` finds either
@@ -199,13 +217,13 @@ search can show in one profile or in all of them.
 
 Flectar Mail checks every account for new mail on its own: as soon as the
 server announces new mail, where it can, and otherwise every 5 minutes, or as
-often as **Check for new mail** in Settings → General says. To check now, press
-F5 for the accounts the mail view shows, or Shift+F5 or the refresh button
-beside the search field for every account. On a phone, pull the mail list down
-from its top to check the accounts it shows, or choose **Check for new mail** at
-the end of the search field's menu to check every account. An account's menu in
-the sidebar (right-click, or hold a finger on it on a phone) checks just that
-account.
+often as **Check for new mail** in Settings → General → System says. To check
+now, press F5 for the accounts the mail view shows, or Shift+F5 or the refresh
+button beside the search field for every account. On a phone, pull the mail list
+down from its top to check the accounts it shows, or choose **Check for new
+mail** at the end of the search field's menu to check every account. An
+account's menu in the sidebar (right-click, or hold a finger on it on a phone)
+checks just that account.
 
 While a check runs for more than a moment, a small spinner turns beside the
 account's name in the sidebar; while motion is reduced, it pulses in place. When
@@ -224,16 +242,16 @@ closes the one open before. **Account settings** in the account's menu in the
 sidebar opens Settings on that card.
 
 Each account can check at its own pace. In its card in Settings → Accounts,
-**Check for new mail** keeps the interval from Settings → General, or checks
-every minute, 5, 15 or 30 minutes, or every hour, or only when the app starts
-and when you ask. **Instant updates** lets an IMAP or JMAP server tell Flectar
-Mail of new mail as soon as it arrives. Turned off, the account checks at its
-interval, which saves battery and data, and helps with a server that drops
-waiting connections. An account that checks only when you ask doesn't wait for
-updates either. **Server timeout** sets how long an IMAP, POP3 or JMAP account
-waits for a slow server, or a slow connection to it, before it gives up. Every
-wait grows alike, from connecting and signing in to downloading attachments,
-and a change takes effect at once.
+**Check for new mail** keeps the interval from Settings → General → System, or
+checks every minute, 5, 15 or 30 minutes, or every hour, or only when the app
+starts and when you ask. **Instant updates** lets an IMAP or JMAP server tell
+Flectar Mail of new mail as soon as it arrives. Turned off, the account checks
+at its interval, which saves battery and data, and helps with a server that
+drops waiting connections. An account that checks only when you ask doesn't wait
+for updates either. **Server timeout** sets how long an IMAP, POP3 or JMAP
+account waits for a slow server, or a slow connection to it, before it gives up.
+Every wait grows alike, from connecting and signing in to downloading
+attachments, and a change takes effect at once.
 
 An IMAP, JMAP or Gmail account downloads its messages in the background, as
 far back as its **Mail history** goes, so they open at once and without a
@@ -382,8 +400,8 @@ An IMAP or JMAP account can also leave folders out of what this device syncs,
 such as a large archive. Turn off a folder's **Sync** switch in **Folders**, and
 its mail stops downloading in the background, while the mail already here
 stays. Opening the folder checks it then. Mail that's in a synced folder too
-keeps syncing. The Inbox, Sent and Drafts always sync, and each device keeps its
-own choice.
+keeps syncing. The Inbox, Sent, Drafts and Scheduled always sync, and each
+device keeps its own choice.
 
 ## Mailboxes in the sidebar
 
@@ -391,15 +409,22 @@ Starred, Snoozed, Sent, Scheduled, Archive, Spam, Trash and Drafts each show in
 the sidebar when you choose. **Show in sidebar** in a mailbox's menu offers
 **Always**, **If not empty**, which shows it only while it holds mail, and
 **Under More**, which keeps it under a **More** row after the other mailboxes,
-shut until you open it. **Sidebar** in Settings → General lists every mailbox
-with its choice. A choice applies to the mailbox in every account and in All
-accounts, and Flectar Mail Sync takes it to your other devices.
+shut until you open it. **Sidebar** in Settings → General → Appearance lists
+every mailbox with its choice. A choice applies to the mailbox in every account
+and in All accounts, and Flectar Mail Sync takes it to your other devices.
 
 Snoozed and Scheduled show only while they hold mail, and the others always,
 until you choose otherwise. Sent and Archive hold mail from an account's first
 days, so they offer no **If not empty**. The Inbox always shows, and so does the
 mailbox you have open, below **More** when it's under it. A mailbox with folders
 in it keeps its row while it's empty.
+
+Mail dragged from the list to a mailbox, folder or label in the sidebar goes
+there. Held for a second over a closed row, such as **More**, an account, or a
+folder or label with others in it, the mail opens the row, so it can go to one
+inside. Let go where it can't go, and the rows it opened close again. Held near
+the top or bottom of the sidebar, the mail scrolls it to the mailboxes out of
+view.
 
 ## Sender addresses
 
@@ -417,8 +442,43 @@ New messages start from the account whose mailbox, folder or label you're
 viewing. In a view across accounts, such as the unified Inbox or a profile, they
 start from the account you last wrote from while the view shows it. To start
 every new message from one account, choose it under **Send new messages from**
-in Settings → General, and each device keeps its own choice. Replies and
-forwards go from the address the message reached either way.
+in Settings → General → Composing, and each device keeps its own choice. Replies
+and forwards go from the address the message reached either way.
+
+## Shared mailboxes
+
+A work or school Outlook account can open the Microsoft 365 shared mailboxes
+your organization shares with it, such as a team's address. Choose **Add…**
+next to **Shared mailboxes** on the account's card in Settings → Accounts, or
+**Add shared mailbox…** in the account's menu in the sidebar, and type the
+shared mailbox's address. It opens with the Outlook account's sign-in, as in
+Microsoft's own apps, so there's nothing more to sign in to, and it gets a card
+and a place in the sidebar like any other account. Personal Microsoft accounts,
+such as Outlook.com ones, have no shared mailboxes.
+
+Opening the mailbox takes Full Access to it, which the Microsoft 365 admin
+center calls Read and manage, and sending from it takes Send As. New
+permissions can take up to an hour to apply. Full Access given to a
+mail-enabled security group you're in works too. Type the mailbox's main
+address, as an alias doesn't open it.
+
+Mail you send from the shared mailbox goes out under its address. Microsoft
+keeps a copy in the Outlook account's Sent Items, and Flectar Mail files one in
+the shared mailbox's Sent folder. When Microsoft refuses to send as the shared
+mailbox, Flectar Mail says why, and the shared mailbox's other mail waits an
+hour, the time new permissions can take, rather than being refused too.
+
+A shared mailbox opens for mail only. Its calendar, Teams meetings, automatic
+replies and OneDrive storage aren't available in Flectar Mail, as Microsoft
+would reach the Outlook account's own instead. Set its automatic replies in
+Outlook on the web, after opening it with **Open another mailbox**. Rules sort
+its mail on this device, and Outlook doesn't run them.
+
+When the Outlook account needs to sign in again, so do its shared mailboxes.
+**Reconnect** on either card signs in the Outlook account, and the shared
+mailboxes go on with it. Removing the Outlook account removes its shared
+mailboxes from the device too. Flectar Mail Sync takes them to your other
+devices, where they open once the Outlook account is signed in there.
 
 ## Automatic Cc and Bcc
 
@@ -457,7 +517,7 @@ its message is read, leaves the Inbox, is snoozed, or is deleted, here or on
 another device. Only mail from people plays a sound, once per batch; turn it off
 with **Notification sounds** in Settings → Notifications. To keep getting
 notifications with the window closed, turn on **Minimize to tray on close** in
-Settings → General → System integration, or **Keep running in the background**
+Settings → General → System, or **Keep running in the background**
 in the Flatpak.
 
 macOS asks for permission the first time Flectar Mail has a notification to
@@ -556,7 +616,7 @@ moved or cancelled on another device after you quit reminds you as it now is
 once the app runs again. If Windows can't show a reminder at its time, as when
 the computer is off, Flectar Mail shows it once it runs, until the event ends.
 On Linux, to get reminders with the window closed, turn on **Minimize to tray
-on close** in Settings → General → System integration, or **Keep running in the
+on close** in Settings → General → System, or **Keep running in the
 background** in the Flatpak.
 
 ## Profiles and account colors
@@ -606,14 +666,14 @@ one, wrapping with the window rather than at the sender's line length. Mail
 downloaded before this was supported reads its text again when it's opened.
 Plain-text mail shows each quote level as a colored bar beside the quoted
 text, links web and email addresses, and sets the signature apart. **Plain
-text in a fixed-width font** in Settings → General keeps the columns senders
-lined up. It's on by default on the desktop and off on phones, and each device
-keeps its own choice.
+text in a fixed-width font** in Settings → General → Reading keeps the columns
+senders lined up. It's on by default on the desktop and off on phones, and each
+device keeps its own choice.
 
-**Show messages as** in Settings → General chooses how messages open, as their
-senders formatted them, in Reader mode, or as plain text. Plain text shows the
-text a sender wrote beside the HTML, or else the HTML's text. **View plain
-text** in a message's menu switches one message, and **Show formatted
+**Show messages as** in Settings → General → Reading chooses how messages open,
+as their senders formatted them, in Reader mode, or as plain text. Plain text
+shows the text a sender wrote beside the HTML, or else the HTML's text. **View
+plain text** in a message's menu switches one message, and **Show formatted
 message** switches it back. A reply to a message shown as plain text quotes
 its text as it was written, quote marks included.
 To temporarily show the sender's original colors, use the contrast icon between
@@ -625,7 +685,7 @@ it offers **Copy** for the whole subject. Right-click the sender for **Copy emai
 address** or **Copy name and email address**, and click the sender to see whom
 the message went to, where every address can be selected and copied too.
 
-Turn on **Reduce motion** in Settings → General → Interface, or leave it on
+Turn on **Reduce motion** in Settings → General → Appearance, or leave it on
 System to follow Animation effects on Windows, Reduce motion on macOS and iOS,
 the desktop's reduced motion setting on Linux, Remove animations on Android, or
 animation reduction on HarmonyOS. Panels, rows and dialogs then appear at once
@@ -649,7 +709,7 @@ account beside the time.
 ## Frameless window
 
 Flectar Mail replaces the system title bar with window controls in the toolbar
-by default; turn off **Frameless window** in Settings → General → Interface to
+by default; turn off **Frameless window** in Settings → General → Appearance to
 bring the system title bar back. Each platform keeps its own behavior: macOS
 keeps the native traffic lights, Windows keeps Snap Layouts and the system menu,
 and Linux follows the button order and title-bar actions configured for GNOME or
@@ -659,13 +719,13 @@ The window opens at the size it had when you last closed it, and maximized
 again if it was. Windows and macOS also put it back where it was, as long as
 that is still on a screen, while on Linux the window manager places it. A
 message moved into a window of its own opens at the size the last one had. With
-**Write in a new window** on in Settings → General → Writing, new messages,
+**Write in a new window** on in Settings → General → Composing, new messages,
 replies, forwards and drafts open in a window of their own, so your mail stays
 in view while you write.
 
 ## System integration
 
-**Show tray icon** in Settings → General → System integration keeps a Flectar
+**Show tray icon** in Settings → General → System keeps a Flectar
 Mail icon in the system tray, or in the menu bar on macOS. On Windows and Linux,
 clicking the icon hides the window you're looking at, and brings it back
 otherwise. Its menu shows the window or quits Flectar Mail. With **Minimize to
@@ -706,6 +766,24 @@ read, meetings in a calendar someone shares with you, and cancelled events open
 without **Edit**. When you change a meeting, your calendar server tells its
 guests if it sends invitations for you, and Flectar Mail mails an updated
 invitation to the guests it doesn't tell.
+The event editor includes a title, location, categories, an all-day switch,
+start and end date/time pickers, reminders and a formatted description.
+Separate categories with semicolons, or choose a suggestion from the selected
+calendar. Moving the start keeps the event's duration; setting the end sets a
+new duration. All-day end dates include the last day shown.
+Choose a repeating pattern and interval, weekdays for a weekly event or a day
+of the month, with no end, a last date or a number of events. Custom rules
+support daily, weekly, monthly and yearly patterns.
+Changing a repeating pattern applies to the whole series. A series with
+separately changed events keeps its existing pattern rather than losing them.
+New repeating events keep their local time zone across daylight-saving changes.
+The description supports fonts, sizes, bold, italic, underline, strikethrough,
+colors, lists and links, with undo and redo. These fields, including reminders,
+stay in the dialog until **Save** or **Create**; **Cancel** discards them.
+Changing only reminders is private: it does not reschedule the meeting or
+send guests an updated invitation. Outlook calendars support one reminder
+and up to 999 counted occurrences; unsupported values show an error instead
+of being silently shortened.
 Saving or deleting one event of a repeating series asks whether the change is
 for **This event** or **All events**. **All events** moves every event of the
 series as far as that one moved and gives them what you changed, and events
@@ -713,6 +791,26 @@ changed on their own keep those changes. Moving one event to another day
 changes only that event. A repeating event keeps to the clock of its own time
 zone, so a meeting at 10:00 in Madrid stays at 10:00 there when the clocks
 change, wherever you are.
+Weeks start on the day your region starts them on, in the calendar, the date
+pickers and the message list's **This week** and **Last week** sections. To
+start them on Monday, Sunday or Saturday instead, choose it under **First day
+of week** in Settings → General → System.
+
+**Create event…** in a message's **More** menu opens the event editor with the
+message's subject as the title, the sender and the other people it went to as
+attendees, and what the sender wrote, without the messages it quotes, as the
+description. A day or time the message gives, such as "Friday at 3 pm" or
+"March 3–5", becomes the event's, read in English and in the language Flectar
+Mail is shown in, counting from the day the message was sent. Days alone make
+an all-day event, a time without an end lasts an hour, and with no day in the
+message the event starts at the next full hour. Automated mail, such as a
+newsletter, adds no attendees. The editor picks a calendar of the message's
+account, and **Send** saves the event and emails each attendee an invitation.
+The attendees field suggests your contacts as you type, and an event only on
+this device has no attendees. The event keeps a link to the message, so its
+details have **Open email**, which shows the message in whatever folder it's
+in, or says it's no longer on this device.
+
 The Files view browses JMAP and WebDAV storage, searches mail attachments, keeps
 files offline, and previews PDFs, images and text.
 [Contacts and CardDAV](carddav-contacts.md) describes how contacts are stored
@@ -730,6 +828,13 @@ leave the ones you have as they are, add what's new to them, or import them
 again as copies. With an account's contacts open, new contacts go to its
 address book. **Export contacts…** saves every contact to one vCard file.
 
+To check for changes now on a phone, pull the calendar, your contacts or your
+files down from the top of the list. The calendar checks your calendars with
+their servers, the contacts check your address books, and the Files view lists
+its folder again. On the desktop, the refresh button beside the search field
+does this for contacts and files. On a phone it gives way to **Reload
+contacts** or **Refresh** at the end of the search field's menu.
+
 ## Signatures and OpenPGP
 
 The **Signatures** tab of an account's card in Settings → Accounts provides
@@ -745,7 +850,12 @@ in a window of its own on the desktop, and in place of Settings on phones,
 with the signature's name where a message has its subject. A signature goes
 into a message under a `-- ` line, its pictures as parts of the message, and
 its plain text takes the message's own font and size. It holds pictures of
-its own, never ones from the web, and up to 256 KB in all.
+its own, never ones from the web, and up to 256 KB in all. A signature with a
+`-- ` line of its own gets no second one, and above the original in a reply or
+forward a signature goes in without the line, as mail apps take everything
+below the line for the signature. Turning off **Separator line above
+signature** on the account's **Signatures** tab leaves the line out of its
+messages, though mail apps then quote the signature in replies.
 
 A signature pasted with a layout of its own, such as a table with the logo
 beside the name and details, keeps that layout, as does one imported from
@@ -802,13 +912,17 @@ The composer's toolbar sets the font, size and color of text, a highlight
 behind it, and how each paragraph lines up, next to bold, italic, underline,
 strikethrough, lists, quotes, inline code and links. The font is **Default**,
 which names none so that each reader sees their own, as with plain text, or
-serif or fixed width. Sizes are small, normal, large or huge. Text color and
-highlight each offer 64 colors, and **Automatic** or **No highlight** takes a
-color off. New messages, replies and forwards start in the font and size set in
-Settings → General, under Writing. **Remove formatting** returns the selection
-to that style and keeps its links and alignment. From the keyboard,
-Ctrl+Shift+L, Ctrl+Shift+E and Ctrl+Shift+R align paragraphs left, center and
-right, and Ctrl+\\ removes formatting (Command instead of Ctrl on a Mac).
+serif or fixed width. On a desktop it can also be any font installed there,
+which **Installed fonts…** finds by its name. A message names an installed font
+together with a sans-serif, serif or monospace family, so readers who don't
+have it see a similar font of their own. Sizes are small, normal, large or
+huge. Text color and highlight each offer 64 colors, and **Automatic** or **No
+highlight** takes a color off. New messages, replies and forwards start in the
+font and size set in Settings → General → Composing. **Remove formatting**
+returns the selection to that style and keeps its links and alignment. From
+the keyboard, Ctrl+Shift+L, Ctrl+Shift+E and Ctrl+Shift+R align paragraphs
+left, center and right, and Ctrl+\\ removes formatting (Command instead of
+Ctrl on a Mac).
 
 Text pasted from web pages, documents and other messages keeps the formatting
 the composer has: bold and the other marks, links, lists, quotes, headings,
@@ -905,17 +1019,17 @@ known. A placeholder the message can't fill, or one of your own such as
 `{{company}}`, stays for you to fill in, and sending a message that still has
 one asks once to send it as it is.
 
-**Large files** go by link. In Settings → General, turn on a Gmail account's
-Google Drive or a Microsoft account's OneDrive, which asks the account to let
-the app reach the files it makes there, or connect a Nextcloud or ownCloud
-server, signed in to in the browser or with an app password. A Google app of
-your own needs the Google Drive API turned on in its Cloud project first. A
-message uses its account's Google Drive or OneDrive when that's on, and the
+**Large files** go by link. In Settings → General → Composing, turn on a Gmail
+account's Google Drive or a Microsoft account's OneDrive, which asks the account
+to let the app reach the files it makes there, or connect a Nextcloud or
+ownCloud server, signed in to in the browser or with an app password. A Google
+app of your own needs the Google Drive API turned on in its Cloud project first.
+A message uses its account's Google Drive or OneDrive when that's on, and the
 server otherwise. Files too large for a message go up as they're added, as do
 files shared with **Share files by link** beside **Attach files**, into a Mail
-attachments folder, and the message carries a block listing them with their
-sizes and until when their links work, 30 days unless that's changed, or less
-where the server limits links. Google Drive links, and OneDrive ones without
+attachments folder, and the message carries a block listing them above the
+signature, with their sizes and until when their links work, 30 days unless
+that's changed, or less where the server limits links. Google Drive links, and OneDrive ones without
 Microsoft 365, last until the file is deleted. A Nextcloud or ownCloud link can
 ask for a password, which the message leaves out for you to pass on another
 way. Sending waits for the uploads, removing a file before sending takes its
@@ -934,7 +1048,8 @@ off. On a phone, or any touch screen, tap an underlined word for the same
 corrections, without the editing commands. A word you're still typing is
 underlined once you move past it, and quoted text, code and the signature the
 composer added aren't checked. Turn spell checking off with **Check spelling**
-in Settings → General, which also says when there's nothing to check with.
+in Settings → General → Composing, which also says when there's nothing to
+check with.
 
 On Windows and Linux, the **Spelling** submenu also chooses your languages.
 Flectar Mail starts with the display language you chose in Settings, if any,
@@ -992,8 +1107,8 @@ before it leaves, while a notice at the bottom of the window says **Sending
 message…** with **Undo**. Undo, or Ctrl+Z (Command-Z on a Mac) while the notice
 shows, takes the message back and opens it again as the draft it was,
 attachments included. Choose 5, 10, 20 or 30 seconds, or turn the delay off,
-with **Undo send** in Settings → General. With it off, the composer stays open
-until the message is sent, and keeps it to fix if sending fails.
+with **Undo send** in Settings → General → Composing. With it off, the composer
+stays open until the message is sent, and keeps it to fix if sending fails.
 
 If a message can't be sent, the notice says why, the message stays in Drafts,
 and **Open draft** brings it back to fix and send again. Quitting Flectar Mail
@@ -1029,11 +1144,13 @@ send. A message that is being sent can't be deleted until it has gone out.
 
 The device you scheduled a message on sends it at its time, as long as
 Flectar Mail runs there. With **Minimize to tray on close** (**Keep running in
-the background** in the Flatpak) in Settings → General → System integration,
+the background** in the Flatpak) in Settings → General → System,
 closing the window keeps it running. If Flectar Mail isn't running at the time, the
 message goes out as soon as it starts again. A JMAP server that holds
 scheduled mail itself, in a Scheduled mailbox, sends the message even with
-all your devices off.
+all your devices off. **Scheduled** shows what waits in that mailbox, also
+messages scheduled in another app, so the mailbox has no folder row of its
+own.
 
 With [Flectar Mail Sync](#flectar-mail-sync), scheduled messages show on all
 your devices, and any of them that is running sends a message when the device
@@ -1160,7 +1277,7 @@ red mark in the mail list, also for a conversation with such a message in it.
 
 Some senders ask to be notified when you read their message. Flectar Mail sends
 no such read receipt unless you choose otherwise with **Read receipts** in
-Settings → General. **Never send**, the default, leaves the requests
+Settings → General → Reading. **Never send**, the default, leaves the requests
 unanswered. **Ask each time** shows the request above the message, with **Send
 receipt** and **Ignore**. **Always send** sends one when you open the message,
 but still asks first when a request looks unusual: the receipt would go
@@ -1190,6 +1307,37 @@ without showing it, such as with a rule. A long list shows the first two
 receipts and a button for the rest. Deleting a receipt keeps what it said on
 your message.
 
+## Links
+
+Links in mail open and copy without the codes senders add to track your
+clicks, such as `utm_source`, `fbclid` or `gclid`, and the address shown when
+you point at a link leaves them out too. Only codes that browsers and privacy
+tools also remove go. Links to unsubscribe or to view a message in a browser
+keep theirs, since those pages need them to know who you are, as do links a
+security service has wrapped and a few sites known to need them. **Remove
+tracking from links** in Settings → General → Reading keeps every link as it
+came.
+
+Pointing at a link shows its address under the message, and on a phone a long
+press on a link shows it above the link's menu. The address leaves out any
+user name and password, which can make its start look like another site, and
+a site name longer than 64 characters loses its start rather than its end,
+which says whose site it is.
+
+Before a link opens, Flectar Mail checks where it goes. When the link's text
+is an address on another site than the one it opens, such as
+`https://www.paypal.com` on a link to another site, it asks whether to go to
+the site the text names, go to the link's own site anyway, or cancel. Senders
+sometimes do this to see who clicks, and scams do it to pass for a site you
+trust. A link to a numeric address on the internet gets a stronger warning.
+Links that a mail service's link checker wraps, such as Microsoft Safe Links
+or Proofpoint URL Defense, are compared by where they lead.
+
+A site whose name has letters that could pass for others, such as Cyrillic
+letters that look Latin in `аррӏе.com`, shows in ASCII instead, as
+`xn--80ak6aa92e.com`, and Flectar Mail asks before opening it. Other names,
+such as `bücher.de` or `пример.рф`, show as written.
+
 ## Calendar invitations
 
 A message with an invitation shows a card above it with the event's day and
@@ -1206,7 +1354,7 @@ server that schedules for your address tells the organizer itself, and
 otherwise Flectar Mail emails a reply from the address the invitation was sent
 to.
 
-**Add invitations to my calendar** in Settings → General decides which
+**Add invitations to my calendar** in Settings → General → Reading decides which
 invitations join your calendar as they arrive: **From everyone**, **Only from
 people I know** (the default), or **Only when I answer**. People you know are
 those you've emailed or saved as contacts, when your mail server confirms the
@@ -1214,6 +1362,14 @@ message really comes from them, since a sender's address alone is easy to forge.
 Any other invitation waits in its message, and answering it adds it. An event
 only shared with you, rather than an invitation, has **Add to calendar**, and
 invitations in imported mail wait for an answer too.
+
+Calendar files attached to a message, such as tickets and bookings, get the
+same card. Besides text/calendar, the type invitations use, that's
+application/ics files and `.ics` files sent as application/octet-stream, up to
+1 MiB each. When a file holds several events, the card shows the first and says
+how many more there are, and its button adds them all. An invitation also
+attached as a file shows one card, and calendars inside a forwarded message
+stay that message's files.
 
 The card also shows updates, cancellations, and answers to your own
 invitations. A cancelled event offers **Remove from calendar**, which takes it
@@ -1457,7 +1613,8 @@ stays in the system keyring. Names and addresses you list skip the proxy, and
 servers on this computer, such as a mail bridge, never use it.
 
 Each account can follow the app's choice, connect without a proxy, or use a
-proxy of its own, which its calendars, contacts and files follow too.
+proxy of its own, which its calendars, contacts and files follow too. A shared
+mailbox you add starts with the choice of the Outlook account it opens with.
 
 With a proxy in use, every connection goes through it, from mail, calendars,
 contacts, files and signing in to pictures in messages, sender icons,
@@ -1472,8 +1629,9 @@ its Tools › Export archive, or `prefs.js`) and from Thunderbird for Android or
 K-9 Mail (`.k9s` settings exports). You review each account before anything is
 added: settings Flectar Mail can't reproduce, such as an Exchange server, are
 explained instead of changed silently, and POP3 accounts keep their rule for
-removing mail from the server. Existing accounts are never modified, and
-passwords are never imported.
+removing mail from the server. Thunderbird identities set to leave out the
+`-- ` line above signatures keep doing so. Existing accounts are never
+modified, and passwords are never imported.
 
 Saved mail comes over the same way: Thunderbird's Local Folders and the mail
 its POP3 accounts downloaded, mbox files such as a Google Takeout export or
@@ -1511,7 +1669,7 @@ message as it arrived with every header field, as the server delivered it, to
 copy or save as a file. A conversation shows its newest message, and a long
 message shows its first 512 KB, with all of it in the saved file.
 
-Desktop builds offer two renderers under Settings → General → Renderer:
+Desktop builds offer two renderers in Settings → General → System:
 
 | Renderer | Details |
 | --- | --- |

@@ -151,6 +151,21 @@ pub fn installed_by_play(play: bool) {
     SELLS_SYNC.store(!play, std::sync::atomic::Ordering::Relaxed);
 }
 
+static APP_SIGNING: OnceLock<super::AppSigning> = OnceLock::new();
+
+/// Say which certificate signed this copy, by the SHA-1 and SHA-256 digests
+/// of its DER encoding, before the app starts.
+pub fn signed_with(sha1: &[u8], sha256: &[u8]) {
+    let _ = APP_SIGNING.set(super::AppSigning::from_digests(sha1, sha256));
+}
+
+/// The certificate that signed this copy. Google picks the Cloud project for
+/// a sign-in from it, through Play services, rather than from a client ID.
+pub(crate) fn app_signing() -> Option<&'static super::AppSigning> {
+    static UNKNOWN: super::AppSigning = super::AppSigning::unknown();
+    Some(APP_SIGNING.get().unwrap_or(&UNKNOWN))
+}
+
 /// How this device appears in Flectar Mail Sync's device list: by its model,
 /// such as "Pixel 8", as Chrome names Android devices. Android has no host
 /// name for it, and the name the user gave the phone needs the Java APIs.

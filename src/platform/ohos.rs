@@ -134,6 +134,12 @@ pub(crate) fn email_fonts() -> Option<&'static super::EmailFonts> {
     EMAIL_FONTS.get()
 }
 
+/// Google sign-in here names its OAuth client by client ID, whatever key
+/// signed the app.
+pub(crate) fn app_signing() -> Option<&'static super::AppSigning> {
+    None
+}
+
 /// Reads the clipboard's HTML when the user pastes.
 static CLIPBOARD_HTML: OnceLock<fn() -> Option<String>> = OnceLock::new();
 

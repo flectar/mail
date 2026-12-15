@@ -103,11 +103,54 @@ anything. Finding a value by typing its first letters isn't there yet.
 **Text field** (`LineEdit` in `controls.slint`) and **text area** (`TextEdit`
 in `controls.slint`) take typed text. A text area is at least 80 px tall.
 
+**Address field** (`AddressField` in `controls.slint`) takes email addresses
+separated by commas, such as an event's attendees. It looks like a text field
+and wraps the addresses onto more lines as they grow, up to five, then scrolls
+to the caret, as the composer's recipient rows do. Return doesn't start a new
+line.
+
+**Date field** (`DateField` in `date-field.slint`) takes a date. It shows the
+date with its weekday in the UI language's words, and reads it back typed the
+way that language writes dates, year first as ISO 8601 has it, or with a
+month's name. A date typed without its year is the one nearest the field's.
+Its calendar button opens a picker under the field, or in the middle of the
+screen on a phone, with 44 px days. The picker always shows six weeks, so it
+keeps its height, from the first day of the week in
+`DateTimeFields.first-weekday`. It rings today and fills the date chosen, and
+its heading opens the months of the year. The keys follow the
+[WAI-ARIA date picker](https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/examples/datepicker-dialog/).
+Down and Alt+Down open it on the field's date, or on today when the text isn't
+a date. In it the arrows move by a day and a week, Home and End go to the
+week's ends, Page Up and Page Down move by a month and with Shift by a year,
+Return and Space choose, and Escape closes it. `earliest` and `latest` limit
+the dates it takes.
+
+**Time field** (`TimeField` in `time-field.slint`) takes a time on the user's
+clock, 12 or 24 hours as Settings has it. It can be typed in, as in the
+[WAI-ARIA editable combobox](https://www.w3.org/WAI/ARIA/apg/patterns/combobox/examples/combobox-autocomplete-none/),
+and Down, Alt+Down or its chevron open a list of times 15 minutes apart
+(`step`), in the style of the app's menus, on the time nearest the field's.
+The list keeps the select's keys.
+
+Both read typed text when they lose the focus, on Return and before their
+picker or list opens. Text they can't read stays for correction, the field is
+marked, and `error` says what to type, such as "Enter a date such as Tue, Dec
+8, 2026", for the form to show under the field. A form calls `commit()` before
+it saves and moves to a field that returns false. `form-error` marks a field
+with what the form finds wrong, such as an end before the start. The app gives
+them the UI language's formats, today and the picker's days through the
+`DateTimeFields` global, in `src/date_fields_ui.rs`.
+
 **Search fields** are text fields with `filled`: a soft `fill-subtle` with no
 edge at rest, which becomes an outlined field while it has the focus, as the
 search fields of macOS, Android and GNOME do. The list's search is 36 px, as
 tall as the icon buttons beside it, with the filter button inside it; a
-sidebar's is 32 px. A toolbar's 40 px row centers them.
+sidebar's is 32 px. A toolbar's 40 px row centers them. They are `clearable`:
+while there is text, a clear button as tall as the field sits at its end,
+before the filter, and Escape clears too. Clearing puts the caret in the field,
+and the button is not a Tab stop, as in the search fields of Windows, macOS
+and GNOME. An empty field passes Escape on to the page, such as to close
+Settings.
 
 **Menu** (`PopupMenu` in `popup-menu.slint`) is the app's one menu, for a
 button's menu and a right-click menu alike. The app draws it, so it looks the
@@ -136,7 +179,7 @@ a line between groups, and destructive entries in red.
   disabled entry can be highlighted but not chosen.
 
 **Badge** (`badge.slint`) shows a short status or count beside what it
-describes, such as a folder's unread count, This device or Coming soon. As
+describes, such as a folder's unread count, This device or Paid. As
 shadcn's Badge, it has the control corners and 12 px medium text, and it's
 20 px tall. `neutral` is a count or a plain fact, `accent` what's current or
 new, `solid` a strong label such as a calendar's provider, and `destructive` a
@@ -200,10 +243,11 @@ measures in `SidebarStyle`. Every sidebar has the same background.
 
 ## Don't
 
-- Don't use the `ComboBox`, `TextEdit` or `CheckBox` of Slint's `std-widgets`
-  for a control people see. They draw themselves in Slint's style, not the
-  app's. Layouts such as `VerticalBox`, and `ScrollView` and `ListView`, are
-  fine.
+- Don't use the `ComboBox`, `TextEdit`, `CheckBox`, `DatePickerPopup` or
+  `TimePickerPopup` of Slint's `std-widgets` for a control people see. They
+  draw themselves in Slint's style, not the app's, and the pickers are partly
+  in English and start the week on Sunday. Use the date and time fields.
+  Layouts such as `VerticalBox`, and `ScrollView` and `ListView`, are fine.
 - Don't use Slint's `ContextMenuArea` or `Menu`. Windows and macOS draw
   them natively, so they don't look like the app, and they don't scroll. The
   system tray's menu is the one the system draws.

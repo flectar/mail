@@ -252,7 +252,7 @@ impl TokenSink for Sink {
                 }
             }
             Token::TagToken(tag) => {
-                let name = tag.name.as_ref();
+                let name: &str = &tag.name;
                 if let Some(depth) = builder
                     .stack
                     .iter()

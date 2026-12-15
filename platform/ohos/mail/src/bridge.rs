@@ -500,12 +500,11 @@ pub(super) fn install_app_language(language: flectar_mail::AppLanguage) {
 /// same language as the Slint UI. The system applies a chosen language at
 /// once, and "default", which follows the system, from the next cold start.
 pub(super) fn set_app_language(mode: &str, selected: &str) -> Result<(), String> {
+    // A catalog's name as a language tag: "zh_Hans" is "zh-Hans".
     let language = if mode == "system" {
-        "default"
-    } else if selected == "zh_Hans" {
-        "zh-Hans"
+        "default".to_owned()
     } else {
-        selected
+        selected.replace('_', "-")
     };
     let language = CString::new(language).map_err(|_| "app language is malformed".to_owned())?;
     call_closure(&SET_APP_LANGUAGE, "setAppPreferredLanguage", language)

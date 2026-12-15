@@ -11,7 +11,8 @@ use crate::{AppWindow, TextLinks};
 
 /// The web and email addresses in `text`, each with where it is and what it
 /// opens. An address without a scheme links only when it starts with "www.",
-/// so names such as "file.txt" stay text.
+/// so names such as "file.txt" stay text, and one the app doesn't open, such
+/// as a web address that hides its site, stays text too.
 pub(crate) fn links(text: &str) -> impl Iterator<Item = (Range<usize>, String)> + '_ {
     let mut finder = LinkFinder::new();
     finder.url_must_have_scheme(false);
@@ -23,14 +24,17 @@ pub(crate) fn links(text: &str) -> impl Iterator<Item = (Range<usize>, String)> 
 
 fn target(link: &str, kind: &LinkKind) -> Option<String> {
     let lower = link.to_ascii_lowercase();
-    match kind {
-        LinkKind::Email => Some(format!("mailto:{link}")),
+    let target = match kind {
+        LinkKind::Email => format!("mailto:{link}"),
         LinkKind::Url if lower.starts_with("https://") || lower.starts_with("http://") => {
-            Some(link.to_owned())
+            link.to_owned()
         }
-        LinkKind::Url if lower.starts_with("www.") => Some(format!("https://{link}")),
-        _ => None,
-    }
+        LinkKind::Url if lower.starts_with("www.") => format!("https://{link}"),
+        _ => return None,
+    };
+    crate::mail_render_projection::external_link(&target)
+        .is_some()
+        .then_some(target)
 }
 
 /// `text` as markdown that shows it as it is, with its addresses as links.
@@ -115,7 +119,7 @@ pub(crate) fn install(app: &AppWindow) {
         usize::try_from(index)
             .ok()
             .and_then(|index| links(&text).nth(index))
-            .map(|(_, target)| target)
+            .map(|(_, target)| crate::link_cleaning::shown(&target).into_owned())
             .unwrap_or_default()
             .into()
     });
@@ -163,6 +167,13 @@ mod tests {
             targets("Telemost: https://telemost.yandex.ru/j/12345678901234."),
             ["https://telemost.yandex.ru/j/12345678901234"]
         );
+    }
+
+    #[test]
+    fn web_addresses_that_hide_their_site_stay_text() {
+        let text = "Sign in at https://bank.example@phish.example/ or \
+                    https://user:secret@phish.example/login, not https://bank.example/.";
+        assert_eq!(targets(text), ["https://bank.example/"]);
     }
 
     #[test]

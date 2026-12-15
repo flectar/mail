@@ -652,18 +652,20 @@ mod tests {
     #[test]
     fn only_listed_attachments_of_downloaded_messages_are_saved() {
         let mut message = super::super::tests::message("Hello.");
-        let attachment = |id, filename: Option<&str>, is_inline| AttachmentMeta {
+        let attachment = |id, filename: Option<&str>, is_inline, in_body| AttachmentMeta {
             id,
             filename: filename.map(Into::into),
             mime_type: Some("application/pdf".into()),
             size: Some(10),
             is_inline,
+            in_body,
         };
-        // Some apps send a file with a name as an inline part.
+        // Some apps send a file with a name as an inline part. The body shows
+        // only the part that it links to.
         message.attachments = vec![
-            attachment(1, Some("invoice.pdf"), false),
-            attachment(2, None, true),
-            attachment(4, Some("act.pdf"), true),
+            attachment(1, Some("invoice.pdf"), false, false),
+            attachment(2, None, true, true),
+            attachment(4, Some("act.pdf"), true, false),
         ];
         message.body_state = "cached".into();
         assert!(check_attachment(&message, 1).is_ok());

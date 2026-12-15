@@ -20,6 +20,9 @@ export global SidebarStyle {
     out property <length> group-label-height: 28px;
     // Under the label's line, before its first row.
     out property <length> group-label-below: 4px;
+    // How long mail is held over a closed row before the row opens, as in
+    // Thunderbird, so the rows mail passes over on its way stay closed.
+    out property <duration> open-on-drag-delay: 1s;
     // Settings' "Monochrome sidebar icons", for every sidebar (app.slint).
     in-out property <bool> monochrome-icons: false;
 

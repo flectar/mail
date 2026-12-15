@@ -13,15 +13,18 @@
 
 use super::client::{self, ConnectedClient};
 use super::sync::{
-    draft_sending_identity, ensure_role_mailbox, file_sent_email, finish_sent_locally,
-    map_submission_error, mark_submission_accepted, prepared_email, send_action,
+    draft_sending_identity, ensure_role_mailbox, file_sent_email, filing_request,
+    finish_sent_locally, map_submission_error, mark_submission_accepted, prepared_email,
+    send_action,
 };
 use crate::db::repo;
 use crate::error::{CoreError, Result};
 use crate::events::CoreEvent;
 use crate::models::{AccountConfig, Address as MailAddress, now_ms, roles};
 use crate::sync::engine::SyncCtx;
-use jmap_client::core::response::{EmailSubmissionGetResponse, EmailSubmissionSetResponse};
+use jmap_client::core::response::{
+    EmailSetResponse, EmailSubmissionGetResponse, EmailSubmissionSetResponse,
+};
 use jmap_client::core::set::{SetErrorType, SetObject};
 use jmap_client::email_submission::query::Filter;
 use jmap_client::email_submission::{Address, UndoStatus};
@@ -55,6 +58,20 @@ pub(super) enum Finish {
     Waiting,
     /// The server's hold was cancelled: the message is a draft again.
     Cancelled,
+}
+
+/// How a hold ended that the server did not release, as far as it says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ended {
+    /// This device cancelled it.
+    CancelledHere,
+    /// Another device or app cancelled it, and may have sent the message
+    /// since, as "Send now" does.
+    Cancelled,
+    /// The server no longer knows of it. A server may delete a submission
+    /// once it went out or was cancelled (RFC 8621 section 7; Cyrus does),
+    /// or in time (Stalwart does).
+    Forgotten,
 }
 
 /// Run a send action: cancel the server's hold on it, hand it to the server
@@ -150,13 +167,23 @@ pub(super) async fn submission_state(c: &ConnectedClient) -> Option<String> {
         .map(|response| response.state().to_owned())
 }
 
-/// Whether the Email left Drafts: a submission's `onSuccessUpdateEmail`
-/// moves it out of the `drafts` mailbox and takes its `$draft` keyword away.
-/// A server may delete the submission itself once the message went out (RFC
-/// 8621 section 7; Cyrus does by default), so this is what shows that a sent
-/// Email was sent. A draft another app saved without `$draft` is still in
-/// Drafts.
-pub(super) async fn left_drafts(c: &ConnectedClient, email_id: &str, drafts: &str) -> Result<bool> {
+/// Where the server keeps an Email.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Place {
+    /// The ids of its mailboxes.
+    mailboxes: Vec<String>,
+    /// It has the `$draft` keyword.
+    draft: bool,
+}
+
+impl Place {
+    fn in_mailbox(&self, mailbox: &str) -> bool {
+        self.mailboxes.iter().any(|id| id == mailbox)
+    }
+}
+
+/// Where the server keeps Email `email_id`, `None` once it has none.
+async fn place(c: &ConnectedClient, email_id: &str) -> Result<Option<Place>> {
     let mut request = c.request();
     request
         .get_email()
@@ -170,9 +197,61 @@ pub(super) async fn left_drafts(c: &ConnectedClient, email_id: &str, drafts: &st
         .send_single::<jmap_client::core::response::EmailGetResponse>(request)
         .await
         .map_err(client::map_error)?;
-    Ok(response.take_list().first().is_some_and(|email| {
-        !email.keywords().contains(&"$draft") && !email.mailbox_ids().contains(&drafts)
+    Ok(response.take_list().first().map(|email| Place {
+        mailboxes: email.mailbox_ids().into_iter().map(str::to_owned).collect(),
+        draft: email.keywords().contains(&"$draft"),
     }))
+}
+
+/// What the server's Email of a draft says of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Standing {
+    /// The server has no such Email.
+    Gone,
+    /// A draft still: in Drafts, or a `$draft` elsewhere. A draft another app
+    /// saved without `$draft` is still in Drafts.
+    Draft,
+    /// It waits in Scheduled (RFC 9979). A server that sends it from there
+    /// moves it out, as Cyrus does, or leaves it for [`reconcile`] to file in
+    /// Sent, as Stalwart does, so what stays there never went out as far as
+    /// a draft is concerned.
+    Scheduled,
+    /// It left Drafts as no draft: it went out. A submission's
+    /// `onSuccessUpdateEmail` moves it out of Drafts and takes its `$draft`
+    /// keyword away, and a server may delete the submission itself once the
+    /// message went out (RFC 8621 section 7; Cyrus does by default), so this
+    /// is what shows that a sent Email was sent.
+    Sent,
+}
+
+/// Where Email `email_id` stands, against Drafts, `drafts`, and the account's
+/// Scheduled mailbox.
+pub(super) async fn standing(
+    ctx: &SyncCtx,
+    account_id: i64,
+    c: &ConnectedClient,
+    email_id: &str,
+    drafts: &str,
+) -> Result<Standing> {
+    let scheduled = scheduled_mailbox(ctx, account_id).await?;
+    Ok(match place(c, email_id).await? {
+        None => Standing::Gone,
+        Some(place) if place.in_mailbox(drafts) => Standing::Draft,
+        Some(place) if scheduled.as_deref().is_some_and(|id| place.in_mailbox(id)) => {
+            Standing::Scheduled
+        }
+        Some(place) if place.draft => Standing::Draft,
+        Some(_) => Standing::Sent,
+    })
+}
+
+/// The account's Scheduled mailbox on the server, as the last sync found it.
+async fn scheduled_mailbox(ctx: &SyncCtx, account_id: i64) -> Result<Option<String>> {
+    Ok(ctx
+        .db
+        .read(move |conn| repo::folders::by_jmap_role(conn, account_id, roles::SCHEDULED))
+        .await?
+        .and_then(|folder| folder.jmap_id))
 }
 
 /// Hand a scheduled message to the server to hold until `send_at`.
@@ -239,10 +318,12 @@ async fn hold(
                 )
                 .create_id()
                 .unwrap_or_else(|| "c0".into());
-            // It waits in the Scheduled mailbox, still a draft.
+            // It waits in the Scheduled mailbox, no longer a draft, as in
+            // Fastmail's own Scheduled Send: a cancel makes it one again.
             set.arguments()
                 .on_success_update_email(&create_id)
-                .mailbox_ids([scheduled.clone()]);
+                .mailbox_ids([scheduled.clone()])
+                .keyword("$draft", false);
             let mut response = c
                 .send_single::<EmailSubmissionSetResponse>(request)
                 .await
@@ -339,20 +420,26 @@ async fn unhold(
     else {
         return Ok(Finish::Cancelled);
     };
+    let drafts =
+        ensure_role_mailbox(ctx, config.id, c, roles::DRAFTS, "Drafts", Role::Drafts).await?;
     let mut request = c.request();
-    request
-        .set_email_submission()
-        .account_id(&c.account_id)
-        .update(submission_id)
-        .undo_status(UndoStatus::Canceled);
+    let set = request.set_email_submission().account_id(&c.account_id);
+    set.update(submission_id).undo_status(UndoStatus::Canceled);
+    // The cancel itself takes it out of Scheduled, as Cyrus lets only a
+    // submission do.
+    set.arguments()
+        .on_success_update_email_id(submission_id)
+        .mailbox_ids([drafts])
+        .keyword("$draft", true);
     let mut response = c
         .send_single::<EmailSubmissionSetResponse>(request)
         .await
         .map_err(client::map_error)?;
-    match response.updated(submission_id) {
-        Ok(_) => {}
-        // Gone from the server: nothing is left to cancel.
-        Err(jmap_client::Error::Set(error)) if error.type_ == SetErrorType::NotFound => {}
+    let ended = match response.updated(submission_id) {
+        Ok(_) => Ended::CancelledHere,
+        Err(jmap_client::Error::Set(error)) if error.type_ == SetErrorType::NotFound => {
+            Ended::Forgotten
+        }
         // Cancelled already, or too late: the server says which.
         Err(jmap_client::Error::Set(error)) => {
             let status = submissions(c, &[submission_id.to_owned()])
@@ -360,7 +447,8 @@ async fn unhold(
                 .remove(submission_id)
                 .map(|status| status.undo);
             match status {
-                Some(UndoStatus::Canceled) | None => {}
+                Some(UndoStatus::Canceled) => Ended::Cancelled,
+                None => Ended::Forgotten,
                 Some(UndoStatus::Final) => {
                     return sent(ctx, config, c, action.message_id, email_id).await;
                 }
@@ -372,9 +460,9 @@ async fn unhold(
             }
         }
         Err(error) => return Err(client::map_error(error)),
-    }
-    back_to_drafts(ctx, config, c, action.message_id, email_id).await?;
-    Ok(Finish::Cancelled)
+    };
+    let send_at = action.payload["sendAt"].as_i64().unwrap_or_default();
+    settle(ctx, config, c, action.message_id, email_id, send_at, ended).await
 }
 
 /// The server released it: in Sent, no longer a draft.
@@ -388,28 +476,127 @@ async fn sent(
     let sent_mailbox =
         ensure_role_mailbox(ctx, config.id, c, roles::SENT, "Sent", Role::Sent).await?;
     file_sent_email(c, email_id, &sent_mailbox).await;
+    sent_here(ctx, config, draft_id).await
+}
+
+/// Show the draft of a released message as sent.
+async fn sent_here(ctx: &SyncCtx, config: &AccountConfig, draft_id: Option<i64>) -> Result<Finish> {
     if let Some(draft_id) = draft_id {
         finish_sent_locally(ctx, config, draft_id).await?;
     }
     Ok(Finish::Done)
 }
 
+/// File a held message the server forgot in Sent, once its time came, and
+/// say whether that showed it went out. A server that leaves what it sent
+/// in Scheduled, as Stalwart does, lets it be filed. One that keeps clients
+/// from taking mail out of Scheduled, as Cyrus does, moves what it sends out
+/// itself, so what it keeps there and refuses to let go never went out.
+async fn released(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    c: &ConnectedClient,
+    email_id: &str,
+) -> Result<bool> {
+    let sent_mailbox =
+        ensure_role_mailbox(ctx, config.id, c, roles::SENT, "Sent", Role::Sent).await?;
+    let request = filing_request(c, email_id, &sent_mailbox);
+    let mut response = c
+        .send_single::<EmailSetResponse>(request)
+        .await
+        .map_err(client::map_error)?;
+    match response.updated(email_id) {
+        Ok(_) => Ok(true),
+        Err(jmap_client::Error::Set(error)) if error.type_ == SetErrorType::NotFound => Ok(true),
+        Err(jmap_client::Error::Set(error)) if error.type_ == SetErrorType::Forbidden => Ok(false),
+        Err(error) => Err(client::map_error(error)),
+    }
+}
+
+/// Settle a hold the server did not release, by where its message is now.
+/// In Drafts, it stays a draft. Still in Scheduled, it went out only if the
+/// server forgot the hold, its time came, and the server lets it be filed
+/// in Sent (see [`released`]). Anywhere else, it went out, as when another
+/// device sent it now instead, unless it is a draft again. Gone, it went out
+/// if the server forgot the hold and its time came. One this device
+/// cancelled stays a draft.
+async fn settle(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    c: &ConnectedClient,
+    draft_id: Option<i64>,
+    email_id: &str,
+    send_at: i64,
+    ended: Ended,
+) -> Result<Finish> {
+    let scheduled = scheduled_mailbox(ctx, config.id).await?;
+    let drafts =
+        ensure_role_mailbox(ctx, config.id, c, roles::DRAFTS, "Drafts", Role::Drafts).await?;
+    let place = place(c, email_id).await?;
+    let due = ended == Ended::Forgotten && now_ms() >= send_at;
+    let went_out = match &place {
+        _ if ended == Ended::CancelledHere => false,
+        Some(place) if place.in_mailbox(&drafts) => false,
+        Some(place) if scheduled.as_deref().is_some_and(|id| place.in_mailbox(id)) => {
+            if due && released(ctx, config, c, email_id).await? {
+                return sent_here(ctx, config, draft_id).await;
+            }
+            false
+        }
+        Some(place) => !place.draft,
+        None => due,
+    };
+    if went_out {
+        return sent(ctx, config, c, draft_id, email_id).await;
+    }
+    back_to_drafts(ctx, config, c, draft_id, email_id, drafts, place).await?;
+    Ok(Finish::Cancelled)
+}
+
+/// The message is a draft again, in Drafts: where its cancel put it, or
+/// where this moves it from `place`. Where the server refuses the move, as
+/// Cyrus does for mail in Scheduled once no submission takes it out, the
+/// message stays where the server keeps it, here too.
 async fn back_to_drafts(
     ctx: &SyncCtx,
     config: &AccountConfig,
     c: &ConnectedClient,
     draft_id: Option<i64>,
     email_id: &str,
+    drafts: String,
+    place: Option<Place>,
 ) -> Result<()> {
-    let drafts =
-        ensure_role_mailbox(ctx, config.id, c, roles::DRAFTS, "Drafts", Role::Drafts).await?;
-    match c.email_set_mailboxes(email_id, [drafts]).await {
-        Ok(_) => {}
-        Err(jmap_client::Error::Set(error)) if error.type_ == SetErrorType::NotFound => {}
-        Err(error) => return Err(client::map_error(error)),
-    }
+    let in_drafts = match place {
+        // Gone: the next sync takes it away here too.
+        None => true,
+        Some(place) if place.draft && place.in_mailbox(&drafts) => true,
+        Some(_) => {
+            let mut request = c.request();
+            request
+                .set_email()
+                .account_id(&c.account_id)
+                .update(email_id)
+                .mailbox_ids([drafts])
+                .keyword("$draft", true);
+            let mut response = c
+                .send_single::<EmailSetResponse>(request)
+                .await
+                .map_err(client::map_error)?;
+            match response.updated(email_id) {
+                Ok(_) => true,
+                Err(jmap_client::Error::Set(error)) if error.type_ == SetErrorType::NotFound => {
+                    true
+                }
+                Err(jmap_client::Error::Set(error)) => {
+                    tracing::info!(account_id = config.id, %error, "the JMAP server would not move a message whose hold ended to Drafts");
+                    false
+                }
+                Err(error) => return Err(client::map_error(error)),
+            }
+        }
+    };
     let account_id = config.id;
-    if let Some(draft_id) = draft_id {
+    if in_drafts && let Some(draft_id) = draft_id {
         let thread = ctx
             .db
             .write(move |conn| {
@@ -417,6 +604,7 @@ async fn back_to_drafts(
                 else {
                     return Ok(None);
                 };
+                conn.execute("UPDATE messages SET is_draft = 1 WHERE id = ?1", [draft_id])?;
                 move_locally(conn, draft_id, folder.id)
             })
             .await?;
@@ -495,7 +683,6 @@ pub(super) async fn reconcile(
         }
     }
     let statuses = submissions(c, &ids).await?;
-    let now = now_ms();
 
     for held in &held {
         // Being cancelled from here.
@@ -505,17 +692,24 @@ pub(super) async fn reconcile(
         let status = statuses.get(&held.submission_id);
         let ended = match status.map(|status| status.undo) {
             Some(UndoStatus::Pending) => continue,
-            Some(UndoStatus::Final) => Finish::Done,
-            Some(UndoStatus::Canceled) => Finish::Cancelled,
-            // The server forgot it: sent if its time came.
-            None if now >= held.send_at => Finish::Done,
-            None => Finish::Cancelled,
+            Some(UndoStatus::Final) => None,
+            Some(UndoStatus::Canceled) => Some(Ended::Cancelled),
+            None => Some(Ended::Forgotten),
         };
         let end = match ended {
-            Finish::Done => sent(ctx, config, c, held.draft_id, &held.email_id).await,
-            _ => back_to_drafts(ctx, config, c, held.draft_id, &held.email_id)
+            None => sent(ctx, config, c, held.draft_id, &held.email_id).await,
+            Some(ended) => {
+                settle(
+                    ctx,
+                    config,
+                    c,
+                    held.draft_id,
+                    &held.email_id,
+                    held.send_at,
+                    ended,
+                )
                 .await
-                .map(|()| Finish::Cancelled),
+            }
         };
         let state = match end {
             Ok(Finish::Done) => "done",

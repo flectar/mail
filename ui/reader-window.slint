@@ -11,6 +11,8 @@ import { AttachmentPreviewDialog } from "dialogs/attachment-preview-dialog.slint
 import { BlockSenderDialog } from "dialogs/block-sender-dialog.slint";
 import { MoveDialog, MovePickerUi } from "dialogs/move-dialog.slint";
 import { UnsubscribeDialog } from "dialogs/unsubscribe-dialog.slint";
+import { LinkWarningDialog } from "dialogs/link-warning-dialog.slint";
+import { LinkWarning } from "link-warning.slint";
 import { WhenDialog, WhenUi } from "dialogs/when-dialog.slint";
 import { BlockSender } from "block-sender.slint";
 import { Unsubscribe } from "unsubscribe.slint";
@@ -44,7 +46,7 @@ export component ReaderWindow inherits Window {
     callback request-close();
 
     title: ReaderUi.selected_subject != "" ? ReaderUi.selected_subject : @tr("(No subject)");
-    icon: AppIcon.window-image(AppIcon.variant);
+    icon: AppIcon.logo(AppIcon.variant);
     default-font-family: "Google Sans Flex";
     default-font-size: root.interface-text-size;
     preferred-width: 880px;
@@ -58,8 +60,10 @@ export component ReaderWindow inherits Window {
     init => {
         root.apply-theme();
         pane.focus-content();
+        PopupMenuSpace.window-width = self.width;
         PopupMenuSpace.window-height = self.height;
     }
+    changed width => { PopupMenuSpace.window-width = self.width; }
     changed height => { PopupMenuSpace.window-height = self.height; }
     changed theme => { root.apply-theme(); }
 
@@ -114,9 +118,11 @@ export component ReaderWindow inherits Window {
             init => {
                 ReaderUi.email-viewport-width = self.email-viewport-width;
                 ReaderUi.email-viewport-height = self.email-viewport-height;
+                ReaderUi.email-banner-height = self.email-banner-height;
             }
             changed email-viewport-width => { ReaderUi.email-viewport-width = self.email-viewport-width; }
             changed email-viewport-height => { ReaderUi.email-viewport-height = self.email-viewport-height; }
+            changed email-banner-height => { ReaderUi.email-banner-height = self.email-banner-height; }
             message_action(action) => {
                 if action == "delete_permanently" { root.trash-delete-open = true; }
                 else { root.message-action(action); }
@@ -129,13 +135,18 @@ export component ReaderWindow inherits Window {
             close_preview => { root.request-close(); }
             print_message => { root.print-message(); }
             open_message_in_browser => { root.open-message-in-browser(); }
-            open_email_link(url) => { root.open-email-link(url); }
             report_rendering_issue => { root.report-rendering-issue(); }
             load-remote-images-for-message => { root.load-remote-images-for-message(); }
         }
     }
 
     if Unsubscribe.stage != "" : UnsubscribeDialog {
+        width: parent.width;
+        height: parent.height;
+        z: 16000;
+    }
+
+    if LinkWarning.open : LinkWarningDialog {
         width: parent.width;
         height: parent.height;
         z: 16000;

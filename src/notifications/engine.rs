@@ -182,13 +182,7 @@ fn open(services: impl FnOnce() -> Result<EngineServices, String>) -> Result<Hol
 /// The UI's language, as the window chooses it from the user's
 /// `preference`.
 fn language(preference: &str) -> &'static str {
-    match crate::normalized_language_preference(preference) {
-        "system" => sys_locale::get_locale()
-            .as_deref()
-            .and_then(crate::bundled_language_for_locale)
-            .unwrap_or("en"),
-        language => language,
-    }
+    crate::ui_language::selected_language(crate::normalized_language_preference(preference))
 }
 
 /// Close the store opened for errands once nothing holds it.

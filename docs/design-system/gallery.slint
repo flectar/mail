@@ -8,7 +8,9 @@ import { AppTheme, LayoutMetrics } from "../../ui/design-system.slint";
 import { TypeScale } from "../../ui/typography.slint";
 import { Button } from "../../ui/components/button.slint";
 import { CheckBox, IconButton, LineEdit, RadioButton, SelectionCheckBox, Switch, TextEdit } from "../../ui/components/controls.slint";
+import { DateField } from "../../ui/components/date-field.slint";
 import { Select } from "../../ui/components/select.slint";
+import { TimeField } from "../../ui/components/time-field.slint";
 import { Tabs } from "../../ui/components/tabs.slint";
 import { SettingsSelectRow, SettingsSwitchRow } from "../../ui/components/settings-components.slint";
 
@@ -139,7 +141,7 @@ export component Gallery inherits Window {
 
         Section {
             title: "Fields and selects";
-            note: "A select looks like a field with a chevron, and its list looks like the app's menus.";
+            note: "A select looks like a field with a chevron, and its list looks like the app's menus. Date and time fields take typed text and open a picker or a list of times.";
             HorizontalLayout {
                 spacing: 12px;
                 alignment: start;
@@ -169,6 +171,28 @@ export component Gallery inherits Window {
                 }
             }
             Rectangle { height: 64px; }
+            HorizontalLayout {
+                spacing: 12px;
+                alignment: start;
+                VerticalLayout {
+                    spacing: 6px;
+                    width: 240px;
+                    Caption { text: "Date field"; }
+                    DateField { value: "2026-12-08"; label: "Start date"; picker-label: "Choose start date"; }
+                }
+                VerticalLayout {
+                    spacing: 6px;
+                    width: 240px;
+                    Caption { text: "Time field"; }
+                    TimeField { minutes: 9 * 60 + 30; label: "Start time"; list-label: "Choose start time"; }
+                }
+                VerticalLayout {
+                    spacing: 6px;
+                    width: 240px;
+                    Caption { text: "Date field, disabled"; }
+                    DateField { value: "2026-12-08"; label: "End date"; picker-label: "Choose end date"; enabled: false; }
+                }
+            }
             VerticalLayout {
                 spacing: 6px;
                 Caption { text: "Text area"; }

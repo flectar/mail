@@ -1,0 +1,6 @@
+-- The paperclip and the conversations' file counts left out every inline
+-- part, so an inline file no body shows went unmarked, and a JMAP server
+-- could count the logos a body shows as files. Both now leave out only the
+-- images a body shows through `cid:` links: inline images with a Content-ID.
+-- The conversion after this step recounts the messages whose stored files
+-- describe them as they are.

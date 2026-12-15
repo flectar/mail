@@ -467,6 +467,14 @@ fn icon_to_winit(
     winit::window::Icon::from_rgba(pixels.as_bytes().to_vec(), pixels.width(), pixels.height()).ok()
 }
 
+/// The size an SVG window icon is drawn at. X11 window switchers show the icon at up to 256
+/// pixels, so it is drawn at least that large, the size of a full-size raster icon. Its pixels
+/// are only kept until winit has them. A raster icon keeps its own size.
+fn window_icon_size(scale_factor: f32) -> euclid::Size2D<Coord, PhysicalPx> {
+    (i_slint_core::lengths::LogicalSize::new(64., 64.) * ScaleFactor::new(scale_factor))
+        .max(euclid::size2(256., 256.))
+}
+
 /// Images without a cache key, such as ones made from a pixel buffer, compare by identity (#13609).
 fn is_same_icon(previous: &Image, next: &Image) -> bool {
     let (previous, next): (&ImageInner, &ImageInner) = (previous.into(), next.into());
@@ -683,10 +691,9 @@ pub struct WinitWindowAdapter {
     size: Cell<PhysicalSize>,
     /// We requested a size to be set, but we didn't get the resize event from winit yet
     pending_requested_size: Cell<Option<winit::dpi::Size>>,
-    /// A physical size requested before the window exists. Winit resolves it against the
-    /// scale factor it knows at creation, which on Wayland is 1 until the window is mapped,
-    /// so the size is applied again when the scale factor changes. A newer request or a
-    /// resize to another size drops it.
+    /// On Wayland, a physical size requested before the window exists. Winit resolves it
+    /// against a scale factor of 1 until the window is mapped, so the size is applied again
+    /// when the scale factor changes. A newer request or a resize to another size drops it.
     physical_size_before_scale_factor: Cell<Option<winit::dpi::PhysicalSize<u32>>>,
 
     /// Whether the size has been set explicitly via `set_size`.
@@ -821,6 +828,18 @@ impl WinitWindowAdapter {
         self.renderer.as_ref()
     }
 
+    /// Whether the windowing system shows an icon that a window gives it. macOS, Wayland, the
+    /// mobile systems and the web take the icon from the application, and winit drops one set
+    /// there.
+    fn shows_window_icon(&self) -> bool {
+        !cfg!(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "android",
+            target_family = "wasm"
+        )) && !self.shared_backend_data.is_wayland
+    }
+
     /// The preferred logical size of the component, or None if it has no positive preferred size.
     ///
     /// The size is rounded up so that the physical window cannot end up smaller
@@ -887,11 +906,11 @@ impl WinitWindowAdapter {
             }
         }
 
-        if let Some(window_item) = WindowInner::from_pub(self.window()).window_item()
+        if self.shows_window_icon()
+            && let Some(window_item) = WindowInner::from_pub(self.window()).window_item()
             && let Some(icon) = icon_to_winit(
                 window_item.as_pin_ref().icon(),
-                i_slint_core::lengths::LogicalSize::new(64., 64.)
-                    * ScaleFactor::new(self.window().scale_factor()),
+                window_icon_size(self.window().scale_factor()),
             )
         {
             window_attributes.window_icon = Some(icon);
@@ -1333,7 +1352,11 @@ impl WinitWindowAdapter {
             }
             WinitWindowOrNone::None(attributes) => {
                 attributes.borrow_mut().inner_size = Some(size);
-                if let winit::dpi::Size::Physical(physical) = size {
+                // Other platforms know the scale factor at creation. Applying the size again on a
+                // later change would undo winit keeping the logical size (#15092).
+                if let winit::dpi::Size::Physical(physical) = size
+                    && self.shared_backend_data.is_wayland
+                {
                     self.physical_size_before_scale_factor.set(Some(physical));
                 }
                 // The scale factor is not known yet: the resize event after creation corrects
@@ -1984,6 +2007,14 @@ impl WinitWindowAdapter {
                     )?;
                     if let Some(physical) = self.physical_size_before_scale_factor.take() {
                         inner_size_writer.clone().request_inner_size(physical).ok();
+                    } else if cfg!(target_os = "windows")
+                        && (winit_window.is_maximized() || winit_window.fullscreen().is_some())
+                    {
+                        // On Windows, winit keeps the size in pixels of a maximized or full
+                        // screen window, so no resize event follows. Announce that size again,
+                        // or the window item keeps its logical size from the old scale factor,
+                        // which no longer matches the surface.
+                        self.resize_event(winit_window.surface_size())?;
                     }
                     // TODO: otherwise send a resize event or try to keep the logical size the same.
                 }
@@ -2382,14 +2413,15 @@ impl WindowAdapter for WinitWindowAdapter {
         // Use our scale factor instead of winit's logical size to take a scale factor override into account.
         let sf = self.window().scale_factor();
 
-        // Update the icon only if it changes, to avoid flashing.
-        let icon_image = window_item.icon();
-        if !is_same_icon(&self.window_icon.borrow(), &icon_image) {
-            *self.window_icon.borrow_mut() = icon_image.clone();
-            winit_window_or_none.set_window_icon(icon_to_winit(
-                icon_image,
-                i_slint_core::lengths::LogicalSize::new(64., 64.) * ScaleFactor::new(sf),
-            ));
+        // Update the icon only if it changes, to avoid flashing. Where no icon is shown, the
+        // property is not read, so its image is never decoded.
+        if self.shows_window_icon() {
+            let icon_image = window_item.icon();
+            if !is_same_icon(&self.window_icon.borrow(), &icon_image) {
+                *self.window_icon.borrow_mut() = icon_image.clone();
+                winit_window_or_none
+                    .set_window_icon(icon_to_winit(icon_image, window_icon_size(sf)));
+            }
         }
         winit_window_or_none.set_title(&properties.title());
         winit_window_or_none.set_decorations(!window_item.no_frame());

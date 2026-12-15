@@ -36,10 +36,16 @@ pub struct TokenProvider {
 }
 
 const PLATFORM_GOOGLE_PREFIX: &str = "flectar-platform-google-v1:";
+/// What a Play services sign-in stores as its OAuth client. Play services
+/// picks the client from the app's signing certificate and doesn't say which
+/// it was. Nothing reads it back, since a refresh asks Play services again.
+pub(crate) const PLATFORM_GOOGLE_CLIENT: &str = "flectar-platform-google";
 const MAX_OAUTH_TOKEN_BYTES: usize = 256 * 1024;
 const MAX_OAUTH_REGISTRATION_BYTES: usize = 64 * 1024;
 const MAX_TOKEN_LIFETIME_SECONDS: i64 = 366 * 24 * 60 * 60;
 const OAUTH_CREDENTIAL_VERSION: u8 = 1;
+/// Fixed diagnostic used to recognize a confirmed rejection in device sync.
+pub(crate) const TOKEN_REFRESH_REJECTED: &str = "OAuth provider rejected the token refresh";
 
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 struct OAuthCredentialBundle {
@@ -162,6 +168,21 @@ impl TokenProvider {
     /// refresh-token grant behind the account's single-flight lock.
     pub async fn invalidate(&self, account_id: i64) {
         self.cache.lock().await.remove(&account_id);
+    }
+
+    /// Drop `rejected` while it's still the account's cached access token.
+    /// Shared mailboxes sign in with their Outlook account's token, so one
+    /// rejected token can fail several connections at once. The first one
+    /// refreshes it, and the rest take the new token instead of refreshing
+    /// again.
+    pub async fn invalidate_rejected(&self, account_id: i64, rejected: &str) {
+        let mut cache = self.cache.lock().await;
+        if cache
+            .get(&account_id)
+            .is_some_and(|token| token.access_token == rejected)
+        {
+            cache.remove(&account_id);
+        }
     }
 
     /// Remove all in-memory secrets and synchronization state for an account
@@ -300,19 +321,8 @@ impl TokenProvider {
         }
 
         let body = post_form(Owner::Account(account_id), cfg.token_url, &form).await?;
-        let tok: TokenResponse = serde_json::from_str(&body).map_err(|_| {
-            // invalid_grant / consent_required => the scope was never granted.
-            if token_error_requires_reauth(&body) {
-                CoreError::NeedsReauth
-            } else if token_error_is_transient(&body) {
-                CoreError::Network("OAuth token service is temporarily unavailable".into())
-            } else {
-                CoreError::Auth(format!(
-                    "scoped token request failed: {}",
-                    crate::http_body::single_line_excerpt(&body, 512)
-                ))
-            }
-        })?;
+        let tok: TokenResponse =
+            serde_json::from_str(&body).map_err(|_| refresh_response_error(&body, true))?;
         validate_token_fields(
             &tok.access_token,
             tok.expires_in,
@@ -367,18 +377,8 @@ impl TokenProvider {
         }
 
         let body = post_form(Owner::Account(account_id), cfg.token_url, &form).await?;
-        let tok: TokenResponse = serde_json::from_str(&body).map_err(|_| {
-            if token_error_requires_reauth(&body) {
-                CoreError::NeedsReauth
-            } else if token_error_is_transient(&body) {
-                CoreError::Network("OAuth token service is temporarily unavailable".into())
-            } else {
-                CoreError::Auth(format!(
-                    "token refresh failed: {}",
-                    crate::http_body::single_line_excerpt(&body, 512)
-                ))
-            }
-        })?;
+        let tok: TokenResponse =
+            serde_json::from_str(&body).map_err(|_| refresh_response_error(&body, false))?;
         validate_token_fields(
             &tok.access_token,
             tok.expires_in,
@@ -570,6 +570,60 @@ pub async fn post_form(owner: Owner, url: &str, form: &[(String, String)]) -> Re
     Ok(body)
 }
 
+fn refresh_response_error(body: &str, scoped: bool) -> CoreError {
+    if token_error_requires_reauth(body) {
+        return CoreError::NeedsReauth;
+    }
+    if token_error_is_transient(body) {
+        return CoreError::Network("OAuth token service is temporarily unavailable".into());
+    }
+    let (rejected, invalid) = if scoped {
+        (
+            "OAuth provider rejected the scoped token request",
+            "scoped token request failed",
+        )
+    } else {
+        (
+            TOKEN_REFRESH_REJECTED,
+            "token refresh returned an invalid response",
+        )
+    };
+    token_response_error(body, rejected, invalid)
+}
+
+pub(super) fn token_response_error(body: &str, rejected: &str, invalid: &str) -> CoreError {
+    // Only fixed codes leave this boundary. Even a short ASCII value in the
+    // provider's error field could contain sensitive data.
+    const KNOWN_CODES: &[&str] = &[
+        "invalid_request",
+        "invalid_client",
+        "invalid_grant",
+        "unauthorized_client",
+        "unsupported_grant_type",
+        "invalid_scope",
+        "redirect_uri_mismatch",
+        "interaction_required",
+        "consent_required",
+        "invalid_resource",
+    ];
+    let response: Option<serde_json::Value> = serde_json::from_str(body).ok();
+    let code = response.as_ref().and_then(|value| value["error"].as_str());
+    let message = match code.filter(|code| !code.is_empty()) {
+        Some(code) if KNOWN_CODES.contains(&code) => format!("{rejected} ({code})"),
+        Some(_) => rejected.into(),
+        None => invalid.into(),
+    };
+    CoreError::Auth(message)
+}
+
+/// Whether `message` is a refresh rejection from [`token_response_error`],
+/// with or without a recognized code.
+pub(crate) fn is_refresh_rejection(message: &str) -> bool {
+    message
+        .strip_prefix(TOKEN_REFRESH_REJECTED)
+        .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with(" ("))
+}
+
 fn token_error_requires_reauth(body: &str) -> bool {
     let lower = body.to_ascii_lowercase();
     [
@@ -633,6 +687,45 @@ mod tests {
             provider.access_token(17, Provider::Gmail).await.unwrap(),
             "access-token"
         );
+    }
+
+    /// Shared mailboxes sign in with their Outlook account's token. When
+    /// one server rejects it, the connections that used it drop it once.
+    #[cfg(desktop)]
+    #[tokio::test]
+    async fn a_rejected_token_is_dropped_only_while_still_cached() {
+        let directory = tempfile::tempdir().unwrap();
+        let credentials: CredentialStoreHandle =
+            Arc::new(credentials::DevelopmentFileCredentialStore::new(
+                directory.path().join("credentials.json"),
+            ));
+        let provider = TokenProvider::new(
+            credentials,
+            Arc::new(crate::oauth::redirect::LoopbackRedirectBroker::default()),
+        );
+        provider
+            .store_initial(
+                17,
+                "fresh".into(),
+                Some(3600),
+                Some("refresh-token".into()),
+                "oauth-client".into(),
+                None,
+            )
+            .await
+            .unwrap();
+
+        // Another connection refreshed the token this one was refused with.
+        provider.invalidate_rejected(17, "stale").await;
+        assert_eq!(
+            provider
+                .access_token(17, Provider::Microsoft)
+                .await
+                .unwrap(),
+            "fresh"
+        );
+        provider.invalidate_rejected(17, "fresh").await;
+        assert!(!provider.cache.lock().await.contains_key(&17));
     }
 
     #[cfg(desktop)]
@@ -798,6 +891,56 @@ mod tests {
         assert!(!token_error_requires_reauth(
             r#"{"error":"invalid_client"}"#
         ));
+    }
+
+    #[test]
+    fn refresh_errors_do_not_include_the_response() {
+        let rejection = r#"{"error":"invalid_client","error_description":"fictional-value"}"#;
+        assert_eq!(
+            refresh_response_error(rejection, false).to_string(),
+            "auth failed: OAuth provider rejected the token refresh (invalid_client)"
+        );
+        assert_eq!(
+            refresh_response_error(rejection, true).to_string(),
+            "auth failed: OAuth provider rejected the scoped token request (invalid_client)"
+        );
+        assert_eq!(
+            refresh_response_error(r#"{"error":"invalid_resource"}"#, false).to_string(),
+            "auth failed: OAuth provider rejected the token refresh (invalid_resource)"
+        );
+        let unknown = r#"{"error":"fictional_value","error_description":"reader@example.test"}"#;
+        assert_eq!(
+            refresh_response_error(unknown, false).to_string(),
+            format!("auth failed: {TOKEN_REFRESH_REJECTED}")
+        );
+        let invalid = r#"{"refresh_token":"fictional-value""#;
+        assert!(
+            matches!(refresh_response_error(invalid, false), CoreError::Auth(message) if message == "token refresh returned an invalid response")
+        );
+    }
+
+    #[test]
+    fn device_sync_recognizes_every_refresh_rejection() {
+        let refresh_message = |body, scoped| match refresh_response_error(body, scoped) {
+            CoreError::Auth(message) => message,
+            error => panic!("{error}"),
+        };
+        for body in [
+            r#"{"error":"invalid_client"}"#,
+            r#"{"error":"fictional_value"}"#,
+        ] {
+            assert!(is_refresh_rejection(&refresh_message(body, false)));
+        }
+        // A scoped request is not the sign-in device sync checks, and a page
+        // that isn't JSON came from something in between.
+        assert!(!is_refresh_rejection(&refresh_message(
+            r#"{"error":"invalid_client"}"#,
+            true
+        )));
+        assert!(!is_refresh_rejection(&refresh_message(
+            "<html><title>Sign in to the network</title>",
+            false
+        )));
     }
 
     #[test]

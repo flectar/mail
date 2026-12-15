@@ -33,10 +33,24 @@ pub(super) fn install(
         let state = Rc::clone(state);
         move || state.borrow().core.clone()
     };
-    // The accounts whose storage the card lists.
+    // The accounts whose storage the card lists. A shared mailbox has none
+    // of its own: its OneDrive would be the Outlook account's it opens with.
     let accounts = {
         let state = Rc::clone(state);
-        move || state.borrow().connected_accounts.clone()
+        move || {
+            let state = state.borrow();
+            state
+                .connected_accounts
+                .iter()
+                .filter(|account| {
+                    !state
+                        .account_configs
+                        .iter()
+                        .any(|config| config.id == account.id && config.is_shared_mailbox())
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        }
     };
 
     let weak = app.as_weak();

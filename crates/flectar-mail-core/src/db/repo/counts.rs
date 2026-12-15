@@ -396,7 +396,8 @@ fn drafts_sql(messages: bool) -> String {
 /// Which built-in mailboxes of each account hold mail, read or not, as
 /// `threads::list` lists them in either grouping (#665). Each answer stops
 /// at the first mail an index finds: a starred conversation, a message in a
-/// Spam or Trash folder, or one of the few snoozes and scheduled sends.
+/// Spam, Trash or Scheduled folder, or one of the few snoozes and scheduled
+/// sends.
 fn non_empty_sql() -> String {
     let in_folders = |role: &str| {
         format!(
@@ -421,10 +422,12 @@ fn non_empty_sql() -> String {
                 EXISTS (SELECT 1 FROM pending_actions pa
                         CROSS JOIN messages m ON m.id = pa.message_id
                         WHERE m.account_id = a.id AND m.is_draft = 1
-                          AND m.thread_id IS NOT NULL AND {SCHEDULED_SEND}),
+                          AND m.thread_id IS NOT NULL AND {SCHEDULED_SEND})
+                    OR {},
                 {},
                 {}
          FROM accounts a",
+        in_folders(roles::SCHEDULED),
         in_folders(roles::SPAM),
         in_folders(roles::TRASH),
     )
@@ -1218,6 +1221,20 @@ mod tests {
             compare(&conn).into_iter().all(|holds| !holds),
             "every mailbox is empty now"
         );
+
+        // Mail in a server's Scheduled mailbox, as another app scheduled it,
+        // fills Scheduled with no send of this device's.
+        conn.execute_batch(
+            "INSERT INTO folders (id, account_id, path, role)
+             VALUES (18, 1, 'Scheduled', 'scheduled');
+             UPDATE messages SET folder_id = 18, is_draft = 1
+             WHERE id = (SELECT MIN(id) FROM messages WHERE account_id = 1);",
+        )
+        .unwrap();
+        // Account 1's Scheduled, of five mailboxes of two accounts, in each
+        // grouping.
+        let scheduled = (0..20).map(|answer| answer % 10 == 2).collect::<Vec<_>>();
+        assert_eq!(compare(&conn), scheduled);
     }
 
     #[test]

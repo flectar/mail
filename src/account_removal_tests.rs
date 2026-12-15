@@ -123,6 +123,11 @@ fn account_removal_clears_deleted_models_and_preserves_surviving_selection() {
         mail_work::register(&app, &state, runtime.handle());
         refresh_connected_accounts(&app, &state);
         assert_eq!(app.get_connected_accounts().row_count(), 2);
+        // Rows name their account wherever both accounts' mail can show.
+        assert_eq!(
+            app.get_mail_spans_accounts(),
+            initial_scope != account_inbox
+        );
         let old_generation = mail_work::generation(&state.borrow());
         reconcile_removed_account(&mut state.borrow_mut(), removed);
         {
@@ -172,6 +177,7 @@ fn account_removal_clears_deleted_models_and_preserves_surviving_selection() {
         }
         refresh_connected_accounts(&app, &state);
         assert_eq!(app.get_connected_accounts().row_count(), 1);
+        assert!(!app.get_mail_spans_accounts());
         assert_eq!(app.get_compose_account_id(), (3 - removed) as i32);
         refresh_sidebar(&state);
         assert!(!state.borrow().sidebar_rows.iter().any(|row| matches!(

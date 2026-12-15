@@ -936,14 +936,16 @@ struct RenderedMessage {
     structured: Value,
 }
 
-/// The attachments of `message` that agents see. The draft tools do not change
-/// the inline parts of a draft.
+/// The attachments of `message` that agents see. An agent reads no drawn
+/// body, so the headers of the parts tell which are files: images that a body
+/// shows through `cid:` links are not. The draft tools do not change the
+/// inline parts of a draft.
 fn listed_attachments(message: &MessageDetail) -> impl Iterator<Item = &AttachmentMeta> {
     message.attachments.iter().filter(|attachment| {
         if message.is_draft {
             !attachment.is_inline
         } else {
-            attachment.is_file()
+            !attachment.in_body
         }
     })
 }
@@ -2235,6 +2237,7 @@ mod tests {
             mime_type: Some("application/pdf".into()),
             size: Some(10),
             is_inline: false,
+            in_body: false,
         }];
         let rendered = render_message(&mail, &["Inbox\nTrash".into()], 100);
         let (inside, after) = between_markers(&rendered.text);
@@ -2301,6 +2304,7 @@ mod tests {
             mime_type: Some("application/octet-stream".into()),
             size: Some(100),
             is_inline: false,
+            in_body: false,
         }];
         assert!(
             render_message(&encrypted, &[], 100)

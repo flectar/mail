@@ -861,6 +861,7 @@ fn draft(
     let mut settings = AccountSettings::new(mapping.connection);
     settings.default_sender_email = default_sender_email;
     settings.keep_on_server = mapping.keep_on_server;
+    settings.signature_separator = candidate.signature_separator;
     AccountDraft {
         config: PortableAccountConfig {
             email: mapping.email,
@@ -975,6 +976,7 @@ mod tests {
             outgoing: Some(server(ServerProtocol::Smtp, "smtp.example.com", 465)),
             color: None,
             retention: None,
+            signature_separator: true,
         }
     }
 

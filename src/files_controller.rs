@@ -104,93 +104,89 @@ pub(crate) fn register(
     let profile_pending = pending.clone();
     let profile_generation = generation.clone();
     let profile_ui = weak.clone();
-    let worker_timer = slint::Timer::default();
     let worker_state = inbox.clone();
     let worker_slot = worker.clone();
     let worker_runtime = handle.clone();
-    worker_timer.start(
-        slint::TimerMode::Repeated,
-        std::time::Duration::from_millis(500),
-        move || {
-            if profile_ui
-                .upgrade()
-                .is_none_or(|app| app.get_active_view() != "files")
+    // The view asks for the next two on its own timers, which run only while
+    // it is shown. This one keeps the sync worker on the profile in use.
+    let keep_worker = move || {
+        if profile_ui
+            .upgrade()
+            .is_none_or(|app| app.get_active_view() != "files")
+        {
+            return;
+        }
+        let core = worker_state.borrow().core.as_ref().map(|c| c.file_core());
+        if let Some(core) = core {
+            if worker_slot
+                .borrow()
+                .as_ref()
+                .is_none_or(|(prior, _)| !Arc::ptr_eq(prior, &core))
             {
-                return;
-            }
-            let core = worker_state.borrow().core.as_ref().map(|c| c.file_core());
-            if let Some(core) = core {
-                if worker_slot
-                    .borrow()
-                    .as_ref()
-                    .is_none_or(|(prior, _)| !Arc::ptr_eq(prior, &core))
-                {
-                    if worker_slot.borrow().is_some() {
-                        profile_generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                        if let Some(task) = profile_pending.borrow_mut().take() {
-                            task.abort();
-                        }
-                        if let Some(app) = profile_ui.upgrade() {
-                            reset_profile(&app.global::<FilesUi>());
-                            *profile_pdf.lock().unwrap() = None;
-                        }
+                if worker_slot.borrow().is_some() {
+                    profile_generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if let Some(task) = profile_pending.borrow_mut().take() {
+                        task.abort();
                     }
-                    *worker_slot.borrow_mut() = Some((
-                        core.clone(),
-                        SyncWorker(worker_runtime.spawn(files::sync::run((*core).clone()))),
-                    ));
+                    if let Some(app) = profile_ui.upgrade() {
+                        reset_profile(&app.global::<FilesUi>());
+                        *profile_pdf.lock().unwrap() = None;
+                    }
                 }
-            } else if worker_slot.borrow_mut().take().is_some() {
-                profile_generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                if let Some(task) = profile_pending.borrow_mut().take() {
-                    task.abort();
-                }
-                if let Some(app) = profile_ui.upgrade() {
-                    reset_profile(&app.global::<FilesUi>());
-                    *profile_pdf.lock().unwrap() = None;
-                }
+                *worker_slot.borrow_mut() = Some((
+                    core.clone(),
+                    SyncWorker(worker_runtime.spawn(files::sync::run((*core).clone()))),
+                ));
             }
-        },
-    );
+        } else if worker_slot.borrow_mut().take().is_some() {
+            profile_generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if let Some(task) = profile_pending.borrow_mut().take() {
+                task.abort();
+            }
+            if let Some(app) = profile_ui.upgrade() {
+                reset_profile(&app.global::<FilesUi>());
+                *profile_pdf.lock().unwrap() = None;
+            }
+        }
+    };
     let progress = Arc::new(files::progress::Progress::default());
-    let progress_timer = slint::Timer::default();
     let observed = progress.clone();
-    let progress_ui = weak.clone();
-    progress_timer.start(
-        slint::TimerMode::Repeated,
-        std::time::Duration::from_millis(100),
-        move || {
-            if let Some(app) = progress_ui.upgrade() {
-                let ui = app.global::<FilesUi>();
-                if ui.get_busy() {
-                    let p = observed.snapshot();
-                    let phase = match p.phase {
-                        1 => "Uploading",
-                        2 => "Downloading",
-                        3 => "Copying",
-                        _ => "Working",
-                    };
-                    ui.set_transfer_status(
-                        if p.phase == 0 {
-                            String::new()
-                        } else if p.total > 0 {
-                            format!("{phase} · {} of {}", size(p.done), size(p.total))
-                        } else {
-                            format!("{phase} · {}", size(p.done))
-                        }
-                        .into(),
-                    );
+    // And this one says how far a transfer has come.
+    let show_progress = move |ui: &FilesUi<'_>| {
+        if ui.get_busy() {
+            let p = observed.snapshot();
+            let phase = match p.phase {
+                1 => "Uploading",
+                2 => "Downloading",
+                3 => "Copying",
+                _ => "Working",
+            };
+            ui.set_transfer_status(
+                if p.phase == 0 {
+                    String::new()
+                } else if p.total > 0 {
+                    format!("{phase} · {} of {}", size(p.done), size(p.total))
+                } else {
+                    format!("{phase} · {}", size(p.done))
                 }
-            }
-        },
-    );
+                .into(),
+            );
+        }
+    };
 
     app.global::<FilesUi>().on_command(move |action, a, b| {
-        let _keep_worker_timer_alive = (&worker_timer,&progress_timer);
         let Some(app) = weak.upgrade() else {
             return;
         };
         let ui = app.global::<FilesUi>();
+        if action.as_str() == "worker" {
+            keep_worker();
+            return;
+        }
+        if action.as_str() == "progress" {
+            show_progress(&ui);
+            return;
+        }
         if action.as_str() == "load" { view_active.store(true, std::sync::atomic::Ordering::SeqCst); }
         if action.as_str() == "release-view" {
             view_active.store(false, std::sync::atomic::Ordering::SeqCst);

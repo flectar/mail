@@ -14,14 +14,14 @@
 
 use flectar_mail::{
     AccountImport, AccountMailPreferences, AccountRow, AppIcon, AppTheme, AppWindow,
-    CalendarAgendaRow, CalendarBar, CalendarConnectionRow, CalendarDay, CalendarEventRow,
-    CalendarSourceRow, CalendarTimedBlock, CalendarWeekDay, ComposerUi, ContactAccountRow,
-    ContactRow, ContactSidebarRow, ContactSidebarRowKind, ContactSyncState, ContactValueRow,
-    EmailRow, ImportAccountRow, ImportFailureRow, ImportFindingRow, ImportProfileRow,
-    LocalizedMessage, MailAttachment, MailAttachments, MailLabelRow, MailListEntry, MailProfileRow,
-    MailboxRole, MailboxRow, MotionSettings, ProfileMemberRow, ReaderUi, SidebarRow,
-    SidebarRowKind, SidebarViewChoice, SidebarViewsUi, SidebarVisibility, StorageUsageRow,
-    ThreadMessageRow,
+    CalendarAgendaRow, CalendarBar, CalendarConnectionRow, CalendarDay, CalendarEditorTimes,
+    CalendarEventRow, CalendarSourceRow, CalendarTimedBlock, CalendarWeekDay, ComposerUi,
+    ContactAccountRow, ContactRow, ContactSidebarRow, ContactSidebarRowKind, ContactSyncState,
+    ContactValueRow, EmailRow, ImportAccountRow, ImportFailureRow, ImportFindingRow,
+    ImportProfileRow, LocalizedMessage, MailAttachment, MailAttachments, MailLabelRow,
+    MailListEntry, MailProfileRow, MailboxRole, MailboxRow, MotionSettings, ProfileMemberRow,
+    ReaderUi, SidebarRow, SidebarRowKind, SidebarViewChoice, SidebarViewsUi, SidebarVisibility,
+    StorageUsageRow, ThreadMessageRow,
 };
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
@@ -263,7 +263,6 @@ fn mail_entries(grouped: bool) -> Vec<MailListEntry> {
         group_kind: kind.into(),
         group_count: 2,
         expanded: true,
-        show_row: true,
         ..Default::default()
     };
     let mut entries = Vec::new();
@@ -272,7 +271,6 @@ fn mail_entries(grouped: bool) -> Vec<MailListEntry> {
             entries.push(header(if index == 0 { "today" } else { "last-week" }));
         }
         entries.push(MailListEntry {
-            show_row: true,
             email_index: index as i32,
             email,
             ..Default::default()
@@ -758,6 +756,7 @@ fn reset(app: &AppWindow) {
     app.set_contact_source("Personal · jamie.rivera@example.com".into());
     app.set_contact_sync(ContactSyncState::Pending);
     app.set_settings_tab("General".into());
+    app.set_settings_general_tab(0);
     app.global::<ComposerUi>().set_open(false);
     app.set_calendar_editor_open(false);
     app.global::<ReaderUi>().set_rendering_info_open(false);
@@ -1053,7 +1052,9 @@ fn states() -> Vec<State> {
         state("calendar event editor", |app| {
             app.set_active_view("calendar".into());
             app.set_calendar_event_title("Quarterly planning review".into());
-            app.set_calendar_event_date("2026-10-19".into());
+            let times = app.global::<CalendarEditorTimes>();
+            times.set_start_date("2026-10-19".into());
+            times.set_end_date("2026-10-19".into());
             app.set_calendar_editor_open(true);
         }),
         State {
@@ -1163,6 +1164,15 @@ fn states() -> Vec<State> {
             // A card opens on General.
             slint::platform::update_timers_and_animations();
             press(app, tab);
+        }));
+    }
+    // The tabs of the General page past the first, which "settings General"
+    // shows.
+    for (index, tab) in [(1, "Reading"), (2, "Composing"), (3, "System")] {
+        states.push(state(&format!("settings General {tab}"), move |app| {
+            app.set_settings_tab("General".into());
+            app.set_settings_general_tab(index);
+            app.invoke_open_settings();
         }));
     }
     for tab in [

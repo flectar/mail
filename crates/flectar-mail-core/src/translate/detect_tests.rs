@@ -103,3 +103,27 @@ fn primary_tags_are_compared_as_one_language() {
     assert!(right_to_left("ar-EG"));
     assert!(!right_to_left("en"));
 }
+
+#[test]
+fn own_text_keeps_the_sender_s_lines_and_links_without_the_quote() {
+    let text = "Hi all,\n\n\n\nLunch on Friday at 1pm?\nMenu: https://example.com/menu\n\n-- \nPat\n\nOn Monday, Sam wrote:\n> Earlier";
+    assert_eq!(
+        own_text(Some(text), None),
+        "Hi all,\n\nLunch on Friday at 1pm?\nMenu: https://example.com/menu"
+    );
+    let reply =
+        "Works for me.\n> Lunch on Friday?\nSee you\n\n-----Original Message-----\nFrom: Sam";
+    assert_eq!(own_text(Some(reply), None), "Works for me.\nSee you");
+}
+
+#[test]
+fn own_text_of_html_mail_leaves_quotes_and_signatures_out() {
+    let html = "<div>Dinner on <b>Saturday</b> at 8?</div><div class=\"gmail_signature\">Pat</div>\
+        <blockquote>Earlier</blockquote>";
+    assert_eq!(own_text(None, Some(html)), "Dinner on Saturday at 8?");
+    assert_eq!(
+        own_text(Some("  \n"), Some(html)),
+        "Dinner on Saturday at 8?"
+    );
+    assert_eq!(own_text(None, None), "");
+}

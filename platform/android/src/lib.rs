@@ -117,6 +117,10 @@ fn android_main(app: slint::android::AndroidApp) {
         Ok(play) => flectar_mail::platform::installed_by_play(play),
         Err(error) => tracing::warn!(%error, "could not tell which store installed the app"),
     }
+    // Google sign-in follows the key that signed this copy.
+    if let Err(error) = signing::install(&app) {
+        tracing::warn!(%error, "could not tell which key signed the app");
+    }
     trust::install_for_window(&app).expect("failed to set up Android's certificate checks");
     // SAFETY: AndroidApp owns the live process VM.
     match unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) } {
@@ -147,6 +151,9 @@ fn android_main(app: slint::android::AndroidApp) {
     }
     if let Err(error) = motion::install(&app) {
         tracing::warn!(%error, "the system's reduce motion setting is unavailable");
+    }
+    if let Err(error) = magnifier::install(&app) {
+        tracing::warn!(%error, "the native selection magnifier is unavailable");
     }
     if let Err(error) = metered::install(&app) {
         tracing::warn!(%error, "whether the network is metered is unavailable");
@@ -193,6 +200,8 @@ mod documents;
 #[cfg(target_os = "android")]
 mod launcher_icon;
 #[cfg(target_os = "android")]
+mod magnifier;
+#[cfg(target_os = "android")]
 mod memory;
 #[cfg(target_os = "android")]
 mod metered;
@@ -203,6 +212,8 @@ mod pdf;
 #[cfg(target_os = "android")]
 mod proxy;
 mod qr_scanner;
+#[cfg(target_os = "android")]
+mod signing;
 #[cfg(target_os = "android")]
 mod spelling;
 #[cfg(target_os = "android")]

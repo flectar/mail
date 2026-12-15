@@ -16,7 +16,7 @@ pub(super) fn target(
         let Some(entry) = entries.row_data(index) else {
             continue;
         };
-        if !entry.is_header && entry.show_row {
+        if !entry.is_header {
             if entry.email.selected {
                 selected = Some(count);
             }
@@ -51,7 +51,7 @@ pub(super) fn target(
         };
         if entry.is_header {
             headers += 1;
-        } else if entry.show_row {
+        } else {
             if messages == index {
                 return MailNavigationTarget {
                     id: entry.email.id,
@@ -78,22 +78,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn navigation_skips_headers_and_collapsed_rows() {
+    fn navigation_skips_headers() {
         let rows = vec![
             MailListEntry {
                 is_header: true,
                 ..Default::default()
             },
             MailListEntry {
-                show_row: false,
-                email: crate::EmailRow {
-                    id: 1,
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
-            MailListEntry {
-                show_row: true,
                 email: crate::EmailRow {
                     id: 2,
                     selected: true,
@@ -106,7 +97,6 @@ mod tests {
                 ..Default::default()
             },
             MailListEntry {
-                show_row: true,
                 email: crate::EmailRow {
                     id: 3,
                     checked: true,
@@ -118,7 +108,7 @@ mod tests {
         let model = ModelRc::new(slint::VecModel::from(rows));
         let next = target(model.clone(), -1, "next".into(), 1);
         assert_eq!(next.id, 3);
-        assert_eq!(next.entry_index, 4);
+        assert_eq!(next.entry_index, 3);
         assert_eq!(next.preceding_headers, 2);
         assert_eq!(next.preceding_messages, 1);
         assert!(next.checked);

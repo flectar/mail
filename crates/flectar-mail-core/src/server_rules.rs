@@ -89,7 +89,9 @@ fn backend(config: &AccountConfig) -> Option<Backend> {
     match (config.provider, config.mail_protocol) {
         (Provider::Generic, MailProtocol::Imap | MailProtocol::Jmap) => Some(Backend::Sieve),
         (Provider::Gmail, MailProtocol::Gmail) => Some(Backend::Gmail),
-        (Provider::Microsoft, MailProtocol::Imap) => Some(Backend::Outlook),
+        (Provider::Microsoft, MailProtocol::Imap) if !config.is_shared_mailbox() => {
+            Some(Backend::Outlook)
+        }
         _ => None,
     }
 }

@@ -1300,6 +1300,11 @@ impl Core {
             }
         }
         if applied.accounts_changed {
+            // A shared mailbox that arrived after its Outlook account signed
+            // in here opens with that sign-in at once.
+            if let Err(error) = self.wake_shared_mailboxes().await {
+                tracing::warn!(%error, "could not start the shared mailboxes from another device");
+            }
             self.bus.emit(CoreEvent::AccountsChanged);
         }
         if applied.settings_changed {

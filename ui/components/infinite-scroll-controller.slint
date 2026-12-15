@@ -28,32 +28,45 @@ export component InfiniteScrollController inherits Rectangle {
             root.load-more();
         }
     }
+    // Only `start`: the timer then runs once Slint has seen `running` turn
+    // true, so its own `stop` ends it. `restart` runs it at once, and if it
+    // fires before Slint has looked, `running` goes from false to false and
+    // the check repeats every millisecond while the window is open.
+    function schedule-check() {
+        check-timer.start();
+    }
     public function reset() {
         root.armed = true;
         root.request-rows = -1;
         root.request-revision = -1;
         root.request-height = -1px;
-        check-timer.restart();
+        root.schedule-check();
     }
+    // Checked once the list has laid out its rows. A view that focuses its
+    // list as it's created gets here first, while the list still reports its
+    // own height as its content's, which reads as the end of the list.
     public function user-scrolled() {
         if !root.loading && !root.armed && root.revision == root.request-revision {
             root.armed = true;
         }
-        root.check();
+        root.schedule-check();
     }
     changed content-height => {
         if !root.armed && root.revision != root.request-revision && root.content-height != root.request-height { root.armed = true; }
-        check-timer.restart();
+        root.schedule-check();
     }
     changed revision => {
         if !root.armed && root.revision != root.request-revision
             && (root.row-count == root.request-rows || root.content-height != root.request-height) { root.armed = true; }
-        check-timer.restart();
+        root.schedule-check();
     }
-    changed can-load-more => { check-timer.restart(); }
-    changed loading => { if !root.loading { check-timer.restart(); } }
-    changed active => { check-timer.restart(); }
-    changed visible-height => { check-timer.restart(); }
+    changed can-load-more => { root.schedule-check(); }
+    changed loading => { if !root.loading { root.schedule-check(); } }
+    changed active => { root.schedule-check(); }
+    changed visible-height => { root.schedule-check(); }
+    // A fling or a wheel step keeps moving the list after its last `scrolled`.
+    changed content-y => { root.schedule-check(); }
+    changed prefetch-distance => { root.schedule-check(); }
     check-timer := Timer {
         interval: 1ms; running: true;
         triggered => { self.stop(); root.check(); }

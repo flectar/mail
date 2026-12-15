@@ -253,7 +253,7 @@ pub(crate) fn with_messages(
     }
     let mut plain = text
         .clone()
-        .or_else(|| html.as_deref().map(html_text))
+        .or_else(|| html.as_deref().map(super::html_to_text))
         .unwrap_or_default();
     let mut head = String::new();
     let mut blocks = String::new();
@@ -266,10 +266,6 @@ pub(crate) fn with_messages(
         None => format!("<html><head>{head}</head><body>{blocks}</body></html>"),
     };
     (Some(plain), Some(html))
-}
-
-fn html_text(html: &str) -> String {
-    mail_parser::decoders::html::html_to_text(html)
 }
 
 /// Plain text as HTML, as the body of a plain message is.
@@ -294,7 +290,7 @@ fn append_text(out: &mut String, message: &EmbeddedMessage) {
     let body = message
         .text
         .clone()
-        .or_else(|| message.html.as_deref().map(html_text))
+        .or_else(|| message.html.as_deref().map(super::html_to_text))
         .unwrap_or_default();
     if !body.trim().is_empty() {
         out.push_str("\n\n");

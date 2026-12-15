@@ -38,6 +38,8 @@ export component MailView inherits FocusScope {
     in property <bool> profiles-in-sidebar: false;
     in property <MailProfileRow> active_mail_profile;
     in property <int> account_count;
+    // Whether the list can hold more than one account's mail.
+    in property <bool> spans_accounts: true;
     callback select_mail_profile(string);
     callback create_mail_profile();
     in-out property <string> folder_filter_query: "";
@@ -72,8 +74,19 @@ export component MailView inherits FocusScope {
     in-out property <int> settings_sign_in_account: -1;
     // The account whose settings Settings shows open.
     in-out property <int> settings_open_account: -1;
+    // A work Outlook account Settings adds a shared mailbox to once it shows
+    // the account.
+    in-out property <int> settings_add_shared_account: -1;
     in-out property <string> compact-page: "list";
     in-out property <bool> folders-open: false;
+    // A phone's navigation along the bottom of the window: its height, and
+    // how much of it shows now, as it slides. The message list keeps clear
+    // of it.
+    in property <length> navigation-height: 0px;
+    in property <length> navigation-cover: 0px;
+    // The list's bars have slid away while the user scrolls it down, and the
+    // navigation follows them.
+    out property <bool> list-bars-hidden: root.compact && root.compact-page == "list" && compact-list-pane.bars-hidden;
     private property <bool> focus-search-after-page-change: false;
     out property <bool> list-focus-visible: root.single-pane
         ? compact-list-pane.keyboard-focus-visible : desktop-list-pane.keyboard-focus-visible;
@@ -112,6 +125,7 @@ export component MailView inherits FocusScope {
     out property <length> email-viewport-width: root.single-pane ? compact-reading-pane.email-viewport-width : desktop-reading-pane.email-viewport-width;
     out property <length> email-viewport-height: root.single-pane ? compact-reading-pane.email-viewport-height : desktop-reading-pane.email-viewport-height;
     out property <length> email-scroll-document-height: root.single-pane ? compact-reading-pane.email-scroll-document-height : desktop-reading-pane.email-scroll-document-height;
+    out property <length> email-banner-height: root.single-pane ? compact-reading-pane.email-banner-height : desktop-reading-pane.email-banner-height;
     in property <color> accent;
     in property <color> accent-soft;
     in property <color> avatar-bg;
@@ -170,7 +184,6 @@ export component MailView inherits FocusScope {
     callback print_message();
     callback open_message_in_browser();
     callback open_compose();
-    callback open_email_link(string);
     callback report_rendering_issue();
     callback load-remote-images-for-message();
 
@@ -236,6 +249,7 @@ export component MailView inherits FocusScope {
     }
     KeyBinding {
         keys: Shortcuts.search-alternate;
+        enabled: Shortcuts.single-keys;
         activated => { root.focus-search(); }
     }
     KeyBinding {
@@ -262,6 +276,8 @@ export component MailView inherits FocusScope {
         else { root.focus-list(false); }
     }
     changed compact-page => {
+        // Back at the list, its bars show again.
+        if root.compact-page == "list" { compact-list-pane.show-bars(); }
         if root.compact-page == "list" && root.focus-search-after-page-change {
             root.focus-search-after-page-change = false;
             compact-list-pane.focus-search();
@@ -293,6 +309,13 @@ export component MailView inherits FocusScope {
     // that account's settings showing.
     function show-account-settings(account-id: int) {
         root.settings_open_account = account-id;
+        root.open-settings("Accounts");
+    }
+
+    // An Outlook account heading's Add shared mailbox: Settings opens on
+    // Accounts with the dialog that adds one to that account.
+    function add-shared-mailbox(account-id: int) {
+        root.settings_add_shared_account = account-id;
         root.open-settings("Accounts");
     }
 
@@ -381,9 +404,11 @@ export component MailView inherits FocusScope {
                     root.open-settings("Accounts");
                 }
                 account-settings(account-id) => { root.show-account-settings(account-id); }
+                add-shared-mailbox(account-id) => { root.add-shared-mailbox(account-id); }
             }
 
             desktop-list-pane := MailListPane {
+                spans-accounts: root.spans_accounts;
                 restores-scroll: !root.single-pane;
                 width: root.effective-list-pane-width;
                 show-avatars: root.show-avatars;
@@ -436,7 +461,7 @@ export component MailView inherits FocusScope {
                     root.message_action_for_email(id, action);
                 }
                 bulk_message_action(action) => { root.bulk_message_action(action); }
-                edit-as-new => { root.compose_message_action("edit_as_new"); }
+                compose_message_action(action) => { root.compose_message_action(action); }
                 toggle_mail_group(key) => { root.toggle_mail_group(key); }
                 open-mail-history => {
                     root.open-settings("Accounts");
@@ -498,7 +523,6 @@ export component MailView inherits FocusScope {
                 close_preview => { root.close_preview(); root.focus-list(false); }
                 print_message => { root.print_message(); }
                 open_message_in_browser => { root.open_message_in_browser(); }
-                open_email_link(url) => { root.open_email_link(url); }
                 report_rendering_issue => { root.report_rendering_issue(); }
                 load-remote-images-for-message => { root.load-remote-images-for-message(); }
             }
@@ -576,9 +600,11 @@ export component MailView inherits FocusScope {
                     root.open-settings("Accounts");
                 }
                 account-settings(account-id) => { root.show-account-settings(account-id); }
+                add-shared-mailbox(account-id) => { root.add-shared-mailbox(account-id); }
             }
 
             compact-list-pane := MailListPane {
+                spans-accounts: root.spans_accounts;
                 restores-scroll: root.single-pane;
                 loading: root.loading;
                 visible: root.compact-page == "list";
@@ -593,6 +619,8 @@ export component MailView inherits FocusScope {
                 compact: root.compact;
                 single-pane-navigation: root.compact;
                 preview-on-navigation: false;
+                navigation-height: root.navigation-height;
+                navigation-cover: root.navigation-cover;
                 show-avatars: root.show-avatars;
                 dense: !root.compact;
                 emails: root.emails;
@@ -653,7 +681,7 @@ export component MailView inherits FocusScope {
                     root.message_action_for_email(id, action);
                 }
                 bulk_message_action(action) => { root.bulk_message_action(action); }
-                edit-as-new => { root.compose_message_action("edit_as_new"); }
+                compose_message_action(action) => { root.compose_message_action(action); }
                 toggle_mail_group(key) => { root.toggle_mail_group(key); }
                 open-mail-history => {
                     root.open-settings("Accounts");
@@ -708,7 +736,6 @@ export component MailView inherits FocusScope {
                 }
                 print_message => { root.print_message(); }
                 open_message_in_browser => { root.open_message_in_browser(); }
-                open_email_link(url) => { root.open_email_link(url); }
                 report_rendering_issue => { root.report_rendering_issue(); }
                 load-remote-images-for-message => { root.load-remote-images-for-message(); }
             }
@@ -820,6 +847,10 @@ export component MailView inherits FocusScope {
                 account-settings(account-id) => {
                     root.folders-open = false;
                     root.show-account-settings(account-id);
+                }
+                add-shared-mailbox(account-id) => {
+                    root.folders-open = false;
+                    root.add-shared-mailbox(account-id);
                 }
             }
         }

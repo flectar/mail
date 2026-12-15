@@ -86,11 +86,24 @@ from JNI linkage failures; never include access tokens or mailbox data in logs.
 ## OAuth configuration and issue #65
 
 Preview builds may omit either `FLECTAR_GOOGLE_ANDROID_CLIENT_ID` or
-`FLECTAR_MICROSOFT_ANDROID_CLIENT_ID`. No placeholder is substituted: that
-provider stays unavailable until a valid custom registration is saved through
-Sign-in settings. A supplied invalid ID fails the build before compilation.
-Production builds require both IDs and verify that the configured Microsoft
-redirect matches the APK signing certificate.
+`FLECTAR_MICROSOFT_ANDROID_CLIENT_ID`. No placeholder is substituted. Without
+the Microsoft ID, Outlook stays unavailable until a valid custom registration
+is saved through Sign-in settings. A supplied invalid ID fails the build before
+compilation. Production builds require the Microsoft ID and verify that the
+configured Microsoft redirect matches the APK signing certificate.
+
+Google sign-in never sends a client ID. Play services finds the Google Cloud
+project from the package and the signing certificate, and Google lets only one
+project register each such pair. A copy signed with the pinned release key
+offers Gmail sign-in only when the build bundles
+`FLECTAR_GOOGLE_ANDROID_CLIENT_ID`, which says that Flectar Mail's project is
+ready for it, so production builds may leave it out. A copy signed with any
+other key offers it always, and Sign-in settings show the package name and
+the key's SHA-1 to register in the signer's own project. Tokens already granted
+keep refreshing either way; only new consent is refused. To test both, install
+the release APK, then the same APK re-signed with a test key
+(`apksigner sign --ks <test keystore> --out resigned.apk <apk>`, after
+uninstalling the first).
 
 Microsoft client IDs must be the nonzero Application (client) ID from Entra app
 registration, in hyphenated GUID form. The app validates bundled, custom and

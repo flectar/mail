@@ -53,10 +53,12 @@ mod tests {
         assert!(d.suggest_learned_contacts);
         assert!(d.spelling_enabled);
         assert_eq!(d.spelling_languages, None);
+        assert!(d.remove_link_tracking);
+        assert!(d.single_key_shortcuts);
         assert_eq!(d.workspace_layout, "default");
         assert_eq!(d.compose_font, "default");
         assert_eq!(d.compose_text_size, "normal");
-        assert_eq!(d.calendar_week_start, "monday");
+        assert_eq!(d.first_weekday, crate::models::FirstWeekday::Automatic);
         assert_eq!(d.theme_preset, "default");
         assert_eq!(
             d.message_appearance,
@@ -71,7 +73,7 @@ mod tests {
         let mut s = d.clone();
         s.theme = "carbon".into();
         s.message_appearance = crate::models::MessageAppearance::Light;
-        s.calendar_week_start = "sunday".into();
+        s.first_weekday = crate::models::FirstWeekday::Sunday;
         s.notifications_enabled = false;
         s.monochrome_sidebar_icons = true;
         s.app_icon = crate::models::AppIcon::Graphite;
@@ -117,6 +119,8 @@ mod tests {
         s.active_mail_profile = Some("work".into());
         s.spelling_enabled = false;
         s.spelling_languages = Some(vec!["en_GB".into(), "de_DE".into()]);
+        s.remove_link_tracking = false;
+        s.single_key_shortcuts = false;
         set(&c, &s).unwrap();
 
         let back = get(&c).unwrap();
@@ -125,7 +129,7 @@ mod tests {
             back.message_appearance,
             crate::models::MessageAppearance::Light
         );
-        assert_eq!(back.calendar_week_start, "sunday");
+        assert_eq!(back.first_weekday, crate::models::FirstWeekday::Sunday);
         assert!(!back.notifications_enabled);
         assert!(back.monochrome_sidebar_icons);
         assert_eq!(back.app_icon, crate::models::AppIcon::Graphite);
@@ -145,6 +149,8 @@ mod tests {
         assert_eq!(back.active_mail_profile.as_deref(), Some("work"));
         assert!(!back.spelling_enabled);
         assert_eq!(back.spelling_languages, s.spelling_languages);
+        assert!(!back.remove_link_tracking);
+        assert!(!back.single_key_shortcuts);
         assert_eq!(
             back.signature_defaults
                 .get("1")
@@ -182,8 +188,10 @@ mod tests {
         assert!(s.suggest_learned_contacts);
         assert!(s.spelling_enabled);
         assert_eq!(s.spelling_languages, None);
+        assert!(s.remove_link_tracking);
+        assert!(s.single_key_shortcuts);
         assert_eq!(s.workspace_layout, "default");
-        assert_eq!(s.calendar_week_start, "monday");
+        assert_eq!(s.first_weekday, crate::models::FirstWeekday::Automatic);
         assert_eq!(s.theme_preset, "default");
         assert_eq!(s.custom_theme, crate::models::CustomTheme::default());
         assert!(s.notifications_enabled);

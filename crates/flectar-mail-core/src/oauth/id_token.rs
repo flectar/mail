@@ -27,6 +27,8 @@ pub(super) struct VerifiedIdentity {
     pub email: String,
     pub display_name: Option<String>,
     pub avatar_url: Option<String>,
+    /// A Microsoft account's tenant, its `tid` claim.
+    pub tenant: Option<String>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -303,10 +305,16 @@ fn identity(provider: Provider, claims: &Value) -> Result<VerifiedIdentity> {
         .flatten()
         .filter(|value| value.len() <= 4 * 1024)
         .map(str::to_owned);
+    let tenant = (provider == Provider::Microsoft)
+        .then(|| claims.get("tid").and_then(Value::as_str))
+        .flatten()
+        .filter(|tenant| valid_tenant_id(tenant))
+        .map(str::to_ascii_lowercase);
     Ok(VerifiedIdentity {
         email,
         display_name,
         avatar_url,
+        tenant,
     })
 }
 
@@ -595,19 +603,37 @@ mod tests {
                 email: "person@gmail.com".into(),
                 display_name: Some("Ada Lovelace".into()),
                 avatar_url: Some("https://lh3.googleusercontent.com/a/profile".into()),
+                tenant: None,
             }
         );
         let mut unverified = claims;
         unverified["email_verified"] = Value::Bool(false);
         assert!(identity(Provider::Gmail, &unverified).is_err());
 
-        let microsoft = serde_json::json!({
+        let mut microsoft = serde_json::json!({
             "preferred_username": "+1 555 0100",
             "email": "person@outlook.com"
         });
         assert_eq!(
             identity(Provider::Microsoft, &microsoft).unwrap().email,
             "person@outlook.com"
+        );
+        assert_eq!(
+            identity(Provider::Microsoft, &microsoft).unwrap().tenant,
+            None
+        );
+        microsoft["tid"] = Value::String("9188040D-6C67-4C5B-B112-36A304B66DAD".into());
+        assert_eq!(
+            identity(Provider::Microsoft, &microsoft)
+                .unwrap()
+                .tenant
+                .as_deref(),
+            Some(crate::models::PERSONAL_MICROSOFT_TENANT)
+        );
+        microsoft["tid"] = Value::String("not-a-tenant".into());
+        assert_eq!(
+            identity(Provider::Microsoft, &microsoft).unwrap().tenant,
+            None
         );
     }
 

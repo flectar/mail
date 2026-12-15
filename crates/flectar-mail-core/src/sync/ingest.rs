@@ -131,7 +131,7 @@ impl Importer {
         }
         let sender_verification =
             repo::messages::vouched(conn, self.account_id, headers.sender_verification)?;
-        let thread_id = super::threading::resolve_thread(conn, self.account_id, headers, date_ms)?;
+        let thread_id = super::threading::resolve_thread(conn, self.account_id, headers)?;
         let message = NewMessage {
             account_id: self.account_id,
             folder_id: delivery.folder_id,
@@ -154,7 +154,7 @@ impl Importer {
             has_attachments: delivery.has_attachments,
             size: delivery.size,
             snippet: String::new(),
-            references: headers.references.clone(),
+            references: headers.reference_chain.clone(),
             list_unsubscribe: headers.list_unsubscribe.clone(),
             list_unsubscribe_post: headers.list_unsubscribe_post.clone(),
             list_id: headers.list_id.clone(),
@@ -360,13 +360,12 @@ pub(crate) fn store_body(
         parsed.text.as_deref(),
         parsed.html.as_deref(),
         Some(raw_path),
-        // Real files only, mirroring BODYSTRUCTURE's disposition check and
-        // the message-card footer (both ignore inline images), so the list
-        // paperclip stays consistent before and after the body arrives.
+        // Real files only, by the rule BODYSTRUCTURE's plan follows, so the
+        // list paperclip stays the same before and after the body arrives.
         parsed
             .attachments
             .iter()
-            .any(|attachment| !attachment.is_inline),
+            .any(crate::mime::ParsedAttachment::is_file),
         Some(&parsed.snippet),
     )?;
     repo::messages::fill_list_headers(

@@ -224,6 +224,26 @@ impl Core {
         proxy::set_account(account_id, None);
     }
 
+    /// Put the new account `to` on the proxy it was saved with, `from`'s, and
+    /// keep `from`'s password for it under `to` as well, as a shared mailbox
+    /// takes its Outlook account's. A password that can't be read or kept is
+    /// left out, so the proxy asks for one.
+    pub(crate) async fn copy_account_proxy(&self, from: i64, to: i64, choice: &AccountProxy) {
+        if let AccountProxy::Own(manual) = choice {
+            let kept = match self.proxy_password_for(from, manual).await {
+                Some(password) => {
+                    self.store_proxy_password(to, manual, ProxyPassword::Set(password))
+                        .await
+                }
+                None => Ok(()),
+            };
+            if let Err(error) = kept {
+                tracing::warn!(to, %error, "could not keep the proxy password");
+            }
+        }
+        self.apply_account_proxy(to, choice).await;
+    }
+
     async fn apply_app_proxy(&self, settings: &ProxySettings) {
         let app = match settings.mode {
             ProxyMode::System => AppProxy::System,

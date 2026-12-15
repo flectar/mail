@@ -446,6 +446,9 @@ fn inventory(prefs: &Prefs, files: &mut dyn ProfileFiles) -> Result<ImportInvent
                 .filter(|key| !key.is_empty())
                 .and_then(|key| outgoing_server(prefs, &key)),
             retention,
+            signature_separator: !identities
+                .first()
+                .is_some_and(|id| leaves_out_separator(prefs, id)),
         };
         size = spend(size, text_size(&account))?;
         accounts.push(account);
@@ -685,6 +688,19 @@ fn identity(prefs: &Prefs, id: &str, files: &mut dyn ProfileFiles) -> IdentityCa
         signature,
         separate_outgoing_server: false,
     }
+}
+
+/// Whether identity `id` leaves out the `-- ` line Thunderbird puts above
+/// signatures, which each identity takes from `mail.identity.default` unless
+/// it sets it itself.
+fn leaves_out_separator(prefs: &Prefs, id: &str) -> bool {
+    [
+        format!("mail.identity.{id}.suppress_signature_separator"),
+        "mail.identity.default.suppress_signature_separator".to_owned(),
+    ]
+    .iter()
+    .find_map(|pref| prefs.bool(pref))
+    .unwrap_or(false)
 }
 
 /// Signatures attached from a file are imported only when the file lives in

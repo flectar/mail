@@ -1,0 +1,40 @@
+diff --git a/crates/jmap-client/src/email/mod.rs b/crates/jmap-client/src/email/mod.rs
+index 1c3f30c4f..d5bf115e6 100644
+--- a/crates/jmap-client/src/email/mod.rs
++++ b/crates/jmap-client/src/email/mod.rs
+@@ -187,10 +187,12 @@ pub struct Email<State = Get> {
+     #[serde(skip_serializing_if = "std::collections::HashMap::is_empty")]
+     headers: AHashMap<Header, Option<HeaderValue>>,
+ 
++    /// `mailboxIds/…` and `keywords/…` paths: true adds the key, and `None`
++    /// is the null that removes it (RFC 8620, section 5.3).
+     #[serde(flatten)]
+     #[serde(skip_deserializing)]
+     #[serde(skip_serializing_if = "Option::is_none")]
+-    patch: Option<AHashMap<String, bool>>,
++    patch: Option<AHashMap<String, Option<bool>>>,
+ }
+ 
+ #[derive(Debug, Clone, Serialize, Deserialize)]
+diff --git a/crates/jmap-client/src/email/set.rs b/crates/jmap-client/src/email/set.rs
+index b0884dd5e..531597d75 100644
+--- a/crates/jmap-client/src/email/set.rs
++++ b/crates/jmap-client/src/email/set.rs
+@@ -43,7 +43,7 @@ impl Email<Set> {
+         self.mailbox_ids = None;
+         self.patch
+             .get_or_insert_with(AHashMap::new)
+-            .insert(format!("mailboxIds/{}", mailbox_id), set);
++            .insert(format!("mailboxIds/{}", mailbox_id), set.then_some(true));
+         self
+     }
+ 
+@@ -60,7 +60,7 @@ impl Email<Set> {
+         self.keywords = None;
+         self.patch
+             .get_or_insert_with(AHashMap::new)
+-            .insert(format!("keywords/{}", keyword), set);
++            .insert(format!("keywords/{}", keyword), set.then_some(true));
+         self
+     }
+ 
