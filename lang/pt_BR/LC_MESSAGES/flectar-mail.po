@@ -3,8 +3,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: 2026-12-07 18:00+0000\n"
-"Last-Translator: MoeShinX <lajimao520@gmail.com>\n"
+"PO-Revision-Date: 2026-12-09 12:40+0000\n"
+"Last-Translator: Matheus Sena dos Passos <msena789@gmail.com>\n"
 "Language-Team: Portuguese (Brazil) <https://translate.flectar.com/projects/"
 "flectar-mail/mail/pt_BR/>\n"
 "Language: pt_BR\n"
@@ -1404,10 +1404,8 @@ msgid "Could not save the corners: {}"
 msgstr "Não foi possível salvar os cantos: {}"
 
 #: ui/app.slint:479
-#, fuzzy
-#| msgid "Could not save the file: {}"
 msgid "Could not save the sidebar: {}"
-msgstr "Não foi possível salvar o arquivo: {}"
+msgstr "Não foi possível salvar a barra lateral: {}"
 
 #: ui/app.slint:480
 msgid "Could not save theme: {}"
@@ -1740,52 +1738,37 @@ msgid "Saving close behavior…"
 msgstr "Salvando comportamento ao fechar…"
 
 #: ui/app.slint:565
-#, fuzzy
-#| msgid "App icon updated for this session."
 msgid "Tray icon updated for this session."
-msgstr "Ícone do aplicativo atualizado nesta sessão."
+msgstr "Ícone da bandeja do sistema atualizado nesta sessão."
 
 #: ui/app.slint:566
-#, fuzzy
-#| msgid "Profile changes require local mail data."
 msgid "Startup changes require local mail data."
-msgstr "Alterações de perfil exigem dados locais de e-mail."
+msgstr "Alterações de inicialização exigem dados locais de e-mail."
 
 #: ui/app.slint:567
-#, fuzzy
-#| msgid "Flectar Mail will start when you sign in."
 msgid "Flectar Mail will show its icon in the system tray."
-msgstr "O Flectar Mail será iniciado quando você entrar no sistema."
+msgstr "O Flectar Mail exibirá seu ícone na bandeja do sistema."
 
 #: ui/app.slint:568
-#, fuzzy
-#| msgid "Flectar Mail will no longer start when you sign in."
 msgid "Flectar Mail will no longer show its icon in the system tray."
-msgstr "O Flectar Mail não será mais iniciado quando você entrar no sistema."
+msgstr "O Flectar Mail não exibirá mais seu ícone na bandeja do sistema."
 
 #: ui/app.slint:569
-#, fuzzy
-#| msgid "Could not save sidebar icon preference: {}"
 msgid "Could not save tray icon preference: {}"
-msgstr "Não foi possível salvar a preferência de ícones da barra lateral: {}"
+msgstr ""
+"Não foi possível salvar a preferência do ícone da bandeja do sistema: {}"
 
 #: ui/app.slint:570
-#, fuzzy
-#| msgid "Starts Flectar Mail in the system tray when you sign in."
 msgid "Flectar Mail will start in the system tray when you sign in."
-msgstr "Inicia o Flectar Mail na bandeja do sistema quando você entra."
+msgstr "O Flectar Mail iniciará na bandeja do sistema quando você entrar."
 
 #: ui/app.slint:571
-#, fuzzy
-#| msgid "Starts Flectar Mail in the background when you sign in."
 msgid "Flectar Mail will start in the background when you sign in."
-msgstr "Inicia o Flectar Mail em segundo plano quando você entra no sistema."
+msgstr "O Flectar Mail iniciará em segundo plano quando você entrar."
 
 #: ui/app.slint:572
-#, fuzzy
-#| msgid "Flectar Mail will start when you sign in."
 msgid "Flectar Mail will open its window when you sign in."
-msgstr "O Flectar Mail será iniciado quando você entrar no sistema."
+msgstr "O Flectar Mail abrirá sua janela quando você entrar."
 
 #: ui/app.slint:573
 msgid "Closing the window will now keep Flectar Mail in the tray."
@@ -2096,49 +2079,60 @@ msgstr "Não foi possível escolher a pasta: {}"
 
 #: ui/app.slint:654
 msgid "Enter the shared mailbox's email address."
-msgstr ""
+msgstr "Informe o endereço de e-mail da caixa de correio compartilhada."
 
 #: ui/app.slint:655
 msgid "Only work or school Outlook accounts open shared mailboxes."
 msgstr ""
+"Apenas contas Outlook corporativas ou escolares abrem caixas de correio "
+"compartilhadas."
 
 #: ui/app.slint:656
 msgid "That's this account's own address. Enter the shared mailbox's."
 msgstr ""
+"Esse é o próprio endereço desta conta. Informe o da caixa de correio "
+"compartilhada."
 
 #: ui/app.slint:657
 msgid "{} is added already."
-msgstr ""
+msgstr "{} já foi adicionado."
 
 #: ui/app.slint:658
 msgid ""
 "{} is already an account on this device. Remove it first to add it as a "
 "shared mailbox."
 msgstr ""
+"{} já é uma conta neste dispositivo. Remova-a primeiro para adicioná-la como "
+"caixa de correio compartilhada."
 
 #: ui/app.slint:659
 msgid ""
 "{} needs to sign in again first. Choose Reconnect on its card, then add the "
 "mailbox."
 msgstr ""
+"{} precisa entrar novamente primeiro. Escolha Reconectar no cartão dela e "
+"depois adicione a caixa de correio."
 
 #: ui/app.slint:660
 msgid ""
 "Microsoft signed in {} but didn't open {}. Check that it's the mailbox's "
 "main address, not an alias, and that this account has Full Access to it."
 msgstr ""
+"A Microsoft entrou como {} mas não abriu {}. Verifique se é o endereço "
+"principal da caixa de correio, e não um alias, e se esta conta tem Acesso "
+"total a ela."
 
 #: ui/app.slint:661
 msgid ""
 "Microsoft refused to open {}. Check the address, and that this account has "
 "Full Access to it."
 msgstr ""
+"A Microsoft recusou abrir {}. Verifique o endereço e se esta conta tem "
+"Acesso total a ele."
 
 #: ui/app.slint:662
-#, fuzzy
-#| msgid "Could not add the event: {}"
 msgid "Could not add the shared mailbox: {}"
-msgstr "Não foi possível adicionar o evento: {}"
+msgstr "Não foi possível adicionar a caixa de correio compartilhada: {}"
 
 #: ui/app.slint:667
 msgid "Connect an account before creating a backup."
@@ -3598,6 +3592,9 @@ msgid ""
 "the web, open the mailbox with Open another mailbox, then set them in its "
 "settings."
 msgstr ""
+"O Flectar Mail não consegue definir as respostas automáticas de uma caixa de "
+"correio compartilhada. No Outlook na web, abra a caixa de correio com Abrir "
+"outra caixa de correio e defina-as nas configurações dela."
 
 #: ui/app.slint:1036
 msgid ""
@@ -6943,11 +6940,11 @@ msgstr "Sempre"
 
 #: ui/components/settings-components.slint:254
 msgid "If not empty"
-msgstr ""
+msgstr "Se não estiver vazio"
 
 #: ui/components/settings-components.slint:254
 msgid "Under More"
-msgstr ""
+msgstr "Em Mais"
 
 #: ui/components/settings-components.slint:448
 msgid "or"
@@ -7027,10 +7024,8 @@ msgstr "Excluir pesquisa salva…"
 
 #. When the sidebar shows the mailbox, in every account (#665).
 #: ui/components/sidebar-controls.slint:247
-#, fuzzy
-#| msgid "Show in calendar"
 msgid "Show in sidebar"
-msgstr "Exibir no calendário"
+msgstr "Exibir na barra lateral"
 
 #: ui/components/sidebar-controls.slint:336
 msgid "Collapse label"
@@ -7059,10 +7054,8 @@ msgid "Check for new mail"
 msgstr "Verificar novas mensagens"
 
 #: ui/components/sidebar-controls.slint:523
-#, fuzzy
-#| msgid "Add email"
 msgid "Add shared mailbox…"
-msgstr "Adicionar e-mail"
+msgstr "Adicionar caixa de correio compartilhada…"
 
 #: ui/components/sidebar.slint:72
 msgid "New version available"
@@ -7146,13 +7139,11 @@ msgstr "Mais"
 
 #: ui/components/sidebar.slint:808
 msgid "Labels Gmail's label list doesn't show"
-msgstr ""
+msgstr "Marcadores que a lista de marcadores do Gmail não exibe"
 
 #: ui/components/sidebar.slint:832
-#, fuzzy
-#| msgid "Label hidden. It's under More."
 msgid "Mailboxes kept under More"
-msgstr "Marcador oculto. Está em Mais."
+msgstr "Caixas de correio mantidas em Mais"
 
 #: ui/components/sidebar.slint:852 ui/dialogs/folder-dialog.slint:46
 #: ui/views/files-view.slint:447 ui/views/files-view.slint:684
@@ -7601,19 +7592,15 @@ msgid "{}."
 msgstr "{}."
 
 #: ui/device-sync.slint:661
-#, fuzzy
-#| msgid ""
-#| "You get a recovery code to keep somewhere safe. Passwords sync too, and "
-#| "Google and Microsoft sign-ins and app keys go to your devices of the same "
-#| "kind."
 msgid ""
 "You get a recovery code to keep somewhere safe. Passwords sync too, and "
 "Google and Microsoft sign-ins and your own app keys go to your devices of "
 "the same kind."
 msgstr ""
-"Você recebe um código de recuperação para guardar em segurança. As senhas "
-"também são sincronizadas, e as credenciais do Google e da Microsoft e as "
-"chaves de aplicativo são enviadas aos seus dispositivos do mesmo tipo."
+"Você recebe um código de recuperação para guardar em um lugar seguro. As "
+"senhas também são sincronizadas, e as credenciais do Google e da Microsoft e "
+"suas próprias chaves de aplicativo vão para os seus dispositivos do mesmo "
+"tipo."
 
 #: ui/device-sync.slint:670
 msgid "Turn on sync"
@@ -7847,20 +7834,15 @@ msgstr ""
 "os dispositivos acima forem seus."
 
 #: ui/device-sync.slint:898
-#, fuzzy
-#| msgid ""
-#| "Passwords go to all your devices. Google and Microsoft sign-ins and app "
-#| "keys go to your devices of the same kind. Anyone with your recovery code "
-#| "can sign in to your accounts."
 msgid ""
 "Passwords go to all your devices. Google and Microsoft sign-ins and your own "
 "app keys go to your devices of the same kind. Anyone with your recovery code "
 "can sign in to your accounts."
 msgstr ""
-"As senhas são enviadas a todos os dispositivos. Credenciais do Google e da "
-"Microsoft e chaves de aplicativo são enviadas aos dispositivos do mesmo "
-"tipo. Qualquer pessoa com seu código de recuperação pode entrar nas suas "
-"contas."
+"As senhas vão para todos os seus dispositivos. As credenciais do Google e da "
+"Microsoft e suas próprias chaves de aplicativo vão para os dispositivos do "
+"mesmo tipo. Qualquer pessoa com o seu código de recuperação pode entrar nas "
+"suas contas."
 
 #: ui/device-sync.slint:911 ui/device-sync.slint:926
 msgid "Sync passwords and sign-ins"
@@ -9318,16 +9300,12 @@ msgstr ""
 "As chaves são compartilhadas com as Configurações."
 
 #: ui/dialogs/oauth-setup-dialog.slint:141
-#, fuzzy
-#| msgid ""
-#| "With Flectar Mail Sync, your other devices of this kind get these keys "
-#| "too."
 msgid ""
 "With Flectar Mail Sync, the keys you save here go to your other devices of "
 "this kind too."
 msgstr ""
-"Com o Flectar Mail Sync, seus outros dispositivos deste tipo também recebem "
-"essas chaves."
+"Com o Flectar Mail Sync, as chaves que você salva aqui também vão para os "
+"seus outros dispositivos deste tipo."
 
 #: ui/dialogs/oauth-setup-dialog.slint:155
 msgid "Save settings"
@@ -9865,6 +9843,8 @@ msgid ""
 "sidebar mailboxes show hide more if not empty starred snoozed sent scheduled "
 "archive spam junk trash drafts"
 msgstr ""
+"barra lateral caixas de correio exibir ocultar mais se não vazio sinalizadas "
+"adiadas enviadas agendadas arquivadas spam lixo lixeira rascunhos"
 
 #: ui/dialogs/settings-dialog.slint:1022
 msgid "mark read opened delay receipts"
@@ -9875,6 +9855,8 @@ msgid ""
 "system integration tray icon notification area close window minimized start "
 "automatically default email app mailto links"
 msgstr ""
+"integração com o sistema ícone da bandeja área de notificação fechar janela "
+"minimizado iniciar automaticamente aplicativo de e-mail padrão links mailto"
 
 #: ui/dialogs/settings-dialog.slint:1025
 msgid ""
@@ -10194,13 +10176,16 @@ msgstr "Minimalista"
 
 #: ui/dialogs/settings-dialog.slint:1815
 msgid "Sidebar"
-msgstr ""
+msgstr "Barra lateral"
 
 #: ui/dialogs/settings-dialog.slint:1817
 msgid ""
 "Choose when the sidebar shows each mailbox, in every account. The Inbox "
 "always shows, and so does the mailbox you have open."
 msgstr ""
+"Escolha quando a barra lateral exibe cada caixa de correio, em todas as "
+"contas. A Caixa de entrada sempre aparece, assim como a caixa de correio que "
+"você tem aberta."
 
 #: ui/dialogs/settings-dialog.slint:1846
 msgid "Language and time"
@@ -10479,80 +10464,71 @@ msgstr ""
 "de memória."
 
 #: ui/dialogs/settings-dialog.slint:2187
-#, fuzzy
-#| msgid "System settings"
 msgid "System integration"
-msgstr "Configurações do sistema"
+msgstr "Integração com o sistema"
 
 #: ui/dialogs/settings-dialog.slint:2193
-#, fuzzy
-#| msgid "Show in"
 msgid "Show tray icon"
-msgstr "Exibir em"
+msgstr "Exibir ícone na bandeja"
 
 #: ui/dialogs/settings-dialog.slint:2194
-#, fuzzy
-#| msgid "Starts Flectar Mail in the system tray when you sign in."
 msgid "Keeps a Flectar Mail icon in the system tray with the unread count."
-msgstr "Inicia o Flectar Mail na bandeja do sistema quando você entra."
+msgstr ""
+"Mantém um ícone do Flectar Mail na bandeja do sistema com a contagem de não "
+"lidas."
 
 #: ui/dialogs/settings-dialog.slint:2206
 msgid "Minimize to tray on close"
-msgstr ""
+msgstr "Minimizar para a bandeja ao fechar"
 
 #: ui/dialogs/settings-dialog.slint:2206
 msgid "Keep running in the background"
 msgstr "Manter em execução em segundo plano"
 
 #: ui/dialogs/settings-dialog.slint:2208
-#, fuzzy
-#| msgid "Closing the window hides Flectar Mail while mail continues syncing."
 msgid ""
 "Closing the window hides Flectar Mail while mail continues syncing. Quit "
 "from the tray menu stops the app."
 msgstr ""
 "Fechar a janela oculta o Flectar Mail enquanto os e-mails continuam sendo "
-"sincronizados."
+"sincronizados. Sair pelo menu da bandeja encerra o aplicativo."
 
 #: ui/dialogs/settings-dialog.slint:2209
-#, fuzzy
-#| msgid "Closing the window hides Flectar Mail while mail continues syncing."
 msgid ""
 "Closing the window hides Flectar Mail while mail continues syncing. Open "
 "Flectar Mail again to bring its window back."
 msgstr ""
 "Fechar a janela oculta o Flectar Mail enquanto os e-mails continuam sendo "
-"sincronizados."
+"sincronizados. Abra o Flectar Mail novamente para trazer a janela de volta."
 
 #: ui/dialogs/settings-dialog.slint:2221
 msgid "Start automatically"
 msgstr "Iniciar automaticamente"
 
 #: ui/dialogs/settings-dialog.slint:2222
-#, fuzzy
-#| msgid "Disabled by default; also listed in your system's startup apps."
 msgid ""
 "Opens Flectar Mail when you sign in. It's also listed in your system's "
 "startup apps."
 msgstr ""
-"Desabilitado por padrão; também aparece na lista de aplicativos de "
-"inicialização do sistema."
+"Abre o Flectar Mail quando você entra no sistema. Também aparece na lista de "
+"aplicativos de inicialização do sistema."
 
 #: ui/dialogs/settings-dialog.slint:2231
 msgid "Start minimized to tray"
-msgstr ""
+msgstr "Iniciar minimizado na bandeja"
 
 #: ui/dialogs/settings-dialog.slint:2231
-#, fuzzy
-#| msgid "Keep running in the background"
 msgid "Start in the background"
-msgstr "Manter em execução em segundo plano"
+msgstr "Iniciar em segundo plano"
 
 #: ui/dialogs/settings-dialog.slint:2232
 msgid ""
 "When Flectar Mail starts automatically, its window stays closed while mail "
 "syncs. Opening it yourself always shows the window."
 msgstr ""
+"Quando o Flectar Mail inicia automaticamente, sua janela permanece fechada "
+"enquanto os e-mails são sincronizados. Abri-lo manualmente sempre mostra a "
+"janela."
 
 #: ui/dialogs/settings-dialog.slint:2257
 msgid "Default email app"
@@ -11062,10 +11038,8 @@ msgstr ""
 "Não foi possível verificar e-mails · Tentando novamente automaticamente"
 
 #: ui/dialogs/settings-dialog.slint:3408
-#, fuzzy
-#| msgid "Connected · Gmail"
 msgid "Connected · Shared mailbox"
-msgstr "Conectado · Gmail"
+msgstr "Conectado · Caixa de correio compartilhada"
 
 #: ui/dialogs/settings-dialog.slint:3408
 msgid "Connected · Gmail"
@@ -11113,10 +11087,8 @@ msgstr "Status da conta: {}"
 
 #. A shared mailbox names the account whose sign-in opens it.
 #: ui/dialogs/settings-dialog.slint:3410
-#, fuzzy
-#| msgid "Opened {}"
 msgid "Opened with {}"
-msgstr "Aberto: {}"
+msgstr "Aberto com {}"
 
 #: ui/dialogs/settings-dialog.slint:3420 ui/dialogs/settings-dialog.slint:3475
 #: ui/dialogs/settings-dialog.slint:3902 ui/dialogs/settings-dialog.slint:5143
@@ -11317,24 +11289,22 @@ msgid "Which folders show in the sidebar"
 msgstr "Pastas exibidas na barra lateral"
 
 #: ui/dialogs/settings-dialog.slint:3772
-#, fuzzy
-#| msgid "Shared lock"
 msgid "Shared mailboxes"
-msgstr "Bloqueio compartilhado"
+msgstr "Caixas de correio compartilhadas"
 
 #: ui/dialogs/settings-dialog.slint:3781
 msgid "Mailboxes your organization shares with you, such as a team's"
 msgstr ""
+"Caixas de correio que sua organização compartilha com você, como a de uma "
+"equipe"
 
 #: ui/dialogs/settings-dialog.slint:3792
 msgid "Add…"
-msgstr ""
+msgstr "Adicionar…"
 
 #: ui/dialogs/settings-dialog.slint:3793 ui/dialogs/settings-dialog.slint:5616
-#, fuzzy
-#| msgid "Add email"
 msgid "Add a shared mailbox"
-msgstr "Adicionar e-mail"
+msgstr "Adicionar uma caixa de correio compartilhada"
 
 #: ui/dialogs/settings-dialog.slint:3835
 msgid "Sync contacts with your Google account."
@@ -12216,16 +12186,18 @@ msgid "Remove account?"
 msgstr "Remover conta?"
 
 #: ui/dialogs/settings-dialog.slint:5703
-#, fuzzy
-#| msgid "Remove this account and its downloaded mail from this device."
 msgid ""
 "Remove this account and its downloaded mail from this device, with the "
 "shared mailbox it opens."
 msgid_plural ""
 "Remove this account and its downloaded mail from this device, with the {n} "
 "shared mailboxes it opens."
-msgstr[0] "Remova esta conta e os e-mails baixados dela deste dispositivo."
-msgstr[1] "Remova esta conta e os e-mails baixados dela deste dispositivo."
+msgstr[0] ""
+"Remover esta conta e os e-mails baixados dela deste dispositivo, junto com a "
+"caixa de correio compartilhada que ela abre."
+msgstr[1] ""
+"Remover esta conta e os e-mails baixados dela deste dispositivo, junto com "
+"as {n} caixas de correio compartilhadas que ela abre."
 
 #: ui/dialogs/settings-dialog.slint:5704
 msgid "Remove this account and its downloaded mail from this device."
@@ -13023,22 +12995,24 @@ msgid ""
 "Open a mailbox your organization shares with you, such as a team's address. "
 "It signs in with this account."
 msgstr ""
+"Abra uma caixa de correio que sua organização compartilha com você, como o "
+"endereço de uma equipe. Ela entra com esta conta."
 
 #: ui/shared-mailboxes.slint:136
 msgid ""
 "This account needs Full Access to the mailbox, and Send As to send from it. "
 "New permissions can take up to an hour to apply."
 msgstr ""
+"Esta conta precisa de Acesso total à caixa de correio e de Enviar como para "
+"enviar a partir dela. Novas permissões podem levar até uma hora para valer."
 
 #: ui/shared-mailboxes.slint:153 ui/shared-mailboxes.slint:168
-#, fuzzy
-#| msgid "Sending…"
 msgid "Adding…"
-msgstr "Enviando…"
+msgstr "Adicionando…"
 
 #: ui/shared-mailboxes.slint:153 ui/shared-mailboxes.slint:168
 msgid "Add"
-msgstr ""
+msgstr "Adicionar"
 
 #: ui/translation.slint:76
 msgid "Choose a translation service in Settings to translate messages."
@@ -14082,11 +14056,9 @@ msgstr "Remover estrela"
 
 #. Read out first for an unread message, as its dot comes first in the row.
 #: ui/views/mail-list-pane.slint:1198
-#, fuzzy
-#| msgid "Unread"
 msgctxt "state of one message"
 msgid "Unread"
-msgstr "Não lidas"
+msgstr "Não lida"
 
 #: ui/views/mail-list-pane.slint:1201
 msgid "Profile: {}"
@@ -14202,10 +14174,8 @@ msgstr "Pode ter sido enviada. Confira Enviados primeiro."
 
 #. The send is tried again later. {} says why it hasn't gone out yet.
 #: ui/views/mail-reading-pane.slint:564
-#, fuzzy
-#| msgid "Not sent: {}"
 msgid "Not sent yet: {}"
-msgstr "Não enviada: {}"
+msgstr "Ainda não enviada: {}"
 
 #: ui/views/mail-reading-pane.slint:566
 msgid "Not sent: {}"
