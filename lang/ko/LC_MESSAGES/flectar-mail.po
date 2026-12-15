@@ -3,7 +3,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: 2026-12-08 10:39+0000\n"
+"PO-Revision-Date: 2026-12-13 10:51+0000\n"
 "Last-Translator: onedge <onedge@gmail.com>\n"
 "Language-Team: Korean <https://translate.flectar.com/projects/flectar-mail/"
 "mail/ko/>\n"
@@ -1379,10 +1379,8 @@ msgid "Could not save the corners: {}"
 msgstr "모서리 둥글기를 저장하지 못했습니다. {}"
 
 #: ui/app.slint:485
-#, fuzzy
-#| msgid "Could not save the file: {}"
 msgid "Could not save the sidebar: {}"
-msgstr "파일을 저장하지 못했습니다: {}"
+msgstr "사이드바 설정을 저장하지 못했습니다. {}"
 
 #: ui/app.slint:486
 msgid "Could not save theme: {}"
@@ -1453,22 +1451,16 @@ msgid "Could not save time format: {}"
 msgstr "시간 형식을 저장하지 못했습니다. {}"
 
 #: ui/app.slint:503
-#, fuzzy
-#| msgid "Tray icon updated for this session."
 msgid "First day of week updated for this session."
-msgstr "이번 실행에 트레이 아이콘 설정을 적용했습니다."
+msgstr "이번 실행에만 적용할 한 주의 시작 요일을 변경했습니다."
 
 #: ui/app.slint:504
-#, fuzzy
-#| msgid "Custom theme saved."
 msgid "First day of week saved."
-msgstr "사용자 지정 테마를 저장했습니다."
+msgstr "한 주의 시작 요일을 저장했습니다."
 
 #: ui/app.slint:505
-#, fuzzy
-#| msgid "Could not save custom theme: {}"
 msgid "Could not save first day of week: {}"
-msgstr "사용자 지정 테마를 저장하지 못했습니다. {}"
+msgstr "한 주의 시작 요일을 저장하지 못했습니다. {}"
 
 #: ui/app.slint:506
 msgid "Sidebar icon style updated for this session."
@@ -2064,49 +2056,56 @@ msgstr "폴더를 지정하지 못했습니다. {}"
 
 #: ui/app.slint:663
 msgid "Enter the shared mailbox's email address."
-msgstr ""
+msgstr "공유 사서함의 이메일 주소를 입력하세요."
 
 #: ui/app.slint:664
 msgid "Only work or school Outlook accounts open shared mailboxes."
-msgstr ""
+msgstr "직장 또는 학교용 Outlook 계정으로만 공유 사서함을 열 수 있습니다."
 
 #: ui/app.slint:665
 msgid "That's this account's own address. Enter the shared mailbox's."
-msgstr ""
+msgstr "현재 계정의 주소입니다. 공유 사서함의 주소를 입력하세요."
 
 #: ui/app.slint:666
 msgid "{} is added already."
-msgstr ""
+msgstr "{} 주소는 이미 추가했습니다."
 
 #: ui/app.slint:667
 msgid ""
 "{} is already an account on this device. Remove it first to add it as a "
 "shared mailbox."
 msgstr ""
+"이 기기에 {} 계정이 있습니다. 공유 사서함으로 추가하려면 먼저 이 계정을 "
+"삭제하세요."
 
 #: ui/app.slint:668
 msgid ""
 "{} needs to sign in again first. Choose Reconnect on its card, then add the "
 "mailbox."
 msgstr ""
+"먼저 {} 계정에 다시 로그인하세요. 계정 카드에서 ‘다시 연결’을 선택한 다음 "
+"공유 사서함을 추가하세요."
 
 #: ui/app.slint:669
 msgid ""
 "Microsoft signed in {} but didn't open {}. Check that it's the mailbox's "
 "main address, not an alias, and that this account has Full Access to it."
 msgstr ""
+"Microsoft에서 {} 계정에 로그인했지만 {} 사서함을 열지 못했습니다. 별칭 대신 "
+"사서함의 기본 주소를 입력했는지 확인하세요. 이 계정에 ‘모든 권한’이 있는지도 "
+"확인하세요."
 
 #: ui/app.slint:670
 msgid ""
 "Microsoft refused to open {}. Check the address, and that this account has "
 "Full Access to it."
 msgstr ""
+"Microsoft에서 {} 사서함 열기를 거부했습니다. 주소가 정확한지, 이 계정에 ‘"
+"모든 권한’이 있는지 확인하세요."
 
 #: ui/app.slint:671
-#, fuzzy
-#| msgid "Could not add the event: {}"
 msgid "Could not add the shared mailbox: {}"
-msgstr "일정을 추가하지 못했습니다: {}"
+msgstr "공유 사서함을 추가하지 못했습니다. {}"
 
 #: ui/app.slint:676
 msgid "Connect an account before creating a backup."
@@ -2251,10 +2250,8 @@ msgid "Calendar"
 msgstr "캘린더"
 
 #: ui/app.slint:723
-#, fuzzy
-#| msgid "Close calendar details"
 msgid "Choose a calendar before saving."
-msgstr "캘린더 상세 정보 닫기"
+msgstr "저장하기 전에 캘린더를 선택하세요."
 
 #: ui/app.slint:724
 msgid "Could not load calendar: {}"
@@ -2415,10 +2412,8 @@ msgid "Could not mark all as read: {}"
 msgstr "모두 읽음으로 표시하지 못했습니다. {}"
 
 #: ui/app.slint:765
-#, fuzzy
-#| msgid "Event title"
 msgid "Add an event title."
-msgstr "일정 제목"
+msgstr "일정 제목을 입력하세요."
 
 #: ui/app.slint:766
 msgid "This event changed since you opened it. Open it again to edit it."
@@ -2429,10 +2424,8 @@ msgid "Could not save event: {}"
 msgstr "일정을 저장하지 못했습니다: {}"
 
 #: ui/app.slint:768
-#, fuzzy
-#| msgid "Could not load contacts: {}"
 msgid "Could not load event details: {}"
-msgstr "연락처를 불러오지 못했습니다. {}"
+msgstr "일정 세부 정보를 불러오지 못했습니다. {}"
 
 #: ui/app.slint:769
 msgid "Event saved, but refresh failed: {}"
@@ -2440,11 +2433,11 @@ msgstr "일정을 저장했지만 화면을 새로 고치지 못했습니다: {}
 
 #: ui/app.slint:770
 msgid "Event saved on this device only. It will not sync to a calendar server."
-msgstr ""
+msgstr "이 기기에만 일정을 저장했습니다. 캘린더 서버와 동기화하지 않습니다."
 
 #: ui/app.slint:771
 msgid "Event saved. Changes are queued for its calendar server."
-msgstr ""
+msgstr "일정을 저장했습니다. 변경 사항은 캘린더 서버와 동기화할 때 반영합니다."
 
 #: ui/app.slint:776
 msgid "Email resource render failed: {}"
@@ -3528,6 +3521,9 @@ msgid ""
 "the web, open the mailbox with Open another mailbox, then set them in its "
 "settings."
 msgstr ""
+"Flectar Mail에서는 공유 사서함의 자동 회신을 설정할 수 없습니다. 웹용 "
+"Outlook에서 ‘다른 사서함 열기’로 사서함을 여세요. 해당 사서함의 설정에서 "
+"자동 회신을 설정하세요."
 
 #: ui/app.slint:1047
 msgid ""
@@ -3631,6 +3627,8 @@ msgid ""
 "Gmail can’t sign in with Google in this copy of the app. Add it with a "
 "Google app password instead."
 msgstr ""
+"이 앱에서는 Google 로그인으로 Gmail을 연결할 수 없습니다. Google 앱 "
+"비밀번호로 계정을 추가하세요."
 
 #: ui/app.slint:1067
 msgid "Choose Gmail or Outlook OAuth."
@@ -4247,10 +4245,8 @@ msgid "Save signature defaults"
 msgstr "기본 서명 저장"
 
 #: ui/components/account-mail-preferences.slint:547
-#, fuzzy
-#| msgid "Save signature"
 msgid "Separator line above signature"
-msgstr "서명 저장"
+msgstr "서명 위에 구분선 표시"
 
 #. Keep “-- ” as it is. Mail apps look for two hyphens and a space.
 #: ui/components/account-mail-preferences.slint:549
@@ -4258,6 +4254,8 @@ msgid ""
 "Adds the standard “-- ” line, which lets mail apps leave your signature out "
 "when they quote your message."
 msgstr ""
+"표준 구분선 ‘-- ’을 추가합니다. 다른 메일 앱에서 메시지를 인용할 때 서명을 "
+"제외할 수 있습니다."
 
 #: ui/components/account-mail-preferences.slint:561
 msgid "Message format"
@@ -4824,122 +4822,120 @@ msgid "New event"
 msgstr "새 일정"
 
 #: ui/components/calendar-description.slint:160
-#, fuzzy
-#| msgid "Add action"
 msgid "Add a description"
-msgstr "작업 추가"
+msgstr "설명 추가"
 
 #: ui/components/calendar-description.slint:179
-#, fuzzy
-#| msgid "Event details"
 msgid "Event description"
-msgstr "일정 상세 정보"
+msgstr "일정 설명"
 
 #: ui/components/calendar-editor-extras.slint:59
-#, fuzzy
-#| msgid "Choose a profile for {}"
 msgid "Choose a repeat interval from 1 to 10000."
-msgstr "{} 계정의 프로필 선택"
+msgstr "반복 간격은 1에서 10,000 사이로 설정하세요."
 
 #: ui/components/calendar-editor-extras.slint:60
 msgid "Choose a number of events from 1 to 10000."
-msgstr ""
+msgstr "일정 수는 1에서 10,000 사이로 설정하세요."
 
 #: ui/components/calendar-editor-extras.slint:61
-#, fuzzy
-#| msgid "Choose a reminder after the time the message goes out."
 msgid "Choose a valid last repeat date on or after the start date."
-msgstr "발송 시각 이후로 알림을 설정하십시오."
+msgstr "마지막 반복일은 시작일과 같거나 그 이후여야 합니다."
 
 #: ui/components/calendar-editor-extras.slint:62
-#, fuzzy
-#| msgid "Close calendar details"
 msgid "Choose at least one weekday."
-msgstr "캘린더 상세 정보 닫기"
+msgstr "요일을 하나 이상 선택하세요."
 
 #: ui/components/calendar-editor-extras.slint:63
-#, fuzzy
-#| msgid "Choose a reminder after the time the message goes out."
 msgid "Choose a repeating pattern that includes the start date."
-msgstr "발송 시각 이후로 알림을 설정하십시오."
+msgstr "시작일을 포함하는 반복 방식을 선택하세요."
 
 #: ui/components/calendar-editor-extras.slint:64
 msgid "Choose a day from 1 to 31, or a weekday of the month."
 msgstr ""
+"1일부터 31일 중 하루를 선택하거나 매월 몇 번째 무슨 요일에 반복할지 "
+"지정하세요."
 
 #: ui/components/calendar-editor-extras.slint:65
 msgid "Enter a whole number from zero to four weeks before the event."
 msgstr ""
+"알림 시간을 정수로 입력하세요. 일정 시작 시점부터 최대 4주 전까지 설정할 수 "
+"있습니다."
 
 #: ui/components/calendar-editor-extras.slint:66
 msgid ""
 "This calendar supports fewer reminders. Remove the extra reminders before "
 "saving."
 msgstr ""
+"이 캘린더의 알림 개수 제한을 초과했습니다. 저장하기 전에 초과한 알림을 "
+"삭제하세요."
 
 #: ui/components/calendar-editor-extras.slint:67
 msgid "The formatted description is too large. Shorten it before saving."
-msgstr ""
+msgstr "서식이 있는 설명의 용량이 너무 큽니다. 내용을 줄인 후 저장하세요."
 
 #: ui/components/calendar-editor-extras.slint:68
 msgid ""
 "The calendar's rich formatting could not be matched to its description. The "
 "description text is kept."
-msgstr ""
+msgstr "캘린더의 서식을 설명에 적용하지 못했습니다. 설명은 일반 텍스트로 유지합니다."
 
 #: ui/components/calendar-editor-extras.slint:69
 msgid "Use up to 32 categories, each no longer than 256 bytes."
 msgstr ""
+"카테고리는 최대 32개까지 지정할 수 있습니다. 각 이름은 256바이트 이내로 "
+"입력하세요."
 
 #: ui/components/calendar-editor-extras.slint:70
 msgid "Use a supported DAILY, WEEKLY, MONTHLY or YEARLY recurrence rule."
-msgstr ""
+msgstr "지원하는 반복 규칙 중 DAILY, WEEKLY, MONTHLY 또는 YEARLY를 사용하세요."
 
 #: ui/components/calendar-editor-extras.slint:71
 msgid ""
 "Outlook supports up to 999 events, monthly dates up to 28, and first through "
 "fourth or last weekday patterns. Choose a supported pattern."
 msgstr ""
+"Outlook에서는 일정을 최대 999개까지 반복할 수 있습니다. 매월 날짜는 28일까지 "
+"지정할 수 있습니다. 요일은 첫째부터 넷째 또는 마지막만 선택할 수 있습니다."
 
 #: ui/components/calendar-editor-extras.slint:72
 msgid ""
 "The local time zone is unavailable. Configure an IANA time zone before "
 "creating a timed repeating event."
 msgstr ""
+"현지 시간대를 사용할 수 없습니다. 시작 시간이 있는 반복 일정을 만들려면 먼저 "
+"IANA 시간대를 설정하세요."
 
 #: ui/components/calendar-editor-extras.slint:73
 msgid ""
 "This series has events with their own clock times or durations. Keep its "
 "current timed or all-day mode to preserve them."
 msgstr ""
+"반복 일정 중 시작 시간이나 소요 시간이 다른 일정이 있습니다. 이 시간을 "
+"유지하려면 종일 설정을 변경하지 마세요."
 
 #: ui/components/calendar-editor-extras.slint:106
 msgid "REPEAT"
-msgstr ""
+msgstr "반복"
 
 #: ui/components/calendar-editor-extras.slint:109
 msgid "Does not repeat"
-msgstr ""
+msgstr "반복 안 함"
 
 #: ui/components/calendar-editor-extras.slint:109
 msgid "Daily"
-msgstr ""
+msgstr "매일"
 
 #: ui/components/calendar-editor-extras.slint:109
-#, fuzzy
-#| msgid "Week"
 msgid "Weekly"
-msgstr "주"
+msgstr "매주"
 
 #: ui/components/calendar-editor-extras.slint:109
 msgid "Every weekday"
-msgstr ""
+msgstr "평일마다"
 
 #: ui/components/calendar-editor-extras.slint:109
-#, fuzzy
-#| msgid "Every 5 minutes"
 msgid "Every two weeks"
-msgstr "5분마다"
+msgstr "2주마다"
 
 #: ui/components/calendar-editor-extras.slint:109 ui/device-sync.slint:349
 msgid "Monthly"
@@ -4951,218 +4947,173 @@ msgstr "연간"
 
 #: ui/components/calendar-editor-extras.slint:110
 msgid "Custom recurrence rule"
-msgstr ""
+msgstr "사용자 지정 반복 규칙"
 
 #: ui/components/calendar-editor-extras.slint:114
-#, fuzzy
-#| msgid "Repeats"
 msgid "Repeat"
-msgstr "반복 일정"
+msgstr "반복 설정"
 
 #: ui/components/calendar-editor-extras.slint:121
 msgid ""
 "This series has separately changed events. Its existing repeating pattern is "
 "preserved."
-msgstr ""
+msgstr "개별적으로 변경한 일정이 있어 기존 반복 방식을 유지합니다."
 
 #: ui/components/calendar-editor-extras.slint:126
-#, fuzzy
-#| msgid "Repeats"
 msgid "Repeat every"
-msgstr "반복 일정"
+msgstr "반복 간격"
 
 #: ui/components/calendar-editor-extras.slint:129
 msgid "Repeat interval"
-msgstr ""
+msgstr "반복 간격"
 
 #: ui/components/calendar-editor-extras.slint:134
-#, fuzzy
-#| msgid "7 days"
 msgid "days"
-msgstr "7일"
+msgstr "일"
 
 #: ui/components/calendar-editor-extras.slint:135
-#, fuzzy
-#| msgid "3 months"
 msgid "months"
-msgstr "3개월"
+msgstr "개월"
 
 #: ui/components/calendar-editor-extras.slint:136
-#, fuzzy
-#| msgid "/ year"
 msgid "years"
-msgstr "/년"
+msgstr "년"
 
 #: ui/components/calendar-editor-extras.slint:136
 msgid "weeks"
-msgstr ""
+msgstr "주"
 
 #: ui/components/calendar-editor-extras.slint:141
 msgid "Repeats every two weeks on the selected days."
-msgstr ""
+msgstr "선택한 요일에 2주마다 반복합니다."
 
 #: ui/components/calendar-editor-extras.slint:146
-#, fuzzy
-#| msgid "In a week"
 msgid "On weekdays"
-msgstr "일주일 후"
+msgstr "반복 요일"
 
 #: ui/components/calendar-editor-extras.slint:162
-#, fuzzy
-#| msgid "any of these conditions"
 msgid "Day of the month"
-msgstr "하나 이상의 조건 충족"
+msgstr "매월 날짜 지정"
 
 #: ui/components/calendar-editor-extras.slint:162
-#, fuzzy
-#| msgid "any of these conditions"
 msgid "Weekday of the month"
-msgstr "하나 이상의 조건 충족"
+msgstr "매월 요일 지정"
 
 #: ui/components/calendar-editor-extras.slint:166
-#, fuzzy
-#| msgctxt "rule comparison"
-#| msgid "doesn't match pattern"
 msgid "Monthly repeat pattern"
-msgstr "패턴과 일치하지 않음"
+msgstr "월별 반복 방식"
 
 #: ui/components/calendar-editor-extras.slint:171
 msgid "Day from 1 to 31"
-msgstr ""
+msgstr "1일부터 31일 중 선택"
 
 #: ui/components/calendar-editor-extras.slint:178
-#, fuzzy
-#| msgid "First day"
 msgctxt "monthly weekday ordinal"
 msgid "First"
-msgstr "시작일"
+msgstr "첫 번째"
 
 #: ui/components/calendar-editor-extras.slint:178
-#, fuzzy
-#| msgid "5 seconds"
 msgctxt "monthly weekday ordinal"
 msgid "Second"
-msgstr "5초"
+msgstr "두 번째"
 
 #: ui/components/calendar-editor-extras.slint:178
 msgctxt "monthly weekday ordinal"
 msgid "Third"
-msgstr ""
+msgstr "세 번째"
 
 #: ui/components/calendar-editor-extras.slint:178
 msgctxt "monthly weekday ordinal"
 msgid "Fourth"
-msgstr ""
+msgstr "네 번째"
 
 #: ui/components/calendar-editor-extras.slint:178
 msgctxt "monthly weekday ordinal"
 msgid "Fifth"
-msgstr ""
+msgstr "다섯 번째"
 
 #: ui/components/calendar-editor-extras.slint:178
-#, fuzzy
-#| msgid "Last day"
 msgctxt "monthly weekday ordinal"
 msgid "Last"
-msgstr "종료일"
+msgstr "마지막"
 
 #: ui/components/calendar-editor-extras.slint:178
-#, fuzzy
-#| msgid "5 seconds"
 msgctxt "monthly weekday ordinal"
 msgid "Second last"
-msgstr "5초"
+msgstr "끝에서 두 번째"
 
 #: ui/components/calendar-editor-extras.slint:178
 msgctxt "monthly weekday ordinal"
 msgid "Third last"
-msgstr ""
+msgstr "끝에서 세 번째"
 
 #: ui/components/calendar-editor-extras.slint:178
-#, fuzzy
-#| msgid "Your last name"
 msgctxt "monthly weekday ordinal"
 msgid "Fourth last"
-msgstr "내 성"
+msgstr "끝에서 네 번째"
 
 #: ui/components/calendar-editor-extras.slint:178
 msgctxt "monthly weekday ordinal"
 msgid "Fifth last"
-msgstr ""
+msgstr "끝에서 다섯 번째"
 
 #: ui/components/calendar-editor-extras.slint:182
 msgid "Week of the month"
-msgstr ""
+msgstr "월별 요일 순서"
 
 #: ui/components/calendar-editor-extras.slint:190
-#, fuzzy
-#| msgid "Monthly"
 msgid "Monthly weekday"
-msgstr "월간"
+msgstr "매월 반복할 요일"
 
 #: ui/components/calendar-editor-extras.slint:199
-#, fuzzy
-#| msgid "Run rule"
 msgid "Recurrence rule"
-msgstr "규칙 실행"
+msgstr "반복 규칙"
 
 #: ui/components/calendar-editor-extras.slint:203
 msgid ""
 "This pattern cannot be shown with the repeat controls. Its original rule is "
 "kept unless you change it."
 msgstr ""
+"이 반복 방식은 반복 설정 화면에 표시할 수 없습니다. 직접 변경할 때까지 기존 "
+"규칙을 유지합니다."
 
 #: ui/components/calendar-editor-extras.slint:210
-#, fuzzy
-#| msgid "Never send"
 msgid "Never ends"
-msgstr "보내지 않음"
+msgstr "계속 반복"
 
 #: ui/components/calendar-editor-extras.slint:210
-#, fuzzy
-#| msgid "At the time of the event"
 msgid "After a number of events"
-msgstr "일정 시작 시"
+msgstr "지정한 횟수만큼 반복"
 
 #: ui/components/calendar-editor-extras.slint:210
-#, fuzzy
-#| msgid "Until downloaded"
 msgid "Until a date"
-msgstr "다운로드할 때까지"
+msgstr "지정한 날짜까지 반복"
 
 #: ui/components/calendar-editor-extras.slint:214
-#, fuzzy
-#| msgid "Repeats"
 msgid "Repeat ends"
-msgstr "반복 일정"
+msgstr "반복 종료"
 
 #: ui/components/calendar-editor-extras.slint:218
-#, fuzzy
-#| msgid "New event"
 msgid "Number of events"
-msgstr "새 일정"
+msgstr "일정 수"
 
 #: ui/components/calendar-editor-extras.slint:231
-#, fuzzy
-#| msgid "Smart category"
 msgid "Last repeat date"
-msgstr "자동 분류"
+msgstr "마지막 반복일"
 
 #: ui/components/calendar-editor-extras.slint:232
-#, fuzzy
-#| msgid "Choose profile"
 msgid "Choose last repeat date"
-msgstr "프로필 선택"
+msgstr "마지막 반복일 선택"
 
 #: ui/components/calendar-editor-extras.slint:241
 msgid ""
 "New repeating events follow the local clock, including daylight-saving "
 "changes."
-msgstr ""
+msgstr "새 반복 일정은 일광 절약 시간제를 반영한 현지 시간을 따릅니다."
 
 #: ui/components/calendar-editor-extras.slint:275
 msgid "CATEGORIES"
-msgstr ""
+msgstr "카테고리"
 
 #: ui/components/calendar-editor-extras.slint:278
 msgid "Categories"
@@ -5170,33 +5121,27 @@ msgstr "카테고리"
 
 #: ui/components/calendar-editor-extras.slint:279
 msgid "Work; Personal"
-msgstr ""
+msgstr "업무; 개인"
 
 #: ui/components/calendar-editor-extras.slint:285
-#, fuzzy
-#| msgid "Show in category"
 msgid "Add an existing category"
-msgstr "카테고리에 표시"
+msgstr "기존 카테고리 추가"
 
 #: ui/components/calendar-editor-extras.slint:287
-#, fuzzy
-#| msgid "Show in category"
 msgid "Choose an existing category"
-msgstr "카테고리에 표시"
+msgstr "기존 카테고리 선택"
 
 #: ui/components/calendar-editor-extras.slint:291
 msgid "Separate categories with semicolons."
-msgstr ""
+msgstr "카테고리는 세미콜론으로 구분하세요."
 
 #: ui/components/calendar-editor-extras.slint:296
 msgid "REMINDERS"
 msgstr "알림"
 
 #: ui/components/calendar-editor-extras.slint:297
-#, fuzzy
-#| msgid "Add reminder"
 msgid "No reminders"
-msgstr "알림 추가"
+msgstr "알림 없음"
 
 #: ui/components/calendar-editor-extras.slint:304
 msgid "Reminder"
@@ -5207,52 +5152,40 @@ msgid "Remove reminder"
 msgstr "알림 제거"
 
 #: ui/components/calendar-editor-extras.slint:315
-#, fuzzy
-#| msgid "Reminder sound"
 msgid "Reminder amount"
-msgstr "일정 알림 소리"
+msgstr "알림 시간"
 
 #: ui/components/calendar-editor-extras.slint:320
-#, fuzzy
-#| msgid "Reminder sound"
 msgid "Custom reminder amount"
-msgstr "일정 알림 소리"
+msgstr "사용자 지정 알림 시간"
 
 #: ui/components/calendar-editor-extras.slint:321
-#, fuzzy
-#| msgid "Delete event"
 msgid "Before the event"
-msgstr "일정 삭제"
+msgstr "일정 시작 전"
 
 #: ui/components/calendar-editor-extras.slint:327
-#, fuzzy
-#| msgid "2 minutes"
 msgctxt "reminder amount unit"
 msgid "Minutes"
-msgstr "2분"
+msgstr "분"
 
 #: ui/components/calendar-editor-extras.slint:327
 msgctxt "reminder amount unit"
 msgid "Hours"
-msgstr ""
+msgstr "시간"
 
 #: ui/components/calendar-editor-extras.slint:327
 msgctxt "reminder amount unit"
 msgid "Days"
-msgstr ""
+msgstr "일"
 
 #: ui/components/calendar-editor-extras.slint:327
-#, fuzzy
-#| msgid "Week"
 msgctxt "reminder amount unit"
 msgid "Weeks"
 msgstr "주"
 
 #: ui/components/calendar-editor-extras.slint:331
-#, fuzzy
-#| msgid "Reminder sound"
 msgid "Reminder unit"
-msgstr "일정 알림 소리"
+msgstr "알림 시간 단위"
 
 #: ui/components/calendar-editor-extras.slint:335
 msgid "Add reminder"
@@ -5261,11 +5194,11 @@ msgstr "알림 추가"
 #: ui/components/calendar-editor-extras.slint:341
 msgid ""
 "Other alarms from the calendar are kept unless you change the reminders."
-msgstr ""
+msgstr "알림 설정을 변경할 때까지 캘린더의 다른 알림을 유지합니다."
 
 #: ui/components/calendar-editor-extras.slint:347
 msgid "For a repeating event, reminder choices apply to the series."
-msgstr ""
+msgstr "반복 일정의 알림 설정은 모든 회차에 적용합니다."
 
 #: ui/components/calendar-editor-extras.slint:351
 msgid "DESCRIPTION"
@@ -6015,10 +5948,8 @@ msgstr "선택"
 
 #. The clear button's tooltip, also what screen readers announce.
 #: ui/components/controls.slint:629
-#, fuzzy
-#| msgid "Clear settings search"
 msgid "Clear search"
-msgstr "설정 검색 지우기"
+msgstr "검색어 지우기"
 
 #: ui/components/controls.slint:776
 msgid "Hide password"
@@ -6029,52 +5960,36 @@ msgid "Show password"
 msgstr "비밀번호 표시"
 
 #: ui/components/date-field.slint:326
-#, fuzzy
-#| msgid "Show tabs"
 msgid "Show the days"
-msgstr "탭 표시"
+msgstr "날짜 보기"
 
 #: ui/components/date-field.slint:326
-#, fuzzy
-#| msgid "Choose a model first."
 msgid "Choose a month"
-msgstr "먼저 모델을 선택하세요."
+msgstr "월 선택"
 
 #: ui/components/date-field.slint:346
-#, fuzzy
-#| msgid "Previous tab"
 msgid "Previous year"
-msgstr "이전 탭"
+msgstr "이전 해"
 
 #: ui/components/date-field.slint:362
-#, fuzzy
-#| msgid "Next tab"
 msgid "Next year"
-msgstr "다음 탭"
+msgstr "다음 해"
 
 #: ui/components/date-field.slint:532 ui/dialogs/when-dialog.slint:196
-#, fuzzy
-#| msgid "Enter the date as YYYY-MM-DD and a time, such as {}."
 msgid "Enter a date such as {}"
-msgstr "날짜는 YYYY-MM-DD 형식으로 입력하고 시간은 {}처럼 입력하십시오."
+msgstr "{} 형식으로 날짜를 입력하세요"
 
 #: ui/components/date-field.slint:546
-#, fuzzy
-#| msgid "Choose a profile for {}"
 msgid "Choose a date from {} to {}"
-msgstr "{} 계정의 프로필 선택"
+msgstr "{}에서 {} 사이의 날짜를 선택하세요"
 
 #: ui/components/date-field.slint:547
-#, fuzzy
-#| msgid "Choose a time in the future."
 msgid "Choose a date on or after {}"
-msgstr "현재 시각 이후의 시간을 선택하십시오."
+msgstr "{} 당일이나 그 이후 날짜를 선택하세요"
 
 #: ui/components/date-field.slint:548
-#, fuzzy
-#| msgid "Choose a profile for {}"
 msgid "Choose a date on or before {}"
-msgstr "{} 계정의 프로필 선택"
+msgstr "{} 당일이나 그 이전 날짜를 선택하세요"
 
 #: ui/components/document-preview.slint:17
 msgid "Previous page"
@@ -6520,12 +6435,16 @@ msgid ""
 "Flectar Mail couldn't confirm that {} sent this cancellation, so the event "
 "stays in your calendar."
 msgstr ""
+"Flectar Mail에서 {} 님이 취소 알림을 보냈는지 확인하지 못했습니다. 캘린더에 "
+"일정을 그대로 둡니다."
 
 #: ui/components/invitation-card.slint:229
 msgid ""
 "Flectar Mail couldn't confirm that {} sent this update, so your calendar "
 "keeps its version."
 msgstr ""
+"Flectar Mail에서 {} 님이 변경 알림을 보냈는지 확인하지 못했습니다. 캘린더의 "
+"기존 일정을 유지합니다."
 
 #: ui/components/invitation-card.slint:233
 msgid "{} has answered again since."
@@ -6574,17 +6493,12 @@ msgid "Add to calendar"
 msgstr "캘린더에 추가"
 
 #: ui/components/invitation-card.slint:291
-#, fuzzy
-#| msgid "One calendar"
-#| msgid_plural "{n} calendars"
 msgid "Cancel in calendar"
-msgstr "캘린더 {n}개"
+msgstr "캘린더에서 취소"
 
 #: ui/components/invitation-card.slint:291
-#, fuzzy
-#| msgid "Edit calendar"
 msgid "Update calendar"
-msgstr "캘린더 설정 편집"
+msgstr "캘린더 업데이트"
 
 #: ui/components/kbd.slint:23
 msgctxt "Keyboard key"
@@ -7349,11 +7263,11 @@ msgstr "항상"
 
 #: ui/components/settings-components.slint:254
 msgid "If not empty"
-msgstr ""
+msgstr "비어 있지 않을 때만"
 
 #: ui/components/settings-components.slint:254
 msgid "Under More"
-msgstr ""
+msgstr "더 보기에 표시"
 
 #: ui/components/settings-components.slint:448
 msgid "or"
@@ -7433,10 +7347,8 @@ msgstr "저장된 검색 삭제…"
 
 #. When the sidebar shows the mailbox, in every account (#665).
 #: ui/components/sidebar-controls.slint:306
-#, fuzzy
-#| msgid "Show in calendar"
 msgid "Show in sidebar"
-msgstr "캘린더에서 보기"
+msgstr "사이드바에 표시"
 
 #: ui/components/sidebar-controls.slint:395
 msgid "Collapse label"
@@ -7465,10 +7377,8 @@ msgid "Check for new mail"
 msgstr "새 메일 확인"
 
 #: ui/components/sidebar-controls.slint:580
-#, fuzzy
-#| msgid "Add email"
 msgid "Add shared mailbox…"
-msgstr "이메일 주소 추가"
+msgstr "공유 사서함 추가…"
 
 #: ui/components/sidebar.slint:72
 msgid "New version available"
@@ -7548,13 +7458,11 @@ msgstr "더 보기"
 
 #: ui/components/sidebar.slint:815
 msgid "Labels Gmail's label list doesn't show"
-msgstr ""
+msgstr "Gmail 라벨 목록에 표시하지 않는 라벨"
 
 #: ui/components/sidebar.slint:840
-#, fuzzy
-#| msgid "Label hidden. It's under More."
 msgid "Mailboxes kept under More"
-msgstr "라벨을 숨겼습니다. ‘더 보기’에서 찾을 수 있습니다."
+msgstr "더 보기에 있는 편지함"
 
 #: ui/components/sidebar.slint:861 ui/dialogs/folder-dialog.slint:46
 #: ui/views/files-view.slint:518 ui/views/files-view.slint:811
@@ -7763,10 +7671,8 @@ msgid "Save palette"
 msgstr "팔레트 저장"
 
 #: ui/components/time-field.slint:41
-#, fuzzy
-#| msgid "At the same time as {}"
 msgid "Enter a time such as {}"
-msgstr "시간이 겹치는 일정: {}"
+msgstr "{} 형식으로 시간을 입력하세요"
 
 #: ui/components/workspace-layout.slint:466
 msgid "Newest first"
@@ -7809,10 +7715,8 @@ msgid "Zoom in"
 msgstr "확대"
 
 #: ui/components/zoom-controls.slint:50
-#, fuzzy
-#| msgid "Zoom out"
 msgid "Zoom to fit"
-msgstr "축소"
+msgstr "화면에 맞추기"
 
 #: ui/components/zoom-controls.slint:50
 msgid "Fit to width"
@@ -7999,18 +7903,14 @@ msgid "{}."
 msgstr "요금은 {}입니다."
 
 #: ui/device-sync.slint:661
-#, fuzzy
-#| msgid ""
-#| "You get a recovery code to keep somewhere safe. Passwords sync too, and "
-#| "Google and Microsoft sign-ins and app keys go to your devices of the same "
-#| "kind."
 msgid ""
 "You get a recovery code to keep somewhere safe. Passwords sync too, and "
 "Google and Microsoft sign-ins and your own app keys go to your devices of "
 "the same kind."
 msgstr ""
-"발급받은 복구 코드는 안전한 곳에 보관하십시오. 비밀번호도 동기화합니다. "
-"Google·Microsoft 로그인 정보와 앱 키는 같은 종류의 기기에만 전송합니다."
+"발급받은 복구 코드는 안전한 곳에 보관하세요. 비밀번호도 동기화합니다. "
+"Google과 Microsoft 로그인 정보와 직접 등록한 앱 키는 같은 종류의 기기에만 "
+"동기화합니다."
 
 #: ui/device-sync.slint:670
 msgid "Turn on sync"
@@ -8242,19 +8142,14 @@ msgstr ""
 "만 남습니다. 위 기기가 모두 본인 소유일 때만 공유하십시오."
 
 #: ui/device-sync.slint:898
-#, fuzzy
-#| msgid ""
-#| "Passwords go to all your devices. Google and Microsoft sign-ins and app "
-#| "keys go to your devices of the same kind. Anyone with your recovery code "
-#| "can sign in to your accounts."
 msgid ""
 "Passwords go to all your devices. Google and Microsoft sign-ins and your own "
 "app keys go to your devices of the same kind. Anyone with your recovery code "
 "can sign in to your accounts."
 msgstr ""
-"비밀번호는 모든 기기로 전송합니다. Google·Microsoft 로그인 정보와 앱 키는 같"
-"은 종류의 기기에만 전송합니다. 복구 코드를 가진 사람은 누구나 계정에 로그인"
-"할 수 있습니다."
+"비밀번호는 모든 기기에 동기화합니다. Google과 Microsoft 로그인 정보와 직접 "
+"등록한 앱 키는 같은 종류의 기기에만 동기화합니다. 복구 코드를 아는 사람은 "
+"누구나 내 계정에 로그인할 수 있습니다."
 
 #: ui/device-sync.slint:911 ui/device-sync.slint:926
 msgid "Sync passwords and sign-ins"
@@ -8739,103 +8634,76 @@ msgid "Event title"
 msgstr "일정 제목"
 
 #: ui/dialogs/calendar-event-dialog.slint:332
-#, fuzzy
-#| msgid "Add action"
 msgid "Add a location"
-msgstr "작업 추가"
+msgstr "위치 추가"
 
 #: ui/dialogs/calendar-event-dialog.slint:333
 msgid "Location"
 msgstr "위치"
 
 #: ui/dialogs/calendar-event-dialog.slint:354
-#, fuzzy
-#| msgid ""
-#| "POP3 mail is stored only on this device. Nothing is deleted from Gmail, "
-#| "Outlook, or IMAP servers."
 msgid "Saved only on this device. Not synced to a calendar server."
-msgstr ""
-"POP3 메일은 이 기기에만 있습니다. Gmail, Outlook, IMAP 서버의 데이터는 그대"
-"로 남습니다."
+msgstr "이 기기에만 저장합니다. 캘린더 서버와 동기화하지 않습니다."
 
 #: ui/dialogs/calendar-event-dialog.slint:355
 msgid ""
 "Sync is paused for this calendar. Changes wait until you turn it back on in "
 "Settings."
 msgstr ""
+"이 캘린더의 동기화를 일시 중지했습니다. 설정에서 동기화를 다시 켜면 변경 "
+"사항을 반영합니다."
 
 #: ui/dialogs/calendar-event-dialog.slint:367
 msgid "FROM"
-msgstr ""
+msgstr "시작"
 
 #: ui/dialogs/calendar-event-dialog.slint:368
-#, fuzzy
-#| msgid "Smart category"
 msgid "Start date"
-msgstr "자동 분류"
+msgstr "시작일"
 
 #: ui/dialogs/calendar-event-dialog.slint:369
-#, fuzzy
-#| msgid "Star message"
 msgid "Start time"
-msgstr "별표 표시"
+msgstr "시작 시간"
 
 #: ui/dialogs/calendar-event-dialog.slint:370
 msgid "Choose start date"
-msgstr ""
+msgstr "시작일 선택"
 
 #: ui/dialogs/calendar-event-dialog.slint:371
-#, fuzzy
-#| msgid "Choose profile"
 msgid "Choose start time"
-msgstr "프로필 선택"
+msgstr "시작 시간 선택"
 
 #: ui/dialogs/calendar-event-dialog.slint:376
 msgid "That local time does not exist in the current time zone."
 msgstr "현재 시간대에 존재하지 않는 시각입니다."
 
 #: ui/dialogs/calendar-event-dialog.slint:382
-#, fuzzy
-#| msgctxt "Tuesday initial"
-#| msgid "T"
 msgid "TO"
-msgstr "화"
+msgstr "종료"
 
 #: ui/dialogs/calendar-event-dialog.slint:383
-#, fuzzy
-#| msgid "Today's date"
 msgid "End date"
-msgstr "오늘 날짜"
+msgstr "종료일"
 
 #: ui/dialogs/calendar-event-dialog.slint:384
-#, fuzzy
-#| msgid "Change time"
 msgid "End time"
-msgstr "시간 변경"
+msgstr "종료 시간"
 
 #: ui/dialogs/calendar-event-dialog.slint:385
-#, fuzzy
-#| msgid "Choose folders"
 msgid "Choose end date"
-msgstr "폴더 선택"
+msgstr "종료일 선택"
 
 #: ui/dialogs/calendar-event-dialog.slint:386
-#, fuzzy
-#| msgid "Choose folders"
 msgid "Choose end time"
-msgstr "폴더 선택"
+msgstr "종료 시간 선택"
 
 #: ui/dialogs/calendar-event-dialog.slint:391
-#, fuzzy
-#| msgid "Choose a reminder after the time the message goes out."
 msgid "Choose an end date on or after the start date."
-msgstr "발송 시각 이후로 알림을 설정하십시오."
+msgstr "종료일은 시작일과 같거나 그 이후인 날짜로 선택하세요."
 
 #: ui/dialogs/calendar-event-dialog.slint:391
-#, fuzzy
-#| msgid "Choose a reminder after the time the message goes out."
 msgid "Choose an end date and time after the start."
-msgstr "발송 시각 이후로 알림을 설정하십시오."
+msgstr "종료 일시는 시작 일시보다 늦게 설정하세요."
 
 #: ui/dialogs/calendar-event-dialog.slint:408
 msgid "Create"
@@ -8846,10 +8714,8 @@ msgid "Save a repeating event?"
 msgstr "반복 일정을 저장할까요?"
 
 #: ui/dialogs/calendar-event-dialog.slint:422
-#, fuzzy
-#| msgid "Reminders are for every event in the series."
 msgid "The repeating pattern changes every event in the series."
-msgstr "반복 일정 전체에 알림을 적용합니다."
+msgstr "반복 방식을 변경하면 모든 회차에 적용합니다."
 
 #: ui/dialogs/calendar-event-dialog.slint:423
 msgid "Change only this event, or every event in the series?"
@@ -8860,28 +8726,20 @@ msgid "Events changed on their own keep those changes."
 msgstr "개별적으로 수정한 일정은 해당 변경 사항을 유지합니다."
 
 #: ui/dialogs/calendar-event-dialog.slint:440
-#, fuzzy
-#| msgid "Unsaved changes"
 msgid "Discard event changes?"
-msgstr "저장하지 않은 변경 사항"
+msgstr "일정 변경 사항을 버리시겠습니까?"
 
 #: ui/dialogs/calendar-event-dialog.slint:441
-#, fuzzy
-#| msgid "This event has since been cancelled."
 msgid "The event has not been saved."
-msgstr "이 일정은 이후에 취소되었습니다."
+msgstr "아직 일정을 저장하지 않았습니다."
 
 #: ui/dialogs/calendar-event-dialog.slint:443
-#, fuzzy
-#| msgid "Unsaved changes"
 msgid "Discard changes"
-msgstr "저장하지 않은 변경 사항"
+msgstr "변경 사항 버리기"
 
 #: ui/dialogs/calendar-event-dialog.slint:444
-#, fuzzy
-#| msgid "Keep syncing"
 msgid "Keep editing"
-msgstr "동기화 유지"
+msgstr "계속 편집"
 
 #: ui/dialogs/compose-dialog.slint:118 ui/dialogs/compose-dialog.slint:160
 msgid "Show the message"
@@ -9589,10 +9447,8 @@ msgid "Sign-in settings"
 msgstr "로그인 설정"
 
 #: ui/dialogs/oauth-setup-dialog.slint:126
-#, fuzzy
-#| msgid "Use your own OAuth app registration for Gmail or Outlook."
 msgid "Use your own OAuth app registration for Outlook."
-msgstr "Gmail이나 Outlook에 로그인할 때 직접 등록한 OAuth 앱을 사용합니다."
+msgstr "Outlook에 직접 등록한 OAuth 앱을 사용하세요."
 
 #: ui/dialogs/oauth-setup-dialog.slint:127
 msgid "Use your own OAuth app registration for Gmail or Outlook."
@@ -9608,7 +9464,7 @@ msgstr "Microsoft"
 
 #: ui/dialogs/oauth-setup-dialog.slint:143
 msgid "This copy is signed with your own key"
-msgstr ""
+msgstr "내 키로 서명한 앱입니다"
 
 #: ui/dialogs/oauth-setup-dialog.slint:143
 msgid "Using the app’s built-in Google keys"
@@ -9616,7 +9472,7 @@ msgstr "앱에 내장된 Google 키 사용 중"
 
 #: ui/dialogs/oauth-setup-dialog.slint:143
 msgid "Your own Google keys can’t be used here"
-msgstr ""
+msgstr "여기서는 내 Google 키를 사용할 수 없습니다"
 
 #: ui/dialogs/oauth-setup-dialog.slint:144
 msgid "Using your saved Google app keys"
@@ -9693,6 +9549,9 @@ msgid ""
 "and only one project can register each key. This copy is signed by Flectar, "
 "so it can’t use another project."
 msgstr ""
+"Android에서 Google은 앱 서명 키로 Cloud 프로젝트를 선택합니다. 각 키는 한 "
+"프로젝트에만 등록할 수 있습니다. Flectar가 이 앱에 서명했으므로 다른 "
+"프로젝트를 사용할 수 없습니다."
 
 #: ui/dialogs/oauth-setup-dialog.slint:179
 msgid ""
@@ -9700,6 +9559,9 @@ msgid ""
 "registered. Create an Android client there with the package and SHA-1 below, "
 "and enable the Gmail API."
 msgstr ""
+"Google 로그인에는 이 키를 등록한 Google Cloud 프로젝트를 사용합니다. 해당 "
+"프로젝트에서 아래 패키지 이름과 SHA-1으로 Android 클라이언트를 만드세요. "
+"그런 다음 Gmail API를 사용 설정하세요."
 
 #: ui/dialogs/oauth-setup-dialog.slint:180
 msgid ""
@@ -9741,22 +9603,16 @@ msgstr ""
 "보안 비밀은 필요하지 않습니다."
 
 #: ui/dialogs/oauth-setup-dialog.slint:190
-#, fuzzy
-#| msgid "Label name"
 msgid "Package name"
-msgstr "라벨 이름"
+msgstr "패키지 이름"
 
 #: ui/dialogs/oauth-setup-dialog.slint:194
-#, fuzzy
-#| msgid "Import certificate file"
 msgid "SHA-1 certificate fingerprint"
-msgstr "인증서 파일 가져오기"
+msgstr "SHA-1 인증서 지문"
 
 #: ui/dialogs/oauth-setup-dialog.slint:199
-#, fuzzy
-#| msgid "Signatures"
 msgid "Signature hash"
-msgstr "서명"
+msgstr "서명 해시"
 
 #: ui/dialogs/oauth-setup-dialog.slint:204
 msgid ""
@@ -9768,7 +9624,7 @@ msgstr ""
 
 #: ui/dialogs/oauth-setup-dialog.slint:208
 msgid "To use your own Google Cloud project, sign the app with your own key."
-msgstr ""
+msgstr "내 Google Cloud 프로젝트를 사용하려면 내 키로 앱에 서명하세요."
 
 #: ui/dialogs/oauth-setup-dialog.slint:213
 msgid ""
@@ -9779,15 +9635,12 @@ msgstr ""
 "한 키는 앱 설정에도 적용됩니다."
 
 #: ui/dialogs/oauth-setup-dialog.slint:217
-#, fuzzy
-#| msgid ""
-#| "With Flectar Mail Sync, your other devices of this kind get these keys "
-#| "too."
 msgid ""
 "With Flectar Mail Sync, the keys you save here go to your other devices of "
 "this kind too."
 msgstr ""
-"Flectar Mail Sync를 사용하면 같은 종류의 다른 기기에도 이 키를 동기화합니다."
+"Flectar Mail Sync를 사용하면 여기에 저장한 키를 같은 종류의 다른 기기에도 "
+"동기화합니다."
 
 #: ui/dialogs/oauth-setup-dialog.slint:231
 msgid "Save settings"
@@ -10271,7 +10124,7 @@ msgstr ""
 msgid ""
 "first day of week start calendar date pickers message list sunday monday "
 "saturday"
-msgstr ""
+msgstr "한 주의 시작 요일 첫날 캘린더 날짜 선택기 메시지 목록 일요일 월요일 토요일"
 
 #: ui/dialogs/settings-dialog.slint:1026
 msgid "spelling spell check dictionary misspelled words"
@@ -10294,6 +10147,8 @@ msgid ""
 "sidebar mailboxes show hide more if not empty starred snoozed sent scheduled "
 "archive spam junk trash drafts"
 msgstr ""
+"사이드바 편지함 표시 숨기기 더 보기 비어 있지 않을 때만 별표 표시 나중에 "
+"알림 보낸편지함 발송 예약 보관함 스팸함 정크 휴지통 임시보관함"
 
 #: ui/dialogs/settings-dialog.slint:1031
 msgid "mark read opened delay receipts"
@@ -10317,7 +10172,7 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint:1035
 msgid "signature separator line dashes --"
-msgstr ""
+msgstr "서명 구분선 대시 하이픈 --"
 
 #: ui/dialogs/settings-dialog.slint:1037
 msgid ""
@@ -10620,13 +10475,15 @@ msgstr "간소화"
 
 #: ui/dialogs/settings-dialog.slint:1828
 msgid "Sidebar"
-msgstr ""
+msgstr "사이드바"
 
 #: ui/dialogs/settings-dialog.slint:1830
 msgid ""
 "Choose when the sidebar shows each mailbox, in every account. The Inbox "
 "always shows, and so does the mailbox you have open."
 msgstr ""
+"모든 계정에서 각 편지함을 사이드바에 언제 표시할지 선택하세요. 받은편지함과 "
+"현재 열어 둔 편지함은 항상 표시합니다."
 
 #: ui/dialogs/settings-dialog.slint:1859
 msgid "Language and time"
@@ -10657,20 +10514,16 @@ msgid "Times appear as {}."
 msgstr "시간 표시 예: {}"
 
 #: ui/dialogs/settings-dialog.slint:1884
-#, fuzzy
-#| msgid "First day"
 msgid "First day of week"
-msgstr "시작일"
+msgstr "한 주의 시작 요일"
 
 #: ui/dialogs/settings-dialog.slint:1885
-#, fuzzy
-#| msgid "Follow your region, for example {}."
 msgid "Follow your region, which starts weeks on {}."
-msgstr "지역 설정을 따릅니다. 예: {}"
+msgstr "지역 설정에 따라 {}부터 한 주를 시작합니다."
 
 #: ui/dialogs/settings-dialog.slint:1885
 msgid "Weeks start on this day in the calendar, date pickers and message list."
-msgstr ""
+msgstr "캘린더, 날짜 선택기, 메시지 목록에서 이 요일로 한 주를 시작합니다."
 
 #: ui/dialogs/settings-dialog.slint:1897
 msgid ""
@@ -11434,11 +11287,8 @@ msgid "Add Gmail"
 msgstr "Gmail 추가"
 
 #: ui/dialogs/settings-dialog.slint:3186 ui/dialogs/settings-dialog.slint:3229
-#, fuzzy
-#| msgid "For Gmail with an app password, use Connect another provider."
 msgid "For Gmail with an app password, use Add mail account."
-msgstr ""
-"Gmail 앱 비밀번호로 로그인하려면 ‘다른 메일 서비스 연결’을 선택하십시오."
+msgstr "앱 비밀번호로 Gmail을 연결하려면 ‘메일 계정 추가’를 선택하세요."
 
 #: ui/dialogs/settings-dialog.slint:3196 ui/dialogs/settings-dialog.slint:3230
 msgid "Add Outlook"
@@ -11457,10 +11307,8 @@ msgid "Couldn't check mail · Retrying automatically"
 msgstr "메일 확인 실패 · 자동 재시도 중"
 
 #: ui/dialogs/settings-dialog.slint:3440
-#, fuzzy
-#| msgid "Connected · Gmail"
 msgid "Connected · Shared mailbox"
-msgstr "연결됨 · Gmail"
+msgstr "연결됨 · 공유 사서함"
 
 #: ui/dialogs/settings-dialog.slint:3440
 msgid "Connected · Gmail"
@@ -11508,10 +11356,8 @@ msgstr "계정 상태: {}"
 
 #. A shared mailbox names the account whose sign-in opens it.
 #: ui/dialogs/settings-dialog.slint:3442
-#, fuzzy
-#| msgid "Opened {}"
 msgid "Opened with {}"
-msgstr "다음 항목을 열었습니다. {}"
+msgstr "{} 계정으로 열었습니다"
 
 #: ui/dialogs/settings-dialog.slint:3452 ui/dialogs/settings-dialog.slint:3507
 #: ui/dialogs/settings-dialog.slint:3934 ui/dialogs/settings-dialog.slint:5175
@@ -11711,24 +11557,20 @@ msgid "Which folders show in the sidebar"
 msgstr "사이드바에 표시할 폴더"
 
 #: ui/dialogs/settings-dialog.slint:3804
-#, fuzzy
-#| msgid "Shared lock"
 msgid "Shared mailboxes"
-msgstr "공유 잠금"
+msgstr "공유 사서함"
 
 #: ui/dialogs/settings-dialog.slint:3813
 msgid "Mailboxes your organization shares with you, such as a team's"
-msgstr ""
+msgstr "팀 사서함처럼 조직에서 나와 공유하는 사서함"
 
 #: ui/dialogs/settings-dialog.slint:3824
 msgid "Add…"
-msgstr ""
+msgstr "추가…"
 
 #: ui/dialogs/settings-dialog.slint:3825 ui/dialogs/settings-dialog.slint:5648
-#, fuzzy
-#| msgid "Add email"
 msgid "Add a shared mailbox"
-msgstr "이메일 주소 추가"
+msgstr "공유 사서함 추가"
 
 #: ui/dialogs/settings-dialog.slint:3867
 msgid "Sync contacts with your Google account."
@@ -11791,12 +11633,8 @@ msgstr ""
 "니다."
 
 #: ui/dialogs/settings-dialog.slint:4020
-#, fuzzy
-#| msgid "Advanced: use your own Gmail or Microsoft desktop app registration."
 msgid "Advanced: use your own Microsoft app registration."
-msgstr ""
-"고급 설정에서 직접 등록한 Gmail 또는 Microsoft 데스크톱 앱을 사용할 수 있습니"
-"다."
+msgstr "고급 설정에서 직접 등록한 Microsoft 앱을 사용합니다."
 
 #: ui/dialogs/settings-dialog.slint:4020
 msgid "Custom desktop app credentials are configured."
@@ -12598,15 +12436,15 @@ msgid "Remove account?"
 msgstr "계정을 제거할까요?"
 
 #: ui/dialogs/settings-dialog.slint:5735
-#, fuzzy
-#| msgid "Remove this account and its downloaded mail from this device."
 msgid ""
 "Remove this account and its downloaded mail from this device, with the "
 "shared mailbox it opens."
 msgid_plural ""
 "Remove this account and its downloaded mail from this device, with the {n} "
 "shared mailboxes it opens."
-msgstr[0] "이 계정과 이 계정에서 다운로드한 메일을 이 기기에서 제거합니다."
+msgstr[0] ""
+"이 기기에서 계정과 다운로드한 메일을 삭제합니다. 이 계정으로 여는 공유 "
+"사서함 {n}개도 이 기기에서 제거합니다."
 
 #: ui/dialogs/settings-dialog.slint:5736
 msgid "Remove this account and its downloaded mail from this device."
@@ -12722,16 +12560,12 @@ msgstr ""
 "하세요."
 
 #: ui/dialogs/settings-dialog.slint:5905
-#, fuzzy
-#| msgid ""
-#| "Gmail also works without app keys. Close this, choose Connect another "
-#| "provider, and sign in with a Google app password."
 msgid ""
 "Gmail can’t sign in with Google in this copy of the app. To use this account "
 "here, remove it and add it again with a Google app password."
 msgstr ""
-"앱 키 없이도 Gmail을 연결할 수 있습니다. 이 창을 닫고 ‘다른 메일 서비스 연결’"
-"을 선택한 뒤 Google 앱 비밀번호로 로그인하십시오."
+"이 앱에서는 Google 로그인으로 Gmail을 연결할 수 없습니다. 이 계정을 삭제한 "
+"다음 Google 앱 비밀번호로 다시 추가하세요."
 
 #: ui/dialogs/unsubscribe-dialog.slint:17
 msgid "Could not unsubscribe"
@@ -12851,20 +12685,16 @@ msgid "Date"
 msgstr "날짜"
 
 #: ui/dialogs/when-dialog.slint:167
-#, fuzzy
-#| msgid "Choose folders"
 msgid "Choose date"
-msgstr "폴더 선택"
+msgstr "날짜 선택"
 
 #: ui/dialogs/when-dialog.slint:181
 msgid "Time"
 msgstr "시간"
 
 #: ui/dialogs/when-dialog.slint:182
-#, fuzzy
-#| msgid "Choose folders"
 msgid "Choose time"
-msgstr "폴더 선택"
+msgstr "시간 선택"
 
 #: ui/dialogs/when-dialog.slint:195
 msgid "Choose a time in the future."
@@ -13404,22 +13234,25 @@ msgid ""
 "Open a mailbox your organization shares with you, such as a team's address. "
 "It signs in with this account."
 msgstr ""
+"팀 이메일 주소처럼 조직에서 나와 공유하는 사서함을 엽니다. 이 계정으로 "
+"로그인합니다."
 
 #: ui/shared-mailboxes.slint:136
 msgid ""
 "This account needs Full Access to the mailbox, and Send As to send from it. "
 "New permissions can take up to an hour to apply."
 msgstr ""
+"사서함을 열려면 이 계정에 ‘모든 권한’이 필요합니다. 사서함 주소로 메일을 "
+"보내려면 ‘다른 이름으로 보내기’ 권한도 필요합니다. 새 권한을 적용하는 데 "
+"최대 한 시간이 걸릴 수 있습니다."
 
 #: ui/shared-mailboxes.slint:153 ui/shared-mailboxes.slint:168
-#, fuzzy
-#| msgid "Sending…"
 msgid "Adding…"
-msgstr "보내는 중…"
+msgstr "추가 중…"
 
 #: ui/shared-mailboxes.slint:153 ui/shared-mailboxes.slint:168
 msgid "Add"
-msgstr ""
+msgstr "추가"
 
 #: ui/translation.slint:76
 msgid "Choose a translation service in Settings to translate messages."
@@ -14567,10 +14400,8 @@ msgstr "이미 보냈을 수 있습니다. 먼저 보낸편지함을 확인하�
 
 #. The send is tried again later. {} says why it hasn't gone out yet.
 #: ui/views/mail-reading-pane.slint:645
-#, fuzzy
-#| msgid "Not sent: {}"
 msgid "Not sent yet: {}"
-msgstr "발송 실패: {}"
+msgstr "아직 보내지 않았습니다. {}"
 
 #: ui/views/mail-reading-pane.slint:647
 msgid "Not sent: {}"
@@ -14786,16 +14617,12 @@ msgstr "저장…"
 
 #. A picture in the message, opened or saved like an attachment.
 #: ui/views/mail-reading-pane.slint:2417
-#, fuzzy
-#| msgid "Open message"
 msgid "Open image"
-msgstr "메일 열기"
+msgstr "이미지 열기"
 
 #: ui/views/mail-reading-pane.slint:2418
-#, fuzzy
-#| msgid "Remove image"
 msgid "Save image"
-msgstr "이미지 제거"
+msgstr "이미지 저장"
 
 #: ui/views/mail-reading-pane.slint:2419
 msgid "Copy selected text"
