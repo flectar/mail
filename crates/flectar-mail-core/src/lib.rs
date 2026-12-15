@@ -11933,6 +11933,49 @@ impl Core {
         self.search_messages_parsed(parsed, cursor, limit).await
     }
 
+    /// The conversation `thread_id` as the mail list's search of `query`
+    /// lists it, however far down the list, or None once nothing in it
+    /// matches. `relaxed` comes from the list's cursors. The search covers
+    /// `account_ids` when given, as
+    /// [`Self::search_chronological_page_for_accounts`] does, and otherwise
+    /// `account_id`.
+    pub async fn search_thread_row(
+        &self,
+        query: String,
+        account_id: Option<i64>,
+        account_ids: Option<Vec<i64>>,
+        thread_id: i64,
+        relaxed: bool,
+    ) -> Result<Option<ThreadSummary>> {
+        let mut parsed = self.parse_search(&query);
+        parsed.account_id = account_id;
+        parsed.account_ids = account_ids;
+        self.db
+            .read(move |conn| repo::search::chronological_thread(conn, &parsed, thread_id, relaxed))
+            .await
+    }
+
+    /// [`Self::search_thread_row`] for a list of single messages: the
+    /// message `message_id` as the search lists it, or None once it does not
+    /// match.
+    pub async fn search_message_row(
+        &self,
+        query: String,
+        account_id: Option<i64>,
+        account_ids: Option<Vec<i64>>,
+        message_id: i64,
+        relaxed: bool,
+    ) -> Result<Option<MessageSummary>> {
+        let mut parsed = self.parse_search(&query);
+        parsed.account_id = account_id;
+        parsed.account_ids = account_ids;
+        self.db
+            .read(move |conn| {
+                repo::search::chronological_message(conn, &parsed, message_id, relaxed)
+            })
+            .await
+    }
+
     /// `query` parsed for the mail list's search, with what searches of the
     /// servers found for it.
     fn parse_search(&self, query: &str) -> search::ParsedQuery {

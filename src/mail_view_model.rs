@@ -37,14 +37,17 @@ pub(super) fn refresh_from_source(
 /// view (e.g. messages the user just archived/spammed/trashed) — the only
 /// staleness this function actively corrects in that tail. Pass an empty
 /// slice when the refresh does not follow a message-moving action.
+///
+/// Returns the list, whether it kept a tail, and the loaded rows the
+/// refreshed ones replaced.
 fn merge_refreshed_mail_head(
-    current: Vec<MailMessage>,
+    mut current: Vec<MailMessage>,
     refreshed: Vec<MailMessage>,
     next_cursor: Option<MailCursor>,
     drop_ids: &[i32],
-) -> (Vec<MailMessage>, bool) {
+) -> (Vec<MailMessage>, bool, Vec<MailMessage>) {
     if next_cursor.is_none() {
-        return (refreshed, false);
+        return (refreshed, false, current);
     }
 
     // The loaded rows after the last refreshed row come next in the
@@ -58,8 +61,9 @@ fn merge_refreshed_mail_head(
         .and_then(|last| current.iter().position(|old| old.id == last.id))
         .map(|index| index + 1)
     else {
-        return (refreshed, false);
+        return (refreshed, false, current);
     };
+    let tail = current.split_off(tail_start);
     let refreshed_len = refreshed.len();
     let mut merged = refreshed;
     let mut known = merged
@@ -67,14 +71,12 @@ fn merge_refreshed_mail_head(
         .map(|message| message.id)
         .collect::<HashSet<_>>();
     merged.extend(
-        current
-            .into_iter()
-            .skip(tail_start)
+        tail.into_iter()
             .filter(|message| known.insert(message.id))
             .filter(|message| !drop_ids.contains(&message.id)),
     );
     let retained_tail = merged.len() > refreshed_len;
-    (merged, retained_tail)
+    (merged, retained_tail, current)
 }
 
 pub(super) fn carry_selected_detail(
@@ -123,6 +125,15 @@ pub(super) fn apply_background_mail_page(
         }
         return;
     }
+    if left_out_unasked(&state.borrow(), &page, acted_on_ids) {
+        if let Err(error) = mail_work::refresh(app, state, runtime, true, acted_on_ids) {
+            app.set_render_status(UiMessage::detail(
+                "Background mail refresh failed: {}",
+                error,
+            ));
+        }
+        return;
+    }
     let mail::MailPage {
         mut messages,
         labels,
@@ -130,6 +141,7 @@ pub(super) fn apply_background_mail_page(
         next_cursor,
         order,
         start,
+        open_row,
         ..
     } = page;
     let selection_removed = {
@@ -144,6 +156,8 @@ pub(super) fn apply_background_mail_page(
             open_conversation(&state),
         )
         .into_iter()
+        // A row listed on its own has no neighbor to move on to.
+        .filter(|message| !message.detached)
         .map(|message| message.id)
         .collect::<Vec<_>>();
         carry_selected_detail(&mut old_messages, &mut messages, state.selected_id);
@@ -168,7 +182,9 @@ pub(super) fn apply_background_mail_page(
             state.list_order = order;
             state.window_start = start;
         }
-        let (merged, retained_tail) =
+        // The refresh goes on from the rows before a row listed on its own.
+        let apart = old_messages.pop_if(|row| row.detached);
+        let (merged, retained_tail, replaced) =
             merge_refreshed_mail_head(old_messages, messages, next_cursor, acted_on_ids);
         state.messages = merged;
         state.mailboxes = mailboxes;
@@ -177,6 +193,31 @@ pub(super) fn apply_background_mail_page(
         } else {
             next_cursor
         };
+        // Mail that arrives pushes the reader's conversation down the list,
+        // further than a refresh reads when there is much of it. Its row is
+        // then missing from these rows without having left the list, which
+        // the store tells apart: the row stays, listed on its own after rows
+        // that load as the list is scrolled.
+        let pushed_down = kept_conversation(&state).filter(|id| {
+            next_cursor.is_some()
+                && !acted_on_ids.contains(id)
+                && !state.messages.iter().any(|row| row.id == *id)
+        });
+        if let Some(id) = pushed_down
+            && let Some(mut row) = open_row
+                .filter(|found| found.id == id)
+                .and_then(|found| found.row)
+        {
+            if let Some(mut old) = apart.into_iter().chain(replaced).find(|row| row.id == id) {
+                carry_selected_detail(
+                    std::slice::from_mut(&mut old),
+                    std::slice::from_mut(&mut row),
+                    Some(id),
+                );
+            }
+            row.detached = true;
+            state.messages.push(row);
+        }
         // Check against `rendered_id` (what the reading pane actually shows),
         // not `selected_id`: callers are free to clear or redirect the latter
         // before refreshing, and doing so must not be able to make this look
@@ -228,9 +269,20 @@ pub(super) fn apply_background_mail_page(
     app.set_mail_list_revision(app.get_mail_list_revision().wrapping_add(1));
 }
 
-/// Rows to read instead when a refresh shares no row with the list while the
-/// reader shows one of them: new mail filled the refresh and pushed the open
-/// conversation below it. Each read is twice as long, up to one store read.
+/// Whether `page` leaves the conversation the list keeps out of its rows
+/// without having looked for it. Its refresh began for another conversation,
+/// or for none, so it cannot tell a conversation that left the list from one
+/// that mail pushed down it. The list waits for a refresh that looks.
+fn left_out_unasked(state: &InboxState, page: &mail::MailPage, acted_on_ids: &[i32]) -> bool {
+    kept_conversation(state).is_some_and(|id| {
+        page.next_cursor.is_some()
+            && !acted_on_ids.contains(&id)
+            && page.open_row.as_ref().is_none_or(|found| found.id != id)
+            && !page.messages.iter().any(|row| row.id == id)
+            && state.messages.iter().any(|row| row.id == id)
+    })
+}
+
 /// Offer the rows before a list opened further down.
 fn add_earlier_row(entries: &mut Vec<MailListEntry>, window_start: Option<MailCursor>) {
     if window_start.is_some() {
@@ -250,8 +302,12 @@ fn add_server_only_note(entries: &mut Vec<MailListEntry>, count: u32, order: Lis
     }
 }
 
+/// Rows to read instead when a refresh shares no row with the list while the
+/// reader shows one of them: new mail filled the refresh and pushed the open
+/// conversation below it. Each read is twice as long, up to one store read;
+/// a conversation further down than that stays listed on its own.
 fn deeper_refresh(state: &InboxState, page: &mail::MailPage) -> Option<usize> {
-    let open = state.rendered_id?;
+    let open = kept_conversation(state)?;
     let read = page.messages.len();
     let most = usize::try_from(mail_work::refresh_limit(usize::MAX, &state.query)).ok()?;
     let loaded = state
@@ -279,13 +335,23 @@ pub(super) fn prepend_mail_page(
     }
     {
         let mut state = state.borrow_mut();
+        let mut rows = page.messages;
+        // These rows may bring a row listed on its own: then it is in its
+        // place, with the body the reader shows.
+        if let Some(mut apart) = state.messages.pop_if(|row| row.detached) {
+            if rows.iter().any(|loaded| loaded.id == apart.id) {
+                let id = apart.id;
+                carry_selected_detail(std::slice::from_mut(&mut apart), &mut rows, Some(id));
+            } else {
+                state.messages.push(apart);
+            }
+        }
         let known = state
             .messages
             .iter()
             .map(|message| message.id)
             .collect::<HashSet<_>>();
-        let mut messages = page
-            .messages
+        let mut messages = rows
             .into_iter()
             .filter(|message| !known.contains(&message.id))
             .collect::<Vec<_>>();
@@ -319,16 +385,29 @@ pub(super) fn append_mail_page(
     }
 
     let mut state_mut = state.borrow_mut();
+    let mut rows = page.messages;
+    // These rows come before a row listed on its own, or bring it: then it
+    // is in its place, with the body the reader shows.
+    let mut apart = state_mut.messages.pop_if(|row| row.detached);
+    if let Some(row) = apart.as_mut()
+        && rows.iter().any(|loaded| loaded.id == row.id)
+    {
+        let id = row.id;
+        carry_selected_detail(std::slice::from_mut(row), &mut rows, Some(id));
+        apart = None;
+    }
+    // A list that ends without that row gets a refresh, which looks for it.
+    let ended_without = apart.is_some() && page.next_cursor.is_none();
     let mut known_ids = state_mut
         .messages
         .iter()
         .map(|message| message.id)
         .collect::<HashSet<_>>();
     state_mut.messages.extend(
-        page.messages
-            .into_iter()
+        rows.into_iter()
             .filter(|message| known_ids.insert(message.id)),
     );
+    state_mut.messages.extend(apart);
     state_mut.labels = page.labels;
     state_mut.next_cursor = page.next_cursor;
     drop(state_mut);
@@ -340,6 +419,9 @@ pub(super) fn append_mail_page(
     refresh_rows_only(app, state, runtime);
     refresh_list_metadata(app, state);
     app.set_mail_list_revision(app.get_mail_list_revision().wrapping_add(1));
+    if ended_without {
+        mail_work::refresh(app, state, runtime, true, &[])?;
+    }
     Ok(())
 }
 
@@ -398,6 +480,10 @@ fn adjacent_message_ids<M: std::borrow::Borrow<MailMessage>>(
     else {
         return (-1, -1);
     };
+    // The rows next to a row listed on its own are not loaded.
+    if std::borrow::Borrow::borrow(&messages[selected_index]).detached {
+        return (-1, -1);
+    }
     let previous_id = selected_index
         .checked_sub(1)
         .and_then(|index| messages.get(index))
@@ -431,6 +517,7 @@ pub(super) fn render_current(
     // Keep list rows lightweight. SQLite already owns the durable body cache.
     {
         let mut state = state.borrow_mut();
+        release_detached_row(&mut state);
         if state.using_core {
             let selected = state.selected_id.filter(|_| !state.preview_closed);
             release_unselected_bodies(&mut state.messages, selected);
@@ -1119,6 +1206,23 @@ pub(super) fn open_conversation(state: &InboxState) -> Option<i32> {
     state.selected_id.filter(|_| !state.preview_closed)
 }
 
+/// The conversation whose row a refresh keeps in the list: the one the reader
+/// shows, or the one it is to show when it has yet to show any, as in a tab
+/// that returned behind Settings.
+pub(super) fn kept_conversation(state: &InboxState) -> Option<i32> {
+    state.rendered_id.or_else(|| open_conversation(state))
+}
+
+/// Take a row listed on its own off the list once the reader shows another
+/// conversation or none: it was there for the reader alone, and the rows
+/// before it are not loaded.
+fn release_detached_row(state: &mut InboxState) {
+    let open = open_conversation(state);
+    state
+        .messages
+        .pop_if(|row| row.detached && Some(row.id) != open);
+}
+
 pub(super) fn scope_matches(email: &MailMessage, scope: Scope) -> bool {
     let in_mailbox = |mailbox: StandardMailbox| match mailbox {
         StandardMailbox::Starred => email.starred,
@@ -1417,12 +1521,14 @@ pub(super) fn refresh_rows_only(
     state: &Rc<RefCell<InboxState>>,
     runtime: &tokio::runtime::Handle,
 ) {
+    release_detached_row(&mut state.borrow_mut());
     let (
         selected_id,
         checked_ids,
         selected_email,
         projected_rows,
         list_projection,
+        neighbors,
         visible_domains,
         email_rows,
         mail_list_entries,
@@ -1490,6 +1596,7 @@ pub(super) fn refresh_rows_only(
             selected_email,
             projected_rows,
             list_projection,
+            adjacent_message_ids(visible, selected_id),
             visible
                 .iter()
                 .map(|message| message.domain.clone())
@@ -1519,6 +1626,9 @@ pub(super) fn refresh_rows_only(
     );
     server_search::show(app, &state.borrow());
     app.set_mail_selection_count(checked_ids.len() as i32);
+    // The rows next to the open one change with the list.
+    app.set_previous_email_id(neighbors.0);
+    app.set_next_email_id(neighbors.1);
     app.global::<ReaderUi>()
         .set_selected_account_uses_labels(selected_email.as_ref().is_some_and(|email| {
             state.borrow().connected_accounts.iter().any(|account| {
@@ -2345,6 +2455,7 @@ mod tests {
             account_uses_labels: false,
             first_attachment: None,
             attachment_total: 0,
+            detached: false,
         }
     }
 
@@ -2430,7 +2541,7 @@ mod tests {
             .chain(1..=23)
             .map(message)
             .collect::<Vec<_>>();
-        let (merged, retained_tail) = merge_refreshed_mail_head(
+        let (merged, retained_tail, _) = merge_refreshed_mail_head(
             current,
             refreshed,
             Some(MailCursor::Thread(ThreadCursor {
@@ -2530,7 +2641,7 @@ mod tests {
     fn refresh_without_a_shared_row_drops_the_old_rows() {
         let current = (1..=50).map(message).collect::<Vec<_>>();
         let refreshed = (101..=150).map(message).collect::<Vec<_>>();
-        let (merged, retained_tail) = merge_refreshed_mail_head(
+        let (merged, retained_tail, _) = merge_refreshed_mail_head(
             current,
             refreshed,
             Some(MailCursor::Thread(ThreadCursor {
@@ -2551,7 +2662,7 @@ mod tests {
         // Row 50 left the mailbox, so the refresh of 50 rows reaches row 51.
         let current = (1..=50).map(message).collect::<Vec<_>>();
         let refreshed = (1..=49).chain([51]).map(message).collect::<Vec<_>>();
-        let (merged, retained_tail) = merge_refreshed_mail_head(
+        let (merged, retained_tail, _) = merge_refreshed_mail_head(
             current,
             refreshed,
             Some(MailCursor::Thread(ThreadCursor {
@@ -2574,7 +2685,7 @@ mod tests {
             .chain(1..=PAGE_SIZE as i32 - 6)
             .map(message)
             .collect::<Vec<_>>();
-        let (merged, retained_tail) = merge_refreshed_mail_head(
+        let (merged, retained_tail, _) = merge_refreshed_mail_head(
             current,
             refreshed,
             Some(MailCursor::Thread(ThreadCursor {
@@ -2594,7 +2705,7 @@ mod tests {
     fn exhausted_head_refresh_replaces_the_old_tail() {
         let current = (1..=50).map(message).collect::<Vec<_>>();
         let refreshed = (1..=12).map(message).collect::<Vec<_>>();
-        let (merged, retained_tail) = merge_refreshed_mail_head(current, refreshed, None, &[]);
+        let (merged, retained_tail, _) = merge_refreshed_mail_head(current, refreshed, None, &[]);
         assert!(!retained_tail);
         assert_eq!(merged.len(), 12);
     }
@@ -2605,7 +2716,7 @@ mod tests {
         // retained tail, well beyond the refreshed head.
         let current = (1..=50).map(message).collect::<Vec<_>>();
         let refreshed = (1..=23).map(message).collect::<Vec<_>>();
-        let (merged, retained_tail) = merge_refreshed_mail_head(
+        let (merged, retained_tail, _) = merge_refreshed_mail_head(
             current,
             refreshed,
             Some(MailCursor::Thread(ThreadCursor {
@@ -2630,7 +2741,7 @@ mod tests {
         // must not be dropped just because `drop_id` names it.
         let current = (1..=50).map(message).collect::<Vec<_>>();
         let refreshed = (1..=23).map(message).collect::<Vec<_>>();
-        let (merged, _) = merge_refreshed_mail_head(
+        let (merged, _, _) = merge_refreshed_mail_head(
             current,
             refreshed,
             Some(MailCursor::Thread(ThreadCursor {

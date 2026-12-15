@@ -5002,7 +5002,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             && !mail_work::actions_pending(&mail_update_state.borrow())
             && !mail_work::loading(&mail_update_state.borrow())
         {
-            let (using_core, core, scope, query, start, limit) = {
+            let (using_core, core, scope, query, start, limit, open) = {
                 let state = mail_update_state.borrow();
                 (
                     state.using_core,
@@ -5010,7 +5010,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     state.scope,
                     state.query.clone(),
                     state.window_start,
-                    mail_work::refresh_limit(state.messages.len(), &state.query),
+                    mail_work::refresh_limit(mail_work::loaded_rows(&state), &state.query),
+                    kept_conversation(&state),
                 )
             };
             if using_core && let Some(core) = core {
@@ -5019,7 +5020,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 let view_generation = mail_work::generation(&mail_update_state.borrow());
                 let updates = mail_list_tx_for_core.clone();
                 mail_update_runtime.spawn(async move {
-                    let result = core.load_page(scope, &query, start, limit, false).await;
+                    let result = core.refresh_page(scope, &query, start, limit, open).await;
                     let _ = updates
                         .send(MailListUpdate {
                             view_generation,
