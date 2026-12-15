@@ -4180,6 +4180,8 @@ struct DecodedSelectiveContent {
     plan: crate::mime::MimePlan,
     text_body: Option<String>,
     html_body: Option<String>,
+    /// See [`crate::mime::ParsedBody::written`].
+    written: Option<crate::mime::WrittenBody>,
     calendar_parts: Vec<String>,
     snippet: String,
 }
@@ -4363,6 +4365,10 @@ mod content_batch_tests {
         let body = html.find("<p>Forwarded <b>body</b>.</p>").unwrap();
         assert!(outer < block && block < body, "{html}");
         assert!(content.snippet.starts_with("Outer body."));
+        // What a reply quotes, and what a forward and a draft take (#257).
+        let written = content.written.unwrap();
+        assert_eq!(written.text.as_deref(), Some("Outer body."));
+        assert_eq!(written.html, None);
     }
 
     #[test]
@@ -4440,6 +4446,8 @@ mod content_batch_tests {
         .unwrap();
         assert_eq!(content.text_body.as_deref(), Some("Your order."));
         assert_eq!(content.calendar_parts, [ticket]);
+        // Its body shows no message, and is as it was written.
+        assert_eq!(content.written, None);
     }
 
     #[test]
@@ -5614,11 +5622,12 @@ fn decode_selective_content(
     let text_body = (!plain.is_empty())
         .then(|| plain.join("\n\n"))
         .or_else(|| html_body.as_deref().map(crate::mime::html_to_text));
-    let (text_body, html_body) = crate::mime::with_messages(
-        text_body,
-        html_body,
-        &crate::mime::planned_messages(&item.plan.messages, shown),
-    );
+    let messages = crate::mime::planned_messages(&item.plan.messages, shown);
+    let written = (!messages.is_empty()).then(|| crate::mime::WrittenBody {
+        text: text_body.clone(),
+        html: html_body.clone(),
+    });
+    let (text_body, html_body) = crate::mime::with_messages(text_body, html_body, &messages);
     let snippet = crate::mime::make_body_snippet(text_body.as_deref(), html_body.as_deref());
     Ok(DecodedSelectiveContent {
         message_id: item.message_id,
@@ -5626,6 +5635,7 @@ fn decode_selective_content(
         plan: item.plan,
         text_body,
         html_body,
+        written,
         calendar_parts,
         snippet,
     })
@@ -5904,6 +5914,9 @@ async fn persist_selective_batch(
                     content.plan.has_file_attachments(),
                     Some(&content.snippet),
                 )?;
+                if let Some(written) = &content.written {
+                    repo::messages::store_written_body(&tx, message_id, written)?;
+                }
                 repo::search::index_message(&tx, message_id)?;
                 let _ = repo::sync_failures::clear_content(&tx, message_id);
                 // Rules that waited for this body go on (#238).

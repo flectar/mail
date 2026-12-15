@@ -3972,9 +3972,9 @@ async fn an_account_set_to_headers_only_downloads_no_bodies() {
 }
 
 /// A message whose text the server cut short, a small read receipt, whose
-/// report is no text, and a message carrying one its body shows (#455)
-/// download whole, as when they're opened. One carrying a message sent as an
-/// attachment keeps the text the server read out.
+/// report is no text, and a message carrying another, which its body shows
+/// sent as an attachment or not (#455, #257), download whole, as when
+/// they're opened.
 #[tokio::test]
 async fn messages_with_more_than_their_text_download_whole() {
     let (_dir, ctx, config) = fixture().await;
@@ -4012,11 +4012,16 @@ async fn messages_with_more_than_their_text_download_whole() {
     while download_once(&ctx, &config, &mock.connected).await {}
     assert_eq!(
         *mock.downloads.lock().unwrap(),
-        ["blob-email-a", "blob-email-b", "blob-email-c"]
+        [
+            "blob-email-a",
+            "blob-email-b",
+            "blob-email-c",
+            "blob-email-d"
+        ]
     );
     for (remote_id, state, _, _, raw) in stored_bodies(&ctx).await {
         assert_eq!(state, "cached", "{remote_id}");
-        assert_eq!(raw.is_some(), remote_id != "email-d", "{remote_id}");
+        assert!(raw.is_some(), "{remote_id}");
     }
     mock.task.abort();
 }

@@ -23,7 +23,7 @@ pub(crate) use calendar_files::{CalendarPart, Calendars, calendar_part};
 pub use embedded::{
     EmbeddedHeaders, EmbeddedMessage, is_message_type, message_file_name, message_file_stem,
 };
-pub(crate) use embedded::{message_text, planned_messages, shows_in_body, with_messages};
+pub(crate) use embedded::{message_text, planned_messages, with_messages};
 pub(crate) use html_text::{html_description, html_to_text};
 
 /// Retains our submission identity when a provider replaces Message-ID.
@@ -91,6 +91,9 @@ pub struct ParsedAttachment {
     pub size: i64,
     pub content_id: Option<String>,
     pub is_inline: bool,
+    /// It's a file of a message that is one of the files, listed with them:
+    /// it goes where that message goes (#257).
+    pub inside_message: bool,
 }
 
 /// Schema version written into `messages.mime_plan_json`.
@@ -101,9 +104,10 @@ pub struct ParsedAttachment {
 /// message began to number that message's parts below 1, and to 6 when
 /// calendar files of other types than text/calendar, such as tickets sent as
 /// application/octet-stream, began to be read for their events (#260), and to
-/// 7 when file names a server sends in RFC 2231 form began to be read (#768):
-/// plans stored under an older rule are rebuilt on demand.
-pub const MIME_PLAN_VERSION: u8 = 7;
+/// 7 when file names a server sends in RFC 2231 form began to be read (#768),
+/// and to 8 when the body began showing a message sent as an attachment too
+/// (#257): plans stored under an older rule are rebuilt on demand.
+pub const MIME_PLAN_VERSION: u8 = 8;
 
 /// A compact, serializable description of the IMAP sections needed to make a
 /// message readable without downloading unrelated attachment bytes.
@@ -751,16 +755,16 @@ pub fn plan_bodystructure(bs: &async_imap::imap_proto::BodyStructure<'_>) -> Mim
                     message_file_name(&headers.subject),
                     whole_body,
                 );
-                // One sent as an attachment stays only that, and its bytes
-                // are fetched when it's opened. One the body shows is read as
-                // the body is (#455): its text sections are fetched with the
-                // message's own, and its files are listed with them.
-                let disposition = common.disposition.as_ref().map(|value| value.ty.as_ref());
+                // The body shows it, sent as an attachment or not, and reads
+                // it as the body is (#455, #257): its text sections are
+                // fetched with the message's own, and its files are listed
+                // with them. One deeper than the body shows stays a file,
+                // whose bytes are fetched when it's opened.
                 let mime_type = format!("{}/{}", common.ty.ty, common.ty.subtype);
                 let Ok(index) = u16::try_from(plan.messages.len()) else {
                     return;
                 };
-                if depth >= embedded::MAX_DEPTH || !shows_in_body(&mime_type, disposition) {
+                if depth >= embedded::MAX_DEPTH || !is_message_type(&mime_type) {
                     return;
                 }
                 plan.messages.push(PlannedMessage {
@@ -2046,12 +2050,26 @@ pub struct ParsedBody {
     pub text: Option<String>,
     /// Sanitized HTML, safe for the native HTML renderer.
     pub html: Option<String>,
+    /// The body as it was written, when the messages it carries show below
+    /// its text (#455, #257).
+    pub written: Option<WrittenBody>,
     pub snippet: String,
     pub attachments: Vec<ParsedAttachment>,
     /// Raw text of any text/calendar parts (meeting invites).
     pub calendar_parts: Vec<String>,
     /// The message is a read receipt that came back.
     pub disposition_report: Option<DispositionReport>,
+}
+
+/// A body as it was written, without the messages it carries that show
+/// below its text: what a reply quotes, and what a forward, Edit as New and a
+/// draft take. Thunderbird's quote leaves such a message's text out too,
+/// unless `mail.reply_quote_inline` is set (#257).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WrittenBody {
+    pub text: Option<String>,
+    /// Sanitized.
+    pub html: Option<String>,
 }
 
 fn addr_from(a: &mail_parser::Addr) -> Option<Address> {
@@ -4366,8 +4384,13 @@ pub fn parse_message(raw: &[u8]) -> Result<ParsedBody> {
 
     let text = first_body_text(&msg);
     let html = msg.body_html(0).map(|h| sanitize_html(&h));
-    // The messages it carries that the body shows, below its own text (#455).
-    let (text, html) = with_messages(text, html, &embedded::shown_in(&msg, 0));
+    // The messages it carries show below its own text (#455, #257).
+    let shown = embedded::shown_in(&msg, 0);
+    let written = (!shown.is_empty()).then(|| WrittenBody {
+        text: text.clone(),
+        html: html.clone(),
+    });
+    let (text, html) = with_messages(text, html, &shown);
 
     let snippet = make_body_snippet(text.as_deref(), html.as_deref());
 
@@ -4393,6 +4416,7 @@ pub fn parse_message(raw: &[u8]) -> Result<ParsedBody> {
         headers,
         text,
         html,
+        written,
         snippet,
         attachments,
         calendar_parts: calendars.into_vec(),
@@ -4414,9 +4438,9 @@ pub(crate) fn attachments_of(raw: &[u8]) -> Result<Vec<ParsedAttachment>> {
 /// The files of `message`, each by its index among the message's
 /// attachments after `prefix`, the ids of the messages it is inside of: part
 /// `2.0` is the first file of the message that is the third. A message the
-/// body shows lists its files with the message's own, as mail apps list them
-/// (#455). The calendars of the message itself join `calendars`; one inside
-/// a message it carries is that message's, not an invitation.
+/// body shows lists its files with the message's own, as Thunderbird lists
+/// them (#455, #257). The calendars of the message itself join `calendars`;
+/// one inside a message it carries is that message's, not an invitation.
 fn collect_attachments(
     message: &mail_parser::Message,
     prefix: &str,
@@ -4445,11 +4469,7 @@ fn collect_attachments(
             inner.and_then(|inner| message_file_name(inner.subject().unwrap_or_default()))
         });
         let shown = inner.filter(|_| {
-            depth < embedded::MAX_DEPTH
-                && shows_in_body(
-                    mime_type.as_deref().unwrap_or_default(),
-                    embedded::disposition(part),
-                )
+            depth < embedded::MAX_DEPTH && is_message_type(mime_type.as_deref().unwrap_or_default())
         });
         attachments.push(ParsedAttachment {
             part_id: part_id.clone(),
@@ -4458,6 +4478,7 @@ fn collect_attachments(
             size: part.contents().len() as i64,
             is_inline,
             content_id,
+            inside_message: depth > 0,
         });
         if let Some(inner) = shown {
             collect_attachments(inner, &format!("{part_id}."), depth + 1, attachments, None);

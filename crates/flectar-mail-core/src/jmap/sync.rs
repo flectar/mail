@@ -2605,12 +2605,12 @@ async fn store_bodies(
             part.content_type()
                 .is_some_and(crate::mime::is_disposition_report_part)
         });
-        // A message carrying one its body shows downloads whole too (#455):
-        // body values leave out the messages inside (RFC 8621 section 4.1.4).
+        // A message carrying another, which its body shows sent as an
+        // attachment or not, downloads whole too (#455, #257): body values
+        // leave out the messages inside (RFC 8621 section 4.1.4).
         let shows_message = attachments.iter().any(|part| {
-            part.content_type().is_some_and(|media_type| {
-                crate::mime::shows_in_body(media_type, part.content_disposition())
-            })
+            part.content_type()
+                .is_some_and(crate::mime::is_message_type)
         });
         let text = if shows_message
             || receipt
