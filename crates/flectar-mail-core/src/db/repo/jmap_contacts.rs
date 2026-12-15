@@ -110,7 +110,8 @@ pub fn forget(conn: &Connection, account_id: i64) -> Result<bool> {
     )?;
     keep_unsynced(conn, account_id)?;
     conn.execute(
-        "UPDATE contact_entries SET detached_from = (SELECT email FROM accounts WHERE id = ?1)
+        "UPDATE contact_entries SET detached_from = (SELECT email FROM accounts WHERE id = ?1),
+           detached_revision = revision
          WHERE id IN (SELECT entry_id FROM jmap_cards WHERE account_id = ?1 AND dirty = 1)",
         [account_id],
     )?;
@@ -683,9 +684,12 @@ fn kept(conn: &Connection, account_id: i64, uid: &str) -> Result<Option<i64>> {
 }
 
 /// Makes `entry`, a contact the card didn't show yet, show it in the row
-/// `card_id`. The server's version replaces one whose fields are the same,
-/// and otherwise waits beside it for the user to choose, as nothing tells
-/// which is newer. Returns whether the entry changed.
+/// `card_id`. The server's version replaces a contact kept from the account
+/// that didn't change here since (see [`note_kept_contacts`]), even where it
+/// writes the same fields another way, as a server does that showed the
+/// contact over CardDAV. It replaces any other contact whose fields are the
+/// same, and otherwise waits beside it for the user to choose, as nothing
+/// tells which is newer. Returns whether the entry changed.
 fn link(
     conn: &Connection,
     card_id: i64,
@@ -694,17 +698,21 @@ fn link(
     card: &str,
     converted: &Card,
 ) -> Result<bool> {
-    let document: String = conn.query_row(
-        "SELECT document FROM contact_entries WHERE id = ?1",
+    let (document, unchanged): (String, bool) = conn.query_row(
+        "SELECT document, detached_unsynced = 0 AND detached_revision IS revision
+         FROM contact_entries WHERE id = ?1",
         [entry],
-        |row| row.get(0),
+        |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
     conn.execute(
-        "UPDATE contact_entries SET detached_unsynced = 0, detached_from = NULL WHERE id = ?1",
+        "UPDATE contact_entries SET detached_unsynced = 0, detached_from = NULL,
+           detached_revision = NULL
+         WHERE id = ?1",
         [entry],
     )?;
-    let same = Card::parse(document.as_str())
-        .is_ok_and(|local| contact_entries::same_fields(local.record(), converted.record()));
+    let same = unchanged
+        || Card::parse(document.as_str())
+            .is_ok_and(|local| contact_entries::same_fields(local.record(), converted.record()));
     if !same {
         conn.execute(
             "UPDATE jmap_cards SET remote_id = ?2, entry_id = ?3, card = ?4, dirty = 1,
@@ -1080,13 +1088,14 @@ pub fn keep_contacts(conn: &Connection, account_id: i64) -> Result<()> {
 }
 
 /// Notes on the contacts of an account's JMAP cards, which stay on this
-/// device when the account goes, the account they were kept from, as
-/// `repo::carddav::note_kept_contacts` does for CardDAV cards. Those whose
-/// deletion never reached the server go.
+/// device when the account goes, the account they were kept from and their
+/// revisions then, as `repo::carddav::note_kept_contacts` does for CardDAV
+/// cards. Those whose deletion never reached the server go.
 pub(super) fn note_kept_contacts(conn: &Connection, account_id: i64) -> Result<()> {
     keep_unsynced(conn, account_id)?;
     conn.execute(
-        "UPDATE contact_entries SET detached_from = (SELECT email FROM accounts WHERE id = ?1)
+        "UPDATE contact_entries SET detached_from = (SELECT email FROM accounts WHERE id = ?1),
+           detached_revision = revision
          WHERE id IN (SELECT entry_id FROM jmap_cards WHERE account_id = ?1)",
         [account_id],
     )?;
@@ -1594,15 +1603,20 @@ mod tests {
         assert!(contacts::get_record(&conn, cyd).unwrap().is_none());
         // Changed on this device while the account was gone.
         contact_entries::store(&conn, Some(kept_bob), &card("bob", "Robert")).unwrap();
-        // The account comes back under another id.
+        // The account comes back under another id. One that didn't change
+        // here takes the server's version, which did meanwhile.
         add_account(&conn, 3, "me@test.dev");
         open(&conn, 3, "remote").unwrap();
         put_books(&conn, 3, &[book("personal", "Personal", true)]).unwrap();
-        put_card(&conn, 3, "c1", "{}", &books(&["personal"]), Ok(&ada)).unwrap();
+        let renamed = card("ada", "Ada King");
+        put_card(&conn, 3, "c1", "{}", &books(&["personal"]), Ok(&renamed)).unwrap();
         put_card(&conn, 3, "c2", "{}", &books(&["personal"]), Ok(&bob)).unwrap();
         assert_eq!(entry(&conn, 3, "c1"), Some(kept_ada));
         let record = contacts::get_record(&conn, kept_ada).unwrap().unwrap();
-        assert_eq!(record.details.sync, ContactSync::Synced);
+        assert_eq!(
+            (record.name.as_str(), record.details.sync),
+            ("Ada King", ContactSync::Synced)
+        );
         // One changed meanwhile waits beside the card for the user to choose.
         assert_eq!(entry(&conn, 3, "c2"), Some(kept_bob));
         let record = contacts::get_record(&conn, kept_bob).unwrap().unwrap();

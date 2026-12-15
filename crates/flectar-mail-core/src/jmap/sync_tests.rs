@@ -5451,8 +5451,9 @@ async fn contacts_turned_off_stay_and_wait() {
 #[tokio::test]
 async fn contacts_moved_from_carddav_link_the_same_cards() {
     let (_dir, ctx, _config) = fixture().await;
-    // The account synced its contacts over CardDAV, and an edit of Bob's
-    // never uploaded.
+    // The account synced its contacts over CardDAV, which labels their
+    // email addresses otherwise than JMAP does, and an edit of Bob's never
+    // uploaded.
     ctx.db
         .write(|conn| {
             repo::carddav::upsert_config(
@@ -5475,12 +5476,13 @@ async fn contacts_moved_from_carddav_link_the_same_cards() {
                 Some("Contacts"),
                 false,
             )?;
-            for (id, name) in [("ada", "Ada"), ("bob", "Bob")] {
+            for (id, name) in [("ada", "Ada"), ("bob", "Bob"), ("cyd", "Cyd")] {
                 let document = vcard(
                     &format!("urn:uuid:{id}"),
                     name,
                     &format!("{id}@example.test"),
-                );
+                )
+                .replace("EMAIL:", "EMAIL;TYPE=INTERNET:");
                 let card = crate::carddav::vcard::Card::parse(document)?;
                 repo::carddav::apply_remote(
                     conn,
@@ -5503,6 +5505,7 @@ async fn contacts_moved_from_carddav_link_the_same_cards() {
         vec![
             contact_card("ada", "Ada", "ada@example.test", &["personal"]),
             contact_card("bob", "Bob", "bob@example.test", &["personal"]),
+            contact_card("cyd", "Cyd", "cyd@example.test", &["personal"]),
         ],
     );
     let mock = mock.start().await;
@@ -5510,7 +5513,8 @@ async fn contacts_moved_from_carddav_link_the_same_cards() {
     assert_eq!(offered_contacts(&ctx).await, [1]);
     assert!(mock.calls("ContactCard/query").is_empty());
     // Disconnecting CardDAV keeps the contacts, and the server's cards
-    // link them again instead of showing them twice.
+    // link them again instead of showing them twice. Cyd changes here
+    // before they do.
     ctx.db
         .write(|conn| {
             let tx = conn.transaction()?;
@@ -5520,6 +5524,10 @@ async fn contacts_moved_from_carddav_link_the_same_cards() {
         })
         .await
         .unwrap();
+    edit_contact(&ctx, "Cyd", |record| {
+        record.details.emails[0].value = "cyd@new.example".into();
+    })
+    .await;
     super::super::contacts::sync(&ctx, 1, &mock.connected).await;
     let entries = ctx
         .db
@@ -5532,16 +5540,20 @@ async fn contacts_moved_from_carddav_link_the_same_cards() {
         })
         .await
         .unwrap();
-    assert_eq!(entries, 2);
-    assert_eq!(
-        sync_state(&contact(&ctx, "Ada").await),
-        crate::models::ContactSync::Synced
-    );
-    // Bob's edit waits beside the server's card for the user to choose.
-    assert_eq!(
-        sync_state(&contact(&ctx, "Bob").await),
-        crate::models::ContactSync::Conflict
-    );
+    assert_eq!(entries, 3);
+    // Ada, unchanged here, takes the server's card as it writes it.
+    let ada = contact(&ctx, "Ada").await;
+    assert_eq!(sync_state(&ada), crate::models::ContactSync::Synced);
+    assert_eq!(ada.details.emails[0].label, "");
+    // Bob's edit and Cyd's wait beside the server's cards for the user to
+    // choose.
+    for name in ["Bob", "Cyd"] {
+        assert_eq!(
+            sync_state(&contact(&ctx, name).await),
+            crate::models::ContactSync::Conflict,
+            "{name}"
+        );
+    }
 }
 
 fn book_names(books: &crate::models::JmapAddressBooks) -> Vec<&str> {

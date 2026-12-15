@@ -156,8 +156,10 @@ members that changed go up, as a patch.
 An account syncs its contacts over CardDAV or JMAP. While CardDAV is
 connected, its JMAP contacts stay off, and **Switch to JMAP** runs a last
 CardDAV sync, disconnects it keeping the entries, and turns JMAP on. The
-first JMAP sync links each kept entry to the card with its UID, and an entry
-that differs from its card waits for the user's choice. Turned off, an
+first JMAP sync links each kept entry to the card with its UID. An entry that
+didn't change here since takes the card as the server writes it over JMAP,
+which may label addresses and numbers otherwise than over CardDAV. One that
+did waits for the user's choice when it differs from its card. Turned off, an
 account's JMAP contacts stay as they are and changes made here wait. Removing
 the account or moving it to another server keeps its entries as contacts on
 this device.
