@@ -148,7 +148,7 @@ msgstr "AI kan zich vergissen. Controleer wat ertoe doet in de berichten."
 msgid "Close the summary"
 msgstr "De samenvatting sluiten"
 
-#: ui/ai-summary.slint:117 ui/app.slint:752
+#: ui/ai-summary.slint:117 ui/app.slint:755
 msgid "Asking the AI server…"
 msgstr "De AI-server wordt gevraagd…"
 
@@ -156,7 +156,7 @@ msgstr "De AI-server wordt gevraagd…"
 msgid "Summarizing the conversation…"
 msgstr "Het gesprek wordt samengevat…"
 
-#: ui/ai-summary.slint:126 ui/app.slint:746
+#: ui/ai-summary.slint:126 ui/app.slint:749
 msgid "Set up an AI server in Settings to use AI features."
 msgstr "Stel een AI-server in Instellingen in om AI-functies te gebruiken."
 
@@ -300,7 +300,7 @@ msgstr "API-sleutel, als de server er een vraagt"
 
 #: ui/ai.slint:209 ui/components/account-mail-preferences.slint:665
 #: ui/dialogs/saved-search-dialog.slint:121 ui/network.slint:423
-#: ui/translation.slint:390 ui/views/mail-reading-pane.slint:2958
+#: ui/translation.slint:390 ui/views/mail-reading-pane.slint:3016
 msgid "Save"
 msgstr "Opslaan"
 
@@ -410,560 +410,560 @@ msgstr "Groen"
 msgid "Purple"
 msgstr "Paars"
 
-#: ui/app.slint:204
+#: ui/app.slint:207
 msgctxt "abbreviated month in a date"
 msgid "Jan"
 msgstr "jan"
 
-#: ui/app.slint:205
+#: ui/app.slint:208
 msgctxt "abbreviated month in a date"
 msgid "Feb"
 msgstr "feb"
 
-#: ui/app.slint:206
+#: ui/app.slint:209
 msgctxt "abbreviated month in a date"
 msgid "Mar"
 msgstr "mrt"
 
-#: ui/app.slint:207
+#: ui/app.slint:210
 msgctxt "abbreviated month in a date"
 msgid "Apr"
 msgstr "apr"
 
-#: ui/app.slint:208
+#: ui/app.slint:211
 msgctxt "abbreviated month in a date"
 msgid "May"
 msgstr "mei"
 
-#: ui/app.slint:209
+#: ui/app.slint:212
 msgctxt "abbreviated month in a date"
 msgid "Jun"
 msgstr "jun"
 
-#: ui/app.slint:210
+#: ui/app.slint:213
 msgctxt "abbreviated month in a date"
 msgid "Jul"
 msgstr "jul"
 
-#: ui/app.slint:211
+#: ui/app.slint:214
 msgctxt "abbreviated month in a date"
 msgid "Aug"
 msgstr "aug"
 
-#: ui/app.slint:212
+#: ui/app.slint:215
 msgctxt "abbreviated month in a date"
 msgid "Sep"
 msgstr "sep"
 
-#: ui/app.slint:213
+#: ui/app.slint:216
 msgctxt "abbreviated month in a date"
 msgid "Oct"
 msgstr "okt"
 
-#: ui/app.slint:214
+#: ui/app.slint:217
 msgctxt "abbreviated month in a date"
 msgid "Nov"
 msgstr "nov"
 
-#: ui/app.slint:215
+#: ui/app.slint:218
 msgctxt "abbreviated month in a date"
 msgid "Dec"
 msgstr "dec"
 
-#: ui/app.slint:218
+#: ui/app.slint:221
 msgctxt "month in a date"
 msgid "January"
 msgstr "januari"
 
-#: ui/app.slint:219
+#: ui/app.slint:222
 msgctxt "month in a date"
 msgid "February"
 msgstr "februari"
 
-#: ui/app.slint:220
+#: ui/app.slint:223
 msgctxt "month in a date"
 msgid "March"
 msgstr "maart"
 
-#: ui/app.slint:221
+#: ui/app.slint:224
 msgctxt "month in a date"
 msgid "April"
 msgstr "april"
 
-#: ui/app.slint:222
+#: ui/app.slint:225
 msgctxt "month in a date"
 msgid "May"
 msgstr "mei"
 
-#: ui/app.slint:223
+#: ui/app.slint:226
 msgctxt "month in a date"
 msgid "June"
 msgstr "juni"
 
-#: ui/app.slint:224
+#: ui/app.slint:227
 msgctxt "month in a date"
 msgid "July"
 msgstr "juli"
 
-#: ui/app.slint:225
+#: ui/app.slint:228
 msgctxt "month in a date"
 msgid "August"
 msgstr "augustus"
 
-#: ui/app.slint:226
+#: ui/app.slint:229
 msgctxt "month in a date"
 msgid "September"
 msgstr "september"
 
-#: ui/app.slint:227
+#: ui/app.slint:230
 msgctxt "month in a date"
 msgid "October"
 msgstr "oktober"
 
-#: ui/app.slint:228
+#: ui/app.slint:231
 msgctxt "month in a date"
 msgid "November"
 msgstr "november"
 
-#: ui/app.slint:229
+#: ui/app.slint:232
 msgctxt "month in a date"
 msgid "December"
 msgstr "december"
 
-#: ui/app.slint:231
+#: ui/app.slint:234
 msgctxt "month on its own"
 msgid "January"
 msgstr "januari"
 
-#: ui/app.slint:232
+#: ui/app.slint:235
 msgctxt "month on its own"
 msgid "February"
 msgstr "februari"
 
-#: ui/app.slint:233
+#: ui/app.slint:236
 msgctxt "month on its own"
 msgid "March"
 msgstr "maart"
 
-#: ui/app.slint:234
+#: ui/app.slint:237
 msgctxt "month on its own"
 msgid "April"
 msgstr "april"
 
-#: ui/app.slint:235
+#: ui/app.slint:238
 msgctxt "month on its own"
 msgid "May"
 msgstr "mei"
 
-#: ui/app.slint:236
+#: ui/app.slint:239
 msgctxt "month on its own"
 msgid "June"
 msgstr "juni"
 
-#: ui/app.slint:237
+#: ui/app.slint:240
 msgctxt "month on its own"
 msgid "July"
 msgstr "juli"
 
-#: ui/app.slint:238
+#: ui/app.slint:241
 msgctxt "month on its own"
 msgid "August"
 msgstr "augustus"
 
-#: ui/app.slint:239
+#: ui/app.slint:242
 msgctxt "month on its own"
 msgid "September"
 msgstr "september"
 
-#: ui/app.slint:240
+#: ui/app.slint:243
 msgctxt "month on its own"
 msgid "October"
 msgstr "oktober"
 
-#: ui/app.slint:241
+#: ui/app.slint:244
 msgctxt "month on its own"
 msgid "November"
 msgstr "november"
 
-#: ui/app.slint:242
+#: ui/app.slint:245
 msgctxt "month on its own"
 msgid "December"
 msgstr "december"
 
 #. From Monday, as DateTimeFields.first-weekday counts.
-#: ui/app.slint:247 ui/components/calendar.slint:433
+#: ui/app.slint:250 ui/components/calendar-editor-extras.slint:91
 msgid "Mon"
 msgstr "ma"
 
-#: ui/app.slint:247 ui/dialogs/settings-dialog.slint:944
+#: ui/app.slint:250 ui/components/calendar-editor-extras.slint:186
 msgid "Monday"
 msgstr "maandag"
 
 #. From Monday, as DateTimeFields.first-weekday counts.
-#: ui/app.slint:248 ui/components/calendar.slint:433
+#: ui/app.slint:251 ui/components/calendar-editor-extras.slint:91
 msgid "Tue"
 msgstr "di"
 
-#: ui/app.slint:248
+#: ui/app.slint:251 ui/components/calendar-editor-extras.slint:186
 msgid "Tuesday"
 msgstr "dinsdag"
 
 #. From Monday, as DateTimeFields.first-weekday counts.
-#: ui/app.slint:249 ui/components/calendar.slint:433
+#: ui/app.slint:252 ui/components/calendar-editor-extras.slint:91
 msgid "Wed"
 msgstr "wo"
 
-#: ui/app.slint:249
+#: ui/app.slint:252 ui/components/calendar-editor-extras.slint:186
 msgid "Wednesday"
 msgstr "woensdag"
 
 #. From Monday, as DateTimeFields.first-weekday counts.
-#: ui/app.slint:250 ui/components/calendar.slint:433
+#: ui/app.slint:253 ui/components/calendar-editor-extras.slint:91
 msgid "Thu"
 msgstr "do"
 
-#: ui/app.slint:250
+#: ui/app.slint:253 ui/components/calendar-editor-extras.slint:186
 msgid "Thursday"
 msgstr "donderdag"
 
 #. From Monday, as DateTimeFields.first-weekday counts.
-#: ui/app.slint:251 ui/components/calendar.slint:433
+#: ui/app.slint:254 ui/components/calendar-editor-extras.slint:91
 msgid "Fri"
 msgstr "vr"
 
-#: ui/app.slint:251
+#: ui/app.slint:254 ui/components/calendar-editor-extras.slint:186
 msgid "Friday"
 msgstr "vrijdag"
 
 #. From Monday, as DateTimeFields.first-weekday counts.
-#: ui/app.slint:252 ui/components/calendar.slint:433
+#: ui/app.slint:255 ui/components/calendar-editor-extras.slint:91
 msgid "Sat"
 msgstr "za"
 
-#: ui/app.slint:252 ui/dialogs/settings-dialog.slint:946
+#: ui/app.slint:255 ui/components/calendar-editor-extras.slint:186
 msgid "Saturday"
 msgstr "zaterdag"
 
 #. From Monday, as DateTimeFields.first-weekday counts.
-#: ui/app.slint:253 ui/components/calendar.slint:433
+#: ui/app.slint:256 ui/components/calendar-editor-extras.slint:91
 msgid "Sun"
 msgstr "zo"
 
-#: ui/app.slint:253 ui/dialogs/settings-dialog.slint:945
+#: ui/app.slint:256 ui/components/calendar-editor-extras.slint:186
 msgid "Sunday"
 msgstr "zondag"
 
-#: ui/app.slint:257
+#: ui/app.slint:260
 msgctxt "time of day"
 msgid "PM"
 msgstr "PM"
 
-#: ui/app.slint:257
+#: ui/app.slint:260
 msgctxt "time of day"
 msgid "AM"
 msgstr "AM"
 
-#: ui/app.slint:260 ui/views/mail-list-pane.slint:902
+#: ui/app.slint:263 ui/views/mail-list-pane.slint:902
 msgid "Yesterday"
 msgstr "Gisteren"
 
-#: ui/app.slint:263
+#: ui/app.slint:266
 msgctxt "date pattern (CLDR): day and month of recent mail in lists"
 msgid "MMM d"
 msgstr "d MMM"
 
-#: ui/app.slint:264
+#: ui/app.slint:267
 msgctxt "date pattern (CLDR): date of older mail in lists, keep it short"
 msgid "MMM d, y"
 msgstr "d MMM y"
 
-#: ui/app.slint:265
+#: ui/app.slint:268
 msgctxt "date pattern (CLDR): a date on its own"
 msgid "MMM d, y"
 msgstr "d MMM y"
 
-#: ui/app.slint:266
+#: ui/app.slint:269
 msgctxt "date pattern (CLDR): a date with its weekday"
 msgid "EEE, MMM d, y"
 msgstr "EEE d MMM y"
 
-#: ui/app.slint:267
+#: ui/app.slint:270
 msgctxt "date pattern (CLDR): day heading in the agenda"
 msgid "EEEE, MMMM d"
 msgstr "EEEE d MMMM"
 
-#: ui/app.slint:268
+#: ui/app.slint:271
 msgctxt "date pattern (CLDR): month heading, LLLL is the month name on its own"
 msgid "LLLL y"
 msgstr "LLLL y"
 
-#: ui/app.slint:269
+#: ui/app.slint:272
 msgctxt "date pattern (CLDR): first date of a range within one month"
 msgid "MMMM d"
 msgstr "d MMMM"
 
-#: ui/app.slint:270
+#: ui/app.slint:273
 msgctxt "date pattern (CLDR): last date of a range within one month"
 msgid "d, y"
 msgstr "d MMMM y"
 
-#: ui/app.slint:271
+#: ui/app.slint:274
 msgctxt "date pattern (CLDR): first date of a range within one year"
 msgid "MMM d"
 msgstr "d MMM"
 
-#: ui/app.slint:272
+#: ui/app.slint:275
 msgctxt "date pattern (CLDR): last date of a range within one year"
 msgid "MMM d, y"
 msgstr "d MMM y"
 
-#: ui/app.slint:273
+#: ui/app.slint:276
 msgctxt "time pattern (CLDR): 24-hour clock"
 msgid "HH:mm"
 msgstr "HH:mm"
 
-#: ui/app.slint:274
+#: ui/app.slint:277
 msgctxt "time pattern (CLDR): 12-hour clock, a is AM or PM"
 msgid "h:mm a"
 msgstr "h:mm a"
 
-#: ui/app.slint:275
+#: ui/app.slint:278
 msgctxt "time pattern (CLDR): whole hour on a 12-hour clock"
 msgid "h a"
 msgstr "h a"
 
-#: ui/app.slint:278
+#: ui/app.slint:281
 msgctxt "date range"
 msgid "{0} – {1}"
 msgstr "{0} – {1}"
 
-#: ui/app.slint:279
+#: ui/app.slint:282
 msgctxt "date and time"
 msgid "{0} at {1}"
 msgstr "{0} om {1}"
 
-#: ui/app.slint:281 ui/dialogs/calendar-event-dialog.slint:301
+#: ui/app.slint:284 ui/dialogs/calendar-event-dialog.slint:362
 msgid "All day"
 msgstr "Hele dag"
 
-#: ui/app.slint:283 ui/components/calendar.slint:675
+#: ui/app.slint:286 ui/components/calendar.slint:675
 msgid "Accepted"
 msgstr "Geaccepteerd"
 
-#: ui/app.slint:284 ui/components/calendar.slint:676
+#: ui/app.slint:287 ui/components/calendar.slint:676
 msgid "Maybe"
 msgstr "Misschien"
 
-#: ui/app.slint:285 ui/components/calendar-agenda.slint:274
+#: ui/app.slint:288 ui/components/calendar-agenda.slint:274
 #: ui/components/calendar.slint:677
 msgid "Declined"
 msgstr "Geweigerd"
 
-#: ui/app.slint:286
+#: ui/app.slint:289
 msgid "Delegated"
 msgstr "Gedelegeerd"
 
-#: ui/app.slint:287 ui/components/calendar-agenda.slint:275
+#: ui/app.slint:290 ui/components/calendar-agenda.slint:275
 msgid "Not answered yet"
 msgstr "Nog niet geantwoord"
 
-#: ui/app.slint:289
+#: ui/app.slint:292
 msgid "(untitled event)"
 msgstr "(afspraak zonder titel)"
 
-#: ui/app.slint:291
+#: ui/app.slint:294
 msgctxt "title of a collapsible section in a message"
 msgid "Details"
 msgstr "Details"
 
-#: ui/app.slint:293
+#: ui/app.slint:296
 msgid "No conversation history"
 msgstr "Geen gespreksgeschiedenis"
 
-#: ui/app.slint:294
+#: ui/app.slint:297
 msgid "Conversation history available"
 msgstr "Gespreksgeschiedenis beschikbaar"
 
-#: ui/app.slint:295
+#: ui/app.slint:298
 msgid "New address-book entry"
 msgstr "Nieuwe adresboekinvoer"
 
-#: ui/app.slint:296 ui/app.slint:1746 ui/components/composer-fields.slint:123
+#: ui/app.slint:299 ui/app.slint:1751 ui/components/composer-fields.slint:123
 #: ui/components/email-composer.slint:62
 msgid "No connected account"
 msgstr "Geen gekoppeld account"
 
-#: ui/app.slint:297
+#: ui/app.slint:300
 msgid "No account sends mail"
 msgstr "Geen account verzendt e-mail"
 
-#: ui/app.slint:298
+#: ui/app.slint:301
 msgid "Account you're viewing"
 msgstr "Account die je bekijkt"
 
-#: ui/app.slint:300
+#: ui/app.slint:303
 msgid "{n} interaction"
 msgid_plural "{n} interactions"
 msgstr[0] "{n} interactie"
 msgstr[1] "{n} interacties"
 
-#: ui/app.slint:302 ui/components/composer-fields.slint:20
+#: ui/app.slint:305 ui/components/composer-fields.slint:20
 msgid "New message"
 msgstr "Nieuw bericht"
 
-#: ui/app.slint:303 ui/reader-window.slint:46
+#: ui/app.slint:306 ui/reader-window.slint:46
 #: ui/views/mail-list-pane.slint:1602
 msgid "(No subject)"
 msgstr "(Geen onderwerp)"
 
-#: ui/app.slint:305
+#: ui/app.slint:308
 msgid "{n} new message"
 msgid_plural "{n} new messages"
 msgstr[0] "{n} nieuw bericht"
 msgstr[1] "{n} nieuwe berichten"
 
-#: ui/app.slint:308
+#: ui/app.slint:311
 msgctxt "the first senders of new mail, then how many others"
 msgid "{0} and {n} more"
 msgid_plural "{0} and {n} more"
 msgstr[0] "{0} en {n} meer"
 msgstr[1] "{0} en {n} meer"
 
-#: ui/app.slint:311
+#: ui/app.slint:314
 msgid "Open"
 msgstr "Openen"
 
-#: ui/app.slint:312 ui/components/rule-editor.slint:69
+#: ui/app.slint:315 ui/components/rule-editor.slint:69
 #: ui/views/mail-list-pane.slint:1103 ui/views/mail-list-pane.slint:2083
-#: ui/views/mail-reading-pane.slint:1362
+#: ui/views/mail-reading-pane.slint:1422
 msgid "Mark as read"
 msgstr "Markeren als gelezen"
 
-#: ui/app.slint:314 ui/tray.slint:26
+#: ui/app.slint:317 ui/tray.slint:26
 msgid "{n} unread message"
 msgid_plural "{n} unread messages"
 msgstr[0] "{n} ongelezen bericht"
 msgstr[1] "{n} ongelezen berichten"
 
-#: ui/app.slint:317 ui/tray.slint:25
+#: ui/app.slint:320 ui/tray.slint:25
 msgid "{n} unread conversation"
 msgid_plural "{n} unread conversations"
 msgstr[0] "{n} ongelezen gesprek"
 msgstr[1] "{n} ongelezen gesprekken"
 
-#: ui/app.slint:319 ui/components/rule-editor.slint:71
+#: ui/app.slint:322 ui/components/rule-editor.slint:71
 #: ui/dialogs/settings-dialog.slint:4335 ui/views/mail-list-pane.slint:1885
-#: ui/views/mail-reading-pane.slint:691
+#: ui/views/mail-reading-pane.slint:695
 msgid "Archive"
 msgstr "Archief"
 
-#: ui/app.slint:320 ui/components/account-mail-preferences.slint:515
+#: ui/app.slint:323 ui/components/account-mail-preferences.slint:515
 #: ui/dialogs/saved-search-dialog.slint:121 ui/views/files-view.slint:853
 msgid "Delete"
 msgstr "Verwijderen"
 
 #. notification settings list: mail that may play a sound, and the rest.
-#: ui/app.slint:323
+#: ui/app.slint:326
 msgid "New mail"
 msgstr "Nieuwe e-mail"
 
-#: ui/app.slint:324
+#: ui/app.slint:327
 msgid "New mail without sound"
 msgstr "Nieuwe e-mail zonder geluid"
 
-#: ui/app.slint:325 ui/components/invitation-card.slint:59
+#: ui/app.slint:328 ui/components/invitation-card.slint:59
 msgctxt "a button that opens an online meeting"
 msgid "Join"
 msgstr "Deelnemen"
 
-#: ui/app.slint:327
+#: ui/app.slint:330
 msgctxt "a reminder's button that shows it again a few minutes later"
 msgid "Snooze"
 msgstr "Uitstellen"
 
-#: ui/app.slint:329
+#: ui/app.slint:332
 msgctxt "a reminder's button that takes it away"
 msgid "Dismiss"
 msgstr "Negeren"
 
-#: ui/app.slint:330 ui/components/calendar-agenda.slint:240
+#: ui/app.slint:333 ui/components/calendar-agenda.slint:240
 #: ui/components/calendar.slint:1094 ui/components/date-field.slint:494
 msgid "Today"
 msgstr "Vandaag"
 
-#: ui/app.slint:331 ui/dialogs/when-dialog.slint:41
+#: ui/app.slint:334 ui/dialogs/when-dialog.slint:41
 msgid "Tomorrow"
 msgstr "Morgen"
 
 #. Android's notification channels for reminders, with and without sound.
-#: ui/app.slint:333 ui/components/event-reminder-settings.slint:59
+#: ui/app.slint:336 ui/components/event-reminder-settings.slint:59
 msgid "Event reminders"
 msgstr "Herinneringen voor afspraken"
 
-#: ui/app.slint:334
+#: ui/app.slint:337
 msgid "Event reminders without sound"
 msgstr "Herinneringen voor afspraken zonder geluid"
 
-#: ui/app.slint:335
+#: ui/app.slint:338
 msgid "Checking for new mail"
 msgstr "Controleren op nieuwe e-mail"
 
-#: ui/app.slint:336
+#: ui/app.slint:339
 msgid "Last contacted {}"
 msgstr "Laatst contact op {}"
 
-#: ui/app.slint:337 ui/app.slint:777
+#: ui/app.slint:340 ui/app.slint:781
 msgid "Loading local data…"
 msgstr "Lokale gegevens laden…"
 
-#: ui/app.slint:338 ui/app.slint:778
+#: ui/app.slint:341 ui/app.slint:782
 msgid "Local data ready."
 msgstr "Lokale gegevens zijn gereed."
 
-#: ui/app.slint:339
+#: ui/app.slint:342
 msgid "Local data is unavailable: {}"
 msgstr "Lokale gegevens zijn niet beschikbaar: {}"
 
-#: ui/app.slint:340
+#: ui/app.slint:343
 msgid "Could not display local mail: {}"
 msgstr "Kon lokale e-mail niet weergeven: {}"
 
-#: ui/app.slint:371
+#: ui/app.slint:374
 msgid "An unexpected interface message occurred."
 msgstr "Er is een onverwachte interfacemelding opgetreden."
 
-#: ui/app.slint:375 ui/components/profile-switcher.slint:126
+#: ui/app.slint:378 ui/components/profile-switcher.slint:126
 #: ui/dialogs/move-dialog.slint:62 ui/views/files-view.slint:45
 msgid "All accounts"
 msgstr "Alle accounts"
 
-#: ui/app.slint:376
+#: ui/app.slint:379
 msgid "Name this rule."
 msgstr "Geef deze regel een naam."
 
-#: ui/app.slint:377
+#: ui/app.slint:380
 msgid "Condition {}: give a size in KB."
 msgstr "Voorwaarde {}: geef een grootte in KB."
 
-#: ui/app.slint:378
+#: ui/app.slint:381
 msgid "Condition {}: this isn't a valid regular expression."
 msgstr "Voorwaarde {}: dit is geen geldige reguliere expressie."
 
-#: ui/app.slint:379
+#: ui/app.slint:382
 msgid "Condition {}: fill in what to look for."
 msgstr "Voorwaarde {}: vul in waarop gezocht moet worden."
 
-#: ui/app.slint:380
+#: ui/app.slint:383
 msgid "Condition {}: name a header, such as X-Spam-Flag."
 msgstr "Voorwaarde {}: benoem een kop, zoals X-Spam-Flag."
 
-#: ui/app.slint:381
+#: ui/app.slint:384
 msgid "Choose one account to move or copy mail into its folders."
 msgstr ""
 "Kies één account om e-mail naar de mappen ervan te verplaatsen of te "
 "kopiëren."
 
-#: ui/app.slint:382
+#: ui/app.slint:385
 msgid ""
 "Action {}: this account keeps each message in one folder, so it can't copy "
 "mail."
@@ -971,15 +971,15 @@ msgstr ""
 "Actie {}: dit account bewaart elk bericht in één map, dus het kan e-mail "
 "niet kopiëren."
 
-#: ui/app.slint:383
+#: ui/app.slint:386
 msgid "Action {}: choose a folder."
 msgstr "Actie {}: kies een map."
 
-#: ui/app.slint:384
+#: ui/app.slint:387
 msgid "Action {}: choose a label."
 msgstr "Actie {}: kies een label."
 
-#: ui/app.slint:385
+#: ui/app.slint:388
 msgid ""
 "A rule can move mail out of the Inbox only once. Keep one of moving, "
 "archiving, trash and spam."
@@ -987,172 +987,172 @@ msgstr ""
 "Een regel kan e-mail maar één keer uit het Postvak IN verplaatsen. Behoud "
 "één van verplaatsen, archiveren, Prullenbak en spam."
 
-#: ui/app.slint:386
+#: ui/app.slint:389
 msgid "Could not save the rule: {}"
 msgstr "Kon de regel niet opslaan: {}"
 
-#: ui/app.slint:387
+#: ui/app.slint:390
 msgid "Could not delete the rule: {}"
 msgstr "Kon de regel niet verwijderen: {}"
 
-#: ui/app.slint:388
+#: ui/app.slint:391
 msgid "Could not run the rule: {}"
 msgstr "Kon de regel niet uitvoeren: {}"
 
-#: ui/app.slint:389
+#: ui/app.slint:392
 msgid "This rule matches no mail in the Inbox now."
 msgstr "Deze regel komt nu met geen e-mail in het Postvak IN overeen."
 
-#: ui/app.slint:390
+#: ui/app.slint:393
 msgid "Rule applied to one message."
 msgid_plural "Rule applied to {0} messages."
 msgstr[0] "Regel toegepast op één bericht."
 msgstr[1] "Regel toegepast op {0} berichten."
 
-#: ui/app.slint:391
+#: ui/app.slint:394
 msgid "Cleanup preference saved."
 msgstr "Voorkeur voor opschonen opgeslagen."
 
-#: ui/app.slint:392
+#: ui/app.slint:395
 msgid "Could not save the cleanup preference: {}"
 msgstr "Kon voorkeur voor opschonen niet opslaan: {}"
 
-#: ui/app.slint:393
+#: ui/app.slint:396
 msgid "Allow Flectar Mail to change Outlook settings in your browser."
 msgstr "Sta Flectar Mail toe Outlook-instellingen in je browser te wijzigen."
 
-#: ui/app.slint:394
+#: ui/app.slint:397
 msgid "Could not run the rules on the server: {}"
 msgstr "Kon de regels niet op de server uitvoeren: {}"
 
-#: ui/app.slint:395
+#: ui/app.slint:398
 msgid "Notification preferences are active for this session."
 msgstr "Meldingsvoorkeuren zijn actief voor deze sessie."
 
-#: ui/app.slint:396
+#: ui/app.slint:399
 msgid "Notification preferences saved."
 msgstr "Meldingsvoorkeuren opgeslagen."
 
-#: ui/app.slint:397
+#: ui/app.slint:400
 msgid "Update preference saved."
 msgstr "Updatevoorkeur opgeslagen."
 
-#: ui/app.slint:398
+#: ui/app.slint:401
 msgid "AI agents can be set up once an account is added."
 msgstr "AI-agents kunnen worden ingesteld zodra een account is toegevoegd."
 
-#: ui/app.slint:399
+#: ui/app.slint:402
 msgid "No folders"
 msgstr "Geen mappen"
 
-#: ui/app.slint:400 ui/dialogs/move-dialog.slint:60
+#: ui/app.slint:403 ui/dialogs/move-dialog.slint:60
 msgid "All folders"
 msgstr "Alle mappen"
 
-#: ui/app.slint:401
+#: ui/app.slint:404
 msgid "Listed accounts"
 msgstr "Getoonde accounts"
 
-#: ui/app.slint:402
+#: ui/app.slint:405
 msgid "Listed folders"
 msgstr "Getoonde mappen"
 
-#: ui/app.slint:403
+#: ui/app.slint:406
 msgid "Listed labels"
 msgstr "Getoonde labels"
 
-#: ui/app.slint:404
+#: ui/app.slint:407
 msgid "Listed messages"
 msgstr "Getoonde berichten"
 
-#: ui/app.slint:405
+#: ui/app.slint:408
 msgid "Searched messages"
 msgstr "Gezochte berichten"
 
-#: ui/app.slint:406
+#: ui/app.slint:409
 msgid "Read a message"
 msgstr "Een bericht lezen"
 
-#: ui/app.slint:407
+#: ui/app.slint:410
 msgid "Read a conversation"
 msgstr "Een gesprek lezen"
 
-#: ui/app.slint:408
+#: ui/app.slint:411
 msgid "Searched contacts"
 msgstr "Gezochte contacten"
 
-#: ui/app.slint:409
+#: ui/app.slint:412
 msgid "Listed calendar events"
 msgstr "Getoonde agenda-afspraken"
 
-#: ui/app.slint:410
+#: ui/app.slint:413
 msgid "Wrote a draft"
 msgstr "Een concept geschreven"
 
-#: ui/app.slint:411 ui/dialogs/settings-dialog.slint:4104
+#: ui/app.slint:414 ui/dialogs/settings-dialog.slint:4104
 msgid "Mail on this device"
 msgstr "E-mail op dit apparaat"
 
-#: ui/app.slint:412
+#: ui/app.slint:415
 msgid "Changed a draft"
 msgstr "Een concept gewijzigd"
 
-#: ui/app.slint:413
+#: ui/app.slint:416
 msgid "Marked messages"
 msgstr "Gemarkeerde berichten"
 
-#: ui/app.slint:414
+#: ui/app.slint:417
 msgid "Moved messages"
 msgstr "Verplaatste berichten"
 
-#: ui/app.slint:415
+#: ui/app.slint:418
 msgid "Labeled messages"
 msgstr "Berichten met labels"
 
-#: ui/app.slint:416
+#: ui/app.slint:419
 msgid "Asked to send a draft"
 msgstr "Gevraagd om een concept te verzenden"
 
-#: ui/app.slint:417
+#: ui/app.slint:420
 msgid ""
 "{} asked to send this message. Check it, and send it only if it's right."
 msgstr ""
 "{} vroeg om dit bericht te verzenden. Controleer het en verzend het alleen "
 "als het klopt."
 
-#: ui/app.slint:418 ui/views/mail-list-pane.slint:225
+#: ui/app.slint:421 ui/views/mail-list-pane.slint:225
 msgid "{n} message"
 msgid_plural "{n} messages"
 msgstr[0] "{n} bericht"
 msgstr[1] "{n} berichten"
 
-#: ui/app.slint:419
+#: ui/app.slint:422
 msgid "There's nothing left to undo."
 msgstr "Er is niets meer om ongedaan te maken."
 
-#: ui/app.slint:420
+#: ui/app.slint:423
 msgid "To {n} person"
 msgid_plural "To {n} people"
 msgstr[0] "Aan {n} persoon"
 msgstr[1] "Aan {n} personen"
 
-#: ui/app.slint:421
+#: ui/app.slint:424
 msgid "Refused, outside what agents can read"
 msgstr "Geweigerd, buiten wat agents kunnen lezen"
 
-#: ui/app.slint:422
+#: ui/app.slint:425
 msgid "Refused, outside what agents can do"
 msgstr "Geweigerd, buiten wat agents kunnen doen"
 
-#: ui/app.slint:423
+#: ui/app.slint:426
 msgid "Failed"
 msgstr "Mislukt"
 
-#: ui/app.slint:424
+#: ui/app.slint:427
 msgid "Other apps"
 msgstr "Andere apps"
 
-#: ui/app.slint:425
+#: ui/app.slint:428
 msgid ""
 "In Claude Desktop, open Settings, Developer, Edit Config, and add flectar-"
 "mail to the mcpServers in that file. Then restart Claude Desktop."
@@ -1161,11 +1161,11 @@ msgstr ""
 "flectar-mail toe aan mcpServers in dat bestand. Herstart daarna Claude "
 "Desktop."
 
-#: ui/app.slint:426
+#: ui/app.slint:429
 msgid "Run this in a terminal."
 msgstr "Voer dit uit in een terminal."
 
-#: ui/app.slint:427
+#: ui/app.slint:430
 msgid ""
 "Click Add to VS Code to review it there, or add flectar-mail to the "
 "mcpServers in ~/.copilot/mcp-config.json."
@@ -1173,15 +1173,15 @@ msgstr ""
 "Klik op Toevoegen aan VS Code om het daar te bekijken, of voeg flectar-mail "
 "toe aan mcpServers in ~/.copilot/mcp-config.json."
 
-#: ui/app.slint:428
+#: ui/app.slint:431
 msgid "Add flectar-mail to the mcpServers in ~/.cursor/mcp.json."
 msgstr "Voeg flectar-mail toe aan mcpServers in ~/.cursor/mcp.json."
 
-#: ui/app.slint:429
+#: ui/app.slint:432
 msgid "Add flectar-mail to the context_servers in Zed's settings.json."
 msgstr "Voeg flectar-mail toe aan context_servers in de settings.json van Zed."
 
-#: ui/app.slint:430
+#: ui/app.slint:433
 msgid ""
 "Click Add to LM Studio to review it there, or add flectar-mail to the "
 "mcpServers in LM Studio's mcp.json."
@@ -1189,11 +1189,11 @@ msgstr ""
 "Klik op Toevoegen aan LM Studio om het daar te bekijken, of voeg flectar-"
 "mail toe aan mcpServers in de mcp.json van LM Studio."
 
-#: ui/app.slint:431
+#: ui/app.slint:434
 msgid "Add this to ~/.codex/config.toml."
 msgstr "Voeg dit toe aan ~/.codex/config.toml."
 
-#: ui/app.slint:432
+#: ui/app.slint:435
 msgid ""
 "Apps that use local MCP servers ask for the command that starts one. Give "
 "them this one."
@@ -1201,501 +1201,501 @@ msgstr ""
 "Apps die lokale MCP-servers gebruiken, vragen naar de opdracht die er een "
 "start. Geef hen deze."
 
-#: ui/app.slint:433
+#: ui/app.slint:436
 msgid "Add to VS Code"
 msgstr "Toevoegen aan VS Code"
 
-#: ui/app.slint:434
+#: ui/app.slint:437
 msgid "Add to LM Studio"
 msgstr "Toevoegen aan LM Studio"
 
-#: ui/app.slint:435
+#: ui/app.slint:438
 msgid "Could not save AI agent access: {}"
 msgstr "Kon toegang voor AI-agents niet opslaan: {}"
 
-#: ui/app.slint:436
+#: ui/app.slint:439
 msgid "All folders except {}"
 msgstr "Alle mappen behalve {}"
 
-#: ui/app.slint:437
+#: ui/app.slint:440
 msgid "Only {}"
 msgstr "Alleen {}"
 
-#: ui/app.slint:438
+#: ui/app.slint:441
 msgid "Used {}"
 msgstr "Gebruikt {}"
 
-#: ui/app.slint:439
+#: ui/app.slint:442
 msgid "{n} result"
 msgid_plural "{n} results"
 msgstr[0] "{n} resultaat"
 msgstr[1] "{n} resultaten"
 
-#: ui/app.slint:440
+#: ui/app.slint:443
 msgid "Could not open the app: {}"
 msgstr "Kon de app niet openen: {}"
 
-#: ui/app.slint:441
+#: ui/app.slint:444
 msgid "Command: {}"
 msgstr "Opdracht: {}"
 
-#: ui/app.slint:442
+#: ui/app.slint:445
 msgid "Arguments: {}"
 msgstr "Argumenten: {}"
 
-#: ui/app.slint:443
+#: ui/app.slint:446
 msgid "Environment: {}"
 msgstr "Omgeving: {}"
 
-#: ui/app.slint:444
+#: ui/app.slint:447
 msgid "{0} of {n} folder"
 msgid_plural "{0} of {n} folders"
 msgstr[0] "{0} van {n} map"
 msgstr[1] "{0} van {n} mappen"
 
-#: ui/app.slint:445
+#: ui/app.slint:448
 msgid "Undo send preference saved."
 msgstr "Voorkeur voor verzenden ongedaan maken opgeslagen."
 
-#: ui/app.slint:446
+#: ui/app.slint:449
 msgid "Text style preference saved."
 msgstr "Voorkeur voor tekststijl opgeslagen."
 
-#: ui/app.slint:447
+#: ui/app.slint:450
 msgid "Writing window preference saved."
 msgstr "Voorkeur voor schrijfvenster opgeslagen."
 
-#: ui/app.slint:448
+#: ui/app.slint:451
 msgid "New message preference saved."
 msgstr "Voorkeur voor nieuwe berichten opgeslagen."
 
-#: ui/app.slint:449
+#: ui/app.slint:452
 msgid "Could not save notifications: {}"
 msgstr "Kon meldingen niet opslaan: {}"
 
-#: ui/app.slint:450
+#: ui/app.slint:453
 msgid "Could not save the update preference: {}"
 msgstr "Kon updatevoorkeur niet opslaan: {}"
 
-#: ui/app.slint:451
+#: ui/app.slint:454
 msgid "Could not save the undo send preference: {}"
 msgstr "Kon voorkeur voor verzenden ongedaan maken niet opslaan: {}"
 
-#: ui/app.slint:452
+#: ui/app.slint:455
 msgid "Could not save the text style preference: {}"
 msgstr "Kon voorkeur voor tekststijl niet opslaan: {}"
 
-#: ui/app.slint:453
+#: ui/app.slint:456
 msgid "Could not save the writing window preference: {}"
 msgstr "Kon de voorkeur voor het schrijfvenster niet opslaan: {}"
 
-#: ui/app.slint:454
+#: ui/app.slint:457
 msgid "Could not save the new message preference: {}"
 msgstr "Kon de voorkeur voor nieuwe berichten niet opslaan: {}"
 
-#: ui/app.slint:455
+#: ui/app.slint:458
 msgid "Could not save the signature: {}"
 msgstr "Kon de handtekening niet opslaan: {}"
 
-#: ui/app.slint:456
+#: ui/app.slint:459
 msgid "Sync interval is active for this session."
 msgstr "Synchronisatie-interval is actief voor deze sessie."
 
-#: ui/app.slint:457
+#: ui/app.slint:460
 msgid "Sync interval set to {} minutes."
 msgstr "Synchronisatie-interval ingesteld op {} minuten."
 
-#: ui/app.slint:458
+#: ui/app.slint:461
 msgid "Could not save sync interval: {}"
 msgstr "Kon synchronisatie-interval niet opslaan: {}"
 
-#: ui/app.slint:459
+#: ui/app.slint:462
 msgid "Message-opening preference updated for this session."
 msgstr "Voorkeur voor het openen van berichten bijgewerkt voor deze sessie."
 
-#: ui/app.slint:460
+#: ui/app.slint:463
 msgid "Message-opening preference saved."
 msgstr "Voorkeur voor het openen van berichten opgeslagen."
 
-#: ui/app.slint:461
+#: ui/app.slint:464
 msgid "Could not save message-opening preference: {}"
 msgstr "Kon voorkeur voor het openen van berichten niet opslaan: {}"
 
-#: ui/app.slint:462
+#: ui/app.slint:465
 msgid "Contact suggestion preferences are active for this session."
 msgstr "Contactsuggestievoorkeuren zijn actief voor deze sessie."
 
-#: ui/app.slint:463
+#: ui/app.slint:466
 msgid "Contact suggestion preferences saved."
 msgstr "Contactsuggestievoorkeuren opgeslagen."
 
-#: ui/app.slint:464
+#: ui/app.slint:467
 msgid "Could not save contact suggestion preferences: {}"
 msgstr "Kon contactsuggestievoorkeuren niet opslaan: {}"
 
-#: ui/app.slint:465
+#: ui/app.slint:468
 msgid "Contact storage is still starting. Try again shortly."
 msgstr "Contactopslag is nog aan het opstarten. Probeer het zo nog een keer."
 
-#: ui/app.slint:466
+#: ui/app.slint:469
 msgid "Cleared {} suggested people."
 msgstr "{} voorgestelde personen gewist."
 
-#: ui/app.slint:467
+#: ui/app.slint:470
 msgid "Could not clear suggested people: {}"
 msgstr "Kon voorgestelde personen niet wissen: {}"
 
-#: ui/app.slint:468
+#: ui/app.slint:471
 msgid "Theme updated for this session."
 msgstr "Thema bijgewerkt voor deze sessie."
 
-#: ui/app.slint:469
+#: ui/app.slint:472
 msgid "Theme preference saved."
 msgstr "Thema-voorkeur opgeslagen."
 
-#: ui/app.slint:470
+#: ui/app.slint:473
 msgid "Message appearance updated for this session."
 msgstr "Weergave van berichten bijgewerkt voor deze sessie."
 
-#: ui/app.slint:471
+#: ui/app.slint:474
 msgid "Message appearance preference saved."
 msgstr "Voorkeur voor berichtweergave opgeslagen."
 
-#: ui/app.slint:472
+#: ui/app.slint:475
 msgid "Could not save message appearance: {}"
 msgstr "Kon berichtweergave niet opslaan: {}"
 
-#: ui/app.slint:473
+#: ui/app.slint:476
 msgid "Reduce motion preference saved."
 msgstr "Voorkeur voor minder beweging opgeslagen."
 
-#: ui/app.slint:474
+#: ui/app.slint:477
 msgid "Reduce motion updated for this session."
 msgstr "Minder beweging bijgewerkt voor deze sessie."
 
-#: ui/app.slint:475
+#: ui/app.slint:478
 msgid "Could not save the reduce motion preference: {}"
 msgstr "Kon voorkeur voor minder beweging niet opslaan: {}"
 
-#: ui/app.slint:476
+#: ui/app.slint:479
 msgid "Interface text size saved."
 msgstr "Tekstgrootte van de interface opgeslagen."
 
-#: ui/app.slint:477
+#: ui/app.slint:480
 msgid "Interface text size updated for this session."
 msgstr "Tekstgrootte van de interface bijgewerkt voor deze sessie."
 
-#: ui/app.slint:478
+#: ui/app.slint:481
 msgid "Could not save the interface text size: {}"
 msgstr "Kon de tekstgrootte van de interface niet opslaan: {}"
 
-#: ui/app.slint:479
+#: ui/app.slint:482
 msgid "Corners saved."
 msgstr "Hoeken opgeslagen."
 
-#: ui/app.slint:480
+#: ui/app.slint:483
 msgid "Corners updated for this session."
 msgstr "Hoeken bijgewerkt voor deze sessie."
 
-#: ui/app.slint:481
+#: ui/app.slint:484
 msgid "Could not save the corners: {}"
 msgstr "Kon de hoeken niet opslaan: {}"
 
-#: ui/app.slint:482
+#: ui/app.slint:485
 #, fuzzy
 #| msgid "Could not save the file: {}"
 msgid "Could not save the sidebar: {}"
 msgstr "Kon het bestand niet opslaan: {}"
 
-#: ui/app.slint:483
+#: ui/app.slint:486
 msgid "Could not save theme: {}"
 msgstr "Kon thema niet opslaan: {}"
 
-#: ui/app.slint:484
+#: ui/app.slint:487
 msgid "Theme palette updated for this session."
 msgstr "Themapalet bijgewerkt voor deze sessie."
 
-#: ui/app.slint:485
+#: ui/app.slint:488
 msgid "Theme palette saved."
 msgstr "Themapalet opgeslagen."
 
-#: ui/app.slint:486
+#: ui/app.slint:489
 msgid "Could not save theme palette: {}"
 msgstr "Kon themapalet niet opslaan: {}"
 
-#: ui/app.slint:487
+#: ui/app.slint:490
 msgid "Custom theme updated for this session."
 msgstr "Aangepast thema bijgewerkt voor deze sessie."
 
-#: ui/app.slint:488
+#: ui/app.slint:491
 msgid "Custom theme saved."
 msgstr "Aangepast thema opgeslagen."
 
-#: ui/app.slint:489
+#: ui/app.slint:492
 msgid "Download location saved."
 msgstr "Downloadlocatie opgeslagen."
 
-#: ui/app.slint:490
+#: ui/app.slint:493
 msgid "Download location is saved once an account is set up."
 msgstr "De downloadlocatie wordt opgeslagen zodra een account is ingesteld."
 
-#: ui/app.slint:491
+#: ui/app.slint:494
 msgid "Could not save the download location: {}"
 msgstr "Kon de downloadlocatie niet opslaan: {}"
 
-#: ui/app.slint:492
+#: ui/app.slint:495
 msgid "Choose download location"
 msgstr "Downloadlocatie kiezen"
 
-#: ui/app.slint:493
+#: ui/app.slint:496
 msgid "Could not save custom theme: {}"
 msgstr "Kon aangepast thema niet opslaan: {}"
 
-#: ui/app.slint:494
+#: ui/app.slint:497
 msgid "Language updated for this session."
 msgstr "Taal bijgewerkt voor deze sessie."
 
-#: ui/app.slint:495
+#: ui/app.slint:498
 msgid "Language preference saved."
 msgstr "Taalvoorkeur opgeslagen."
 
-#: ui/app.slint:496
+#: ui/app.slint:499
 msgid "Could not save language: {}"
 msgstr "Kon taal niet opslaan: {}"
 
-#: ui/app.slint:497
+#: ui/app.slint:500
 msgid "Time format updated for this session."
 msgstr "Tijdnotatie bijgewerkt voor deze sessie."
 
-#: ui/app.slint:498
+#: ui/app.slint:501
 msgid "Time format preference saved."
 msgstr "Voorkeur voor tijdnotatie opgeslagen."
 
-#: ui/app.slint:499
+#: ui/app.slint:502
 msgid "Could not save time format: {}"
 msgstr "Kon tijdnotatie niet opslaan: {}"
 
-#: ui/app.slint:500
+#: ui/app.slint:503
 #, fuzzy
 #| msgid "App icon updated for this session."
 msgid "First day of week updated for this session."
 msgstr "App-pictogram bijgewerkt voor deze sessie."
 
-#: ui/app.slint:501
+#: ui/app.slint:504
 #, fuzzy
 #| msgid "Custom theme saved."
 msgid "First day of week saved."
 msgstr "Aangepast thema opgeslagen."
 
-#: ui/app.slint:502
+#: ui/app.slint:505
 #, fuzzy
 #| msgid "Could not save custom theme: {}"
 msgid "Could not save first day of week: {}"
 msgstr "Kon aangepast thema niet opslaan: {}"
 
-#: ui/app.slint:503
+#: ui/app.slint:506
 msgid "Sidebar icon style updated for this session."
 msgstr "Pictogramstijl van de zijbalk bijgewerkt voor deze sessie."
 
-#: ui/app.slint:504
+#: ui/app.slint:507
 msgid "Sidebar icon preference saved."
 msgstr "Pictogramvoorkeur van de zijbalk opgeslagen."
 
-#: ui/app.slint:505
+#: ui/app.slint:508
 msgid "Could not save sidebar icon preference: {}"
 msgstr "Kon pictogramvoorkeur van de zijbalk niet opslaan: {}"
 
-#: ui/app.slint:506
+#: ui/app.slint:509
 msgid "App icon updated for this session."
 msgstr "App-pictogram bijgewerkt voor deze sessie."
 
-#: ui/app.slint:507
+#: ui/app.slint:510
 msgid "App icon saved."
 msgstr "App-pictogram opgeslagen."
 
-#: ui/app.slint:508
+#: ui/app.slint:511
 msgid "Could not save app icon: {}"
 msgstr "Kon app-pictogram niet opslaan: {}"
 
-#: ui/app.slint:509
+#: ui/app.slint:512
 msgid "Avatar preference updated for this session."
 msgstr "Avatarvoorkeur bijgewerkt voor deze sessie."
 
-#: ui/app.slint:510
+#: ui/app.slint:513
 msgid "Avatar preference saved."
 msgstr "Avatarvoorkeur opgeslagen."
 
-#: ui/app.slint:511
+#: ui/app.slint:514
 msgid "Could not save avatar preference: {}"
 msgstr "Kon avatarvoorkeur niet opslaan: {}"
 
-#: ui/app.slint:512
+#: ui/app.slint:515
 msgid "Window frame updated for this session."
 msgstr "Vensterframe bijgewerkt voor deze sessie."
 
-#: ui/app.slint:513
+#: ui/app.slint:516
 msgid "Window frame preference saved."
 msgstr "Vensterframevoorkeur opgeslagen."
 
-#: ui/app.slint:514
+#: ui/app.slint:517
 msgid "Could not save window frame preference: {}"
 msgstr "Kon vensterframevoorkeur niet opslaan: {}"
 
-#: ui/app.slint:515
+#: ui/app.slint:518
 msgid "Tabs preference updated for this session."
 msgstr "Tabbladvoorkeur bijgewerkt voor deze sessie."
 
-#: ui/app.slint:516
+#: ui/app.slint:519
 msgid "Tabs preference saved."
 msgstr "Tabbladvoorkeur opgeslagen."
 
-#: ui/app.slint:517
+#: ui/app.slint:520
 msgid "Could not save tabs preference: {}"
 msgstr "Kon tabbladvoorkeur niet opslaan: {}"
 
-#: ui/app.slint:518
+#: ui/app.slint:521
 msgid "Could not save spelling preference: {}"
 msgstr "Kon spellingvoorkeur niet opslaan: {}"
 
-#: ui/app.slint:519
+#: ui/app.slint:522
 msgid "At most {} tabs can be open. Close a tab to open another."
 msgstr ""
 "Er kunnen maximaal {} tabbladen open zijn. Sluit een tabblad om een ander te "
 "openen."
 
-#: ui/app.slint:520
+#: ui/app.slint:523
 msgid "Mail grouping is active for this session."
 msgstr "E-mailgroepering is actief voor deze sessie."
 
-#: ui/app.slint:521
+#: ui/app.slint:524
 msgid "Mail grouping preference saved."
 msgstr "Voorkeur voor e-mailgroepering opgeslagen."
 
-#: ui/app.slint:522
+#: ui/app.slint:525
 msgid "Could not save mail grouping preference: {}"
 msgstr "Kon voorkeur voor e-mailgroepering niet opslaan: {}"
 
-#: ui/app.slint:523
+#: ui/app.slint:526
 msgid "Conversation view updated for this session."
 msgstr "Gespreksweergave bijgewerkt voor deze sessie."
 
-#: ui/app.slint:524
+#: ui/app.slint:527
 msgid "Conversation view preference saved."
 msgstr "Voorkeur voor gespreksweergave opgeslagen."
 
-#: ui/app.slint:525
+#: ui/app.slint:528
 msgid "Could not save conversation view preference: {}"
 msgstr "Kon voorkeur voor gespreksweergave niet opslaan: {}"
 
-#: ui/app.slint:526
+#: ui/app.slint:529
 msgid "Message list preference updated for this session."
 msgstr "Voorkeur voor berichtenlijst bijgewerkt voor deze sessie."
 
-#: ui/app.slint:527
+#: ui/app.slint:530
 msgid "Message list preference saved."
 msgstr "Voorkeur voor berichtenlijst opgeslagen."
 
-#: ui/app.slint:528
+#: ui/app.slint:531
 msgid "Could not save message list preference: {}"
 msgstr "Kon voorkeur voor berichtenlijst niet opslaan: {}"
 
-#: ui/app.slint:529
+#: ui/app.slint:532
 msgid "Could not save the order of this list: {}"
 msgstr "Kon de volgorde van deze lijst niet opslaan: {}"
 
-#: ui/app.slint:530
+#: ui/app.slint:533
 msgid "Profile changes require local mail data."
 msgstr "Profielwijzigingen vereisen lokale e-mailgegevens."
 
-#: ui/app.slint:531
+#: ui/app.slint:534
 msgid "Profile saved."
 msgstr "Profiel opgeslagen."
 
-#: ui/app.slint:532
+#: ui/app.slint:535
 msgid "Could not save profile: {}"
 msgstr "Kon profiel niet opslaan: {}"
 
-#: ui/app.slint:533
+#: ui/app.slint:536
 msgid "Account profile updated."
 msgstr "Accountprofiel bijgewerkt."
 
-#: ui/app.slint:534
+#: ui/app.slint:537
 msgid "Account color changes require local mail data."
 msgstr "Wijzigingen in de accountkleur vereisen lokale e-mailgegevens."
 
-#: ui/app.slint:535
+#: ui/app.slint:538
 msgid "Account color updated."
 msgstr "Accountkleur bijgewerkt."
 
-#: ui/app.slint:536
+#: ui/app.slint:539
 msgid "Could not update account color: {}"
 msgstr "Kon accountkleur niet bijwerken: {}"
 
-#: ui/app.slint:537
+#: ui/app.slint:540
 msgid "Could not update account profile: {}"
 msgstr "Kon accountprofiel niet bijwerken: {}"
 
-#: ui/app.slint:538
+#: ui/app.slint:541
 msgid "Profile deleted."
 msgstr "Profiel verwijderd."
 
-#: ui/app.slint:539
+#: ui/app.slint:542
 msgid "Could not delete profile: {}"
 msgstr "Kon profiel niet verwijderen: {}"
 
-#: ui/app.slint:540
+#: ui/app.slint:543
 msgid "Could not switch profile: {}"
 msgstr "Kon profiel niet wisselen: {}"
 
-#: ui/app.slint:541
+#: ui/app.slint:544
 msgid "Marker preference is active for this session."
 msgstr "Markeringsvoorkeur is actief voor deze sessie."
 
-#: ui/app.slint:542
+#: ui/app.slint:545
 msgid "Mail-list marker preference saved."
 msgstr "Markeringsvoorkeur voor de e-maillijst opgeslagen."
 
-#: ui/app.slint:543
+#: ui/app.slint:546
 msgid "Could not save mail-list marker preference: {}"
 msgstr "Kon markeringsvoorkeur voor de e-maillijst niet opslaan: {}"
 
-#: ui/app.slint:544
+#: ui/app.slint:547
 msgid "Workspace layout updated for this session."
 msgstr "Werkruimte-indeling bijgewerkt voor deze sessie."
 
-#: ui/app.slint:545
+#: ui/app.slint:548
 msgid "Workspace layout preference saved."
 msgstr "Voorkeur voor de werkruimte-indeling opgeslagen."
 
-#: ui/app.slint:546
+#: ui/app.slint:549
 msgid "Could not save workspace layout: {}"
 msgstr "Kon werkruimte-indeling niet opslaan: {}"
 
-#: ui/app.slint:547
+#: ui/app.slint:550
 msgid "Could not save list pane width: {}"
 msgstr "Kon de breedte van het lijstpaneel niet opslaan: {}"
 
-#: ui/app.slint:552
+#: ui/app.slint:555
 msgid "Opened {}"
 msgstr "{} geopend"
 
-#: ui/app.slint:553
+#: ui/app.slint:556
 msgid "Could not open link: {}"
 msgstr "Kon link niet openen: {}"
 
-#: ui/app.slint:554
+#: ui/app.slint:557
 msgid "This email link is too long to open."
 msgstr "Deze e-mailkoppeling is te lang om te openen."
 
-#: ui/app.slint:555
+#: ui/app.slint:558
 msgid "The email link will open when you close this message."
 msgstr "De e-mailkoppeling wordt geopend wanneer je dit bericht sluit."
 
-#: ui/app.slint:556
+#: ui/app.slint:559
 msgid "The message you were writing was saved to Drafts."
 msgstr "Het bericht dat je aan het schrijven was, is opgeslagen in Concepten."
 
-#: ui/app.slint:557
+#: ui/app.slint:560
 msgid ""
 "Files from links are never attached for you. Attach them yourself if you "
 "trust them: {}"
@@ -1703,188 +1703,188 @@ msgstr ""
 "Bestanden van links worden nooit automatisch als bijlage toegevoegd. Voeg ze "
 "zelf toe als je ze vertrouwt: {}"
 
-#: ui/app.slint:558
+#: ui/app.slint:561
 msgid "Copied HTML source"
 msgstr "HTML-bron gekopieerd"
 
-#: ui/app.slint:559
+#: ui/app.slint:562
 msgid "Copied HTML source. Paste it into the issue."
 msgstr "HTML-bron gekopieerd. Plak die in de issue."
 
-#: ui/app.slint:560
+#: ui/app.slint:563
 msgid "Saved HTML source. Attach the file to the issue."
 msgstr "HTML-bron opgeslagen. Voeg het bestand als bijlage toe aan de issue."
 
-#: ui/app.slint:561
+#: ui/app.slint:564
 msgid "Could not save HTML source: {}"
 msgstr "Kon HTML-bron niet opslaan: {}"
 
-#: ui/app.slint:562
+#: ui/app.slint:565
 msgid "Copied selected text"
 msgstr "Geselecteerde tekst gekopieerd"
 
-#: ui/app.slint:563
+#: ui/app.slint:566
 msgid "Copied email text"
 msgstr "E-mailtekst gekopieerd"
 
-#: ui/app.slint:564
+#: ui/app.slint:567
 msgid "Copied link"
 msgstr "Link gekopieerd"
 
-#: ui/app.slint:565
+#: ui/app.slint:568
 msgid "Blitz software selection render failed: {}"
 msgstr "Blitz-softwareweergave van selectie mislukt: {}"
 
-#: ui/app.slint:566
+#: ui/app.slint:569
 msgid "Blitz software tile render failed: {}"
 msgstr "Blitz-softwareweergave van tegel mislukt: {}"
 
-#: ui/app.slint:567
+#: ui/app.slint:570
 msgid "Message ready."
 msgstr "Bericht gereed."
 
-#: ui/app.slint:568
+#: ui/app.slint:571
 msgid "System tray behavior is unavailable in this package."
 msgstr "Gedrag van systeemvak is niet beschikbaar in dit pakket."
 
-#: ui/app.slint:569
+#: ui/app.slint:572
 msgid "Close-to-tray is active for this session."
 msgstr "Sluiten naar systeemvak is actief voor deze sessie."
 
-#: ui/app.slint:570
+#: ui/app.slint:573
 msgid "Saving close behavior…"
 msgstr "Sluitgedrag wordt opgeslagen…"
 
-#: ui/app.slint:571
+#: ui/app.slint:574
 #, fuzzy
 #| msgid "App icon updated for this session."
 msgid "Tray icon updated for this session."
 msgstr "App-pictogram bijgewerkt voor deze sessie."
 
-#: ui/app.slint:572
+#: ui/app.slint:575
 #, fuzzy
 #| msgid "Profile changes require local mail data."
 msgid "Startup changes require local mail data."
 msgstr "Profielwijzigingen vereisen lokale e-mailgegevens."
 
-#: ui/app.slint:573
+#: ui/app.slint:576
 #, fuzzy
 #| msgid "Flectar Mail will start when you sign in."
 msgid "Flectar Mail will show its icon in the system tray."
 msgstr "Flectar Mail wordt gestart wanneer je inlogt."
 
-#: ui/app.slint:574
+#: ui/app.slint:577
 #, fuzzy
 #| msgid "Flectar Mail will no longer start when you sign in."
 msgid "Flectar Mail will no longer show its icon in the system tray."
 msgstr "Flectar Mail wordt niet langer gestart wanneer je inlogt."
 
-#: ui/app.slint:575
+#: ui/app.slint:578
 #, fuzzy
 #| msgid "Could not save sidebar icon preference: {}"
 msgid "Could not save tray icon preference: {}"
 msgstr "Kon pictogramvoorkeur van de zijbalk niet opslaan: {}"
 
-#: ui/app.slint:576
+#: ui/app.slint:579
 #, fuzzy
 #| msgid "Starts Flectar Mail in the system tray when you sign in."
 msgid "Flectar Mail will start in the system tray when you sign in."
 msgstr "Start Flectar Mail in het systeemvak wanneer je inlogt."
 
-#: ui/app.slint:577
+#: ui/app.slint:580
 #, fuzzy
 #| msgid "Starts Flectar Mail in the background when you sign in."
 msgid "Flectar Mail will start in the background when you sign in."
 msgstr "Start Flectar Mail op de achtergrond wanneer je inlogt."
 
-#: ui/app.slint:578
+#: ui/app.slint:581
 #, fuzzy
 #| msgid "Flectar Mail will start when you sign in."
 msgid "Flectar Mail will open its window when you sign in."
 msgstr "Flectar Mail wordt gestart wanneer je inlogt."
 
-#: ui/app.slint:579
+#: ui/app.slint:582
 msgid "Closing the window will now keep Flectar Mail in the tray."
 msgstr ""
 "Bij het sluiten van het venster blijft Flectar Mail nu in het systeemvak."
 
-#: ui/app.slint:580
+#: ui/app.slint:583
 msgid "Closing the window will now quit Flectar Mail."
 msgstr "Bij het sluiten van het venster wordt Flectar Mail nu afgesloten."
 
-#: ui/app.slint:581
+#: ui/app.slint:584
 msgid ""
 "Closing the window will now keep Flectar Mail running in the background."
 msgstr ""
 "Bij het sluiten van het venster blijft Flectar Mail nu op de achtergrond "
 "actief."
 
-#: ui/app.slint:582
+#: ui/app.slint:585
 msgid "Your desktop did not allow Flectar Mail to run in the background."
 msgstr ""
 "Je bureaublad stond Flectar Mail niet toe om op de achtergrond te draaien."
 
-#: ui/app.slint:583
+#: ui/app.slint:586
 msgid "Could not save close behavior: {}"
 msgstr "Kon sluitgedrag niet opslaan: {}"
 
-#: ui/app.slint:584
+#: ui/app.slint:587
 msgid "Flectar Mail will start when you sign in."
 msgstr "Flectar Mail wordt gestart wanneer je inlogt."
 
-#: ui/app.slint:585
+#: ui/app.slint:588
 msgid "Flectar Mail is now your default email app."
 msgstr "Flectar Mail is nu je standaard e-mailapp."
 
-#: ui/app.slint:586
+#: ui/app.slint:589
 msgid "Choose Flectar Mail for MAILTO in Windows Settings to finish."
 msgstr "Kies Flectar Mail voor MAILTO in Windows-instellingen om te voltooien."
 
-#: ui/app.slint:587
+#: ui/app.slint:590
 msgid "Windows no longer offers this copy for email links."
 msgstr "Windows biedt deze versie niet langer aan voor e-mailkoppelingen."
 
-#: ui/app.slint:588
+#: ui/app.slint:591
 msgid "Could not change the default email app: {}"
 msgstr "Kon de standaard e-mailapp niet wijzigen: {}"
 
-#: ui/app.slint:589
+#: ui/app.slint:592
 msgid "Flectar Mail will no longer start when you sign in."
 msgstr "Flectar Mail wordt niet langer gestart wanneer je inlogt."
 
-#: ui/app.slint:590
+#: ui/app.slint:593
 msgid "Could not change startup behavior: {}"
 msgstr "Kon opstartgedrag niet wijzigen: {}"
 
-#: ui/app.slint:591
+#: ui/app.slint:594
 msgid "Allow Flectar Mail under Login Items in System Settings to finish."
 msgstr ""
 "Sta Flectar Mail toe onder Aanmelditems in Systeeminstellingen om dit af te "
 "ronden."
 
-#: ui/app.slint:592
+#: ui/app.slint:595
 msgid "Turn on Flectar Mail under Startup apps in Windows Settings to finish."
 msgstr ""
 "Schakel Flectar Mail in onder Opstart-apps in Windows-instellingen om af te "
 "ronden."
 
-#: ui/app.slint:597
+#: ui/app.slint:600
 msgid "Database snapshot exported to {}."
 msgstr "Databasesnapshot geëxporteerd naar {}."
 
-#: ui/app.slint:598
+#: ui/app.slint:601
 msgid "Choose where to export the mail"
 msgstr "Kies waar de e-mail wordt geëxporteerd"
 
-#: ui/app.slint:599
+#: ui/app.slint:602
 msgid "Exporting mail…"
 msgstr "E-mail wordt geëxporteerd…"
 
-#: ui/app.slint:600
+#: ui/app.slint:603
 msgid "Mail exported to {}."
 msgstr "E-mail geëxporteerd naar {}."
 
-#: ui/app.slint:601
+#: ui/app.slint:604
 msgid ""
 "Mail exported to {}. Some messages could not be found on this device or the "
 "mail server."
@@ -1892,525 +1892,525 @@ msgstr ""
 "E-mail geëxporteerd naar {}. Sommige berichten konden niet worden gevonden "
 "op dit apparaat of op de mailserver."
 
-#: ui/app.slint:602
+#: ui/app.slint:605
 msgid "Could not export mail: {}"
 msgstr "Kon e-mail niet exporteren: {}"
 
-#: ui/app.slint:603
+#: ui/app.slint:606
 msgid "Could not export database snapshot: {}"
 msgstr "Kon databasesnapshot niet exporteren: {}"
 
-#: ui/app.slint:604
+#: ui/app.slint:607
 msgid "Account order saved."
 msgstr "Accountvolgorde opgeslagen."
 
-#: ui/app.slint:605
+#: ui/app.slint:608
 msgid "Could not save account order: {}"
 msgstr "Kon accountvolgorde niet opslaan: {}"
 
-#: ui/app.slint:606
+#: ui/app.slint:609
 msgid "Mail history updated. Background sync is adjusting now."
 msgstr ""
 "E-mailgeschiedenis bijgewerkt. De achtergrondsynchronisatie wordt nu "
 "aangepast."
 
-#: ui/app.slint:607
+#: ui/app.slint:610
 msgid "Account removed from this device."
 msgstr "Account verwijderd van dit apparaat."
 
-#: ui/app.slint:608
+#: ui/app.slint:611
 msgid "Accounts updated from your other devices."
 msgstr "Accounts bijgewerkt vanuit je andere apparaten."
 
-#: ui/app.slint:609
+#: ui/app.slint:612
 msgid "Account removed. Mail refresh will retry."
 msgstr ""
 "Account verwijderd. Het vernieuwen van e-mail wordt opnieuw geprobeerd."
 
-#: ui/app.slint:610
+#: ui/app.slint:613
 msgid "Account removed; local cleanup needs a retry: {}"
 msgstr ""
 "Account verwijderd; lokale opschoning moet opnieuw worden uitgevoerd: {}"
 
-#: ui/app.slint:611
+#: ui/app.slint:614
 msgid "Could not remove account: {}"
 msgstr "Kon account niet verwijderen: {}"
 
-#: ui/app.slint:612
+#: ui/app.slint:615
 msgid "Removing account…"
 msgstr "Account wordt verwijderd…"
 
-#: ui/app.slint:613
+#: ui/app.slint:616
 msgid "Deleting mail on this device…"
 msgstr "E-mail op dit apparaat wordt verwijderd…"
 
-#: ui/app.slint:614
+#: ui/app.slint:617
 msgid "Mail on this device deleted."
 msgstr "E-mail op dit apparaat verwijderd."
 
-#: ui/app.slint:615
+#: ui/app.slint:618
 msgid "Mail on this device deleted. Mail refresh will retry."
 msgstr ""
 "E-mail op dit apparaat verwijderd. Het vernieuwen van e-mail wordt opnieuw "
 "geprobeerd."
 
-#: ui/app.slint:616
+#: ui/app.slint:619
 msgid "Mail on this device deleted; local cleanup needs a retry: {}"
 msgstr ""
 "E-mail op dit apparaat verwijderd; lokale opschoning moet opnieuw worden "
 "uitgevoerd: {}"
 
-#: ui/app.slint:617
+#: ui/app.slint:620
 msgid "Could not delete mail on this device: {}"
 msgstr "Kon e-mail op dit apparaat niet verwijderen: {}"
 
-#: ui/app.slint:618
+#: ui/app.slint:621
 msgid "Synchronizing account…"
 msgstr "Account wordt gesynchroniseerd…"
 
-#: ui/app.slint:619
+#: ui/app.slint:622
 msgid "Could not update mail history: {}"
 msgstr "Kon e-mailgeschiedenis niet bijwerken: {}"
 
-#: ui/app.slint:620
+#: ui/app.slint:623
 msgid "Connected {}. Initial sync is running in the background."
 msgstr ""
 "Verbonden {}. Initiële synchronisatie wordt op de achtergrond uitgevoerd."
 
-#: ui/app.slint:621
+#: ui/app.slint:624
 msgid "Account setup failed: {}"
 msgstr "Accountconfiguratie mislukt: {}"
 
-#: ui/app.slint:622
+#: ui/app.slint:625
 msgid "OAuth failed: {}"
 msgstr "OAuth mislukt: {}"
 
-#: ui/app.slint:623
+#: ui/app.slint:626
 msgid "Reconnected {}. Synchronization is resuming."
 msgstr "Opnieuw verbonden {}. Synchronisatie wordt hervat."
 
-#: ui/app.slint:624
+#: ui/app.slint:627
 msgid "Reconnection failed: {}"
 msgstr "Opnieuw verbinden mislukt: {}"
 
-#: ui/app.slint:625
+#: ui/app.slint:628
 msgid "Calendar connected and initial sync started."
 msgstr "Agenda gekoppeld en initiële synchronisatie gestart."
 
-#: ui/app.slint:626 ui/components/account-calendars.slint:286
+#: ui/app.slint:629 ui/components/account-calendars.slint:286
 msgid "Could not connect calendar: {}"
 msgstr "Kon agenda niet koppelen: {}"
 
-#: ui/app.slint:627
+#: ui/app.slint:630
 msgid "Calendar sync enabled."
 msgstr "Agendasynchronisatie ingeschakeld."
 
-#: ui/app.slint:628
+#: ui/app.slint:631
 msgid "Calendar sync paused."
 msgstr "Agendasynchronisatie gepauzeerd."
 
-#: ui/app.slint:629
+#: ui/app.slint:632
 msgid "Could not update calendar sync: {}"
 msgstr "Kon agendasynchronisatie niet bijwerken: {}"
 
-#: ui/app.slint:630
+#: ui/app.slint:633
 msgid "CalDAV connected and initial sync started."
 msgstr "CalDAV gekoppeld en initiële synchronisatie gestart."
 
-#: ui/app.slint:631
+#: ui/app.slint:634
 msgid "Could not connect CalDAV: {}"
 msgstr "Kon CalDAV niet koppelen: {}"
 
-#: ui/app.slint:632
+#: ui/app.slint:635
 msgid "Calendar removed."
 msgstr "Agenda verwijderd."
 
-#: ui/app.slint:633
+#: ui/app.slint:636
 msgid "Could not remove calendar: {}"
 msgstr "Kon agenda niet verwijderen: {}"
 
-#: ui/app.slint:634
+#: ui/app.slint:637
 msgid "CardDAV connected and initial sync started."
 msgstr "CardDAV gekoppeld en initiële synchronisatie gestart."
 
-#: ui/app.slint:635
+#: ui/app.slint:638
 msgid "Could not connect CardDAV: {}"
 msgstr "Kon CardDAV niet koppelen: {}"
 
-#: ui/app.slint:636
+#: ui/app.slint:639
 msgid "Authorize contacts access in your browser."
 msgstr "Verleen toegang tot contacten in je browser."
 
-#: ui/app.slint:637
+#: ui/app.slint:640
 msgid "Google Contacts connected and initial sync started."
 msgstr "Google Contacten verbonden en eerste synchronisatie gestart."
 
-#: ui/app.slint:638 ui/dialogs/settings-dialog.slint:3919
+#: ui/app.slint:641 ui/dialogs/settings-dialog.slint:3919
 msgid "Could not connect Google Contacts: {}"
 msgstr "Kon Google Contacten niet verbinden: {}"
 
-#: ui/app.slint:639
+#: ui/app.slint:642
 msgid "CardDAV sync enabled."
 msgstr "CardDAV-synchronisatie ingeschakeld."
 
-#: ui/app.slint:640
+#: ui/app.slint:643
 msgid "CardDAV sync paused."
 msgstr "CardDAV-synchronisatie gepauzeerd."
 
-#: ui/app.slint:641
+#: ui/app.slint:644
 msgid "Could not update CardDAV sync: {}"
 msgstr "Kon CardDAV-synchronisatie niet bijwerken: {}"
 
-#: ui/app.slint:642
+#: ui/app.slint:645
 msgid "CardDAV disconnected."
 msgstr "CardDAV-verbinding verbroken."
 
-#: ui/app.slint:643
+#: ui/app.slint:646
 msgid "Could not disconnect CardDAV: {}"
 msgstr "Kon CardDAV-verbinding niet verbreken: {}"
 
-#: ui/app.slint:645
+#: ui/app.slint:648
 msgid "Updating download settings…"
 msgstr "Downloadinstellingen worden bijgewerkt…"
 
-#: ui/app.slint:646
+#: ui/app.slint:649
 msgid "Download settings updated."
 msgstr "Downloadinstellingen bijgewerkt."
 
-#: ui/app.slint:647
+#: ui/app.slint:650
 msgid "Could not update download settings: {}"
 msgstr "Kon de downloadinstellingen niet bijwerken: {}"
 
-#: ui/app.slint:649
+#: ui/app.slint:652
 msgid "Copied the message source"
 msgstr "Bron van bericht gekopieerd"
 
-#: ui/app.slint:650
+#: ui/app.slint:653
 msgid "Could not read the message source: {}"
 msgstr "Kon de bron van het bericht niet lezen: {}"
 
-#: ui/app.slint:651
+#: ui/app.slint:654
 msgid "Could not save the message: {}"
 msgstr "Kon het bericht niet opslaan: {}"
 
-#: ui/app.slint:653
+#: ui/app.slint:656
 msgid "Copies saved."
 msgstr "Kopieën opgeslagen."
 
-#: ui/app.slint:654
+#: ui/app.slint:657
 msgid "Could not save the copies: {}"
 msgstr "Kon de kopieën niet opslaan: {}"
 
-#: ui/app.slint:656
+#: ui/app.slint:659
 msgctxt "special folder"
 msgid "No folder"
 msgstr "Geen map"
 
-#: ui/app.slint:657
+#: ui/app.slint:660
 msgid "Could not read the folders: {}"
 msgstr "Kon de mappen niet lezen: {}"
 
-#: ui/app.slint:658
+#: ui/app.slint:661
 msgid "Could not choose the folder: {}"
 msgstr "Kon de map niet kiezen: {}"
 
-#: ui/app.slint:660
+#: ui/app.slint:663
 msgid "Enter the shared mailbox's email address."
 msgstr ""
 
-#: ui/app.slint:661
+#: ui/app.slint:664
 msgid "Only work or school Outlook accounts open shared mailboxes."
 msgstr ""
 
-#: ui/app.slint:662
+#: ui/app.slint:665
 msgid "That's this account's own address. Enter the shared mailbox's."
 msgstr ""
 
-#: ui/app.slint:663
+#: ui/app.slint:666
 msgid "{} is added already."
 msgstr ""
 
-#: ui/app.slint:664
+#: ui/app.slint:667
 msgid ""
 "{} is already an account on this device. Remove it first to add it as a "
 "shared mailbox."
 msgstr ""
 
-#: ui/app.slint:665
+#: ui/app.slint:668
 msgid ""
 "{} needs to sign in again first. Choose Reconnect on its card, then add the "
 "mailbox."
 msgstr ""
 
-#: ui/app.slint:666
+#: ui/app.slint:669
 msgid ""
 "Microsoft signed in {} but didn't open {}. Check that it's the mailbox's "
 "main address, not an alias, and that this account has Full Access to it."
 msgstr ""
 
-#: ui/app.slint:667
+#: ui/app.slint:670
 msgid ""
 "Microsoft refused to open {}. Check the address, and that this account has "
 "Full Access to it."
 msgstr ""
 
-#: ui/app.slint:668
+#: ui/app.slint:671
 #, fuzzy
 #| msgid "Could not add the event: {}"
 msgid "Could not add the shared mailbox: {}"
 msgstr "Kon de afspraak niet toevoegen: {}"
 
-#: ui/app.slint:673
+#: ui/app.slint:676
 msgid "Connect an account before creating a backup."
 msgstr "Koppel een account voordat je een back-up maakt."
 
-#: ui/app.slint:674
+#: ui/app.slint:677
 msgid "Export Flectar Mail account backup"
 msgstr "Flectar Mail-accountback-up exporteren"
 
-#: ui/app.slint:675
+#: ui/app.slint:678
 msgid "Flectar Mail backup"
 msgstr "Flectar Mail-back-up"
 
-#: ui/app.slint:676 ui/dialogs/import-dialog.slint:407
+#: ui/app.slint:679 ui/dialogs/import-dialog.slint:407
 #: ui/views/onboarding-view.slint:305
 msgid "Import accounts and mail"
 msgstr "Accounts en e-mail importeren"
 
-#: ui/app.slint:677
+#: ui/app.slint:680
 msgid "Choose a Thunderbird profile or a folder of mail"
 msgstr "Kies een Thunderbird-profiel of een map met e-mail"
 
-#: ui/app.slint:678
+#: ui/app.slint:681
 msgid "Imported messages"
 msgstr "Geïmporteerde berichten"
 
-#: ui/app.slint:679
+#: ui/app.slint:682
 msgid "Choose where to export the database snapshot"
 msgstr "Kies waar het databasesnapshot wordt geëxporteerd"
 
-#: ui/app.slint:680
+#: ui/app.slint:683
 msgid "Backup exported. Passwords and OAuth tokens were not included."
 msgstr ""
 "Back-up geëxporteerd. Wachtwoorden en OAuth-tokens zijn niet opgenomen."
 
-#: ui/app.slint:681
+#: ui/app.slint:684
 msgid "Could not export backup: {}"
 msgstr "Kon back-up niet exporteren: {}"
 
-#: ui/app.slint:682
+#: ui/app.slint:685
 msgid "Local data storage is unavailable. Retry startup."
 msgstr ""
 "Lokale gegevensopslag is niet beschikbaar. Probeer het opstarten opnieuw."
 
-#: ui/app.slint:683
+#: ui/app.slint:686
 msgid "Creating verified database snapshot…"
 msgstr "Gecontroleerd databasesnapshot wordt gemaakt…"
 
-#: ui/app.slint:684
+#: ui/app.slint:687
 msgid "All local Flectar Mail data was deleted."
 msgstr "Alle lokale Flectar Mail-gegevens zijn verwijderd."
 
-#: ui/app.slint:685
+#: ui/app.slint:688
 msgid "Could not delete all local data: {}"
 msgstr "Kon alle lokale gegevens niet verwijderen: {}"
 
-#: ui/app.slint:686
+#: ui/app.slint:689
 msgid "Deleting local accounts and cached data…"
 msgstr "Lokale accounts en cachegegevens worden verwijderd…"
 
-#: ui/app.slint:691
+#: ui/app.slint:694
 msgid "Background mail refresh failed: {}"
 msgstr "Achtergrondvernieuwing van e-mail mislukt: {}"
 
-#: ui/app.slint:692
+#: ui/app.slint:695
 msgid "No conversations in this folder"
 msgstr "Geen gesprekken in deze map"
 
-#: ui/app.slint:693
+#: ui/app.slint:696
 msgid "No conversations match this search"
 msgstr "Geen gesprekken komen overeen met deze zoekopdracht"
 
-#: ui/app.slint:694
+#: ui/app.slint:697
 msgid "Mail core is ready for account synchronization and message actions."
 msgstr "De e-mailkern is gereed voor accountsynchronisatie en berichtacties."
 
-#: ui/app.slint:695
+#: ui/app.slint:698
 msgid "Large message rendered in compatibility mode."
 msgstr "Groot bericht weergegeven in compatibiliteitsmodus."
 
-#: ui/app.slint:696
+#: ui/app.slint:699
 msgid "Software email render failed: {}"
 msgstr "Softwareweergave van e-mail mislukt: {}"
 
-#: ui/app.slint:697
+#: ui/app.slint:700
 msgid "Rendered with software fallback after GPU error: {}"
 msgstr "Weergegeven met softwarefallback na GPU-fout: {}"
 
-#: ui/app.slint:698
+#: ui/app.slint:701
 msgid "Blitz render failed (GPU: {}; software: {})"
 msgstr "Blitz-weergave mislukt (GPU: {}; software: {})"
 
-#: ui/app.slint:703
+#: ui/app.slint:706
 msgid "Enter a name, email address, or phone number, then save."
 msgstr "Voer een naam, e-mailadres of telefoonnummer in en sla op."
 
-#: ui/app.slint:704
+#: ui/app.slint:707
 msgid "Could not save: contact storage is unavailable."
 msgstr "Kon niet opslaan: contactopslag is niet beschikbaar."
 
-#: ui/app.slint:705
+#: ui/app.slint:708
 msgid "Could not save contact: {}"
 msgstr "Kon contact niet opslaan: {}"
 
-#: ui/app.slint:706
+#: ui/app.slint:709
 msgid "Contact saved."
 msgstr "Contact opgeslagen."
 
-#: ui/app.slint:707
+#: ui/app.slint:710
 msgid "Saved to contacts."
 msgstr "Opgeslagen in contacten."
 
-#: ui/app.slint:708
+#: ui/app.slint:711
 msgid "Could not delete: contact storage is unavailable."
 msgstr "Kon niet verwijderen: contactopslag is niet beschikbaar."
 
-#: ui/app.slint:709
+#: ui/app.slint:712
 msgid "Could not delete contact: {}"
 msgstr "Kon contact niet verwijderen: {}"
 
-#: ui/app.slint:710
+#: ui/app.slint:713
 msgid "Contact deleted."
 msgstr "Contact verwijderd."
 
-#: ui/app.slint:711
+#: ui/app.slint:714
 msgid "Could not load contacts: {}"
 msgstr "Kon contacten niet laden: {}"
 
-#: ui/app.slint:712
+#: ui/app.slint:715
 msgid "Local contact storage is still starting…"
 msgstr "Lokale contactopslag is nog aan het opstarten…"
 
-#: ui/app.slint:713
+#: ui/app.slint:716
 msgid "Loading contacts…"
 msgstr "Contacten laden…"
 
-#: ui/app.slint:718 ui/components/calendar-agenda.slint:271
+#: ui/app.slint:721 ui/components/calendar-agenda.slint:271
 msgid "Local calendar"
 msgstr "Lokale agenda"
 
-#: ui/app.slint:719 ui/components/calendar.slint:343
+#: ui/app.slint:722 ui/components/calendar.slint:343
 #: ui/components/calendar.slint:387 ui/components/calendar.slint:595
 msgid "Calendar"
 msgstr "Agenda"
 
-#: ui/app.slint:720
+#: ui/app.slint:723
 #, fuzzy
 #| msgid "Close calendar details"
 msgid "Choose a calendar before saving."
 msgstr "Agenda-details sluiten"
 
-#: ui/app.slint:721
+#: ui/app.slint:724
 msgid "Could not load calendar: {}"
 msgstr "Kon agenda niet laden: {}"
 
-#: ui/app.slint:722
+#: ui/app.slint:725
 msgid "Calendar shown and syncing."
 msgstr "Agenda wordt weergegeven en synchroniseert."
 
-#: ui/app.slint:723
+#: ui/app.slint:726
 msgid "Calendar hidden and sync paused."
 msgstr "Agenda verborgen en synchronisatie gepauzeerd."
 
-#: ui/app.slint:724
+#: ui/app.slint:727
 msgid "Calendar update failed: {}"
 msgstr "Agenda-update mislukt: {}"
 
-#: ui/app.slint:725
+#: ui/app.slint:728
 msgid "Only events created in Flectar Mail can be deleted."
 msgstr "Alleen in Flectar Mail aangemaakte afspraken kunnen worden verwijderd."
 
-#: ui/app.slint:726
+#: ui/app.slint:729
 msgid "Calendar storage is unavailable."
 msgstr "Agendaopslag is niet beschikbaar."
 
-#: ui/app.slint:727
+#: ui/app.slint:730
 msgid "Could not delete event: {}"
 msgstr "Kon afspraak niet verwijderen: {}"
 
-#: ui/app.slint:728
+#: ui/app.slint:731
 msgid "Event deleted, but refresh failed: {}"
 msgstr "Afspraak verwijderd, maar vernieuwen mislukt: {}"
 
-#: ui/app.slint:729
+#: ui/app.slint:732
 msgid "Event deleted."
 msgstr "Afspraak verwijderd."
 
-#: ui/app.slint:730
+#: ui/app.slint:733
 msgid "Removed from your calendar."
 msgstr "Verwijderd uit je agenda."
 
-#: ui/app.slint:731
+#: ui/app.slint:734
 msgid "Could not answer: {}"
 msgstr "Kon niet antwoorden: {}"
 
-#: ui/app.slint:732
+#: ui/app.slint:735
 msgid "Could not load the event's reminders: {}"
 msgstr "Kon de herinneringen van de afspraak niet laden: {}"
 
-#: ui/app.slint:733
+#: ui/app.slint:736
 msgid "Could not change the event's reminders: {}"
 msgstr "Kon de herinneringen van de afspraak niet wijzigen: {}"
 
-#: ui/app.slint:734
+#: ui/app.slint:737
 msgid "Could not remove the event: {}"
 msgstr "Kon de afspraak niet verwijderen: {}"
 
-#: ui/app.slint:735
+#: ui/app.slint:738
 msgid "Could not add the event: {}"
 msgstr "Kon de afspraak niet toevoegen: {}"
 
-#: ui/app.slint:736
+#: ui/app.slint:739
 msgid "Calendar invitations preference saved."
 msgstr "Voorkeur voor agenda-uitnodigingen opgeslagen."
 
-#: ui/app.slint:737
+#: ui/app.slint:740
 msgid "Could not save the calendar invitations preference: {}"
 msgstr "Kon voorkeur voor agenda-uitnodigingen niet opslaan: {}"
 
-#: ui/app.slint:738
+#: ui/app.slint:741
 msgid "Read receipt preference saved."
 msgstr "Voorkeur voor leesbevestiging opgeslagen."
 
-#: ui/app.slint:739
+#: ui/app.slint:742
 msgid "Could not save the read receipt preference: {}"
 msgstr "Kon voorkeur voor leesbevestiging niet opslaan: {}"
 
-#: ui/app.slint:740
+#: ui/app.slint:743
 msgid "Could not answer the read receipt request: {}"
 msgstr "Kon het verzoek om leesbevestiging niet beantwoorden: {}"
 
-#: ui/app.slint:741
+#: ui/app.slint:744
 msgid "Could not show the message: {}"
 msgstr "Kon het bericht niet tonen: {}"
 
-#: ui/app.slint:742
+#: ui/app.slint:745
 msgid "Could not load the message: {}"
 msgstr "Kon het bericht niet laden: {}"
 
-#: ui/app.slint:743
+#: ui/app.slint:746
 msgid "Could not save the translation setting: {}"
 msgstr "Kon de vertaalinstelling niet opslaan: {}"
 
-#: ui/app.slint:744
+#: ui/app.slint:747
 msgid "Could not remove the key: {}"
 msgstr "Kon de sleutel niet verwijderen: {}"
 
-#: ui/app.slint:745
+#: ui/app.slint:748
 msgid "Could not save the prompts: {}"
 msgstr "Kon de prompts niet opslaan: {}"
 
-#: ui/app.slint:747
+#: ui/app.slint:750
 msgid ""
 "The AI server can't be reached. Check its address in Settings and that it's "
 "running."
@@ -2418,7 +2418,7 @@ msgstr ""
 "De AI-server is niet bereikbaar. Controleer het adres in Instellingen en of "
 "die draait."
 
-#: ui/app.slint:748
+#: ui/app.slint:751
 msgid ""
 "The AI server's address in Settings has to start with https://, or with "
 "http://localhost for a server on this computer."
@@ -2426,92 +2426,98 @@ msgstr ""
 "Het adres van de AI-server in Instellingen moet beginnen met https://, of "
 "met http://localhost voor een server op deze computer."
 
-#: ui/app.slint:749
+#: ui/app.slint:752
 msgid "The AI server didn't accept the key in Settings."
 msgstr "De AI-server heeft de sleutel in Instellingen niet geaccepteerd."
 
-#: ui/app.slint:750
+#: ui/app.slint:753
 msgid "The AI server didn't answer as expected. It said: {}"
 msgstr "De AI-server antwoordde niet zoals verwacht. Het zei: {}"
 
-#: ui/app.slint:751
+#: ui/app.slint:754
 msgid "Write something to improve first."
 msgstr "Schrijf eerst iets om te verbeteren."
 
-#: ui/app.slint:753
+#: ui/app.slint:756
 msgid "The AI server sent back no text, so the message stays as it is."
 msgstr ""
 "De AI-server stuurde geen tekst terug, dus het bericht blijft zoals het is."
 
-#: ui/app.slint:754
+#: ui/app.slint:757
 msgid "The text changed while the AI server worked, so it stays as it is."
 msgstr ""
 "De tekst is gewijzigd terwijl de AI-server werkte, dus die blijft zoals die "
 "is."
 
-#: ui/app.slint:755
+#: ui/app.slint:758
 msgid "Changed by AI. Check it before you send it. Undo restores your text."
 msgstr ""
 "Gewijzigd door AI. Controleer het voordat je het verzendt. Ongedaan maken "
 "herstelt je tekst."
 
-#: ui/app.slint:756
+#: ui/app.slint:759
 msgid "The AI server found nothing to change."
 msgstr "De AI-server vond niets om te wijzigen."
 
-#: ui/app.slint:758
+#: ui/app.slint:761
 msgid "System language"
 msgstr "Systeemtaal"
 
-#: ui/app.slint:760
+#: ui/app.slint:763
 msgid "Automatic ({})"
 msgstr "Automatisch ({})"
 
-#: ui/app.slint:761
+#: ui/app.slint:764
 msgid "Could not mark all as read: {}"
 msgstr "Kon niet alles markeren als gelezen: {}"
 
-#: ui/app.slint:762
+#: ui/app.slint:765
 #, fuzzy
 #| msgid "Event title"
 msgid "Add an event title."
 msgstr "Afspraaktitel"
 
-#: ui/app.slint:763
+#: ui/app.slint:766
 msgid "This event changed since you opened it. Open it again to edit it."
 msgstr ""
 "Deze afspraak is gewijzigd sinds je hem opende. Open hem opnieuw om te "
 "bewerken."
 
-#: ui/app.slint:764
+#: ui/app.slint:767
 msgid "Could not save event: {}"
 msgstr "Kon afspraak niet opslaan: {}"
 
-#: ui/app.slint:765
+#: ui/app.slint:768
+#, fuzzy
+#| msgid "Could not load contacts: {}"
+msgid "Could not load event details: {}"
+msgstr "Kon contacten niet laden: {}"
+
+#: ui/app.slint:769
 msgid "Event saved, but refresh failed: {}"
 msgstr "Afspraak opgeslagen, maar vernieuwen mislukt: {}"
 
-#: ui/app.slint:766
+#: ui/app.slint:770
 msgid "Event saved on this device only. It will not sync to a calendar server."
 msgstr ""
 
-#: ui/app.slint:767
+#: ui/app.slint:771
 msgid "Event saved. Changes are queued for its calendar server."
 msgstr ""
 
-#: ui/app.slint:772
+#: ui/app.slint:776
 msgid "Email resource render failed: {}"
 msgstr "Weergave van e-mailbronnen mislukt: {}"
 
-#: ui/app.slint:773
+#: ui/app.slint:777
 msgid "Message refresh failed: {}"
 msgstr "Vernieuwen van bericht mislukt: {}"
 
-#: ui/app.slint:774
+#: ui/app.slint:778
 msgid "Message load failed: {}"
 msgstr "Bericht laden mislukt: {}"
 
-#: ui/app.slint:775
+#: ui/app.slint:779
 msgid ""
 "Your local mailbox could not be opened. No account operation was started. "
 "Retry, or copy the diagnostics for support."
@@ -2519,246 +2525,246 @@ msgstr ""
 "Je lokale postbus kon niet worden geopend. Er is geen accountactie gestart. "
 "Probeer het opnieuw of kopieer de diagnostische gegevens voor ondersteuning."
 
-#: ui/app.slint:776
+#: ui/app.slint:780
 msgid "Local storage startup failed."
 msgstr "Opstarten van lokale opslag mislukt."
 
-#: ui/app.slint:783
+#: ui/app.slint:787
 msgid "Could not identify the dragged account."
 msgstr "Kon het gesleepte account niet identificeren."
 
-#: ui/app.slint:784
+#: ui/app.slint:788
 msgid "Account ordering requires local mail data."
 msgstr "Het ordenen van accounts vereist lokale e-mailgegevens."
 
-#: ui/app.slint:785
+#: ui/app.slint:789
 msgid "Could not find the account to reorder."
 msgstr "Kon het te herordenen account niet vinden."
 
-#: ui/app.slint:786
+#: ui/app.slint:790
 msgid "Saving account order…"
 msgstr "Accountvolgorde wordt opgeslagen…"
 
-#: ui/app.slint:787
+#: ui/app.slint:791
 msgid "Sent copy settings require local mail data."
 msgstr "Instellingen voor verzondenkopie vereisen lokale e-mailgegevens."
 
-#: ui/app.slint:788
+#: ui/app.slint:792
 msgid "Updating Sent copy settings…"
 msgstr "Instellingen voor verzondenkopie worden bijgewerkt…"
 
-#: ui/app.slint:789
+#: ui/app.slint:793
 msgid "Sent copy settings updated."
 msgstr "Instellingen voor verzondenkopie bijgewerkt."
 
-#: ui/app.slint:790
+#: ui/app.slint:794
 msgid "Could not update Sent copy settings: {}"
 msgstr "Kon instellingen voor verzondenkopie niet bijwerken: {}"
 
-#: ui/app.slint:791
+#: ui/app.slint:795
 msgid "Server mail settings require local mail data."
 msgstr "Server-e-mailinstellingen vereisen lokale e-mailgegevens."
 
-#: ui/app.slint:792
+#: ui/app.slint:796
 msgid "Updating server mail settings…"
 msgstr "Server-e-mailinstellingen worden bijgewerkt…"
 
-#: ui/app.slint:793
+#: ui/app.slint:797
 msgid "Server mail settings updated."
 msgstr "Server-e-mailinstellingen bijgewerkt."
 
-#: ui/app.slint:794
+#: ui/app.slint:798
 msgid "Could not update server mail settings: {}"
 msgstr "Kon server-e-mailinstellingen niet bijwerken: {}"
 
-#: ui/app.slint:795
+#: ui/app.slint:799
 msgid "Folder settings require local mail data."
 msgstr "Mapinstellingen vereisen lokale e-mailgegevens."
 
-#: ui/app.slint:796
+#: ui/app.slint:800
 msgid "Updating folder settings…"
 msgstr "Mapinstellingen worden bijgewerkt…"
 
-#: ui/app.slint:797
+#: ui/app.slint:801
 msgid "Folder settings updated."
 msgstr "Mapinstellingen bijgewerkt."
 
-#: ui/app.slint:798
+#: ui/app.slint:802
 msgid "Could not update folder settings: {}"
 msgstr "Kon mapinstellingen niet bijwerken: {}"
 
-#: ui/app.slint:799
+#: ui/app.slint:803
 msgid "Sync settings require local mail data."
 msgstr "Synchronisatie-instellingen vereisen lokale e-mailgegevens."
 
-#: ui/app.slint:800
+#: ui/app.slint:804
 msgid "Updating sync settings…"
 msgstr "Synchronisatie-instellingen worden bijgewerkt…"
 
-#: ui/app.slint:801
+#: ui/app.slint:805
 msgid "Sync settings updated."
 msgstr "Synchronisatie-instellingen bijgewerkt."
 
-#: ui/app.slint:802
+#: ui/app.slint:806
 msgid "Could not update sync settings: {}"
 msgstr "Kon synchronisatie-instellingen niet bijwerken: {}"
 
-#: ui/app.slint:803
+#: ui/app.slint:807
 msgid "Account names require local mail data."
 msgstr "Accountnamen vereisen lokale e-mailgegevens."
 
-#: ui/app.slint:804
+#: ui/app.slint:808
 msgid "Saving the account name…"
 msgstr "Accountnaam wordt opgeslagen…"
 
-#: ui/app.slint:805
+#: ui/app.slint:809
 msgid "Account name saved."
 msgstr "Accountnaam opgeslagen."
 
-#: ui/app.slint:806
+#: ui/app.slint:810
 msgid "Could not save the account name: {}"
 msgstr "Kon de accountnaam niet opslaan: {}"
 
-#: ui/app.slint:807 ui/dialogs/contact-import-dialog.slint:22
+#: ui/app.slint:811 ui/dialogs/contact-import-dialog.slint:22
 msgid "Import contacts"
 msgstr "Contacten importeren"
 
-#: ui/app.slint:808
+#: ui/app.slint:812
 msgid "Export contacts"
 msgstr "Contacten exporteren"
 
-#: ui/app.slint:809
+#: ui/app.slint:813
 msgid "vCard contacts"
 msgstr "vCard-contacten"
 
-#: ui/app.slint:810
+#: ui/app.slint:814
 msgid "Could not read the contacts file: {}"
 msgstr "Kon het contactenbestand niet lezen: {}"
 
-#: ui/app.slint:811
+#: ui/app.slint:815
 msgid "This file is larger than 64 MB."
 msgstr "Dit bestand is groter dan 64 MB."
 
-#: ui/app.slint:812
+#: ui/app.slint:816
 msgid "This file has more than 25,000 contacts."
 msgstr "Dit bestand bevat meer dan 25.000 contacten."
 
-#: ui/app.slint:813
+#: ui/app.slint:817
 msgid "No contacts found in this file."
 msgstr "Geen contacten gevonden in dit bestand."
 
-#: ui/app.slint:814
+#: ui/app.slint:818
 msgid "Imported one contact."
 msgid_plural "Imported {0} contacts."
 msgstr[0] "Eén contact geïmporteerd."
 msgstr[1] "{0} contacten geïmporteerd."
 
-#: ui/app.slint:815
+#: ui/app.slint:819
 msgid "No new contacts to import."
 msgstr "Geen nieuwe contacten om te importeren."
 
-#: ui/app.slint:816
+#: ui/app.slint:820
 msgid "Could not import contacts: {}"
 msgstr "Kon de contacten niet importeren: {}"
 
-#: ui/app.slint:817
+#: ui/app.slint:821
 msgid "Exported one contact."
 msgid_plural "Exported {0} contacts."
 msgstr[0] "Eén contact geëxporteerd."
 msgstr[1] "{0} contacten geëxporteerd."
 
-#: ui/app.slint:818
+#: ui/app.slint:822
 msgid "No saved contacts to export."
 msgstr "Geen opgeslagen contacten om te exporteren."
 
-#: ui/app.slint:819
+#: ui/app.slint:823
 msgid "Could not export contacts: {}"
 msgstr "Kon de contacten niet exporteren: {}"
 
-#: ui/app.slint:820
+#: ui/app.slint:824
 msgid "Mail history requires local mail data."
 msgstr "E-mailgeschiedenis vereist lokale e-mailgegevens."
 
-#: ui/app.slint:821
+#: ui/app.slint:825
 msgid "Updating mail history…"
 msgstr "E-mailgeschiedenis wordt bijgewerkt…"
 
-#: ui/app.slint:822
+#: ui/app.slint:826
 msgid "Remote images are unavailable in this minimal build."
 msgstr "Externe afbeeldingen zijn niet beschikbaar in deze minimale build."
 
-#: ui/app.slint:823
+#: ui/app.slint:827
 msgid "Could not save remote-image setting: {}"
 msgstr "Kon instelling voor externe afbeeldingen niet opslaan: {}"
 
-#: ui/app.slint:824
+#: ui/app.slint:828
 msgid "Remote sender icons unavailable: {}"
 msgstr "Externe afzenderpictogrammen niet beschikbaar: {}"
 
-#: ui/app.slint:825
+#: ui/app.slint:829
 msgid "Remote images unavailable: {}"
 msgstr "Externe afbeeldingen niet beschikbaar: {}"
 
-#: ui/app.slint:826
+#: ui/app.slint:830
 msgid "Remote body images and sender favicons enabled."
 msgstr ""
 "Externe afbeeldingen in de berichttekst en favicons van afzenders "
 "ingeschakeld."
 
-#: ui/app.slint:827
+#: ui/app.slint:831
 msgid "Remote images blocked."
 msgstr "Externe afbeeldingen geblokkeerd."
 
-#: ui/app.slint:828
+#: ui/app.slint:832
 msgid "Could not refresh message images: {}"
 msgstr "Kon berichtafbeeldingen niet vernieuwen: {}"
 
-#: ui/app.slint:829
+#: ui/app.slint:833
 msgid "Remote-image loading is disabled."
 msgstr "Laden van externe afbeeldingen is uitgeschakeld."
 
-#: ui/app.slint:830
+#: ui/app.slint:834
 msgid "Could not load message images: {}"
 msgstr "Kon berichtafbeeldingen niet laden: {}"
 
-#: ui/app.slint:831
+#: ui/app.slint:835
 msgid "Sync finished, refresh failed: {}"
 msgstr "Synchronisatie voltooid, vernieuwen mislukt: {}"
 
-#: ui/app.slint:832
+#: ui/app.slint:836
 msgid "Sync complete."
 msgstr "Synchronisatie voltooid."
 
-#: ui/app.slint:833
+#: ui/app.slint:837
 msgid "Sync failed: {}"
 msgstr "Synchronisatie mislukt: {}"
 
-#: ui/app.slint:834
+#: ui/app.slint:838
 msgid "Local mail data is unavailable; preview data is read-only."
 msgstr ""
 "Lokale e-mailgegevens zijn niet beschikbaar; voorbeeldgegevens zijn alleen-"
 "lezen."
 
-#: ui/app.slint:835
+#: ui/app.slint:839
 msgid "Synchronizing accounts…"
 msgstr "Accounts worden gesynchroniseerd…"
 
-#: ui/app.slint:840
+#: ui/app.slint:844
 msgid "Message action completed."
 msgstr "Berichtactie voltooid."
 
-#: ui/app.slint:841
+#: ui/app.slint:845
 msgid ""
 "Permanent deletion queued. Mail will disappear after the server confirms."
 msgstr ""
 "Definitieve verwijdering staat in de wachtrij. E-mail verdwijnt zodra de "
 "server bevestigt."
 
-#: ui/app.slint:842
+#: ui/app.slint:846
 msgid "Message action failed: {}"
 msgstr "Berichtactie mislukt: {}"
 
-#: ui/app.slint:843
+#: ui/app.slint:847
 msgid ""
 "Your message may have gone out, but the mail server didn't confirm it. Check "
 "Sent before you send it again."
@@ -2766,81 +2772,81 @@ msgstr ""
 "Je bericht is mogelijk verzonden, maar de mailserver heeft het niet "
 "bevestigd. Controleer Verzonden voordat je het opnieuw verzendt."
 
-#: ui/app.slint:844
+#: ui/app.slint:848
 msgid "Message action failed: message is no longer available"
 msgstr "Berichtactie mislukt: bericht is niet langer beschikbaar"
 
-#: ui/app.slint:845
+#: ui/app.slint:849
 msgid "Label added."
 msgstr "Label toegevoegd."
 
-#: ui/app.slint:846
+#: ui/app.slint:850
 msgid "Label removed."
 msgstr "Label verwijderd."
 
-#: ui/app.slint:847
+#: ui/app.slint:851
 msgid "Label created and added."
 msgstr "Label gemaakt en toegevoegd."
 
-#: ui/app.slint:848
+#: ui/app.slint:852
 msgid "Label created."
 msgstr "Label gemaakt."
 
-#: ui/app.slint:849
+#: ui/app.slint:853
 msgid "Label updated."
 msgstr "Label bijgewerkt."
 
-#: ui/app.slint:850
+#: ui/app.slint:854
 msgid "Label deleted."
 msgstr "Label verwijderd."
 
-#: ui/app.slint:851
+#: ui/app.slint:855
 msgid "No other folder to move this mail to."
 msgstr "Er is geen andere map om deze e-mail naartoe te verplaatsen."
 
-#: ui/app.slint:852
+#: ui/app.slint:856
 msgid "Could not move mail: {}"
 msgstr "Kon e-mail niet verplaatsen: {}"
 
-#: ui/app.slint:853
+#: ui/app.slint:857
 msgid "Snoozed until {}"
 msgstr "Uitgesteld tot {}"
 
-#: ui/app.slint:854
+#: ui/app.slint:858
 msgid "Could not snooze mail: {}"
 msgstr "Kon e-mail niet uitstellen: {}"
 
-#: ui/app.slint:855
+#: ui/app.slint:859
 msgid "Scheduled to send {}"
 msgstr "Ingepland om te verzenden {}"
 
-#: ui/app.slint:856
+#: ui/app.slint:860
 msgid "Could not schedule the message: {}"
 msgstr "Kon het bericht niet inplannen: {}"
 
-#: ui/app.slint:857
+#: ui/app.slint:861
 msgid "Could not send the message: {}"
 msgstr "Kon het bericht niet verzenden: {}"
 
-#: ui/app.slint:858
+#: ui/app.slint:862
 msgid "Could not cancel the send: {}"
 msgstr "Kon het verzenden niet annuleren: {}"
 
-#: ui/app.slint:859
+#: ui/app.slint:863
 msgid "Send cancelled. The message is a draft again."
 msgstr "Verzenden geannuleerd. Het bericht is weer een concept."
 
-#: ui/app.slint:860
+#: ui/app.slint:864
 msgid "Send cancelled here, but another of your devices may still send it."
 msgstr ""
 "Verzenden is hier geannuleerd, maar een ander apparaat van je kan het nog "
 "steeds verzenden."
 
-#: ui/app.slint:861
+#: ui/app.slint:865
 msgid "This message is no longer scheduled."
 msgstr "Dit bericht is niet langer ingepland."
 
-#: ui/app.slint:862
+#: ui/app.slint:866
 msgid ""
 "A scheduled message stays where it is until it's sent. Cancel send to move "
 "it."
@@ -2848,435 +2854,435 @@ msgstr ""
 "Een gepland bericht blijft waar het is totdat het wordt verzonden. Annuleer "
 "het verzenden om het te verplaatsen."
 
-#: ui/app.slint:863
+#: ui/app.slint:867
 msgid "A message that is being sent can't be moved."
 msgstr "Een bericht dat wordt verzonden, kan niet worden verplaatst."
 
-#: ui/app.slint:864
+#: ui/app.slint:868
 msgid "A message that is being sent can't be deleted."
 msgstr "Een bericht dat wordt verzonden, kan niet worden verwijderd."
 
-#: ui/app.slint:865
+#: ui/app.slint:869
 msgid "Choose a reminder after the time the message goes out."
 msgstr ""
 "Kies een herinnering na het tijdstip waarop het bericht verstuurt wordt."
 
-#: ui/app.slint:866 ui/components/composer-actions.slint:612
+#: ui/app.slint:870 ui/components/composer-actions.slint:628
 msgid "Reminds you {} if nobody replies"
 msgstr "Herinnert je {} als niemand antwoordt"
 
-#: ui/app.slint:867
+#: ui/app.slint:871
 msgid "Could not set the reminder: {}"
 msgstr "Kon de herinnering niet instellen: {}"
 
-#: ui/app.slint:868
+#: ui/app.slint:872
 msgid "Reminder removed."
 msgstr "Herinnering verwijderd."
 
-#: ui/app.slint:869
+#: ui/app.slint:873
 msgid "Save recovery code"
 msgstr "Herstelcode opslaan"
 
-#: ui/app.slint:870
+#: ui/app.slint:874
 msgid "Text files"
 msgstr "Tekstbestanden"
 
-#: ui/app.slint:871
+#: ui/app.slint:875
 msgid "No folder to copy this mail to."
 msgstr "Er is geen map om deze e-mail naar te kopiëren."
 
-#: ui/app.slint:872
+#: ui/app.slint:876
 msgid "Attaching the original's files…"
 msgstr "Bestanden van het origineel worden toegevoegd…"
 
-#: ui/app.slint:873
+#: ui/app.slint:877
 msgid "Could not attach the original's files: {}"
 msgstr "Kon bestanden van het origineel niet toevoegen: {}"
 
-#: ui/app.slint:874
+#: ui/app.slint:878
 msgid "Some of the original's files are over the 25 MB limit for attachments."
 msgstr ""
 "Sommige bestanden van het origineel zijn groter dan de bijlagelimiet van 25 "
 "MB."
 
-#: ui/app.slint:875
+#: ui/app.slint:879
 msgid "Could not copy mail: {}"
 msgstr "Kon e-mail niet kopiëren: {}"
 
-#: ui/app.slint:876
+#: ui/app.slint:880
 msgid "Moving mail to the other account…"
 msgstr "E-mail wordt naar het andere account verplaatst…"
 
-#: ui/app.slint:877
+#: ui/app.slint:881
 msgid "Copying mail to the other account…"
 msgstr "E-mail wordt naar het andere account gekopieerd…"
 
-#: ui/app.slint:878
+#: ui/app.slint:882
 msgid "Conversation archived."
 msgid_plural "{0} conversations archived."
 msgstr[0] "Gesprek gearchiveerd."
 msgstr[1] "{0} gesprekken gearchiveerd."
 
-#: ui/app.slint:879
+#: ui/app.slint:883
 msgid "Message archived."
 msgid_plural "{0} messages archived."
 msgstr[0] "Bericht gearchiveerd."
 msgstr[1] "{0} berichten gearchiveerd."
 
-#: ui/app.slint:880
+#: ui/app.slint:884
 msgid "Conversation moved to Trash."
 msgid_plural "{0} conversations moved to Trash."
 msgstr[0] "Gesprek verplaatst naar de Prullenbak."
 msgstr[1] "{0} gesprekken verplaatst naar de Prullenbak."
 
-#: ui/app.slint:881
+#: ui/app.slint:885
 msgid "Message moved to Trash."
 msgid_plural "{0} messages moved to Trash."
 msgstr[0] "Bericht verplaatst naar de Prullenbak."
 msgstr[1] "{0} berichten verplaatst naar de Prullenbak."
 
-#: ui/app.slint:882
+#: ui/app.slint:886
 msgid "Conversation marked as spam."
 msgid_plural "{0} conversations marked as spam."
 msgstr[0] "Gesprek gemarkeerd als spam."
 msgstr[1] "{0} gesprekken gemarkeerd als spam."
 
-#: ui/app.slint:883
+#: ui/app.slint:887
 msgid "Message marked as spam."
 msgid_plural "{0} messages marked as spam."
 msgstr[0] "Bericht gemarkeerd als spam."
 msgstr[1] "{0} berichten gemarkeerd als spam."
 
-#: ui/app.slint:884
+#: ui/app.slint:888
 msgid "Conversation moved."
 msgid_plural "{0} conversations moved."
 msgstr[0] "Gesprek verplaatst."
 msgstr[1] "{0} gesprekken verplaatst."
 
-#: ui/app.slint:885
+#: ui/app.slint:889
 msgid "Message moved."
 msgid_plural "{0} messages moved."
 msgstr[0] "Bericht verplaatst."
 msgstr[1] "{0} berichten verplaatst."
 
-#: ui/app.slint:886
+#: ui/app.slint:890
 msgid "Conversation marked as read."
 msgid_plural "{0} conversations marked as read."
 msgstr[0] "Gesprek gemarkeerd als gelezen."
 msgstr[1] "{0} gesprekken gemarkeerd als gelezen."
 
-#: ui/app.slint:887
+#: ui/app.slint:891
 msgid "Message marked as read."
 msgid_plural "{0} messages marked as read."
 msgstr[0] "Bericht gemarkeerd als gelezen."
 msgstr[1] "{0} berichten gemarkeerd als gelezen."
 
-#: ui/app.slint:888
+#: ui/app.slint:892
 msgid "Conversation marked as unread."
 msgid_plural "{0} conversations marked as unread."
 msgstr[0] "Gesprek gemarkeerd als ongelezen."
 msgstr[1] "{0} gesprekken gemarkeerd als ongelezen."
 
-#: ui/app.slint:889
+#: ui/app.slint:893
 msgid "Message marked as unread."
 msgid_plural "{0} messages marked as unread."
 msgstr[0] "Bericht gemarkeerd als ongelezen."
 msgstr[1] "{0} berichten gemarkeerd als ongelezen."
 
-#: ui/app.slint:890
+#: ui/app.slint:894
 msgid "Conversation starred."
 msgid_plural "{0} conversations starred."
 msgstr[0] "Gesprek kreeg een ster."
 msgstr[1] "{0} gesprekken kregen een ster."
 
-#: ui/app.slint:891
+#: ui/app.slint:895
 msgid "Message starred."
 msgid_plural "{0} messages starred."
 msgstr[0] "Bericht kreeg een ster."
 msgstr[1] "{0} berichten kregen een ster."
 
-#: ui/app.slint:892
+#: ui/app.slint:896
 msgid "Conversation unstarred."
 msgid_plural "{0} conversations unstarred."
 msgstr[0] "Ster van gesprek verwijderd."
 msgstr[1] "{0} sterren van gesprekken verwijderd."
 
-#: ui/app.slint:893
+#: ui/app.slint:897
 msgid "Message unstarred."
 msgid_plural "{0} messages unstarred."
 msgstr[0] "Ster van bericht verwijderd."
 msgstr[1] "{0} sterren van berichten verwijderd."
 
-#: ui/app.slint:894
+#: ui/app.slint:898
 msgid "This can no longer be undone."
 msgstr "Dit kan niet langer ongedaan worden gemaakt."
 
-#: ui/app.slint:895
+#: ui/app.slint:899
 msgid "Could not undo: {}"
 msgstr "Kon niet ongedaan maken: {}"
 
-#: ui/app.slint:896
+#: ui/app.slint:900
 msgid "This message names no way to unsubscribe."
 msgstr "Dit bericht vermeldt geen manier om je af te melden."
 
-#: ui/app.slint:897
+#: ui/app.slint:901
 msgid "Could not unsubscribe: {}"
 msgstr "Kon niet afmelden: {}"
 
-#: ui/app.slint:898
+#: ui/app.slint:902
 msgid "Unsubscribed from {}."
 msgstr "Afgemeld bij {}."
 
-#: ui/app.slint:899
+#: ui/app.slint:903
 msgid "Unsubscribe request sent to {}."
 msgstr "Afmeldverzoek verzonden naar {}."
 
-#: ui/app.slint:900
+#: ui/app.slint:904
 msgid "Blocked {}."
 msgstr "{} geblokkeerd."
 
-#: ui/app.slint:901
+#: ui/app.slint:905
 msgid "Unblocked {}."
 msgstr "Blokkade van {} opgeheven."
 
-#: ui/app.slint:902
+#: ui/app.slint:906
 msgid "Could not block: {}"
 msgstr "Kon niet blokkeren: {}"
 
-#: ui/app.slint:903
+#: ui/app.slint:907
 msgid "Could not unblock: {}"
 msgstr "Kon blokkade niet opheffen: {}"
 
-#: ui/app.slint:904
+#: ui/app.slint:908
 msgid "Moved one message to the other account."
 msgid_plural "Moved {0} messages to the other account."
 msgstr[0] "Eén bericht verplaatst naar het andere account."
 msgstr[1] "{0} berichten verplaatst naar het andere account."
 
-#: ui/app.slint:905
+#: ui/app.slint:909
 msgid "Copied one message to the other account."
 msgid_plural "Copied {0} messages to the other account."
 msgstr[0] "Eén bericht gekopieerd naar het andere account."
 msgstr[1] "{0} berichten gekopieerd naar het andere account."
 
-#: ui/app.slint:906
+#: ui/app.slint:910
 msgid "Moved or copied one message to the other account."
 msgid_plural "Moved or copied {0} messages to the other account."
 msgstr[0] "Eén bericht verplaatst of gekopieerd naar het andere account."
 msgstr[1] "{0} berichten verplaatst of gekopieerd naar het andere account."
 
-#: ui/app.slint:907
+#: ui/app.slint:911
 msgid "The other account had that message already."
 msgid_plural "The other account had those {0} messages already."
 msgstr[0] "Het andere account had dat bericht al."
 msgstr[1] "Het andere account had die {0} berichten al."
 
-#: ui/app.slint:908
+#: ui/app.slint:912
 msgid "Could not move or copy one message: {1}"
 msgid_plural "Could not move or copy {0} messages: {1}"
 msgstr[0] "Kon één bericht niet verplaatsen of kopiëren: {1}"
 msgstr[1] "Kon {0} berichten niet verplaatsen of kopiëren: {1}"
 
-#: ui/app.slint:909
+#: ui/app.slint:913
 msgid "Could not update label: {}"
 msgstr "Kon label niet bijwerken: {}"
 
-#: ui/app.slint:910
+#: ui/app.slint:914
 msgid "Could not save label: {}"
 msgstr "Kon label niet opslaan: {}"
 
-#: ui/app.slint:911
+#: ui/app.slint:915
 msgid "Could not delete label: {}"
 msgstr "Kon label niet verwijderen: {}"
 
-#: ui/app.slint:912
+#: ui/app.slint:916
 msgid "Folder created."
 msgstr "Map gemaakt."
 
-#: ui/app.slint:913
+#: ui/app.slint:917
 msgid "Folder renamed."
 msgstr "Map hernoemd."
 
-#: ui/app.slint:914
+#: ui/app.slint:918
 msgid "Folder deleted."
 msgstr "Map verwijderd."
 
-#: ui/app.slint:915
+#: ui/app.slint:919
 msgid "Could not create folder: {}"
 msgstr "Kon map niet maken: {}"
 
-#: ui/app.slint:916
+#: ui/app.slint:920
 msgid "Could not rename folder: {}"
 msgstr "Kon map niet hernoemen: {}"
 
-#: ui/app.slint:917
+#: ui/app.slint:921
 msgid "Could not delete folder: {}"
 msgstr "Kon map niet verwijderen: {}"
 
-#: ui/app.slint:918
+#: ui/app.slint:922
 msgid "Folder hidden. Show it again in Settings → Accounts."
 msgstr "Map verborgen. Toon hem weer in Instellingen → Accounts."
 
-#: ui/app.slint:919
+#: ui/app.slint:923
 msgid "Could not hide folder: {}"
 msgstr "Kon de map niet verbergen: {}"
 
-#: ui/app.slint:920
+#: ui/app.slint:924
 msgid "Label shown."
 msgstr "Label getoond."
 
-#: ui/app.slint:921
+#: ui/app.slint:925
 msgid "Label hidden. It's under More."
 msgstr "Label verborgen. Het staat onder Meer."
 
-#: ui/app.slint:922
+#: ui/app.slint:926
 msgid "Could not show label: {}"
 msgstr "Kon het label niet tonen: {}"
 
-#: ui/app.slint:923
+#: ui/app.slint:927
 msgid "Could not hide label: {}"
 msgstr "Kon het label niet verbergen: {}"
 
-#: ui/app.slint:924
+#: ui/app.slint:928
 msgid "Could not change the folder: {}"
 msgstr "Kon de map niet wijzigen: {}"
 
-#: ui/app.slint:925
+#: ui/app.slint:929
 msgid "Could not close preview: {}"
 msgstr "Kon voorbeeld niet sluiten: {}"
 
-#: ui/app.slint:926
+#: ui/app.slint:930
 msgid "Opened the system print view."
 msgstr "De afdrukweergave van het systeem is geopend."
 
-#: ui/app.slint:927
+#: ui/app.slint:931
 msgid "Could not print message: {}"
 msgstr "Kon bericht niet afdrukken: {}"
 
-#: ui/app.slint:928
+#: ui/app.slint:932
 msgid "Opened the message in your browser."
 msgstr "Bericht geopend in je browser."
 
-#: ui/app.slint:929
+#: ui/app.slint:933
 msgid "Could not open message in browser: {}"
 msgstr "Kon bericht niet in de browser openen: {}"
 
-#: ui/app.slint:930
+#: ui/app.slint:934
 msgid "Connect an account before replying or forwarding."
 msgstr "Koppel een account voordat je antwoordt of doorstuurt."
 
-#: ui/app.slint:931
+#: ui/app.slint:935
 msgid "Choose a message first."
 msgstr "Kies eerst een bericht."
 
-#: ui/app.slint:932
+#: ui/app.slint:936
 msgid "Only drafts can be reopened for editing."
 msgstr "Alleen concepten kunnen opnieuw worden geopend om te bewerken."
 
-#: ui/app.slint:933
+#: ui/app.slint:937
 msgid "Could not open draft: {}"
 msgstr "Kon concept niet openen: {}"
 
-#: ui/app.slint:934
+#: ui/app.slint:938
 msgid "Could not open draft: invalid account identifier"
 msgstr "Kon concept niet openen: ongeldige account-id"
 
-#: ui/app.slint:935
+#: ui/app.slint:939
 msgid "Connected account"
 msgstr "Gekoppeld account"
 
-#: ui/app.slint:936
+#: ui/app.slint:940
 msgid "Could not open composer: {}"
 msgstr "Kon opstelvenster niet openen: {}"
 
-#: ui/app.slint:937
+#: ui/app.slint:941
 msgid "Could not open the conversation's window: {}"
 msgstr "Kon het venster van het gesprek niet openen: {}"
 
-#: ui/app.slint:938
+#: ui/app.slint:942
 msgid "Add an account to send mail."
 msgstr "Voeg een account toe om e-mail te verzenden."
 
-#: ui/app.slint:939 ui/components/sidebar.slint:626
+#: ui/app.slint:943 ui/components/sidebar.slint:626
 #: ui/dialogs/move-dialog.slint:61 ui/views/mail-list-pane.slint:1251
 msgid "On this device"
 msgstr "Op dit apparaat"
 
-#: ui/app.slint:940
+#: ui/app.slint:944
 msgid "Could not open composer: invalid account identifier"
 msgstr "Kon opstelvenster niet openen: ongeldige account-id"
 
 #. Reply and forward quotation headers, written into the draft.
-#: ui/app.slint:946
+#: ui/app.slint:950
 msgid "On {}, {} wrote:"
 msgstr "Op {} schreef {}:"
 
-#: ui/app.slint:947
+#: ui/app.slint:951
 msgid "{} wrote:"
 msgstr "{} schreef:"
 
-#: ui/app.slint:948 ui/components/email-composer.slint:1011
+#: ui/app.slint:952 ui/components/email-composer.slint:1011
 msgid "Forwarded message"
 msgstr "Doorgestuurd bericht"
 
-#: ui/app.slint:949
+#: ui/app.slint:953
 msgid "All profiles"
 msgstr "Alle profielen"
 
-#: ui/app.slint:950
+#: ui/app.slint:954
 msgid "A saved search named “{}” already exists."
 msgstr "Er bestaat al een opgeslagen zoekopdracht met de naam „{}”."
 
-#: ui/app.slint:951
+#: ui/app.slint:955
 msgid "Couldn't save the search: {}"
 msgstr "Kon de zoekopdracht niet opslaan: {}"
 
-#: ui/app.slint:952
+#: ui/app.slint:956
 msgctxt "forwarded message header"
 msgid "From: {}"
 msgstr "Van: {}"
 
-#: ui/app.slint:953
+#: ui/app.slint:957
 msgctxt "forwarded message header"
 msgid "Date: {}"
 msgstr "Datum: {}"
 
-#: ui/app.slint:954
+#: ui/app.slint:958
 msgctxt "forwarded message header"
 msgid "Subject: {}"
 msgstr "Onderwerp: {}"
 
-#: ui/app.slint:955
+#: ui/app.slint:959
 msgctxt "forwarded message header"
 msgid "To: {}"
 msgstr "Aan: {}"
 
-#: ui/app.slint:956
+#: ui/app.slint:960
 msgctxt "forwarded message header"
 msgid "Cc: {}"
 msgstr "Cc: {}"
 
-#: ui/app.slint:957
+#: ui/app.slint:961
 msgid "Attach files to this email"
 msgstr "Bestanden aan deze e-mail toevoegen"
 
-#: ui/app.slint:958
+#: ui/app.slint:962
 msgid "Could not add attachments: {}"
 msgstr "Kon bijlagen niet toevoegen: {}"
 
-#: ui/app.slint:959
+#: ui/app.slint:963
 msgid "Could not show the quoted message: {}"
 msgstr "Kon het geciteerde bericht niet tonen: {}"
 
-#: ui/app.slint:960
+#: ui/app.slint:964
 msgid "Added 1 attachment."
 msgstr "1 bijlage toegevoegd."
 
-#: ui/app.slint:961
+#: ui/app.slint:965
 msgid "Added {} attachments."
 msgstr "{} bijlagen toegevoegd."
 
-#: ui/app.slint:962
+#: ui/app.slint:966
 msgid ""
 "Attachments added: {}. Skipped: {} (duplicate, unreadable, or over the 25 MB "
 "total limit)."
@@ -3284,67 +3290,67 @@ msgstr ""
 "Bijlagen toegevoegd: {}. Overgeslagen: {} (dubbel, onleesbaar of boven de "
 "totale limiet van 25 MB)."
 
-#: ui/app.slint:963
+#: ui/app.slint:967
 msgid "Attachment removed."
 msgstr "Bijlage verwijderd."
 
-#: ui/app.slint:964
+#: ui/app.slint:968
 msgid "Insert images in this email"
 msgstr "Afbeeldingen in deze e-mail invoegen"
 
-#: ui/app.slint:965
+#: ui/app.slint:969
 msgid "Images"
 msgstr "Afbeeldingen"
 
-#: ui/app.slint:966
+#: ui/app.slint:970
 msgid "Could not add images: {}"
 msgstr "Kon afbeeldingen niet toevoegen: {}"
 
-#: ui/app.slint:967
+#: ui/app.slint:971
 msgid "Attaching the message…"
 msgid_plural "Attaching {0} messages…"
 msgstr[0] "Bericht wordt toegevoegd als bijlage…"
 msgstr[1] "{0} berichten worden toegevoegd als bijlage…"
 
-#: ui/app.slint:968
+#: ui/app.slint:972
 msgid "Could not attach a forwarded message: {}"
 msgstr "Kon een doorgestuurd bericht niet als bijlage toevoegen: {}"
 
-#: ui/app.slint:969
+#: ui/app.slint:973
 msgid "{} isn't a PNG, JPEG, GIF or WebP image."
 msgstr "{} is geen PNG-, JPEG-, GIF- of WebP-afbeelding."
 
-#: ui/app.slint:970
+#: ui/app.slint:974
 msgid "Images and attachments can take up to 25 MB in all."
 msgstr "Afbeeldingen en bijlagen mogen samen maximaal 25 MB zijn."
 
-#: ui/app.slint:971
+#: ui/app.slint:975
 msgid "At full size, the photos would take the message over 25 MB."
 msgstr "Op volledige grootte zouden de foto's het bericht boven 25 MB brengen."
 
-#: ui/app.slint:972
+#: ui/app.slint:976
 msgid "Formatting and pictures removed. Undo restores them."
 msgstr "Opmaak en afbeeldingen verwijderd. Ongedaan maken herstelt die."
 
-#: ui/app.slint:973
+#: ui/app.slint:977
 msgid "Give the signature a name."
 msgstr "Geef de handtekening een naam."
 
-#: ui/app.slint:974
+#: ui/app.slint:978
 msgid "A signature can hold pictures, but not attachments."
 msgstr "Een handtekening kan afbeeldingen bevatten, maar geen bijlagen."
 
-#: ui/app.slint:975
+#: ui/app.slint:979
 msgid "Downloading the signature's pictures…"
 msgstr "De afbeeldingen van de handtekening worden gedownload…"
 
-#: ui/app.slint:976
+#: ui/app.slint:980
 msgid "Couldn't download a picture for the signature."
 msgid_plural "Couldn't download {0} pictures for the signature."
 msgstr[0] "Kon één afbeelding voor de handtekening niet downloaden."
 msgstr[1] "Kon {0} afbeeldingen voor de handtekening niet downloaden."
 
-#: ui/app.slint:977
+#: ui/app.slint:981
 msgid ""
 "The signature changed while its pictures were downloading, so nothing was "
 "added."
@@ -3352,169 +3358,169 @@ msgstr ""
 "De handtekening is gewijzigd terwijl de afbeeldingen werden gedownload, dus "
 "er is niets toegevoegd."
 
-#: ui/app.slint:978
+#: ui/app.slint:982
 msgid "Nothing in that HTML shows."
 msgstr "Er wordt niets in die HTML getoond."
 
-#: ui/app.slint:979
+#: ui/app.slint:983
 msgid "Choose the account this message should be sent from."
 msgstr "Kies het account waarmee dit bericht moet worden verzonden."
 
-#: ui/app.slint:980
+#: ui/app.slint:984
 msgid "Choose a verified sender identity for this message."
 msgstr "Kies een geverifieerde afzenderidentiteit voor dit bericht."
 
-#: ui/app.slint:981
+#: ui/app.slint:985
 msgid "Connect an account before saving or sending mail."
 msgstr "Koppel een account voordat je e-mail opslaat of verzendt."
 
-#: ui/app.slint:982
+#: ui/app.slint:986
 msgid "Message queued for delivery (action {})."
 msgstr "Bericht in wachtrij voor verzending (actie {})."
 
-#: ui/app.slint:983
+#: ui/app.slint:987
 msgid "Sending message…"
 msgstr "Bericht wordt verzonden…"
 
-#: ui/app.slint:984
+#: ui/app.slint:988
 msgid "This message has already been sent."
 msgstr "Dit bericht is al verzonden."
 
-#: ui/app.slint:985
+#: ui/app.slint:989
 msgid "Could not take the message back: {}"
 msgstr "Kon het bericht niet terugnemen: {}"
 
-#: ui/app.slint:986
+#: ui/app.slint:990
 msgid "Message sent."
 msgstr "Bericht verzonden."
 
-#: ui/app.slint:987
+#: ui/app.slint:991
 msgid "Message was not sent: {} Your draft is preserved."
 msgstr "Bericht is niet verzonden: {} Je concept is bewaard."
 
-#: ui/app.slint:988
+#: ui/app.slint:992
 msgid "Draft saved locally (#{})."
 msgstr "Concept lokaal opgeslagen (#{})."
 
-#: ui/app.slint:989
+#: ui/app.slint:993
 msgid "Compose failed: {}"
 msgstr "Opstellen mislukt: {}"
 
-#: ui/app.slint:990
+#: ui/app.slint:994
 msgid "Could not open the message in its own window."
 msgstr "Kon het bericht niet in een eigen venster openen."
 
-#: ui/app.slint:991
+#: ui/app.slint:995
 msgid ""
 "Could not open the message in its own window, so it was saved to Drafts."
 msgstr ""
 "Kon het bericht niet in een eigen venster openen, dus het is opgeslagen in "
 "Concepten."
 
-#: ui/app.slint:992
+#: ui/app.slint:996
 msgid "Connect an account before managing email templates."
 msgstr "Koppel een account voordat je e-mailsjablonen beheert."
 
-#: ui/app.slint:993
+#: ui/app.slint:997
 msgid "Could not load email templates: {}"
 msgstr "Kon e-mailsjablonen niet laden: {}"
 
-#: ui/app.slint:994
+#: ui/app.slint:998
 msgid "Enter a template name."
 msgstr "Voer een sjabloonnaam in."
 
-#: ui/app.slint:995
+#: ui/app.slint:999
 msgid "Add a subject or message to the template."
 msgstr "Voeg een onderwerp of bericht toe aan het sjabloon."
 
-#: ui/app.slint:996
+#: ui/app.slint:1000
 msgid "Email template saved."
 msgstr "E-mailsjabloon opgeslagen."
 
-#: ui/app.slint:997
+#: ui/app.slint:1001
 msgid "Could not save email template: {}"
 msgstr "Kon e-mailsjabloon niet opslaan: {}"
 
-#: ui/app.slint:998
+#: ui/app.slint:1002
 msgid "Email template deleted."
 msgstr "E-mailsjabloon verwijderd."
 
-#: ui/app.slint:999
+#: ui/app.slint:1003
 msgid "Could not delete email template: {}"
 msgstr "Kon e-mailsjabloon niet verwijderen: {}"
 
-#: ui/app.slint:1000
+#: ui/app.slint:1004
 msgid "Email template is no longer available."
 msgstr "E-mailsjabloon is niet langer beschikbaar."
 
-#: ui/app.slint:1001
+#: ui/app.slint:1005
 msgid "Email template inserted."
 msgstr "E-mailsjabloon ingevoegd."
 
-#: ui/app.slint:1002 ui/components/composer-actions.slint:1005
+#: ui/app.slint:1006 ui/components/composer-actions.slint:1021
 msgid "Share files by link"
 msgstr "Bestanden delen via link"
 
-#: ui/app.slint:1003
+#: ui/app.slint:1007
 msgid "Connect a storage service in Settings to send files by link."
 msgstr ""
 "Koppel een opslagdienst in Instellingen om bestanden via link te verzenden."
 
-#: ui/app.slint:1004
+#: ui/app.slint:1008
 msgid "{} asks for the password {}. Pass it on another way."
 msgstr "{} vraagt om het wachtwoord {}. Geef dat op een andere manier door."
 
-#: ui/app.slint:1005
+#: ui/app.slint:1009
 msgid "{} couldn't go up: {}"
 msgstr "{} kon niet omhoog: {}"
 
-#: ui/app.slint:1006
+#: ui/app.slint:1010
 msgid "Uploading… {}%"
 msgstr "Uploaden… {}%"
 
-#: ui/app.slint:1007 ui/app.slint:1040
+#: ui/app.slint:1011 ui/app.slint:1044
 msgid "{} · until {}"
 msgstr "{} · tot {}"
 
-#: ui/app.slint:1008
+#: ui/app.slint:1012
 msgid "1 file shared by link"
 msgid_plural "{0} files shared by link"
 msgstr[0] "1 bestand gedeeld via link"
 msgstr[1] "{0} bestanden gedeeld via link"
 
-#: ui/app.slint:1009
+#: ui/app.slint:1013
 msgid "available until {}"
 msgstr "beschikbaar tot {}"
 
-#: ui/app.slint:1010
+#: ui/app.slint:1014
 msgid "password protected"
 msgstr "met wachtwoord beveiligd"
 
-#: ui/app.slint:1011
+#: ui/app.slint:1015
 msgid "Remove {} to send the message."
 msgstr "Verwijder {} om het bericht te verzenden."
 
-#: ui/app.slint:1012
+#: ui/app.slint:1016
 msgid "Files over the 25 MB limit go as links."
 msgstr "Bestanden boven de limiet van 25 MB gaan als link."
 
-#: ui/app.slint:1013
+#: ui/app.slint:1017
 msgid "Large files preference saved."
 msgstr "Voorkeur voor grote bestanden opgeslagen."
 
-#: ui/app.slint:1014
+#: ui/app.slint:1018
 msgid "Could not save the large files preference: {}"
 msgstr "Kon voorkeur voor grote bestanden niet opslaan: {}"
 
-#: ui/app.slint:1015
+#: ui/app.slint:1019
 msgid "Fill in {} before sending."
 msgstr "Vul {} in voordat je verzendt."
 
-#: ui/app.slint:1016
+#: ui/app.slint:1020
 msgid "Fill in {} or send again."
 msgstr "Vul {} in of verzend opnieuw."
 
-#: ui/app.slint:1017
+#: ui/app.slint:1021
 msgctxt ""
 "Comma-separated words that suggest a message has a file attached. Keep the "
 "English ones out: they always count."
@@ -3527,46 +3533,46 @@ msgstr ""
 "sollicitatiebrief, begeleidende "
 "brief, .pdf, .doc, .docx, .xls, .xlsx, .ppt, .pptx, .odt, .ods, .odp, .rtf, .zip"
 
-#: ui/app.slint:1018
+#: ui/app.slint:1022
 msgid "Email template inserted, but its usage could not be saved: {}"
 msgstr ""
 "E-mailsjabloon ingevoegd, maar het gebruik ervan kon niet worden opgeslagen: "
 "{}"
 
-#: ui/app.slint:1019
+#: ui/app.slint:1023
 msgid "Choose a supported account type and connection security."
 msgstr "Kies een ondersteund accounttype en verbindingsbeveiliging."
 
-#: ui/app.slint:1020
+#: ui/app.slint:1024
 msgid "IMAP port must be between 1 and 65535."
 msgstr "IMAP-poort moet tussen 1 en 65535 liggen."
 
-#: ui/app.slint:1021
+#: ui/app.slint:1025
 msgid "POP3 port must be between 1 and 65535."
 msgstr "POP3-poort moet tussen 1 en 65535 liggen."
 
-#: ui/app.slint:1022
+#: ui/app.slint:1026
 msgid "SMTP port must be between 1 and 65535."
 msgstr "SMTP-poort moet tussen 1 en 65535 liggen."
 
-#: ui/app.slint:1023
+#: ui/app.slint:1027
 msgid "Local mail data is unavailable. Retry startup."
 msgstr ""
 "Lokale e-mailgegevens zijn niet beschikbaar. Probeer het opstarten opnieuw."
 
-#: ui/app.slint:1024
+#: ui/app.slint:1028
 msgid "Discovering JMAP and checking capabilities…"
 msgstr "JMAP wordt gedetecteerd en mogelijkheden worden gecontroleerd…"
 
-#: ui/app.slint:1025
+#: ui/app.slint:1029
 msgid "Certificate imported. Connect to verify the server."
 msgstr "Certificaat geïmporteerd. Maak verbinding om de server te controleren."
 
-#: ui/app.slint:1026
+#: ui/app.slint:1030
 msgid "Could not load account preferences: {}"
 msgstr "Kon accountvoorkeuren niet laden: {}"
 
-#: ui/app.slint:1027
+#: ui/app.slint:1031
 msgid ""
 "Your edited signature was preserved. Choose No signature to keep it as "
 "message text before inserting another."
@@ -3574,27 +3580,27 @@ msgstr ""
 "Je bewerkte handtekening is bewaard. Kies Geen handtekening om deze als "
 "berichttekst te behouden voordat je een andere invoegt."
 
-#: ui/app.slint:1028
+#: ui/app.slint:1032
 msgid "Certificate import failed: {}"
 msgstr "Certificaatimport mislukt: {}"
 
-#: ui/app.slint:1029
+#: ui/app.slint:1033
 msgid "Testing IMAP and SMTP connections…"
 msgstr "IMAP- en SMTP-verbindingen worden getest…"
 
-#: ui/app.slint:1030
+#: ui/app.slint:1034
 msgid "Testing POP3 and SMTP connections…"
 msgstr "POP3- en SMTP-verbindingen worden getest…"
 
-#: ui/app.slint:1031
+#: ui/app.slint:1035
 msgid "Testing the IMAP connection…"
 msgstr "De IMAP-verbinding wordt getest…"
 
-#: ui/app.slint:1032
+#: ui/app.slint:1036
 msgid "Testing the POP3 connection…"
 msgstr "De POP3-verbinding wordt getest…"
 
-#: ui/app.slint:1037
+#: ui/app.slint:1041
 msgid ""
 "Another browser authorization is already in progress; finish it or choose "
 "Cancel."
@@ -3602,17 +3608,17 @@ msgstr ""
 "Er wordt al een browserautorisatie uitgevoerd; maak deze af of kies "
 "Annuleren."
 
-#: ui/app.slint:1038
+#: ui/app.slint:1042
 msgid "{n} account"
 msgid_plural "{n} accounts"
 msgstr[0] "{n} account"
 msgstr[1] "{n} accounts"
 
-#: ui/app.slint:1039
+#: ui/app.slint:1043
 msgid "{} · from {}"
 msgstr "{} · vanaf {}"
 
-#: ui/app.slint:1041
+#: ui/app.slint:1045
 msgid ""
 "POP3 accounts can't have automatic replies from Flectar Mail. Your "
 "provider's webmail may offer them."
@@ -3620,14 +3626,14 @@ msgstr ""
 "POP3-accounts kunnen geen automatische antwoorden van Flectar Mail hebben. "
 "De webmail van je provider biedt ze mogelijk wel."
 
-#: ui/app.slint:1042
+#: ui/app.slint:1046
 msgid ""
 "Flectar Mail can't set a shared mailbox's automatic replies. In Outlook on "
 "the web, open the mailbox with Open another mailbox, then set them in its "
 "settings."
 msgstr ""
 
-#: ui/app.slint:1043
+#: ui/app.slint:1047
 msgid ""
 "Flectar Mail can't set this account's automatic replies yet. Your provider's "
 "webmail can."
@@ -3635,7 +3641,7 @@ msgstr ""
 "Flectar Mail kan de automatische antwoorden van dit account nog niet "
 "instellen. De webmail van je provider kan dat wel."
 
-#: ui/app.slint:1044
+#: ui/app.slint:1048
 msgid ""
 "Gmail answers each sender once, and again after four days. Mailing lists and "
 "spam get no reply."
@@ -3643,18 +3649,18 @@ msgstr ""
 "Gmail antwoordt elke afzender één keer, en na vier dagen opnieuw. "
 "Mailinglijsten en spam krijgen geen antwoord."
 
-#: ui/app.slint:1045
+#: ui/app.slint:1049
 msgid "Outlook answers each sender once while replies are on."
 msgstr "Outlook antwoordt elke afzender één keer terwijl antwoorden aan staan."
 
-#: ui/app.slint:1046
+#: ui/app.slint:1050
 msgid ""
 "Your server answers each sender once every few days, and never mailing lists."
 msgstr ""
 "Je server antwoordt elke afzender eenmaal per paar dagen, en nooit "
 "mailinglijsten."
 
-#: ui/app.slint:1047
+#: ui/app.slint:1051
 msgid ""
 "Your server answers each sender once, and again after four days. Mailing "
 "lists and spam get no reply."
@@ -3662,7 +3668,7 @@ msgstr ""
 "Je server antwoordt elke afzender één keer, en na vier dagen opnieuw. "
 "Mailinglijsten en spam krijgen geen antwoord."
 
-#: ui/app.slint:1048
+#: ui/app.slint:1052
 msgid ""
 "Flectar Mail found no way to set automatic replies on this account's server. "
 "Your provider's webmail may offer them."
@@ -3670,209 +3676,209 @@ msgstr ""
 "Flectar Mail vond geen manier om automatische antwoorden in te stellen op de "
 "server van dit account. De webmail van je provider biedt ze mogelijk wel."
 
-#: ui/app.slint:1049
+#: ui/app.slint:1053
 msgid "Checking whether this account's server can send automatic replies…"
 msgstr ""
 "Er wordt gecontroleerd of de server van dit account automatische antwoorden "
 "kan verzenden…"
 
-#: ui/app.slint:1050
+#: ui/app.slint:1054
 msgid "Couldn't check this account's server: {}"
 msgstr "Kon de server van dit account niet controleren: {}"
 
-#: ui/app.slint:1051
+#: ui/app.slint:1055
 msgid "Outlook needs a last day with a first day."
 msgstr "Outlook heeft een laatste dag nodig naast een eerste dag."
 
-#: ui/app.slint:1052
+#: ui/app.slint:1056
 msgid "Senders who aren't in your contacts get no reply."
 msgstr "Afzenders die niet in je contacten staan, krijgen geen antwoord."
 
-#: ui/app.slint:1053
+#: ui/app.slint:1057
 msgid ""
 "Senders outside your organization who aren't in your contacts get no reply."
 msgstr ""
 "Afzenders buiten je organisatie die niet in je contacten staan, krijgen geen "
 "antwoord."
 
-#: ui/app.slint:1054
+#: ui/app.slint:1058
 msgid "Write the first day as YYYY-MM-DD."
 msgstr "Schrijf de eerste dag als YYYY-MM-DD."
 
-#: ui/app.slint:1055
+#: ui/app.slint:1059
 msgid "Write the last day as YYYY-MM-DD."
 msgstr "Schrijf de laatste dag als YYYY-MM-DD."
 
-#: ui/app.slint:1056
+#: ui/app.slint:1060
 msgid "The last day comes before the first."
 msgstr "De laatste dag valt vóór de eerste."
 
-#: ui/app.slint:1057
+#: ui/app.slint:1061
 msgid "Write the message to send."
 msgstr "Schrijf het te verzenden bericht."
 
-#: ui/app.slint:1058
+#: ui/app.slint:1062
 msgid "Allow Flectar Mail to change Gmail settings in your browser."
 msgstr "Sta Flectar Mail toe Gmail-instellingen te wijzigen in je browser."
 
-#: ui/app.slint:1059 ui/network.slint:207
+#: ui/app.slint:1063 ui/network.slint:207
 msgid "Saved."
 msgstr "Opgeslagen."
 
-#: ui/app.slint:1060
+#: ui/app.slint:1064
 msgid "Could not save automatic replies: {}"
 msgstr "Kon automatische antwoorden niet opslaan: {}"
 
-#: ui/app.slint:1061 ui/dialogs/settings-dialog.slint:3186
+#: ui/app.slint:1065 ui/dialogs/settings-dialog.slint:3186
 #: ui/dialogs/settings-dialog.slint:3229 ui/views/onboarding-view.slint:191
 msgid "Add app keys in Sign-in settings to enable this provider."
 msgstr ""
 "Voeg app-sleutels toe in de aanmeldinstellingen om deze provider in te "
 "schakelen."
 
-#: ui/app.slint:1062
+#: ui/app.slint:1066
 msgid ""
 "Gmail can’t sign in with Google in this copy of the app. Add it with a "
 "Google app password instead."
 msgstr ""
 
-#: ui/app.slint:1063
+#: ui/app.slint:1067
 msgid "Choose Gmail or Outlook OAuth."
 msgstr "Kies Gmail- of Outlook-OAuth."
 
-#: ui/app.slint:1064
+#: ui/app.slint:1068
 msgid "Complete sign-in in your browser, or choose Cancel here."
 msgstr "Voltooi de aanmelding in je browser, of kies hier Annuleren."
 
-#: ui/app.slint:1065
+#: ui/app.slint:1069
 msgid "Cancelling browser sign-in…"
 msgstr "Aanmelding in browser wordt geannuleerd…"
 
-#: ui/app.slint:1066
+#: ui/app.slint:1070
 msgid "Finishing browser sign-in…"
 msgstr "Aanmelding in browser wordt afgerond…"
 
-#: ui/app.slint:1067
+#: ui/app.slint:1071
 msgid "Could not use that browser address: {}"
 msgstr "Kon dat browseradres niet gebruiken: {}"
 
-#: ui/app.slint:1068
+#: ui/app.slint:1072
 msgid "Calendar core is unavailable."
 msgstr "Agendakern is niet beschikbaar."
 
-#: ui/app.slint:1069
+#: ui/app.slint:1073
 msgid "Account no longer exists."
 msgstr "Account bestaat niet langer."
 
-#: ui/app.slint:1070
+#: ui/app.slint:1074
 msgid "Authorize calendar access in your browser."
 msgstr "Geef in je browser toegang tot de agenda."
 
-#: ui/app.slint:1071
+#: ui/app.slint:1075
 msgid "OAuth app keys saved."
 msgstr "OAuth-app-sleutels opgeslagen."
 
-#: ui/app.slint:1072
+#: ui/app.slint:1076
 msgid "{} OAuth settings saved."
 msgstr "{} OAuth-instellingen opgeslagen."
 
-#: ui/app.slint:1073
+#: ui/app.slint:1077
 msgid "OAuth settings failed: {}"
 msgstr "OAuth-instellingen mislukt: {}"
 
-#: ui/app.slint:1074
+#: ui/app.slint:1078
 msgid "Mail refresh failed: {}"
 msgstr "Vernieuwen van e-mail mislukt: {}"
 
-#: ui/app.slint:1075
+#: ui/app.slint:1079
 msgid "Mail filter failed: {}"
 msgstr "E-mailfilter mislukt: {}"
 
-#: ui/app.slint:1076
+#: ui/app.slint:1080
 msgid "Mail pagination failed: {}"
 msgstr "Paginering van e-mail mislukt: {}"
 
-#: ui/app.slint:1077
+#: ui/app.slint:1081
 msgid "Could not mark message as read: {}"
 msgstr "Kon bericht niet als gelezen markeren: {}"
 
-#: ui/app.slint:1078 ui/views/mail-reading-pane.slint:425
-#: ui/views/mail-reading-pane.slint:2009
+#: ui/app.slint:1082 ui/views/mail-reading-pane.slint:429
+#: ui/views/mail-reading-pane.slint:2069
 msgid "Loading message…"
 msgstr "Bericht wordt geladen…"
 
-#: ui/app.slint:1172 ui/components/workspace-navigation.slint:754
+#: ui/app.slint:1176 ui/components/workspace-navigation.slint:754
 #: ui/tray.slint:23 ui/tray.slint:24 ui/tray.slint:26
 #: ui/views/onboarding-view.slint:157
 msgid "Flectar Mail"
 msgstr "Flectar Mail"
 
-#: ui/app.slint:2050 ui/app.slint:2063
+#: ui/app.slint:2055 ui/app.slint:2068
 msgid "Global Labels (local only)"
 msgstr "Globale labels (alleen lokaal)"
 
-#: ui/app.slint:3080
+#: ui/app.slint:3087
 msgid "Drop to start a new message"
 msgstr "Sleep hierheen om een nieuw bericht te starten"
 
-#: ui/app.slint:3088 ui/components/email-composer.slint:1363
+#: ui/app.slint:3095 ui/components/email-composer.slint:1363
 msgid "Pictures go in the text, and other files are attached."
 msgstr ""
 "Afbeeldingen gaan in de tekst en andere bestanden worden als bijlage "
 "toegevoegd."
 
-#: ui/app.slint:3154
+#: ui/app.slint:3161
 msgid "Empty Trash?"
 msgstr "Prullenbak leegmaken?"
 
-#: ui/app.slint:3154 ui/reader-window.slint:157 ui/views/files-view.slint:811
+#: ui/app.slint:3161 ui/reader-window.slint:159 ui/views/files-view.slint:811
 msgid "Delete permanently?"
 msgstr "Definitief verwijderen?"
 
-#: ui/app.slint:3158
+#: ui/app.slint:3165
 msgid ""
 "Permanently delete all messages in Trash across every connected account?"
 msgstr ""
 "Alle berichten in de Prullenbak definitief verwijderen voor alle gekoppelde "
 "accounts?"
 
-#: ui/app.slint:3159
+#: ui/app.slint:3166
 msgid "Permanently delete all messages in this account’s Trash?"
 msgstr ""
 "Alle berichten in de Prullenbak van dit account definitief verwijderen?"
 
-#: ui/app.slint:3161
+#: ui/app.slint:3168
 msgid "Permanently delete the selected conversations from Trash?"
 msgstr "De geselecteerde gesprekken definitief uit de Prullenbak verwijderen?"
 
-#: ui/app.slint:3162 ui/reader-window.slint:158
+#: ui/app.slint:3169 ui/reader-window.slint:160
 msgid "Permanently delete this conversation from Trash?"
 msgstr "Dit gesprek definitief uit de Prullenbak verwijderen?"
 
-#: ui/app.slint:3163 ui/app.slint:3215 ui/components/calendar.slint:1401
-#: ui/reader-window.slint:159
+#: ui/app.slint:3170 ui/app.slint:3222 ui/components/calendar.slint:1401
+#: ui/reader-window.slint:161
 msgid "This action cannot be undone."
 msgstr "Deze actie kan niet ongedaan worden gemaakt."
 
-#: ui/app.slint:3164 ui/dialogs/settings-dialog.slint:2988
+#: ui/app.slint:3171 ui/dialogs/settings-dialog.slint:2988
 msgid "Empty Trash"
 msgstr "Prullenbak leegmaken"
 
-#: ui/app.slint:3164 ui/reader-window.slint:160 ui/views/files-view.slint:893
+#: ui/app.slint:3171 ui/reader-window.slint:162 ui/views/files-view.slint:893
 msgid "Delete permanently"
 msgstr "Definitief verwijderen"
 
-#: ui/app.slint:3186
+#: ui/app.slint:3193
 msgid "Move to Trash?"
 msgstr "Naar de prullenbak verplaatsen?"
 
-#: ui/app.slint:3189
+#: ui/app.slint:3196
 msgid "This message is scheduled to send. Moving it to Trash cancels the send."
 msgstr ""
 "Dit bericht staat gepland om te verzenden. Naar de prullenbak verplaatsen "
 "annuleert het verzenden."
 
-#: ui/app.slint:3191
+#: ui/app.slint:3198
 msgid ""
 "This conversation has a scheduled message. Moving it to Trash cancels the "
 "send."
@@ -3886,7 +3892,7 @@ msgstr[1] ""
 "Dit gesprek heeft {n} geplande berichten. Naar de prullenbak verplaatsen "
 "annuleert het verzenden ervan."
 
-#: ui/app.slint:3192
+#: ui/app.slint:3199
 msgid ""
 "The selected mail has a scheduled message. Moving it to Trash cancels the "
 "send."
@@ -3900,7 +3906,7 @@ msgstr[1] ""
 "De geselecteerde e-mail bevat {n} geplande berichten. Naar de prullenbak "
 "verplaatsen annuleert het verzenden ervan."
 
-#: ui/app.slint:3193
+#: ui/app.slint:3200
 msgid "Undo brings the mail back, but the send stays cancelled."
 msgid_plural "Undo brings the mail back, but the sends stay cancelled."
 msgstr[0] ""
@@ -3908,33 +3914,33 @@ msgstr[0] ""
 msgstr[1] ""
 "Ongedaan maken haalt de e-mail terug, maar het verzenden blijft geannuleerd."
 
-#: ui/app.slint:3194
+#: ui/app.slint:3201
 msgid "Move to Trash"
 msgstr "Naar de prullenbak verplaatsen"
 
-#: ui/app.slint:3212
+#: ui/app.slint:3219
 msgid "Mark all as read?"
 msgstr "Alles markeren als gelezen?"
 
-#: ui/app.slint:3214
+#: ui/app.slint:3221
 msgid "All unread messages in {} will be marked as read."
 msgstr "Alle ongelezen berichten in {} worden gemarkeerd als gelezen."
 
-#: ui/app.slint:3216
+#: ui/app.slint:3223
 msgid "Mark all as read"
 msgstr "Alles markeren als gelezen"
 
-#: ui/app.slint:3234
+#: ui/app.slint:3241
 msgid "Run this rule on the Inbox?"
 msgstr "Deze regel op het Postvak IN uitvoeren?"
 
-#: ui/app.slint:3236
+#: ui/app.slint:3243
 msgid "It matches one message there now."
 msgid_plural "It matches {n} messages there now."
 msgstr[0] "Die komt nu met één bericht daar overeen."
 msgstr[1] "Die komt nu met {n} berichten daar overeen."
 
-#: ui/app.slint:3238
+#: ui/app.slint:3245
 msgid "One more can only be checked once its body is downloaded."
 msgid_plural "{n} more can only be checked once their bodies are downloaded."
 msgstr[0] ""
@@ -3942,23 +3948,23 @@ msgstr[0] ""
 msgstr[1] ""
 "Nog {n} kunnen pas worden gecontroleerd als hun berichttekst is gedownload."
 
-#: ui/app.slint:3239
+#: ui/app.slint:3246
 msgid "Undo takes it back."
 msgstr "Ongedaan maken neemt het terug."
 
-#: ui/app.slint:3240
+#: ui/app.slint:3247
 msgid "Run rule"
 msgstr "Regel uitvoeren"
 
-#: ui/app.slint:3259
+#: ui/app.slint:3266
 msgid "Replace changes made elsewhere?"
 msgstr "Wijzigingen die elders zijn gemaakt vervangen?"
 
-#: ui/app.slint:3260
+#: ui/app.slint:3267
 msgid "Run replies before your filters?"
 msgstr "Antwoorden vóór je filters uitvoeren?"
 
-#: ui/app.slint:3263
+#: ui/app.slint:3270
 msgid ""
 "The automatic replies script Flectar Mail keeps on your server was changed "
 "outside Flectar Mail."
@@ -3966,7 +3972,7 @@ msgstr ""
 "Het script voor automatische antwoorden dat Flectar Mail op je server "
 "bewaart, is buiten Flectar Mail gewijzigd."
 
-#: ui/app.slint:3264
+#: ui/app.slint:3271
 msgid ""
 "Your server runs this filter script of yours. Flectar Mail would run the "
 "automatic replies first, then your script, unchanged."
@@ -3974,43 +3980,43 @@ msgstr ""
 "Je server voert dit filterscript van jou uit. Flectar Mail voert eerst de "
 "automatische antwoorden uit, daarna je script, ongewijzigd."
 
-#: ui/app.slint:3266
+#: ui/app.slint:3273
 msgid "Saving replaces those changes with what you set here."
 msgstr "Opslaan vervangt die wijzigingen door wat je hier instelt."
 
-#: ui/app.slint:3267
+#: ui/app.slint:3274
 msgid "Your filters keep running, also once replies are off."
 msgstr "Je filters blijven draaien, ook als antwoorden uit staan."
 
-#: ui/app.slint:3268
+#: ui/app.slint:3275
 msgid "Replace changes"
 msgstr "Wijzigingen vervangen"
 
-#: ui/app.slint:3268
+#: ui/app.slint:3275
 msgid "Run both"
 msgstr "Beide uitvoeren"
 
-#: ui/app.slint:3506
+#: ui/app.slint:3513
 msgid "Mailbox startup failed"
 msgstr "Opstarten van postbus mislukt"
 
-#: ui/app.slint:3512
+#: ui/app.slint:3519
 msgid "Flectar Mail could not open local storage"
 msgstr "Flectar Mail kon de lokale opslag niet openen"
 
-#: ui/app.slint:3525
+#: ui/app.slint:3532
 msgid "Diagnostic ID: {}"
 msgstr "Diagnostische id: {}"
 
-#: ui/app.slint:3528
+#: ui/app.slint:3535
 msgid "Diagnostic ID {}"
 msgstr "Diagnostische id {}"
 
-#: ui/app.slint:3533
+#: ui/app.slint:3540
 msgid "Retry"
 msgstr "Opnieuw"
 
-#: ui/app.slint:3541 ui/components/copyable-diagnostic.slint:43
+#: ui/app.slint:3548 ui/components/copyable-diagnostic.slint:43
 msgid "Copy diagnostics"
 msgstr "Diagnostische gegevens kopiëren"
 
@@ -4106,7 +4112,7 @@ msgid "Add CalDAV calendar"
 msgstr "CalDAV-agenda toevoegen"
 
 #: ui/components/account-mail-preferences.slint:276
-#: ui/views/mail-reading-pane.slint:352
+#: ui/views/mail-reading-pane.slint:356
 msgid "Cc"
 msgstr "Cc"
 
@@ -4313,7 +4319,7 @@ msgstr "Afzenderadres toevoegen"
 #: ui/dialogs/settings-dialog.slint:5362 ui/dialogs/settings-dialog.slint:5695
 #: ui/link-services.slint:132 ui/network.slint:434
 #: ui/shared-mailboxes.slint:163 ui/views/files-view.slint:697
-#: ui/views/mail-reading-pane.slint:2953
+#: ui/views/mail-reading-pane.slint:3011
 msgid "Cancel"
 msgstr "Annuleren"
 
@@ -4825,7 +4831,7 @@ msgid "Setup for the chosen app"
 msgstr "Instellingen voor de gekozen app"
 
 #: ui/components/agent-access-page.slint:277 ui/device-sync.slint:1225
-#: ui/views/mail-reading-pane.slint:2299
+#: ui/views/mail-reading-pane.slint:2357
 msgid "Copy"
 msgstr "Kopiëren"
 
@@ -4964,9 +4970,459 @@ msgid "Reset filters"
 msgstr "Filters herstellen"
 
 #: ui/components/calendar-agenda.slint:343 ui/components/calendar.slint:182
-#: ui/dialogs/calendar-event-dialog.slint:243
+#: ui/dialogs/calendar-event-dialog.slint:288
 msgid "New event"
 msgstr "Nieuwe afspraak"
+
+#: ui/components/calendar-description.slint:160
+#, fuzzy
+#| msgid "Add action"
+msgid "Add a description"
+msgstr "Actie toevoegen"
+
+#: ui/components/calendar-description.slint:179
+#, fuzzy
+#| msgid "Event details"
+msgid "Event description"
+msgstr "Afspraakdetails"
+
+#: ui/components/calendar-editor-extras.slint:59
+#, fuzzy
+#| msgid "Choose a profile for {}"
+msgid "Choose a repeat interval from 1 to 10000."
+msgstr "Kies een profiel voor {}"
+
+#: ui/components/calendar-editor-extras.slint:60
+msgid "Choose a number of events from 1 to 10000."
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:61
+#, fuzzy
+#| msgid "Choose a reminder after the time the message goes out."
+msgid "Choose a valid last repeat date on or after the start date."
+msgstr ""
+"Kies een herinnering na het tijdstip waarop het bericht verstuurt wordt."
+
+#: ui/components/calendar-editor-extras.slint:62
+#, fuzzy
+#| msgid "Close calendar details"
+msgid "Choose at least one weekday."
+msgstr "Agenda-details sluiten"
+
+#: ui/components/calendar-editor-extras.slint:63
+#, fuzzy
+#| msgid "Choose a reminder after the time the message goes out."
+msgid "Choose a repeating pattern that includes the start date."
+msgstr ""
+"Kies een herinnering na het tijdstip waarop het bericht verstuurt wordt."
+
+#: ui/components/calendar-editor-extras.slint:64
+msgid "Choose a day from 1 to 31, or a weekday of the month."
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:65
+msgid "Enter a whole number from zero to four weeks before the event."
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:66
+msgid ""
+"This calendar supports fewer reminders. Remove the extra reminders before "
+"saving."
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:67
+msgid "The formatted description is too large. Shorten it before saving."
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:68
+msgid ""
+"The calendar's rich formatting could not be matched to its description. The "
+"description text is kept."
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:69
+msgid "Use up to 32 categories, each no longer than 256 bytes."
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:70
+msgid "Use a supported DAILY, WEEKLY, MONTHLY or YEARLY recurrence rule."
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:71
+msgid ""
+"Outlook supports up to 999 events, monthly dates up to 28, and first through "
+"fourth or last weekday patterns. Choose a supported pattern."
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:72
+msgid ""
+"The local time zone is unavailable. Configure an IANA time zone before "
+"creating a timed repeating event."
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:73
+msgid ""
+"This series has events with their own clock times or durations. Keep its "
+"current timed or all-day mode to preserve them."
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:106
+msgid "REPEAT"
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:109
+msgid "Does not repeat"
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:109
+msgid "Daily"
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:109
+#, fuzzy
+#| msgid "Week"
+msgid "Weekly"
+msgstr "Week"
+
+#: ui/components/calendar-editor-extras.slint:109
+msgid "Every weekday"
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:109
+#, fuzzy
+#| msgid "Every 5 minutes"
+msgid "Every two weeks"
+msgstr "Elke 5 minuten"
+
+#: ui/components/calendar-editor-extras.slint:109 ui/device-sync.slint:349
+msgid "Monthly"
+msgstr "Maandelijks"
+
+#: ui/components/calendar-editor-extras.slint:109 ui/device-sync.slint:354
+msgid "Yearly"
+msgstr "Jaarlijks"
+
+#: ui/components/calendar-editor-extras.slint:110
+msgid "Custom recurrence rule"
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:114
+#, fuzzy
+#| msgid "Repeats"
+msgid "Repeat"
+msgstr "Herhaalt"
+
+#: ui/components/calendar-editor-extras.slint:121
+msgid ""
+"This series has separately changed events. Its existing repeating pattern is "
+"preserved."
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:126
+#, fuzzy
+#| msgid "Repeats"
+msgid "Repeat every"
+msgstr "Herhaalt"
+
+#: ui/components/calendar-editor-extras.slint:129
+msgid "Repeat interval"
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:134
+#, fuzzy
+#| msgid "7 days"
+msgid "days"
+msgstr "7 dagen"
+
+#: ui/components/calendar-editor-extras.slint:135
+#, fuzzy
+#| msgid "3 months"
+msgid "months"
+msgstr "3 maanden"
+
+#: ui/components/calendar-editor-extras.slint:136
+#, fuzzy
+#| msgid "/ year"
+msgid "years"
+msgstr "/ jaar"
+
+#: ui/components/calendar-editor-extras.slint:136
+msgid "weeks"
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:141
+msgid "Repeats every two weeks on the selected days."
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:146
+#, fuzzy
+#| msgid "In a week"
+msgid "On weekdays"
+msgstr "Over een week"
+
+#: ui/components/calendar-editor-extras.slint:162
+#, fuzzy
+#| msgid "any of these conditions"
+msgid "Day of the month"
+msgstr "één van deze voorwaarden"
+
+#: ui/components/calendar-editor-extras.slint:162
+#, fuzzy
+#| msgid "any of these conditions"
+msgid "Weekday of the month"
+msgstr "één van deze voorwaarden"
+
+#: ui/components/calendar-editor-extras.slint:166
+#, fuzzy
+#| msgctxt "rule comparison"
+#| msgid "doesn't match pattern"
+msgid "Monthly repeat pattern"
+msgstr "komt niet overeen met patroon"
+
+#: ui/components/calendar-editor-extras.slint:171
+msgid "Day from 1 to 31"
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:178
+#, fuzzy
+#| msgid "First day"
+msgctxt "monthly weekday ordinal"
+msgid "First"
+msgstr "Eerste dag"
+
+#: ui/components/calendar-editor-extras.slint:178
+#, fuzzy
+#| msgid "5 seconds"
+msgctxt "monthly weekday ordinal"
+msgid "Second"
+msgstr "5 seconden"
+
+#: ui/components/calendar-editor-extras.slint:178
+msgctxt "monthly weekday ordinal"
+msgid "Third"
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:178
+msgctxt "monthly weekday ordinal"
+msgid "Fourth"
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:178
+msgctxt "monthly weekday ordinal"
+msgid "Fifth"
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:178
+#, fuzzy
+#| msgid "Last day"
+msgctxt "monthly weekday ordinal"
+msgid "Last"
+msgstr "Laatste dag"
+
+#: ui/components/calendar-editor-extras.slint:178
+#, fuzzy
+#| msgid "5 seconds"
+msgctxt "monthly weekday ordinal"
+msgid "Second last"
+msgstr "5 seconden"
+
+#: ui/components/calendar-editor-extras.slint:178
+msgctxt "monthly weekday ordinal"
+msgid "Third last"
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:178
+#, fuzzy
+#| msgid "Your last name"
+msgctxt "monthly weekday ordinal"
+msgid "Fourth last"
+msgstr "Je achternaam"
+
+#: ui/components/calendar-editor-extras.slint:178
+msgctxt "monthly weekday ordinal"
+msgid "Fifth last"
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:182
+msgid "Week of the month"
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:190
+#, fuzzy
+#| msgid "Monthly"
+msgid "Monthly weekday"
+msgstr "Maandelijks"
+
+#: ui/components/calendar-editor-extras.slint:199
+#, fuzzy
+#| msgid "Run rule"
+msgid "Recurrence rule"
+msgstr "Regel uitvoeren"
+
+#: ui/components/calendar-editor-extras.slint:203
+msgid ""
+"This pattern cannot be shown with the repeat controls. Its original rule is "
+"kept unless you change it."
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:210
+#, fuzzy
+#| msgid "Never send"
+msgid "Never ends"
+msgstr "Nooit verzenden"
+
+#: ui/components/calendar-editor-extras.slint:210
+#, fuzzy
+#| msgid "At the time of the event"
+msgid "After a number of events"
+msgstr "Op het tijdstip van de afspraak"
+
+#: ui/components/calendar-editor-extras.slint:210
+#, fuzzy
+#| msgid "Until downloaded"
+msgid "Until a date"
+msgstr "Tot het is gedownload"
+
+#: ui/components/calendar-editor-extras.slint:214
+#, fuzzy
+#| msgid "Repeats"
+msgid "Repeat ends"
+msgstr "Herhaalt"
+
+#: ui/components/calendar-editor-extras.slint:218
+#, fuzzy
+#| msgid "New event"
+msgid "Number of events"
+msgstr "Nieuwe afspraak"
+
+#: ui/components/calendar-editor-extras.slint:231
+#, fuzzy
+#| msgid "Smart category"
+msgid "Last repeat date"
+msgstr "Slimme categorie"
+
+#: ui/components/calendar-editor-extras.slint:232
+#, fuzzy
+#| msgid "Choose profile"
+msgid "Choose last repeat date"
+msgstr "Profiel kiezen"
+
+#: ui/components/calendar-editor-extras.slint:241
+msgid ""
+"New repeating events follow the local clock, including daylight-saving "
+"changes."
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:275
+msgid "CATEGORIES"
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:278
+msgid "Categories"
+msgstr "Categorieën"
+
+#: ui/components/calendar-editor-extras.slint:279
+msgid "Work; Personal"
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:285
+#, fuzzy
+#| msgid "Show in category"
+msgid "Add an existing category"
+msgstr "In categorie tonen"
+
+#: ui/components/calendar-editor-extras.slint:287
+#, fuzzy
+#| msgid "Show in category"
+msgid "Choose an existing category"
+msgstr "In categorie tonen"
+
+#: ui/components/calendar-editor-extras.slint:291
+msgid "Separate categories with semicolons."
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:296
+msgid "REMINDERS"
+msgstr "HERINNERINGEN"
+
+#: ui/components/calendar-editor-extras.slint:297
+#, fuzzy
+#| msgid "Add reminder"
+msgid "No reminders"
+msgstr "Herinnering toevoegen"
+
+#: ui/components/calendar-editor-extras.slint:304
+msgid "Reminder"
+msgstr "Herinnering"
+
+#: ui/components/calendar-editor-extras.slint:311
+msgid "Remove reminder"
+msgstr "Herinnering verwijderen"
+
+#: ui/components/calendar-editor-extras.slint:315
+#, fuzzy
+#| msgid "Reminder sound"
+msgid "Reminder amount"
+msgstr "Herinneringsgeluid"
+
+#: ui/components/calendar-editor-extras.slint:320
+#, fuzzy
+#| msgid "Reminder sound"
+msgid "Custom reminder amount"
+msgstr "Herinneringsgeluid"
+
+#: ui/components/calendar-editor-extras.slint:321
+#, fuzzy
+#| msgid "Delete event"
+msgid "Before the event"
+msgstr "Afspraak verwijderen"
+
+#: ui/components/calendar-editor-extras.slint:327
+#, fuzzy
+#| msgid "2 minutes"
+msgctxt "reminder amount unit"
+msgid "Minutes"
+msgstr "2 minuten"
+
+#: ui/components/calendar-editor-extras.slint:327
+msgctxt "reminder amount unit"
+msgid "Hours"
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:327
+msgctxt "reminder amount unit"
+msgid "Days"
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:327
+#, fuzzy
+#| msgid "Week"
+msgctxt "reminder amount unit"
+msgid "Weeks"
+msgstr "Week"
+
+#: ui/components/calendar-editor-extras.slint:331
+#, fuzzy
+#| msgid "Reminder sound"
+msgid "Reminder unit"
+msgstr "Herinneringsgeluid"
+
+#: ui/components/calendar-editor-extras.slint:335
+msgid "Add reminder"
+msgstr "Herinnering toevoegen"
+
+#: ui/components/calendar-editor-extras.slint:341
+msgid ""
+"Other alarms from the calendar are kept unless you change the reminders."
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:347
+msgid "For a repeating event, reminder choices apply to the series."
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:351
+msgid "DESCRIPTION"
+msgstr "BESCHRIJVING"
 
 #: ui/components/calendar.slint:38
 msgid "+{n} more"
@@ -5212,300 +5668,300 @@ msgstr "{0}, licht {1}"
 msgid "{0}, dark {1}"
 msgstr "{0}, donker {1}"
 
-#: ui/components/composer-actions.slint:449
+#: ui/components/composer-actions.slint:463
 msgid "Improving the text…"
 msgstr "De tekst wordt verbeterd…"
 
-#: ui/components/composer-actions.slint:449
+#: ui/components/composer-actions.slint:463
 msgid "Writing tools"
 msgstr "Schrijfgereedschappen"
 
-#: ui/components/composer-actions.slint:454
+#: ui/components/composer-actions.slint:468
 msgid "Proofread"
 msgstr "Proeflezen"
 
-#: ui/components/composer-actions.slint:458
+#: ui/components/composer-actions.slint:472
 msgid "Translate…"
 msgstr "Vertalen…"
 
-#: ui/components/composer-actions.slint:459
+#: ui/components/composer-actions.slint:473
 msgid "Edit prompts…"
 msgstr "Prompts bewerken…"
 
-#: ui/components/composer-actions.slint:488
+#: ui/components/composer-actions.slint:502
 msgid "Font"
 msgstr "Lettertype"
 
-#: ui/components/composer-actions.slint:495
+#: ui/components/composer-actions.slint:509
 msgctxt "font"
 msgid "Default"
 msgstr "Standaard"
 
-#: ui/components/composer-actions.slint:496
+#: ui/components/composer-actions.slint:510
 msgctxt "font"
 msgid "Serif"
 msgstr "Schreef"
 
-#: ui/components/composer-actions.slint:497
+#: ui/components/composer-actions.slint:511
 msgctxt "font"
 msgid "Fixed width"
 msgstr "Vaste breedte"
 
-#: ui/components/composer-actions.slint:511
+#: ui/components/composer-actions.slint:525
 msgid "Text size"
 msgstr "Tekstgrootte"
 
-#: ui/components/composer-actions.slint:518
+#: ui/components/composer-actions.slint:532
 msgctxt "text size"
 msgid "Small"
 msgstr "Klein"
 
-#: ui/components/composer-actions.slint:519
+#: ui/components/composer-actions.slint:533
 msgctxt "text size"
 msgid "Normal"
 msgstr "Normaal"
 
-#: ui/components/composer-actions.slint:520
+#: ui/components/composer-actions.slint:534
 msgctxt "text size"
 msgid "Large"
 msgstr "Groot"
 
-#: ui/components/composer-actions.slint:521
+#: ui/components/composer-actions.slint:535
 msgctxt "text size"
 msgid "Huge"
 msgstr "Zeer groot"
 
-#: ui/components/composer-actions.slint:529
+#: ui/components/composer-actions.slint:543
 msgid "Bold · Ctrl+B"
 msgstr "Vet · Ctrl+B"
 
-#: ui/components/composer-actions.slint:530
+#: ui/components/composer-actions.slint:544
 msgid "Italic · Ctrl+I"
 msgstr "Cursief · Ctrl+I"
 
-#: ui/components/composer-actions.slint:531
+#: ui/components/composer-actions.slint:545
 msgid "Underline · Ctrl+U"
 msgstr "Onderstrepen · Ctrl+U"
 
-#: ui/components/composer-actions.slint:532
+#: ui/components/composer-actions.slint:546
 msgid "Strikethrough"
 msgstr "Doorstrepen"
 
-#: ui/components/composer-actions.slint:537
+#: ui/components/composer-actions.slint:552
 msgid "Text color"
 msgstr "Tekstkleur"
 
-#: ui/components/composer-actions.slint:538
+#: ui/components/composer-actions.slint:553
 msgctxt "text color"
 msgid "Automatic"
 msgstr "Automatisch"
 
-#: ui/components/composer-actions.slint:552
+#: ui/components/composer-actions.slint:568
 msgid "Highlight"
 msgstr "Markering"
 
-#: ui/components/composer-actions.slint:553
+#: ui/components/composer-actions.slint:569
 msgid "No highlight"
 msgstr "Geen markering"
 
-#: ui/components/composer-actions.slint:564
+#: ui/components/composer-actions.slint:580
 msgid "Remove formatting · Ctrl+\\"
 msgstr "Opmaak verwijderen · Ctrl+\\"
 
-#: ui/components/composer-actions.slint:578
+#: ui/components/composer-actions.slint:594
 msgid "Align"
 msgstr "Uitlijnen"
 
-#: ui/components/composer-actions.slint:585
+#: ui/components/composer-actions.slint:601
 msgid "Align left"
 msgstr "Links uitlijnen"
 
-#: ui/components/composer-actions.slint:586
+#: ui/components/composer-actions.slint:602
 msgid "Align center"
 msgstr "Centreren"
 
-#: ui/components/composer-actions.slint:587
+#: ui/components/composer-actions.slint:603
 msgid "Align right"
 msgstr "Rechts uitlijnen"
 
-#: ui/components/composer-actions.slint:593
+#: ui/components/composer-actions.slint:609
 msgid "Bulleted list"
 msgstr "Lijst met opsommingstekens"
 
-#: ui/components/composer-actions.slint:594
+#: ui/components/composer-actions.slint:610
 msgid "Numbered list"
 msgstr "Genummerde lijst"
 
-#: ui/components/composer-actions.slint:595
+#: ui/components/composer-actions.slint:611
 msgid "Quote"
 msgstr "Citaat"
 
-#: ui/components/composer-actions.slint:596
+#: ui/components/composer-actions.slint:612
 msgid "Inline code"
 msgstr "Inline code"
 
-#: ui/components/composer-actions.slint:597
+#: ui/components/composer-actions.slint:613
 msgid "Add or edit link"
 msgstr "Link toevoegen of bewerken"
 
-#: ui/components/composer-actions.slint:597
+#: ui/components/composer-actions.slint:613
 msgid "Select text to add a link"
 msgstr "Selecteer tekst om een link toe te voegen"
 
-#: ui/components/composer-actions.slint:598
+#: ui/components/composer-actions.slint:614
 msgid "Insert image"
 msgstr "Afbeelding invoegen"
 
-#: ui/components/composer-actions.slint:603
+#: ui/components/composer-actions.slint:619
 msgid "Email templates"
 msgstr "E-mailsjablonen"
 
-#: ui/components/composer-actions.slint:613 ui/dialogs/when-dialog.slint:239
+#: ui/components/composer-actions.slint:629 ui/dialogs/when-dialog.slint:239
 msgid "Remind me if no reply"
 msgstr "Herinner mij als er geen antwoord komt"
 
-#: ui/components/composer-actions.slint:616 ui/translation.slint:158
+#: ui/components/composer-actions.slint:632 ui/translation.slint:158
 msgid "Translate"
 msgstr "Vertalen"
 
-#: ui/components/composer-actions.slint:629
+#: ui/components/composer-actions.slint:645
 msgid "Formatted text"
 msgstr "Opgemaakte tekst"
 
-#: ui/components/composer-actions.slint:629
+#: ui/components/composer-actions.slint:645
 msgid "Plain text"
 msgstr "Platte tekst"
 
-#: ui/components/composer-actions.slint:633
+#: ui/components/composer-actions.slint:649
 msgid "Write this message with formatting"
 msgstr "Dit bericht met opmaak schrijven"
 
-#: ui/components/composer-actions.slint:634
+#: ui/components/composer-actions.slint:650
 msgid "Send this message as plain text only"
 msgstr "Dit bericht alleen als platte tekst verzenden"
 
-#: ui/components/composer-actions.slint:638
+#: ui/components/composer-actions.slint:654
 msgid "Undo · Ctrl+Z"
 msgstr "Ongedaan maken · Ctrl+Z"
 
-#: ui/components/composer-actions.slint:639
+#: ui/components/composer-actions.slint:655
 msgid "Redo · Ctrl+Shift+Z"
 msgstr "Opnieuw · Ctrl+Shift+Z"
 
-#: ui/components/composer-actions.slint:741
+#: ui/components/composer-actions.slint:757
 msgid "Remove attachment"
 msgstr "Bijlage verwijderen"
 
-#: ui/components/composer-actions.slint:796
+#: ui/components/composer-actions.slint:812
 msgid "Remove link"
 msgstr "Link verwijderen"
 
-#: ui/components/composer-actions.slint:859
+#: ui/components/composer-actions.slint:875
 msgid "Shrink photos"
 msgstr "Foto's verkleinen"
 
-#: ui/components/composer-actions.slint:871
+#: ui/components/composer-actions.slint:887
 msgid "Shrinking…"
 msgstr "Bezig met verkleinen…"
 
-#: ui/components/composer-actions.slint:873
+#: ui/components/composer-actions.slint:889
 msgid "{n} photo, {0} ({1} at full size)"
 msgid_plural "{n} photos, {0} ({1} at full size)"
 msgstr[0] "{n} foto, {0} ({1} op volledige grootte)"
 msgstr[1] "{n} foto's, {0} ({1} op volledige grootte)"
 
-#: ui/components/composer-actions.slint:874
+#: ui/components/composer-actions.slint:890
 msgid "{n} photo, {0}"
 msgid_plural "{n} photos, {0}"
 msgstr[0] "{n} foto, {0}"
 msgstr[1] "{n} foto's, {0}"
 
-#: ui/components/composer-actions.slint:938
+#: ui/components/composer-actions.slint:954
 msgid "Save signature"
 msgstr "Handtekening opslaan"
 
-#: ui/components/composer-actions.slint:960
+#: ui/components/composer-actions.slint:976
 msgid "Sending…"
 msgstr "Bezig met verzenden…"
 
-#: ui/components/composer-actions.slint:960
+#: ui/components/composer-actions.slint:976
 msgid "Send"
 msgstr "Verzenden"
 
-#: ui/components/composer-actions.slint:979 ui/dialogs/when-dialog.slint:238
+#: ui/components/composer-actions.slint:995 ui/dialogs/when-dialog.slint:238
 msgid "Schedule send"
 msgstr "Verzenden inplannen"
 
-#: ui/components/composer-actions.slint:992
+#: ui/components/composer-actions.slint:1008
 msgid "Attach files"
 msgstr "Bestanden toevoegen"
 
-#: ui/components/composer-actions.slint:1027
+#: ui/components/composer-actions.slint:1043
 msgid "Save draft"
 msgstr "Concept opslaan"
 
-#: ui/components/composer-actions.slint:1047
+#: ui/components/composer-actions.slint:1063
 msgid "More options"
 msgstr "Meer opties"
 
-#: ui/components/composer-actions.slint:1056
+#: ui/components/composer-actions.slint:1072
 msgid "Request a read receipt"
 msgstr "Een leesbevestiging verzoeken"
 
-#: ui/components/composer-actions.slint:1057
+#: ui/components/composer-actions.slint:1073
 msgid "High importance"
 msgstr "Hog belang"
 
-#: ui/components/composer-actions.slint:1058
+#: ui/components/composer-actions.slint:1074
 msgid "Low importance"
 msgstr "Laag belang"
 
-#: ui/components/composer-actions.slint:1060
+#: ui/components/composer-actions.slint:1076
 msgid "Discard"
 msgstr "Verwerpen"
 
-#: ui/components/composer-actions.slint:1130
+#: ui/components/composer-actions.slint:1146
 msgctxt "image"
 msgid "Size"
 msgstr "Grootte"
 
-#: ui/components/composer-actions.slint:1140
+#: ui/components/composer-actions.slint:1156
 msgctxt "image size"
 msgid "Small"
 msgstr "Klein"
 
-#: ui/components/composer-actions.slint:1141
+#: ui/components/composer-actions.slint:1157
 msgctxt "image size"
 msgid "Medium"
 msgstr "Middel"
 
-#: ui/components/composer-actions.slint:1142
+#: ui/components/composer-actions.slint:1158
 msgctxt "image size"
 msgid "Large"
 msgstr "Groot"
 
-#: ui/components/composer-actions.slint:1143
+#: ui/components/composer-actions.slint:1159
 msgctxt "image size"
 msgid "Original size"
 msgstr "Oorspronkelijke grootte"
 
-#: ui/components/composer-actions.slint:1150
+#: ui/components/composer-actions.slint:1166
 msgid "Alt text"
 msgstr "Alt-tekst"
 
-#: ui/components/composer-actions.slint:1165
+#: ui/components/composer-actions.slint:1181
 msgid "Remove image"
 msgstr "Afbeelding verwijderen"
 
-#: ui/components/composer-actions.slint:1207
+#: ui/components/composer-actions.slint:1223
 msgid "Edit as text"
 msgstr "Als tekst bewerken"
 
-#: ui/components/composer-actions.slint:1214
+#: ui/components/composer-actions.slint:1230
 msgid "Edit HTML"
 msgstr "HTML bewerken"
 
-#: ui/components/composer-actions.slint:1376
+#: ui/components/composer-actions.slint:1392
 msgid ""
 "Screen readers read it in place of the image. Leave it empty if the image is "
 "only decoration."
@@ -5513,15 +5969,15 @@ msgstr ""
 "Schermlezers lezen het voor in plaats van de afbeelding. Laat het leeg als "
 "de afbeelding alleen decoratie is."
 
-#: ui/components/composer-actions.slint:1400
+#: ui/components/composer-actions.slint:1416
 msgid "Describe the image"
 msgstr "Beschrijf de afbeelding"
 
-#: ui/components/composer-actions.slint:1420
+#: ui/components/composer-actions.slint:1436
 msgid "Apply"
 msgstr "Toepassen"
 
-#: ui/components/composer-actions.slint:1487
+#: ui/components/composer-actions.slint:1503
 msgid ""
 "Its own pictures show as cid:picture references. Pictures it links from the "
 "web are downloaded into it when you save, and scripts and anything else that "
@@ -5531,35 +5987,35 @@ msgstr ""
 "die het van het web linkt, worden bij het opslaan erin gedownload, terwijl "
 "scripts en al het andere dat van het web zou laden, worden weggelaten."
 
-#: ui/components/composer-actions.slint:1565
+#: ui/components/composer-actions.slint:1581
 msgid "Edit link"
 msgstr "Link bewerken"
 
-#: ui/components/composer-actions.slint:1565
+#: ui/components/composer-actions.slint:1581
 msgid "Add link"
 msgstr "Link toevoegen"
 
-#: ui/components/composer-actions.slint:1576
+#: ui/components/composer-actions.slint:1592
 msgid "The selected text will open this address."
 msgstr "De geselecteerde tekst opent dit adres."
 
-#: ui/components/composer-actions.slint:1600 ui/views/contacts-view.slint:952
+#: ui/components/composer-actions.slint:1616 ui/views/contacts-view.slint:952
 msgid "https://example.com"
 msgstr "https://example.com"
 
-#: ui/components/composer-actions.slint:1601
+#: ui/components/composer-actions.slint:1617
 msgid "Link address"
 msgstr "Linkadres"
 
-#: ui/components/composer-actions.slint:1683
+#: ui/components/composer-actions.slint:1699
 msgid "Translate the selection"
 msgstr "De selectie vertalen"
 
-#: ui/components/composer-actions.slint:1683
+#: ui/components/composer-actions.slint:1699
 msgid "Translate the message"
 msgstr "Het bericht vertalen"
 
-#: ui/components/composer-actions.slint:1696
+#: ui/components/composer-actions.slint:1712
 msgid ""
 "The translation takes the place of the selected text. Undo brings the "
 "original back."
@@ -5567,7 +6023,7 @@ msgstr ""
 "De vertaalde tekst neemt de plaats van de geselecteerde tekst in. Ongedaan "
 "maken haalt het origineel terug."
 
-#: ui/components/composer-actions.slint:1697
+#: ui/components/composer-actions.slint:1713
 msgid ""
 "The translation takes the place of what you wrote. Undo brings the original "
 "back."
@@ -5575,47 +6031,47 @@ msgstr ""
 "De vertaalde tekst neemt de plaats van wat je schreef in. Ongedaan maken "
 "haalt het origineel terug."
 
-#: ui/components/composer-actions.slint:1711 ui/translation.slint:435
+#: ui/components/composer-actions.slint:1727 ui/translation.slint:435
 msgid "Translate into"
 msgstr "Vertalen naar"
 
-#: ui/components/composer-actions.slint:1740 ui/translation.slint:100
+#: ui/components/composer-actions.slint:1756 ui/translation.slint:100
 msgid "Translating…"
 msgstr "Vertalen…"
 
-#: ui/components/composer-actions.slint:1781
+#: ui/components/composer-actions.slint:1797
 msgid "Discard changes to this signature?"
 msgstr "Wijzigingen aan deze handtekening verwerpen?"
 
-#: ui/components/composer-actions.slint:1781
+#: ui/components/composer-actions.slint:1797
 msgid "Discard this draft?"
 msgstr "Dit concept verwerpen?"
 
-#: ui/components/composer-actions.slint:1792
+#: ui/components/composer-actions.slint:1808
 msgid "What you changed since it was last saved won't be kept."
 msgstr ""
 "Wat je hebt gewijzigd sinds de laatste keer opslaan wordt niet bewaard."
 
-#: ui/components/composer-actions.slint:1792
+#: ui/components/composer-actions.slint:1808
 msgid "The message and its attachments will be removed from this composer."
 msgstr "Het bericht en de bijlagen worden uit dit opstelvenster verwijderd."
 
-#: ui/components/composer-actions.slint:1803
+#: ui/components/composer-actions.slint:1819
 msgid "Keep"
 msgstr "Behouden"
 
-#: ui/components/composer-fields.slint:14 ui/views/mail-reading-pane.slint:671
-#: ui/views/mail-reading-pane.slint:2682
+#: ui/components/composer-fields.slint:14 ui/views/mail-reading-pane.slint:675
+#: ui/views/mail-reading-pane.slint:2740
 msgid "Reply"
 msgstr "Antwoorden"
 
-#: ui/components/composer-fields.slint:15 ui/views/mail-reading-pane.slint:672
-#: ui/views/mail-reading-pane.slint:2690
+#: ui/components/composer-fields.slint:15 ui/views/mail-reading-pane.slint:676
+#: ui/views/mail-reading-pane.slint:2748
 msgid "Reply all"
 msgstr "Allen beantwoorden"
 
-#: ui/components/composer-fields.slint:16 ui/views/mail-reading-pane.slint:673
-#: ui/views/mail-reading-pane.slint:2698
+#: ui/components/composer-fields.slint:16 ui/views/mail-reading-pane.slint:677
+#: ui/views/mail-reading-pane.slint:2756
 msgid "Forward"
 msgstr "Doorsturen"
 
@@ -5623,7 +6079,7 @@ msgstr "Doorsturen"
 msgid "Edit draft"
 msgstr "Concept bewerken"
 
-#: ui/components/composer-fields.slint:18 ui/views/mail-reading-pane.slint:675
+#: ui/components/composer-fields.slint:18 ui/views/mail-reading-pane.slint:679
 msgid "Edit as new"
 msgstr "Bewerken als nieuw"
 
@@ -5647,7 +6103,7 @@ msgstr "Openen in een nieuw venster"
 msgid "No signature"
 msgstr "Geen handtekening"
 
-#: ui/components/composer-fields.slint:201 ui/views/mail-reading-pane.slint:340
+#: ui/components/composer-fields.slint:201 ui/views/mail-reading-pane.slint:344
 msgid "From"
 msgstr "Van"
 
@@ -5667,7 +6123,7 @@ msgstr "OpenPGP: digitaal ondertekend, niet versleuteld"
 msgid "Choose another address…"
 msgstr "Een ander adres kiezen…"
 
-#: ui/components/composer-fields.slint:743 ui/views/mail-reading-pane.slint:346
+#: ui/components/composer-fields.slint:743 ui/views/mail-reading-pane.slint:350
 msgid "To"
 msgstr "Aan"
 
@@ -6033,10 +6489,6 @@ msgstr "Dit sjabloon van dit apparaat verwijderen?"
 msgid "Default reminder"
 msgstr "Standaardherinnering"
 
-#: ui/components/event-reminder-settings.slint:27
-msgid "Add reminder"
-msgstr "Herinnering toevoegen"
-
 #: ui/components/event-reminder-settings.slint:65
 msgid "Remind me before events start."
 msgstr "Herinner me voordat afspraken beginnen."
@@ -6215,11 +6667,11 @@ msgstr "Je hebt geaccepteerd"
 msgid "You declined"
 msgstr "Je hebt geweigerd"
 
-#: ui/components/invitation-card.slint:213
+#: ui/components/invitation-card.slint:215
 msgid "Show in calendar"
 msgstr "In agenda tonen"
 
-#: ui/components/invitation-card.slint:221
+#: ui/components/invitation-card.slint:223
 msgid ""
 "Invitations in Spam or Trash, and from blocked senders, stay out of your "
 "calendar."
@@ -6227,54 +6679,79 @@ msgstr ""
 "Uitnodigingen in Spam of de Prullenbak, en van geblokkeerde afzenders, "
 "blijven buiten je agenda."
 
-#: ui/components/invitation-card.slint:225
+#: ui/components/invitation-card.slint:228
+msgid ""
+"Flectar Mail couldn't confirm that {} sent this cancellation, so the event "
+"stays in your calendar."
+msgstr ""
+
+#: ui/components/invitation-card.slint:229
+msgid ""
+"Flectar Mail couldn't confirm that {} sent this update, so your calendar "
+"keeps its version."
+msgstr ""
+
+#: ui/components/invitation-card.slint:233
 msgid "{} has answered again since."
 msgstr "{} heeft inmiddels opnieuw geantwoord."
 
-#: ui/components/invitation-card.slint:226
+#: ui/components/invitation-card.slint:234
 msgid "Your calendar has a newer version of this event."
 msgstr "Je agenda heeft een nieuwere versie van deze afspraak."
 
-#: ui/components/invitation-card.slint:231
+#: ui/components/invitation-card.slint:239
 msgid "This event has since been cancelled."
 msgstr "Deze afspraak is inmiddels geannuleerd."
 
-#: ui/components/invitation-card.slint:235
+#: ui/components/invitation-card.slint:243
 msgid ""
 "You aren't on the guest list, so the organizer may not count your answer."
 msgstr ""
 "Je staat niet op de gastenlijst, dus de organisator telt je antwoord "
 "mogelijk niet mee."
 
-#: ui/components/invitation-card.slint:239
+#: ui/components/invitation-card.slint:247
 msgid "Not in your calendar yet. Answering adds it."
 msgstr "Nog niet in je agenda. Antwoorden voegt die toe."
 
-#: ui/components/invitation-card.slint:244
+#: ui/components/invitation-card.slint:252
 msgid "At the same time as {}"
 msgstr "Op hetzelfde moment als {}"
 
-#: ui/components/invitation-card.slint:245
+#: ui/components/invitation-card.slint:253
 msgid "At the same time as {} and one other event"
 msgid_plural "At the same time as {} and {n} other events"
 msgstr[0] "Op hetzelfde moment als {} en één andere afspraak"
 msgstr[1] "Op hetzelfde moment als {} en {n} andere afspraken"
 
-#: ui/components/invitation-card.slint:256
+#: ui/components/invitation-card.slint:264
 msgid "Accept"
 msgstr "Accepteren"
 
-#: ui/components/invitation-card.slint:258 ui/device-sync.slint:1406
+#: ui/components/invitation-card.slint:266 ui/device-sync.slint:1406
 msgid "Decline"
 msgstr "Weigeren"
 
-#: ui/components/invitation-card.slint:264
+#: ui/components/invitation-card.slint:272
 msgid "Remove from calendar"
 msgstr "Uit agenda verwijderen"
 
-#: ui/components/invitation-card.slint:273
+#: ui/components/invitation-card.slint:281
 msgid "Add to calendar"
 msgstr "Aan agenda toevoegen"
+
+#: ui/components/invitation-card.slint:291
+#, fuzzy
+#| msgid "One calendar"
+#| msgid_plural "{n} calendars"
+msgid "Cancel in calendar"
+msgstr "Eén agenda"
+
+#: ui/components/invitation-card.slint:291
+#, fuzzy
+#| msgid "Edit calendar"
+msgid "Update calendar"
+msgstr "Agenda bewerken"
 
 #: ui/components/kbd.slint:23
 msgctxt "Keyboard key"
@@ -6576,10 +7053,6 @@ msgstr "Profiel"
 msgid "Edit profiles…"
 msgstr "Profielen bewerken…"
 
-#: ui/components/reminder-row.slint:31
-msgid "Remove reminder"
-msgstr "Herinnering verwijderen"
-
 #: ui/components/rule-editor.slint:15
 msgctxt "rule field"
 msgid "From"
@@ -6709,18 +7182,18 @@ msgid "Add label"
 msgstr "Label toevoegen"
 
 #: ui/components/rule-editor.slint:70 ui/components/rule-editor.slint:80
-#: ui/views/mail-list-pane.slint:1863 ui/views/mail-reading-pane.slint:676
+#: ui/views/mail-list-pane.slint:1863 ui/views/mail-reading-pane.slint:680
 msgid "Star message"
 msgstr "Bericht een ster geven"
 
 #: ui/components/rule-editor.slint:72 ui/components/rule-editor.slint:82
 #: ui/views/mail-list-pane.slint:1077 ui/views/mail-list-pane.slint:2093
-#: ui/views/mail-reading-pane.slint:1381
+#: ui/views/mail-reading-pane.slint:1441
 msgid "Move to trash"
 msgstr "Naar Prullenbak verplaatsen"
 
 #: ui/components/rule-editor.slint:73 ui/components/rule-editor.slint:83
-#: ui/views/mail-list-pane.slint:1068 ui/views/mail-reading-pane.slint:697
+#: ui/views/mail-list-pane.slint:1068 ui/views/mail-reading-pane.slint:701
 msgid "Move to spam"
 msgstr "Naar spam verplaatsen"
 
@@ -7210,10 +7683,6 @@ msgstr "ALLE ACCOUNTS"
 msgid "All Inboxes"
 msgstr "Alle Postvakken IN"
 
-#: ui/components/sidebar.slint:415
-msgid "Categories"
-msgstr "Categorieën"
-
 #: ui/components/sidebar.slint:510 ui/components/sidebar.slint:740
 msgid "Labels"
 msgstr "Labels"
@@ -7536,14 +8005,6 @@ msgstr "Naamloos apparaat"
 #: ui/device-sync.slint:195
 msgid "This device"
 msgstr "Dit apparaat"
-
-#: ui/device-sync.slint:349
-msgid "Monthly"
-msgstr "Maandelijks"
-
-#: ui/device-sync.slint:354
-msgid "Yearly"
-msgstr "Jaarlijks"
 
 #: ui/device-sync.slint:379 ui/dialogs/settings-dialog.slint:4482
 msgid "Flectar Mail Sync"
@@ -8352,14 +8813,6 @@ msgstr "Blokkeren"
 msgid "Join meeting"
 msgstr "Deelnemen aan vergadering"
 
-#: ui/dialogs/calendar-details-dialog.slint:183
-msgid "Reminder"
-msgstr "Herinnering"
-
-#: ui/dialogs/calendar-details-dialog.slint:213
-msgid "REMINDERS"
-msgstr "HERINNERINGEN"
-
 #: ui/dialogs/calendar-details-dialog.slint:239
 msgid "Your default reminders, from Settings."
 msgstr "Je standaardherinneringen, uit Instellingen."
@@ -8463,41 +8916,37 @@ msgstr "HERHALING"
 msgid "ATTENDEES"
 msgstr "DEELNEMERS"
 
-#: ui/dialogs/calendar-details-dialog.slint:537
-msgid "DESCRIPTION"
-msgstr "BESCHRIJVING"
-
-#: ui/dialogs/calendar-event-dialog.slint:232
+#: ui/dialogs/calendar-event-dialog.slint:277
 msgid "Edit calendar event"
 msgstr "Agenda-afspraak bewerken"
 
-#: ui/dialogs/calendar-event-dialog.slint:232
+#: ui/dialogs/calendar-event-dialog.slint:277
 msgid "New calendar event"
 msgstr "Nieuwe agenda-afspraak"
 
-#: ui/dialogs/calendar-event-dialog.slint:243
+#: ui/dialogs/calendar-event-dialog.slint:288
 msgid "Edit event"
 msgstr "Afspraak bewerken"
 
-#: ui/dialogs/calendar-event-dialog.slint:262
+#: ui/dialogs/calendar-event-dialog.slint:318
 msgid "TITLE"
 msgstr "TITEL"
 
-#: ui/dialogs/calendar-event-dialog.slint:266
+#: ui/dialogs/calendar-event-dialog.slint:322
 msgid "Event title"
 msgstr "Afspraaktitel"
 
-#: ui/dialogs/calendar-event-dialog.slint:276
+#: ui/dialogs/calendar-event-dialog.slint:332
 #, fuzzy
 #| msgid "Add action"
 msgid "Add a location"
 msgstr "Actie toevoegen"
 
-#: ui/dialogs/calendar-event-dialog.slint:277
+#: ui/dialogs/calendar-event-dialog.slint:333
 msgid "Location"
 msgstr "Locatie"
 
-#: ui/dialogs/calendar-event-dialog.slint:293
+#: ui/dialogs/calendar-event-dialog.slint:354
 #, fuzzy
 #| msgid ""
 #| "POP3 mail is stored only on this device. Nothing is deleted from Gmail, "
@@ -8507,102 +8956,132 @@ msgstr ""
 "POP3-e-mail wordt alleen op dit apparaat opgeslagen. Er wordt niets "
 "verwijderd uit Gmail, Outlook of IMAP-servers."
 
-#: ui/dialogs/calendar-event-dialog.slint:294
+#: ui/dialogs/calendar-event-dialog.slint:355
 msgid ""
 "Sync is paused for this calendar. Changes wait until you turn it back on in "
 "Settings."
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:306
+#: ui/dialogs/calendar-event-dialog.slint:367
 msgid "FROM"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:307
+#: ui/dialogs/calendar-event-dialog.slint:368
 #, fuzzy
 #| msgid "Smart category"
 msgid "Start date"
 msgstr "Slimme categorie"
 
-#: ui/dialogs/calendar-event-dialog.slint:308
+#: ui/dialogs/calendar-event-dialog.slint:369
 #, fuzzy
 #| msgid "Star message"
 msgid "Start time"
 msgstr "Bericht een ster geven"
 
-#: ui/dialogs/calendar-event-dialog.slint:309
+#: ui/dialogs/calendar-event-dialog.slint:370
 msgid "Choose start date"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:310
+#: ui/dialogs/calendar-event-dialog.slint:371
 #, fuzzy
 #| msgid "Choose profile"
 msgid "Choose start time"
 msgstr "Profiel kiezen"
 
-#: ui/dialogs/calendar-event-dialog.slint:315
+#: ui/dialogs/calendar-event-dialog.slint:376
 msgid "That local time does not exist in the current time zone."
 msgstr "Deze lokale tijd bestaat niet in de huidige tijdzone."
 
-#: ui/dialogs/calendar-event-dialog.slint:321
+#: ui/dialogs/calendar-event-dialog.slint:382
 #, fuzzy
 #| msgctxt "Tuesday initial"
 #| msgid "T"
 msgid "TO"
 msgstr "D"
 
-#: ui/dialogs/calendar-event-dialog.slint:322
+#: ui/dialogs/calendar-event-dialog.slint:383
 #, fuzzy
 #| msgid "Today's date"
 msgid "End date"
 msgstr "Datum van vandaag"
 
-#: ui/dialogs/calendar-event-dialog.slint:323
+#: ui/dialogs/calendar-event-dialog.slint:384
 #, fuzzy
 #| msgid "Change time"
 msgid "End time"
 msgstr "Tijd wijzigen"
 
-#: ui/dialogs/calendar-event-dialog.slint:324
+#: ui/dialogs/calendar-event-dialog.slint:385
 #, fuzzy
 #| msgid "Choose folders"
 msgid "Choose end date"
 msgstr "Mappen kiezen"
 
-#: ui/dialogs/calendar-event-dialog.slint:325
+#: ui/dialogs/calendar-event-dialog.slint:386
 #, fuzzy
 #| msgid "Choose folders"
 msgid "Choose end time"
 msgstr "Mappen kiezen"
 
-#: ui/dialogs/calendar-event-dialog.slint:330
+#: ui/dialogs/calendar-event-dialog.slint:391
 #, fuzzy
 #| msgid "Choose a reminder after the time the message goes out."
 msgid "Choose an end date on or after the start date."
 msgstr ""
 "Kies een herinnering na het tijdstip waarop het bericht verstuurt wordt."
 
-#: ui/dialogs/calendar-event-dialog.slint:330
+#: ui/dialogs/calendar-event-dialog.slint:391
 #, fuzzy
 #| msgid "Choose a reminder after the time the message goes out."
 msgid "Choose an end date and time after the start."
 msgstr ""
 "Kies een herinnering na het tijdstip waarop het bericht verstuurt wordt."
 
-#: ui/dialogs/calendar-event-dialog.slint:346
+#: ui/dialogs/calendar-event-dialog.slint:408
 msgid "Create"
 msgstr "Maken"
 
-#: ui/dialogs/calendar-event-dialog.slint:358
+#: ui/dialogs/calendar-event-dialog.slint:420
 msgid "Save a repeating event?"
 msgstr "Een herhalende afspraak opslaan?"
 
-#: ui/dialogs/calendar-event-dialog.slint:359
+#: ui/dialogs/calendar-event-dialog.slint:422
+#, fuzzy
+#| msgid "Reminders are for every event in the series."
+msgid "The repeating pattern changes every event in the series."
+msgstr "Herinneringen gelden voor elke afspraak in de reeks."
+
+#: ui/dialogs/calendar-event-dialog.slint:423
 msgid "Change only this event, or every event in the series?"
 msgstr "Alleen deze afspraak wijzigen, of elke afspraak in de reeks?"
 
-#: ui/dialogs/calendar-event-dialog.slint:360
+#: ui/dialogs/calendar-event-dialog.slint:424
 msgid "Events changed on their own keep those changes."
 msgstr "Afspraken die vanzelf zijn gewijzigd, behouden die wijzigingen."
+
+#: ui/dialogs/calendar-event-dialog.slint:440
+#, fuzzy
+#| msgid "Unsaved changes"
+msgid "Discard event changes?"
+msgstr "Niet-opgeslagen wijzigingen"
+
+#: ui/dialogs/calendar-event-dialog.slint:441
+#, fuzzy
+#| msgid "This event has since been cancelled."
+msgid "The event has not been saved."
+msgstr "Deze afspraak is inmiddels geannuleerd."
+
+#: ui/dialogs/calendar-event-dialog.slint:443
+#, fuzzy
+#| msgid "Unsaved changes"
+msgid "Discard changes"
+msgstr "Niet-opgeslagen wijzigingen"
+
+#: ui/dialogs/calendar-event-dialog.slint:444
+#, fuzzy
+#| msgid "Keep syncing"
+msgid "Keep editing"
+msgstr "Synchroniseren behouden"
 
 #: ui/dialogs/compose-dialog.slint:118 ui/dialogs/compose-dialog.slint:160
 msgid "Show the message"
@@ -8716,7 +9195,7 @@ msgstr "Op het hoogste niveau maken"
 msgid "Inside “{}”"
 msgstr "In „{}”"
 
-#: ui/dialogs/folder-dialog.slint:188 ui/views/mail-reading-pane.slint:2900
+#: ui/dialogs/folder-dialog.slint:188 ui/views/mail-reading-pane.slint:2958
 msgid "Create label"
 msgstr "Label maken"
 
@@ -9567,7 +10046,7 @@ msgid "Save settings"
 msgstr "Instellingen opslaan"
 
 #: ui/dialogs/rendering-info-dialog.slint:30
-#: ui/views/mail-reading-pane.slint:2786
+#: ui/views/mail-reading-pane.slint:2844
 msgid "About email rendering"
 msgstr "Over e-mailweergave"
 
@@ -9653,8 +10132,8 @@ msgstr "Opslaggebruik kon niet worden berekend. Probeer het opnieuw."
 msgid "Open Storage to calculate local usage."
 msgstr "Open Opslag om het lokale gebruik te berekenen."
 
-#: ui/dialogs/settings-dialog.slint:267 ui/views/mail-reading-pane.slint:1944
-#: ui/views/mail-reading-pane.slint:2453
+#: ui/dialogs/settings-dialog.slint:267 ui/views/mail-reading-pane.slint:2004
+#: ui/views/mail-reading-pane.slint:2511
 msgid "Attachments"
 msgstr "Bijlagen"
 
@@ -9783,7 +10262,7 @@ msgctxt "message view"
 msgid "Original"
 msgstr "Origineel"
 
-#: ui/dialogs/settings-dialog.slint:851 ui/views/mail-reading-pane.slint:687
+#: ui/dialogs/settings-dialog.slint:851 ui/views/mail-reading-pane.slint:691
 msgid "Reader mode"
 msgstr "Leesmodus"
 
@@ -11905,8 +12384,8 @@ msgstr "Wisselen tussen lijst en bericht"
 msgid "Reading"
 msgstr "Lezen"
 
-#: ui/dialogs/settings-dialog.slint:4349 ui/views/mail-reading-pane.slint:685
-#: ui/views/mail-reading-pane.slint:1964
+#: ui/dialogs/settings-dialog.slint:4349 ui/views/mail-reading-pane.slint:689
+#: ui/views/mail-reading-pane.slint:2024
 msgid "Find in message"
 msgstr "Zoeken in bericht"
 
@@ -11914,7 +12393,7 @@ msgstr "Zoeken in bericht"
 msgid "Reset zoom"
 msgstr "Zoom herstellen"
 
-#: ui/dialogs/settings-dialog.slint:4353 ui/views/mail-reading-pane.slint:2367
+#: ui/dialogs/settings-dialog.slint:4353 ui/views/mail-reading-pane.slint:2426
 msgid "Caret browsing"
 msgstr "Cursornavigatie"
 
@@ -12329,7 +12808,7 @@ msgstr "Profielnaam"
 msgid "Personal or Work"
 msgstr "Persoonlijk of Werk"
 
-#: ui/dialogs/settings-dialog.slint:5459 ui/views/mail-reading-pane.slint:2922
+#: ui/dialogs/settings-dialog.slint:5459 ui/views/mail-reading-pane.slint:2980
 msgid "Color"
 msgstr "Kleur"
 
@@ -12712,7 +13191,7 @@ msgstr "Over een week"
 msgid "Don't remind me"
 msgstr "Herinner mij niet"
 
-#: ui/dialogs/when-dialog.slint:166 ui/views/mail-reading-pane.slint:358
+#: ui/dialogs/when-dialog.slint:166 ui/views/mail-reading-pane.slint:362
 msgid "Date"
 msgstr "Datum"
 
@@ -13365,7 +13844,7 @@ msgstr "Vertaald vanuit {}."
 msgid "Translated into {}."
 msgstr "Vertaald naar {}."
 
-#: ui/translation.slint:155 ui/views/mail-reading-pane.slint:688
+#: ui/translation.slint:155 ui/views/mail-reading-pane.slint:692
 msgid "Show original"
 msgstr "Origineel tonen"
 
@@ -14301,7 +14780,7 @@ msgid "Delete selected permanently"
 msgstr "Geselecteerde definitief verwijderen"
 
 #: ui/views/mail-list-pane.slint:1090 ui/views/mail-list-pane.slint:1096
-#: ui/views/mail-reading-pane.slint:1601
+#: ui/views/mail-reading-pane.slint:1661
 msgid "More message actions"
 msgstr "Meer berichtacties"
 
@@ -14321,7 +14800,7 @@ msgstr "Verplaatsen naar…"
 msgid "Copy to…"
 msgstr "Kopiëren naar…"
 
-#: ui/views/mail-list-pane.slint:1101 ui/views/mail-reading-pane.slint:674
+#: ui/views/mail-list-pane.slint:1101 ui/views/mail-reading-pane.slint:678
 msgid "Forward as attachment"
 msgstr "Doorsturen als bijlage"
 
@@ -14334,12 +14813,12 @@ msgid "Snooze…"
 msgstr "Uitstellen…"
 
 #: ui/views/mail-list-pane.slint:1104 ui/views/mail-list-pane.slint:1874
-#: ui/views/mail-reading-pane.slint:690
+#: ui/views/mail-reading-pane.slint:694
 msgid "Mark as unread"
 msgstr "Markeren als ongelezen"
 
 #: ui/views/mail-list-pane.slint:1106 ui/views/mail-list-pane.slint:1863
-#: ui/views/mail-reading-pane.slint:676
+#: ui/views/mail-reading-pane.slint:680
 msgid "Remove star"
 msgstr "Ster verwijderen"
 
@@ -14367,7 +14846,7 @@ msgstr "Verificatiecode {}"
 msgid "Replied"
 msgstr "Beantwoord"
 
-#: ui/views/mail-list-pane.slint:1312 ui/views/mail-reading-pane.slint:647
+#: ui/views/mail-list-pane.slint:1312 ui/views/mail-reading-pane.slint:651
 msgid "No reply yet"
 msgstr "Nog geen antwoord"
 
@@ -14415,372 +14894,372 @@ msgstr "Openen in nieuw venster"
 msgid "Rendering message…"
 msgstr "Bericht wordt weergegeven…"
 
-#: ui/views/mail-reading-pane.slint:424
+#: ui/views/mail-reading-pane.slint:428
 msgid "Message from {}"
 msgstr "Bericht van {}"
 
-#: ui/views/mail-reading-pane.slint:424 ui/views/mail-reading-pane.slint:460
+#: ui/views/mail-reading-pane.slint:428 ui/views/mail-reading-pane.slint:464
 msgid "You"
 msgstr "Jij"
 
-#: ui/views/mail-reading-pane.slint:426
+#: ui/views/mail-reading-pane.slint:430
 msgid "Show who it was sent to"
 msgstr "Tonen aan wie het is verzonden"
 
-#: ui/views/mail-reading-pane.slint:476
+#: ui/views/mail-reading-pane.slint:480
 msgid "Verified brand with BIMI authority evidence"
 msgstr "Geverifieerd merk met BIMI-bewijs van autoriteit"
 
-#: ui/views/mail-reading-pane.slint:478
+#: ui/views/mail-reading-pane.slint:482
 msgid "BIMI-authenticated sender"
 msgstr "BIMI-geverifieerde afzender"
 
-#: ui/views/mail-reading-pane.slint:480
+#: ui/views/mail-reading-pane.slint:484
 msgid "Sender authenticated by Microsoft"
 msgstr "Afzender geverifieerd door Microsoft"
 
-#: ui/views/mail-reading-pane.slint:481
+#: ui/views/mail-reading-pane.slint:485
 msgid "Sender domain authenticated with DMARC and DKIM"
 msgstr "Afzenderdomein geverifieerd met DMARC en DKIM"
 
-#: ui/views/mail-reading-pane.slint:504
+#: ui/views/mail-reading-pane.slint:508
 msgid "to {}"
 msgstr "aan {}"
 
-#: ui/views/mail-reading-pane.slint:549
+#: ui/views/mail-reading-pane.slint:553
 msgid "Copy email address"
 msgstr "E-mailadres kopiëren"
 
-#: ui/views/mail-reading-pane.slint:550
+#: ui/views/mail-reading-pane.slint:554
 msgid "Copy name and email address"
 msgstr "Naam en e-mailadres kopiëren"
 
-#: ui/views/mail-reading-pane.slint:564
+#: ui/views/mail-reading-pane.slint:568
 msgid "Close message"
 msgstr "Bericht sluiten"
 
-#: ui/views/mail-reading-pane.slint:638
+#: ui/views/mail-reading-pane.slint:642
 msgid "May have gone out. Check Sent first."
 msgstr "Mogelijk verzonden. Controleer eerst Verzonden."
 
 #. The send is tried again later. {} says why it hasn't gone out yet.
-#: ui/views/mail-reading-pane.slint:641
+#: ui/views/mail-reading-pane.slint:645
 #, fuzzy
 #| msgid "Not sent: {}"
 msgid "Not sent yet: {}"
 msgstr "Niet verzonden: {}"
 
-#: ui/views/mail-reading-pane.slint:643
+#: ui/views/mail-reading-pane.slint:647
 msgid "Not sent: {}"
 msgstr "Niet verzonden: {}"
 
-#: ui/views/mail-reading-pane.slint:644
+#: ui/views/mail-reading-pane.slint:648
 msgid "Sends {}"
 msgstr "Verzendt {}"
 
-#: ui/views/mail-reading-pane.slint:652
+#: ui/views/mail-reading-pane.slint:656
 msgid "Reminds you {}"
 msgstr "Herinnert je {}"
 
-#: ui/views/mail-reading-pane.slint:670 ui/views/mail-reading-pane.slint:2706
+#: ui/views/mail-reading-pane.slint:674 ui/views/mail-reading-pane.slint:2764
 msgid "Continue editing"
 msgstr "Doorgaan met bewerken"
 
-#: ui/views/mail-reading-pane.slint:677 ui/views/mail-reading-pane.slint:1401
+#: ui/views/mail-reading-pane.slint:681 ui/views/mail-reading-pane.slint:1461
 msgid "Manage labels"
 msgstr "Labels beheren"
 
-#: ui/views/mail-reading-pane.slint:678
+#: ui/views/mail-reading-pane.slint:682
 msgid "Decrypt / verify OpenPGP"
 msgstr "OpenPGP ontsleutelen / verifiëren"
 
-#: ui/views/mail-reading-pane.slint:679
+#: ui/views/mail-reading-pane.slint:683
 msgid "Print message"
 msgstr "Bericht afdrukken"
 
-#: ui/views/mail-reading-pane.slint:680 ui/views/mail-reading-pane.slint:2779
+#: ui/views/mail-reading-pane.slint:684 ui/views/mail-reading-pane.slint:2837
 msgid "Open in browser"
 msgstr "Openen in browser"
 
-#: ui/views/mail-reading-pane.slint:682
+#: ui/views/mail-reading-pane.slint:686
 msgid "Show rendered message"
 msgstr "Weergegeven bericht tonen"
 
-#: ui/views/mail-reading-pane.slint:682
+#: ui/views/mail-reading-pane.slint:686
 msgid "Show HTML source"
 msgstr "HTML-bron tonen"
 
-#: ui/views/mail-reading-pane.slint:683
+#: ui/views/mail-reading-pane.slint:687
 msgid "Show message source"
 msgstr "Bron van het bericht tonen"
 
-#: ui/views/mail-reading-pane.slint:684
+#: ui/views/mail-reading-pane.slint:688
 msgid "Show formatted message"
 msgstr "Opgemaakt bericht tonen"
 
-#: ui/views/mail-reading-pane.slint:684
+#: ui/views/mail-reading-pane.slint:688
 msgid "View plain text"
 msgstr "Platte tekst bekijken"
 
-#: ui/views/mail-reading-pane.slint:686 ui/views/mail-reading-pane.slint:1958
+#: ui/views/mail-reading-pane.slint:690 ui/views/mail-reading-pane.slint:2018
 msgid "Use message appearance"
 msgstr "Berichtweergave gebruiken"
 
-#: ui/views/mail-reading-pane.slint:686 ui/views/mail-reading-pane.slint:1958
+#: ui/views/mail-reading-pane.slint:690 ui/views/mail-reading-pane.slint:2018
 msgid "Show original colors"
 msgstr "Oorspronkelijke kleuren tonen"
 
-#: ui/views/mail-reading-pane.slint:687 ui/views/mail-reading-pane.slint:1959
+#: ui/views/mail-reading-pane.slint:691 ui/views/mail-reading-pane.slint:2019
 msgid "Show original layout"
 msgstr "Oorspronkelijke indeling tonen"
 
-#: ui/views/mail-reading-pane.slint:688
+#: ui/views/mail-reading-pane.slint:692
 msgid "Translate message"
 msgstr "Bericht vertalen"
 
-#: ui/views/mail-reading-pane.slint:689
+#: ui/views/mail-reading-pane.slint:693
 msgid "Summarize conversation"
 msgstr "Gesprek samenvatten"
 
-#: ui/views/mail-reading-pane.slint:693
+#: ui/views/mail-reading-pane.slint:697
 msgid "Change reminder…"
 msgstr "Herinnering wijzigen…"
 
-#: ui/views/mail-reading-pane.slint:693
+#: ui/views/mail-reading-pane.slint:697
 msgid "Remind me if no reply…"
 msgstr "Herinner mij als er geen antwoord komt…"
 
-#: ui/views/mail-reading-pane.slint:696
+#: ui/views/mail-reading-pane.slint:700
 msgid "Unsubscribe…"
 msgstr "Afmelden…"
 
-#: ui/views/mail-reading-pane.slint:698
+#: ui/views/mail-reading-pane.slint:702
 msgid "Unblock sender"
 msgstr "Blokkade van afzender opheffen"
 
-#: ui/views/mail-reading-pane.slint:698
+#: ui/views/mail-reading-pane.slint:702
 msgid "Block sender…"
 msgstr "Afzender blokkeren…"
 
-#: ui/views/mail-reading-pane.slint:699
+#: ui/views/mail-reading-pane.slint:703
 msgid "Create rule…"
 msgstr "Regel maken…"
 
-#: ui/views/mail-reading-pane.slint:1280
+#: ui/views/mail-reading-pane.slint:1340
 msgid "Close conversation"
 msgstr "Gesprek sluiten"
 
-#: ui/views/mail-reading-pane.slint:1290
+#: ui/views/mail-reading-pane.slint:1350
 msgid "Previous conversation"
 msgstr "Vorig gesprek"
 
-#: ui/views/mail-reading-pane.slint:1300
+#: ui/views/mail-reading-pane.slint:1360
 msgid "Next conversation"
 msgstr "Volgend gesprek"
 
-#: ui/views/mail-reading-pane.slint:1341
+#: ui/views/mail-reading-pane.slint:1401
 msgid "Archive message"
 msgstr "Bericht archiveren"
 
-#: ui/views/mail-reading-pane.slint:1444
+#: ui/views/mail-reading-pane.slint:1504
 msgid "Search labels"
 msgstr "Labels zoeken"
 
-#: ui/views/mail-reading-pane.slint:1461
+#: ui/views/mail-reading-pane.slint:1521
 msgid "Available labels"
 msgstr "Beschikbare labels"
 
-#: ui/views/mail-reading-pane.slint:1500
+#: ui/views/mail-reading-pane.slint:1560
 msgid "Smart category"
 msgstr "Slimme categorie"
 
-#: ui/views/mail-reading-pane.slint:1541 ui/views/mail-reading-pane.slint:2900
+#: ui/views/mail-reading-pane.slint:1601 ui/views/mail-reading-pane.slint:2958
 msgid "Edit label"
 msgstr "Label bewerken"
 
-#: ui/views/mail-reading-pane.slint:1560
+#: ui/views/mail-reading-pane.slint:1620
 msgid "No matching labels"
 msgstr "Geen overeenkomende labels"
 
-#: ui/views/mail-reading-pane.slint:1572
+#: ui/views/mail-reading-pane.slint:1632
 msgid "Create label…"
 msgstr "Label maken…"
 
-#: ui/views/mail-reading-pane.slint:1966
+#: ui/views/mail-reading-pane.slint:2026
 msgid "Previous match"
 msgstr "Vorige overeenkomst"
 
-#: ui/views/mail-reading-pane.slint:1967
+#: ui/views/mail-reading-pane.slint:2027
 msgid "Next match"
 msgstr "Volgende overeenkomst"
 
-#: ui/views/mail-reading-pane.slint:1968
+#: ui/views/mail-reading-pane.slint:2028
 msgid "Close find"
 msgstr "Zoeken sluiten"
 
-#: ui/views/mail-reading-pane.slint:2004
+#: ui/views/mail-reading-pane.slint:2064
 msgid "Some images could not be loaded."
 msgstr "Sommige afbeeldingen konden niet worden geladen."
 
-#: ui/views/mail-reading-pane.slint:2005 ui/views/mail-reading-pane.slint:2369
+#: ui/views/mail-reading-pane.slint:2065 ui/views/mail-reading-pane.slint:2428
 msgid "Retry images"
 msgstr "Afbeeldingen opnieuw proberen"
 
-#: ui/views/mail-reading-pane.slint:2010
+#: ui/views/mail-reading-pane.slint:2070
 msgid "Reload message"
 msgstr "Bericht opnieuw laden"
 
-#: ui/views/mail-reading-pane.slint:2069
+#: ui/views/mail-reading-pane.slint:2134
 msgid "Remote images were blocked to protect your privacy."
 msgstr "Externe afbeeldingen zijn geblokkeerd om je privacy te beschermen."
 
-#: ui/views/mail-reading-pane.slint:2078
+#: ui/views/mail-reading-pane.slint:2136
 msgid "Load images"
 msgstr "Afbeeldingen laden"
 
-#: ui/views/mail-reading-pane.slint:2119
+#: ui/views/mail-reading-pane.slint:2176
 msgid "Loading image…"
 msgstr "Afbeelding wordt geladen…"
 
-#: ui/views/mail-reading-pane.slint:2119
+#: ui/views/mail-reading-pane.slint:2176
 msgid "Blocked image"
 msgstr "Geblokkeerde afbeelding"
 
-#: ui/views/mail-reading-pane.slint:2119
+#: ui/views/mail-reading-pane.slint:2176
 msgid "Image exceeds limits"
 msgstr "Afbeelding overschrijdt de limieten"
 
-#: ui/views/mail-reading-pane.slint:2119
+#: ui/views/mail-reading-pane.slint:2176
 msgid "Image unavailable"
 msgstr "Afbeelding niet beschikbaar"
 
-#: ui/views/mail-reading-pane.slint:2273
+#: ui/views/mail-reading-pane.slint:2330
 msgid "Show rendered email"
 msgstr "Weergegeven e-mail tonen"
 
-#: ui/views/mail-reading-pane.slint:2296
+#: ui/views/mail-reading-pane.slint:2354
 msgid "Copy this HTML into your GitHub rendering issue."
 msgstr "Kopieer deze HTML naar je GitHub-issue over weergave."
 
-#: ui/views/mail-reading-pane.slint:2300 ui/views/mail-reading-pane.slint:2327
+#: ui/views/mail-reading-pane.slint:2358 ui/views/mail-reading-pane.slint:2386
 msgid "Show email"
 msgstr "E-mail tonen"
 
-#: ui/views/mail-reading-pane.slint:2319
+#: ui/views/mail-reading-pane.slint:2378
 msgid "Reading the message source…"
 msgstr "Bron van het bericht wordt gelezen…"
 
-#: ui/views/mail-reading-pane.slint:2321
+#: ui/views/mail-reading-pane.slint:2380
 msgid "Only the start. Save it to see all of it."
 msgstr "Alleen het begin. Sla het op om alles te zien."
 
-#: ui/views/mail-reading-pane.slint:2322
+#: ui/views/mail-reading-pane.slint:2381
 msgid "The message as it arrived"
 msgstr "Het bericht zoals het aankwam"
 
-#: ui/views/mail-reading-pane.slint:2326
+#: ui/views/mail-reading-pane.slint:2385
 msgid "Save…"
 msgstr "Opslaan…"
 
 #. A picture in the message, opened or saved like an attachment.
-#: ui/views/mail-reading-pane.slint:2358
+#: ui/views/mail-reading-pane.slint:2417
 #, fuzzy
 #| msgid "Open message"
 msgid "Open image"
 msgstr "Bericht openen"
 
-#: ui/views/mail-reading-pane.slint:2359
+#: ui/views/mail-reading-pane.slint:2418
 #, fuzzy
 #| msgid "Remove image"
 msgid "Save image"
 msgstr "Afbeelding verwijderen"
 
-#: ui/views/mail-reading-pane.slint:2360
+#: ui/views/mail-reading-pane.slint:2419
 msgid "Copy selected text"
 msgstr "Geselecteerde tekst kopiëren"
 
-#: ui/views/mail-reading-pane.slint:2361
+#: ui/views/mail-reading-pane.slint:2420
 msgid "Copy formatted selection"
 msgstr "Opgemaakte selectie kopiëren"
 
-#: ui/views/mail-reading-pane.slint:2362
+#: ui/views/mail-reading-pane.slint:2421
 msgid "Copy all email text"
 msgstr "Alle e-mailtekst kopiëren"
 
-#: ui/views/mail-reading-pane.slint:2363
+#: ui/views/mail-reading-pane.slint:2422
 msgid "Select all email text"
 msgstr "Alle e-mailtekst selecteren"
 
 #. The user's prompts on the selected text (#241).
-#: ui/views/mail-reading-pane.slint:2365
+#: ui/views/mail-reading-pane.slint:2424
 msgid "Ask AI"
 msgstr "Vraag AI"
 
-#: ui/views/mail-reading-pane.slint:2366
+#: ui/views/mail-reading-pane.slint:2425
 msgid "Explain"
 msgstr "Uitleggen"
 
-#: ui/views/mail-reading-pane.slint:2418
+#: ui/views/mail-reading-pane.slint:2477
 msgid "Link: {}"
 msgstr "Link: {}"
 
-#: ui/views/mail-reading-pane.slint:2631
+#: ui/views/mail-reading-pane.slint:2689
 msgid "Heading: {}"
 msgstr "Kop: {}"
 
-#: ui/views/mail-reading-pane.slint:2715
+#: ui/views/mail-reading-pane.slint:2773
 msgid "Send now"
 msgstr "Nu verzenden"
 
-#: ui/views/mail-reading-pane.slint:2722
+#: ui/views/mail-reading-pane.slint:2780
 msgid "Change time"
 msgstr "Tijd wijzigen"
 
-#: ui/views/mail-reading-pane.slint:2730
+#: ui/views/mail-reading-pane.slint:2788
 msgid "Cancel send"
 msgstr "Verzenden annuleren"
 
-#: ui/views/mail-reading-pane.slint:2747
+#: ui/views/mail-reading-pane.slint:2805
 msgid "Cancel reminder"
 msgstr "Herinnering annuleren"
 
-#: ui/views/mail-reading-pane.slint:2771
+#: ui/views/mail-reading-pane.slint:2829
 msgid "This message is from a mailing list."
 msgstr "Dit bericht is van een mailinglijst."
 
-#: ui/views/mail-reading-pane.slint:2864
+#: ui/views/mail-reading-pane.slint:2922
 msgid "No message selected"
 msgstr "Geen bericht geselecteerd"
 
-#: ui/views/mail-reading-pane.slint:2865
+#: ui/views/mail-reading-pane.slint:2923
 msgid "Choose an email to read it here."
 msgstr "Kies een e-mail om die hier te lezen."
 
-#: ui/views/mail-reading-pane.slint:2909 ui/views/mail-reading-pane.slint:2914
+#: ui/views/mail-reading-pane.slint:2967 ui/views/mail-reading-pane.slint:2972
 msgid "Label name"
 msgstr "Labelnaam"
 
-#: ui/views/mail-reading-pane.slint:2934
+#: ui/views/mail-reading-pane.slint:2992
 msgid "Pink"
 msgstr "Roze"
 
-#: ui/views/mail-reading-pane.slint:2936
+#: ui/views/mail-reading-pane.slint:2994
 msgid "Amber"
 msgstr "Amber"
 
-#: ui/views/mail-reading-pane.slint:2939
+#: ui/views/mail-reading-pane.slint:2997
 msgid "Slate"
 msgstr "Leigrijs"
 
-#: ui/views/mail-reading-pane.slint:2944
+#: ui/views/mail-reading-pane.slint:3002
 msgid "Use across all accounts (local only)"
 msgstr "Gebruiken voor alle accounts (alleen lokaal)"
 
-#: ui/views/mail-view.slint:477
+#: ui/views/mail-view.slint:478
 msgid "Message list width"
 msgstr "Breedte van de berichtenlijst"
 
-#: ui/views/mail-view.slint:758
+#: ui/views/mail-view.slint:759
 msgid "Close folders"
 msgstr "Mappen sluiten"
 

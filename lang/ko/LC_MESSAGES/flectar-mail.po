@@ -145,7 +145,7 @@ msgstr "AI가 틀릴 수 있습니다. 중요한 내용은 원문에서 확인�
 msgid "Close the summary"
 msgstr "요약 닫기"
 
-#: ui/ai-summary.slint:117 ui/app.slint:752
+#: ui/ai-summary.slint:117 ui/app.slint:755
 msgid "Asking the AI server…"
 msgstr "AI 서버에 요청하는 중…"
 
@@ -153,7 +153,7 @@ msgstr "AI 서버에 요청하는 중…"
 msgid "Summarizing the conversation…"
 msgstr "대화를 요약하는 중…"
 
-#: ui/ai-summary.slint:126 ui/app.slint:746
+#: ui/ai-summary.slint:126 ui/app.slint:749
 msgid "Set up an AI server in Settings to use AI features."
 msgstr "AI 기능을 사용하려면 설정에서 AI 서버를 연결하세요."
 
@@ -294,7 +294,7 @@ msgstr "API 키(서버에서 요구할 때)"
 
 #: ui/ai.slint:209 ui/components/account-mail-preferences.slint:665
 #: ui/dialogs/saved-search-dialog.slint:121 ui/network.slint:423
-#: ui/translation.slint:390 ui/views/mail-reading-pane.slint:2958
+#: ui/translation.slint:390 ui/views/mail-reading-pane.slint:3016
 msgid "Save"
 msgstr "저장"
 
@@ -401,553 +401,553 @@ msgstr "녹색"
 msgid "Purple"
 msgstr "보라색"
 
-#: ui/app.slint:204
+#: ui/app.slint:207
 msgctxt "abbreviated month in a date"
 msgid "Jan"
 msgstr "1월"
 
-#: ui/app.slint:205
+#: ui/app.slint:208
 msgctxt "abbreviated month in a date"
 msgid "Feb"
 msgstr "2월"
 
-#: ui/app.slint:206
+#: ui/app.slint:209
 msgctxt "abbreviated month in a date"
 msgid "Mar"
 msgstr "3월"
 
-#: ui/app.slint:207
+#: ui/app.slint:210
 msgctxt "abbreviated month in a date"
 msgid "Apr"
 msgstr "4월"
 
-#: ui/app.slint:208
+#: ui/app.slint:211
 msgctxt "abbreviated month in a date"
 msgid "May"
 msgstr "5월"
 
-#: ui/app.slint:209
+#: ui/app.slint:212
 msgctxt "abbreviated month in a date"
 msgid "Jun"
 msgstr "6월"
 
-#: ui/app.slint:210
+#: ui/app.slint:213
 msgctxt "abbreviated month in a date"
 msgid "Jul"
 msgstr "7월"
 
-#: ui/app.slint:211
+#: ui/app.slint:214
 msgctxt "abbreviated month in a date"
 msgid "Aug"
 msgstr "8월"
 
-#: ui/app.slint:212
+#: ui/app.slint:215
 msgctxt "abbreviated month in a date"
 msgid "Sep"
 msgstr "9월"
 
-#: ui/app.slint:213
+#: ui/app.slint:216
 msgctxt "abbreviated month in a date"
 msgid "Oct"
 msgstr "10월"
 
-#: ui/app.slint:214
+#: ui/app.slint:217
 msgctxt "abbreviated month in a date"
 msgid "Nov"
 msgstr "11월"
 
-#: ui/app.slint:215
+#: ui/app.slint:218
 msgctxt "abbreviated month in a date"
 msgid "Dec"
 msgstr "12월"
 
-#: ui/app.slint:218
+#: ui/app.slint:221
 msgctxt "month in a date"
 msgid "January"
 msgstr "1월"
 
-#: ui/app.slint:219
+#: ui/app.slint:222
 msgctxt "month in a date"
 msgid "February"
 msgstr "2월"
 
-#: ui/app.slint:220
+#: ui/app.slint:223
 msgctxt "month in a date"
 msgid "March"
 msgstr "3월"
 
-#: ui/app.slint:221
+#: ui/app.slint:224
 msgctxt "month in a date"
 msgid "April"
 msgstr "4월"
 
-#: ui/app.slint:222
+#: ui/app.slint:225
 msgctxt "month in a date"
 msgid "May"
 msgstr "5월"
 
-#: ui/app.slint:223
+#: ui/app.slint:226
 msgctxt "month in a date"
 msgid "June"
 msgstr "6월"
 
-#: ui/app.slint:224
+#: ui/app.slint:227
 msgctxt "month in a date"
 msgid "July"
 msgstr "7월"
 
-#: ui/app.slint:225
+#: ui/app.slint:228
 msgctxt "month in a date"
 msgid "August"
 msgstr "8월"
 
-#: ui/app.slint:226
+#: ui/app.slint:229
 msgctxt "month in a date"
 msgid "September"
 msgstr "9월"
 
-#: ui/app.slint:227
+#: ui/app.slint:230
 msgctxt "month in a date"
 msgid "October"
 msgstr "10월"
 
-#: ui/app.slint:228
+#: ui/app.slint:231
 msgctxt "month in a date"
 msgid "November"
 msgstr "11월"
 
-#: ui/app.slint:229
+#: ui/app.slint:232
 msgctxt "month in a date"
 msgid "December"
 msgstr "12월"
 
-#: ui/app.slint:231
+#: ui/app.slint:234
 msgctxt "month on its own"
 msgid "January"
 msgstr "1월"
 
-#: ui/app.slint:232
+#: ui/app.slint:235
 msgctxt "month on its own"
 msgid "February"
 msgstr "2월"
 
-#: ui/app.slint:233
+#: ui/app.slint:236
 msgctxt "month on its own"
 msgid "March"
 msgstr "3월"
 
-#: ui/app.slint:234
+#: ui/app.slint:237
 msgctxt "month on its own"
 msgid "April"
 msgstr "4월"
 
-#: ui/app.slint:235
+#: ui/app.slint:238
 msgctxt "month on its own"
 msgid "May"
 msgstr "5월"
 
-#: ui/app.slint:236
+#: ui/app.slint:239
 msgctxt "month on its own"
 msgid "June"
 msgstr "6월"
 
-#: ui/app.slint:237
+#: ui/app.slint:240
 msgctxt "month on its own"
 msgid "July"
 msgstr "7월"
 
-#: ui/app.slint:238
+#: ui/app.slint:241
 msgctxt "month on its own"
 msgid "August"
 msgstr "8월"
 
-#: ui/app.slint:239
+#: ui/app.slint:242
 msgctxt "month on its own"
 msgid "September"
 msgstr "9월"
 
-#: ui/app.slint:240
+#: ui/app.slint:243
 msgctxt "month on its own"
 msgid "October"
 msgstr "10월"
 
-#: ui/app.slint:241
+#: ui/app.slint:244
 msgctxt "month on its own"
 msgid "November"
 msgstr "11월"
 
-#: ui/app.slint:242
+#: ui/app.slint:245
 msgctxt "month on its own"
 msgid "December"
 msgstr "12월"
 
 #. From Monday, as DateTimeFields.first-weekday counts.
-#: ui/app.slint:247 ui/components/calendar.slint:433
+#: ui/app.slint:250 ui/components/calendar-editor-extras.slint:91
 msgid "Mon"
 msgstr "월"
 
-#: ui/app.slint:247 ui/dialogs/settings-dialog.slint:944
+#: ui/app.slint:250 ui/components/calendar-editor-extras.slint:186
 msgid "Monday"
 msgstr "월요일"
 
 #. From Monday, as DateTimeFields.first-weekday counts.
-#: ui/app.slint:248 ui/components/calendar.slint:433
+#: ui/app.slint:251 ui/components/calendar-editor-extras.slint:91
 msgid "Tue"
 msgstr "화"
 
-#: ui/app.slint:248
+#: ui/app.slint:251 ui/components/calendar-editor-extras.slint:186
 msgid "Tuesday"
 msgstr "화요일"
 
 #. From Monday, as DateTimeFields.first-weekday counts.
-#: ui/app.slint:249 ui/components/calendar.slint:433
+#: ui/app.slint:252 ui/components/calendar-editor-extras.slint:91
 msgid "Wed"
 msgstr "수"
 
-#: ui/app.slint:249
+#: ui/app.slint:252 ui/components/calendar-editor-extras.slint:186
 msgid "Wednesday"
 msgstr "수요일"
 
 #. From Monday, as DateTimeFields.first-weekday counts.
-#: ui/app.slint:250 ui/components/calendar.slint:433
+#: ui/app.slint:253 ui/components/calendar-editor-extras.slint:91
 msgid "Thu"
 msgstr "목"
 
-#: ui/app.slint:250
+#: ui/app.slint:253 ui/components/calendar-editor-extras.slint:186
 msgid "Thursday"
 msgstr "목요일"
 
 #. From Monday, as DateTimeFields.first-weekday counts.
-#: ui/app.slint:251 ui/components/calendar.slint:433
+#: ui/app.slint:254 ui/components/calendar-editor-extras.slint:91
 msgid "Fri"
 msgstr "금"
 
-#: ui/app.slint:251
+#: ui/app.slint:254 ui/components/calendar-editor-extras.slint:186
 msgid "Friday"
 msgstr "금요일"
 
 #. From Monday, as DateTimeFields.first-weekday counts.
-#: ui/app.slint:252 ui/components/calendar.slint:433
+#: ui/app.slint:255 ui/components/calendar-editor-extras.slint:91
 msgid "Sat"
 msgstr "토"
 
-#: ui/app.slint:252 ui/dialogs/settings-dialog.slint:946
+#: ui/app.slint:255 ui/components/calendar-editor-extras.slint:186
 msgid "Saturday"
 msgstr "토요일"
 
 #. From Monday, as DateTimeFields.first-weekday counts.
-#: ui/app.slint:253 ui/components/calendar.slint:433
+#: ui/app.slint:256 ui/components/calendar-editor-extras.slint:91
 msgid "Sun"
 msgstr "일"
 
-#: ui/app.slint:253 ui/dialogs/settings-dialog.slint:945
+#: ui/app.slint:256 ui/components/calendar-editor-extras.slint:186
 msgid "Sunday"
 msgstr "일요일"
 
-#: ui/app.slint:257
+#: ui/app.slint:260
 msgctxt "time of day"
 msgid "PM"
 msgstr "오후"
 
-#: ui/app.slint:257
+#: ui/app.slint:260
 msgctxt "time of day"
 msgid "AM"
 msgstr "오전"
 
-#: ui/app.slint:260 ui/views/mail-list-pane.slint:902
+#: ui/app.slint:263 ui/views/mail-list-pane.slint:902
 msgid "Yesterday"
 msgstr "어제"
 
-#: ui/app.slint:263
+#: ui/app.slint:266
 msgctxt "date pattern (CLDR): day and month of recent mail in lists"
 msgid "MMM d"
 msgstr "M월 d일"
 
-#: ui/app.slint:264
+#: ui/app.slint:267
 msgctxt "date pattern (CLDR): date of older mail in lists, keep it short"
 msgid "MMM d, y"
 msgstr "y. M. d."
 
-#: ui/app.slint:265
+#: ui/app.slint:268
 msgctxt "date pattern (CLDR): a date on its own"
 msgid "MMM d, y"
 msgstr "y년 M월 d일"
 
-#: ui/app.slint:266
+#: ui/app.slint:269
 msgctxt "date pattern (CLDR): a date with its weekday"
 msgid "EEE, MMM d, y"
 msgstr "y년 M월 d일 (EEE)"
 
-#: ui/app.slint:267
+#: ui/app.slint:270
 msgctxt "date pattern (CLDR): day heading in the agenda"
 msgid "EEEE, MMMM d"
 msgstr "M월 d일 EEEE"
 
-#: ui/app.slint:268
+#: ui/app.slint:271
 msgctxt "date pattern (CLDR): month heading, LLLL is the month name on its own"
 msgid "LLLL y"
 msgstr "y년 LLLL"
 
-#: ui/app.slint:269
+#: ui/app.slint:272
 msgctxt "date pattern (CLDR): first date of a range within one month"
 msgid "MMMM d"
 msgstr "y년 M월 d일"
 
-#: ui/app.slint:270
+#: ui/app.slint:273
 msgctxt "date pattern (CLDR): last date of a range within one month"
 msgid "d, y"
 msgstr "d일"
 
-#: ui/app.slint:271
+#: ui/app.slint:274
 msgctxt "date pattern (CLDR): first date of a range within one year"
 msgid "MMM d"
 msgstr "y년 M월 d일"
 
-#: ui/app.slint:272
+#: ui/app.slint:275
 msgctxt "date pattern (CLDR): last date of a range within one year"
 msgid "MMM d, y"
 msgstr "M월 d일"
 
-#: ui/app.slint:273
+#: ui/app.slint:276
 msgctxt "time pattern (CLDR): 24-hour clock"
 msgid "HH:mm"
 msgstr "HH:mm"
 
-#: ui/app.slint:274
+#: ui/app.slint:277
 msgctxt "time pattern (CLDR): 12-hour clock, a is AM or PM"
 msgid "h:mm a"
 msgstr "a h:mm"
 
-#: ui/app.slint:275
+#: ui/app.slint:278
 msgctxt "time pattern (CLDR): whole hour on a 12-hour clock"
 msgid "h a"
 msgstr "a h시"
 
-#: ui/app.slint:278
+#: ui/app.slint:281
 msgctxt "date range"
 msgid "{0} – {1}"
 msgstr "{0} – {1}"
 
-#: ui/app.slint:279
+#: ui/app.slint:282
 msgctxt "date and time"
 msgid "{0} at {1}"
 msgstr "{0} {1}"
 
-#: ui/app.slint:281 ui/dialogs/calendar-event-dialog.slint:301
+#: ui/app.slint:284 ui/dialogs/calendar-event-dialog.slint:362
 msgid "All day"
 msgstr "종일"
 
-#: ui/app.slint:283 ui/components/calendar.slint:675
+#: ui/app.slint:286 ui/components/calendar.slint:675
 msgid "Accepted"
 msgstr "수락"
 
-#: ui/app.slint:284 ui/components/calendar.slint:676
+#: ui/app.slint:287 ui/components/calendar.slint:676
 msgid "Maybe"
 msgstr "미정"
 
-#: ui/app.slint:285 ui/components/calendar-agenda.slint:274
+#: ui/app.slint:288 ui/components/calendar-agenda.slint:274
 #: ui/components/calendar.slint:677
 msgid "Declined"
 msgstr "거절"
 
-#: ui/app.slint:286
+#: ui/app.slint:289
 msgid "Delegated"
 msgstr "위임"
 
-#: ui/app.slint:287 ui/components/calendar-agenda.slint:275
+#: ui/app.slint:290 ui/components/calendar-agenda.slint:275
 msgid "Not answered yet"
 msgstr "아직 응답하지 않음"
 
-#: ui/app.slint:289
+#: ui/app.slint:292
 msgid "(untitled event)"
 msgstr "(제목 없는 일정)"
 
-#: ui/app.slint:291
+#: ui/app.slint:294
 msgctxt "title of a collapsible section in a message"
 msgid "Details"
 msgstr "세부 정보"
 
-#: ui/app.slint:293
+#: ui/app.slint:296
 msgid "No conversation history"
 msgstr "대화 기록 없음"
 
-#: ui/app.slint:294
+#: ui/app.slint:297
 msgid "Conversation history available"
 msgstr "대화 기록 있음"
 
-#: ui/app.slint:295
+#: ui/app.slint:298
 msgid "New address-book entry"
 msgstr "주소록에 새로 추가한 연락처"
 
-#: ui/app.slint:296 ui/app.slint:1746 ui/components/composer-fields.slint:123
+#: ui/app.slint:299 ui/app.slint:1751 ui/components/composer-fields.slint:123
 #: ui/components/email-composer.slint:62
 msgid "No connected account"
 msgstr "연결한 계정 없음"
 
-#: ui/app.slint:297
+#: ui/app.slint:300
 msgid "No account sends mail"
 msgstr "메일을 보낼 수 있는 계정이 없습니다"
 
-#: ui/app.slint:298
+#: ui/app.slint:301
 msgid "Account you're viewing"
 msgstr "현재 보고 있는 계정"
 
-#: ui/app.slint:300
+#: ui/app.slint:303
 msgid "{n} interaction"
 msgid_plural "{n} interactions"
 msgstr[0] "연락 {n}회"
 
-#: ui/app.slint:302 ui/components/composer-fields.slint:20
+#: ui/app.slint:305 ui/components/composer-fields.slint:20
 msgid "New message"
 msgstr "새 메일"
 
-#: ui/app.slint:303 ui/reader-window.slint:46
+#: ui/app.slint:306 ui/reader-window.slint:46
 #: ui/views/mail-list-pane.slint:1602
 msgid "(No subject)"
 msgstr "(제목 없음)"
 
-#: ui/app.slint:305
+#: ui/app.slint:308
 msgid "{n} new message"
 msgid_plural "{n} new messages"
 msgstr[0] "새 메일 {n}개"
 
-#: ui/app.slint:308
+#: ui/app.slint:311
 msgctxt "the first senders of new mail, then how many others"
 msgid "{0} and {n} more"
 msgid_plural "{0} and {n} more"
 msgstr[0] "{0} 외 {n}명"
 
-#: ui/app.slint:311
+#: ui/app.slint:314
 msgid "Open"
 msgstr "열기"
 
-#: ui/app.slint:312 ui/components/rule-editor.slint:69
+#: ui/app.slint:315 ui/components/rule-editor.slint:69
 #: ui/views/mail-list-pane.slint:1103 ui/views/mail-list-pane.slint:2083
-#: ui/views/mail-reading-pane.slint:1362
+#: ui/views/mail-reading-pane.slint:1422
 msgid "Mark as read"
 msgstr "읽음으로 표시"
 
-#: ui/app.slint:314 ui/tray.slint:26
+#: ui/app.slint:317 ui/tray.slint:26
 msgid "{n} unread message"
 msgid_plural "{n} unread messages"
 msgstr[0] "읽지 않은 메일 {n}개"
 
-#: ui/app.slint:317 ui/tray.slint:25
+#: ui/app.slint:320 ui/tray.slint:25
 msgid "{n} unread conversation"
 msgid_plural "{n} unread conversations"
 msgstr[0] "읽지 않은 대화 {n}개"
 
-#: ui/app.slint:319 ui/components/rule-editor.slint:71
+#: ui/app.slint:322 ui/components/rule-editor.slint:71
 #: ui/dialogs/settings-dialog.slint:4335 ui/views/mail-list-pane.slint:1885
-#: ui/views/mail-reading-pane.slint:691
+#: ui/views/mail-reading-pane.slint:695
 msgid "Archive"
 msgstr "보관"
 
-#: ui/app.slint:320 ui/components/account-mail-preferences.slint:515
+#: ui/app.slint:323 ui/components/account-mail-preferences.slint:515
 #: ui/dialogs/saved-search-dialog.slint:121 ui/views/files-view.slint:853
 msgid "Delete"
 msgstr "삭제"
 
 #. notification settings list: mail that may play a sound, and the rest.
-#: ui/app.slint:323
+#: ui/app.slint:326
 msgid "New mail"
 msgstr "새 메일"
 
-#: ui/app.slint:324
+#: ui/app.slint:327
 msgid "New mail without sound"
 msgstr "새 메일 무음 알림"
 
-#: ui/app.slint:325 ui/components/invitation-card.slint:59
+#: ui/app.slint:328 ui/components/invitation-card.slint:59
 msgctxt "a button that opens an online meeting"
 msgid "Join"
 msgstr "참여"
 
-#: ui/app.slint:327
+#: ui/app.slint:330
 msgctxt "a reminder's button that shows it again a few minutes later"
 msgid "Snooze"
 msgstr "나중에 알림"
 
-#: ui/app.slint:329
+#: ui/app.slint:332
 msgctxt "a reminder's button that takes it away"
 msgid "Dismiss"
 msgstr "닫기"
 
-#: ui/app.slint:330 ui/components/calendar-agenda.slint:240
+#: ui/app.slint:333 ui/components/calendar-agenda.slint:240
 #: ui/components/calendar.slint:1094 ui/components/date-field.slint:494
 msgid "Today"
 msgstr "오늘"
 
-#: ui/app.slint:331 ui/dialogs/when-dialog.slint:41
+#: ui/app.slint:334 ui/dialogs/when-dialog.slint:41
 msgid "Tomorrow"
 msgstr "내일"
 
 #. Android's notification channels for reminders, with and without sound.
-#: ui/app.slint:333 ui/components/event-reminder-settings.slint:59
+#: ui/app.slint:336 ui/components/event-reminder-settings.slint:59
 msgid "Event reminders"
 msgstr "일정 알림"
 
-#: ui/app.slint:334
+#: ui/app.slint:337
 msgid "Event reminders without sound"
 msgstr "일정 무음 알림"
 
-#: ui/app.slint:335
+#: ui/app.slint:338
 msgid "Checking for new mail"
 msgstr "새 메일 확인 중"
 
-#: ui/app.slint:336
+#: ui/app.slint:339
 msgid "Last contacted {}"
 msgstr "마지막 연락: {}"
 
-#: ui/app.slint:337 ui/app.slint:777
+#: ui/app.slint:340 ui/app.slint:781
 msgid "Loading local data…"
 msgstr "기기에 저장한 데이터를 불러오는 중…"
 
-#: ui/app.slint:338 ui/app.slint:778
+#: ui/app.slint:341 ui/app.slint:782
 msgid "Local data ready."
 msgstr "이 기기의 데이터를 사용할 준비가 끝났습니다."
 
-#: ui/app.slint:339
+#: ui/app.slint:342
 msgid "Local data is unavailable: {}"
 msgstr "이 기기의 데이터를 사용할 수 없습니다. {}"
 
-#: ui/app.slint:340
+#: ui/app.slint:343
 msgid "Could not display local mail: {}"
 msgstr "이 기기의 메일을 표시하지 못했습니다. {}"
 
-#: ui/app.slint:371
+#: ui/app.slint:374
 msgid "An unexpected interface message occurred."
 msgstr "화면에 표시할 메시지를 확인하지 못했습니다."
 
-#: ui/app.slint:375 ui/components/profile-switcher.slint:126
+#: ui/app.slint:378 ui/components/profile-switcher.slint:126
 #: ui/dialogs/move-dialog.slint:62 ui/views/files-view.slint:45
 msgid "All accounts"
 msgstr "모든 계정"
 
-#: ui/app.slint:376
+#: ui/app.slint:379
 msgid "Name this rule."
 msgstr "규칙 이름을 입력하십시오."
 
-#: ui/app.slint:377
+#: ui/app.slint:380
 msgid "Condition {}: give a size in KB."
 msgstr "조건 {}의 크기를 KB 단위로 입력하십시오."
 
-#: ui/app.slint:378
+#: ui/app.slint:381
 msgid "Condition {}: this isn't a valid regular expression."
 msgstr "조건 {}의 정규식이 올바르지 않습니다."
 
-#: ui/app.slint:379
+#: ui/app.slint:382
 msgid "Condition {}: fill in what to look for."
 msgstr "조건 {}에서 찾을 값을 입력하십시오."
 
-#: ui/app.slint:380
+#: ui/app.slint:383
 msgid "Condition {}: name a header, such as X-Spam-Flag."
 msgstr "조건 {}에 헤더 이름을 입력하십시오. 예: X-Spam-Flag."
 
-#: ui/app.slint:381
+#: ui/app.slint:384
 msgid "Choose one account to move or copy mail into its folders."
 msgstr "메일을 폴더로 이동하거나 복사하려면 계정 하나를 선택하십시오."
 
-#: ui/app.slint:382
+#: ui/app.slint:385
 msgid ""
 "Action {}: this account keeps each message in one folder, so it can't copy "
 "mail."
@@ -955,15 +955,15 @@ msgstr ""
 "작업 {}에서 메일을 복사할 수 없습니다. 이 계정은 메일마다 폴더 하나만 허용합"
 "니다."
 
-#: ui/app.slint:383
+#: ui/app.slint:386
 msgid "Action {}: choose a folder."
 msgstr "작업 {}에 사용할 폴더를 선택하십시오."
 
-#: ui/app.slint:384
+#: ui/app.slint:387
 msgid "Action {}: choose a label."
 msgstr "작업 {}에 사용할 라벨을 선택하십시오."
 
-#: ui/app.slint:385
+#: ui/app.slint:388
 msgid ""
 "A rule can move mail out of the Inbox only once. Keep one of moving, "
 "archiving, trash and spam."
@@ -971,169 +971,169 @@ msgstr ""
 "규칙 하나로 받은편지함에서 메일을 옮기는 작업은 한 번만 가능합니다. 폴더 이"
 "동, 보관, 휴지통, 스팸함 중 하나만 선택하십시오."
 
-#: ui/app.slint:386
+#: ui/app.slint:389
 msgid "Could not save the rule: {}"
 msgstr "규칙을 저장하지 못했습니다: {}"
 
-#: ui/app.slint:387
+#: ui/app.slint:390
 msgid "Could not delete the rule: {}"
 msgstr "규칙을 삭제하지 못했습니다: {}"
 
-#: ui/app.slint:388
+#: ui/app.slint:391
 msgid "Could not run the rule: {}"
 msgstr "규칙을 실행하지 못했습니다: {}"
 
-#: ui/app.slint:389
+#: ui/app.slint:392
 msgid "This rule matches no mail in the Inbox now."
 msgstr "현재 받은편지함에 이 규칙과 일치하는 메일이 없습니다."
 
-#: ui/app.slint:390
+#: ui/app.slint:393
 msgid "Rule applied to one message."
 msgid_plural "Rule applied to {0} messages."
 msgstr[0] "메일 {0}개에 규칙을 적용했습니다."
 
-#: ui/app.slint:391
+#: ui/app.slint:394
 msgid "Cleanup preference saved."
 msgstr "자동 정리 설정을 저장했습니다."
 
-#: ui/app.slint:392
+#: ui/app.slint:395
 msgid "Could not save the cleanup preference: {}"
 msgstr "자동 정리 설정을 저장하지 못했습니다: {}"
 
-#: ui/app.slint:393
+#: ui/app.slint:396
 msgid "Allow Flectar Mail to change Outlook settings in your browser."
 msgstr "브라우저에서 Flectar Mail에 Outlook 설정을 변경할 권한을 부여하십시오."
 
-#: ui/app.slint:394
+#: ui/app.slint:397
 msgid "Could not run the rules on the server: {}"
 msgstr "서버에서 규칙을 실행하지 못했습니다: {}"
 
-#: ui/app.slint:395
+#: ui/app.slint:398
 msgid "Notification preferences are active for this session."
 msgstr "이번 실행에 알림 설정을 적용했습니다."
 
-#: ui/app.slint:396
+#: ui/app.slint:399
 msgid "Notification preferences saved."
 msgstr "알림 설정을 저장했습니다."
 
-#: ui/app.slint:397
+#: ui/app.slint:400
 msgid "Update preference saved."
 msgstr "업데이트 설정을 저장했습니다."
 
-#: ui/app.slint:398
+#: ui/app.slint:401
 msgid "AI agents can be set up once an account is added."
 msgstr "계정을 추가하면 AI 에이전트를 설정할 수 있습니다."
 
-#: ui/app.slint:399
+#: ui/app.slint:402
 msgid "No folders"
 msgstr "폴더 없음"
 
-#: ui/app.slint:400 ui/dialogs/move-dialog.slint:60
+#: ui/app.slint:403 ui/dialogs/move-dialog.slint:60
 msgid "All folders"
 msgstr "모든 폴더"
 
-#: ui/app.slint:401
+#: ui/app.slint:404
 msgid "Listed accounts"
 msgstr "계정 목록을 조회했습니다."
 
-#: ui/app.slint:402
+#: ui/app.slint:405
 msgid "Listed folders"
 msgstr "폴더 목록을 조회했습니다."
 
-#: ui/app.slint:403
+#: ui/app.slint:406
 msgid "Listed labels"
 msgstr "라벨 목록을 조회했습니다."
 
-#: ui/app.slint:404
+#: ui/app.slint:407
 msgid "Listed messages"
 msgstr "메일 목록을 조회했습니다."
 
-#: ui/app.slint:405
+#: ui/app.slint:408
 msgid "Searched messages"
 msgstr "메일을 검색했습니다."
 
-#: ui/app.slint:406
+#: ui/app.slint:409
 msgid "Read a message"
 msgstr "메일을 읽었습니다."
 
-#: ui/app.slint:407
+#: ui/app.slint:410
 msgid "Read a conversation"
 msgstr "대화를 읽었습니다."
 
-#: ui/app.slint:408
+#: ui/app.slint:411
 msgid "Searched contacts"
 msgstr "연락처를 검색했습니다."
 
-#: ui/app.slint:409
+#: ui/app.slint:412
 msgid "Listed calendar events"
 msgstr "캘린더 일정 목록을 조회했습니다."
 
-#: ui/app.slint:410
+#: ui/app.slint:413
 msgid "Wrote a draft"
 msgstr "초안을 작성했습니다."
 
-#: ui/app.slint:411 ui/dialogs/settings-dialog.slint:4104
+#: ui/app.slint:414 ui/dialogs/settings-dialog.slint:4104
 msgid "Mail on this device"
 msgstr "이 기기의 메일"
 
-#: ui/app.slint:412
+#: ui/app.slint:415
 msgid "Changed a draft"
 msgstr "초안을 수정했습니다."
 
-#: ui/app.slint:413
+#: ui/app.slint:416
 msgid "Marked messages"
 msgstr "메일 표시를 변경했습니다."
 
-#: ui/app.slint:414
+#: ui/app.slint:417
 msgid "Moved messages"
 msgstr "메일을 이동했습니다."
 
-#: ui/app.slint:415
+#: ui/app.slint:418
 msgid "Labeled messages"
 msgstr "메일의 라벨을 변경했습니다."
 
-#: ui/app.slint:416
+#: ui/app.slint:419
 msgid "Asked to send a draft"
 msgstr "초안 전송을 요청했습니다."
 
-#: ui/app.slint:417
+#: ui/app.slint:420
 msgid ""
 "{} asked to send this message. Check it, and send it only if it's right."
 msgstr ""
 "{}에서 이 메일을 보내도록 요청했습니다. 내용을 확인하고 요청이 맞을 때만 보내"
 "십시오."
 
-#: ui/app.slint:418 ui/views/mail-list-pane.slint:225
+#: ui/app.slint:421 ui/views/mail-list-pane.slint:225
 msgid "{n} message"
 msgid_plural "{n} messages"
 msgstr[0] "메일 {n}개"
 
-#: ui/app.slint:419
+#: ui/app.slint:422
 msgid "There's nothing left to undo."
 msgstr "실행을 취소할 작업이 없습니다."
 
-#: ui/app.slint:420
+#: ui/app.slint:423
 msgid "To {n} person"
 msgid_plural "To {n} people"
 msgstr[0] "받는 사람 {n}명"
 
-#: ui/app.slint:421
+#: ui/app.slint:424
 msgid "Refused, outside what agents can read"
 msgstr "읽기 권한이 없어 요청을 거부했습니다."
 
-#: ui/app.slint:422
+#: ui/app.slint:425
 msgid "Refused, outside what agents can do"
 msgstr "작업 권한이 없어 요청을 거부했습니다."
 
-#: ui/app.slint:423
+#: ui/app.slint:426
 msgid "Failed"
 msgstr "실패"
 
-#: ui/app.slint:424
+#: ui/app.slint:427
 msgid "Other apps"
 msgstr "기타 앱"
 
-#: ui/app.slint:425
+#: ui/app.slint:428
 msgid ""
 "In Claude Desktop, open Settings, Developer, Edit Config, and add flectar-"
 "mail to the mcpServers in that file. Then restart Claude Desktop."
@@ -1141,11 +1141,11 @@ msgstr ""
 "Claude Desktop에서 Settings → Developer → Edit Config를 여세요. 파일의 "
 "mcpServers에 flectar-mail을 추가한 뒤 Claude Desktop을 다시 시작하세요."
 
-#: ui/app.slint:426
+#: ui/app.slint:429
 msgid "Run this in a terminal."
 msgstr "터미널에서 이 명령을 실행하세요."
 
-#: ui/app.slint:427
+#: ui/app.slint:430
 msgid ""
 "Click Add to VS Code to review it there, or add flectar-mail to the "
 "mcpServers in ~/.copilot/mcp-config.json."
@@ -1153,16 +1153,16 @@ msgstr ""
 "‘VS Code에 추가’를 눌러 설정을 검토하거나 ~/.copilot/mcp-config.json 파일의 "
 "mcpServers에 flectar-mail을 추가하세요."
 
-#: ui/app.slint:428
+#: ui/app.slint:431
 msgid "Add flectar-mail to the mcpServers in ~/.cursor/mcp.json."
 msgstr "~/.cursor/mcp.json 파일의 mcpServers에 flectar-mail을 추가하세요."
 
-#: ui/app.slint:429
+#: ui/app.slint:432
 msgid "Add flectar-mail to the context_servers in Zed's settings.json."
 msgstr ""
 "Zed의 settings.json 파일에서 context_servers에 flectar-mail을 추가하세요."
 
-#: ui/app.slint:430
+#: ui/app.slint:433
 msgid ""
 "Click Add to LM Studio to review it there, or add flectar-mail to the "
 "mcpServers in LM Studio's mcp.json."
@@ -1170,508 +1170,508 @@ msgstr ""
 "‘LM Studio에 추가’를 눌러 설정을 검토하거나 LM Studio의 mcp.json 파일에 있는 "
 "mcpServers에 flectar-mail을 추가하세요."
 
-#: ui/app.slint:431
+#: ui/app.slint:434
 msgid "Add this to ~/.codex/config.toml."
 msgstr "~/.codex/config.toml 파일에 이 설정을 추가하세요."
 
-#: ui/app.slint:432
+#: ui/app.slint:435
 msgid ""
 "Apps that use local MCP servers ask for the command that starts one. Give "
 "them this one."
 msgstr "앱에서 로컬 MCP 서버를 시작할 명령을 요청하면 아래 명령을 입력하세요."
 
-#: ui/app.slint:433
+#: ui/app.slint:436
 msgid "Add to VS Code"
 msgstr "VS Code에 추가"
 
-#: ui/app.slint:434
+#: ui/app.slint:437
 msgid "Add to LM Studio"
 msgstr "LM Studio에 추가"
 
-#: ui/app.slint:435
+#: ui/app.slint:438
 msgid "Could not save AI agent access: {}"
 msgstr "AI 에이전트 접근 권한을 저장할 수 없습니다. 오류: {}"
 
-#: ui/app.slint:436
+#: ui/app.slint:439
 msgid "All folders except {}"
 msgstr "{}을(를) 제외한 모든 폴더"
 
-#: ui/app.slint:437
+#: ui/app.slint:440
 msgid "Only {}"
 msgstr "{}만 허용"
 
-#: ui/app.slint:438
+#: ui/app.slint:441
 msgid "Used {}"
 msgstr "{} 사용"
 
-#: ui/app.slint:439
+#: ui/app.slint:442
 msgid "{n} result"
 msgid_plural "{n} results"
 msgstr[0] "결과 {n}개"
 
-#: ui/app.slint:440
+#: ui/app.slint:443
 msgid "Could not open the app: {}"
 msgstr "앱을 열 수 없습니다. 오류: {}"
 
-#: ui/app.slint:441
+#: ui/app.slint:444
 msgid "Command: {}"
 msgstr "명령: {}"
 
-#: ui/app.slint:442
+#: ui/app.slint:445
 msgid "Arguments: {}"
 msgstr "인수: {}"
 
-#: ui/app.slint:443
+#: ui/app.slint:446
 msgid "Environment: {}"
 msgstr "환경 변수: {}"
 
-#: ui/app.slint:444
+#: ui/app.slint:447
 msgid "{0} of {n} folder"
 msgid_plural "{0} of {n} folders"
 msgstr[0] "전체 폴더 {n}개 중 {0}개"
 
-#: ui/app.slint:445
+#: ui/app.slint:448
 msgid "Undo send preference saved."
 msgstr "보내기 취소 설정을 저장했습니다."
 
-#: ui/app.slint:446
+#: ui/app.slint:449
 msgid "Text style preference saved."
 msgstr "텍스트 서식 설정을 저장했습니다."
 
-#: ui/app.slint:447
+#: ui/app.slint:450
 msgid "Writing window preference saved."
 msgstr "메일 작성 창 설정을 저장했습니다."
 
-#: ui/app.slint:448
+#: ui/app.slint:451
 msgid "New message preference saved."
 msgstr "새 메일 작성 설정을 저장했습니다."
 
-#: ui/app.slint:449
+#: ui/app.slint:452
 msgid "Could not save notifications: {}"
 msgstr "알림 설정을 저장하지 못했습니다. {}"
 
-#: ui/app.slint:450
+#: ui/app.slint:453
 msgid "Could not save the update preference: {}"
 msgstr "업데이트 설정을 저장하지 못했습니다. {}"
 
-#: ui/app.slint:451
+#: ui/app.slint:454
 msgid "Could not save the undo send preference: {}"
 msgstr "보내기 취소 설정을 저장하지 못했습니다. {}"
 
-#: ui/app.slint:452
+#: ui/app.slint:455
 msgid "Could not save the text style preference: {}"
 msgstr "텍스트 서식 설정을 저장하지 못했습니다. {}"
 
-#: ui/app.slint:453
+#: ui/app.slint:456
 msgid "Could not save the writing window preference: {}"
 msgstr "메일 작성 창 설정을 저장하지 못했습니다. {}"
 
-#: ui/app.slint:454
+#: ui/app.slint:457
 msgid "Could not save the new message preference: {}"
 msgstr "새 메일 작성 설정을 저장하지 못했습니다. {}"
 
-#: ui/app.slint:455
+#: ui/app.slint:458
 msgid "Could not save the signature: {}"
 msgstr "서명을 저장하지 못했습니다. {}"
 
-#: ui/app.slint:456
+#: ui/app.slint:459
 msgid "Sync interval is active for this session."
 msgstr "이번 실행에 동기화 간격을 적용했습니다."
 
-#: ui/app.slint:457
+#: ui/app.slint:460
 msgid "Sync interval set to {} minutes."
 msgstr "동기화 간격을 {}분으로 설정했습니다."
 
-#: ui/app.slint:458
+#: ui/app.slint:461
 msgid "Could not save sync interval: {}"
 msgstr "동기화 간격을 저장하지 못했습니다: {}"
 
-#: ui/app.slint:459
+#: ui/app.slint:462
 msgid "Message-opening preference updated for this session."
 msgstr "이번 실행에 메일 열기 설정을 적용했습니다."
 
-#: ui/app.slint:460
+#: ui/app.slint:463
 msgid "Message-opening preference saved."
 msgstr "메일 열기 설정을 저장했습니다."
 
-#: ui/app.slint:461
+#: ui/app.slint:464
 msgid "Could not save message-opening preference: {}"
 msgstr "메일 열기 설정을 저장하지 못했습니다. {}"
 
-#: ui/app.slint:462
+#: ui/app.slint:465
 msgid "Contact suggestion preferences are active for this session."
 msgstr "이번 실행에 연락처 추천 설정을 적용했습니다."
 
-#: ui/app.slint:463
+#: ui/app.slint:466
 msgid "Contact suggestion preferences saved."
 msgstr "연락처 추천 설정을 저장했습니다."
 
-#: ui/app.slint:464
+#: ui/app.slint:467
 msgid "Could not save contact suggestion preferences: {}"
 msgstr "연락처 추천 설정을 저장하지 못했습니다: {}"
 
-#: ui/app.slint:465
+#: ui/app.slint:468
 msgid "Contact storage is still starting. Try again shortly."
 msgstr "연락처 저장소를 여는 중입니다. 잠시 후 다시 시도하십시오."
 
-#: ui/app.slint:466
+#: ui/app.slint:469
 msgid "Cleared {} suggested people."
 msgstr "추천 목록에서 {}명을 지웠습니다."
 
-#: ui/app.slint:467
+#: ui/app.slint:470
 msgid "Could not clear suggested people: {}"
 msgstr "추천 목록을 지우지 못했습니다: {}"
 
-#: ui/app.slint:468
+#: ui/app.slint:471
 msgid "Theme updated for this session."
 msgstr "이번 실행에 테마를 적용했습니다."
 
-#: ui/app.slint:469
+#: ui/app.slint:472
 msgid "Theme preference saved."
 msgstr "테마 설정을 저장했습니다."
 
-#: ui/app.slint:470
+#: ui/app.slint:473
 msgid "Message appearance updated for this session."
 msgstr "이번 실행에 메일 본문 색상을 적용했습니다."
 
-#: ui/app.slint:471
+#: ui/app.slint:474
 msgid "Message appearance preference saved."
 msgstr "메일 본문 색상 설정을 저장했습니다."
 
-#: ui/app.slint:472
+#: ui/app.slint:475
 msgid "Could not save message appearance: {}"
 msgstr "메일 본문 색상 설정을 저장하지 못했습니다. {}"
 
-#: ui/app.slint:473
+#: ui/app.slint:476
 msgid "Reduce motion preference saved."
 msgstr "동작 줄이기 설정을 저장했습니다."
 
-#: ui/app.slint:474
+#: ui/app.slint:477
 msgid "Reduce motion updated for this session."
 msgstr "이번 실행에 동작 줄이기 설정을 적용했습니다."
 
-#: ui/app.slint:475
+#: ui/app.slint:478
 msgid "Could not save the reduce motion preference: {}"
 msgstr "동작 줄이기 설정을 저장하지 못했습니다. {}"
 
-#: ui/app.slint:476
+#: ui/app.slint:479
 msgid "Interface text size saved."
 msgstr "화면 글자 크기를 저장했습니다."
 
-#: ui/app.slint:477
+#: ui/app.slint:480
 msgid "Interface text size updated for this session."
 msgstr "이번 실행에 화면 글자 크기를 적용했습니다."
 
-#: ui/app.slint:478
+#: ui/app.slint:481
 msgid "Could not save the interface text size: {}"
 msgstr "화면 글자 크기를 저장하지 못했습니다. {}"
 
-#: ui/app.slint:479
+#: ui/app.slint:482
 msgid "Corners saved."
 msgstr "모서리 둥글기를 저장했습니다."
 
-#: ui/app.slint:480
+#: ui/app.slint:483
 msgid "Corners updated for this session."
 msgstr "이번 실행에 모서리 둥글기를 적용했습니다."
 
-#: ui/app.slint:481
+#: ui/app.slint:484
 msgid "Could not save the corners: {}"
 msgstr "모서리 둥글기를 저장하지 못했습니다. {}"
 
-#: ui/app.slint:482
+#: ui/app.slint:485
 #, fuzzy
 #| msgid "Could not save the file: {}"
 msgid "Could not save the sidebar: {}"
 msgstr "파일을 저장하지 못했습니다: {}"
 
-#: ui/app.slint:483
+#: ui/app.slint:486
 msgid "Could not save theme: {}"
 msgstr "테마를 저장하지 못했습니다. {}"
 
-#: ui/app.slint:484
+#: ui/app.slint:487
 msgid "Theme palette updated for this session."
 msgstr "이번 실행에 테마 색상표를 적용했습니다."
 
-#: ui/app.slint:485
+#: ui/app.slint:488
 msgid "Theme palette saved."
 msgstr "테마 색상표를 저장했습니다."
 
-#: ui/app.slint:486
+#: ui/app.slint:489
 msgid "Could not save theme palette: {}"
 msgstr "테마 색상표를 저장하지 못했습니다. {}"
 
-#: ui/app.slint:487
+#: ui/app.slint:490
 msgid "Custom theme updated for this session."
 msgstr "이번 실행에 사용자 지정 테마를 적용했습니다."
 
-#: ui/app.slint:488
+#: ui/app.slint:491
 msgid "Custom theme saved."
 msgstr "사용자 지정 테마를 저장했습니다."
 
-#: ui/app.slint:489
+#: ui/app.slint:492
 msgid "Download location saved."
 msgstr "다운로드 위치를 저장했습니다."
 
-#: ui/app.slint:490
+#: ui/app.slint:493
 msgid "Download location is saved once an account is set up."
 msgstr "계정 설정을 마치면 다운로드 위치를 저장합니다."
 
-#: ui/app.slint:491
+#: ui/app.slint:494
 msgid "Could not save the download location: {}"
 msgstr "다운로드 위치를 저장하지 못했습니다: {}"
 
-#: ui/app.slint:492
+#: ui/app.slint:495
 msgid "Choose download location"
 msgstr "다운로드 위치 선택"
 
-#: ui/app.slint:493
+#: ui/app.slint:496
 msgid "Could not save custom theme: {}"
 msgstr "사용자 지정 테마를 저장하지 못했습니다. {}"
 
-#: ui/app.slint:494
+#: ui/app.slint:497
 msgid "Language updated for this session."
 msgstr "이번 실행에 선택한 언어를 적용했습니다."
 
-#: ui/app.slint:495
+#: ui/app.slint:498
 msgid "Language preference saved."
 msgstr "언어 설정을 저장했습니다."
 
-#: ui/app.slint:496
+#: ui/app.slint:499
 msgid "Could not save language: {}"
 msgstr "언어 설정을 저장하지 못했습니다. {}"
 
-#: ui/app.slint:497
+#: ui/app.slint:500
 msgid "Time format updated for this session."
 msgstr "이번 실행에 시간 형식을 적용했습니다."
 
-#: ui/app.slint:498
+#: ui/app.slint:501
 msgid "Time format preference saved."
 msgstr "시간 형식을 저장했습니다."
 
-#: ui/app.slint:499
+#: ui/app.slint:502
 msgid "Could not save time format: {}"
 msgstr "시간 형식을 저장하지 못했습니다. {}"
 
-#: ui/app.slint:500
+#: ui/app.slint:503
 #, fuzzy
 #| msgid "Tray icon updated for this session."
 msgid "First day of week updated for this session."
 msgstr "이번 실행에 트레이 아이콘 설정을 적용했습니다."
 
-#: ui/app.slint:501
+#: ui/app.slint:504
 #, fuzzy
 #| msgid "Custom theme saved."
 msgid "First day of week saved."
 msgstr "사용자 지정 테마를 저장했습니다."
 
-#: ui/app.slint:502
+#: ui/app.slint:505
 #, fuzzy
 #| msgid "Could not save custom theme: {}"
 msgid "Could not save first day of week: {}"
 msgstr "사용자 지정 테마를 저장하지 못했습니다. {}"
 
-#: ui/app.slint:503
+#: ui/app.slint:506
 msgid "Sidebar icon style updated for this session."
 msgstr "이번 실행에 사이드바 아이콘 스타일을 적용했습니다."
 
-#: ui/app.slint:504
+#: ui/app.slint:507
 msgid "Sidebar icon preference saved."
 msgstr "사이드바 아이콘 설정을 저장했습니다."
 
-#: ui/app.slint:505
+#: ui/app.slint:508
 msgid "Could not save sidebar icon preference: {}"
 msgstr "사이드바 아이콘 설정을 저장하지 못했습니다. {}"
 
-#: ui/app.slint:506
+#: ui/app.slint:509
 msgid "App icon updated for this session."
 msgstr "이번 실행에 앱 아이콘을 적용했습니다."
 
-#: ui/app.slint:507
+#: ui/app.slint:510
 msgid "App icon saved."
 msgstr "앱 아이콘을 저장했습니다."
 
-#: ui/app.slint:508
+#: ui/app.slint:511
 msgid "Could not save app icon: {}"
 msgstr "앱 아이콘을 저장하지 못했습니다. {}"
 
-#: ui/app.slint:509
+#: ui/app.slint:512
 msgid "Avatar preference updated for this session."
 msgstr "이번 실행에 프로필 사진 설정을 적용했습니다."
 
-#: ui/app.slint:510
+#: ui/app.slint:513
 msgid "Avatar preference saved."
 msgstr "프로필 사진 설정을 저장했습니다."
 
-#: ui/app.slint:511
+#: ui/app.slint:514
 msgid "Could not save avatar preference: {}"
 msgstr "프로필 사진 설정을 저장하지 못했습니다. {}"
 
-#: ui/app.slint:512
+#: ui/app.slint:515
 msgid "Window frame updated for this session."
 msgstr "이번 실행에 창 테두리 설정을 적용했습니다."
 
-#: ui/app.slint:513
+#: ui/app.slint:516
 msgid "Window frame preference saved."
 msgstr "창 테두리 설정을 저장했습니다."
 
-#: ui/app.slint:514
+#: ui/app.slint:517
 msgid "Could not save window frame preference: {}"
 msgstr "창 테두리 설정을 저장하지 못했습니다. {}"
 
-#: ui/app.slint:515
+#: ui/app.slint:518
 msgid "Tabs preference updated for this session."
 msgstr "이번 실행에 탭 설정을 적용했습니다."
 
-#: ui/app.slint:516
+#: ui/app.slint:519
 msgid "Tabs preference saved."
 msgstr "탭 설정을 저장했습니다."
 
-#: ui/app.slint:517
+#: ui/app.slint:520
 msgid "Could not save tabs preference: {}"
 msgstr "탭 설정을 저장하지 못했습니다. {}"
 
-#: ui/app.slint:518
+#: ui/app.slint:521
 msgid "Could not save spelling preference: {}"
 msgstr "맞춤법 검사 설정을 저장하지 못했습니다. {}"
 
-#: ui/app.slint:519
+#: ui/app.slint:522
 msgid "At most {} tabs can be open. Close a tab to open another."
 msgstr ""
 "탭은 최대 {}개까지 열 수 있습니다. 새 탭을 열려면 기존 탭 하나를 닫으세요."
 
-#: ui/app.slint:520
+#: ui/app.slint:523
 msgid "Mail grouping is active for this session."
 msgstr "이번 실행에는 메일을 묶어서 표시합니다."
 
-#: ui/app.slint:521
+#: ui/app.slint:524
 msgid "Mail grouping preference saved."
 msgstr "메일 묶기 설정을 저장했습니다."
 
-#: ui/app.slint:522
+#: ui/app.slint:525
 msgid "Could not save mail grouping preference: {}"
 msgstr "메일 묶기 설정을 저장하지 못했습니다. {}"
 
-#: ui/app.slint:523
+#: ui/app.slint:526
 msgid "Conversation view updated for this session."
 msgstr "이번 실행에 대화 보기 설정을 적용했습니다."
 
-#: ui/app.slint:524
+#: ui/app.slint:527
 msgid "Conversation view preference saved."
 msgstr "대화 보기 설정을 저장했습니다."
 
-#: ui/app.slint:525
+#: ui/app.slint:528
 msgid "Could not save conversation view preference: {}"
 msgstr "대화 보기 설정을 저장하지 못했습니다. {}"
 
-#: ui/app.slint:526
+#: ui/app.slint:529
 msgid "Message list preference updated for this session."
 msgstr "이번 실행에 메일 목록 설정을 적용했습니다."
 
-#: ui/app.slint:527
+#: ui/app.slint:530
 msgid "Message list preference saved."
 msgstr "메일 목록 설정을 저장했습니다."
 
-#: ui/app.slint:528
+#: ui/app.slint:531
 msgid "Could not save message list preference: {}"
 msgstr "메일 목록 설정을 저장하지 못했습니다. {}"
 
-#: ui/app.slint:529
+#: ui/app.slint:532
 msgid "Could not save the order of this list: {}"
 msgstr "이 목록의 순서를 저장하지 못했습니다. {}"
 
-#: ui/app.slint:530
+#: ui/app.slint:533
 msgid "Profile changes require local mail data."
 msgstr "프로필을 변경하려면 이 기기에 메일 데이터가 있어야 합니다."
 
-#: ui/app.slint:531
+#: ui/app.slint:534
 msgid "Profile saved."
 msgstr "프로필을 저장했습니다."
 
-#: ui/app.slint:532
+#: ui/app.slint:535
 msgid "Could not save profile: {}"
 msgstr "프로필을 저장하지 못했습니다. 오류: {}"
 
-#: ui/app.slint:533
+#: ui/app.slint:536
 msgid "Account profile updated."
 msgstr "계정의 프로필을 변경했습니다."
 
-#: ui/app.slint:534
+#: ui/app.slint:537
 msgid "Account color changes require local mail data."
 msgstr "계정 색상을 변경하려면 이 기기에 메일 데이터가 있어야 합니다."
 
-#: ui/app.slint:535
+#: ui/app.slint:538
 msgid "Account color updated."
 msgstr "계정 색상을 변경했습니다."
 
-#: ui/app.slint:536
+#: ui/app.slint:539
 msgid "Could not update account color: {}"
 msgstr "계정 색상을 변경하지 못했습니다. 오류: {}"
 
-#: ui/app.slint:537
+#: ui/app.slint:540
 msgid "Could not update account profile: {}"
 msgstr "계정의 프로필을 변경하지 못했습니다. 오류: {}"
 
-#: ui/app.slint:538
+#: ui/app.slint:541
 msgid "Profile deleted."
 msgstr "프로필을 삭제했습니다."
 
-#: ui/app.slint:539
+#: ui/app.slint:542
 msgid "Could not delete profile: {}"
 msgstr "프로필을 삭제하지 못했습니다. 오류: {}"
 
-#: ui/app.slint:540
+#: ui/app.slint:543
 msgid "Could not switch profile: {}"
 msgstr "프로필을 전환하지 못했습니다. 오류: {}"
 
-#: ui/app.slint:541
+#: ui/app.slint:544
 msgid "Marker preference is active for this session."
 msgstr "이번 세션에 계정 색상 표시 설정을 적용했습니다."
 
-#: ui/app.slint:542
+#: ui/app.slint:545
 msgid "Mail-list marker preference saved."
 msgstr "메일 목록의 계정 색상 표시 설정을 저장했습니다."
 
-#: ui/app.slint:543
+#: ui/app.slint:546
 msgid "Could not save mail-list marker preference: {}"
 msgstr "메일 목록의 계정 색상 표시 설정을 저장하지 못했습니다. 오류: {}"
 
-#: ui/app.slint:544
+#: ui/app.slint:547
 msgid "Workspace layout updated for this session."
 msgstr "이번 실행에 작업 공간 배치를 적용했습니다."
 
-#: ui/app.slint:545
+#: ui/app.slint:548
 msgid "Workspace layout preference saved."
 msgstr "작업 공간 배치를 저장했습니다."
 
-#: ui/app.slint:546
+#: ui/app.slint:549
 msgid "Could not save workspace layout: {}"
 msgstr "작업 공간 배치를 저장하지 못했습니다. {}"
 
-#: ui/app.slint:547
+#: ui/app.slint:550
 msgid "Could not save list pane width: {}"
 msgstr "목록 창 너비를 저장하지 못했습니다. {}"
 
-#: ui/app.slint:552
+#: ui/app.slint:555
 msgid "Opened {}"
 msgstr "다음 항목을 열었습니다. {}"
 
-#: ui/app.slint:553
+#: ui/app.slint:556
 msgid "Could not open link: {}"
 msgstr "링크를 열지 못했습니다. {}"
 
-#: ui/app.slint:554
+#: ui/app.slint:557
 msgid "This email link is too long to open."
 msgstr "이 이메일 링크는 너무 길어서 열 수 없습니다."
 
-#: ui/app.slint:555
+#: ui/app.slint:558
 msgid "The email link will open when you close this message."
 msgstr "이 메일을 닫으면 이메일 링크가 열립니다."
 
-#: ui/app.slint:556
+#: ui/app.slint:559
 msgid "The message you were writing was saved to Drafts."
 msgstr "작성 중이던 메일을 임시보관함에 저장했습니다."
 
-#: ui/app.slint:557
+#: ui/app.slint:560
 msgid ""
 "Files from links are never attached for you. Attach them yourself if you "
 "trust them: {}"
@@ -1679,165 +1679,165 @@ msgstr ""
 "링크에 지정된 파일은 자동으로 첨부하지 않습니다. 신뢰하는 파일만 직접 첨부하"
 "세요. {}"
 
-#: ui/app.slint:558
+#: ui/app.slint:561
 msgid "Copied HTML source"
 msgstr "HTML 소스를 복사했습니다"
 
-#: ui/app.slint:559
+#: ui/app.slint:562
 msgid "Copied HTML source. Paste it into the issue."
 msgstr "HTML 소스를 복사했습니다. GitHub 이슈에 붙여넣으세요."
 
-#: ui/app.slint:560
+#: ui/app.slint:563
 msgid "Saved HTML source. Attach the file to the issue."
 msgstr "HTML 소스를 저장했습니다. 파일을 GitHub 이슈에 첨부하세요."
 
-#: ui/app.slint:561
+#: ui/app.slint:564
 msgid "Could not save HTML source: {}"
 msgstr "HTML 소스를 저장하지 못했습니다. {}"
 
-#: ui/app.slint:562
+#: ui/app.slint:565
 msgid "Copied selected text"
 msgstr "선택한 텍스트를 복사했습니다"
 
-#: ui/app.slint:563
+#: ui/app.slint:566
 msgid "Copied email text"
 msgstr "메일 본문을 복사했습니다"
 
-#: ui/app.slint:564
+#: ui/app.slint:567
 msgid "Copied link"
 msgstr "링크를 복사했습니다"
 
-#: ui/app.slint:565
+#: ui/app.slint:568
 msgid "Blitz software selection render failed: {}"
 msgstr "Blitz가 소프트웨어 렌더링으로 선택 영역을 표시하지 못했습니다. {}"
 
-#: ui/app.slint:566
+#: ui/app.slint:569
 msgid "Blitz software tile render failed: {}"
 msgstr "Blitz가 소프트웨어 렌더링으로 화면 타일을 표시하지 못했습니다. {}"
 
-#: ui/app.slint:567
+#: ui/app.slint:570
 msgid "Message ready."
 msgstr "메일을 표시할 준비가 끝났습니다."
 
-#: ui/app.slint:568
+#: ui/app.slint:571
 msgid "System tray behavior is unavailable in this package."
 msgstr "이 패키지는 시스템 트레이 기능을 지원하지 않습니다."
 
-#: ui/app.slint:569
+#: ui/app.slint:572
 msgid "Close-to-tray is active for this session."
 msgstr "이번 실행에서는 창을 닫으면 시스템 트레이로 최소화합니다."
 
-#: ui/app.slint:570
+#: ui/app.slint:573
 msgid "Saving close behavior…"
 msgstr "창을 닫을 때의 동작을 저장하는 중…"
 
-#: ui/app.slint:571
+#: ui/app.slint:574
 msgid "Tray icon updated for this session."
 msgstr "이번 실행에 트레이 아이콘 설정을 적용했습니다."
 
-#: ui/app.slint:572
+#: ui/app.slint:575
 msgid "Startup changes require local mail data."
 msgstr "시작 설정을 바꾸려면 로컬 메일 데이터가 필요합니다."
 
-#: ui/app.slint:573
+#: ui/app.slint:576
 msgid "Flectar Mail will show its icon in the system tray."
 msgstr "시스템 트레이에 Flectar Mail 아이콘을 표시합니다."
 
-#: ui/app.slint:574
+#: ui/app.slint:577
 msgid "Flectar Mail will no longer show its icon in the system tray."
 msgstr "시스템 트레이에서 Flectar Mail 아이콘을 숨깁니다."
 
-#: ui/app.slint:575
+#: ui/app.slint:578
 msgid "Could not save tray icon preference: {}"
 msgstr "트레이 아이콘 설정을 저장하지 못했습니다: {}"
 
-#: ui/app.slint:576
+#: ui/app.slint:579
 msgid "Flectar Mail will start in the system tray when you sign in."
 msgstr "로그인하면 Flectar Mail을 시스템 트레이에서 시작합니다."
 
-#: ui/app.slint:577
+#: ui/app.slint:580
 msgid "Flectar Mail will start in the background when you sign in."
 msgstr "로그인하면 Flectar Mail을 백그라운드에서 시작합니다."
 
-#: ui/app.slint:578
+#: ui/app.slint:581
 msgid "Flectar Mail will open its window when you sign in."
 msgstr "로그인하면 Flectar Mail 창을 엽니다."
 
-#: ui/app.slint:579
+#: ui/app.slint:582
 msgid "Closing the window will now keep Flectar Mail in the tray."
 msgstr "이제 창을 닫으면 Flectar Mail을 시스템 트레이로 최소화합니다."
 
-#: ui/app.slint:580
+#: ui/app.slint:583
 msgid "Closing the window will now quit Flectar Mail."
 msgstr "이제 창을 닫으면 Flectar Mail을 종료합니다."
 
-#: ui/app.slint:581
+#: ui/app.slint:584
 msgid ""
 "Closing the window will now keep Flectar Mail running in the background."
 msgstr "이제 창을 닫아도 Flectar Mail을 백그라운드에서 계속 실행합니다."
 
-#: ui/app.slint:582
+#: ui/app.slint:585
 msgid "Your desktop did not allow Flectar Mail to run in the background."
 msgstr ""
 "데스크톱 환경에서 Flectar Mail의 백그라운드 실행을 허용하지 않았습니다."
 
-#: ui/app.slint:583
+#: ui/app.slint:586
 msgid "Could not save close behavior: {}"
 msgstr "창을 닫을 때의 동작을 저장하지 못했습니다: {}"
 
-#: ui/app.slint:584
+#: ui/app.slint:587
 msgid "Flectar Mail will start when you sign in."
 msgstr "로그인하면 Flectar Mail을 시작합니다."
 
-#: ui/app.slint:585
+#: ui/app.slint:588
 msgid "Flectar Mail is now your default email app."
 msgstr "Flectar Mail을 기본 메일 앱으로 설정했습니다."
 
-#: ui/app.slint:586
+#: ui/app.slint:589
 msgid "Choose Flectar Mail for MAILTO in Windows Settings to finish."
 msgstr "Windows 설정에서 MAILTO를 열 앱으로 Flectar Mail을 선택하십시오."
 
-#: ui/app.slint:587
+#: ui/app.slint:590
 msgid "Windows no longer offers this copy for email links."
 msgstr "Windows의 메일 링크 앱 목록에서 이 Flectar Mail을 제거했습니다."
 
-#: ui/app.slint:588
+#: ui/app.slint:591
 msgid "Could not change the default email app: {}"
 msgstr "기본 메일 앱을 변경하지 못했습니다: {}"
 
-#: ui/app.slint:589
+#: ui/app.slint:592
 msgid "Flectar Mail will no longer start when you sign in."
 msgstr "이제 로그인해도 Flectar Mail을 자동으로 시작하지 않습니다."
 
-#: ui/app.slint:590
+#: ui/app.slint:593
 msgid "Could not change startup behavior: {}"
 msgstr "시작 설정을 변경하지 못했습니다: {}"
 
-#: ui/app.slint:591
+#: ui/app.slint:594
 msgid "Allow Flectar Mail under Login Items in System Settings to finish."
 msgstr "시스템 설정의 ‘로그인 항목’에서 Flectar Mail을 허용하십시오."
 
-#: ui/app.slint:592
+#: ui/app.slint:595
 msgid "Turn on Flectar Mail under Startup apps in Windows Settings to finish."
 msgstr "Windows 설정의 ‘시작 앱’에서 Flectar Mail을 켜십시오."
 
-#: ui/app.slint:597
+#: ui/app.slint:600
 msgid "Database snapshot exported to {}."
 msgstr "데이터베이스 스냅샷을 다음 위치로 내보냈습니다. {}"
 
-#: ui/app.slint:598
+#: ui/app.slint:601
 msgid "Choose where to export the mail"
 msgstr "메일을 내보낼 위치 선택"
 
-#: ui/app.slint:599
+#: ui/app.slint:602
 msgid "Exporting mail…"
 msgstr "메일 내보내는 중…"
 
-#: ui/app.slint:600
+#: ui/app.slint:603
 msgid "Mail exported to {}."
 msgstr "메일을 다음 위치로 내보냈습니다. {}"
 
-#: ui/app.slint:601
+#: ui/app.slint:604
 msgid ""
 "Mail exported to {}. Some messages could not be found on this device or the "
 "mail server."
@@ -1845,518 +1845,518 @@ msgstr ""
 "메일을 다음 위치로 내보냈습니다. {} 일부 메일은 이 기기와 메일 서버 어디에서"
 "도 찾지 못했습니다."
 
-#: ui/app.slint:602
+#: ui/app.slint:605
 msgid "Could not export mail: {}"
 msgstr "메일을 내보내지 못했습니다. {}"
 
-#: ui/app.slint:603
+#: ui/app.slint:606
 msgid "Could not export database snapshot: {}"
 msgstr "데이터베이스 스냅샷을 내보내지 못했습니다. {}"
 
-#: ui/app.slint:604
+#: ui/app.slint:607
 msgid "Account order saved."
 msgstr "계정 순서를 저장했습니다."
 
-#: ui/app.slint:605
+#: ui/app.slint:608
 msgid "Could not save account order: {}"
 msgstr "계정 순서를 저장하지 못했습니다. {}"
 
-#: ui/app.slint:606
+#: ui/app.slint:609
 msgid "Mail history updated. Background sync is adjusting now."
 msgstr ""
 "메일 다운로드 기간을 변경했습니다. 백그라운드 동기화에 새 기간을 적용하고 있"
 "습니다."
 
-#: ui/app.slint:607
+#: ui/app.slint:610
 msgid "Account removed from this device."
 msgstr "이 기기에서 계정을 제거했습니다."
 
-#: ui/app.slint:608
+#: ui/app.slint:611
 msgid "Accounts updated from your other devices."
 msgstr "다른 기기의 변경 사항을 계정에 반영했습니다."
 
-#: ui/app.slint:609
+#: ui/app.slint:612
 msgid "Account removed. Mail refresh will retry."
 msgstr "계정을 제거했습니다. 메일 새로고침을 다시 시도합니다."
 
-#: ui/app.slint:610
+#: ui/app.slint:613
 msgid "Account removed; local cleanup needs a retry: {}"
 msgstr "계정을 제거했습니다. 이 기기의 데이터 정리를 다시 시도해야 합니다. {}"
 
-#: ui/app.slint:611
+#: ui/app.slint:614
 msgid "Could not remove account: {}"
 msgstr "계정을 제거하지 못했습니다. {}"
 
-#: ui/app.slint:612
+#: ui/app.slint:615
 msgid "Removing account…"
 msgstr "계정 제거 중…"
 
-#: ui/app.slint:613
+#: ui/app.slint:616
 msgid "Deleting mail on this device…"
 msgstr "이 기기의 메일 삭제 중…"
 
-#: ui/app.slint:614
+#: ui/app.slint:617
 msgid "Mail on this device deleted."
 msgstr "이 기기의 메일을 삭제했습니다."
 
-#: ui/app.slint:615
+#: ui/app.slint:618
 msgid "Mail on this device deleted. Mail refresh will retry."
 msgstr "이 기기의 메일을 삭제했습니다. 메일 새로고침을 다시 시도합니다."
 
-#: ui/app.slint:616
+#: ui/app.slint:619
 msgid "Mail on this device deleted; local cleanup needs a retry: {}"
 msgstr ""
 "이 기기의 메일을 삭제했습니다. 이 기기의 데이터 정리를 다시 시도해야 합니다. "
 "{}"
 
-#: ui/app.slint:617
+#: ui/app.slint:620
 msgid "Could not delete mail on this device: {}"
 msgstr "이 기기의 메일을 삭제하지 못했습니다. {}"
 
-#: ui/app.slint:618
+#: ui/app.slint:621
 msgid "Synchronizing account…"
 msgstr "계정 동기화 중…"
 
-#: ui/app.slint:619
+#: ui/app.slint:622
 msgid "Could not update mail history: {}"
 msgstr "메일 기록을 업데이트하지 못했습니다: {}"
 
-#: ui/app.slint:620
+#: ui/app.slint:623
 msgid "Connected {}. Initial sync is running in the background."
 msgstr "{} 계정을 연결했습니다. 백그라운드에서 첫 동기화를 진행합니다."
 
-#: ui/app.slint:621
+#: ui/app.slint:624
 msgid "Account setup failed: {}"
 msgstr "계정을 설정하지 못했습니다: {}"
 
-#: ui/app.slint:622
+#: ui/app.slint:625
 msgid "OAuth failed: {}"
 msgstr "OAuth 인증에 실패했습니다: {}"
 
-#: ui/app.slint:623
+#: ui/app.slint:626
 msgid "Reconnected {}. Synchronization is resuming."
 msgstr "{} 계정을 다시 연결했습니다. 동기화를 재개합니다."
 
-#: ui/app.slint:624
+#: ui/app.slint:627
 msgid "Reconnection failed: {}"
 msgstr "다시 연결하지 못했습니다: {}"
 
-#: ui/app.slint:625
+#: ui/app.slint:628
 msgid "Calendar connected and initial sync started."
 msgstr "캘린더를 연결하고 첫 동기화를 시작했습니다."
 
-#: ui/app.slint:626 ui/components/account-calendars.slint:286
+#: ui/app.slint:629 ui/components/account-calendars.slint:286
 msgid "Could not connect calendar: {}"
 msgstr "캘린더를 연결하지 못했습니다: {}"
 
-#: ui/app.slint:627
+#: ui/app.slint:630
 msgid "Calendar sync enabled."
 msgstr "캘린더 동기화를 켰습니다."
 
-#: ui/app.slint:628
+#: ui/app.slint:631
 msgid "Calendar sync paused."
 msgstr "캘린더 동기화를 일시 중지했습니다."
 
-#: ui/app.slint:629
+#: ui/app.slint:632
 msgid "Could not update calendar sync: {}"
 msgstr "캘린더 동기화 설정을 변경하지 못했습니다: {}"
 
-#: ui/app.slint:630
+#: ui/app.slint:633
 msgid "CalDAV connected and initial sync started."
 msgstr "CalDAV를 연결하고 첫 동기화를 시작했습니다."
 
-#: ui/app.slint:631
+#: ui/app.slint:634
 msgid "Could not connect CalDAV: {}"
 msgstr "CalDAV를 연결하지 못했습니다: {}"
 
-#: ui/app.slint:632
+#: ui/app.slint:635
 msgid "Calendar removed."
 msgstr "캘린더를 제거했습니다."
 
-#: ui/app.slint:633
+#: ui/app.slint:636
 msgid "Could not remove calendar: {}"
 msgstr "캘린더를 제거하지 못했습니다: {}"
 
-#: ui/app.slint:634
+#: ui/app.slint:637
 msgid "CardDAV connected and initial sync started."
 msgstr "CardDAV를 연결하고 첫 동기화를 시작했습니다."
 
-#: ui/app.slint:635
+#: ui/app.slint:638
 msgid "Could not connect CardDAV: {}"
 msgstr "CardDAV를 연결하지 못했습니다: {}"
 
-#: ui/app.slint:636
+#: ui/app.slint:639
 msgid "Authorize contacts access in your browser."
 msgstr "브라우저에서 연락처 접근을 허용하십시오."
 
-#: ui/app.slint:637
+#: ui/app.slint:640
 msgid "Google Contacts connected and initial sync started."
 msgstr "Google 주소록을 연결하고 첫 동기화를 시작했습니다."
 
-#: ui/app.slint:638 ui/dialogs/settings-dialog.slint:3919
+#: ui/app.slint:641 ui/dialogs/settings-dialog.slint:3919
 msgid "Could not connect Google Contacts: {}"
 msgstr "Google 주소록을 연결하지 못했습니다: {}"
 
-#: ui/app.slint:639
+#: ui/app.slint:642
 msgid "CardDAV sync enabled."
 msgstr "CardDAV 동기화를 켰습니다."
 
-#: ui/app.slint:640
+#: ui/app.slint:643
 msgid "CardDAV sync paused."
 msgstr "CardDAV 동기화를 일시 중지했습니다."
 
-#: ui/app.slint:641
+#: ui/app.slint:644
 msgid "Could not update CardDAV sync: {}"
 msgstr "CardDAV 동기화 설정을 변경하지 못했습니다: {}"
 
-#: ui/app.slint:642
+#: ui/app.slint:645
 msgid "CardDAV disconnected."
 msgstr "CardDAV 연결을 해제했습니다."
 
-#: ui/app.slint:643
+#: ui/app.slint:646
 msgid "Could not disconnect CardDAV: {}"
 msgstr "CardDAV 연결을 해제하지 못했습니다: {}"
 
-#: ui/app.slint:645
+#: ui/app.slint:648
 msgid "Updating download settings…"
 msgstr "다운로드 설정 변경 중…"
 
-#: ui/app.slint:646
+#: ui/app.slint:649
 msgid "Download settings updated."
 msgstr "다운로드 설정을 변경했습니다."
 
-#: ui/app.slint:647
+#: ui/app.slint:650
 msgid "Could not update download settings: {}"
 msgstr "다운로드 설정을 변경하지 못했습니다. {}"
 
-#: ui/app.slint:649
+#: ui/app.slint:652
 msgid "Copied the message source"
 msgstr "메일 원문을 복사했습니다"
 
-#: ui/app.slint:650
+#: ui/app.slint:653
 msgid "Could not read the message source: {}"
 msgstr "메일 원문을 읽지 못했습니다. {}"
 
-#: ui/app.slint:651
+#: ui/app.slint:654
 msgid "Could not save the message: {}"
 msgstr "메일을 저장하지 못했습니다. {}"
 
-#: ui/app.slint:653
+#: ui/app.slint:656
 msgid "Copies saved."
 msgstr "참조·숨은 참조 설정을 저장했습니다."
 
-#: ui/app.slint:654
+#: ui/app.slint:657
 msgid "Could not save the copies: {}"
 msgstr "참조·숨은 참조 설정을 저장하지 못했습니다. {}"
 
-#: ui/app.slint:656
+#: ui/app.slint:659
 msgctxt "special folder"
 msgid "No folder"
 msgstr "지정한 폴더 없음"
 
-#: ui/app.slint:657
+#: ui/app.slint:660
 msgid "Could not read the folders: {}"
 msgstr "폴더 목록을 불러오지 못했습니다. {}"
 
-#: ui/app.slint:658
+#: ui/app.slint:661
 msgid "Could not choose the folder: {}"
 msgstr "폴더를 지정하지 못했습니다. {}"
 
-#: ui/app.slint:660
+#: ui/app.slint:663
 msgid "Enter the shared mailbox's email address."
 msgstr ""
 
-#: ui/app.slint:661
+#: ui/app.slint:664
 msgid "Only work or school Outlook accounts open shared mailboxes."
 msgstr ""
 
-#: ui/app.slint:662
+#: ui/app.slint:665
 msgid "That's this account's own address. Enter the shared mailbox's."
 msgstr ""
 
-#: ui/app.slint:663
+#: ui/app.slint:666
 msgid "{} is added already."
 msgstr ""
 
-#: ui/app.slint:664
+#: ui/app.slint:667
 msgid ""
 "{} is already an account on this device. Remove it first to add it as a "
 "shared mailbox."
 msgstr ""
 
-#: ui/app.slint:665
+#: ui/app.slint:668
 msgid ""
 "{} needs to sign in again first. Choose Reconnect on its card, then add the "
 "mailbox."
 msgstr ""
 
-#: ui/app.slint:666
+#: ui/app.slint:669
 msgid ""
 "Microsoft signed in {} but didn't open {}. Check that it's the mailbox's "
 "main address, not an alias, and that this account has Full Access to it."
 msgstr ""
 
-#: ui/app.slint:667
+#: ui/app.slint:670
 msgid ""
 "Microsoft refused to open {}. Check the address, and that this account has "
 "Full Access to it."
 msgstr ""
 
-#: ui/app.slint:668
+#: ui/app.slint:671
 #, fuzzy
 #| msgid "Could not add the event: {}"
 msgid "Could not add the shared mailbox: {}"
 msgstr "일정을 추가하지 못했습니다: {}"
 
-#: ui/app.slint:673
+#: ui/app.slint:676
 msgid "Connect an account before creating a backup."
 msgstr "백업을 만들려면 먼저 계정을 연결하십시오."
 
-#: ui/app.slint:674
+#: ui/app.slint:677
 msgid "Export Flectar Mail account backup"
 msgstr "Flectar Mail 계정 백업 내보내기"
 
-#: ui/app.slint:675
+#: ui/app.slint:678
 msgid "Flectar Mail backup"
 msgstr "Flectar Mail 백업"
 
-#: ui/app.slint:676 ui/dialogs/import-dialog.slint:407
+#: ui/app.slint:679 ui/dialogs/import-dialog.slint:407
 #: ui/views/onboarding-view.slint:305
 msgid "Import accounts and mail"
 msgstr "계정과 메일 가져오기"
 
-#: ui/app.slint:677
+#: ui/app.slint:680
 msgid "Choose a Thunderbird profile or a folder of mail"
 msgstr "Thunderbird 프로필 또는 메일 폴더 선택"
 
-#: ui/app.slint:678
+#: ui/app.slint:681
 msgid "Imported messages"
 msgstr "가져온 메일"
 
-#: ui/app.slint:679
+#: ui/app.slint:682
 msgid "Choose where to export the database snapshot"
 msgstr "데이터베이스 스냅샷을 내보낼 위치 선택"
 
-#: ui/app.slint:680
+#: ui/app.slint:683
 msgid "Backup exported. Passwords and OAuth tokens were not included."
 msgstr "백업을 내보냈습니다. 비밀번호와 OAuth 토큰은 제외했습니다."
 
-#: ui/app.slint:681
+#: ui/app.slint:684
 msgid "Could not export backup: {}"
 msgstr "백업을 내보내지 못했습니다: {}"
 
-#: ui/app.slint:682
+#: ui/app.slint:685
 msgid "Local data storage is unavailable. Retry startup."
 msgstr "이 기기의 저장 공간을 사용할 수 없습니다. 앱을 다시 시작하세요."
 
-#: ui/app.slint:683
+#: ui/app.slint:686
 msgid "Creating verified database snapshot…"
 msgstr "데이터베이스 스냅샷을 만들고 검증하는 중…"
 
-#: ui/app.slint:684
+#: ui/app.slint:687
 msgid "All local Flectar Mail data was deleted."
 msgstr "이 기기의 Flectar Mail 데이터를 모두 삭제했습니다."
 
-#: ui/app.slint:685
+#: ui/app.slint:688
 msgid "Could not delete all local data: {}"
 msgstr "이 기기의 데이터를 모두 삭제하지 못했습니다. {}"
 
-#: ui/app.slint:686
+#: ui/app.slint:689
 msgid "Deleting local accounts and cached data…"
 msgstr "이 기기의 계정과 캐시 데이터 삭제 중…"
 
-#: ui/app.slint:691
+#: ui/app.slint:694
 msgid "Background mail refresh failed: {}"
 msgstr "백그라운드에서 메일을 새로 고치지 못했습니다. {}"
 
-#: ui/app.slint:692
+#: ui/app.slint:695
 msgid "No conversations in this folder"
 msgstr "이 폴더에 대화가 없습니다"
 
-#: ui/app.slint:693
+#: ui/app.slint:696
 msgid "No conversations match this search"
 msgstr "검색 조건에 맞는 대화가 없습니다"
 
-#: ui/app.slint:694
+#: ui/app.slint:697
 msgid "Mail core is ready for account synchronization and message actions."
 msgstr "계정을 동기화하고 메일을 처리할 준비가 끝났습니다."
 
-#: ui/app.slint:695
+#: ui/app.slint:698
 msgid "Large message rendered in compatibility mode."
 msgstr "용량이 큰 메일을 호환 모드로 표시했습니다."
 
-#: ui/app.slint:696
+#: ui/app.slint:699
 msgid "Software email render failed: {}"
 msgstr "소프트웨어 렌더링으로 메일을 표시하지 못했습니다. {}"
 
-#: ui/app.slint:697
+#: ui/app.slint:700
 msgid "Rendered with software fallback after GPU error: {}"
 msgstr "GPU 오류가 발생해 소프트웨어 렌더링으로 표시했습니다. {}"
 
-#: ui/app.slint:698
+#: ui/app.slint:701
 msgid "Blitz render failed (GPU: {}; software: {})"
 msgstr "Blitz가 메일을 표시하지 못했습니다. GPU 오류: {} / 소프트웨어 오류: {}"
 
-#: ui/app.slint:703
+#: ui/app.slint:706
 msgid "Enter a name, email address, or phone number, then save."
 msgstr "이름, 이메일 주소, 전화번호 중 하나를 입력한 뒤 저장하십시오."
 
-#: ui/app.slint:704
+#: ui/app.slint:707
 msgid "Could not save: contact storage is unavailable."
 msgstr "연락처 저장소를 사용할 수 없어 저장하지 못했습니다."
 
-#: ui/app.slint:705
+#: ui/app.slint:708
 msgid "Could not save contact: {}"
 msgstr "연락처를 저장하지 못했습니다: {}"
 
-#: ui/app.slint:706
+#: ui/app.slint:709
 msgid "Contact saved."
 msgstr "연락처를 저장했습니다."
 
-#: ui/app.slint:707
+#: ui/app.slint:710
 msgid "Saved to contacts."
 msgstr "연락처에 추가했습니다."
 
-#: ui/app.slint:708
+#: ui/app.slint:711
 msgid "Could not delete: contact storage is unavailable."
 msgstr "연락처 저장소를 사용할 수 없어 삭제하지 못했습니다."
 
-#: ui/app.slint:709
+#: ui/app.slint:712
 msgid "Could not delete contact: {}"
 msgstr "연락처를 삭제하지 못했습니다: {}"
 
-#: ui/app.slint:710
+#: ui/app.slint:713
 msgid "Contact deleted."
 msgstr "연락처를 삭제했습니다."
 
-#: ui/app.slint:711
+#: ui/app.slint:714
 msgid "Could not load contacts: {}"
 msgstr "연락처를 불러오지 못했습니다. {}"
 
-#: ui/app.slint:712
+#: ui/app.slint:715
 msgid "Local contact storage is still starting…"
 msgstr "이 기기의 연락처 저장소를 여는 중…"
 
-#: ui/app.slint:713
+#: ui/app.slint:716
 msgid "Loading contacts…"
 msgstr "연락처를 불러오는 중…"
 
-#: ui/app.slint:718 ui/components/calendar-agenda.slint:271
+#: ui/app.slint:721 ui/components/calendar-agenda.slint:271
 msgid "Local calendar"
 msgstr "기기 캘린더"
 
-#: ui/app.slint:719 ui/components/calendar.slint:343
+#: ui/app.slint:722 ui/components/calendar.slint:343
 #: ui/components/calendar.slint:387 ui/components/calendar.slint:595
 msgid "Calendar"
 msgstr "캘린더"
 
-#: ui/app.slint:720
+#: ui/app.slint:723
 #, fuzzy
 #| msgid "Close calendar details"
 msgid "Choose a calendar before saving."
 msgstr "캘린더 상세 정보 닫기"
 
-#: ui/app.slint:721
+#: ui/app.slint:724
 msgid "Could not load calendar: {}"
 msgstr "캘린더를 불러오지 못했습니다: {}"
 
-#: ui/app.slint:722
+#: ui/app.slint:725
 msgid "Calendar shown and syncing."
 msgstr "캘린더를 표시하고 동기화를 시작했습니다."
 
-#: ui/app.slint:723
+#: ui/app.slint:726
 msgid "Calendar hidden and sync paused."
 msgstr "캘린더를 숨기고 동기화를 일시 중지했습니다."
 
-#: ui/app.slint:724
+#: ui/app.slint:727
 msgid "Calendar update failed: {}"
 msgstr "캘린더를 업데이트하지 못했습니다: {}"
 
-#: ui/app.slint:725
+#: ui/app.slint:728
 msgid "Only events created in Flectar Mail can be deleted."
 msgstr "Flectar Mail에서 만든 일정만 삭제할 수 있습니다."
 
-#: ui/app.slint:726
+#: ui/app.slint:729
 msgid "Calendar storage is unavailable."
 msgstr "캘린더 저장소를 사용할 수 없습니다."
 
-#: ui/app.slint:727
+#: ui/app.slint:730
 msgid "Could not delete event: {}"
 msgstr "일정을 삭제하지 못했습니다: {}"
 
-#: ui/app.slint:728
+#: ui/app.slint:731
 msgid "Event deleted, but refresh failed: {}"
 msgstr "일정을 삭제했지만 화면을 새로 고치지 못했습니다: {}"
 
-#: ui/app.slint:729
+#: ui/app.slint:732
 msgid "Event deleted."
 msgstr "일정을 삭제했습니다."
 
-#: ui/app.slint:730
+#: ui/app.slint:733
 msgid "Removed from your calendar."
 msgstr "내 캘린더에서 일정을 제거했습니다."
 
-#: ui/app.slint:731
+#: ui/app.slint:734
 msgid "Could not answer: {}"
 msgstr "초대에 응답하지 못했습니다: {}"
 
-#: ui/app.slint:732
+#: ui/app.slint:735
 msgid "Could not load the event's reminders: {}"
 msgstr "일정 알림을 불러오지 못했습니다: {}"
 
-#: ui/app.slint:733
+#: ui/app.slint:736
 msgid "Could not change the event's reminders: {}"
 msgstr "일정 알림을 변경하지 못했습니다: {}"
 
-#: ui/app.slint:734
+#: ui/app.slint:737
 msgid "Could not remove the event: {}"
 msgstr "일정을 제거하지 못했습니다: {}"
 
-#: ui/app.slint:735
+#: ui/app.slint:738
 msgid "Could not add the event: {}"
 msgstr "일정을 추가하지 못했습니다: {}"
 
-#: ui/app.slint:736
+#: ui/app.slint:739
 msgid "Calendar invitations preference saved."
 msgstr "캘린더 초대 설정을 저장했습니다."
 
-#: ui/app.slint:737
+#: ui/app.slint:740
 msgid "Could not save the calendar invitations preference: {}"
 msgstr "캘린더 초대 설정을 저장하지 못했습니다: {}"
 
-#: ui/app.slint:738
+#: ui/app.slint:741
 msgid "Read receipt preference saved."
 msgstr "수신 확인 설정을 저장했습니다."
 
-#: ui/app.slint:739
+#: ui/app.slint:742
 msgid "Could not save the read receipt preference: {}"
 msgstr "수신 확인 설정을 저장하지 못했습니다. 오류: {}"
 
-#: ui/app.slint:740
+#: ui/app.slint:743
 msgid "Could not answer the read receipt request: {}"
 msgstr "수신 확인 요청에 응답하지 못했습니다. 오류: {}"
 
-#: ui/app.slint:741
+#: ui/app.slint:744
 msgid "Could not show the message: {}"
 msgstr "메일을 표시하지 못했습니다. {}"
 
-#: ui/app.slint:742
+#: ui/app.slint:745
 msgid "Could not load the message: {}"
 msgstr "메일을 불러오지 못했습니다. {}"
 
-#: ui/app.slint:743
+#: ui/app.slint:746
 msgid "Could not save the translation setting: {}"
 msgstr "번역 설정을 저장할 수 없습니다. 오류: {}"
 
-#: ui/app.slint:744
+#: ui/app.slint:747
 msgid "Could not remove the key: {}"
 msgstr "키를 제거하지 못했습니다. {}"
 
-#: ui/app.slint:745
+#: ui/app.slint:748
 msgid "Could not save the prompts: {}"
 msgstr "프롬프트를 저장하지 못했습니다. {}"
 
-#: ui/app.slint:747
+#: ui/app.slint:750
 msgid ""
 "The AI server can't be reached. Check its address in Settings and that it's "
 "running."
@@ -2364,7 +2364,7 @@ msgstr ""
 "AI 서버에 연결하지 못했습니다. 설정의 서버 주소를 확인하고 서버가 실행 중인"
 "지 확인하세요."
 
-#: ui/app.slint:748
+#: ui/app.slint:751
 msgid ""
 "The AI server's address in Settings has to start with https://, or with "
 "http://localhost for a server on this computer."
@@ -2372,87 +2372,93 @@ msgstr ""
 "설정에서 AI 서버 주소를 https://로 시작하세요. 이 컴퓨터의 서버는 http://"
 "localhost로 시작해도 됩니다."
 
-#: ui/app.slint:749
+#: ui/app.slint:752
 msgid "The AI server didn't accept the key in Settings."
 msgstr "AI 서버가 설정에 입력한 키를 거부했습니다."
 
-#: ui/app.slint:750
+#: ui/app.slint:753
 msgid "The AI server didn't answer as expected. It said: {}"
 msgstr "AI 서버가 예상과 다른 응답을 보냈습니다. 서버 응답: {}"
 
-#: ui/app.slint:751
+#: ui/app.slint:754
 msgid "Write something to improve first."
 msgstr "먼저 다듬을 내용을 작성하십시오."
 
-#: ui/app.slint:753
+#: ui/app.slint:756
 msgid "The AI server sent back no text, so the message stays as it is."
 msgstr "AI 서버가 텍스트를 반환하지 않아 원문을 유지했습니다."
 
-#: ui/app.slint:754
+#: ui/app.slint:757
 msgid "The text changed while the AI server worked, so it stays as it is."
 msgstr "AI 서버가 작업하는 동안 내용을 수정하여 현재 텍스트를 유지했습니다."
 
-#: ui/app.slint:755
+#: ui/app.slint:758
 msgid "Changed by AI. Check it before you send it. Undo restores your text."
 msgstr ""
 "AI가 내용을 수정했습니다. 보내기 전에 확인하십시오. 실행 취소로 원문을 복원"
 "할 수 있습니다."
 
-#: ui/app.slint:756
+#: ui/app.slint:759
 msgid "The AI server found nothing to change."
 msgstr "AI 서버가 수정할 부분을 찾지 못했습니다."
 
-#: ui/app.slint:758
+#: ui/app.slint:761
 msgid "System language"
 msgstr "시스템 언어"
 
-#: ui/app.slint:760
+#: ui/app.slint:763
 msgid "Automatic ({})"
 msgstr "자동 ({})"
 
-#: ui/app.slint:761
+#: ui/app.slint:764
 msgid "Could not mark all as read: {}"
 msgstr "모두 읽음으로 표시하지 못했습니다. {}"
 
-#: ui/app.slint:762
+#: ui/app.slint:765
 #, fuzzy
 #| msgid "Event title"
 msgid "Add an event title."
 msgstr "일정 제목"
 
-#: ui/app.slint:763
+#: ui/app.slint:766
 msgid "This event changed since you opened it. Open it again to edit it."
 msgstr "일정을 연 뒤에 내용이 바뀌었습니다. 다시 열어 편집하십시오."
 
-#: ui/app.slint:764
+#: ui/app.slint:767
 msgid "Could not save event: {}"
 msgstr "일정을 저장하지 못했습니다: {}"
 
-#: ui/app.slint:765
+#: ui/app.slint:768
+#, fuzzy
+#| msgid "Could not load contacts: {}"
+msgid "Could not load event details: {}"
+msgstr "연락처를 불러오지 못했습니다. {}"
+
+#: ui/app.slint:769
 msgid "Event saved, but refresh failed: {}"
 msgstr "일정을 저장했지만 화면을 새로 고치지 못했습니다: {}"
 
-#: ui/app.slint:766
+#: ui/app.slint:770
 msgid "Event saved on this device only. It will not sync to a calendar server."
 msgstr ""
 
-#: ui/app.slint:767
+#: ui/app.slint:771
 msgid "Event saved. Changes are queued for its calendar server."
 msgstr ""
 
-#: ui/app.slint:772
+#: ui/app.slint:776
 msgid "Email resource render failed: {}"
 msgstr "메일에 포함된 리소스를 표시하지 못했습니다. {}"
 
-#: ui/app.slint:773
+#: ui/app.slint:777
 msgid "Message refresh failed: {}"
 msgstr "메일을 새로 고치지 못했습니다. {}"
 
-#: ui/app.slint:774
+#: ui/app.slint:778
 msgid "Message load failed: {}"
 msgstr "메일을 불러오지 못했습니다. {}"
 
-#: ui/app.slint:775
+#: ui/app.slint:779
 msgid ""
 "Your local mailbox could not be opened. No account operation was started. "
 "Retry, or copy the diagnostics for support."
@@ -2460,239 +2466,239 @@ msgstr ""
 "이 기기의 메일함을 열지 못해 계정 작업을 시작하지 않았습니다. 다시 시도하거"
 "나 진단 정보를 복사해 지원팀에 전달하세요."
 
-#: ui/app.slint:776
+#: ui/app.slint:780
 msgid "Local storage startup failed."
 msgstr "이 기기의 저장 공간을 열지 못했습니다."
 
-#: ui/app.slint:783
+#: ui/app.slint:787
 msgid "Could not identify the dragged account."
 msgstr "드래그한 계정을 확인하지 못했습니다."
 
-#: ui/app.slint:784
+#: ui/app.slint:788
 msgid "Account ordering requires local mail data."
 msgstr "계정 순서를 바꾸려면 이 기기의 메일 데이터가 필요합니다."
 
-#: ui/app.slint:785
+#: ui/app.slint:789
 msgid "Could not find the account to reorder."
 msgstr "순서를 바꿀 계정을 찾지 못했습니다."
 
-#: ui/app.slint:786
+#: ui/app.slint:790
 msgid "Saving account order…"
 msgstr "계정 순서 저장 중…"
 
-#: ui/app.slint:787
+#: ui/app.slint:791
 msgid "Sent copy settings require local mail data."
 msgstr "보낸 메일 사본을 설정하려면 이 기기의 메일 데이터가 필요합니다."
 
-#: ui/app.slint:788
+#: ui/app.slint:792
 msgid "Updating Sent copy settings…"
 msgstr "보낸 메일 사본 설정 변경 중…"
 
-#: ui/app.slint:789
+#: ui/app.slint:793
 msgid "Sent copy settings updated."
 msgstr "보낸 메일 사본 설정을 변경했습니다."
 
-#: ui/app.slint:790
+#: ui/app.slint:794
 msgid "Could not update Sent copy settings: {}"
 msgstr "보낸 메일 사본 설정을 변경하지 못했습니다. {}"
 
-#: ui/app.slint:791
+#: ui/app.slint:795
 msgid "Server mail settings require local mail data."
 msgstr "서버 메일 설정을 바꾸려면 이 기기의 메일 데이터가 필요합니다."
 
-#: ui/app.slint:792
+#: ui/app.slint:796
 msgid "Updating server mail settings…"
 msgstr "서버 메일 설정 변경 중…"
 
-#: ui/app.slint:793
+#: ui/app.slint:797
 msgid "Server mail settings updated."
 msgstr "서버 메일 설정을 변경했습니다."
 
-#: ui/app.slint:794
+#: ui/app.slint:798
 msgid "Could not update server mail settings: {}"
 msgstr "서버 메일 설정을 변경하지 못했습니다. {}"
 
-#: ui/app.slint:795
+#: ui/app.slint:799
 msgid "Folder settings require local mail data."
 msgstr "폴더 설정을 바꾸려면 이 기기의 메일 데이터가 필요합니다."
 
-#: ui/app.slint:796
+#: ui/app.slint:800
 msgid "Updating folder settings…"
 msgstr "폴더 설정 변경 중…"
 
-#: ui/app.slint:797
+#: ui/app.slint:801
 msgid "Folder settings updated."
 msgstr "폴더 설정을 변경했습니다."
 
-#: ui/app.slint:798
+#: ui/app.slint:802
 msgid "Could not update folder settings: {}"
 msgstr "폴더 설정을 변경하지 못했습니다. {}"
 
-#: ui/app.slint:799
+#: ui/app.slint:803
 msgid "Sync settings require local mail data."
 msgstr "동기화 설정을 바꾸려면 이 기기의 메일 데이터가 필요합니다."
 
-#: ui/app.slint:800
+#: ui/app.slint:804
 msgid "Updating sync settings…"
 msgstr "동기화 설정 변경 중…"
 
-#: ui/app.slint:801
+#: ui/app.slint:805
 msgid "Sync settings updated."
 msgstr "동기화 설정을 변경했습니다."
 
-#: ui/app.slint:802
+#: ui/app.slint:806
 msgid "Could not update sync settings: {}"
 msgstr "동기화 설정을 변경하지 못했습니다. {}"
 
-#: ui/app.slint:803
+#: ui/app.slint:807
 msgid "Account names require local mail data."
 msgstr "계정 이름을 바꾸려면 이 기기의 메일 데이터가 필요합니다."
 
-#: ui/app.slint:804
+#: ui/app.slint:808
 msgid "Saving the account name…"
 msgstr "계정 이름 저장 중…"
 
-#: ui/app.slint:805
+#: ui/app.slint:809
 msgid "Account name saved."
 msgstr "계정 이름을 저장했습니다."
 
-#: ui/app.slint:806
+#: ui/app.slint:810
 msgid "Could not save the account name: {}"
 msgstr "계정 이름을 저장하지 못했습니다. {}"
 
-#: ui/app.slint:807 ui/dialogs/contact-import-dialog.slint:22
+#: ui/app.slint:811 ui/dialogs/contact-import-dialog.slint:22
 msgid "Import contacts"
 msgstr "연락처 가져오기"
 
-#: ui/app.slint:808
+#: ui/app.slint:812
 msgid "Export contacts"
 msgstr "연락처 내보내기"
 
-#: ui/app.slint:809
+#: ui/app.slint:813
 msgid "vCard contacts"
 msgstr "vCard 연락처"
 
-#: ui/app.slint:810
+#: ui/app.slint:814
 msgid "Could not read the contacts file: {}"
 msgstr "연락처 파일을 읽지 못했습니다: {}"
 
-#: ui/app.slint:811
+#: ui/app.slint:815
 msgid "This file is larger than 64 MB."
 msgstr "파일 크기가 64MB를 넘습니다."
 
-#: ui/app.slint:812
+#: ui/app.slint:816
 msgid "This file has more than 25,000 contacts."
 msgstr "파일에 연락처가 25,000개 넘게 들어 있습니다."
 
-#: ui/app.slint:813
+#: ui/app.slint:817
 msgid "No contacts found in this file."
 msgstr "파일에서 연락처를 찾지 못했습니다."
 
-#: ui/app.slint:814
+#: ui/app.slint:818
 msgid "Imported one contact."
 msgid_plural "Imported {0} contacts."
 msgstr[0] "연락처 {0}개를 가져왔습니다."
 
-#: ui/app.slint:815
+#: ui/app.slint:819
 msgid "No new contacts to import."
 msgstr "가져올 새 연락처가 없습니다."
 
-#: ui/app.slint:816
+#: ui/app.slint:820
 msgid "Could not import contacts: {}"
 msgstr "연락처를 가져오지 못했습니다: {}"
 
-#: ui/app.slint:817
+#: ui/app.slint:821
 msgid "Exported one contact."
 msgid_plural "Exported {0} contacts."
 msgstr[0] "연락처 {0}개를 내보냈습니다."
 
-#: ui/app.slint:818
+#: ui/app.slint:822
 msgid "No saved contacts to export."
 msgstr "내보낼 연락처가 없습니다."
 
-#: ui/app.slint:819
+#: ui/app.slint:823
 msgid "Could not export contacts: {}"
 msgstr "연락처를 내보내지 못했습니다: {}"
 
-#: ui/app.slint:820
+#: ui/app.slint:824
 msgid "Mail history requires local mail data."
 msgstr "메일 다운로드 기간을 설정하려면 이 기기에 메일 데이터가 있어야 합니다."
 
-#: ui/app.slint:821
+#: ui/app.slint:825
 msgid "Updating mail history…"
 msgstr "메일 다운로드 기간을 변경하는 중…"
 
-#: ui/app.slint:822
+#: ui/app.slint:826
 msgid "Remote images are unavailable in this minimal build."
 msgstr "이 경량 버전은 외부 이미지를 지원하지 않습니다."
 
-#: ui/app.slint:823
+#: ui/app.slint:827
 msgid "Could not save remote-image setting: {}"
 msgstr "외부 이미지 설정을 저장하지 못했습니다: {}"
 
-#: ui/app.slint:824
+#: ui/app.slint:828
 msgid "Remote sender icons unavailable: {}"
 msgstr "보낸 사람의 외부 아이콘을 불러올 수 없습니다: {}"
 
-#: ui/app.slint:825
+#: ui/app.slint:829
 msgid "Remote images unavailable: {}"
 msgstr "외부 이미지를 불러올 수 없습니다: {}"
 
-#: ui/app.slint:826
+#: ui/app.slint:830
 msgid "Remote body images and sender favicons enabled."
 msgstr "메일 본문의 외부 이미지와 보낸 사람의 사이트 아이콘을 표시합니다."
 
-#: ui/app.slint:827
+#: ui/app.slint:831
 msgid "Remote images blocked."
 msgstr "외부 이미지를 차단했습니다."
 
-#: ui/app.slint:828
+#: ui/app.slint:832
 msgid "Could not refresh message images: {}"
 msgstr "메일 이미지를 새로 고치지 못했습니다: {}"
 
-#: ui/app.slint:829
+#: ui/app.slint:833
 msgid "Remote-image loading is disabled."
 msgstr "외부 이미지 불러오기를 껐습니다."
 
-#: ui/app.slint:830
+#: ui/app.slint:834
 msgid "Could not load message images: {}"
 msgstr "메일 이미지를 불러오지 못했습니다: {}"
 
-#: ui/app.slint:831
+#: ui/app.slint:835
 msgid "Sync finished, refresh failed: {}"
 msgstr "동기화를 마쳤지만 화면을 새로 고치지 못했습니다: {}"
 
-#: ui/app.slint:832
+#: ui/app.slint:836
 msgid "Sync complete."
 msgstr "동기화를 마쳤습니다."
 
-#: ui/app.slint:833
+#: ui/app.slint:837
 msgid "Sync failed: {}"
 msgstr "동기화하지 못했습니다: {}"
 
-#: ui/app.slint:834
+#: ui/app.slint:838
 msgid "Local mail data is unavailable; preview data is read-only."
 msgstr ""
 "로컬 메일 데이터를 사용할 수 없습니다. 미리보기 데이터는 읽기만 가능합니다."
 
-#: ui/app.slint:835
+#: ui/app.slint:839
 msgid "Synchronizing accounts…"
 msgstr "계정 동기화 중…"
 
-#: ui/app.slint:840
+#: ui/app.slint:844
 msgid "Message action completed."
 msgstr "메일 작업을 마쳤습니다."
 
-#: ui/app.slint:841
+#: ui/app.slint:845
 msgid ""
 "Permanent deletion queued. Mail will disappear after the server confirms."
 msgstr "영구 삭제를 대기열에 추가했습니다. 서버가 확인하면 메일이 사라집니다."
 
-#: ui/app.slint:842
+#: ui/app.slint:846
 msgid "Message action failed: {}"
 msgstr "메일 작업을 완료하지 못했습니다. {}"
 
-#: ui/app.slint:843
+#: ui/app.slint:847
 msgid ""
 "Your message may have gone out, but the mail server didn't confirm it. Check "
 "Sent before you send it again."
@@ -2700,80 +2706,80 @@ msgstr ""
 "메일을 이미 보냈을 수 있지만 서버에서 확인 응답을 받지 못했습니다. 다시 보내"
 "기 전에 보낸편지함을 확인하세요."
 
-#: ui/app.slint:844
+#: ui/app.slint:848
 msgid "Message action failed: message is no longer available"
 msgstr "메일을 더 이상 사용할 수 없어 작업을 마치지 못했습니다"
 
-#: ui/app.slint:845
+#: ui/app.slint:849
 msgid "Label added."
 msgstr "라벨을 추가했습니다."
 
-#: ui/app.slint:846
+#: ui/app.slint:850
 msgid "Label removed."
 msgstr "라벨을 해제했습니다."
 
-#: ui/app.slint:847
+#: ui/app.slint:851
 msgid "Label created and added."
 msgstr "라벨을 만들어 메일에 추가했습니다."
 
-#: ui/app.slint:848
+#: ui/app.slint:852
 msgid "Label created."
 msgstr "라벨을 만들었습니다."
 
-#: ui/app.slint:849
+#: ui/app.slint:853
 msgid "Label updated."
 msgstr "라벨을 변경했습니다."
 
-#: ui/app.slint:850
+#: ui/app.slint:854
 msgid "Label deleted."
 msgstr "라벨을 삭제했습니다."
 
-#: ui/app.slint:851
+#: ui/app.slint:855
 msgid "No other folder to move this mail to."
 msgstr "이 메일을 옮길 다른 폴더가 없습니다."
 
-#: ui/app.slint:852
+#: ui/app.slint:856
 msgid "Could not move mail: {}"
 msgstr "메일을 옮기지 못했습니다. {}"
 
-#: ui/app.slint:853
+#: ui/app.slint:857
 msgid "Snoozed until {}"
 msgstr "{}까지 알림을 미뤘습니다"
 
-#: ui/app.slint:854
+#: ui/app.slint:858
 msgid "Could not snooze mail: {}"
 msgstr "메일 알림을 미루지 못했습니다. {}"
 
-#: ui/app.slint:855
+#: ui/app.slint:859
 msgid "Scheduled to send {}"
 msgstr "발송 예약: {}"
 
-#: ui/app.slint:856
+#: ui/app.slint:860
 msgid "Could not schedule the message: {}"
 msgstr "메일 발송을 예약하지 못했습니다. {}"
 
-#: ui/app.slint:857
+#: ui/app.slint:861
 msgid "Could not send the message: {}"
 msgstr "메일을 보내지 못했습니다. {}"
 
-#: ui/app.slint:858
+#: ui/app.slint:862
 msgid "Could not cancel the send: {}"
 msgstr "발송을 취소하지 못했습니다. {}"
 
-#: ui/app.slint:859
+#: ui/app.slint:863
 msgid "Send cancelled. The message is a draft again."
 msgstr "발송을 취소하고 메일을 임시보관함으로 옮겼습니다."
 
-#: ui/app.slint:860
+#: ui/app.slint:864
 msgid "Send cancelled here, but another of your devices may still send it."
 msgstr ""
 "이 기기에서 발송을 취소했습니다. 다른 기기에서 이 메일을 보낼 수도 있습니다."
 
-#: ui/app.slint:861
+#: ui/app.slint:865
 msgid "This message is no longer scheduled."
 msgstr "이 메일의 발송 예약이 해제되었습니다."
 
-#: ui/app.slint:862
+#: ui/app.slint:866
 msgid ""
 "A scheduled message stays where it is until it's sent. Cancel send to move "
 "it."
@@ -2781,641 +2787,641 @@ msgstr ""
 "예약 메일은 보낼 때까지 현재 위치에 남습니다. 옮기려면 먼저 보내기를 취소하세"
 "요."
 
-#: ui/app.slint:863
+#: ui/app.slint:867
 msgid "A message that is being sent can't be moved."
 msgstr "보내는 중인 메일은 옮길 수 없습니다."
 
-#: ui/app.slint:864
+#: ui/app.slint:868
 msgid "A message that is being sent can't be deleted."
 msgstr "보내는 중인 메일은 삭제할 수 없습니다."
 
-#: ui/app.slint:865
+#: ui/app.slint:869
 msgid "Choose a reminder after the time the message goes out."
 msgstr "발송 시각 이후로 알림을 설정하십시오."
 
-#: ui/app.slint:866 ui/components/composer-actions.slint:612
+#: ui/app.slint:870 ui/components/composer-actions.slint:628
 msgid "Reminds you {} if nobody replies"
 msgstr "답장이 없으면 {}에 알립니다"
 
-#: ui/app.slint:867
+#: ui/app.slint:871
 msgid "Could not set the reminder: {}"
 msgstr "알림을 설정하지 못했습니다. {}"
 
-#: ui/app.slint:868
+#: ui/app.slint:872
 msgid "Reminder removed."
 msgstr "알림을 해제했습니다."
 
-#: ui/app.slint:869
+#: ui/app.slint:873
 msgid "Save recovery code"
 msgstr "복구 코드 저장"
 
-#: ui/app.slint:870
+#: ui/app.slint:874
 msgid "Text files"
 msgstr "텍스트 파일"
 
-#: ui/app.slint:871
+#: ui/app.slint:875
 msgid "No folder to copy this mail to."
 msgstr "이 메일을 복사할 폴더가 없습니다."
 
-#: ui/app.slint:872
+#: ui/app.slint:876
 msgid "Attaching the original's files…"
 msgstr "원본 메일의 파일을 첨부하는 중…"
 
-#: ui/app.slint:873
+#: ui/app.slint:877
 msgid "Could not attach the original's files: {}"
 msgstr "원본 메일의 파일을 첨부하지 못했습니다. {}"
 
-#: ui/app.slint:874
+#: ui/app.slint:878
 msgid "Some of the original's files are over the 25 MB limit for attachments."
 msgstr "원본 메일의 일부 파일이 첨부 한도인 25 MB를 초과합니다."
 
-#: ui/app.slint:875
+#: ui/app.slint:879
 msgid "Could not copy mail: {}"
 msgstr "메일을 복사하지 못했습니다. {}"
 
-#: ui/app.slint:876
+#: ui/app.slint:880
 msgid "Moving mail to the other account…"
 msgstr "다른 계정으로 메일을 옮기는 중…"
 
-#: ui/app.slint:877
+#: ui/app.slint:881
 msgid "Copying mail to the other account…"
 msgstr "다른 계정으로 메일을 복사하는 중…"
 
-#: ui/app.slint:878
+#: ui/app.slint:882
 msgid "Conversation archived."
 msgid_plural "{0} conversations archived."
 msgstr[0] "대화 {0}개를 보관했습니다."
 
-#: ui/app.slint:879
+#: ui/app.slint:883
 msgid "Message archived."
 msgid_plural "{0} messages archived."
 msgstr[0] "메일 {0}개를 보관했습니다."
 
-#: ui/app.slint:880
+#: ui/app.slint:884
 msgid "Conversation moved to Trash."
 msgid_plural "{0} conversations moved to Trash."
 msgstr[0] "대화 {0}개를 휴지통으로 옮겼습니다."
 
-#: ui/app.slint:881
+#: ui/app.slint:885
 msgid "Message moved to Trash."
 msgid_plural "{0} messages moved to Trash."
 msgstr[0] "메일 {0}개를 휴지통으로 옮겼습니다."
 
-#: ui/app.slint:882
+#: ui/app.slint:886
 msgid "Conversation marked as spam."
 msgid_plural "{0} conversations marked as spam."
 msgstr[0] "대화 {0}개를 스팸으로 표시했습니다."
 
-#: ui/app.slint:883
+#: ui/app.slint:887
 msgid "Message marked as spam."
 msgid_plural "{0} messages marked as spam."
 msgstr[0] "메일 {0}개를 스팸으로 표시했습니다."
 
-#: ui/app.slint:884
+#: ui/app.slint:888
 msgid "Conversation moved."
 msgid_plural "{0} conversations moved."
 msgstr[0] "대화 {0}개를 옮겼습니다."
 
-#: ui/app.slint:885
+#: ui/app.slint:889
 msgid "Message moved."
 msgid_plural "{0} messages moved."
 msgstr[0] "메일 {0}개를 옮겼습니다."
 
-#: ui/app.slint:886
+#: ui/app.slint:890
 msgid "Conversation marked as read."
 msgid_plural "{0} conversations marked as read."
 msgstr[0] "대화 {0}개를 읽음으로 표시했습니다."
 
-#: ui/app.slint:887
+#: ui/app.slint:891
 msgid "Message marked as read."
 msgid_plural "{0} messages marked as read."
 msgstr[0] "메일 {0}개를 읽음으로 표시했습니다."
 
-#: ui/app.slint:888
+#: ui/app.slint:892
 msgid "Conversation marked as unread."
 msgid_plural "{0} conversations marked as unread."
 msgstr[0] "대화 {0}개를 읽지 않음으로 표시했습니다."
 
-#: ui/app.slint:889
+#: ui/app.slint:893
 msgid "Message marked as unread."
 msgid_plural "{0} messages marked as unread."
 msgstr[0] "메일 {0}개를 읽지 않음으로 표시했습니다."
 
-#: ui/app.slint:890
+#: ui/app.slint:894
 msgid "Conversation starred."
 msgid_plural "{0} conversations starred."
 msgstr[0] "대화 {0}개에 별표를 표시했습니다."
 
-#: ui/app.slint:891
+#: ui/app.slint:895
 msgid "Message starred."
 msgid_plural "{0} messages starred."
 msgstr[0] "메일 {0}개에 별표를 표시했습니다."
 
-#: ui/app.slint:892
+#: ui/app.slint:896
 msgid "Conversation unstarred."
 msgid_plural "{0} conversations unstarred."
 msgstr[0] "대화 {0}개에서 별표를 해제했습니다."
 
-#: ui/app.slint:893
+#: ui/app.slint:897
 msgid "Message unstarred."
 msgid_plural "{0} messages unstarred."
 msgstr[0] "메일 {0}개에서 별표를 해제했습니다."
 
-#: ui/app.slint:894
+#: ui/app.slint:898
 msgid "This can no longer be undone."
 msgstr "이제 이 작업을 되돌릴 수 없습니다."
 
-#: ui/app.slint:895
+#: ui/app.slint:899
 msgid "Could not undo: {}"
 msgstr "작업을 되돌리지 못했습니다. {}"
 
-#: ui/app.slint:896
+#: ui/app.slint:900
 msgid "This message names no way to unsubscribe."
 msgstr "이 메일에는 구독 해지 방법이 없습니다."
 
-#: ui/app.slint:897
+#: ui/app.slint:901
 msgid "Could not unsubscribe: {}"
 msgstr "구독을 해지하지 못했습니다. 오류: {}"
 
-#: ui/app.slint:898
+#: ui/app.slint:902
 msgid "Unsubscribed from {}."
 msgstr "{} 구독을 해지했습니다."
 
-#: ui/app.slint:899
+#: ui/app.slint:903
 msgid "Unsubscribe request sent to {}."
 msgstr "{}에 구독 해지 요청을 보냈습니다."
 
-#: ui/app.slint:900
+#: ui/app.slint:904
 msgid "Blocked {}."
 msgstr "{} 주소를 차단했습니다."
 
-#: ui/app.slint:901
+#: ui/app.slint:905
 msgid "Unblocked {}."
 msgstr "{} 주소의 차단을 해제했습니다."
 
-#: ui/app.slint:902
+#: ui/app.slint:906
 msgid "Could not block: {}"
 msgstr "차단하지 못했습니다: {}"
 
-#: ui/app.slint:903
+#: ui/app.slint:907
 msgid "Could not unblock: {}"
 msgstr "차단을 해제하지 못했습니다: {}"
 
-#: ui/app.slint:904
+#: ui/app.slint:908
 msgid "Moved one message to the other account."
 msgid_plural "Moved {0} messages to the other account."
 msgstr[0] "메일 {0}개를 다른 계정으로 옮겼습니다."
 
-#: ui/app.slint:905
+#: ui/app.slint:909
 msgid "Copied one message to the other account."
 msgid_plural "Copied {0} messages to the other account."
 msgstr[0] "메일 {0}개를 다른 계정으로 복사했습니다."
 
-#: ui/app.slint:906
+#: ui/app.slint:910
 msgid "Moved or copied one message to the other account."
 msgid_plural "Moved or copied {0} messages to the other account."
 msgstr[0] "메일 {0}개를 다른 계정으로 옮기거나 복사했습니다."
 
-#: ui/app.slint:907
+#: ui/app.slint:911
 msgid "The other account had that message already."
 msgid_plural "The other account had those {0} messages already."
 msgstr[0] "같은 메일 {0}개가 다른 계정에 이미 있습니다."
 
-#: ui/app.slint:908
+#: ui/app.slint:912
 msgid "Could not move or copy one message: {1}"
 msgid_plural "Could not move or copy {0} messages: {1}"
 msgstr[0] "메일 {0}개를 옮기거나 복사하지 못했습니다. {1}"
 
-#: ui/app.slint:909
+#: ui/app.slint:913
 msgid "Could not update label: {}"
 msgstr "라벨을 변경하지 못했습니다. {}"
 
-#: ui/app.slint:910
+#: ui/app.slint:914
 msgid "Could not save label: {}"
 msgstr "라벨을 저장하지 못했습니다. {}"
 
-#: ui/app.slint:911
+#: ui/app.slint:915
 msgid "Could not delete label: {}"
 msgstr "라벨을 삭제하지 못했습니다. {}"
 
-#: ui/app.slint:912
+#: ui/app.slint:916
 msgid "Folder created."
 msgstr "폴더를 만들었습니다."
 
-#: ui/app.slint:913
+#: ui/app.slint:917
 msgid "Folder renamed."
 msgstr "폴더 이름을 변경했습니다."
 
-#: ui/app.slint:914
+#: ui/app.slint:918
 msgid "Folder deleted."
 msgstr "폴더를 삭제했습니다."
 
-#: ui/app.slint:915
+#: ui/app.slint:919
 msgid "Could not create folder: {}"
 msgstr "폴더를 만들지 못했습니다. {}"
 
-#: ui/app.slint:916
+#: ui/app.slint:920
 msgid "Could not rename folder: {}"
 msgstr "폴더 이름을 변경하지 못했습니다. {}"
 
-#: ui/app.slint:917
+#: ui/app.slint:921
 msgid "Could not delete folder: {}"
 msgstr "폴더를 삭제하지 못했습니다. {}"
 
-#: ui/app.slint:918
+#: ui/app.slint:922
 msgid "Folder hidden. Show it again in Settings → Accounts."
 msgstr "폴더를 숨겼습니다. 설정 → 계정에서 다시 표시할 수 있습니다."
 
-#: ui/app.slint:919
+#: ui/app.slint:923
 msgid "Could not hide folder: {}"
 msgstr "폴더를 숨기지 못했습니다. {}"
 
-#: ui/app.slint:920
+#: ui/app.slint:924
 msgid "Label shown."
 msgstr "라벨을 표시했습니다."
 
-#: ui/app.slint:921
+#: ui/app.slint:925
 msgid "Label hidden. It's under More."
 msgstr "라벨을 숨겼습니다. ‘더 보기’에서 찾을 수 있습니다."
 
-#: ui/app.slint:922
+#: ui/app.slint:926
 msgid "Could not show label: {}"
 msgstr "라벨을 표시하지 못했습니다. {}"
 
-#: ui/app.slint:923
+#: ui/app.slint:927
 msgid "Could not hide label: {}"
 msgstr "라벨을 숨기지 못했습니다. {}"
 
-#: ui/app.slint:924
+#: ui/app.slint:928
 msgid "Could not change the folder: {}"
 msgstr "폴더를 변경하지 못했습니다. {}"
 
-#: ui/app.slint:925
+#: ui/app.slint:929
 msgid "Could not close preview: {}"
 msgstr "미리보기를 닫지 못했습니다: {}"
 
-#: ui/app.slint:926
+#: ui/app.slint:930
 msgid "Opened the system print view."
 msgstr "시스템 인쇄 창을 열었습니다."
 
-#: ui/app.slint:927
+#: ui/app.slint:931
 msgid "Could not print message: {}"
 msgstr "메일을 인쇄하지 못했습니다. {}"
 
-#: ui/app.slint:928
+#: ui/app.slint:932
 msgid "Opened the message in your browser."
 msgstr "브라우저에서 메일을 열었습니다."
 
-#: ui/app.slint:929
+#: ui/app.slint:933
 msgid "Could not open message in browser: {}"
 msgstr "브라우저에서 메일을 열지 못했습니다. {}"
 
-#: ui/app.slint:930
+#: ui/app.slint:934
 msgid "Connect an account before replying or forwarding."
 msgstr "답장하거나 전달하려면 먼저 계정을 연결하십시오."
 
-#: ui/app.slint:931
+#: ui/app.slint:935
 msgid "Choose a message first."
 msgstr "먼저 메일을 선택하십시오."
 
-#: ui/app.slint:932
+#: ui/app.slint:936
 msgid "Only drafts can be reopened for editing."
 msgstr "임시보관함의 메일만 다시 열어 수정할 수 있습니다."
 
-#: ui/app.slint:933
+#: ui/app.slint:937
 msgid "Could not open draft: {}"
 msgstr "임시 메일을 열지 못했습니다. {}"
 
-#: ui/app.slint:934
+#: ui/app.slint:938
 msgid "Could not open draft: invalid account identifier"
 msgstr "계정 식별자가 올바르지 않아 임시 메일을 열지 못했습니다."
 
-#: ui/app.slint:935
+#: ui/app.slint:939
 msgid "Connected account"
 msgstr "연결한 계정"
 
-#: ui/app.slint:936
+#: ui/app.slint:940
 msgid "Could not open composer: {}"
 msgstr "메일 쓰기 창을 열지 못했습니다. {}"
 
-#: ui/app.slint:937
+#: ui/app.slint:941
 msgid "Could not open the conversation's window: {}"
 msgstr "대화 창을 열지 못했습니다. {}"
 
-#: ui/app.slint:938
+#: ui/app.slint:942
 msgid "Add an account to send mail."
 msgstr "메일을 보내려면 계정을 추가하십시오."
 
-#: ui/app.slint:939 ui/components/sidebar.slint:626
+#: ui/app.slint:943 ui/components/sidebar.slint:626
 #: ui/dialogs/move-dialog.slint:61 ui/views/mail-list-pane.slint:1251
 msgid "On this device"
 msgstr "이 기기"
 
-#: ui/app.slint:940
+#: ui/app.slint:944
 msgid "Could not open composer: invalid account identifier"
 msgstr "계정 식별자가 올바르지 않아 메일 쓰기 창을 열지 못했습니다."
 
 #. Reply and forward quotation headers, written into the draft.
-#: ui/app.slint:946
+#: ui/app.slint:950
 msgid "On {}, {} wrote:"
 msgstr "{}에 {}님이 작성한 메일:"
 
-#: ui/app.slint:947
+#: ui/app.slint:951
 msgid "{} wrote:"
 msgstr "{}님이 작성한 메일:"
 
-#: ui/app.slint:948 ui/components/email-composer.slint:1011
+#: ui/app.slint:952 ui/components/email-composer.slint:1011
 msgid "Forwarded message"
 msgstr "전달한 메일"
 
-#: ui/app.slint:949
+#: ui/app.slint:953
 msgid "All profiles"
 msgstr "모든 프로필"
 
-#: ui/app.slint:950
+#: ui/app.slint:954
 msgid "A saved search named “{}” already exists."
 msgstr "‘{}’이라는 이름의 저장된 검색이 이미 있습니다."
 
-#: ui/app.slint:951
+#: ui/app.slint:955
 msgid "Couldn't save the search: {}"
 msgstr "검색 조건을 저장하지 못했습니다. {}"
 
-#: ui/app.slint:952
+#: ui/app.slint:956
 msgctxt "forwarded message header"
 msgid "From: {}"
 msgstr "보낸 사람: {}"
 
-#: ui/app.slint:953
+#: ui/app.slint:957
 msgctxt "forwarded message header"
 msgid "Date: {}"
 msgstr "날짜: {}"
 
-#: ui/app.slint:954
+#: ui/app.slint:958
 msgctxt "forwarded message header"
 msgid "Subject: {}"
 msgstr "제목: {}"
 
-#: ui/app.slint:955
+#: ui/app.slint:959
 msgctxt "forwarded message header"
 msgid "To: {}"
 msgstr "받는 사람: {}"
 
-#: ui/app.slint:956
+#: ui/app.slint:960
 msgctxt "forwarded message header"
 msgid "Cc: {}"
 msgstr "참조: {}"
 
-#: ui/app.slint:957
+#: ui/app.slint:961
 msgid "Attach files to this email"
 msgstr "이 메일에 파일 첨부"
 
-#: ui/app.slint:958
+#: ui/app.slint:962
 msgid "Could not add attachments: {}"
 msgstr "파일을 첨부하지 못했습니다. {}"
 
-#: ui/app.slint:959
+#: ui/app.slint:963
 msgid "Could not show the quoted message: {}"
 msgstr "인용한 메일을 표시하지 못했습니다. {}"
 
-#: ui/app.slint:960
+#: ui/app.slint:964
 msgid "Added 1 attachment."
 msgstr "파일 1개를 첨부했습니다."
 
-#: ui/app.slint:961
+#: ui/app.slint:965
 msgid "Added {} attachments."
 msgstr "파일 {}개를 첨부했습니다."
 
-#: ui/app.slint:962
+#: ui/app.slint:966
 msgid ""
 "Attachments added: {}. Skipped: {} (duplicate, unreadable, or over the 25 MB "
 "total limit)."
 msgstr ""
 "첨부한 파일: {}개. 건너뛴 파일: {}개(중복, 읽기 오류 또는 총 25 MB 초과)."
 
-#: ui/app.slint:963
+#: ui/app.slint:967
 msgid "Attachment removed."
 msgstr "첨부 파일을 제거했습니다."
 
-#: ui/app.slint:964
+#: ui/app.slint:968
 msgid "Insert images in this email"
 msgstr "이 메일에 이미지 삽입"
 
-#: ui/app.slint:965
+#: ui/app.slint:969
 msgid "Images"
 msgstr "이미지"
 
-#: ui/app.slint:966
+#: ui/app.slint:970
 msgid "Could not add images: {}"
 msgstr "이미지를 추가하지 못했습니다. {}"
 
-#: ui/app.slint:967
+#: ui/app.slint:971
 msgid "Attaching the message…"
 msgid_plural "Attaching {0} messages…"
 msgstr[0] "메일 {0}개 첨부 중…"
 
-#: ui/app.slint:968
+#: ui/app.slint:972
 msgid "Could not attach a forwarded message: {}"
 msgstr "전달할 메일을 첨부하지 못했습니다. {}"
 
-#: ui/app.slint:969
+#: ui/app.slint:973
 msgid "{} isn't a PNG, JPEG, GIF or WebP image."
 msgstr ""
 "지원하지 않는 이미지 형식입니다: {}. PNG, JPEG, GIF 또는 WebP를 사용하십시오."
 
-#: ui/app.slint:970
+#: ui/app.slint:974
 msgid "Images and attachments can take up to 25 MB in all."
 msgstr "이미지와 첨부 파일의 총용량은 25 MB까지입니다."
 
-#: ui/app.slint:971
+#: ui/app.slint:975
 msgid "At full size, the photos would take the message over 25 MB."
 msgstr "사진을 원본 크기로 넣으면 메일이 25 MB를 초과합니다."
 
-#: ui/app.slint:972
+#: ui/app.slint:976
 msgid "Formatting and pictures removed. Undo restores them."
 msgstr "서식과 이미지를 제거했습니다. 실행 취소로 복원할 수 있습니다."
 
-#: ui/app.slint:973
+#: ui/app.slint:977
 msgid "Give the signature a name."
 msgstr "서명 이름을 입력하십시오."
 
-#: ui/app.slint:974
+#: ui/app.slint:978
 msgid "A signature can hold pictures, but not attachments."
 msgstr "서명에는 이미지를 넣을 수 있지만 파일을 첨부할 수는 없습니다."
 
-#: ui/app.slint:975
+#: ui/app.slint:979
 msgid "Downloading the signature's pictures…"
 msgstr "서명에 넣을 이미지를 내려받는 중…"
 
-#: ui/app.slint:976
+#: ui/app.slint:980
 msgid "Couldn't download a picture for the signature."
 msgid_plural "Couldn't download {0} pictures for the signature."
 msgstr[0] "서명에 넣을 이미지 {0}개를 다운로드하지 못했습니다."
 
-#: ui/app.slint:977
+#: ui/app.slint:981
 msgid ""
 "The signature changed while its pictures were downloading, so nothing was "
 "added."
 msgstr "이미지를 내려받는 동안 서명을 수정하여 이미지를 추가하지 않았습니다."
 
-#: ui/app.slint:978
+#: ui/app.slint:982
 msgid "Nothing in that HTML shows."
 msgstr "이 HTML에는 표시할 내용이 없습니다."
 
-#: ui/app.slint:979
+#: ui/app.slint:983
 msgid "Choose the account this message should be sent from."
 msgstr "이 메일을 보낼 계정을 선택하십시오."
 
-#: ui/app.slint:980
+#: ui/app.slint:984
 msgid "Choose a verified sender identity for this message."
 msgstr "인증을 마친 발신 주소를 선택하십시오."
 
-#: ui/app.slint:981
+#: ui/app.slint:985
 msgid "Connect an account before saving or sending mail."
 msgstr "메일을 저장하거나 보내려면 먼저 계정을 연결하십시오."
 
-#: ui/app.slint:982
+#: ui/app.slint:986
 msgid "Message queued for delivery (action {})."
 msgstr "메일을 전송 대기열에 추가했습니다(작업 {})."
 
-#: ui/app.slint:983
+#: ui/app.slint:987
 msgid "Sending message…"
 msgstr "메일 보내는 중…"
 
-#: ui/app.slint:984
+#: ui/app.slint:988
 msgid "This message has already been sent."
 msgstr "이 메일은 이미 보냈습니다."
 
-#: ui/app.slint:985
+#: ui/app.slint:989
 msgid "Could not take the message back: {}"
 msgstr "보내기를 취소하지 못했습니다. {}"
 
-#: ui/app.slint:986
+#: ui/app.slint:990
 msgid "Message sent."
 msgstr "메일을 보냈습니다."
 
-#: ui/app.slint:987
+#: ui/app.slint:991
 msgid "Message was not sent: {} Your draft is preserved."
 msgstr "메일을 보내지 못했습니다. {} 임시 메일은 그대로 보관합니다."
 
-#: ui/app.slint:988
+#: ui/app.slint:992
 msgid "Draft saved locally (#{})."
 msgstr "기기에 임시 메일을 저장했습니다(#{})."
 
-#: ui/app.slint:989
+#: ui/app.slint:993
 msgid "Compose failed: {}"
 msgstr "메일을 작성하지 못했습니다. {}"
 
-#: ui/app.slint:990
+#: ui/app.slint:994
 msgid "Could not open the message in its own window."
 msgstr "메일을 별도 창에서 열지 못했습니다."
 
-#: ui/app.slint:991
+#: ui/app.slint:995
 msgid ""
 "Could not open the message in its own window, so it was saved to Drafts."
 msgstr "메일을 별도 창에서 열지 못해 임시보관함에 저장했습니다."
 
-#: ui/app.slint:992
+#: ui/app.slint:996
 msgid "Connect an account before managing email templates."
 msgstr "메일 서식을 관리하려면 먼저 계정을 연결하십시오."
 
-#: ui/app.slint:993
+#: ui/app.slint:997
 msgid "Could not load email templates: {}"
 msgstr "메일 서식을 불러오지 못했습니다. {}"
 
-#: ui/app.slint:994
+#: ui/app.slint:998
 msgid "Enter a template name."
 msgstr "서식 이름을 입력하십시오."
 
-#: ui/app.slint:995
+#: ui/app.slint:999
 msgid "Add a subject or message to the template."
 msgstr "서식에 제목이나 본문을 입력하십시오."
 
-#: ui/app.slint:996
+#: ui/app.slint:1000
 msgid "Email template saved."
 msgstr "메일 서식을 저장했습니다."
 
-#: ui/app.slint:997
+#: ui/app.slint:1001
 msgid "Could not save email template: {}"
 msgstr "메일 서식을 저장하지 못했습니다. {}"
 
-#: ui/app.slint:998
+#: ui/app.slint:1002
 msgid "Email template deleted."
 msgstr "메일 서식을 삭제했습니다."
 
-#: ui/app.slint:999
+#: ui/app.slint:1003
 msgid "Could not delete email template: {}"
 msgstr "메일 서식을 삭제하지 못했습니다. {}"
 
-#: ui/app.slint:1000
+#: ui/app.slint:1004
 msgid "Email template is no longer available."
 msgstr "이 메일 서식은 더 이상 사용할 수 없습니다."
 
-#: ui/app.slint:1001
+#: ui/app.slint:1005
 msgid "Email template inserted."
 msgstr "메일 서식을 삽입했습니다."
 
-#: ui/app.slint:1002 ui/components/composer-actions.slint:1005
+#: ui/app.slint:1006 ui/components/composer-actions.slint:1021
 msgid "Share files by link"
 msgstr "링크로 파일 공유"
 
-#: ui/app.slint:1003
+#: ui/app.slint:1007
 msgid "Connect a storage service in Settings to send files by link."
 msgstr "링크로 파일을 보내려면 설정에서 저장소 서비스를 연결하십시오."
 
-#: ui/app.slint:1004
+#: ui/app.slint:1008
 msgid "{} asks for the password {}. Pass it on another way."
 msgstr "{}에 필요한 비밀번호는 {}입니다. 비밀번호는 다른 경로로 전달하십시오."
 
-#: ui/app.slint:1005
+#: ui/app.slint:1009
 msgid "{} couldn't go up: {}"
 msgstr "{} 업로드 실패: {}"
 
-#: ui/app.slint:1006
+#: ui/app.slint:1010
 msgid "Uploading… {}%"
 msgstr "업로드 중… {}%"
 
-#: ui/app.slint:1007 ui/app.slint:1040
+#: ui/app.slint:1011 ui/app.slint:1044
 msgid "{} · until {}"
 msgstr "{} · {}까지"
 
-#: ui/app.slint:1008
+#: ui/app.slint:1012
 msgid "1 file shared by link"
 msgid_plural "{0} files shared by link"
 msgstr[0] "파일 {0}개를 링크로 공유"
 
-#: ui/app.slint:1009
+#: ui/app.slint:1013
 msgid "available until {}"
 msgstr "{}까지 사용 가능"
 
-#: ui/app.slint:1010
+#: ui/app.slint:1014
 msgid "password protected"
 msgstr "비밀번호로 보호함"
 
-#: ui/app.slint:1011
+#: ui/app.slint:1015
 msgid "Remove {} to send the message."
 msgstr "메일을 보내려면 {} 항목을 제거하십시오."
 
-#: ui/app.slint:1012
+#: ui/app.slint:1016
 msgid "Files over the 25 MB limit go as links."
 msgstr "25 MB 한도를 넘는 파일은 링크로 보냅니다."
 
-#: ui/app.slint:1013
+#: ui/app.slint:1017
 msgid "Large files preference saved."
 msgstr "대용량 파일 설정을 저장했습니다."
 
-#: ui/app.slint:1014
+#: ui/app.slint:1018
 msgid "Could not save the large files preference: {}"
 msgstr "대용량 파일 설정을 저장하지 못했습니다. {}"
 
-#: ui/app.slint:1015
+#: ui/app.slint:1019
 msgid "Fill in {} before sending."
 msgstr "보내기 전에 {} 항목을 입력하십시오."
 
-#: ui/app.slint:1016
+#: ui/app.slint:1020
 msgid "Fill in {} or send again."
 msgstr "{} 항목을 입력하거나 보내기를 다시 누르십시오."
 
-#: ui/app.slint:1017
+#: ui/app.slint:1021
 msgctxt ""
 "Comma-separated words that suggest a message has a file attached. Keep the "
 "English ones out: they always count."
@@ -3427,43 +3433,43 @@ msgstr ""
 "첨부, 첨부파일, 첨부 파일, 첨부합니다, 첨부했습니다, 첨부드립니다, 첨부했으"
 "니, 동봉, 이력서, 자기소개서"
 
-#: ui/app.slint:1018
+#: ui/app.slint:1022
 msgid "Email template inserted, but its usage could not be saved: {}"
 msgstr "메일 서식을 삽입했지만 사용 기록을 저장하지 못했습니다. {}"
 
-#: ui/app.slint:1019
+#: ui/app.slint:1023
 msgid "Choose a supported account type and connection security."
 msgstr "지원하는 계정 유형과 연결 보안 방식을 선택하세요."
 
-#: ui/app.slint:1020
+#: ui/app.slint:1024
 msgid "IMAP port must be between 1 and 65535."
 msgstr "IMAP 포트 번호는 1에서 65535 사이로 입력하세요."
 
-#: ui/app.slint:1021
+#: ui/app.slint:1025
 msgid "POP3 port must be between 1 and 65535."
 msgstr "POP3 포트 번호는 1에서 65535 사이로 입력하세요."
 
-#: ui/app.slint:1022
+#: ui/app.slint:1026
 msgid "SMTP port must be between 1 and 65535."
 msgstr "SMTP 포트 번호는 1에서 65535 사이로 입력하세요."
 
-#: ui/app.slint:1023
+#: ui/app.slint:1027
 msgid "Local mail data is unavailable. Retry startup."
 msgstr "이 기기의 메일 데이터를 열 수 없습니다. 앱을 다시 시작하세요."
 
-#: ui/app.slint:1024
+#: ui/app.slint:1028
 msgid "Discovering JMAP and checking capabilities…"
 msgstr "JMAP 서버를 찾아 지원 기능을 확인하는 중…"
 
-#: ui/app.slint:1025
+#: ui/app.slint:1029
 msgid "Certificate imported. Connect to verify the server."
 msgstr "인증서를 가져왔습니다. 서버에 연결해 인증서를 확인하십시오."
 
-#: ui/app.slint:1026
+#: ui/app.slint:1030
 msgid "Could not load account preferences: {}"
 msgstr "계정 설정을 불러오지 못했습니다. {}"
 
-#: ui/app.slint:1027
+#: ui/app.slint:1031
 msgid ""
 "Your edited signature was preserved. Choose No signature to keep it as "
 "message text before inserting another."
@@ -3471,27 +3477,27 @@ msgstr ""
 "수정한 서명을 유지했습니다. 다른 서명을 넣기 전에 ‘서명 없음’을 선택하면 기"
 "존 서명이 본문에 남습니다."
 
-#: ui/app.slint:1028
+#: ui/app.slint:1032
 msgid "Certificate import failed: {}"
 msgstr "인증서를 가져오지 못했습니다: {}"
 
-#: ui/app.slint:1029
+#: ui/app.slint:1033
 msgid "Testing IMAP and SMTP connections…"
 msgstr "IMAP 및 SMTP 연결 확인 중…"
 
-#: ui/app.slint:1030
+#: ui/app.slint:1034
 msgid "Testing POP3 and SMTP connections…"
 msgstr "POP3 및 SMTP 연결 확인 중…"
 
-#: ui/app.slint:1031
+#: ui/app.slint:1035
 msgid "Testing the IMAP connection…"
 msgstr "IMAP 연결 확인 중…"
 
-#: ui/app.slint:1032
+#: ui/app.slint:1036
 msgid "Testing the POP3 connection…"
 msgstr "POP3 연결 확인 중…"
 
-#: ui/app.slint:1037
+#: ui/app.slint:1041
 msgid ""
 "Another browser authorization is already in progress; finish it or choose "
 "Cancel."
@@ -3499,16 +3505,16 @@ msgstr ""
 "브라우저에서 다른 인증을 진행하고 있습니다. 해당 인증을 마치거나 취소를 선택"
 "하세요."
 
-#: ui/app.slint:1038
+#: ui/app.slint:1042
 msgid "{n} account"
 msgid_plural "{n} accounts"
 msgstr[0] "계정 {n}개"
 
-#: ui/app.slint:1039
+#: ui/app.slint:1043
 msgid "{} · from {}"
 msgstr "{} · {}부터"
 
-#: ui/app.slint:1041
+#: ui/app.slint:1045
 msgid ""
 "POP3 accounts can't have automatic replies from Flectar Mail. Your "
 "provider's webmail may offer them."
@@ -3516,14 +3522,14 @@ msgstr ""
 "Flectar Mail에서는 POP3 계정의 자동 답장을 설정할 수 없습니다. 메일 서비스의 "
 "웹메일에서 지원하는지 확인하십시오."
 
-#: ui/app.slint:1042
+#: ui/app.slint:1046
 msgid ""
 "Flectar Mail can't set a shared mailbox's automatic replies. In Outlook on "
 "the web, open the mailbox with Open another mailbox, then set them in its "
 "settings."
 msgstr ""
 
-#: ui/app.slint:1043
+#: ui/app.slint:1047
 msgid ""
 "Flectar Mail can't set this account's automatic replies yet. Your provider's "
 "webmail can."
@@ -3531,7 +3537,7 @@ msgstr ""
 "Flectar Mail은 아직 이 계정의 자동 답장을 지원하지 않습니다. 메일 서비스의 웹"
 "메일에서 설정하십시오."
 
-#: ui/app.slint:1044
+#: ui/app.slint:1048
 msgid ""
 "Gmail answers each sender once, and again after four days. Mailing lists and "
 "spam get no reply."
@@ -3539,18 +3545,18 @@ msgstr ""
 "Gmail은 보낸 사람마다 한 번 답장하며, 4일이 지난 뒤 다시 메일이 오면 답장합니"
 "다. 메일링 리스트와 스팸에는 답장하지 않습니다."
 
-#: ui/app.slint:1045
+#: ui/app.slint:1049
 msgid "Outlook answers each sender once while replies are on."
 msgstr "Outlook은 자동 답장이 켜진 동안 보낸 사람마다 한 번만 답장합니다."
 
-#: ui/app.slint:1046
+#: ui/app.slint:1050
 msgid ""
 "Your server answers each sender once every few days, and never mailing lists."
 msgstr ""
 "서버는 보낸 사람마다 며칠에 한 번씩 답장합니다. 메일링 리스트에는 답장하지 않"
 "습니다."
 
-#: ui/app.slint:1047
+#: ui/app.slint:1051
 msgid ""
 "Your server answers each sender once, and again after four days. Mailing "
 "lists and spam get no reply."
@@ -3558,7 +3564,7 @@ msgstr ""
 "서버는 보낸 사람마다 한 번 답장하며, 4일이 지난 뒤 다시 메일이 오면 답장합니"
 "다. 메일링 리스트와 스팸에는 답장하지 않습니다."
 
-#: ui/app.slint:1048
+#: ui/app.slint:1052
 msgid ""
 "Flectar Mail found no way to set automatic replies on this account's server. "
 "Your provider's webmail may offer them."
@@ -3566,197 +3572,197 @@ msgstr ""
 "이 계정의 서버에서 자동 답장을 설정할 방법을 찾지 못했습니다. 메일 서비스의 "
 "웹메일에서 지원하는지 확인하십시오."
 
-#: ui/app.slint:1049
+#: ui/app.slint:1053
 msgid "Checking whether this account's server can send automatic replies…"
 msgstr "계정의 서버가 자동 답장을 지원하는지 확인하는 중…"
 
-#: ui/app.slint:1050
+#: ui/app.slint:1054
 msgid "Couldn't check this account's server: {}"
 msgstr "계정의 서버를 확인하지 못했습니다: {}"
 
-#: ui/app.slint:1051
+#: ui/app.slint:1055
 msgid "Outlook needs a last day with a first day."
 msgstr "Outlook에서는 시작일을 입력하면 종료일도 입력해야 합니다."
 
-#: ui/app.slint:1052
+#: ui/app.slint:1056
 msgid "Senders who aren't in your contacts get no reply."
 msgstr "연락처에 없는 사람에게는 답장하지 않습니다."
 
-#: ui/app.slint:1053
+#: ui/app.slint:1057
 msgid ""
 "Senders outside your organization who aren't in your contacts get no reply."
 msgstr "조직 외부에서 보낸 사람이 연락처에도 없으면 답장하지 않습니다."
 
-#: ui/app.slint:1054
+#: ui/app.slint:1058
 msgid "Write the first day as YYYY-MM-DD."
 msgstr "시작일을 YYYY-MM-DD 형식으로 입력하십시오."
 
-#: ui/app.slint:1055
+#: ui/app.slint:1059
 msgid "Write the last day as YYYY-MM-DD."
 msgstr "종료일을 YYYY-MM-DD 형식으로 입력하십시오."
 
-#: ui/app.slint:1056
+#: ui/app.slint:1060
 msgid "The last day comes before the first."
 msgstr "종료일이 시작일보다 빠릅니다."
 
-#: ui/app.slint:1057
+#: ui/app.slint:1061
 msgid "Write the message to send."
 msgstr "자동 답장으로 보낼 내용을 입력하십시오."
 
-#: ui/app.slint:1058
+#: ui/app.slint:1062
 msgid "Allow Flectar Mail to change Gmail settings in your browser."
 msgstr "브라우저에서 Flectar Mail이 Gmail 설정을 변경하도록 허용하십시오."
 
-#: ui/app.slint:1059 ui/network.slint:207
+#: ui/app.slint:1063 ui/network.slint:207
 msgid "Saved."
 msgstr "저장했습니다."
 
-#: ui/app.slint:1060
+#: ui/app.slint:1064
 msgid "Could not save automatic replies: {}"
 msgstr "자동 답장을 저장하지 못했습니다: {}"
 
-#: ui/app.slint:1061 ui/dialogs/settings-dialog.slint:3186
+#: ui/app.slint:1065 ui/dialogs/settings-dialog.slint:3186
 #: ui/dialogs/settings-dialog.slint:3229 ui/views/onboarding-view.slint:191
 msgid "Add app keys in Sign-in settings to enable this provider."
 msgstr "이 서비스를 사용하려면 로그인 설정에 앱 키를 추가하십시오."
 
-#: ui/app.slint:1062
+#: ui/app.slint:1066
 msgid ""
 "Gmail can’t sign in with Google in this copy of the app. Add it with a "
 "Google app password instead."
 msgstr ""
 
-#: ui/app.slint:1063
+#: ui/app.slint:1067
 msgid "Choose Gmail or Outlook OAuth."
 msgstr "Gmail 또는 Outlook의 OAuth 로그인을 선택하세요."
 
-#: ui/app.slint:1064
+#: ui/app.slint:1068
 msgid "Complete sign-in in your browser, or choose Cancel here."
 msgstr "브라우저에서 로그인을 마치거나 여기에서 ‘취소’를 선택하십시오."
 
-#: ui/app.slint:1065
+#: ui/app.slint:1069
 msgid "Cancelling browser sign-in…"
 msgstr "브라우저 로그인 취소 중…"
 
-#: ui/app.slint:1066
+#: ui/app.slint:1070
 msgid "Finishing browser sign-in…"
 msgstr "브라우저 로그인 마무리 중…"
 
-#: ui/app.slint:1067
+#: ui/app.slint:1071
 msgid "Could not use that browser address: {}"
 msgstr "브라우저 주소를 사용할 수 없습니다: {}"
 
-#: ui/app.slint:1068
+#: ui/app.slint:1072
 msgid "Calendar core is unavailable."
 msgstr "캘린더 기능을 사용할 수 없습니다."
 
-#: ui/app.slint:1069
+#: ui/app.slint:1073
 msgid "Account no longer exists."
 msgstr "해당 계정이 더 이상 존재하지 않습니다."
 
-#: ui/app.slint:1070
+#: ui/app.slint:1074
 msgid "Authorize calendar access in your browser."
 msgstr "브라우저에서 캘린더 접근을 허용하십시오."
 
-#: ui/app.slint:1071
+#: ui/app.slint:1075
 msgid "OAuth app keys saved."
 msgstr "OAuth 앱 키를 저장했습니다."
 
-#: ui/app.slint:1072
+#: ui/app.slint:1076
 msgid "{} OAuth settings saved."
 msgstr "{} OAuth 설정을 저장했습니다."
 
-#: ui/app.slint:1073
+#: ui/app.slint:1077
 msgid "OAuth settings failed: {}"
 msgstr "OAuth 설정에 실패했습니다. 오류: {}"
 
-#: ui/app.slint:1074
+#: ui/app.slint:1078
 msgid "Mail refresh failed: {}"
 msgstr "메일을 새로 고치지 못했습니다. {}"
 
-#: ui/app.slint:1075
+#: ui/app.slint:1079
 msgid "Mail filter failed: {}"
 msgstr "메일 목록에 필터를 적용하지 못했습니다. {}"
 
-#: ui/app.slint:1076
+#: ui/app.slint:1080
 msgid "Mail pagination failed: {}"
 msgstr "메일 목록의 다음 페이지를 불러오지 못했습니다. {}"
 
-#: ui/app.slint:1077
+#: ui/app.slint:1081
 msgid "Could not mark message as read: {}"
 msgstr "메일을 읽음으로 표시하지 못했습니다. {}"
 
-#: ui/app.slint:1078 ui/views/mail-reading-pane.slint:425
-#: ui/views/mail-reading-pane.slint:2009
+#: ui/app.slint:1082 ui/views/mail-reading-pane.slint:429
+#: ui/views/mail-reading-pane.slint:2069
 msgid "Loading message…"
 msgstr "메일을 불러오는 중…"
 
-#: ui/app.slint:1172 ui/components/workspace-navigation.slint:754
+#: ui/app.slint:1176 ui/components/workspace-navigation.slint:754
 #: ui/tray.slint:23 ui/tray.slint:24 ui/tray.slint:26
 #: ui/views/onboarding-view.slint:157
 msgid "Flectar Mail"
 msgstr "Flectar Mail"
 
-#: ui/app.slint:2050 ui/app.slint:2063
+#: ui/app.slint:2055 ui/app.slint:2068
 msgid "Global Labels (local only)"
 msgstr "공통 라벨(이 기기에서만 사용)"
 
-#: ui/app.slint:3080
+#: ui/app.slint:3087
 msgid "Drop to start a new message"
 msgstr "여기에 놓아 새 메일 작성"
 
-#: ui/app.slint:3088 ui/components/email-composer.slint:1363
+#: ui/app.slint:3095 ui/components/email-composer.slint:1363
 msgid "Pictures go in the text, and other files are attached."
 msgstr "이미지는 본문에 넣고 다른 파일은 첨부합니다."
 
-#: ui/app.slint:3154
+#: ui/app.slint:3161
 msgid "Empty Trash?"
 msgstr "휴지통을 비울까요?"
 
-#: ui/app.slint:3154 ui/reader-window.slint:157 ui/views/files-view.slint:811
+#: ui/app.slint:3161 ui/reader-window.slint:159 ui/views/files-view.slint:811
 msgid "Delete permanently?"
 msgstr "영구 삭제하시겠습니까?"
 
-#: ui/app.slint:3158
+#: ui/app.slint:3165
 msgid ""
 "Permanently delete all messages in Trash across every connected account?"
 msgstr "연결한 모든 계정의 휴지통에서 메일을 모두 영구 삭제할까요?"
 
-#: ui/app.slint:3159
+#: ui/app.slint:3166
 msgid "Permanently delete all messages in this account’s Trash?"
 msgstr "이 계정의 휴지통에서 메일을 모두 영구 삭제할까요?"
 
-#: ui/app.slint:3161
+#: ui/app.slint:3168
 msgid "Permanently delete the selected conversations from Trash?"
 msgstr "휴지통에서 선택한 대화를 영구 삭제할까요?"
 
-#: ui/app.slint:3162 ui/reader-window.slint:158
+#: ui/app.slint:3169 ui/reader-window.slint:160
 msgid "Permanently delete this conversation from Trash?"
 msgstr "휴지통에서 이 대화를 영구 삭제하시겠습니까?"
 
-#: ui/app.slint:3163 ui/app.slint:3215 ui/components/calendar.slint:1401
-#: ui/reader-window.slint:159
+#: ui/app.slint:3170 ui/app.slint:3222 ui/components/calendar.slint:1401
+#: ui/reader-window.slint:161
 msgid "This action cannot be undone."
 msgstr "이 작업은 되돌릴 수 없습니다."
 
-#: ui/app.slint:3164 ui/dialogs/settings-dialog.slint:2988
+#: ui/app.slint:3171 ui/dialogs/settings-dialog.slint:2988
 msgid "Empty Trash"
 msgstr "휴지통 비우기"
 
-#: ui/app.slint:3164 ui/reader-window.slint:160 ui/views/files-view.slint:893
+#: ui/app.slint:3171 ui/reader-window.slint:162 ui/views/files-view.slint:893
 msgid "Delete permanently"
 msgstr "영구 삭제"
 
-#: ui/app.slint:3186
+#: ui/app.slint:3193
 msgid "Move to Trash?"
 msgstr "휴지통으로 옮길까요?"
 
-#: ui/app.slint:3189
+#: ui/app.slint:3196
 msgid "This message is scheduled to send. Moving it to Trash cancels the send."
 msgstr ""
 "이 메일은 보내기가 예약되어 있습니다. 휴지통으로 옮기면 예약이 취소됩니다."
 
-#: ui/app.slint:3191
+#: ui/app.slint:3198
 msgid ""
 "This conversation has a scheduled message. Moving it to Trash cancels the "
 "send."
@@ -3767,7 +3773,7 @@ msgstr[0] ""
 "이 대화에는 예약 메일이 {n}개 있습니다. 대화를 휴지통으로 옮기면 보내기 예약"
 "이 모두 취소됩니다."
 
-#: ui/app.slint:3192
+#: ui/app.slint:3199
 msgid ""
 "The selected mail has a scheduled message. Moving it to Trash cancels the "
 "send."
@@ -3778,65 +3784,65 @@ msgstr[0] ""
 "선택한 메일 중 예약 메일이 {n}개 있습니다. 휴지통으로 옮기면 해당 메일의 보내"
 "기 예약이 모두 취소됩니다."
 
-#: ui/app.slint:3193
+#: ui/app.slint:3200
 msgid "Undo brings the mail back, but the send stays cancelled."
 msgid_plural "Undo brings the mail back, but the sends stay cancelled."
 msgstr[0] ""
 "작업을 되돌리면 메일은 복원됩니다. 보내기 예약은 다시 설정해야 합니다."
 
-#: ui/app.slint:3194
+#: ui/app.slint:3201
 msgid "Move to Trash"
 msgstr "휴지통으로 옮기기"
 
-#: ui/app.slint:3212
+#: ui/app.slint:3219
 msgid "Mark all as read?"
 msgstr "모두 읽음으로 표시할까요?"
 
-#: ui/app.slint:3214
+#: ui/app.slint:3221
 msgid "All unread messages in {} will be marked as read."
 msgstr "{}에 있는 읽지 않은 메일을 모두 읽음으로 표시합니다."
 
-#: ui/app.slint:3216
+#: ui/app.slint:3223
 msgid "Mark all as read"
 msgstr "모두 읽음으로 표시"
 
-#: ui/app.slint:3234
+#: ui/app.slint:3241
 msgid "Run this rule on the Inbox?"
 msgstr "받은편지함에 이 규칙을 적용할까요?"
 
-#: ui/app.slint:3236
+#: ui/app.slint:3243
 msgid "It matches one message there now."
 msgid_plural "It matches {n} messages there now."
 msgstr[0] "현재 받은편지함의 메일 {n}개가 조건에 맞습니다."
 
-#: ui/app.slint:3238
+#: ui/app.slint:3245
 msgid "One more can only be checked once its body is downloaded."
 msgid_plural "{n} more can only be checked once their bodies are downloaded."
 msgstr[0] "나머지 메일 {n}개는 본문을 다운로드한 뒤에 확인할 수 있습니다."
 
-#: ui/app.slint:3239
+#: ui/app.slint:3246
 msgid "Undo takes it back."
 msgstr "‘실행 취소’로 되돌릴 수 있습니다."
 
-#: ui/app.slint:3240
+#: ui/app.slint:3247
 msgid "Run rule"
 msgstr "규칙 실행"
 
-#: ui/app.slint:3259
+#: ui/app.slint:3266
 msgid "Replace changes made elsewhere?"
 msgstr "다른 곳에서 변경한 내용을 덮어쓸까요?"
 
-#: ui/app.slint:3260
+#: ui/app.slint:3267
 msgid "Run replies before your filters?"
 msgstr "필터보다 자동 답장을 먼저 실행할까요?"
 
-#: ui/app.slint:3263
+#: ui/app.slint:3270
 msgid ""
 "The automatic replies script Flectar Mail keeps on your server was changed "
 "outside Flectar Mail."
 msgstr "서버에 저장한 자동 답장 스크립트가 Flectar Mail 외부에서 변경됐습니다."
 
-#: ui/app.slint:3264
+#: ui/app.slint:3271
 msgid ""
 "Your server runs this filter script of yours. Flectar Mail would run the "
 "automatic replies first, then your script, unchanged."
@@ -3844,43 +3850,43 @@ msgstr ""
 "서버에서 이 필터 스크립트를 사용하고 있습니다. 자동 답장을 먼저 실행한 뒤 기"
 "존 스크립트를 그대로 실행합니다."
 
-#: ui/app.slint:3266
+#: ui/app.slint:3273
 msgid "Saving replaces those changes with what you set here."
 msgstr "저장하면 다른 곳에서 변경한 내용을 여기서 지정한 설정으로 덮어씁니다."
 
-#: ui/app.slint:3267
+#: ui/app.slint:3274
 msgid "Your filters keep running, also once replies are off."
 msgstr "자동 답장을 꺼도 필터는 계속 실행됩니다."
 
-#: ui/app.slint:3268
+#: ui/app.slint:3275
 msgid "Replace changes"
 msgstr "변경 내용 덮어쓰기"
 
-#: ui/app.slint:3268
+#: ui/app.slint:3275
 msgid "Run both"
 msgstr "둘 다 실행"
 
-#: ui/app.slint:3506
+#: ui/app.slint:3513
 msgid "Mailbox startup failed"
 msgstr "메일함을 열지 못했습니다"
 
-#: ui/app.slint:3512
+#: ui/app.slint:3519
 msgid "Flectar Mail could not open local storage"
 msgstr "Flectar Mail이 이 기기의 저장 공간을 열지 못했습니다"
 
-#: ui/app.slint:3525
+#: ui/app.slint:3532
 msgid "Diagnostic ID: {}"
 msgstr "진단 ID: {}"
 
-#: ui/app.slint:3528
+#: ui/app.slint:3535
 msgid "Diagnostic ID {}"
 msgstr "진단 ID {}"
 
-#: ui/app.slint:3533
+#: ui/app.slint:3540
 msgid "Retry"
 msgstr "다시 시도"
 
-#: ui/app.slint:3541 ui/components/copyable-diagnostic.slint:43
+#: ui/app.slint:3548 ui/components/copyable-diagnostic.slint:43
 msgid "Copy diagnostics"
 msgstr "진단 정보 복사"
 
@@ -3973,7 +3979,7 @@ msgid "Add CalDAV calendar"
 msgstr "CalDAV 캘린더 추가"
 
 #: ui/components/account-mail-preferences.slint:276
-#: ui/views/mail-reading-pane.slint:352
+#: ui/views/mail-reading-pane.slint:356
 msgid "Cc"
 msgstr "참조"
 
@@ -4178,7 +4184,7 @@ msgstr "보내는 주소 추가"
 #: ui/dialogs/settings-dialog.slint:5362 ui/dialogs/settings-dialog.slint:5695
 #: ui/link-services.slint:132 ui/network.slint:434
 #: ui/shared-mailboxes.slint:163 ui/views/files-view.slint:697
-#: ui/views/mail-reading-pane.slint:2953
+#: ui/views/mail-reading-pane.slint:3011
 msgid "Cancel"
 msgstr "취소"
 
@@ -4679,7 +4685,7 @@ msgid "Setup for the chosen app"
 msgstr "선택한 앱의 연결 설정"
 
 #: ui/components/agent-access-page.slint:277 ui/device-sync.slint:1225
-#: ui/views/mail-reading-pane.slint:2299
+#: ui/views/mail-reading-pane.slint:2357
 msgid "Copy"
 msgstr "복사"
 
@@ -4813,9 +4819,457 @@ msgid "Reset filters"
 msgstr "필터 초기화"
 
 #: ui/components/calendar-agenda.slint:343 ui/components/calendar.slint:182
-#: ui/dialogs/calendar-event-dialog.slint:243
+#: ui/dialogs/calendar-event-dialog.slint:288
 msgid "New event"
 msgstr "새 일정"
+
+#: ui/components/calendar-description.slint:160
+#, fuzzy
+#| msgid "Add action"
+msgid "Add a description"
+msgstr "작업 추가"
+
+#: ui/components/calendar-description.slint:179
+#, fuzzy
+#| msgid "Event details"
+msgid "Event description"
+msgstr "일정 상세 정보"
+
+#: ui/components/calendar-editor-extras.slint:59
+#, fuzzy
+#| msgid "Choose a profile for {}"
+msgid "Choose a repeat interval from 1 to 10000."
+msgstr "{} 계정의 프로필 선택"
+
+#: ui/components/calendar-editor-extras.slint:60
+msgid "Choose a number of events from 1 to 10000."
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:61
+#, fuzzy
+#| msgid "Choose a reminder after the time the message goes out."
+msgid "Choose a valid last repeat date on or after the start date."
+msgstr "발송 시각 이후로 알림을 설정하십시오."
+
+#: ui/components/calendar-editor-extras.slint:62
+#, fuzzy
+#| msgid "Close calendar details"
+msgid "Choose at least one weekday."
+msgstr "캘린더 상세 정보 닫기"
+
+#: ui/components/calendar-editor-extras.slint:63
+#, fuzzy
+#| msgid "Choose a reminder after the time the message goes out."
+msgid "Choose a repeating pattern that includes the start date."
+msgstr "발송 시각 이후로 알림을 설정하십시오."
+
+#: ui/components/calendar-editor-extras.slint:64
+msgid "Choose a day from 1 to 31, or a weekday of the month."
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:65
+msgid "Enter a whole number from zero to four weeks before the event."
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:66
+msgid ""
+"This calendar supports fewer reminders. Remove the extra reminders before "
+"saving."
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:67
+msgid "The formatted description is too large. Shorten it before saving."
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:68
+msgid ""
+"The calendar's rich formatting could not be matched to its description. The "
+"description text is kept."
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:69
+msgid "Use up to 32 categories, each no longer than 256 bytes."
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:70
+msgid "Use a supported DAILY, WEEKLY, MONTHLY or YEARLY recurrence rule."
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:71
+msgid ""
+"Outlook supports up to 999 events, monthly dates up to 28, and first through "
+"fourth or last weekday patterns. Choose a supported pattern."
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:72
+msgid ""
+"The local time zone is unavailable. Configure an IANA time zone before "
+"creating a timed repeating event."
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:73
+msgid ""
+"This series has events with their own clock times or durations. Keep its "
+"current timed or all-day mode to preserve them."
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:106
+msgid "REPEAT"
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:109
+msgid "Does not repeat"
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:109
+msgid "Daily"
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:109
+#, fuzzy
+#| msgid "Week"
+msgid "Weekly"
+msgstr "주"
+
+#: ui/components/calendar-editor-extras.slint:109
+msgid "Every weekday"
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:109
+#, fuzzy
+#| msgid "Every 5 minutes"
+msgid "Every two weeks"
+msgstr "5분마다"
+
+#: ui/components/calendar-editor-extras.slint:109 ui/device-sync.slint:349
+msgid "Monthly"
+msgstr "월간"
+
+#: ui/components/calendar-editor-extras.slint:109 ui/device-sync.slint:354
+msgid "Yearly"
+msgstr "연간"
+
+#: ui/components/calendar-editor-extras.slint:110
+msgid "Custom recurrence rule"
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:114
+#, fuzzy
+#| msgid "Repeats"
+msgid "Repeat"
+msgstr "반복 일정"
+
+#: ui/components/calendar-editor-extras.slint:121
+msgid ""
+"This series has separately changed events. Its existing repeating pattern is "
+"preserved."
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:126
+#, fuzzy
+#| msgid "Repeats"
+msgid "Repeat every"
+msgstr "반복 일정"
+
+#: ui/components/calendar-editor-extras.slint:129
+msgid "Repeat interval"
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:134
+#, fuzzy
+#| msgid "7 days"
+msgid "days"
+msgstr "7일"
+
+#: ui/components/calendar-editor-extras.slint:135
+#, fuzzy
+#| msgid "3 months"
+msgid "months"
+msgstr "3개월"
+
+#: ui/components/calendar-editor-extras.slint:136
+#, fuzzy
+#| msgid "/ year"
+msgid "years"
+msgstr "/년"
+
+#: ui/components/calendar-editor-extras.slint:136
+msgid "weeks"
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:141
+msgid "Repeats every two weeks on the selected days."
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:146
+#, fuzzy
+#| msgid "In a week"
+msgid "On weekdays"
+msgstr "일주일 후"
+
+#: ui/components/calendar-editor-extras.slint:162
+#, fuzzy
+#| msgid "any of these conditions"
+msgid "Day of the month"
+msgstr "하나 이상의 조건 충족"
+
+#: ui/components/calendar-editor-extras.slint:162
+#, fuzzy
+#| msgid "any of these conditions"
+msgid "Weekday of the month"
+msgstr "하나 이상의 조건 충족"
+
+#: ui/components/calendar-editor-extras.slint:166
+#, fuzzy
+#| msgctxt "rule comparison"
+#| msgid "doesn't match pattern"
+msgid "Monthly repeat pattern"
+msgstr "패턴과 일치하지 않음"
+
+#: ui/components/calendar-editor-extras.slint:171
+msgid "Day from 1 to 31"
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:178
+#, fuzzy
+#| msgid "First day"
+msgctxt "monthly weekday ordinal"
+msgid "First"
+msgstr "시작일"
+
+#: ui/components/calendar-editor-extras.slint:178
+#, fuzzy
+#| msgid "5 seconds"
+msgctxt "monthly weekday ordinal"
+msgid "Second"
+msgstr "5초"
+
+#: ui/components/calendar-editor-extras.slint:178
+msgctxt "monthly weekday ordinal"
+msgid "Third"
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:178
+msgctxt "monthly weekday ordinal"
+msgid "Fourth"
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:178
+msgctxt "monthly weekday ordinal"
+msgid "Fifth"
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:178
+#, fuzzy
+#| msgid "Last day"
+msgctxt "monthly weekday ordinal"
+msgid "Last"
+msgstr "종료일"
+
+#: ui/components/calendar-editor-extras.slint:178
+#, fuzzy
+#| msgid "5 seconds"
+msgctxt "monthly weekday ordinal"
+msgid "Second last"
+msgstr "5초"
+
+#: ui/components/calendar-editor-extras.slint:178
+msgctxt "monthly weekday ordinal"
+msgid "Third last"
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:178
+#, fuzzy
+#| msgid "Your last name"
+msgctxt "monthly weekday ordinal"
+msgid "Fourth last"
+msgstr "내 성"
+
+#: ui/components/calendar-editor-extras.slint:178
+msgctxt "monthly weekday ordinal"
+msgid "Fifth last"
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:182
+msgid "Week of the month"
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:190
+#, fuzzy
+#| msgid "Monthly"
+msgid "Monthly weekday"
+msgstr "월간"
+
+#: ui/components/calendar-editor-extras.slint:199
+#, fuzzy
+#| msgid "Run rule"
+msgid "Recurrence rule"
+msgstr "규칙 실행"
+
+#: ui/components/calendar-editor-extras.slint:203
+msgid ""
+"This pattern cannot be shown with the repeat controls. Its original rule is "
+"kept unless you change it."
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:210
+#, fuzzy
+#| msgid "Never send"
+msgid "Never ends"
+msgstr "보내지 않음"
+
+#: ui/components/calendar-editor-extras.slint:210
+#, fuzzy
+#| msgid "At the time of the event"
+msgid "After a number of events"
+msgstr "일정 시작 시"
+
+#: ui/components/calendar-editor-extras.slint:210
+#, fuzzy
+#| msgid "Until downloaded"
+msgid "Until a date"
+msgstr "다운로드할 때까지"
+
+#: ui/components/calendar-editor-extras.slint:214
+#, fuzzy
+#| msgid "Repeats"
+msgid "Repeat ends"
+msgstr "반복 일정"
+
+#: ui/components/calendar-editor-extras.slint:218
+#, fuzzy
+#| msgid "New event"
+msgid "Number of events"
+msgstr "새 일정"
+
+#: ui/components/calendar-editor-extras.slint:231
+#, fuzzy
+#| msgid "Smart category"
+msgid "Last repeat date"
+msgstr "자동 분류"
+
+#: ui/components/calendar-editor-extras.slint:232
+#, fuzzy
+#| msgid "Choose profile"
+msgid "Choose last repeat date"
+msgstr "프로필 선택"
+
+#: ui/components/calendar-editor-extras.slint:241
+msgid ""
+"New repeating events follow the local clock, including daylight-saving "
+"changes."
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:275
+msgid "CATEGORIES"
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:278
+msgid "Categories"
+msgstr "카테고리"
+
+#: ui/components/calendar-editor-extras.slint:279
+msgid "Work; Personal"
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:285
+#, fuzzy
+#| msgid "Show in category"
+msgid "Add an existing category"
+msgstr "카테고리에 표시"
+
+#: ui/components/calendar-editor-extras.slint:287
+#, fuzzy
+#| msgid "Show in category"
+msgid "Choose an existing category"
+msgstr "카테고리에 표시"
+
+#: ui/components/calendar-editor-extras.slint:291
+msgid "Separate categories with semicolons."
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:296
+msgid "REMINDERS"
+msgstr "알림"
+
+#: ui/components/calendar-editor-extras.slint:297
+#, fuzzy
+#| msgid "Add reminder"
+msgid "No reminders"
+msgstr "알림 추가"
+
+#: ui/components/calendar-editor-extras.slint:304
+msgid "Reminder"
+msgstr "알림"
+
+#: ui/components/calendar-editor-extras.slint:311
+msgid "Remove reminder"
+msgstr "알림 제거"
+
+#: ui/components/calendar-editor-extras.slint:315
+#, fuzzy
+#| msgid "Reminder sound"
+msgid "Reminder amount"
+msgstr "일정 알림 소리"
+
+#: ui/components/calendar-editor-extras.slint:320
+#, fuzzy
+#| msgid "Reminder sound"
+msgid "Custom reminder amount"
+msgstr "일정 알림 소리"
+
+#: ui/components/calendar-editor-extras.slint:321
+#, fuzzy
+#| msgid "Delete event"
+msgid "Before the event"
+msgstr "일정 삭제"
+
+#: ui/components/calendar-editor-extras.slint:327
+#, fuzzy
+#| msgid "2 minutes"
+msgctxt "reminder amount unit"
+msgid "Minutes"
+msgstr "2분"
+
+#: ui/components/calendar-editor-extras.slint:327
+msgctxt "reminder amount unit"
+msgid "Hours"
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:327
+msgctxt "reminder amount unit"
+msgid "Days"
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:327
+#, fuzzy
+#| msgid "Week"
+msgctxt "reminder amount unit"
+msgid "Weeks"
+msgstr "주"
+
+#: ui/components/calendar-editor-extras.slint:331
+#, fuzzy
+#| msgid "Reminder sound"
+msgid "Reminder unit"
+msgstr "일정 알림 소리"
+
+#: ui/components/calendar-editor-extras.slint:335
+msgid "Add reminder"
+msgstr "알림 추가"
+
+#: ui/components/calendar-editor-extras.slint:341
+msgid ""
+"Other alarms from the calendar are kept unless you change the reminders."
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:347
+msgid "For a repeating event, reminder choices apply to the series."
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint:351
+msgid "DESCRIPTION"
+msgstr "설명"
 
 #: ui/components/calendar.slint:38
 msgid "+{n} more"
@@ -5060,298 +5514,298 @@ msgstr "{0}, 밝은 단계 {1}"
 msgid "{0}, dark {1}"
 msgstr "{0}, 어두운 단계 {1}"
 
-#: ui/components/composer-actions.slint:449
+#: ui/components/composer-actions.slint:463
 msgid "Improving the text…"
 msgstr "문장을 다듬는 중…"
 
-#: ui/components/composer-actions.slint:449
+#: ui/components/composer-actions.slint:463
 msgid "Writing tools"
 msgstr "글쓰기 도구"
 
-#: ui/components/composer-actions.slint:454
+#: ui/components/composer-actions.slint:468
 msgid "Proofread"
 msgstr "교정"
 
-#: ui/components/composer-actions.slint:458
+#: ui/components/composer-actions.slint:472
 msgid "Translate…"
 msgstr "번역…"
 
-#: ui/components/composer-actions.slint:459
+#: ui/components/composer-actions.slint:473
 msgid "Edit prompts…"
 msgstr "프롬프트 편집…"
 
-#: ui/components/composer-actions.slint:488
+#: ui/components/composer-actions.slint:502
 msgid "Font"
 msgstr "글꼴"
 
-#: ui/components/composer-actions.slint:495
+#: ui/components/composer-actions.slint:509
 msgctxt "font"
 msgid "Default"
 msgstr "기본값"
 
-#: ui/components/composer-actions.slint:496
+#: ui/components/composer-actions.slint:510
 msgctxt "font"
 msgid "Serif"
 msgstr "명조체"
 
-#: ui/components/composer-actions.slint:497
+#: ui/components/composer-actions.slint:511
 msgctxt "font"
 msgid "Fixed width"
 msgstr "고정폭"
 
-#: ui/components/composer-actions.slint:511
+#: ui/components/composer-actions.slint:525
 msgid "Text size"
 msgstr "글자 크기"
 
-#: ui/components/composer-actions.slint:518
+#: ui/components/composer-actions.slint:532
 msgctxt "text size"
 msgid "Small"
 msgstr "작게"
 
-#: ui/components/composer-actions.slint:519
+#: ui/components/composer-actions.slint:533
 msgctxt "text size"
 msgid "Normal"
 msgstr "보통"
 
-#: ui/components/composer-actions.slint:520
+#: ui/components/composer-actions.slint:534
 msgctxt "text size"
 msgid "Large"
 msgstr "크게"
 
-#: ui/components/composer-actions.slint:521
+#: ui/components/composer-actions.slint:535
 msgctxt "text size"
 msgid "Huge"
 msgstr "아주 크게"
 
-#: ui/components/composer-actions.slint:529
+#: ui/components/composer-actions.slint:543
 msgid "Bold · Ctrl+B"
 msgstr "굵게 · Ctrl+B"
 
-#: ui/components/composer-actions.slint:530
+#: ui/components/composer-actions.slint:544
 msgid "Italic · Ctrl+I"
 msgstr "기울임 · Ctrl+I"
 
-#: ui/components/composer-actions.slint:531
+#: ui/components/composer-actions.slint:545
 msgid "Underline · Ctrl+U"
 msgstr "밑줄 · Ctrl+U"
 
-#: ui/components/composer-actions.slint:532
+#: ui/components/composer-actions.slint:546
 msgid "Strikethrough"
 msgstr "취소선"
 
-#: ui/components/composer-actions.slint:537
+#: ui/components/composer-actions.slint:552
 msgid "Text color"
 msgstr "글자색"
 
-#: ui/components/composer-actions.slint:538
+#: ui/components/composer-actions.slint:553
 msgctxt "text color"
 msgid "Automatic"
 msgstr "자동"
 
-#: ui/components/composer-actions.slint:552
+#: ui/components/composer-actions.slint:568
 msgid "Highlight"
 msgstr "강조색"
 
-#: ui/components/composer-actions.slint:553
+#: ui/components/composer-actions.slint:569
 msgid "No highlight"
 msgstr "강조 해제"
 
-#: ui/components/composer-actions.slint:564
+#: ui/components/composer-actions.slint:580
 msgid "Remove formatting · Ctrl+\\"
 msgstr "서식 지우기 · Ctrl+\\"
 
-#: ui/components/composer-actions.slint:578
+#: ui/components/composer-actions.slint:594
 msgid "Align"
 msgstr "정렬"
 
-#: ui/components/composer-actions.slint:585
+#: ui/components/composer-actions.slint:601
 msgid "Align left"
 msgstr "왼쪽 정렬"
 
-#: ui/components/composer-actions.slint:586
+#: ui/components/composer-actions.slint:602
 msgid "Align center"
 msgstr "가운데 정렬"
 
-#: ui/components/composer-actions.slint:587
+#: ui/components/composer-actions.slint:603
 msgid "Align right"
 msgstr "오른쪽 정렬"
 
-#: ui/components/composer-actions.slint:593
+#: ui/components/composer-actions.slint:609
 msgid "Bulleted list"
 msgstr "글머리 기호 목록"
 
-#: ui/components/composer-actions.slint:594
+#: ui/components/composer-actions.slint:610
 msgid "Numbered list"
 msgstr "번호 매기기 목록"
 
-#: ui/components/composer-actions.slint:595
+#: ui/components/composer-actions.slint:611
 msgid "Quote"
 msgstr "인용"
 
-#: ui/components/composer-actions.slint:596
+#: ui/components/composer-actions.slint:612
 msgid "Inline code"
 msgstr "인라인 코드"
 
-#: ui/components/composer-actions.slint:597
+#: ui/components/composer-actions.slint:613
 msgid "Add or edit link"
 msgstr "링크 추가·편집"
 
-#: ui/components/composer-actions.slint:597
+#: ui/components/composer-actions.slint:613
 msgid "Select text to add a link"
 msgstr "링크를 추가할 텍스트를 선택하십시오"
 
-#: ui/components/composer-actions.slint:598
+#: ui/components/composer-actions.slint:614
 msgid "Insert image"
 msgstr "이미지 삽입"
 
-#: ui/components/composer-actions.slint:603
+#: ui/components/composer-actions.slint:619
 msgid "Email templates"
 msgstr "메일 서식"
 
-#: ui/components/composer-actions.slint:613 ui/dialogs/when-dialog.slint:239
+#: ui/components/composer-actions.slint:629 ui/dialogs/when-dialog.slint:239
 msgid "Remind me if no reply"
 msgstr "답장이 없으면 알림"
 
-#: ui/components/composer-actions.slint:616 ui/translation.slint:158
+#: ui/components/composer-actions.slint:632 ui/translation.slint:158
 msgid "Translate"
 msgstr "번역"
 
-#: ui/components/composer-actions.slint:629
+#: ui/components/composer-actions.slint:645
 msgid "Formatted text"
 msgstr "서식 있는 텍스트"
 
-#: ui/components/composer-actions.slint:629
+#: ui/components/composer-actions.slint:645
 msgid "Plain text"
 msgstr "일반 텍스트"
 
-#: ui/components/composer-actions.slint:633
+#: ui/components/composer-actions.slint:649
 msgid "Write this message with formatting"
 msgstr "이 메일에 서식 사용"
 
-#: ui/components/composer-actions.slint:634
+#: ui/components/composer-actions.slint:650
 msgid "Send this message as plain text only"
 msgstr "이 메일을 일반 텍스트로만 보내기"
 
-#: ui/components/composer-actions.slint:638
+#: ui/components/composer-actions.slint:654
 msgid "Undo · Ctrl+Z"
 msgstr "실행 취소 · Ctrl+Z"
 
-#: ui/components/composer-actions.slint:639
+#: ui/components/composer-actions.slint:655
 msgid "Redo · Ctrl+Shift+Z"
 msgstr "다시 실행 · Ctrl+Shift+Z"
 
-#: ui/components/composer-actions.slint:741
+#: ui/components/composer-actions.slint:757
 msgid "Remove attachment"
 msgstr "첨부 파일 제거"
 
-#: ui/components/composer-actions.slint:796
+#: ui/components/composer-actions.slint:812
 msgid "Remove link"
 msgstr "링크 제거"
 
-#: ui/components/composer-actions.slint:859
+#: ui/components/composer-actions.slint:875
 msgid "Shrink photos"
 msgstr "사진 크기 줄이기"
 
-#: ui/components/composer-actions.slint:871
+#: ui/components/composer-actions.slint:887
 msgid "Shrinking…"
 msgstr "사진 크기를 줄이는 중…"
 
-#: ui/components/composer-actions.slint:873
+#: ui/components/composer-actions.slint:889
 msgid "{n} photo, {0} ({1} at full size)"
 msgid_plural "{n} photos, {0} ({1} at full size)"
 msgstr[0] "사진 {n}장, {0}(원본 크기 {1})"
 
-#: ui/components/composer-actions.slint:874
+#: ui/components/composer-actions.slint:890
 msgid "{n} photo, {0}"
 msgid_plural "{n} photos, {0}"
 msgstr[0] "사진 {n}장, {0}"
 
-#: ui/components/composer-actions.slint:938
+#: ui/components/composer-actions.slint:954
 msgid "Save signature"
 msgstr "서명 저장"
 
-#: ui/components/composer-actions.slint:960
+#: ui/components/composer-actions.slint:976
 msgid "Sending…"
 msgstr "보내는 중…"
 
-#: ui/components/composer-actions.slint:960
+#: ui/components/composer-actions.slint:976
 msgid "Send"
 msgstr "보내기"
 
-#: ui/components/composer-actions.slint:979 ui/dialogs/when-dialog.slint:238
+#: ui/components/composer-actions.slint:995 ui/dialogs/when-dialog.slint:238
 msgid "Schedule send"
 msgstr "발송 예약"
 
-#: ui/components/composer-actions.slint:992
+#: ui/components/composer-actions.slint:1008
 msgid "Attach files"
 msgstr "파일 첨부"
 
-#: ui/components/composer-actions.slint:1027
+#: ui/components/composer-actions.slint:1043
 msgid "Save draft"
 msgstr "임시 저장"
 
-#: ui/components/composer-actions.slint:1047
+#: ui/components/composer-actions.slint:1063
 msgid "More options"
 msgstr "추가 옵션"
 
-#: ui/components/composer-actions.slint:1056
+#: ui/components/composer-actions.slint:1072
 msgid "Request a read receipt"
 msgstr "읽음 확인 요청"
 
-#: ui/components/composer-actions.slint:1057
+#: ui/components/composer-actions.slint:1073
 msgid "High importance"
 msgstr "높은 중요도"
 
-#: ui/components/composer-actions.slint:1058
+#: ui/components/composer-actions.slint:1074
 msgid "Low importance"
 msgstr "낮은 중요도"
 
-#: ui/components/composer-actions.slint:1060
+#: ui/components/composer-actions.slint:1076
 msgid "Discard"
 msgstr "버리기"
 
-#: ui/components/composer-actions.slint:1130
+#: ui/components/composer-actions.slint:1146
 msgctxt "image"
 msgid "Size"
 msgstr "크기"
 
-#: ui/components/composer-actions.slint:1140
+#: ui/components/composer-actions.slint:1156
 msgctxt "image size"
 msgid "Small"
 msgstr "작게"
 
-#: ui/components/composer-actions.slint:1141
+#: ui/components/composer-actions.slint:1157
 msgctxt "image size"
 msgid "Medium"
 msgstr "중간"
 
-#: ui/components/composer-actions.slint:1142
+#: ui/components/composer-actions.slint:1158
 msgctxt "image size"
 msgid "Large"
 msgstr "크게"
 
-#: ui/components/composer-actions.slint:1143
+#: ui/components/composer-actions.slint:1159
 msgctxt "image size"
 msgid "Original size"
 msgstr "원본 크기"
 
-#: ui/components/composer-actions.slint:1150
+#: ui/components/composer-actions.slint:1166
 msgid "Alt text"
 msgstr "대체 텍스트"
 
-#: ui/components/composer-actions.slint:1165
+#: ui/components/composer-actions.slint:1181
 msgid "Remove image"
 msgstr "이미지 제거"
 
-#: ui/components/composer-actions.slint:1207
+#: ui/components/composer-actions.slint:1223
 msgid "Edit as text"
 msgstr "텍스트로 편집"
 
-#: ui/components/composer-actions.slint:1214
+#: ui/components/composer-actions.slint:1230
 msgid "Edit HTML"
 msgstr "HTML 편집"
 
-#: ui/components/composer-actions.slint:1376
+#: ui/components/composer-actions.slint:1392
 msgid ""
 "Screen readers read it in place of the image. Leave it empty if the image is "
 "only decoration."
@@ -5359,15 +5813,15 @@ msgstr ""
 "화면 읽기 프로그램이 이미지 대신 읽어 줍니다. 장식용 이미지라면 비워 두십시"
 "오."
 
-#: ui/components/composer-actions.slint:1400
+#: ui/components/composer-actions.slint:1416
 msgid "Describe the image"
 msgstr "이미지 설명 입력"
 
-#: ui/components/composer-actions.slint:1420
+#: ui/components/composer-actions.slint:1436
 msgid "Apply"
 msgstr "적용"
 
-#: ui/components/composer-actions.slint:1487
+#: ui/components/composer-actions.slint:1503
 msgid ""
 "Its own pictures show as cid:picture references. Pictures it links from the "
 "web are downloaded into it when you save, and scripts and anything else that "
@@ -5376,88 +5830,88 @@ msgstr ""
 "서명에 포함한 이미지는 cid:picture 참조로 표시합니다. 저장할 때 웹 이미지를 "
 "내려받아 포함합니다. 스크립트와 그 밖의 외부 리소스는 제외합니다."
 
-#: ui/components/composer-actions.slint:1565
+#: ui/components/composer-actions.slint:1581
 msgid "Edit link"
 msgstr "링크 편집"
 
-#: ui/components/composer-actions.slint:1565
+#: ui/components/composer-actions.slint:1581
 msgid "Add link"
 msgstr "링크 추가"
 
-#: ui/components/composer-actions.slint:1576
+#: ui/components/composer-actions.slint:1592
 msgid "The selected text will open this address."
 msgstr "선택한 텍스트를 누르면 이 주소를 엽니다."
 
-#: ui/components/composer-actions.slint:1600 ui/views/contacts-view.slint:952
+#: ui/components/composer-actions.slint:1616 ui/views/contacts-view.slint:952
 msgid "https://example.com"
 msgstr "https://example.com"
 
-#: ui/components/composer-actions.slint:1601
+#: ui/components/composer-actions.slint:1617
 msgid "Link address"
 msgstr "링크 주소"
 
-#: ui/components/composer-actions.slint:1683
+#: ui/components/composer-actions.slint:1699
 msgid "Translate the selection"
 msgstr "선택 영역 번역"
 
-#: ui/components/composer-actions.slint:1683
+#: ui/components/composer-actions.slint:1699
 msgid "Translate the message"
 msgstr "메일 번역"
 
-#: ui/components/composer-actions.slint:1696
+#: ui/components/composer-actions.slint:1712
 msgid ""
 "The translation takes the place of the selected text. Undo brings the "
 "original back."
 msgstr ""
 "선택한 텍스트를 번역문으로 바꿉니다. 실행 취소로 원문을 복원할 수 있습니다."
 
-#: ui/components/composer-actions.slint:1697
+#: ui/components/composer-actions.slint:1713
 msgid ""
 "The translation takes the place of what you wrote. Undo brings the original "
 "back."
 msgstr ""
 "작성한 내용을 번역문으로 바꿉니다. 실행 취소로 원문을 복원할 수 있습니다."
 
-#: ui/components/composer-actions.slint:1711 ui/translation.slint:435
+#: ui/components/composer-actions.slint:1727 ui/translation.slint:435
 msgid "Translate into"
 msgstr "번역할 언어"
 
-#: ui/components/composer-actions.slint:1740 ui/translation.slint:100
+#: ui/components/composer-actions.slint:1756 ui/translation.slint:100
 msgid "Translating…"
 msgstr "번역 중…"
 
-#: ui/components/composer-actions.slint:1781
+#: ui/components/composer-actions.slint:1797
 msgid "Discard changes to this signature?"
 msgstr "서명 변경 사항을 버리시겠습니까?"
 
-#: ui/components/composer-actions.slint:1781
+#: ui/components/composer-actions.slint:1797
 msgid "Discard this draft?"
 msgstr "이 임시 메일을 버리시겠습니까?"
 
-#: ui/components/composer-actions.slint:1792
+#: ui/components/composer-actions.slint:1808
 msgid "What you changed since it was last saved won't be kept."
 msgstr "마지막 저장 이후에 수정한 내용을 잃게 됩니다."
 
-#: ui/components/composer-actions.slint:1792
+#: ui/components/composer-actions.slint:1808
 msgid "The message and its attachments will be removed from this composer."
 msgstr "메일 쓰기 창에서 본문과 첨부 파일을 제거합니다."
 
-#: ui/components/composer-actions.slint:1803
+#: ui/components/composer-actions.slint:1819
 msgid "Keep"
 msgstr "유지"
 
-#: ui/components/composer-fields.slint:14 ui/views/mail-reading-pane.slint:671
-#: ui/views/mail-reading-pane.slint:2682
+#: ui/components/composer-fields.slint:14 ui/views/mail-reading-pane.slint:675
+#: ui/views/mail-reading-pane.slint:2740
 msgid "Reply"
 msgstr "답장"
 
-#: ui/components/composer-fields.slint:15 ui/views/mail-reading-pane.slint:672
-#: ui/views/mail-reading-pane.slint:2690
+#: ui/components/composer-fields.slint:15 ui/views/mail-reading-pane.slint:676
+#: ui/views/mail-reading-pane.slint:2748
 msgid "Reply all"
 msgstr "전체 답장"
 
-#: ui/components/composer-fields.slint:16 ui/views/mail-reading-pane.slint:673
-#: ui/views/mail-reading-pane.slint:2698
+#: ui/components/composer-fields.slint:16 ui/views/mail-reading-pane.slint:677
+#: ui/views/mail-reading-pane.slint:2756
 msgid "Forward"
 msgstr "전달"
 
@@ -5465,7 +5919,7 @@ msgstr "전달"
 msgid "Edit draft"
 msgstr "임시 메일 편집"
 
-#: ui/components/composer-fields.slint:18 ui/views/mail-reading-pane.slint:675
+#: ui/components/composer-fields.slint:18 ui/views/mail-reading-pane.slint:679
 msgid "Edit as new"
 msgstr "새 메일로 편집"
 
@@ -5489,7 +5943,7 @@ msgstr "새 창에서 열기"
 msgid "No signature"
 msgstr "서명 없음"
 
-#: ui/components/composer-fields.slint:201 ui/views/mail-reading-pane.slint:340
+#: ui/components/composer-fields.slint:201 ui/views/mail-reading-pane.slint:344
 msgid "From"
 msgstr "보낸 사람"
 
@@ -5509,7 +5963,7 @@ msgstr "OpenPGP: 전자 서명만 적용"
 msgid "Choose another address…"
 msgstr "다른 주소 선택…"
 
-#: ui/components/composer-fields.slint:743 ui/views/mail-reading-pane.slint:346
+#: ui/components/composer-fields.slint:743 ui/views/mail-reading-pane.slint:350
 msgid "To"
 msgstr "받는 사람"
 
@@ -5875,10 +6329,6 @@ msgstr "이 기기에서 이 서식을 삭제할까요?"
 msgid "Default reminder"
 msgstr "기본 알림"
 
-#: ui/components/event-reminder-settings.slint:27
-msgid "Add reminder"
-msgstr "알림 추가"
-
 #: ui/components/event-reminder-settings.slint:65
 msgid "Remind me before events start."
 msgstr "일정이 시작하기 전에 알립니다."
@@ -6053,11 +6503,11 @@ msgstr "수락했습니다"
 msgid "You declined"
 msgstr "거절했습니다"
 
-#: ui/components/invitation-card.slint:213
+#: ui/components/invitation-card.slint:215
 msgid "Show in calendar"
 msgstr "캘린더에서 보기"
 
-#: ui/components/invitation-card.slint:221
+#: ui/components/invitation-card.slint:223
 msgid ""
 "Invitations in Spam or Trash, and from blocked senders, stay out of your "
 "calendar."
@@ -6065,51 +6515,76 @@ msgstr ""
 "스팸함이나 휴지통에 있는 초대와 차단한 사람이 보낸 초대는 캘린더에 추가하지 "
 "않습니다."
 
-#: ui/components/invitation-card.slint:225
+#: ui/components/invitation-card.slint:228
+msgid ""
+"Flectar Mail couldn't confirm that {} sent this cancellation, so the event "
+"stays in your calendar."
+msgstr ""
+
+#: ui/components/invitation-card.slint:229
+msgid ""
+"Flectar Mail couldn't confirm that {} sent this update, so your calendar "
+"keeps its version."
+msgstr ""
+
+#: ui/components/invitation-card.slint:233
 msgid "{} has answered again since."
 msgstr "{} 님이 이후에 다시 응답했습니다."
 
-#: ui/components/invitation-card.slint:226
+#: ui/components/invitation-card.slint:234
 msgid "Your calendar has a newer version of this event."
 msgstr "캘린더에 더 최근 일정 정보가 있습니다."
 
-#: ui/components/invitation-card.slint:231
+#: ui/components/invitation-card.slint:239
 msgid "This event has since been cancelled."
 msgstr "이 일정은 이후에 취소되었습니다."
 
-#: ui/components/invitation-card.slint:235
+#: ui/components/invitation-card.slint:243
 msgid ""
 "You aren't on the guest list, so the organizer may not count your answer."
 msgstr "초대 명단에 없어 주최자가 응답을 집계하지 않을 수 있습니다."
 
-#: ui/components/invitation-card.slint:239
+#: ui/components/invitation-card.slint:247
 msgid "Not in your calendar yet. Answering adds it."
 msgstr "아직 캘린더에 없는 일정입니다. 응답하면 캘린더에 추가합니다."
 
-#: ui/components/invitation-card.slint:244
+#: ui/components/invitation-card.slint:252
 msgid "At the same time as {}"
 msgstr "시간이 겹치는 일정: {}"
 
-#: ui/components/invitation-card.slint:245
+#: ui/components/invitation-card.slint:253
 msgid "At the same time as {} and one other event"
 msgid_plural "At the same time as {} and {n} other events"
 msgstr[0] "시간이 겹치는 일정: {} 외 {n}개"
 
-#: ui/components/invitation-card.slint:256
+#: ui/components/invitation-card.slint:264
 msgid "Accept"
 msgstr "수락"
 
-#: ui/components/invitation-card.slint:258 ui/device-sync.slint:1406
+#: ui/components/invitation-card.slint:266 ui/device-sync.slint:1406
 msgid "Decline"
 msgstr "거절"
 
-#: ui/components/invitation-card.slint:264
+#: ui/components/invitation-card.slint:272
 msgid "Remove from calendar"
 msgstr "캘린더에서 제거"
 
-#: ui/components/invitation-card.slint:273
+#: ui/components/invitation-card.slint:281
 msgid "Add to calendar"
 msgstr "캘린더에 추가"
+
+#: ui/components/invitation-card.slint:291
+#, fuzzy
+#| msgid "One calendar"
+#| msgid_plural "{n} calendars"
+msgid "Cancel in calendar"
+msgstr "캘린더 {n}개"
+
+#: ui/components/invitation-card.slint:291
+#, fuzzy
+#| msgid "Edit calendar"
+msgid "Update calendar"
+msgstr "캘린더 설정 편집"
 
 #: ui/components/kbd.slint:23
 msgctxt "Keyboard key"
@@ -6410,10 +6885,6 @@ msgstr "프로필"
 msgid "Edit profiles…"
 msgstr "프로필 편집…"
 
-#: ui/components/reminder-row.slint:31
-msgid "Remove reminder"
-msgstr "알림 제거"
-
 #: ui/components/rule-editor.slint:15
 msgctxt "rule field"
 msgid "From"
@@ -6543,18 +7014,18 @@ msgid "Add label"
 msgstr "라벨 추가"
 
 #: ui/components/rule-editor.slint:70 ui/components/rule-editor.slint:80
-#: ui/views/mail-list-pane.slint:1863 ui/views/mail-reading-pane.slint:676
+#: ui/views/mail-list-pane.slint:1863 ui/views/mail-reading-pane.slint:680
 msgid "Star message"
 msgstr "별표 표시"
 
 #: ui/components/rule-editor.slint:72 ui/components/rule-editor.slint:82
 #: ui/views/mail-list-pane.slint:1077 ui/views/mail-list-pane.slint:2093
-#: ui/views/mail-reading-pane.slint:1381
+#: ui/views/mail-reading-pane.slint:1441
 msgid "Move to trash"
 msgstr "휴지통으로 이동"
 
 #: ui/components/rule-editor.slint:73 ui/components/rule-editor.slint:83
-#: ui/views/mail-list-pane.slint:1068 ui/views/mail-reading-pane.slint:697
+#: ui/views/mail-list-pane.slint:1068 ui/views/mail-reading-pane.slint:701
 msgid "Move to spam"
 msgstr "스팸함으로 이동"
 
@@ -7039,10 +7510,6 @@ msgstr "모든 계정"
 msgid "All Inboxes"
 msgstr "통합 받은편지함"
 
-#: ui/components/sidebar.slint:415
-msgid "Categories"
-msgstr "카테고리"
-
 #: ui/components/sidebar.slint:510 ui/components/sidebar.slint:740
 msgid "Labels"
 msgstr "라벨"
@@ -7363,14 +7830,6 @@ msgstr "이름 없는 기기"
 #: ui/device-sync.slint:195
 msgid "This device"
 msgstr "이 기기"
-
-#: ui/device-sync.slint:349
-msgid "Monthly"
-msgstr "월간"
-
-#: ui/device-sync.slint:354
-msgid "Yearly"
-msgstr "연간"
 
 #: ui/device-sync.slint:379 ui/dialogs/settings-dialog.slint:4482
 msgid "Flectar Mail Sync"
@@ -8159,14 +8618,6 @@ msgstr "차단"
 msgid "Join meeting"
 msgstr "회의 참여"
 
-#: ui/dialogs/calendar-details-dialog.slint:183
-msgid "Reminder"
-msgstr "알림"
-
-#: ui/dialogs/calendar-details-dialog.slint:213
-msgid "REMINDERS"
-msgstr "알림"
-
 #: ui/dialogs/calendar-details-dialog.slint:239
 msgid "Your default reminders, from Settings."
 msgstr "설정에서 지정한 기본 알림입니다."
@@ -8267,41 +8718,37 @@ msgstr "반복"
 msgid "ATTENDEES"
 msgstr "참석자"
 
-#: ui/dialogs/calendar-details-dialog.slint:537
-msgid "DESCRIPTION"
-msgstr "설명"
-
-#: ui/dialogs/calendar-event-dialog.slint:232
+#: ui/dialogs/calendar-event-dialog.slint:277
 msgid "Edit calendar event"
 msgstr "캘린더 일정 편집"
 
-#: ui/dialogs/calendar-event-dialog.slint:232
+#: ui/dialogs/calendar-event-dialog.slint:277
 msgid "New calendar event"
 msgstr "새 캘린더 일정"
 
-#: ui/dialogs/calendar-event-dialog.slint:243
+#: ui/dialogs/calendar-event-dialog.slint:288
 msgid "Edit event"
 msgstr "일정 편집"
 
-#: ui/dialogs/calendar-event-dialog.slint:262
+#: ui/dialogs/calendar-event-dialog.slint:318
 msgid "TITLE"
 msgstr "제목"
 
-#: ui/dialogs/calendar-event-dialog.slint:266
+#: ui/dialogs/calendar-event-dialog.slint:322
 msgid "Event title"
 msgstr "일정 제목"
 
-#: ui/dialogs/calendar-event-dialog.slint:276
+#: ui/dialogs/calendar-event-dialog.slint:332
 #, fuzzy
 #| msgid "Add action"
 msgid "Add a location"
 msgstr "작업 추가"
 
-#: ui/dialogs/calendar-event-dialog.slint:277
+#: ui/dialogs/calendar-event-dialog.slint:333
 msgid "Location"
 msgstr "위치"
 
-#: ui/dialogs/calendar-event-dialog.slint:293
+#: ui/dialogs/calendar-event-dialog.slint:354
 #, fuzzy
 #| msgid ""
 #| "POP3 mail is stored only on this device. Nothing is deleted from Gmail, "
@@ -8311,100 +8758,130 @@ msgstr ""
 "POP3 메일은 이 기기에만 있습니다. Gmail, Outlook, IMAP 서버의 데이터는 그대"
 "로 남습니다."
 
-#: ui/dialogs/calendar-event-dialog.slint:294
+#: ui/dialogs/calendar-event-dialog.slint:355
 msgid ""
 "Sync is paused for this calendar. Changes wait until you turn it back on in "
 "Settings."
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:306
+#: ui/dialogs/calendar-event-dialog.slint:367
 msgid "FROM"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:307
+#: ui/dialogs/calendar-event-dialog.slint:368
 #, fuzzy
 #| msgid "Smart category"
 msgid "Start date"
 msgstr "자동 분류"
 
-#: ui/dialogs/calendar-event-dialog.slint:308
+#: ui/dialogs/calendar-event-dialog.slint:369
 #, fuzzy
 #| msgid "Star message"
 msgid "Start time"
 msgstr "별표 표시"
 
-#: ui/dialogs/calendar-event-dialog.slint:309
+#: ui/dialogs/calendar-event-dialog.slint:370
 msgid "Choose start date"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:310
+#: ui/dialogs/calendar-event-dialog.slint:371
 #, fuzzy
 #| msgid "Choose profile"
 msgid "Choose start time"
 msgstr "프로필 선택"
 
-#: ui/dialogs/calendar-event-dialog.slint:315
+#: ui/dialogs/calendar-event-dialog.slint:376
 msgid "That local time does not exist in the current time zone."
 msgstr "현재 시간대에 존재하지 않는 시각입니다."
 
-#: ui/dialogs/calendar-event-dialog.slint:321
+#: ui/dialogs/calendar-event-dialog.slint:382
 #, fuzzy
 #| msgctxt "Tuesday initial"
 #| msgid "T"
 msgid "TO"
 msgstr "화"
 
-#: ui/dialogs/calendar-event-dialog.slint:322
+#: ui/dialogs/calendar-event-dialog.slint:383
 #, fuzzy
 #| msgid "Today's date"
 msgid "End date"
 msgstr "오늘 날짜"
 
-#: ui/dialogs/calendar-event-dialog.slint:323
+#: ui/dialogs/calendar-event-dialog.slint:384
 #, fuzzy
 #| msgid "Change time"
 msgid "End time"
 msgstr "시간 변경"
 
-#: ui/dialogs/calendar-event-dialog.slint:324
+#: ui/dialogs/calendar-event-dialog.slint:385
 #, fuzzy
 #| msgid "Choose folders"
 msgid "Choose end date"
 msgstr "폴더 선택"
 
-#: ui/dialogs/calendar-event-dialog.slint:325
+#: ui/dialogs/calendar-event-dialog.slint:386
 #, fuzzy
 #| msgid "Choose folders"
 msgid "Choose end time"
 msgstr "폴더 선택"
 
-#: ui/dialogs/calendar-event-dialog.slint:330
+#: ui/dialogs/calendar-event-dialog.slint:391
 #, fuzzy
 #| msgid "Choose a reminder after the time the message goes out."
 msgid "Choose an end date on or after the start date."
 msgstr "발송 시각 이후로 알림을 설정하십시오."
 
-#: ui/dialogs/calendar-event-dialog.slint:330
+#: ui/dialogs/calendar-event-dialog.slint:391
 #, fuzzy
 #| msgid "Choose a reminder after the time the message goes out."
 msgid "Choose an end date and time after the start."
 msgstr "발송 시각 이후로 알림을 설정하십시오."
 
-#: ui/dialogs/calendar-event-dialog.slint:346
+#: ui/dialogs/calendar-event-dialog.slint:408
 msgid "Create"
 msgstr "만들기"
 
-#: ui/dialogs/calendar-event-dialog.slint:358
+#: ui/dialogs/calendar-event-dialog.slint:420
 msgid "Save a repeating event?"
 msgstr "반복 일정을 저장할까요?"
 
-#: ui/dialogs/calendar-event-dialog.slint:359
+#: ui/dialogs/calendar-event-dialog.slint:422
+#, fuzzy
+#| msgid "Reminders are for every event in the series."
+msgid "The repeating pattern changes every event in the series."
+msgstr "반복 일정 전체에 알림을 적용합니다."
+
+#: ui/dialogs/calendar-event-dialog.slint:423
 msgid "Change only this event, or every event in the series?"
 msgstr "이번 일정만 변경할까요? 반복 일정 전체를 변경할까요?"
 
-#: ui/dialogs/calendar-event-dialog.slint:360
+#: ui/dialogs/calendar-event-dialog.slint:424
 msgid "Events changed on their own keep those changes."
 msgstr "개별적으로 수정한 일정은 해당 변경 사항을 유지합니다."
+
+#: ui/dialogs/calendar-event-dialog.slint:440
+#, fuzzy
+#| msgid "Unsaved changes"
+msgid "Discard event changes?"
+msgstr "저장하지 않은 변경 사항"
+
+#: ui/dialogs/calendar-event-dialog.slint:441
+#, fuzzy
+#| msgid "This event has since been cancelled."
+msgid "The event has not been saved."
+msgstr "이 일정은 이후에 취소되었습니다."
+
+#: ui/dialogs/calendar-event-dialog.slint:443
+#, fuzzy
+#| msgid "Unsaved changes"
+msgid "Discard changes"
+msgstr "저장하지 않은 변경 사항"
+
+#: ui/dialogs/calendar-event-dialog.slint:444
+#, fuzzy
+#| msgid "Keep syncing"
+msgid "Keep editing"
+msgstr "동기화 유지"
 
 #: ui/dialogs/compose-dialog.slint:118 ui/dialogs/compose-dialog.slint:160
 msgid "Show the message"
@@ -8515,7 +8992,7 @@ msgstr "최상위에 만들기"
 msgid "Inside “{}”"
 msgstr "‘{}’ 안에 만들기"
 
-#: ui/dialogs/folder-dialog.slint:188 ui/views/mail-reading-pane.slint:2900
+#: ui/dialogs/folder-dialog.slint:188 ui/views/mail-reading-pane.slint:2958
 msgid "Create label"
 msgstr "라벨 만들기"
 
@@ -9317,7 +9794,7 @@ msgid "Save settings"
 msgstr "설정 저장"
 
 #: ui/dialogs/rendering-info-dialog.slint:30
-#: ui/views/mail-reading-pane.slint:2786
+#: ui/views/mail-reading-pane.slint:2844
 msgid "About email rendering"
 msgstr "메일 표시 방식 안내"
 
@@ -9403,8 +9880,8 @@ msgstr "저장 공간 사용량을 계산하지 못했습니다. 다시 시도�
 msgid "Open Storage to calculate local usage."
 msgstr "저장 공간을 열면 이 기기의 사용량을 계산합니다."
 
-#: ui/dialogs/settings-dialog.slint:267 ui/views/mail-reading-pane.slint:1944
-#: ui/views/mail-reading-pane.slint:2453
+#: ui/dialogs/settings-dialog.slint:267 ui/views/mail-reading-pane.slint:2004
+#: ui/views/mail-reading-pane.slint:2511
 msgid "Attachments"
 msgstr "첨부 파일"
 
@@ -9531,7 +10008,7 @@ msgctxt "message view"
 msgid "Original"
 msgstr "원본"
 
-#: ui/dialogs/settings-dialog.slint:851 ui/views/mail-reading-pane.slint:687
+#: ui/dialogs/settings-dialog.slint:851 ui/views/mail-reading-pane.slint:691
 msgid "Reader mode"
 msgstr "읽기 모드"
 
@@ -11584,8 +12061,8 @@ msgstr "메일 목록과 본문 사이 이동"
 msgid "Reading"
 msgstr "읽기"
 
-#: ui/dialogs/settings-dialog.slint:4349 ui/views/mail-reading-pane.slint:685
-#: ui/views/mail-reading-pane.slint:1964
+#: ui/dialogs/settings-dialog.slint:4349 ui/views/mail-reading-pane.slint:689
+#: ui/views/mail-reading-pane.slint:2024
 msgid "Find in message"
 msgstr "메일에서 찾기"
 
@@ -11593,7 +12070,7 @@ msgstr "메일에서 찾기"
 msgid "Reset zoom"
 msgstr "확대 배율 초기화"
 
-#: ui/dialogs/settings-dialog.slint:4353 ui/views/mail-reading-pane.slint:2367
+#: ui/dialogs/settings-dialog.slint:4353 ui/views/mail-reading-pane.slint:2426
 msgid "Caret browsing"
 msgstr "커서로 탐색"
 
@@ -12002,7 +12479,7 @@ msgstr "프로필 이름"
 msgid "Personal or Work"
 msgstr "개인용 또는 업무용"
 
-#: ui/dialogs/settings-dialog.slint:5459 ui/views/mail-reading-pane.slint:2922
+#: ui/dialogs/settings-dialog.slint:5459 ui/views/mail-reading-pane.slint:2980
 msgid "Color"
 msgstr "색상"
 
@@ -12369,7 +12846,7 @@ msgstr "일주일 후"
 msgid "Don't remind me"
 msgstr "알림 끄기"
 
-#: ui/dialogs/when-dialog.slint:166 ui/views/mail-reading-pane.slint:358
+#: ui/dialogs/when-dialog.slint:166 ui/views/mail-reading-pane.slint:362
 msgid "Date"
 msgstr "날짜"
 
@@ -13006,7 +13483,7 @@ msgstr "{} 원문을 번역했습니다."
 msgid "Translated into {}."
 msgstr "번역 언어: {}"
 
-#: ui/translation.slint:155 ui/views/mail-reading-pane.slint:688
+#: ui/translation.slint:155 ui/views/mail-reading-pane.slint:692
 msgid "Show original"
 msgstr "원문 표시"
 
@@ -13928,7 +14405,7 @@ msgid "Delete selected permanently"
 msgstr "선택한 메일 영구 삭제"
 
 #: ui/views/mail-list-pane.slint:1090 ui/views/mail-list-pane.slint:1096
-#: ui/views/mail-reading-pane.slint:1601
+#: ui/views/mail-reading-pane.slint:1661
 msgid "More message actions"
 msgstr "메일 추가 작업"
 
@@ -13948,7 +14425,7 @@ msgstr "이동…"
 msgid "Copy to…"
 msgstr "복사…"
 
-#: ui/views/mail-list-pane.slint:1101 ui/views/mail-reading-pane.slint:674
+#: ui/views/mail-list-pane.slint:1101 ui/views/mail-reading-pane.slint:678
 msgid "Forward as attachment"
 msgstr "첨부 파일로 전달"
 
@@ -13961,12 +14438,12 @@ msgid "Snooze…"
 msgstr "나중에 알림…"
 
 #: ui/views/mail-list-pane.slint:1104 ui/views/mail-list-pane.slint:1874
-#: ui/views/mail-reading-pane.slint:690
+#: ui/views/mail-reading-pane.slint:694
 msgid "Mark as unread"
 msgstr "읽지 않음으로 표시"
 
 #: ui/views/mail-list-pane.slint:1106 ui/views/mail-list-pane.slint:1863
-#: ui/views/mail-reading-pane.slint:676
+#: ui/views/mail-reading-pane.slint:680
 msgid "Remove star"
 msgstr "별표 해제"
 
@@ -13992,7 +14469,7 @@ msgstr "인증 코드 {}"
 msgid "Replied"
 msgstr "답장함"
 
-#: ui/views/mail-list-pane.slint:1312 ui/views/mail-reading-pane.slint:647
+#: ui/views/mail-list-pane.slint:1312 ui/views/mail-reading-pane.slint:651
 msgid "No reply yet"
 msgstr "아직 답장 없음"
 
@@ -14040,372 +14517,372 @@ msgstr "새 창에서 열기"
 msgid "Rendering message…"
 msgstr "메일을 표시하는 중…"
 
-#: ui/views/mail-reading-pane.slint:424
+#: ui/views/mail-reading-pane.slint:428
 msgid "Message from {}"
 msgstr "보낸 사람: {}"
 
-#: ui/views/mail-reading-pane.slint:424 ui/views/mail-reading-pane.slint:460
+#: ui/views/mail-reading-pane.slint:428 ui/views/mail-reading-pane.slint:464
 msgid "You"
 msgstr "나"
 
-#: ui/views/mail-reading-pane.slint:426
+#: ui/views/mail-reading-pane.slint:430
 msgid "Show who it was sent to"
 msgstr "받는 사람 표시"
 
-#: ui/views/mail-reading-pane.slint:476
+#: ui/views/mail-reading-pane.slint:480
 msgid "Verified brand with BIMI authority evidence"
 msgstr "BIMI 기관 증명으로 확인한 브랜드"
 
-#: ui/views/mail-reading-pane.slint:478
+#: ui/views/mail-reading-pane.slint:482
 msgid "BIMI-authenticated sender"
 msgstr "BIMI 인증을 받은 발신자"
 
-#: ui/views/mail-reading-pane.slint:480
+#: ui/views/mail-reading-pane.slint:484
 msgid "Sender authenticated by Microsoft"
 msgstr "Microsoft가 인증한 발신자"
 
-#: ui/views/mail-reading-pane.slint:481
+#: ui/views/mail-reading-pane.slint:485
 msgid "Sender domain authenticated with DMARC and DKIM"
 msgstr "DMARC와 DKIM으로 인증한 발신 도메인"
 
-#: ui/views/mail-reading-pane.slint:504
+#: ui/views/mail-reading-pane.slint:508
 msgid "to {}"
 msgstr "받는 사람: {}"
 
-#: ui/views/mail-reading-pane.slint:549
+#: ui/views/mail-reading-pane.slint:553
 msgid "Copy email address"
 msgstr "이메일 주소 복사"
 
-#: ui/views/mail-reading-pane.slint:550
+#: ui/views/mail-reading-pane.slint:554
 msgid "Copy name and email address"
 msgstr "이름과 이메일 주소 복사"
 
-#: ui/views/mail-reading-pane.slint:564
+#: ui/views/mail-reading-pane.slint:568
 msgid "Close message"
 msgstr "메일 닫기"
 
-#: ui/views/mail-reading-pane.slint:638
+#: ui/views/mail-reading-pane.slint:642
 msgid "May have gone out. Check Sent first."
 msgstr "이미 보냈을 수 있습니다. 먼저 보낸편지함을 확인하십시오."
 
 #. The send is tried again later. {} says why it hasn't gone out yet.
-#: ui/views/mail-reading-pane.slint:641
+#: ui/views/mail-reading-pane.slint:645
 #, fuzzy
 #| msgid "Not sent: {}"
 msgid "Not sent yet: {}"
 msgstr "발송 실패: {}"
 
-#: ui/views/mail-reading-pane.slint:643
+#: ui/views/mail-reading-pane.slint:647
 msgid "Not sent: {}"
 msgstr "발송 실패: {}"
 
-#: ui/views/mail-reading-pane.slint:644
+#: ui/views/mail-reading-pane.slint:648
 msgid "Sends {}"
 msgstr "발송 예정: {}"
 
-#: ui/views/mail-reading-pane.slint:652
+#: ui/views/mail-reading-pane.slint:656
 msgid "Reminds you {}"
 msgstr "알림 예정: {}"
 
-#: ui/views/mail-reading-pane.slint:670 ui/views/mail-reading-pane.slint:2706
+#: ui/views/mail-reading-pane.slint:674 ui/views/mail-reading-pane.slint:2764
 msgid "Continue editing"
 msgstr "계속 편집"
 
-#: ui/views/mail-reading-pane.slint:677 ui/views/mail-reading-pane.slint:1401
+#: ui/views/mail-reading-pane.slint:681 ui/views/mail-reading-pane.slint:1461
 msgid "Manage labels"
 msgstr "라벨 관리"
 
-#: ui/views/mail-reading-pane.slint:678
+#: ui/views/mail-reading-pane.slint:682
 msgid "Decrypt / verify OpenPGP"
 msgstr "OpenPGP 복호화·서명 검증"
 
-#: ui/views/mail-reading-pane.slint:679
+#: ui/views/mail-reading-pane.slint:683
 msgid "Print message"
 msgstr "메일 인쇄"
 
-#: ui/views/mail-reading-pane.slint:680 ui/views/mail-reading-pane.slint:2779
+#: ui/views/mail-reading-pane.slint:684 ui/views/mail-reading-pane.slint:2837
 msgid "Open in browser"
 msgstr "브라우저에서 열기"
 
-#: ui/views/mail-reading-pane.slint:682
+#: ui/views/mail-reading-pane.slint:686
 msgid "Show rendered message"
 msgstr "렌더링한 메일 표시"
 
-#: ui/views/mail-reading-pane.slint:682
+#: ui/views/mail-reading-pane.slint:686
 msgid "Show HTML source"
 msgstr "HTML 소스 표시"
 
-#: ui/views/mail-reading-pane.slint:683
+#: ui/views/mail-reading-pane.slint:687
 msgid "Show message source"
 msgstr "메일 원본 소스 표시"
 
-#: ui/views/mail-reading-pane.slint:684
+#: ui/views/mail-reading-pane.slint:688
 msgid "Show formatted message"
 msgstr "서식 있는 메일 표시"
 
-#: ui/views/mail-reading-pane.slint:684
+#: ui/views/mail-reading-pane.slint:688
 msgid "View plain text"
 msgstr "일반 텍스트로 보기"
 
-#: ui/views/mail-reading-pane.slint:686 ui/views/mail-reading-pane.slint:1958
+#: ui/views/mail-reading-pane.slint:690 ui/views/mail-reading-pane.slint:2018
 msgid "Use message appearance"
 msgstr "메일 화면 설정 적용"
 
-#: ui/views/mail-reading-pane.slint:686 ui/views/mail-reading-pane.slint:1958
+#: ui/views/mail-reading-pane.slint:690 ui/views/mail-reading-pane.slint:2018
 msgid "Show original colors"
 msgstr "원래 색상 표시"
 
-#: ui/views/mail-reading-pane.slint:687 ui/views/mail-reading-pane.slint:1959
+#: ui/views/mail-reading-pane.slint:691 ui/views/mail-reading-pane.slint:2019
 msgid "Show original layout"
 msgstr "원래 레이아웃 표시"
 
-#: ui/views/mail-reading-pane.slint:688
+#: ui/views/mail-reading-pane.slint:692
 msgid "Translate message"
 msgstr "메일 번역"
 
-#: ui/views/mail-reading-pane.slint:689
+#: ui/views/mail-reading-pane.slint:693
 msgid "Summarize conversation"
 msgstr "대화 요약"
 
-#: ui/views/mail-reading-pane.slint:693
+#: ui/views/mail-reading-pane.slint:697
 msgid "Change reminder…"
 msgstr "알림 변경…"
 
-#: ui/views/mail-reading-pane.slint:693
+#: ui/views/mail-reading-pane.slint:697
 msgid "Remind me if no reply…"
 msgstr "답장이 없으면 알림…"
 
-#: ui/views/mail-reading-pane.slint:696
+#: ui/views/mail-reading-pane.slint:700
 msgid "Unsubscribe…"
 msgstr "구독 해지…"
 
-#: ui/views/mail-reading-pane.slint:698
+#: ui/views/mail-reading-pane.slint:702
 msgid "Unblock sender"
 msgstr "발신자 차단 해제"
 
-#: ui/views/mail-reading-pane.slint:698
+#: ui/views/mail-reading-pane.slint:702
 msgid "Block sender…"
 msgstr "발신자 차단…"
 
-#: ui/views/mail-reading-pane.slint:699
+#: ui/views/mail-reading-pane.slint:703
 msgid "Create rule…"
 msgstr "규칙 만들기…"
 
-#: ui/views/mail-reading-pane.slint:1280
+#: ui/views/mail-reading-pane.slint:1340
 msgid "Close conversation"
 msgstr "대화 닫기"
 
-#: ui/views/mail-reading-pane.slint:1290
+#: ui/views/mail-reading-pane.slint:1350
 msgid "Previous conversation"
 msgstr "이전 대화"
 
-#: ui/views/mail-reading-pane.slint:1300
+#: ui/views/mail-reading-pane.slint:1360
 msgid "Next conversation"
 msgstr "다음 대화"
 
-#: ui/views/mail-reading-pane.slint:1341
+#: ui/views/mail-reading-pane.slint:1401
 msgid "Archive message"
 msgstr "메일 보관"
 
-#: ui/views/mail-reading-pane.slint:1444
+#: ui/views/mail-reading-pane.slint:1504
 msgid "Search labels"
 msgstr "라벨 검색"
 
-#: ui/views/mail-reading-pane.slint:1461
+#: ui/views/mail-reading-pane.slint:1521
 msgid "Available labels"
 msgstr "사용 가능한 라벨"
 
-#: ui/views/mail-reading-pane.slint:1500
+#: ui/views/mail-reading-pane.slint:1560
 msgid "Smart category"
 msgstr "자동 분류"
 
-#: ui/views/mail-reading-pane.slint:1541 ui/views/mail-reading-pane.slint:2900
+#: ui/views/mail-reading-pane.slint:1601 ui/views/mail-reading-pane.slint:2958
 msgid "Edit label"
 msgstr "라벨 편집"
 
-#: ui/views/mail-reading-pane.slint:1560
+#: ui/views/mail-reading-pane.slint:1620
 msgid "No matching labels"
 msgstr "일치하는 라벨 없음"
 
-#: ui/views/mail-reading-pane.slint:1572
+#: ui/views/mail-reading-pane.slint:1632
 msgid "Create label…"
 msgstr "라벨 만들기…"
 
-#: ui/views/mail-reading-pane.slint:1966
+#: ui/views/mail-reading-pane.slint:2026
 msgid "Previous match"
 msgstr "이전 검색 결과"
 
-#: ui/views/mail-reading-pane.slint:1967
+#: ui/views/mail-reading-pane.slint:2027
 msgid "Next match"
 msgstr "다음 검색 결과"
 
-#: ui/views/mail-reading-pane.slint:1968
+#: ui/views/mail-reading-pane.slint:2028
 msgid "Close find"
 msgstr "찾기 닫기"
 
-#: ui/views/mail-reading-pane.slint:2004
+#: ui/views/mail-reading-pane.slint:2064
 msgid "Some images could not be loaded."
 msgstr "일부 이미지를 불러오지 못했습니다."
 
-#: ui/views/mail-reading-pane.slint:2005 ui/views/mail-reading-pane.slint:2369
+#: ui/views/mail-reading-pane.slint:2065 ui/views/mail-reading-pane.slint:2428
 msgid "Retry images"
 msgstr "이미지 다시 불러오기"
 
-#: ui/views/mail-reading-pane.slint:2010
+#: ui/views/mail-reading-pane.slint:2070
 msgid "Reload message"
 msgstr "메일 다시 불러오기"
 
-#: ui/views/mail-reading-pane.slint:2069
+#: ui/views/mail-reading-pane.slint:2134
 msgid "Remote images were blocked to protect your privacy."
 msgstr "개인정보 보호를 위해 외부 이미지를 차단했습니다."
 
-#: ui/views/mail-reading-pane.slint:2078
+#: ui/views/mail-reading-pane.slint:2136
 msgid "Load images"
 msgstr "이미지 불러오기"
 
-#: ui/views/mail-reading-pane.slint:2119
+#: ui/views/mail-reading-pane.slint:2176
 msgid "Loading image…"
 msgstr "이미지를 불러오는 중…"
 
-#: ui/views/mail-reading-pane.slint:2119
+#: ui/views/mail-reading-pane.slint:2176
 msgid "Blocked image"
 msgstr "차단한 이미지"
 
-#: ui/views/mail-reading-pane.slint:2119
+#: ui/views/mail-reading-pane.slint:2176
 msgid "Image exceeds limits"
 msgstr "크기 제한을 초과한 이미지"
 
-#: ui/views/mail-reading-pane.slint:2119
+#: ui/views/mail-reading-pane.slint:2176
 msgid "Image unavailable"
 msgstr "불러올 수 없는 이미지"
 
-#: ui/views/mail-reading-pane.slint:2273
+#: ui/views/mail-reading-pane.slint:2330
 msgid "Show rendered email"
 msgstr "렌더링한 메일 표시"
 
-#: ui/views/mail-reading-pane.slint:2296
+#: ui/views/mail-reading-pane.slint:2354
 msgid "Copy this HTML into your GitHub rendering issue."
 msgstr "GitHub에 메일 표시 문제를 신고할 때 이 HTML을 복사해 첨부하십시오."
 
-#: ui/views/mail-reading-pane.slint:2300 ui/views/mail-reading-pane.slint:2327
+#: ui/views/mail-reading-pane.slint:2358 ui/views/mail-reading-pane.slint:2386
 msgid "Show email"
 msgstr "메일 표시"
 
-#: ui/views/mail-reading-pane.slint:2319
+#: ui/views/mail-reading-pane.slint:2378
 msgid "Reading the message source…"
 msgstr "메일 원본을 읽는 중…"
 
-#: ui/views/mail-reading-pane.slint:2321
+#: ui/views/mail-reading-pane.slint:2380
 msgid "Only the start. Save it to see all of it."
 msgstr "앞부분만 표시합니다. 전체 내용을 보려면 파일로 저장하십시오."
 
-#: ui/views/mail-reading-pane.slint:2322
+#: ui/views/mail-reading-pane.slint:2381
 msgid "The message as it arrived"
 msgstr "수신 당시의 메일 원본"
 
-#: ui/views/mail-reading-pane.slint:2326
+#: ui/views/mail-reading-pane.slint:2385
 msgid "Save…"
 msgstr "저장…"
 
 #. A picture in the message, opened or saved like an attachment.
-#: ui/views/mail-reading-pane.slint:2358
+#: ui/views/mail-reading-pane.slint:2417
 #, fuzzy
 #| msgid "Open message"
 msgid "Open image"
 msgstr "메일 열기"
 
-#: ui/views/mail-reading-pane.slint:2359
+#: ui/views/mail-reading-pane.slint:2418
 #, fuzzy
 #| msgid "Remove image"
 msgid "Save image"
 msgstr "이미지 제거"
 
-#: ui/views/mail-reading-pane.slint:2360
+#: ui/views/mail-reading-pane.slint:2419
 msgid "Copy selected text"
 msgstr "선택한 텍스트 복사"
 
-#: ui/views/mail-reading-pane.slint:2361
+#: ui/views/mail-reading-pane.slint:2420
 msgid "Copy formatted selection"
 msgstr "선택 영역을 서식과 함께 복사"
 
-#: ui/views/mail-reading-pane.slint:2362
+#: ui/views/mail-reading-pane.slint:2421
 msgid "Copy all email text"
 msgstr "메일 본문 전체 복사"
 
-#: ui/views/mail-reading-pane.slint:2363
+#: ui/views/mail-reading-pane.slint:2422
 msgid "Select all email text"
 msgstr "메일 본문 전체 선택"
 
 #. The user's prompts on the selected text (#241).
-#: ui/views/mail-reading-pane.slint:2365
+#: ui/views/mail-reading-pane.slint:2424
 msgid "Ask AI"
 msgstr "AI에 질문"
 
-#: ui/views/mail-reading-pane.slint:2366
+#: ui/views/mail-reading-pane.slint:2425
 msgid "Explain"
 msgstr "설명"
 
-#: ui/views/mail-reading-pane.slint:2418
+#: ui/views/mail-reading-pane.slint:2477
 msgid "Link: {}"
 msgstr "링크: {}"
 
-#: ui/views/mail-reading-pane.slint:2631
+#: ui/views/mail-reading-pane.slint:2689
 msgid "Heading: {}"
 msgstr "제목: {}"
 
-#: ui/views/mail-reading-pane.slint:2715
+#: ui/views/mail-reading-pane.slint:2773
 msgid "Send now"
 msgstr "지금 보내기"
 
-#: ui/views/mail-reading-pane.slint:2722
+#: ui/views/mail-reading-pane.slint:2780
 msgid "Change time"
 msgstr "시간 변경"
 
-#: ui/views/mail-reading-pane.slint:2730
+#: ui/views/mail-reading-pane.slint:2788
 msgid "Cancel send"
 msgstr "발송 취소"
 
-#: ui/views/mail-reading-pane.slint:2747
+#: ui/views/mail-reading-pane.slint:2805
 msgid "Cancel reminder"
 msgstr "알림 취소"
 
-#: ui/views/mail-reading-pane.slint:2771
+#: ui/views/mail-reading-pane.slint:2829
 msgid "This message is from a mailing list."
 msgstr "메일링 리스트에서 보낸 메일입니다."
 
-#: ui/views/mail-reading-pane.slint:2864
+#: ui/views/mail-reading-pane.slint:2922
 msgid "No message selected"
 msgstr "선택한 메일 없음"
 
-#: ui/views/mail-reading-pane.slint:2865
+#: ui/views/mail-reading-pane.slint:2923
 msgid "Choose an email to read it here."
 msgstr "여기서 읽을 메일을 선택하십시오."
 
-#: ui/views/mail-reading-pane.slint:2909 ui/views/mail-reading-pane.slint:2914
+#: ui/views/mail-reading-pane.slint:2967 ui/views/mail-reading-pane.slint:2972
 msgid "Label name"
 msgstr "라벨 이름"
 
-#: ui/views/mail-reading-pane.slint:2934
+#: ui/views/mail-reading-pane.slint:2992
 msgid "Pink"
 msgstr "분홍색"
 
-#: ui/views/mail-reading-pane.slint:2936
+#: ui/views/mail-reading-pane.slint:2994
 msgid "Amber"
 msgstr "호박색"
 
-#: ui/views/mail-reading-pane.slint:2939
+#: ui/views/mail-reading-pane.slint:2997
 msgid "Slate"
 msgstr "회청색"
 
-#: ui/views/mail-reading-pane.slint:2944
+#: ui/views/mail-reading-pane.slint:3002
 msgid "Use across all accounts (local only)"
 msgstr "모든 계정에서 사용(이 기기에서만)"
 
-#: ui/views/mail-view.slint:477
+#: ui/views/mail-view.slint:478
 msgid "Message list width"
 msgstr "메일 목록 너비"
 
-#: ui/views/mail-view.slint:758
+#: ui/views/mail-view.slint:759
 msgid "Close folders"
 msgstr "폴더 목록 닫기"
 
