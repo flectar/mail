@@ -119,9 +119,36 @@ fn main() {
 
     // The UI reaches the look it is drawn with, a folder in ui/looks, as the
     // `look` library (docs/design-system.md, Looks). slint-project.json names
-    // the UI's main file and that folder, for this build and for every tool.
+    // the UI's main file, and Flectar Mail's own look for this build and for
+    // every tool. A build for another look names that one's folder here
+    // instead.
+    let config = match look() {
+        Some(look) => config.with_library_paths(std::collections::HashMap::from([(
+            "look".to_string(),
+            std::path::Path::new("ui/looks").join(look),
+        )])),
+        None => config,
+    };
     slint_build::compile_with_config("slint-project.json", config)
         .expect("failed to compile Slint UI");
+}
+
+/// The look this build is drawn with, when it isn't Flectar Mail's own. A
+/// build has one look, so the default one pays nothing for the others.
+fn look() -> Option<&'static str> {
+    let asked: Vec<&str> = ["windows"]
+        .into_iter()
+        .filter(|look| {
+            let feature = format!("CARGO_FEATURE_LOOK_{}", look.to_uppercase());
+            std::env::var_os(feature).is_some()
+        })
+        .collect();
+    assert!(
+        asked.len() < 2,
+        "a build has one look, and its features ask for {}",
+        asked.join(" and ")
+    );
+    asked.first().copied()
 }
 
 /// The words of notifications and of the dates reminders give from every

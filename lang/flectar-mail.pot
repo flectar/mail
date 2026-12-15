@@ -6324,11 +6324,13 @@ msgstr ""
 
 #: ui/components/controls.slint
 #: ui/dialogs/settings-dialog.slint
+#: ui/looks/windows/settings-switch.slint
 msgid "On"
 msgstr ""
 
 #: ui/components/controls.slint
 #: ui/dialogs/settings-dialog.slint
+#: ui/looks/windows/settings-switch.slint
 msgid "Off"
 msgstr ""
 

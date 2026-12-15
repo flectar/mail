@@ -210,6 +210,14 @@ under the ISC License, with Feather-derived icons covered by the MIT License.
 Both notices are retained in `ui/icons/lucide/LICENSE`. Source mappings are
 recorded in `ui/icons/lucide/sources.json` and `ui/icons/lucide/solid_recipes.py`.
 
+## Fluent UI System Icons
+
+The icons of the Windows-style look in `ui/icons/fluent` are Microsoft's
+[Fluent UI System Icons](https://github.com/microsoft/fluentui-system-icons),
+unchanged from `@fluentui/svg-icons` 1.1.348 and licensed under the MIT
+License. The notice is retained in `ui/icons/fluent/LICENSE`, and
+`ui/icons/fluent/sources.json` records which Fluent file each one is.
+
 ## Google Sans Flex
 
 The bundled Google Sans Flex font is distributed under the SIL Open Font
