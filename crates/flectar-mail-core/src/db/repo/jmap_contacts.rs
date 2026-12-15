@@ -892,10 +892,10 @@ pub fn creation_book(conn: &Connection, account_id: i64, card_id: i64) -> Result
     Ok(Some(remote_id))
 }
 
-/// Whether the server names the one address book of each card in
+/// Whether the server's cards name their one address book in
 /// `addressBookId`, as Cyrus 3.12 does, which RFC 9610 replaced with
-/// `addressBookIds`.
-pub fn names_one_book(conn: &Connection, account_id: i64) -> Result<bool> {
+/// `addressBookIds`, or `None` while none of its cards is here.
+pub fn names_one_book(conn: &Connection, account_id: i64) -> Result<Option<bool>> {
     // A server names them one way only.
     Ok(conn
         .query_row(
@@ -904,8 +904,7 @@ pub fn names_one_book(conn: &Connection, account_id: i64) -> Result<bool> {
             [account_id],
             |row| row.get(0),
         )
-        .optional()?
-        .unwrap_or(false))
+        .optional()?)
 }
 
 /// Whether the card is of a contact made on this device that the server

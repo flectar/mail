@@ -251,10 +251,16 @@ impl MockJmap {
         });
         if let Some(server) = &self.contacts {
             let contacts = "urn:ietf:params:jmap:contacts";
-            let may_create = !server.lock().unwrap().may_not_create;
+            let (may_create, before_rfc) = {
+                let server = server.lock().unwrap();
+                (!server.may_not_create, server.one_book)
+            };
+            let mut capability = json!({"mayCreateAddressBook": may_create});
+            if !before_rfc {
+                capability["maxAddressBooksPerCard"] = Value::Null;
+            }
             session["capabilities"][contacts] = json!({});
-            session["accounts"]["mail-account"]["accountCapabilities"][contacts] =
-                json!({"maxAddressBooksPerCard": null, "mayCreateAddressBook": may_create});
+            session["accounts"]["mail-account"]["accountCapabilities"][contacts] = capability;
             session["primaryAccounts"][contacts] = json!("mail-account");
         }
         let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -858,8 +864,12 @@ struct MockContacts {
     /// Card states from before this many changes can't tell their changes.
     forgotten: usize,
     /// Like Cyrus 3.12, a new card names its one address book in
-    /// `addressBookId`, and has version 1.0.
+    /// `addressBookId`, and has version 1.0, and the account capability is
+    /// from before RFC 9610.
     one_book: bool,
+    /// Like Cyrus since, a new card has version 1.0 of RFC 9553, and names
+    /// its address books in `addressBookIds` alone.
+    version_one: bool,
     /// Like Stalwart, a new card with vCard conversion members at its top
     /// is refused.
     refuse_conversion: bool,
@@ -1037,8 +1047,15 @@ impl MockContacts {
     /// A new card, or the SetError that refuses it.
     fn create(&mut self, card: &Value) -> std::result::Result<Value, Value> {
         let invalid = |properties: Vec<String>| json!({"type": "invalidProperties", "properties": properties});
-        if self.one_book && card["version"] != "1.0" {
-            return Err(invalid(vec!["version".into()]));
+        let mut refused = Vec::new();
+        if (self.one_book || self.version_one) && card["version"] != "1.0" {
+            refused.push("version".to_owned());
+        }
+        if self.version_one && card.get("addressBookId").is_some() {
+            refused.push("addressBookId".to_owned());
+        }
+        if !refused.is_empty() {
+            return Err(invalid(refused));
         }
         let conversion = card
             .as_object()
@@ -5969,7 +5986,46 @@ async fn cyrus_3_12_takes_a_new_card_in_its_one_address_book() {
     super::super::contacts::sync(&ctx, 1, &mock.connected).await;
     new_contact(&ctx, vcard("urn:uuid:bob", "Bob", "bob@example.test")).await;
     super::super::contacts::sync(&ctx, 1, &mock.connected).await;
-    // Refused for version 2.0, the card goes again as Cyrus 3.12 reads it.
+    // The account capability is from before RFC 9610, so the card goes as
+    // Cyrus 3.12 reads it.
+    let created = |set: &Value| {
+        set["create"]
+            .as_object()
+            .unwrap()
+            .values()
+            .next()
+            .cloned()
+            .unwrap()
+    };
+    let set = mock.calls("ContactCard/set");
+    assert_eq!(set.len(), 1);
+    let bob = created(&set[0]);
+    assert_eq!(bob["version"], "1.0");
+    assert_eq!(bob["addressBookId"], "personal");
+    assert!(bob.get("addressBookIds").is_none());
+    assert_eq!(
+        sync_state(&contact(&ctx, "Bob").await),
+        crate::models::ContactSync::Synced
+    );
+    // So does the next one, as the server's cards show.
+    new_contact(&ctx, vcard("urn:uuid:cyd", "Cyd", "cyd@example.test")).await;
+    super::super::contacts::sync(&ctx, 1, &mock.connected).await;
+    let set = mock.calls("ContactCard/set");
+    assert_eq!(set.len(), 2);
+    assert_eq!(created(&set[1])["addressBookId"], "personal");
+}
+
+#[tokio::test]
+async fn cyrus_takes_a_new_card_of_version_1_0() {
+    let (_dir, ctx, _config) = fixture().await;
+    let (mock, server) = contacts_server(vec![address_book("personal", "Personal", true)], vec![]);
+    server.lock().unwrap().version_one = true;
+    let mock = mock.start().await;
+    super::super::contacts::sync(&ctx, 1, &mock.connected).await;
+    new_contact(&ctx, vcard("urn:uuid:bob", "Bob", "bob@example.test")).await;
+    super::super::contacts::sync(&ctx, 1, &mock.connected).await;
+    // Refused for version 2.0, the card goes again as version 1.0, still in
+    // the address books RFC 9610 names.
     let set = mock.calls("ContactCard/set");
     assert_eq!(set.len(), 2);
     let created = set[1]["create"]
@@ -5979,24 +6035,12 @@ async fn cyrus_3_12_takes_a_new_card_in_its_one_address_book() {
         .next()
         .unwrap();
     assert_eq!(created["version"], "1.0");
-    assert_eq!(created["addressBookId"], "personal");
-    assert!(created.get("addressBookIds").is_none());
+    assert_eq!(created["addressBookIds"], json!({"personal": true}));
+    assert!(created.get("addressBookId").is_none());
     assert_eq!(
         sync_state(&contact(&ctx, "Bob").await),
         crate::models::ContactSync::Synced
     );
-    // Its cards tell the next new one how to go.
-    new_contact(&ctx, vcard("urn:uuid:cyd", "Cyd", "cyd@example.test")).await;
-    super::super::contacts::sync(&ctx, 1, &mock.connected).await;
-    let set = mock.calls("ContactCard/set");
-    assert_eq!(set.len(), 3);
-    let created = set[2]["create"]
-        .as_object()
-        .unwrap()
-        .values()
-        .next()
-        .unwrap();
-    assert_eq!(created["addressBookId"], "personal");
 }
 
 #[tokio::test]

@@ -144,11 +144,13 @@ members that changed go up, as a patch.
   the local one for the user's choice, as CardDAV conflicts do. A refused
   change shows the server's reason and goes again at every sync.
 - New contacts go to the default address book with their UID and
-  `addressBookIds`. Cyrus 3.12 refuses version 2.0 and takes one
-  `addressBookId` instead, and Stalwart refuses the vCard members at the top,
-  so a new card refused for those goes once more without them. One refused
-  for a UID the server has already, as when the answer to an earlier upload
-  got lost, links to that card.
+  `addressBookIds`. Cyrus 3.12, from before RFC 9610, takes version 1.0 and
+  one `addressBookId` instead. Its cards tell, or while it has none its
+  capability, which lacks `maxAddressBooksPerCard`. Later Cyrus refuses
+  version 2.0, and Stalwart the vCard members at the top, so a new card
+  refused for those goes once more as version 1.0, or without them. One
+  refused for a UID the server has already, as when the answer to an earlier
+  upload got lost, links to that card.
 - **Address books** in the account's settings reads and changes the address
   books on the server, then asks for a contacts sync, which brings the cards
   along. Make default shows only where the server lists `isDefault`.
