@@ -26,7 +26,7 @@ env:
   CARGO_BUILD_JOBS: "1"
 
 jobs:
-  # quality.yml's main job has this id too, and the cache key includes it, so
+  # quality.yml's test job has this id too, and the cache key includes it, so
   # this restores the cache main saves for that job.
   quality:
     name: Translations
