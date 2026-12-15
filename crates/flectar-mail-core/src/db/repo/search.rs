@@ -180,9 +180,12 @@ fn filter_clause(filter: &Filter, bind: &mut Vec<Box<dyn rusqlite::types::ToSql>
         // The files that the composer attached to a draft are not in
         // `attachments`, and the Gmail sync of an older version could clear
         // the flag of a draft.
-        Filter::HasAttachment => "(m.has_attachments = 1 OR EXISTS (
-            SELECT 1 FROM draft_attachments d WHERE d.draft_id = m.id))"
-            .to_owned(),
+        Filter::HasAttachment => concat!(
+            "(m.has_attachments = 1 OR ",
+            super::shows_staged_files!("m"),
+            ")"
+        )
+        .to_owned(),
         Filter::Before(at) => {
             bind.push(Box::new(*at));
             format!("m.date < ?{}", bind.len())
@@ -207,11 +210,14 @@ fn filter_clause(filter: &Filter, bind: &mut Vec<Box<dyn rusqlite::types::ToSql>
         Filter::Filename(name) => {
             bind.push(Box::new(containing(name)));
             format!(
-                "(EXISTS (SELECT 1 FROM attachments a WHERE a.message_id = m.id
-                          AND LOWER(COALESCE(a.filename,'')) LIKE ?{0} ESCAPE '\\')
-                  OR EXISTS (SELECT 1 FROM draft_attachments d WHERE d.draft_id = m.id
-                             AND LOWER(d.filename) LIKE ?{0} ESCAPE '\\'))",
-                bind.len()
+                "CASE WHEN {staged}
+                 THEN EXISTS (SELECT 1 FROM draft_attachments d WHERE d.draft_id = m.id
+                              AND LOWER(d.filename) LIKE ?{name} ESCAPE '\\')
+                 ELSE EXISTS (SELECT 1 FROM attachments a WHERE a.message_id = m.id
+                              AND LOWER(COALESCE(a.filename,'')) LIKE ?{name} ESCAPE '\\')
+                 END",
+                staged = super::shows_staged_files!("m"),
+                name = bind.len()
             )
         }
     }

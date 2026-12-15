@@ -2,7 +2,7 @@ use crate::error::Result;
 use crate::models::*;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-use super::{is_a_file, parse_addrs, parse_json_column};
+use super::{is_a_file, parse_addrs, parse_json_column, shows_staged_files};
 
 fn summary_from_row(row: &Row) -> rusqlite::Result<ThreadSummary> {
     Ok(ThreadSummary {
@@ -100,8 +100,9 @@ const SUMMARY_SELECT: &str = concat!(
            -- The stored count can be older than the files of a draft, which
            -- this reads live.
            (t.attachment_count > 0 OR EXISTS (
-               SELECT 1 FROM messages fm JOIN draft_attachments d ON d.draft_id = fm.id
-               WHERE fm.thread_id = t.id)) AS has_attachments,
+               SELECT 1 FROM messages fm WHERE fm.thread_id = t.id AND ",
+    shows_staged_files!("fm"),
+    ")) AS has_attachments,
            EXISTS (
                SELECT 1 FROM messages reply
                JOIN message_refs mr ON mr.message_id = reply.id
@@ -129,21 +130,25 @@ const SUMMARY_SELECT: &str = concat!(
                   WHERE fm.thread_id = t.id AND ",
     is_a_file!("f"),
     "
-                    AND NOT EXISTS (SELECT 1 FROM draft_attachments d WHERE d.draft_id = fm.id)
+                    AND NOT ",
+    shows_staged_files!("fm"),
+    "
                 UNION ALL
                 SELECT -d.id, d.filename, d.mime_type, NULL, 0, fm.date, d.id, d.id
                   FROM messages fm JOIN draft_attachments d ON d.draft_id = fm.id
-                  WHERE fm.thread_id = t.id)
+                  WHERE fm.thread_id = t.id AND fm.is_draft = 1)
               ORDER BY date DESC, place, step LIMIT 1) AS first_attachment,
            (SELECT COUNT(*)
               FROM messages fm JOIN attachments f ON f.message_id = fm.id
               WHERE fm.thread_id = t.id AND ",
     is_a_file!("f"),
     "
-                AND NOT EXISTS (SELECT 1 FROM draft_attachments d WHERE d.draft_id = fm.id))
+                AND NOT ",
+    shows_staged_files!("fm"),
+    ")
              + (SELECT COUNT(*)
                   FROM messages fm JOIN draft_attachments d ON d.draft_id = fm.id
-                  WHERE fm.thread_id = t.id) AS attachment_total
+                  WHERE fm.thread_id = t.id AND fm.is_draft = 1) AS attachment_total
     ",
     thread_tables!()
 );
@@ -265,18 +270,21 @@ pub fn recompute(conn: &Connection, thread_id: i64) -> Result<()> {
         return Ok(());
     }
     conn.execute(
-        "UPDATE threads SET
+        concat!(
+            "UPDATE threads SET
             last_message_at = MAX((SELECT COALESCE(MAX(date),0) FROM messages WHERE thread_id = ?1),
                                   COALESCE(resurfaced_at, 0)),
             message_count   = (SELECT COUNT(*) FROM messages WHERE thread_id = ?1),
             unread_count    = (SELECT COUNT(*) FROM messages WHERE thread_id = ?1 AND is_read = 0 AND is_draft = 0),
             starred_count   = (SELECT COUNT(*) FROM messages WHERE thread_id = ?1 AND is_starred = 1),
             attachment_count= (SELECT COUNT(*) FROM messages m WHERE thread_id = ?1
-                               AND (has_attachments = 1 OR EXISTS (
-                                   SELECT 1 FROM draft_attachments d WHERE d.draft_id = m.id))),
+                               AND (has_attachments = 1 OR ",
+            shows_staged_files!("m"),
+            ")),
             important_count = (SELECT COUNT(*) FROM messages WHERE thread_id = ?1 AND importance > 0),
             snippet         = COALESCE((SELECT snippet FROM messages WHERE thread_id = ?1 ORDER BY date DESC LIMIT 1), '')
-         WHERE id = ?1",
+         WHERE id = ?1"
+        ),
         params![thread_id],
     )?;
     // Participants: distinct senders, most recent first, capped at 5.
@@ -865,8 +873,9 @@ const MESSAGE_SUMMARY_SELECT: &str = concat!(
            COALESCE(m.local_subject_prefix, '') || m.subject AS subject,
            m.snippet, m.from_name, m.from_addr, m.to_json, m.date,
            m.is_read, m.is_starred, m.is_draft, m.is_outgoing,
-           (m.has_attachments = 1 OR EXISTS (
-               SELECT 1 FROM draft_attachments d WHERE d.draft_id = m.id)) AS has_attachments,
+           (m.has_attachments = 1 OR ",
+    shows_staged_files!("m"),
+    ") AS has_attachments,
            m.importance,
            (m.message_id IS NOT NULL AND EXISTS (
                SELECT 1 FROM message_refs mr
@@ -888,7 +897,7 @@ const MESSAGE_SUMMARY_SELECT: &str = concat!(
            m.verification_code,
            COALESCE(
                (SELECT json_array(-d.id, d.filename, d.mime_type, NULL, 0)
-                  FROM draft_attachments d WHERE d.draft_id = m.id
+                  FROM draft_attachments d WHERE d.draft_id = m.id AND m.is_draft = 1
                   ORDER BY d.id LIMIT 1),
                (SELECT json_array(f.id, f.filename, f.mime_type, f.size,
                                   f.unpacked IS NULL AND f.parent_id IS NULL)
@@ -898,7 +907,8 @@ const MESSAGE_SUMMARY_SELECT: &str = concat!(
     "
                   ORDER BY COALESCE(f.parent_id, f.id), f.id LIMIT 1)) AS first_attachment,
            COALESCE(
-               NULLIF((SELECT COUNT(*) FROM draft_attachments d WHERE d.draft_id = m.id), 0),
+               NULLIF((SELECT COUNT(*) FROM draft_attachments d
+                         WHERE d.draft_id = m.id AND m.is_draft = 1), 0),
                (SELECT COUNT(*) FROM attachments f
                   WHERE f.message_id = m.id AND ",
     is_a_file!("f"),

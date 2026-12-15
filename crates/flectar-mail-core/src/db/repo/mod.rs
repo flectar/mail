@@ -78,6 +78,23 @@ macro_rules! is_a_file {
 }
 pub(crate) use is_a_file;
 
+/// SQL that holds for a message row `$m` whose files are the ones that the
+/// composer staged in `draft_attachments`. They replace the synced files of
+/// the draft. A message that is no longer a draft shows its synced files.
+macro_rules! shows_staged_files {
+    ($m:literal) => {
+        concat!(
+            "(",
+            $m,
+            ".is_draft = 1 AND EXISTS (
+                SELECT 1 FROM draft_attachments staged WHERE staged.draft_id = ",
+            $m,
+            ".id))"
+        )
+    };
+}
+pub(crate) use shows_staged_files;
+
 /// Account and calendar enums are stored as their stable names. An unknown
 /// name is a conversion error, never a fallback to another protocol, sign-in
 /// method or calendar service.

@@ -368,6 +368,41 @@ mod tests {
                 ]
             );
         }
+
+        // The list and the search agree with the reader.
+        let first = Some("offer.pdf application/pdf".to_owned());
+        assert_eq!(
+            listed(&core).await,
+            [(true, first.clone(), 2), (true, first, 2)]
+        );
+        assert_eq!(found(&core, "filename:offer").await, 1);
+        assert_eq!(found(&core, "filename:old").await, 0);
+
+        // Another mail app sends the draft. The staged files stay until the
+        // next start, but the message shows its synced files.
+        core.db
+            .write(move |conn| {
+                conn.execute("UPDATE messages SET is_draft = 0 WHERE id = ?1", [draft_id])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(found(&core, "filename:offer").await, 0);
+        let threads = core.search("filename:old".into(), None, 10).await.unwrap();
+        let [thread] = &threads[..] else {
+            panic!("{} conversations", threads.len())
+        };
+        let first = thread.first_attachment.as_ref().unwrap();
+        assert_eq!(first.filename.as_deref(), Some("old.pdf"));
+        assert_eq!(thread.attachment_total, 1);
+        let rows = core
+            .db
+            .read(move |conn| repo::threads::get_message_summaries(conn, &[draft_id]))
+            .await
+            .unwrap();
+        let first = rows[0].first_attachment.as_ref().unwrap();
+        assert_eq!(first.filename.as_deref(), Some("old.pdf"));
+        assert_eq!(rows[0].attachment_total, 1);
     }
 
     /// A row of `draft_attachments` cannot make the reader open a file that is
