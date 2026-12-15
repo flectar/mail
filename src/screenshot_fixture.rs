@@ -285,7 +285,10 @@ fixture_row!(AccountRow {
     carddav_enabled,
     carddav_status,
     carddav_url,
-    carddav_username
+    carddav_username,
+    jmap_contacts,
+    jmap_contacts_enabled,
+    jmap_contacts_status
 });
 fixture_row!(CalendarConnectionRow {
     id,

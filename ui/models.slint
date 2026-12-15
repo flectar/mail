@@ -470,6 +470,11 @@ export struct AccountRow {
     carddav_status: string,
     carddav_url: string,
     carddav_username: string,
+    // The account's JMAP server offers contacts (RFC 9610). They sync over
+    // JMAP unless CardDAV syncs them, or the switch is off on this device.
+    jmap_contacts: bool,
+    jmap_contacts_enabled: bool,
+    jmap_contacts_status: string,
     // A Microsoft 365 shared mailbox: the address of the Outlook account it
     // was added from, whose sign-in opens it. Empty for other accounts.
     opened_with: string,
