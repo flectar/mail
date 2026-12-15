@@ -23,7 +23,7 @@ pub fn usable_email(value: &str) -> bool {
         && value.parse::<lettre::Address>().is_ok()
 }
 
-pub(super) fn unescape(value: &str) -> String {
+pub(crate) fn unescape(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     let mut chars = value.chars();
     while let Some(ch) = chars.next() {
@@ -40,7 +40,7 @@ pub(super) fn unescape(value: &str) -> String {
     out
 }
 
-pub(super) fn escape(value: &str) -> String {
+pub(crate) fn escape(value: &str) -> String {
     let capacity = value
         .chars()
         .map(|ch| match ch {
@@ -78,7 +78,7 @@ fn structured_name(name: &str) -> String {
     format!(";{};;;", escape(name))
 }
 
-pub(super) fn split_escaped(value: &str, delimiter: char) -> Vec<&str> {
+pub(crate) fn split_escaped(value: &str, delimiter: char) -> Vec<&str> {
     let mut parts = Vec::new();
     let mut escaped = false;
     let mut start = 0;
@@ -141,7 +141,7 @@ fn physical_lines(input: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-pub(super) fn unfold(input: &str) -> Vec<Cow<'_, str>> {
+pub(crate) fn unfold(input: &str) -> Vec<Cow<'_, str>> {
     let mut lines: Vec<Cow<'_, str>> = Vec::new();
     for line in physical_lines(input) {
         if (line.starts_with(' ') || line.starts_with('\t')) && !lines.is_empty() {
@@ -154,8 +154,7 @@ pub(super) fn unfold(input: &str) -> Vec<Cow<'_, str>> {
     for line in lines {
         let continues_quoted_printable = joined.last().is_some_and(|previous| {
             previous.ends_with('=')
-                && previous
-                    .split_once(':')
+                && split_line(previous)
                     .is_some_and(|(head, _)| contains_ascii_case(head, "QUOTED-PRINTABLE"))
         });
         if continues_quoted_printable {
@@ -168,6 +167,43 @@ pub(super) fn unfold(input: &str) -> Vec<Cow<'_, str>> {
     joined
 }
 
+/// A content line's head and value. The value starts at the first colon
+/// outside a quoted parameter value (RFC 6350 section 3.3), as in
+/// `ADR;GEO="geo:12.3,45.6":...`; a line whose quote never closes splits
+/// at its first colon.
+fn split_line(line: &str) -> Option<(&str, &str)> {
+    let mut quoted = false;
+    let colon = line
+        .bytes()
+        .position(|byte| {
+            if byte == b'"' {
+                quoted = !quoted;
+            }
+            byte == b':' && !quoted
+        })
+        .or_else(|| line.find(':'))?;
+    Some((&line[..colon], &line[colon + 1..]))
+}
+
+/// A head's property name and parameters, split at the semicolons outside
+/// quoted parameter values.
+fn head_parts(head: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let (mut start, mut quoted) = (0, false);
+    for (index, byte) in head.bytes().enumerate() {
+        match byte {
+            b'"' => quoted = !quoted,
+            b';' if !quoted => {
+                parts.push(&head[start..index]);
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&head[start..]);
+    parts
+}
+
 pub(super) fn contains_ascii_case(value: &str, needle: &str) -> bool {
     value
         .as_bytes()
@@ -175,7 +211,7 @@ pub(super) fn contains_ascii_case(value: &str, needle: &str) -> bool {
         .any(|candidate| candidate.eq_ignore_ascii_case(needle.as_bytes()))
 }
 
-pub(super) fn decoded_value<'a>(head: &str, raw: &'a str) -> Cow<'a, str> {
+pub(crate) fn decoded_value<'a>(head: &str, raw: &'a str) -> Cow<'a, str> {
     if !contains_ascii_case(head, "QUOTED-PRINTABLE") {
         return Cow::Borrowed(raw);
     }
@@ -197,7 +233,7 @@ pub(super) fn decoded_value<'a>(head: &str, raw: &'a str) -> Cow<'a, str> {
             index += 1;
         }
     }
-    let charset = head.split(';').find_map(|parameter| {
+    let charset = head_parts(head).into_iter().find_map(|parameter| {
         let (name, value) = parameter.split_once('=')?;
         name.eq_ignore_ascii_case("CHARSET")
             .then(|| value.trim_matches('"'))
@@ -215,7 +251,7 @@ pub(super) fn decoded_value<'a>(head: &str, raw: &'a str) -> Cow<'a, str> {
 }
 
 fn property_name(line: &str) -> Option<&str> {
-    let (head, _) = line.split_once(':')?;
+    let (head, _) = split_line(line)?;
     Some(
         head.split(';')
             .next()
@@ -226,7 +262,7 @@ fn property_name(line: &str) -> Option<&str> {
     )
 }
 
-pub(super) fn render(lines: Vec<Cow<'_, str>>) -> String {
+pub(crate) fn render(lines: Vec<Cow<'_, str>>) -> String {
     if lines.is_empty() {
         return "\r\n".into();
     }
@@ -325,14 +361,14 @@ pub fn parse(input: &str) -> Result<ContactRecord> {
         return Err(super::err("resource is not a vCard"));
     }
     let version = lines.iter().find_map(|line| {
-        let (head, value) = line.split_once(':')?;
+        let (head, value) = split_line(line)?;
         head.eq_ignore_ascii_case("VERSION").then(|| value.trim())
     });
     if !matches!(version, Some("3.0" | "4.0")) {
         return Err(super::err("vCard has no supported VERSION"));
     }
     let has_uid = lines.iter().any(|line| {
-        line.split_once(':').is_some_and(|(head, value)| {
+        split_line(line).is_some_and(|(head, value)| {
             head.split(';')
                 .next()
                 .is_some_and(|name| name.eq_ignore_ascii_case("UID"))
@@ -340,7 +376,7 @@ pub fn parse(input: &str) -> Result<ContactRecord> {
         })
     });
     let has_fn = lines.iter().any(|line| {
-        line.split_once(':').is_some_and(|(head, value)| {
+        split_line(line).is_some_and(|(head, value)| {
             head.split(';')
                 .next()
                 .is_some_and(|name| name.eq_ignore_ascii_case("FN"))
@@ -370,7 +406,7 @@ pub fn parse(input: &str) -> Result<ContactRecord> {
         is_managed: true,
     };
     for line in lines {
-        let Some((head, raw)) = line.split_once(':') else {
+        let Some((head, raw)) = split_line(&line) else {
             continue;
         };
         let name = head
@@ -431,17 +467,12 @@ pub fn parse(input: &str) -> Result<ContactRecord> {
             "TITLE" => record.job_title = value,
             "URL" if record.website.is_empty() => record.website = value,
             "BDAY" => record.birthday = value,
+            // The last address shows. An ADR without one, such as a GEO
+            // parameter alone, leaves the one before it.
             "ADR" => {
-                record.postal_address.clear();
-                for part in split_escaped(decoded.trim(), ';') {
-                    let unescaped = unescape(part);
-                    let value = unescaped.trim();
-                    if !value.is_empty() {
-                        if !record.postal_address.is_empty() {
-                            record.postal_address.push_str(", ");
-                        }
-                        record.postal_address.push_str(value);
-                    }
+                let address = crate::jscontact::address_text(&line);
+                if !address.is_empty() {
+                    record.postal_address = address;
                 }
             }
             "NOTE" => record.notes = value,
@@ -523,7 +554,7 @@ pub fn new_uid() -> String {
 /// The document's UID, which also names a new resource on the server.
 pub fn uid(input: &str) -> Option<String> {
     unfold(input).iter().find_map(|line| {
-        let (head, value) = line.split_once(':')?;
+        let (head, value) = split_line(line)?;
         (property_name(line)?.eq_ignore_ascii_case("UID") && !head.contains(';'))
             .then(|| unescape(value.trim()))
             .filter(|uid| !uid.is_empty())
@@ -548,21 +579,21 @@ pub fn values(input: &str, name: &str) -> Vec<ContactValue> {
             if !property_name(line)?.eq_ignore_ascii_case(name) {
                 return None;
             }
-            let (head, raw) = line.split_once(':')?;
+            let (head, raw) = split_line(line)?;
             let value = unescape(&decoded_value(head, raw)).trim().to_owned();
             if value.is_empty() {
                 return None;
             }
             // vCard 3.0 writers may repeat TYPE, e.g. TYPE=WORK;TYPE=PREF.
-            let label = head
-                .split(';')
+            let label = head_parts(head)
+                .into_iter()
                 .filter_map(|p| p.split_once('='))
                 .filter(|(key, _)| key.eq_ignore_ascii_case("TYPE"))
                 .map(|(_, value)| value.trim_matches('"'))
                 .collect::<Vec<_>>()
                 .join(",");
-            let preference = head
-                .split(';')
+            let preference = head_parts(head)
+                .into_iter()
                 .filter_map(|p| p.split_once('='))
                 .find(|(key, _)| key.eq_ignore_ascii_case("PREF"))
                 .and_then(|(_, value)| value.parse().ok())
@@ -600,7 +631,7 @@ pub fn photo(input: &str) -> Option<Vec<u8>> {
         if !property_name(&line).is_some_and(|name| name.eq_ignore_ascii_case("PHOTO")) {
             continue;
         }
-        let (head, raw) = line.split_once(':')?;
+        let (head, raw) = split_line(&line)?;
         let encoded = if raw
             .get(..5)
             .is_some_and(|p| p.eq_ignore_ascii_case("data:"))
@@ -612,7 +643,7 @@ pub fn photo(input: &str) -> Option<Vec<u8>> {
                 continue;
             }
             data
-        } else if head.split(';').any(|p| {
+        } else if head_parts(head).into_iter().any(|p| {
             p.eq_ignore_ascii_case("ENCODING=b") || p.eq_ignore_ascii_case("ENCODING=BASE64")
         }) {
             raw
@@ -631,6 +662,46 @@ pub fn photo(input: &str) -> Option<Vec<u8>> {
     None
 }
 
+fn param_name(parameter: &str) -> &str {
+    parameter
+        .split_once('=')
+        .map_or(parameter, |(name, _)| name)
+        .trim()
+}
+
+/// Whether a parameter describes the value it came with rather than its
+/// property, so that an edit replacing the value drops it: the value is
+/// UTF-8 text now, not in a legacy transfer encoding or charset, and typed
+/// rather than derived from other properties (DERIVED, RFC 9554 section
+/// 4.4). JSCOMPS orders the old value's components (RFC 9555 section
+/// 3.3.1), LABEL is the old address as text (RFC 9554 section 4.5), and
+/// SORT-AS is how the old value sorts (RFC 6350 section 5.9).
+fn describes_value(parameter: &str) -> bool {
+    let name = param_name(parameter);
+    [
+        "ENCODING", "CHARSET", "DERIVED", "JSCOMPS", "LABEL", "SORT-AS",
+    ]
+    .iter()
+    .any(|known| name.eq_ignore_ascii_case(known))
+        || (!parameter.contains('=') && name.eq_ignore_ascii_case("QUOTED-PRINTABLE"))
+}
+
+/// A line's head for an edited value that replaces its own. DERIVED stays
+/// when the new value is still derived: a name edit rewrites FN and N
+/// together, and RFC 9554 section 4.4 has clients edit the properties a
+/// derived one comes from rather than the derived one.
+fn edited_head(head: &str, still_derived: bool) -> String {
+    let mut parts = head_parts(head).into_iter();
+    let property = parts.next().unwrap_or_default();
+    std::iter::once(property)
+        .chain(parts.filter(|part| {
+            !describes_value(part)
+                || (still_derived && param_name(part).eq_ignore_ascii_case("DERIVED"))
+        }))
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
 /// Change only edited properties. Untouched structured values, parameters,
 /// extension properties, and photos survive the round trip.
 pub fn update(existing: &str, record: &ContactRecord) -> Result<String> {
@@ -640,6 +711,9 @@ pub fn update(existing: &str, record: &ContactRecord) -> Result<String> {
         .map(|s| s.into_owned())
         .collect();
     let version3 = lines.iter().any(|l| l.eq_ignore_ascii_case("VERSION:3.0"));
+    let has_n = lines
+        .iter()
+        .any(|line| property_name(line).is_some_and(|n| n.eq_ignore_ascii_case("N")));
     // Work with original occurrence indexes until every replacement is applied.
     let mut replacements = std::collections::HashMap::<usize, Option<String>>::new();
     let mut additions = Vec::new();
@@ -660,6 +734,8 @@ pub fn update(existing: &str, record: &ContactRecord) -> Result<String> {
             .iter()
             .enumerate()
             .filter(|(_, line)| property_name(line).is_some_and(|n| n.eq_ignore_ascii_case(name)))
+            // The ADR that parse shows.
+            .filter(|(_, line)| name != "ADR" || !crate::jscontact::address_text(line).is_empty())
             .collect();
         let selected = if name == "URL" {
             candidates.first().copied()
@@ -672,7 +748,7 @@ pub fn update(existing: &str, record: &ContactRecord) -> Result<String> {
             categories(new)
         } else if name == "ORG" {
             let tail = selected
-                .and_then(|(_, line)| line.split_once(':'))
+                .and_then(|(_, line)| split_line(line))
                 .map(|(_, v)| {
                     split_escaped(v, ';')
                         .into_iter()
@@ -688,15 +764,11 @@ pub fn update(existing: &str, record: &ContactRecord) -> Result<String> {
             escape(new)
         };
         if let Some((index, line)) = selected {
-            let head = line.split_once(':').unwrap().0;
-            // Values are now UTF-8 text rather than a legacy encoded value.
-            let head = head
-                .split(';')
-                .filter(|p| {
-                    !contains_ascii_case(p, "ENCODING=") && !contains_ascii_case(p, "CHARSET=")
-                })
-                .collect::<Vec<_>>()
-                .join(";");
+            // An FN without an N to derive from is the name as typed.
+            let head = edited_head(
+                split_line(line).map_or(name, |(head, _)| head),
+                name == "FN" && has_n,
+            );
             replacements.insert(
                 index,
                 (!new.is_empty() || name == "FN").then(|| format!("{head}:{value}")),
@@ -718,14 +790,18 @@ pub fn update(existing: &str, record: &ContactRecord) -> Result<String> {
             };
             if let Some(next) = new.iter().find(|v| v.key == previous.key) {
                 if next != previous {
-                    let head = lines[index].split_once(':').unwrap().0;
-                    let mut parts = head.split(';');
-                    let property = parts.next().unwrap();
+                    let Some((head, _)) = split_line(&lines[index]) else {
+                        continue;
+                    };
+                    let mut parts = head_parts(head).into_iter();
+                    let property = parts.next().unwrap_or(name);
                     let extra = parts
                         .filter(|p| {
-                            !["TYPE=", "PREF=", "CHARSET=", "ENCODING="]
-                                .iter()
-                                .any(|key| p.to_ascii_uppercase().starts_with(key))
+                            !describes_value(p)
+                                && !(p.contains('=')
+                                    && ["TYPE", "PREF"]
+                                        .iter()
+                                        .any(|key| param_name(p).eq_ignore_ascii_case(key)))
                         })
                         .collect::<Vec<_>>();
                     let mut head = value_head(property, next, version3);
@@ -758,12 +834,7 @@ pub fn update(existing: &str, record: &ContactRecord) -> Result<String> {
             .enumerate()
             .find(|(_, line)| property_name(line).is_some_and(|n| n.eq_ignore_ascii_case("N")))
     {
-        let head = line.split_once(':').map_or("N", |(head, _)| head);
-        let head = head
-            .split(';')
-            .filter(|p| !contains_ascii_case(p, "ENCODING=") && !contains_ascii_case(p, "CHARSET="))
-            .collect::<Vec<_>>()
-            .join(";");
+        let head = edited_head(split_line(line).map_or("N", |(head, _)| head), true);
         replacements.insert(
             index,
             Some(format!("{head}:{}", structured_name(&record.name))),
@@ -985,5 +1056,99 @@ mod tests {
         assert!(updated.contains("EMAIL;TYPE=WORK,PREF:second@example.test"));
         assert!(!updated.contains(";PREF="));
         assert_eq!(parse(&updated).unwrap().email, "second@example.test");
+    }
+
+    #[test]
+    fn quoted_parameters_keep_their_colons_and_semicolons() {
+        let card = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:p\r\nFN:Person\r\nEMAIL;X-NOTE=\"a:b;c\":person@example.test\r\nADR;GEO=\"geo:12.3457,78.910\":;;123 Main Street;Any Town;CA;91921-1234;U.S.A\r\nEND:VCARD\r\n";
+        let mut record = parse(card).unwrap();
+        assert_eq!(record.email, "person@example.test");
+        assert_eq!(
+            record.postal_address,
+            "123 Main Street, Any Town, CA, 91921-1234, U.S.A"
+        );
+        record.notes = "Edited".into();
+        let edited = update(card, &record).unwrap();
+        for line in physical_lines(card).filter(|line| !line.is_empty()) {
+            assert!(unfold(&edited).iter().any(|v| v == line), "Lost {line}");
+        }
+        record.postal_address = "1 New Rd".into();
+        record.details.emails[0].value = "new@example.test".into();
+        let edited = update(card, &record).unwrap();
+        let lines = unfold(&edited);
+        for line in [
+            "ADR;GEO=\"geo:12.3457,78.910\":;;1 New Rd;;;;",
+            "EMAIL;X-NOTE=\"a:b;c\":new@example.test",
+        ] {
+            assert!(lines.iter().any(|v| v == line), "{line} in\n{edited}");
+        }
+        let reread = parse(&edited).unwrap();
+        assert_eq!(reread.postal_address, "1 New Rd");
+        assert_eq!(reread.email, "new@example.test");
+    }
+
+    #[test]
+    fn an_address_without_a_value_leaves_the_one_before() {
+        let card = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:p\r\nFN:Person\r\nADR;TYPE=home:;;1 Main St;Town;;;\r\nADR;GEO=\"geo:1,2\":;;;;;;\r\nEND:VCARD\r\n";
+        let mut record = parse(card).unwrap();
+        assert_eq!(record.postal_address, "1 Main St, Town");
+        // Edits change the address shown.
+        record.postal_address = "2 High St".into();
+        let edited = update(card, &record).unwrap();
+        assert!(
+            edited.contains("ADR;TYPE=home:;;2 High St;;;;\r\nADR;GEO=\"geo:1,2\":;;;;;;\r\n"),
+            "{edited}"
+        );
+        record.postal_address.clear();
+        let cleared = update(card, &record).unwrap();
+        assert!(
+            !cleared.contains("Main St") && cleared.contains("ADR;GEO=\"geo:1,2\":;;;;;;\r\n"),
+            "{cleared}"
+        );
+        assert_eq!(parse(&cleared).unwrap().postal_address, "");
+        // Without an address shown, an edit adds one.
+        let card = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:p\r\nFN:Person\r\nADR;GEO=\"geo:1,2\":;;;;;;\r\nEND:VCARD\r\n";
+        let mut record = parse(card).unwrap();
+        assert_eq!(record.postal_address, "");
+        record.postal_address = "3 Low St".into();
+        let added = update(card, &record).unwrap();
+        assert!(
+            added.contains("ADR;GEO=\"geo:1,2\":;;;;;;\r\nADR:;;3 Low St;;;;\r\nEND:VCARD"),
+            "{added}"
+        );
+    }
+
+    #[test]
+    fn edits_drop_parameters_that_described_the_old_value() {
+        let card = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:p\r\nFN;DERIVED=TRUE:Ada Lovelace\r\nN;SORT-AS=\"Lovelace,Ada\";JSCOMPS=\";1;0\":Lovelace;Ada;;;\r\nORG;SORT-AS=\"Engines\":Analytical Engines\r\nADR;LABEL=\"12 St James Sq^nLondon\";JSCOMPS=\";10;s, ;11;s,\\, ;3\";GEO=\"geo:51.5,-0.13\";TYPE=home:;;12 St James Sq;London;;;;;;;12;St James Sq;;;;;;\r\nNOTE;QUOTED-PRINTABLE:a=3Db\r\nEND:VCARD\r\n";
+        let mut record = parse(card).unwrap();
+        assert_eq!(record.postal_address, "12 St James Sq, London");
+        assert_eq!(record.notes, "a=b");
+        record.name = "Ada King".into();
+        record.company = "Engines Ltd".into();
+        record.postal_address = "1 New Rd, London".into();
+        record.notes = "c=3Dd".into();
+        let edited = update(card, &record).unwrap();
+        let lines = unfold(&edited);
+        for line in [
+            // FN stays derived from the N that changes with it.
+            "FN;DERIVED=TRUE:Ada King",
+            "N:;Ada King;;;",
+            "ORG:Engines Ltd",
+            "ADR;GEO=\"geo:51.5,-0.13\";TYPE=home:;;1 New Rd\\, London;;;;",
+            "NOTE:c=3Dd",
+        ] {
+            assert!(lines.iter().any(|v| v == line), "{line} in\n{edited}");
+        }
+        let reread = parse(&edited).unwrap();
+        assert_eq!(reread.name, "Ada King");
+        assert_eq!(reread.postal_address, "1 New Rd, London");
+        assert_eq!(reread.notes, "c=3Dd");
+        // Without an N, a derived FN becomes the name as typed.
+        let card = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:p\r\nFN;DERIVED=TRUE:Analytical Engines\r\nEND:VCARD\r\n";
+        let mut record = parse(card).unwrap();
+        record.name = "Engines Ltd".into();
+        let edited = update(card, &record).unwrap();
+        assert!(edited.contains("\r\nFN:Engines Ltd\r\n"), "{edited}");
     }
 }

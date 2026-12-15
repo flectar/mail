@@ -116,6 +116,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!("migrations/091_label_keywords.sql")),
     Migration::TableRebuild(include_str!("migrations/092_exchange_accounts.sql")),
     Migration::Plain(include_str!("migrations/093_files_inside_files.sql")),
+    Migration::Plain(include_str!("migrations/094_contacts_read_again.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -134,6 +135,7 @@ fn convert(conn: &Connection, version: i64) -> Result<()> {
             recount_files(conn)
         }
         91 => rekey_labels(conn),
+        94 => super::repo::contact_entries::read_again(conn),
         _ => Ok(()),
     }
 }
