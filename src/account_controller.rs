@@ -72,6 +72,7 @@ fn gmail_mail_transport(address: &str, protocol: MailProtocol) -> Option<Account
         username: String::new(),
         jmap_url: String::new(),
         jmap_account_id: None,
+        ews_url: String::new(),
         incoming_host: servers.incoming_host.into(),
         incoming_port: servers.incoming_port,
         smtp_host: servers.smtp_host.into(),
@@ -450,6 +451,7 @@ pub(super) fn apply_connected_accounts(
                 has_account_color: presentation.has_account_color(account.id),
                 username: config.username.clone().into(),
                 jmap_url: config.jmap_url.clone().into(),
+                ews_url: config.ews_url.clone().into(),
                 incoming_security: config.settings.connection.incoming_security.as_str().into(),
                 smtp_security: config.settings.connection.smtp_security.as_str().into(),
                 trusted_certificate_pem: config
@@ -1091,6 +1093,7 @@ mod mail_transport_suggestion_tests {
             username: email.into(),
             jmap_url: String::new(),
             jmap_account_id: None,
+            ews_url: String::new(),
             incoming_host: incoming_host.into(),
             incoming_port: 993,
             smtp_host: smtp_host.into(),

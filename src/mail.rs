@@ -22,6 +22,7 @@ use flectar_mail_core::{
 #[cfg(test)]
 use pulldown_cmark::{Event, Tag, TagEnd};
 use pulldown_cmark::{Options, Parser, html};
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -147,6 +148,10 @@ pub struct MailMessage {
     /// list; `attachments` holds the open message's files.
     pub first_attachment: Option<flectar_mail_core::models::AttachmentMeta>,
     pub attachment_total: i64,
+    /// The reader's conversation, listed on its own after rows that are not
+    /// loaded: mail that arrived since pushed it further down than a refresh
+    /// reads. Only the list's last row is ever this.
+    pub detached: bool,
 }
 
 impl MailMessage {
@@ -202,6 +207,7 @@ impl MailMessage {
             account_uses_labels: false,
             first_attachment: None,
             attachment_total: 0,
+            detached: false,
         }
     }
 }
@@ -301,6 +307,20 @@ pub struct MailPage {
     pub next_cursor: Option<MailCursor>,
     pub account_count: usize,
     pub unified_mailboxes: Vec<MailboxEntry>,
+    /// The reader's conversation, when a refresh looked for it past these
+    /// rows: see [`CoreMailSource::refresh_page`]. In a box, since a row is
+    /// several times the size of the rest of a page and few pages have one.
+    pub open_row: Option<Box<OpenRow>>,
+}
+
+/// The reader's conversation as a refresh found it, when the rows it read
+/// leave it out and more rows follow them.
+#[derive(Clone, Debug)]
+pub struct OpenRow {
+    pub id: i32,
+    /// Its row as the list has it now, or None once the list no longer has
+    /// it.
+    pub row: Option<MailMessage>,
 }
 
 /// What a search of the servers found, for the mail list.
@@ -399,6 +419,9 @@ struct PageLoadContext<'a> {
     /// ones shown. The page still lists them in the list's order.
     backward: bool,
     include_counts: bool,
+    /// The reader's conversation, which a refresh looks for when its rows
+    /// leave it out.
+    open: Option<i32>,
     /// The accounts and folders the mail view shows.
     accounts: &'a [Account],
     folders: &'a [FolderInfo],
@@ -408,6 +431,30 @@ struct PageLoadContext<'a> {
     profile: Option<&'a [i64]>,
     /// Every connected account, shown or not.
     account_count: usize,
+}
+
+/// What a page read is for.
+#[derive(Clone, Copy)]
+enum PageRead {
+    /// The rows from the cursor on, with the sidebar's counts when asked.
+    Rows { include_counts: bool },
+    /// The rows before the cursor, toward the list's start.
+    Earlier,
+    /// The rows from the cursor on, and the reader's conversation `open`
+    /// when they leave it out.
+    Refresh { open: Option<i32> },
+}
+
+/// The mailbox or search a page's rows are of.
+#[derive(Clone, Copy)]
+struct ListRead<'a> {
+    grouping: MailGrouping,
+    resolved: &'a ScopeResolution,
+    /// The profile's accounts, for a list that covers them all.
+    profile_accounts: Option<&'a [i64]>,
+    query: &'a str,
+    accounts: &'a [Account],
+    sends: &'a [ScheduledSend],
 }
 
 /// Whether the mail view shows `account_id`: every account does unless a
@@ -739,8 +786,14 @@ impl CoreMailSource {
         limit: i64,
         include_counts: bool,
     ) -> Result<MailPage, String> {
-        self.read_page(scope, query, cursor, limit, include_counts, false)
-            .await
+        self.read_page(
+            scope,
+            query,
+            cursor,
+            limit,
+            PageRead::Rows { include_counts },
+        )
+        .await
     }
 
     /// The rows of `scope` before the shown ones, which start with the row
@@ -753,7 +806,7 @@ impl CoreMailSource {
         first: MailCursor,
         limit: i64,
     ) -> Result<MailPage, String> {
-        self.read_page(scope, "", Some(first), limit, false, true)
+        self.read_page(scope, "", Some(first), limit, PageRead::Earlier)
             .await
     }
 
@@ -775,15 +828,35 @@ impl CoreMailSource {
         self.load_page(scope, "", start, limit, false).await
     }
 
+    /// The rows a refresh reads, as [`Self::load_page`] gives them. When they
+    /// leave out `open`, the reader's conversation, and more rows follow, it
+    /// also looks for that conversation: mail that arrived since may have
+    /// pushed its row further down, and then it has not left the list.
+    pub async fn refresh_page(
+        &self,
+        scope: Scope,
+        query: &str,
+        cursor: Option<MailCursor>,
+        limit: i64,
+        open: Option<i32>,
+    ) -> Result<MailPage, String> {
+        self.read_page(scope, query, cursor, limit, PageRead::Refresh { open })
+            .await
+    }
+
     async fn read_page(
         &self,
         scope: Scope,
         query: &str,
         cursor: Option<MailCursor>,
         limit: i64,
-        include_counts: bool,
-        backward: bool,
+        read: PageRead,
     ) -> Result<MailPage, String> {
+        let (include_counts, backward, open) = match read {
+            PageRead::Rows { include_counts } => (include_counts, false, None),
+            PageRead::Earlier => (false, true, None),
+            PageRead::Refresh { open } => (false, false, open),
+        };
         let revision = self.account_revision();
         let profile = self.profile_accounts();
         let mut accounts = self
@@ -807,6 +880,7 @@ impl CoreMailSource {
             limit,
             backward,
             include_counts,
+            open,
             accounts: &accounts,
             folders: &folders,
             local_mail,
@@ -901,6 +975,7 @@ impl CoreMailSource {
                         limit,
                         backward: false,
                         include_counts: false,
+                        open: None,
                         accounts: &shown,
                         folders: &folders,
                         local_mail,
@@ -1087,6 +1162,7 @@ impl CoreMailSource {
             limit,
             backward,
             include_counts,
+            open,
             accounts,
             folders,
             local_mail,
@@ -1142,43 +1218,186 @@ impl CoreMailSource {
         } else {
             Vec::new()
         };
-        if self.grouping() == MailGrouping::Messages {
-            let (rows, next_cursor) = self
-                .load_message_rows(
-                    &resolved,
-                    profile_accounts,
-                    query,
-                    cursor,
-                    limit,
-                    read_order,
-                )
-                .await?;
-            let mut messages = rows
-                .into_iter()
-                .filter_map(|row| {
-                    message_summary_to_message(row, accounts, resolved.title.as_str())
-                })
-                .map(|message| shown_times(message, resolved.view, &sends))
-                .collect::<Vec<_>>();
-            if backward {
-                messages.reverse();
-            }
-            return Ok(MailPage {
-                account_revision: self.account_revision(),
-                order,
-                start,
-                messages,
-                labels,
-                mailboxes,
-                next_cursor,
-                account_count,
-                unified_mailboxes: metadata
-                    .map(|metadata| metadata.unified_mailboxes)
-                    .unwrap_or_default(),
-            });
+        let list = ListRead {
+            grouping: self.grouping(),
+            resolved: &resolved,
+            profile_accounts,
+            query,
+            accounts,
+            sends: &sends,
+        };
+        let (mut messages, next_cursor) = self.list_rows(list, cursor, limit, read_order).await?;
+        if backward {
+            messages.reverse();
         }
+        // Mail that arrives pushes the reader's conversation down the list,
+        // past these rows when there is much of it. Then it is missing from
+        // them without having left the list, which only the store can say.
+        let open_row = match (open, next_cursor) {
+            (Some(id), Some(next)) if !messages.iter().any(|row| row.id == id) => {
+                Some(self.open_row(list, order, next, id).await?)
+            }
+            _ => None,
+        };
 
-        let (threads, next_cursor) = if query.trim().is_empty() {
+        Ok(MailPage {
+            account_revision: self.account_revision(),
+            order,
+            start,
+            messages,
+            labels,
+            mailboxes,
+            next_cursor,
+            account_count,
+            unified_mailboxes: metadata
+                .map(|metadata| metadata.unified_mailboxes)
+                .unwrap_or_default(),
+            open_row,
+        })
+    }
+
+    /// One page of a list's rows from `cursor` on in `order`, and where the
+    /// next page starts.
+    async fn list_rows(
+        &self,
+        list: ListRead<'_>,
+        cursor: Option<MailCursor>,
+        limit: i64,
+        order: ListOrder,
+    ) -> Result<(Vec<MailMessage>, Option<MailCursor>), String> {
+        let ListRead {
+            grouping,
+            resolved,
+            profile_accounts,
+            query,
+            accounts,
+            sends,
+        } = list;
+        let title = resolved.title.as_str();
+        let (rows, next_cursor): (Vec<MailMessage>, _) = match grouping {
+            MailGrouping::Messages => {
+                let (rows, next_cursor) = self
+                    .load_message_rows(resolved, profile_accounts, query, cursor, limit, order)
+                    .await?;
+                let rows = rows
+                    .into_iter()
+                    .filter_map(|row| message_summary_to_message(row, accounts, title))
+                    .collect();
+                (rows, next_cursor)
+            }
+            MailGrouping::Conversations => {
+                let (threads, next_cursor) = self
+                    .load_thread_rows(resolved, profile_accounts, query, cursor, limit, order)
+                    .await?;
+                let rows = threads
+                    .into_iter()
+                    .filter_map(|thread| summary_to_message(thread, accounts, title))
+                    .collect();
+                (rows, next_cursor)
+            }
+        };
+        let rows = rows
+            .into_iter()
+            .map(|message| shown_times(message, resolved.view, sends))
+            .collect();
+        Ok((rows, next_cursor))
+    }
+
+    /// The reader's conversation `id` as [`Self::listed_row`] finds it.
+    ///
+    /// Few refreshes look, and a row is large. Inline, the look and its row
+    /// made every page's read bigger, in its stack frames as in its future.
+    /// So both go in boxes of their own, made here and not in that read,
+    /// which holds only a pointer to them.
+    #[inline(never)]
+    fn open_row<'a>(
+        &'a self,
+        list: ListRead<'a>,
+        order: ListOrder,
+        next: MailCursor,
+        id: i32,
+    ) -> Pin<Box<dyn Future<Output = Result<Box<OpenRow>, String>> + Send + 'a>> {
+        Box::pin(async move {
+            let row = self.listed_row(list, order, next, id).await?;
+            Ok(Box::new(OpenRow { id, row }))
+        })
+    }
+
+    /// Row `id` as the list has it now, wherever in the list that is, or
+    /// None when the list no longer has it. `next` is where the list's rows
+    /// go on.
+    async fn listed_row(
+        &self,
+        list: ListRead<'_>,
+        order: ListOrder,
+        next: MailCursor,
+        id: i32,
+    ) -> Result<Option<MailMessage>, String> {
+        let relaxed = match next {
+            MailCursor::Search(cursor) => cursor.relaxed,
+            MailCursor::MessageSearch(cursor) => cursor.relaxed,
+            MailCursor::Thread(_) | MailCursor::Message(_) => {
+                // Mail that arrives in the conversation between the two
+                // reads moves it, so a look that misses it is made again from
+                // where it is by then. A few times at most, were it to keep
+                // moving.
+                let mut missed_at = None;
+                for _ in 0..3 {
+                    let time = self
+                        .core
+                        .row_time(list.grouping, i64::from(id))
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    // Gone, or still where the last look missed it.
+                    let Some(time) = time.filter(|time| missed_at != Some(*time)) else {
+                        break;
+                    };
+                    // A mailbox from that row on starts with it, if it has it.
+                    let start = cursor_before(list.grouping, time, i64::from(id), order);
+                    let (rows, _) = self.list_rows(list, Some(start), 1, order).await?;
+                    if let Some(row) = rows.into_iter().next().filter(|row| row.id == id) {
+                        return Ok(Some(row));
+                    }
+                    missed_at = Some(time);
+                }
+                return Ok(None);
+            }
+        };
+        // A search lists a row for as long as it matches.
+        let query = list.query.trim().to_owned();
+        let (account_id, account_ids) = match list.profile_accounts {
+            Some(accounts) => (None, Some(accounts.to_vec())),
+            None => (list.resolved.account_id, None),
+        };
+        let title = list.resolved.title.as_str();
+        let row = match list.grouping {
+            MailGrouping::Conversations => self
+                .core
+                .search_thread_row(query, account_id, account_ids, i64::from(id), relaxed)
+                .await
+                .map_err(|error| error.to_string())?
+                .and_then(|thread| summary_to_message(thread, list.accounts, title)),
+            MailGrouping::Messages => self
+                .core
+                .search_message_row(query, account_id, account_ids, i64::from(id), relaxed)
+                .await
+                .map_err(|error| error.to_string())?
+                .and_then(|message| message_summary_to_message(message, list.accounts, title)),
+        };
+        Ok(row.map(|message| shown_times(message, list.resolved.view, list.sends)))
+    }
+
+    /// One page of the mailbox or search as conversations.
+    async fn load_thread_rows(
+        &self,
+        resolved: &ScopeResolution,
+        profile_accounts: Option<&[i64]>,
+        query: &str,
+        cursor: Option<MailCursor>,
+        limit: i64,
+        order: ListOrder,
+    ) -> Result<(Vec<ThreadSummary>, Option<MailCursor>), String> {
+        Ok(if query.trim().is_empty() {
             let cursor = match cursor {
                 None => None,
                 Some(MailCursor::Thread(cursor)) => Some(cursor),
@@ -1187,7 +1406,7 @@ impl CoreMailSource {
             let page = flectar_mail_core::ThreadPageRequest {
                 cursor,
                 limit,
-                order: read_order,
+                order,
             };
             let page = match profile_accounts {
                 Some(accounts) => {
@@ -1246,29 +1465,6 @@ impl CoreMailSource {
             }
             .map_err(|error| error.to_string())?;
             (page.threads, page.next_cursor.map(MailCursor::Search))
-        };
-
-        let mut messages = threads
-            .into_iter()
-            .filter_map(|thread| summary_to_message(thread, accounts, resolved.title.as_str()))
-            .map(|message| shown_times(message, resolved.view, &sends))
-            .collect::<Vec<_>>();
-        if backward {
-            messages.reverse();
-        }
-
-        Ok(MailPage {
-            account_revision: self.account_revision(),
-            order,
-            start,
-            messages,
-            labels,
-            mailboxes,
-            next_cursor,
-            account_count,
-            unified_mailboxes: metadata
-                .map(|metadata| metadata.unified_mailboxes)
-                .unwrap_or_default(),
         })
     }
 
@@ -1478,6 +1674,18 @@ impl CoreMailSource {
             html_body,
             attachments,
         })
+    }
+
+    /// The files a message's file stands for: those inside a winmail.dat
+    /// (#257), else the file itself.
+    pub async fn files_inside(
+        &self,
+        attachment_id: i64,
+    ) -> Result<Vec<flectar_mail_core::models::AttachmentMeta>, String> {
+        self.core
+            .files_inside(attachment_id)
+            .await
+            .map_err(|error| error.to_string())
     }
 
     /// Where a message's file is kept here, downloading it first if needed.
@@ -3469,6 +3677,41 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    /// What an event made from a message starts with (#260): from the
+    /// message itself, or a conversation's newest one.
+    pub async fn event_from_message(
+        &self,
+        target: MailTarget,
+    ) -> Result<flectar_mail_core::models::EventFromMessage, String> {
+        let message_id = match target {
+            MailTarget::Message { id, .. } => id,
+            MailTarget::Thread(thread_id) => {
+                self.core
+                    .get_latest_thread_body(thread_id)
+                    .await
+                    .map_err(|error| error.to_string())?
+                    .id
+            }
+        };
+        self.core
+            .event_from_message(message_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// The message here that an event's `mid:` link names, looked for in the
+    /// event's account first.
+    pub async fn message_for_link(
+        &self,
+        link: String,
+        account_id: i64,
+    ) -> Result<Option<flectar_mail_core::models::LinkedMessage>, String> {
+        self.core
+            .message_for_link(&link, account_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     /// Answer an invitation, or with `occurrence` (a RECURRENCE-ID) one
     /// occurrence of it; the core tells its organizer.
     pub async fn rsvp_event(
@@ -4694,6 +4937,7 @@ fn summary_to_message(
             .is_some_and(|account| account.mail_protocol == MailProtocol::Gmail),
         first_attachment: thread.first_attachment,
         attachment_total: thread.attachment_total,
+        detached: false,
     })
 }
 
@@ -4825,6 +5069,7 @@ fn message_summary_to_message(
             .is_some_and(|account| account.mail_protocol == MailProtocol::Gmail),
         first_attachment: message.first_attachment,
         attachment_total: message.attachment_total,
+        detached: false,
     })
 }
 
@@ -4965,6 +5210,7 @@ fn detail_to_message(row: &MailMessage, message: &MessageDetail, body_loaded: bo
         account_uses_labels: row.account_uses_labels,
         first_attachment: row.first_attachment.clone(),
         attachment_total: row.attachment_total,
+        detached: false,
     }
 }
 
@@ -5755,6 +6001,7 @@ mod tests {
                 size: Some(2048),
                 is_inline: false,
                 in_body: false,
+                holds_files: false,
             }),
             attachment_total: 2,
         };
@@ -6414,6 +6661,100 @@ mod search_pagination_adapter_tests {
                 .collect::<Vec<_>>();
             assert_eq!(ids, (1..=27).rev().collect::<Vec<_>>());
         }
+    }
+
+    #[tokio::test]
+    async fn a_refresh_looks_for_the_open_conversation_past_its_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = source_with_27_threads(dir.path()).await;
+        let inbox = Scope::UNIFIED_INBOX;
+        let refresh = |query: &'static str, limit: i64, open: Option<i32>| {
+            let source = source.clone();
+            async move {
+                source
+                    .refresh_page(inbox, query, None, limit, open)
+                    .await
+                    .unwrap()
+            }
+        };
+
+        // Ten rows, 27 down to 18: a conversation among them needs no look.
+        let page = refresh("", 10, Some(20)).await;
+        assert_eq!(page.messages.len(), 10);
+        assert!(page.open_row.is_none());
+        // One further down is still in the list, as the row says.
+        let found = refresh("", 10, Some(5)).await.open_row.expect("looked");
+        assert_eq!(found.id, 5);
+        assert_eq!(found.row.map(|row| row.id), Some(5));
+        // One that is gone, or in another folder by now, is not.
+        let found = refresh("", 10, Some(404)).await.open_row.expect("looked");
+        assert_eq!((found.id, found.row.is_none()), (404, true));
+        source
+            .core
+            .db
+            .write(|conn| {
+                conn.execute(
+                    "INSERT INTO folders (id,account_id,path,role) VALUES (2,1,'Archive','archive')",
+                    [],
+                )?;
+                conn.execute("UPDATE messages SET folder_id = 2 WHERE id = 5", [])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let found = refresh("", 10, Some(5)).await.open_row.expect("looked");
+        assert_eq!((found.id, found.row.is_none()), (5, true));
+        // A list read to its end leaves nothing to look past, and a reader
+        // that shows nothing does not ask.
+        let page = refresh("", 50, Some(404)).await;
+        assert!(page.next_cursor.is_none() && page.open_row.is_none());
+        assert!(refresh("", 10, None).await.open_row.is_none());
+        assert!(refresh("needle", 10, None).await.open_row.is_none());
+
+        // A search looks among what it finds, which is mail of any folder,
+        // for as long as it finds the conversation.
+        let page = refresh("needle", 10, Some(20)).await;
+        assert!(page.next_cursor.is_some() && page.open_row.is_none());
+        let found = refresh("needle", 10, Some(5))
+            .await
+            .open_row
+            .expect("looked");
+        assert_eq!(found.row.map(|row| row.id), Some(5));
+        let found = refresh("needle", 10, Some(404))
+            .await
+            .open_row
+            .expect("looked");
+        assert_eq!((found.id, found.row.is_none()), (404, true));
+        source
+            .core
+            .db
+            .write(|conn| {
+                conn.execute("UPDATE messages SET subject = 'Other' WHERE id = 4", [])?;
+                flectar_mail_core::db::repo::search::index_message(conn, 4)?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let found = refresh("needle", 10, Some(4))
+            .await
+            .open_row
+            .expect("looked");
+        assert_eq!((found.id, found.row.is_none()), (4, true));
+
+        // A list of single messages looks for a message's row.
+        assert!(source.set_grouping(MailGrouping::Messages));
+        let found = refresh("", 10, Some(4)).await.open_row.expect("looked");
+        assert_eq!(found.row.map(|row| row.id), Some(4));
+        let found = refresh("needle", 10, Some(5))
+            .await
+            .open_row
+            .expect("looked");
+        assert_eq!(found.row.map(|row| row.id), Some(5));
+        let found = refresh("needle", 10, Some(4))
+            .await
+            .open_row
+            .expect("looked");
+        assert_eq!((found.id, found.row.is_none()), (4, true));
     }
 
     #[tokio::test]

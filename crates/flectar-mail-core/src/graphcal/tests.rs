@@ -80,6 +80,7 @@ async fn local_series(db: &Db) -> i64 {
             None,
             Some("Agenda"),
             None,
+            None,
             "me@test.dev",
             &[],
             start,

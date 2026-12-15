@@ -533,6 +533,7 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
             size: Some(1024),
             is_inline: false,
             in_body: false,
+            holds_files: false,
         },
         flectar_mail_core::models::AttachmentMeta {
             id: 43,
@@ -541,6 +542,7 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
             size: Some(512),
             is_inline: false,
             in_body: false,
+            holds_files: false,
         },
     ];
     render_current(&app, &state, runtime.handle()).unwrap();

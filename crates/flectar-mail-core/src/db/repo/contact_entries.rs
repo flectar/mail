@@ -849,7 +849,7 @@ pub fn migrate(conn: &Connection) -> Result<()> {
 }
 
 /// Rewrite the fields of each entry whose card reads differently now that
-/// cards are read another way (migrations 91 and 92). An editor saves the
+/// cards are read another way (migrations 94 and 95). An editor saves the
 /// fields it was shown, so a field that no longer matches its card would look
 /// edited and replace the card's value, and a stale UID would miss the card's
 /// duplicates and the server's copy of a kept contact. A card that no longer

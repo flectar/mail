@@ -482,6 +482,8 @@ impl JavaHelper {
             let text = JString::new(env, text.as_str())?;
 
             let input_type = match data.input_type {
+                // Read-only text takes no input, so its text menu offers no Cut or Paste.
+                _ if data.read_only => 0 as jint,
                 InputType::Text | InputType::Search => {
                     let hints = &data.input_method_hints;
                     let capitalization_flag = match hints.capitalization {
@@ -562,6 +564,9 @@ impl JavaHelper {
             let cur_y = cur_origin.y + cursor_height;
             let anchor_x = if anchor_visible { anchor_origin.x } else { -1 };
             let anchor_y = anchor_origin.y + 2 * cur_size.width as i32;
+            // Read-only text has no cursor, only the handles of a selection.
+            let show_cursor_handles =
+                show_cursor_handles && (!data.read_only || data.anchor_position.is_some());
 
             helper.set_imm_data(
                 env,

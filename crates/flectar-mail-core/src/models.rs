@@ -60,6 +60,9 @@ pub enum MailProtocol {
     /// only on this device. There is at most one such account, and it has no
     /// address, sign-in, or settings, so it never sends.
     Local,
+    /// Exchange Web Services, for the Exchange Servers organizations run
+    /// themselves (#809). Its mail doesn't sync yet.
+    Exchange,
 }
 
 impl MailProtocol {
@@ -70,6 +73,7 @@ impl MailProtocol {
             Self::Jmap => "jmap",
             Self::Pop3 => "pop3",
             Self::Local => "local",
+            Self::Exchange => "exchange",
         }
     }
 
@@ -80,6 +84,7 @@ impl MailProtocol {
             "jmap" => Some(Self::Jmap),
             "pop3" => Some(Self::Pop3),
             "local" => Some(Self::Local),
+            "exchange" => Some(Self::Exchange),
             _ => None,
         }
     }
@@ -90,7 +95,7 @@ impl MailProtocol {
     pub const fn has_multi_mailbox_messages(self) -> bool {
         match self {
             Self::Gmail | Self::Jmap => true,
-            Self::Imap | Self::Pop3 | Self::Local => false,
+            Self::Imap | Self::Pop3 | Self::Local | Self::Exchange => false,
         }
     }
 }
@@ -835,6 +840,7 @@ mod account_settings_tests {
             username: "sales@contoso.test".into(),
             jmap_url: String::new(),
             jmap_account_id: None,
+            ews_url: String::new(),
             incoming_host: "outlook.office365.com".into(),
             incoming_port: 993,
             smtp_host: "smtp.office365.com".into(),
@@ -1177,6 +1183,9 @@ pub struct AccountConfig {
     pub jmap_url: String,
     /// Selected JMAP Mail account id advertised by the Session resource.
     pub jmap_account_id: Option<String>,
+    /// The address of an Exchange account's web services, empty for other
+    /// protocols.
+    pub ews_url: String,
     /// Incoming mail server (IMAP). Unused by API protocols.
     pub incoming_host: String,
     pub incoming_port: u16,
@@ -1270,7 +1279,8 @@ impl AccountConfig {
         match self.mail_protocol {
             MailProtocol::Imap | MailProtocol::Pop3 => !self.smtp_host.is_empty(),
             MailProtocol::Gmail | MailProtocol::Jmap => true,
-            MailProtocol::Local => false,
+            // Exchange accounts don't send yet (#809).
+            MailProtocol::Local | MailProtocol::Exchange => false,
         }
     }
 
@@ -1301,6 +1311,8 @@ pub struct PortableAccountConfig {
     pub username: String,
     #[serde(default)]
     pub jmap_url: String,
+    #[serde(default)]
+    pub ews_url: String,
     pub incoming_host: String,
     pub incoming_port: u16,
     pub smtp_host: String,
@@ -1319,6 +1331,7 @@ impl From<&AccountConfig> for PortableAccountConfig {
             mail_protocol: config.mail_protocol,
             username: config.username.clone(),
             jmap_url: config.jmap_url.clone(),
+            ews_url: config.ews_url.clone(),
             incoming_host: config.incoming_host.clone(),
             incoming_port: config.incoming_port,
             smtp_host: config.smtp_host.clone(),
@@ -2000,6 +2013,9 @@ pub struct AttachmentMeta {
     /// exactly; until the body is here, the part's headers do
     /// ([`crate::mime::is_file_part`]).
     pub in_body: bool,
+    /// A winmail.dat not read yet (#257): once it's downloaded, the files
+    /// inside it show in its place ([`crate::Core::get_attachment`]).
+    pub holds_files: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -2649,6 +2665,9 @@ pub struct AddPasswordAccountArgs {
     pub mail_protocol: MailProtocol,
     #[serde(default)]
     pub jmap_url: String,
+    /// The address of an Exchange account's web services.
+    #[serde(default)]
+    pub ews_url: String,
     pub incoming_host: String,
     pub incoming_port: u16,
     /// Empty, with port 0, for an account that only receives mail.
@@ -4782,6 +4801,43 @@ pub struct CreateEventArgs {
     /// else by mail (ICS METHOD:REQUEST).
     #[serde(default)]
     pub attendees: Vec<Address>,
+    /// A link the event keeps (RFC 5545 URL): a web address, or the `mid:`
+    /// address of the message it was made from (see [`crate::mid_url`]).
+    #[serde(default)]
+    pub url: Option<String>,
+}
+
+/// What an event made from a message starts with (#260), for the user to
+/// change before saving it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventFromMessage {
+    /// The message's account, whose calendar the event goes to first.
+    pub account_id: i64,
+    /// Its subject without reply and forward markers or tags.
+    pub title: String,
+    /// Its sender and recipients to invite, without the user's own
+    /// addresses. Never its Bcc, and nobody for mail a mailing list or a
+    /// program sent, which goes to many or comes from no one to invite.
+    pub people: Vec<Address>,
+    /// What its sender wrote, without quotes and the signature, cut short
+    /// at a line once it's long.
+    pub notes: String,
+    /// When it was sent, in ms since the epoch: the day words in it such as
+    /// "tomorrow" count from.
+    pub sent_at: i64,
+    /// Its `mid:` address (RFC 2392), which the event keeps to lead back to
+    /// it. None for a message without a Message-ID.
+    pub link: Option<String>,
+}
+
+/// The stored message a `mid:` link names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkedMessage {
+    pub account_id: i64,
+    pub thread_id: i64,
+    pub message_id: i64,
 }
 
 /// What a message's calendar does with its event.
@@ -5022,6 +5078,7 @@ mod tests {
             MailProtocol::Jmap,
             MailProtocol::Pop3,
             MailProtocol::Local,
+            MailProtocol::Exchange,
         ] {
             assert_eq!(MailProtocol::parse(protocol.as_str()), Some(protocol));
         }

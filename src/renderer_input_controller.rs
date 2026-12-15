@@ -182,6 +182,16 @@ pub(super) fn register_renderer_input_callbacks(
             .unwrap_or_default()
             .into()
     });
+    let reader = host.host();
+    host.email().on_show_magnifier(move |x, y| {
+        if let Some(host) = reader.upgrade() {
+            let scale = host.window().scale_factor();
+            crate::platform::show_magnifier(x * scale, y * scale);
+        }
+    });
+    host.email().on_dismiss_magnifier(|| {
+        crate::platform::dismiss_magnifier();
+    });
 
     let reader = host.host();
     let r = renderer.clone();
