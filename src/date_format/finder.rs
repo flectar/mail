@@ -100,12 +100,21 @@ struct Phrases {
     /// Weekday forms the catalog lacks, Monday first: the accusative of
     /// Russian "в среду", from its CLDR next-weekday phrases.
     weekday_forms: [&'static str; 7],
+    /// Month forms the catalog lacks, January first: the genitive of Czech
+    /// "22. prosince", from CLDR's format months.
+    month_forms: [&'static str; 12],
+    /// Words that begin or abbreviate a month's name but more often mean
+    /// something else after a number: Czech "pro" (for) in "2 pro vás".
+    not_months: &'static [&'static str],
     /// Whether abbreviated weekdays stand alone ("周一"), not only beside a
     /// date.
     short_weekdays_alone: bool,
     /// Whether hours and minutes may be joined by a dot, as the `Hm`
     /// pattern "HH.mm" does.
     dotted_times: bool,
+    /// Whether a numeric date may space its parts after the dots, as the
+    /// medium date pattern "d. M. y" does.
+    spaced_dates: bool,
     /// Words between a date's parts in the long and full date patterns:
     /// "d 'de' MMMM 'de' y", Danish "EEEE 'den' d. MMMM y".
     date_words: &'static [&'static str],
@@ -117,6 +126,7 @@ struct Phrases {
 }
 
 const NO_WEEKDAYS: [&str; 7] = [""; 7];
+const NO_MONTHS: [&str; 12] = [""; 12];
 
 const ENGLISH: Phrases = Phrases {
     days: ["today", "tomorrow", ""],
@@ -153,15 +163,90 @@ const ENGLISH: Phrases = Phrases {
     at: &["at"],
     to: &["to", "till", "until", "through", "thru"],
     weekday_forms: NO_WEEKDAYS,
+    month_forms: NO_MONTHS,
+    not_months: &[],
     short_weekdays_alone: false,
     dotted_times: false,
+    spaced_dates: false,
     date_words: &[],
     not_days_after: &[],
     capital_nouns: false,
 };
 
 /// The other UI languages, by their `ui_language` code.
-const LANGUAGES: [(&str, Phrases); 11] = [
+const LANGUAGES: [(&str, Phrases); 12] = [
+    (
+        "cs",
+        Phrases {
+            days: ["dnes", "zítra", "pozítří"],
+            next_week: "příští týden",
+            this_weekday: [
+                "toto pondělí",
+                "toto úterý",
+                "tuto středu",
+                "tento čtvrtek",
+                "tento pátek",
+                "tuto sobotu",
+                "tuto neděli",
+            ],
+            next_weekday: [
+                "příští pondělí",
+                "příští úterý",
+                "příští středu",
+                "příští čtvrtek",
+                "příští pátek",
+                "příští sobotu",
+                "příští neděli",
+            ],
+            noon: "poledne",
+            midnight: "půlnoc",
+            periods: &[
+                ("ráno", 4, 9),
+                ("dopoledne", 9, 12),
+                ("odpoledne", 12, 18),
+                ("večer", 18, 22),
+                ("v noci", 22, 4),
+            ],
+            periods_first: false,
+            hour_words: &[],
+            // "5 hodin" is also five hours.
+            loose_hour_words: &["hodin", "hodiny", "hodinu", "hod", "h"],
+            at: &["v", "ve"],
+            to: &["do"],
+            weekday_forms: [
+                "pondělí",
+                "úterý",
+                "středu",
+                "čtvrtek",
+                "pátek",
+                "sobotu",
+                "neděli",
+            ],
+            month_forms: [
+                "ledna",
+                "února",
+                "března",
+                "dubna",
+                "května",
+                "června",
+                "července",
+                "srpna",
+                "září",
+                "října",
+                "listopadu",
+                "prosince",
+            ],
+            // "pro" (for) abbreviates December, "led" (ice) January, and
+            // "list" (a sheet) begins "listopad".
+            not_months: &["led", "list", "pro"],
+            short_weekdays_alone: false,
+            dotted_times: false,
+            spaced_dates: true,
+            date_words: &[],
+            not_days_after: &[],
+            capital_nouns: false,
+        },
+    ),
     (
         "da",
         Phrases {
@@ -185,8 +270,11 @@ const LANGUAGES: [(&str, Phrases); 11] = [
             at: &["kl", "klokken"],
             to: &["til"],
             weekday_forms: NO_WEEKDAYS,
+            month_forms: NO_MONTHS,
+            not_months: &[],
             short_weekdays_alone: false,
             dotted_times: true,
+            spaced_dates: false,
             date_words: &["den"],
             not_days_after: &[],
             capital_nouns: false,
@@ -231,8 +319,11 @@ const LANGUAGES: [(&str, Phrases); 11] = [
             at: &["um"],
             to: &["bis"],
             weekday_forms: NO_WEEKDAYS,
+            month_forms: NO_MONTHS,
+            not_months: &[],
             short_weekdays_alone: false,
             dotted_times: false,
+            spaced_dates: false,
             date_words: &[],
             not_days_after: &[(
                 "morgen",
@@ -281,8 +372,11 @@ const LANGUAGES: [(&str, Phrases); 11] = [
             at: &["a las", "a la"],
             to: &["a", "hasta"],
             weekday_forms: NO_WEEKDAYS,
+            month_forms: NO_MONTHS,
+            not_months: &[],
             short_weekdays_alone: false,
             dotted_times: false,
+            spaced_dates: false,
             date_words: &["de"],
             not_days_after: &[("mañana", &["la", "esta", "una", "cada", "toda", "media"])],
             capital_nouns: false,
@@ -325,8 +419,11 @@ const LANGUAGES: [(&str, Phrases); 11] = [
             at: &["à"],
             to: &["à"],
             weekday_forms: NO_WEEKDAYS,
+            month_forms: NO_MONTHS,
+            not_months: &[],
             short_weekdays_alone: false,
             dotted_times: false,
+            spaced_dates: false,
             date_words: &[],
             not_days_after: &[],
             capital_nouns: false,
@@ -369,8 +466,11 @@ const LANGUAGES: [(&str, Phrases); 11] = [
             at: &["alle", "ore"],
             to: &["alle", "a"],
             weekday_forms: NO_WEEKDAYS,
+            month_forms: NO_MONTHS,
+            not_months: &[],
             short_weekdays_alone: false,
             dotted_times: false,
+            spaced_dates: false,
             date_words: &[],
             not_days_after: &[],
             capital_nouns: false,
@@ -414,8 +514,11 @@ const LANGUAGES: [(&str, Phrases); 11] = [
             at: &[],
             to: &["から"],
             weekday_forms: NO_WEEKDAYS,
+            month_forms: NO_MONTHS,
+            not_months: &[],
             short_weekdays_alone: false,
             dotted_times: false,
+            spaced_dates: false,
             date_words: &[],
             not_days_after: &[],
             capital_nouns: false,
@@ -459,8 +562,11 @@ const LANGUAGES: [(&str, Phrases); 11] = [
             at: &["om"],
             to: &["tot"],
             weekday_forms: NO_WEEKDAYS,
+            month_forms: NO_MONTHS,
+            not_months: &[],
             short_weekdays_alone: false,
             dotted_times: false,
+            spaced_dates: false,
             date_words: &[],
             not_days_after: &[("morgen", &["goede", "goeie", "deze", "elke", "de", "een"])],
             capital_nouns: false,
@@ -504,8 +610,11 @@ const LANGUAGES: [(&str, Phrases); 11] = [
             at: &["às"],
             to: &["às", "até", "a"],
             weekday_forms: NO_WEEKDAYS,
+            month_forms: NO_MONTHS,
+            not_months: &[],
             short_weekdays_alone: false,
             dotted_times: false,
+            spaced_dates: false,
             date_words: &["de"],
             not_days_after: &[],
             capital_nouns: false,
@@ -556,8 +665,11 @@ const LANGUAGES: [(&str, Phrases); 11] = [
                 "субботу",
                 "воскресенье",
             ],
+            month_forms: NO_MONTHS,
+            not_months: &[],
             short_weekdays_alone: false,
             dotted_times: false,
+            spaced_dates: false,
             date_words: &["г"],
             not_days_after: &[],
             capital_nouns: false,
@@ -602,8 +714,11 @@ const LANGUAGES: [(&str, Phrases); 11] = [
             at: &["saat"],
             to: &[],
             weekday_forms: NO_WEEKDAYS,
+            month_forms: NO_MONTHS,
+            not_months: &[],
             short_weekdays_alone: false,
             dotted_times: false,
+            spaced_dates: false,
             date_words: &[],
             not_days_after: &[],
             capital_nouns: false,
@@ -649,8 +764,11 @@ const LANGUAGES: [(&str, Phrases); 11] = [
             at: &[],
             to: &["到", "至"],
             weekday_forms: NO_WEEKDAYS,
+            month_forms: NO_MONTHS,
+            not_months: &[],
             short_weekdays_alone: true,
             dotted_times: false,
+            spaced_dates: false,
             date_words: &[],
             not_days_after: &[],
             capital_nouns: false,
@@ -905,6 +1023,8 @@ struct Lexicon {
     /// Month names of one word, with the month and whether the language
     /// may write the month before the day.
     months: Vec<(String, u32, bool)>,
+    /// Words that begin a month's name but don't name it, as Czech "pro".
+    not_months: Vec<String>,
     /// Whether "may" names a month only with its capital, as in English,
     /// where it is also a verb.
     capital_may: bool,
@@ -940,6 +1060,7 @@ struct Lexicon {
     /// The order of numeric dates, day before month for the dotted ones.
     order: [DatePart; 3],
     dotted_times: bool,
+    spaced_dates: bool,
     /// Whether the reader's clock has 12 hours, as in the US, where "3:30"
     /// alone is in the afternoon.
     twelve_hour: bool,
@@ -975,6 +1096,7 @@ impl Lexicon {
         };
         let mut lexicon = Self {
             months: Vec::new(),
+            not_months: Vec::new(),
             capital_may: true,
             weekdays: Vec::new(),
             short_weekdays: Vec::new(),
@@ -995,6 +1117,7 @@ impl Lexicon {
             to: Vec::new(),
             order: formats.numeric_order(),
             dotted_times: false,
+            spaced_dates: false,
             twelve_hour: formats.hour_cycle == super::HourCycle::Twelve,
             first_weekday: formats.first_weekday,
         };
@@ -1014,7 +1137,8 @@ impl Lexicon {
                 &formats.standalone_months,
             ]
             .into_iter()
-            .flat_map(|names| names.iter().zip(1..))
+            .flat_map(|names| names.iter().map(String::as_str).zip(1..))
+            .chain(phrases.month_forms.into_iter().zip(1..))
             {
                 if let Some(Phrase(words)) = Phrase::new(name)
                     && let [word] = words.as_slice()
@@ -1026,6 +1150,9 @@ impl Lexicon {
                     lexicon.months.push((word.clone(), month, month_first));
                 }
             }
+            lexicon
+                .not_months
+                .extend(phrases.not_months.iter().map(|word| (*word).to_owned()));
             for (names, short) in [
                 (&formats.weekdays, false),
                 (&formats.abbreviated_weekdays, true),
@@ -1124,6 +1251,7 @@ impl Lexicon {
                 }
             }
             lexicon.dotted_times |= phrases.dotted_times;
+            lexicon.spaced_dates |= phrases.spaced_dates;
             for (day, earlier) in phrases.not_days_after {
                 lexicon.not_days_after.extend(
                     earlier
@@ -1309,15 +1437,25 @@ impl Lexicon {
         })
     }
 
-    /// "2026-10-22", "22.10.2026", "10/22/26", and a day and month alone,
-    /// "10/22" or German "22.10.", which needs a time or a weekday.
+    /// "2026-10-22", "22.10.2026", "10/22/26", Czech "22. 10. 2026", and a
+    /// day and month alone, "10/22" or German "22.10.", which needs a time
+    /// or a weekday.
     fn numeric_date(&self, tokens: &[Token], at: usize, today: NaiveDate) -> Option<DateFound> {
         let first = tokens.get(at)?.number()?;
         let separator = match joined(tokens, at + 1)?.kind {
             Kind::Mark(mark @ ('-' | '/' | '.')) => mark,
             _ => return None,
         };
-        let second = joined(tokens, at + 2)?.number()?;
+        // A part after its separator, or after a space too where the
+        // language spaces dotted dates.
+        let spaced = separator == '.' && self.spaced_dates;
+        let part = |index: usize| {
+            tokens
+                .get(index)
+                .filter(|token| !token.spaced || (spaced && token.line == tokens[at].line))
+                .and_then(Token::number)
+        };
+        let second = part(at + 2)?;
         // Not inside a longer run of numbers, as versions and addresses are.
         let continues = |index: usize| {
             joined(tokens, index).is_some_and(|token| token.is_mark(separator))
@@ -1330,7 +1468,9 @@ impl Lexicon {
         {
             return None;
         }
-        let third = continues(at + 3).then(|| tokens[at + 4].number()).flatten();
+        let third = joined(tokens, at + 3)
+            .filter(|token| token.is_mark(separator))
+            .and_then(|_| part(at + 4));
         if let Some(third) = third {
             if continues(at + 5) {
                 return None;
@@ -1493,7 +1633,9 @@ impl Lexicon {
     /// language that writes the month before the day counts.
     fn month(&self, token: &Token, month_first: bool) -> Option<u32> {
         let word = token.word()?;
-        if word == "may" && self.capital_may && !token.capital {
+        if (word == "may" && self.capital_may && !token.capital)
+            || self.not_months.iter().any(|not| not == word)
+        {
             return None;
         }
         let names = || {
@@ -1997,6 +2139,16 @@ impl Lexicon {
             return true;
         }
         match &token.kind {
+            // The dot of an ordinal, as in Czech "v 5. třídě" (in the fifth
+            // grade), ends no sentence.
+            Kind::Mark('.')
+                if !token.spaced
+                    && tokens.get(at + 1).is_some_and(|next| {
+                        next.line == token.line && next.word().is_some() && !next.capital
+                    }) =>
+            {
+                false
+            }
             Kind::Mark(mark) => matches!(mark, ',' | '.' | ';' | '!' | '?' | ')' | '-' | '~'),
             Kind::Number(_) => false,
             Kind::Word(word) => {
@@ -2584,6 +2736,42 @@ mod tests {
         ],
     };
 
+    const CZECH: Cldr = Cldr {
+        // The months on their own, as the catalog has them in dates too.
+        months: [
+            "leden",
+            "únor",
+            "březen",
+            "duben",
+            "květen",
+            "červen",
+            "červenec",
+            "srpen",
+            "září",
+            "říjen",
+            "listopad",
+            "prosinec",
+        ],
+        abbreviated_months: [
+            "led", "úno", "bře", "dub", "kvě", "čvn", "čvc", "srp", "zář", "říj", "lis", "pro",
+        ],
+        weekdays: [
+            "pondělí",
+            "úterý",
+            "středa",
+            "čtvrtek",
+            "pátek",
+            "sobota",
+            "neděle",
+        ],
+        abbreviated_weekdays: ["po", "út", "st", "čt", "pá", "so", "ne"],
+        day_periods: ("dop.", "odp."),
+        patterns: &[
+            (PatternKey::Date, "d MMM y"),
+            (PatternKey::ShortDate, "d MMM y"),
+        ],
+    };
+
     fn day(year: i32, month: u32, day: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(year, month, day).unwrap()
     }
@@ -3033,6 +3221,51 @@ mod tests {
             read(&english, "tr", "yarın saat 15:00"),
             time(at(2026, 12, 11, 15, 0), None)
         );
+    }
+
+    #[test]
+    fn czech_mail() {
+        let czech = DateFormats::from_vocabulary(&CZECH, HourCycle::TwentyFour);
+        for (text, expected) in [
+            (
+                "Schůzka zítra ve 14:30",
+                time(at(2026, 12, 11, 14, 30), None),
+            ),
+            (
+                "Sejdeme se v pondělí 14. 12. v 10 hodin",
+                time(at(2026, 12, 14, 10, 0), None),
+            ),
+            (
+                "Termín: 22. prosince 2026 od 9:00 do 11:30",
+                time(at(2026, 12, 22, 9, 0), Some(at(2026, 12, 22, 11, 30))),
+            ),
+            ("dne 17. 12. 2026", on(day(2026, 12, 17))),
+            (
+                "příští středu ve 3 odpoledne",
+                time(at(2026, 12, 16, 15, 0), None),
+            ),
+            ("tento pátek v poledne", time(at(2026, 12, 11, 12, 0), None)),
+            ("v pátek příští týden", on(day(2026, 12, 18))),
+            ("ve středu", on(day(2026, 12, 16))),
+            ("pozítří", on(day(2026, 12, 12))),
+            (
+                "Konference 1.–3. března",
+                days(day(2027, 3, 1), day(2027, 3, 3)),
+            ),
+            // "pro" (for) and "Pro" aren't December.
+            ("Mám 20 pro vás", None),
+            ("Nový iPhone 15 Pro", None),
+            // An ordinal and two hours aren't times.
+            ("v 5. třídě", None),
+            ("trvá 2 hodiny", None),
+            // English mail still reads.
+            (
+                "Lunch tomorrow at 1pm?",
+                time(at(2026, 12, 11, 13, 0), None),
+            ),
+        ] {
+            assert_eq!(read(&czech, "cs", text), expected, "{text:?}");
+        }
     }
 
     #[test]
