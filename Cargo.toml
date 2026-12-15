@@ -130,7 +130,9 @@ flectar-spell = { path = "crates/flectar-spell" }
 # both rendering stacks agree on the native ABI.
 fontique_0_12 = { package = "fontique", version = "=0.12.0", features = ["fontconfig-dlopen"] }
 chrono.workspace = true
-cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash"] }
+# The composer finds fonts in the folders Fontconfig lists, as Slint and Blitz do. In the
+# Flatpak those include the host's, which it shares as /run/host/fonts and the like.
+cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash", "fontconfig"] }
 # The script type of cosmic-text's font fallback lists (src/han_fallback.rs).
 unicode-script = "0.5"
 image = { version = "0.25", default-features = false, features = ["gif", "ico", "jpeg", "png", "webp"] }

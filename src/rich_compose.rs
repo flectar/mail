@@ -445,48 +445,130 @@ impl TextSize {
 }
 
 /// The font families the composer offers: none, which leaves each reader their own font as
-/// plain text does, or a serif or monospace one, sent with the font lists Thunderbird uses.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// plain text does; a serif or monospace one, sent with the font lists Thunderbird uses; or a
+/// font installed on the device, by name.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) enum FontFamily {
     #[default]
     Default,
     Serif,
     Monospace,
+    /// A font by its family name, one `FontFamily::named` accepts. It's sent with a generic
+    /// family after it, for readers who don't have it.
+    Named(Arc<str>),
 }
 
-impl FontFamily {
-    pub(crate) const ALL: [Self; 3] = [Self::Default, Self::Serif, Self::Monospace];
+/// The longest font name the composer takes. Installed families' names are far shorter.
+const MAX_FONT_NAME_CHARS: usize = 100;
 
-    pub(crate) fn name(self) -> &'static str {
+/// CSS's generic families and keywords, which aren't the names of fonts, and the composer's
+/// own `default`.
+const RESERVED_FONT_NAMES: [&str; 19] = [
+    "default",
+    "serif",
+    "sans-serif",
+    "monospace",
+    "cursive",
+    "fantasy",
+    "system-ui",
+    "ui-serif",
+    "ui-sans-serif",
+    "ui-monospace",
+    "ui-rounded",
+    "math",
+    "emoji",
+    "fangsong",
+    "inherit",
+    "initial",
+    "unset",
+    "revert",
+    "revert-layer",
+];
+
+impl FontFamily {
+    /// What settings and the toolbar call it: `default`, `serif`, `monospace`, or a font's
+    /// own name.
+    pub(crate) fn name(&self) -> &str {
         match self {
             Self::Default => "default",
             Self::Serif => "serif",
             Self::Monospace => "monospace",
+            Self::Named(name) => name,
         }
     }
 
     pub(crate) fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|family| family.name() == name)
+        match name {
+            "default" => Some(Self::Default),
+            "serif" => Some(Self::Serif),
+            "monospace" => Some(Self::Monospace),
+            _ => Self::named(name),
+        }
     }
 
-    fn css(self) -> Option<&'static str> {
+    /// The font with the family name `name`, or `None` for a name the composer can't write
+    /// into a style attribute as it is: empty, padded with spaces, over 100 characters, a CSS
+    /// keyword, or with control characters or any of `"&'\,;<>{}`.
+    pub(crate) fn named(name: &str) -> Option<Self> {
+        let usable = !name.is_empty()
+            && name.trim() == name
+            && name.chars().count() <= MAX_FONT_NAME_CHARS
+            && !name.chars().any(|character| {
+                character.is_control()
+                    || matches!(
+                        character,
+                        '"' | '&' | '\'' | '\\' | ',' | ';' | '<' | '>' | '{' | '}'
+                    )
+            })
+            && !RESERVED_FONT_NAMES
+                .iter()
+                .any(|reserved| reserved.eq_ignore_ascii_case(name));
+        usable.then(|| Self::Named(name.into()))
+    }
+
+    /// The generic family a named font is sent with, for readers without it: monospace or
+    /// serif when its name says so, as pasted fonts are sorted, or else sans-serif.
+    fn fallback(name: &str) -> &'static str {
+        match crate::compose_paste::classify_family(name) {
+            Self::Monospace => "monospace",
+            Self::Serif => "serif",
+            _ => "sans-serif",
+        }
+    }
+
+    fn css(&self) -> Option<Cow<'static, str>> {
         match self {
             Self::Default => None,
-            Self::Serif => Some("Times New Roman, Times, serif"),
-            Self::Monospace => Some("Courier New, Courier, monospace"),
+            Self::Serif => Some(Cow::Borrowed("Times New Roman, Times, serif")),
+            Self::Monospace => Some(Cow::Borrowed("Courier New, Courier, monospace")),
+            Self::Named(name) => Some(Cow::Owned(format!("'{name}', {}", Self::fallback(name)))),
         }
     }
 
     fn from_css(value: &str) -> Option<Self> {
         // A saved signature comes back as its cleaner writes CSS, with spaces around commas.
-        let value = value
-            .split(',')
-            .map(str::trim)
-            .collect::<Vec<_>>()
-            .join(", ");
-        [Self::Serif, Self::Monospace]
+        let parts = value.split(',').map(str::trim).collect::<Vec<_>>();
+        let value = parts.join(", ");
+        if let Some(family) = [Self::Serif, Self::Monospace]
             .into_iter()
-            .find(|family| family.css() == Some(value.as_str()))
+            .find(|family| family.css().as_deref() == Some(value.as_str()))
+        {
+            return Some(family);
+        }
+        // A named font and its generic family. A cleaner may write the name in double
+        // quotes, or in none. Any family the composer sends one with will do, so a font
+        // stays when how names are sorted changes.
+        let [name, generic] = parts[..] else {
+            return None;
+        };
+        let name = ["'", "\""]
+            .into_iter()
+            .find_map(|quote| name.strip_prefix(quote)?.strip_suffix(quote))
+            .unwrap_or(name);
+        if !["sans-serif", "serif", "monospace"].contains(&generic) {
+            return None;
+        }
+        Self::named(name)
     }
 }
 
@@ -621,7 +703,7 @@ pub(crate) struct ComposeMemoryUsage {
     pub(crate) total_bytes: usize,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ActiveMarks {
     pub bold: bool,
     pub italic: bool,
@@ -1201,7 +1283,7 @@ impl RichComposeDocument {
                         .into_iter()
                         .map(|mut run| {
                             if run.style.family == FontFamily::Default {
-                                run.style.family = self.base.family;
+                                run.style.family = self.base.family.clone();
                             }
                             if run.style.size == TextSize::Normal {
                                 run.style.size = self.base.size;
@@ -1529,7 +1611,7 @@ impl RichComposeDocument {
             }
             Some(("family", value)) => {
                 if let Some(family) = FontFamily::from_name(value) {
-                    self.set_text_style(start, end, |style| style.family = family);
+                    self.set_text_style(start, end, |style| style.family = family.clone());
                 }
             }
             Some(("align", value)) => {
@@ -1676,7 +1758,7 @@ impl RichComposeDocument {
             .reduce(|common, value| common & value)
             .unwrap_or_default();
         /// The value every selected character shares, if they share one.
-        fn shared<T: PartialEq + Copy>(
+        fn shared<T: PartialEq>(
             styles: &[&CharacterStyle],
             value: impl Fn(&CharacterStyle) -> T,
         ) -> Option<T> {
@@ -1696,7 +1778,7 @@ impl RichComposeDocument {
             color: shared(&selected, |style| style.color),
             highlight: shared(&selected, |style| style.highlight),
             size: shared(&selected, |style| style.size),
-            family: shared(&selected, |style| style.family),
+            family: shared(&selected, |style| style.family.clone()),
             align: if start == end && line_start == self.text.len() {
                 self.typing_style.align
             } else {
@@ -2933,7 +3015,7 @@ fn run_css(style: &CharacterStyle) -> Option<String> {
         declare("font-size", size);
     }
     if let Some(family) = style.family.css() {
-        declare("font-family", family);
+        declare("font-family", &family);
     }
     (!css.is_empty()).then_some(css)
 }
@@ -3223,7 +3305,7 @@ struct HtmlImport {
 }
 
 /// The color, highlight, size and font a span gives the text in it.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct SpanStyle {
     color: Option<Rgb>,
     highlight: Option<Rgb>,
@@ -3290,7 +3372,7 @@ impl HtmlImport {
                 .and_then(|span| span.size)
                 .unwrap_or_default(),
             family: span(|span| span.family.is_some())
-                .and_then(|span| span.family)
+                .and_then(|span| span.family.clone())
                 .unwrap_or_default(),
             align: Alignment::default(),
             embed: None,
@@ -5405,6 +5487,82 @@ mod tests {
     }
 
     #[test]
+    fn installed_fonts_go_out_by_name_with_a_generic_family_and_reopen() {
+        let text = "Comic code book";
+        let mut document = RichComposeDocument::default();
+        document.load(text, 0, 0);
+        document.format("family:Comic Sans MS", text, 0, 5);
+        document.format("family:Fira Code", text, 6, 10);
+        document.format("family:Georgia", text, 11, 15);
+        let html = document.body_html().unwrap();
+        assert_eq!(
+            html,
+            "<div><span style=\"font-family:'Comic Sans MS', sans-serif\">Comic</span> \
+             <span style=\"font-family:'Fira Code', monospace\">code</span> \
+             <span style=\"font-family:'Georgia', serif\">book</span></div>"
+        );
+        assert_eq!(
+            document.style_at(0).unwrap().family,
+            FontFamily::Named("Comic Sans MS".into())
+        );
+        let reopened = reopened(&document);
+        assert_eq!(reopened.styles, document.styles);
+        assert_eq!(reopened.body_html().unwrap(), html);
+    }
+
+    #[test]
+    fn font_names_the_composer_cannot_write_are_not_fonts() {
+        assert_eq!(FontFamily::from_name("serif"), Some(FontFamily::Serif));
+        assert_eq!(
+            FontFamily::from_name("Noto Sans CJK JP"),
+            Some(FontFamily::Named("Noto Sans CJK JP".into()))
+        );
+        for name in [
+            "",
+            " Arial",
+            "Arial ",
+            "Sans-Serif",
+            "inherit",
+            "Default",
+            "Arial, Helvetica",
+            "Bob's Font",
+            "Q&A",
+            "Quoted \"Font\"",
+            "Back\\slash",
+            "Semi;colon",
+            "<b>",
+            "Tab\tFont",
+            &"x".repeat(101),
+        ] {
+            assert_eq!(FontFamily::from_name(name), None, "{name:?}");
+        }
+        // An unknown name leaves the text as it is.
+        let mut document = RichComposeDocument::default();
+        document.load("Hi", 0, 0);
+        document.format("family:Arial, Helvetica", "Hi", 0, 2);
+        assert_eq!(document.style_at(0).unwrap().family, FontFamily::Default);
+    }
+
+    #[test]
+    fn a_named_font_reopens_with_a_generic_family_the_composer_sends() {
+        let comic = Some(FontFamily::Named("Comic Sans MS".into()));
+        for (css, family) in [
+            ("'Comic Sans MS', sans-serif", comic.clone()),
+            ("\"Comic Sans MS\" , sans-serif", comic.clone()),
+            ("Comic Sans MS,sans-serif", comic.clone()),
+            // As sent before its name was sorted otherwise.
+            ("'Comic Sans MS', serif", comic),
+            ("Comic Sans MS", None),
+            ("'Comic Sans MS', cursive", None),
+            ("'Comic Sans MS', Arial, sans-serif", None),
+            ("'Comic Sans MS\", sans-serif", None),
+            ("'sans-serif', sans-serif", None),
+        ] {
+            assert_eq!(FontFamily::from_css(css), family, "{css}");
+        }
+    }
+
+    #[test]
     fn a_paragraph_keeps_its_alignment_through_typing_and_reopening() {
         let mut document = RichComposeDocument::default();
         document.load("Title", 5, 5);
@@ -6150,7 +6308,7 @@ mod tests {
         reopened.format("clear", "Hello", 0, 5);
         let style = reopened.style_at(0).unwrap();
         assert_eq!(
-            (style.family, style.size, style.marks),
+            (style.family.clone(), style.size, style.marks),
             (FontFamily::Serif, TextSize::Large, 0)
         );
     }
@@ -6318,7 +6476,7 @@ mod tests {
         let name = message.text().find("Zoë").unwrap();
         let style = message.style_at(name).unwrap();
         assert_eq!(
-            (style.family, style.size, style.color),
+            (style.family.clone(), style.size, style.color),
             (FontFamily::Serif, TextSize::Large, Some(0x0b5394))
         );
     }
@@ -6726,5 +6884,20 @@ mod tests {
         let mut reopened = RichComposeDocument::default();
         reopened.load_signature_html(&saved);
         assert_eq!(reopened.style_at(0).unwrap().family, FontFamily::Serif);
+
+        // So does an installed font, by name.
+        written.format(
+            "family:Comic Sans MS",
+            "Zoë Ortiz\n",
+            0,
+            "Zoë Ortiz".len() as i32,
+        );
+        let saved = flectar_mail_core::signatures::sanitize_html(&written.body_html().unwrap());
+        assert!(import_body_html(&saved).is_some(), "{saved}");
+        reopened.load_signature_html(&saved);
+        assert_eq!(
+            reopened.style_at(0).unwrap().family,
+            FontFamily::Named("Comic Sans MS".into())
+        );
     }
 }

@@ -1804,16 +1804,27 @@ mod warm_start_tests {
 
     #[test]
     fn benchmark_warm_cache_fixture_matches_the_current_format() {
-        let snapshot: WarmStartSnapshot = serde_json::from_str(include_str!(
-            "../resources/benchmarks/warm-cache/warm-start-mailbox-v8.json"
-        ))
-        .unwrap();
+        // CI's startup benchmark copies this folder into the cache directory
+        // of every run, so the file has to carry the name startup reads.
+        let fixture = Paths::new(
+            PathBuf::new(),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/benchmarks/warm-cache"),
+        )
+        .warm_start_file();
+        let snapshot: WarmStartSnapshot =
+            serde_json::from_slice(&std::fs::read(fixture).unwrap()).unwrap();
 
         assert!(snapshot.is_valid());
         assert_eq!(snapshot.messages.len(), 3);
         // Caches written before profiles filtered mail show every account.
         assert_eq!(snapshot.profile_accounts, None);
         assert_eq!(snapshot.grouping, MailGrouping::Conversations);
+        assert!(snapshot.messages.iter().all(|message| {
+            snapshot
+                .accounts
+                .iter()
+                .any(|account| account.id == message.account_id)
+        }));
     }
 
     #[test]

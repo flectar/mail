@@ -3078,6 +3078,19 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
+        "url": "https://static.crates.io/crates/fontconfig-parser/fontconfig-parser-0.5.9.crate",
+        "sha256": "371ed091fc542446597d799cc6fe2839f763edd49b89208b4cad2973674452dd",
+        "dest": "cargo/vendor/fontconfig-parser-0.5.9"
+    },
+    {
+        "type": "inline",
+        "contents": "{\"package\": \"371ed091fc542446597d799cc6fe2839f763edd49b89208b4cad2973674452dd\", \"files\": {}}",
+        "dest": "cargo/vendor/fontconfig-parser-0.5.9",
+        "dest-filename": ".cargo-checksum.json"
+    },
+    {
+        "type": "archive",
+        "archive-type": "tar-gzip",
         "url": "https://static.crates.io/crates/fontdb/fontdb-0.23.0.crate",
         "sha256": "457e789b3d1202543297a350643cf459f836cade38934e7a4cf6a39e7cde2905",
         "dest": "cargo/vendor/fontdb-0.23.0"

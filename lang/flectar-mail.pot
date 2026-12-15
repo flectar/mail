@@ -4233,7 +4233,7 @@ msgid "Showing {} of {} addresses. Search to find the others."
 msgstr ""
 
 #: ui/components/account-mail-preferences.slint
-#: ui/components/sender-picker.slint
+#: ui/components/search-picker.slint
 msgid "No matching addresses"
 msgstr ""
 
@@ -4639,7 +4639,7 @@ msgstr ""
 #: ui/components/notice-toast.slint
 #: ui/components/profile-controls.slint
 #: ui/components/rule-editor.slint
-#: ui/components/sender-picker.slint
+#: ui/components/search-picker.slint
 #: ui/device-sync.slint
 #: ui/dialogs/attachment-preview-dialog.slint
 #: ui/dialogs/calendar-details-dialog.slint
@@ -5654,6 +5654,10 @@ msgid "Fixed width"
 msgstr ""
 
 #: ui/components/composer-actions.slint
+msgid "Installed fonts…"
+msgstr ""
+
+#: ui/components/composer-actions.slint
 #: ui/dialogs/settings-dialog.slint
 msgid "Text size"
 msgstr ""
@@ -6482,6 +6486,18 @@ msgstr ""
 
 #: ui/components/event-reminder-settings.slint
 msgid "Play a sound with reminders."
+msgstr ""
+
+#: ui/components/font-picker.slint
+msgid "Installed fonts"
+msgstr ""
+
+#: ui/components/font-picker.slint
+msgid "Search fonts"
+msgstr ""
+
+#: ui/components/font-picker.slint
+msgid "No matching fonts"
 msgstr ""
 
 #: ui/components/invitation-card.slint
@@ -7394,6 +7410,14 @@ msgstr ""
 msgid "Save rule"
 msgstr ""
 
+#: ui/components/search-picker.slint
+msgid "Search by name or address"
+msgstr ""
+
+#: ui/components/search-picker.slint
+msgid "Showing {} of {} addresses. Type more to narrow them down."
+msgstr ""
+
 #: ui/components/search-tips.slint
 msgid "From or to a name or address"
 msgstr ""
@@ -7447,14 +7471,6 @@ msgstr ""
 msgid ""
 "Search on server, at the end of the results, finds mail that isn't on this "
 "device."
-msgstr ""
-
-#: ui/components/sender-picker.slint
-msgid "Search by name or address"
-msgstr ""
-
-#: ui/components/sender-picker.slint
-msgid "Showing {} of {} addresses. Type more to narrow them down."
 msgstr ""
 
 #: ui/components/settings-components.slint
@@ -10191,6 +10207,11 @@ msgid "30 seconds"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgctxt "font"
+msgid "Installed font"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Important mail"
 msgstr ""
 
@@ -10493,6 +10514,10 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Send new messages from"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Installed font"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -10947,6 +10972,16 @@ msgstr ""
 msgid ""
 "New messages, replies and forwards start in this font. Default names none, "
 "so each reader sees their own."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"Any font on this device. Readers who don't have it see a similar one of "
+"their own."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Choose a font"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
