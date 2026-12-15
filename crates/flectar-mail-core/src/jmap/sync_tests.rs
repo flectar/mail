@@ -6333,6 +6333,19 @@ X-PHONE-RINGTONE:chime\r\n\
 PHOTO:data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=\r\n\
 END:VCARD\r\n";
 
+/// The loopback address of the disposable Stalwart of the opt-in tests,
+/// with the user and password that the variables `user` and `password`
+/// name.
+fn stalwart(user: &str, password: &str) -> (String, String, String) {
+    let var = |name: &str| std::env::var(name).unwrap();
+    let url = var("FLECTAR_CONTACTS_TEST_URL");
+    assert!(
+        url.starts_with("http://127.0.0.1:"),
+        "Only a disposable loopback server is allowed"
+    );
+    (url, var(user), var(password))
+}
+
 /// Contacts, their edits and address books both ways with a real Stalwart.
 /// Opt-in: it needs a disposable Stalwart account that has only its default
 /// address book, on loopback, named by FLECTAR_CONTACTS_TEST_URL,
@@ -6344,22 +6357,13 @@ async fn stalwart_takes_contacts_and_address_books_both_ways() {
     use super::super::contacts;
     use crate::models::AddressBookChange::*;
     use crate::models::ContactSync::Synced;
-    let var = |name: &str| std::env::var(name).unwrap();
-    let url = var("FLECTAR_CONTACTS_TEST_URL");
-    assert!(
-        url.starts_with("http://127.0.0.1:"),
-        "Only a disposable loopback server is allowed"
+    let (url, user, password) = stalwart(
+        "FLECTAR_CONTACTS_TEST_USER",
+        "FLECTAR_CONTACTS_TEST_PASSWORD",
     );
-    let user = var("FLECTAR_CONTACTS_TEST_USER");
-    let c = client::connect_with(
-        &user,
-        &user,
-        &var("FLECTAR_CONTACTS_TEST_PASSWORD"),
-        &url,
-        None,
-    )
-    .await
-    .unwrap();
+    let c = client::connect_with(&user, &user, &password, &url, None)
+        .await
+        .unwrap();
     let account = contacts::remote_account(&c).unwrap();
     let (_dir, ctx, _config) = fixture().await;
 
@@ -6612,6 +6616,215 @@ async fn stalwart_takes_contacts_and_address_books_both_ways() {
     assert!(contacts::sync(&ctx, 1, &c).await);
     assert!(saved_contacts(&ctx).await.is_empty());
     assert_eq!(card_on_server(&c, &ada_card).await, None);
+}
+
+/// A card as a phone sends it over CardDAV, with Apple's labels.
+const GRACE: &str = "BEGIN:VCARD\r\nVERSION:3.0\r\n\
+PRODID:-//Apple Inc.//iPhone OS 18.1//EN\r\n\
+N:Hopper;Grace;Brewster Murray;Rear Admiral;\r\nFN:Grace Hopper\r\n\
+ORG:US Navy;Computing;\r\nTITLE:Rear Admiral\r\n\
+EMAIL;type=INTERNET;type=WORK;type=pref:grace@navy.example\r\n\
+TEL;type=CELL;type=VOICE;type=pref:+1 555 0100\r\nTEL;type=WORK;type=VOICE:+1 555 0101\r\n\
+item1.ADR;type=HOME;type=pref:;;1 Navy Way;Arlington;VA;22202;United States\r\n\
+item1.X-ABADR:us\r\n\
+item2.URL;type=pref:https://example.test/grace\r\nitem2.X-ABLabel:_$!<HomePage>!$_\r\n\
+BDAY;VALUE=date:1906-12-09\r\nNOTE:Wrote the first compiler\\, A-0.\r\n\
+CATEGORIES:Navy,Pioneers\r\nUID:5B8E3D9C-0F7A-4C1E-9D2B-6F3A1C0E8B42\r\nEND:VCARD\r\n";
+
+/// Contacts that synced with a real Stalwart over CardDAV show the same
+/// cards over JMAP after the switch, once each, without conflicts and as
+/// they were, whether they were made here, sent from a phone over CardDAV
+/// or made by another client over JMAP. Opt-in like
+/// [`stalwart_takes_contacts_and_address_books_both_ways`], on a second
+/// such account, named by FLECTAR_CONTACTS_TEST_OTHER_USER and
+/// FLECTAR_CONTACTS_TEST_OTHER_PASSWORD, as the two tests run at once.
+#[tokio::test]
+#[ignore = "needs a disposable Stalwart account on loopback"]
+async fn stalwart_contacts_switch_from_carddav_without_copies() {
+    use super::super::contacts;
+    use crate::carddav::http::{DavAuth, HttpTransport, Transport};
+    use crate::models::ContactSync::Synced;
+    let (url, user, password) = stalwart(
+        "FLECTAR_CONTACTS_TEST_OTHER_USER",
+        "FLECTAR_CONTACTS_TEST_OTHER_PASSWORD",
+    );
+    let c = client::connect_with(&user, &user, &password, &url, None)
+        .await
+        .unwrap();
+    let account = contacts::remote_account(&c).unwrap();
+    let (_dir, ctx, _config) = fixture().await;
+
+    // The account's contacts sync over CardDAV, set up as the CardDAV
+    // settings do it.
+    let dav = HttpTransport::new(
+        crate::net::proxy::Owner::Account(1),
+        DavAuth::Basic(user.clone(), password),
+        &url,
+    )
+    .unwrap();
+    let found = crate::carddav::discovery::discover(&dav, &url)
+        .await
+        .unwrap();
+    let [book] = &found.addressbooks[..] else {
+        panic!("not a new account: {found:?}")
+    };
+    let grace_url = format!("{}/grace.vcf", book.url.trim_end_matches('/'));
+    let config = repo::carddav::CardDavConfig {
+        account_id: 1,
+        kind: crate::models::CardDavKind::Generic,
+        base_url: url,
+        username: user,
+        principal_url: found.principal_url.clone(),
+        home_set_url: found.home_set_url.clone(),
+        enabled: true,
+        last_error: None,
+    };
+    ctx.db
+        .write(move |conn| {
+            let tx = conn.transaction()?;
+            repo::carddav::save_discovery(&tx, &config, &found.addressbooks)?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    // A contact made here goes up, a phone sends one, and another client
+    // makes one over JMAP.
+    ctx.db
+        .write(|conn| {
+            let card = crate::carddav::vcard::Card::parse(ADA)?;
+            let id = repo::contact_entries::store(conn, None, &card)?;
+            assert!(repo::carddav::attach_new_contact(conn, 1, id)?);
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let sent = dav
+        .request(
+            "PUT",
+            &grace_url,
+            None,
+            &[("If-None-Match", "*")],
+            Some("text/vcard; charset=utf-8"),
+            Some(GRACE.into()),
+        )
+        .await
+        .unwrap();
+    assert!(sent.ok(), "{sent:?}");
+    let listed = contacts::address_books(&c).await.unwrap();
+    let made = elsewhere(
+        &c,
+        "ContactCard/set",
+        json!({"accountId": account, "create": {"katherine": {
+            "@type": "Card", "version": "1.0",
+            "uid": "urn:uuid:5f0c2a1e-9b8d-4e7f-a6c3-1d2e3f4a5b6c",
+            "addressBookIds": {&listed.books[0].id: true},
+            "name": {"isOrdered": true, "components": [
+                {"kind": "given", "value": "Katherine"},
+                {"kind": "surname", "value": "Johnson"}
+            ]},
+            "emails": {"e1": {
+                "address": "katherine@nasa.example", "contexts": {"work": true}, "pref": 1
+            }},
+            "phones": {"p1": {
+                "number": "+1 555 0199", "contexts": {"private": true},
+                "features": {"voice": true}
+            }},
+            "organizations": {"o1": {"name": "NASA"}},
+            "anniversaries": {"a1": {"kind": "birth", "date": {
+                "@type": "PartialDate", "year": 1918, "month": 8, "day": 26
+            }}}
+        }}}),
+    )
+    .await;
+    assert!(made["created"]["katherine"]["id"].is_string(), "{made}");
+    assert!(
+        crate::carddav::sync::sync_account(&ctx.db, &ctx.bus, &dav, 1)
+            .await
+            .unwrap()
+    );
+    // Each as the contacts screen shows it, but for the labels of its
+    // addresses and numbers, which the server writes another way over JMAP.
+    let shown_now = async |ctx: &SyncCtx| {
+        let mut records = Vec::new();
+        for name in ["Ada Lovelace", "Grace Hopper", "Katherine Johnson"] {
+            let mut record = contact(ctx, name).await;
+            assert_eq!(sync_state(&record), Synced, "{name}");
+            let details = &mut record.details;
+            for value in details.emails.iter_mut().chain(&mut details.phones) {
+                value.label.clear();
+            }
+            records.push((record.id, shown(&record)));
+        }
+        assert_eq!(saved_contacts(ctx).await.len(), 3);
+        records
+    };
+    let before = shown_now(&ctx).await;
+
+    // JMAP leaves them to CardDAV until the switch, which disconnects
+    // CardDAV and turns JMAP on, as Settings does.
+    assert!(contacts::sync(&ctx, 1, &c).await);
+    ctx.db
+        .write(|conn| {
+            let tx = conn.transaction()?;
+            repo::carddav::disconnect(&tx, 1)?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    set_contacts_enabled(&ctx, true).await;
+    assert!(contacts::sync(&ctx, 1, &c).await);
+    assert_eq!(shown_now(&ctx).await, before);
+
+    // An edit then goes up over JMAP and changes only what changed, also on
+    // the phone's card.
+    let grace = before[1].0;
+    let card = card_of(&ctx, &c, grace).await.unwrap();
+    edit_contact(&ctx, "Grace Hopper", |record| {
+        for phone in &mut record.details.phones {
+            if phone.value == "+1 555 0101" {
+                phone.value = "+1 555 0102".into();
+            }
+        }
+    })
+    .await;
+    assert!(contacts::sync(&ctx, 1, &c).await);
+    let mut expected = before[1].1.clone();
+    expected[2] = expected[2].replace("+1 555 0101", "+1 555 0102");
+    assert_eq!(shown_now(&ctx).await[1].1, expected);
+    let edited = card_of(&ctx, &c, grace).await.unwrap();
+    let numbers = |card: &Value| {
+        let mut numbers = card["phones"]
+            .as_object()
+            .unwrap()
+            .values()
+            .map(|phone| phone["number"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        numbers.sort();
+        numbers
+    };
+    assert_eq!(numbers(&edited), ["+1 555 0100", "+1 555 0102"]);
+    // Stalwart marks the name and addresses of a card ordered whenever it
+    // saves it over JMAP, as it does for a patch of a phone number alone.
+    fn unordered(value: &mut Value) {
+        match value {
+            Value::Object(object) => {
+                object.remove("isOrdered");
+                object.values_mut().for_each(unordered);
+            }
+            Value::Array(values) => values.iter_mut().for_each(unordered),
+            _ => {}
+        }
+    }
+    let rest = |card: &Value| {
+        let mut card = card.clone();
+        card.as_object_mut().unwrap().remove("phones");
+        unordered(&mut card);
+        card
+    };
+    assert_eq!(rest(&edited), rest(&card));
 }
 
 fn push(changed: Value) -> jmap_client::event_source::Changes {

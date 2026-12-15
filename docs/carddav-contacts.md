@@ -208,10 +208,13 @@ Before release, test against a disposable Nextcloud address book:
    in Google Contacts appears, that one added here shows up in Google once and
    stays one contact here after two syncs, that edits go both ways, and that a
    deletion here removes it from Google.
-8. Run the ignored core test
-   `stalwart_takes_contacts_and_address_books_both_ways` against a disposable
-   Stalwart account, named by `FLECTAR_CONTACTS_TEST_URL`,
-   `FLECTAR_CONTACTS_TEST_USER` and `FLECTAR_CONTACTS_TEST_PASSWORD`. Then, with
-   a JMAP account on Cyrus, check that its contacts and address books show, that
-   edits go both ways, and that **Switch to JMAP** moves the contacts of an
-   account connected to CardDAV without copies.
+8. Run the ignored core tests
+   `stalwart_takes_contacts_and_address_books_both_ways` and
+   `stalwart_contacts_switch_from_carddav_without_copies` against two
+   disposable accounts on one Stalwart server, named by
+   `FLECTAR_CONTACTS_TEST_URL`, `FLECTAR_CONTACTS_TEST_USER`,
+   `FLECTAR_CONTACTS_TEST_PASSWORD`, `FLECTAR_CONTACTS_TEST_OTHER_USER` and
+   `FLECTAR_CONTACTS_TEST_OTHER_PASSWORD`. Then, with a JMAP account on Cyrus,
+   check that its contacts and address books show, that edits go both ways, and
+   that **Switch to JMAP** moves the contacts of an account connected to CardDAV
+   without copies.
