@@ -210,7 +210,7 @@ const SHELL_FILE_TYPES: &[&str] = &[
 /// `name`, with `.download` added when it names a shell file, as browsers
 /// save one, so Windows keeps it as an ordinary file. Windows drops trailing
 /// dots and spaces from a name, so they don't hide the type.
-fn without_shell_type(name: &str) -> String {
+pub(crate) fn without_shell_type(name: &str) -> String {
     let trimmed = name.trim_end_matches(['.', ' ']);
     let shell = trimmed.rsplit_once('.').is_some_and(|(_, extension)| {
         SHELL_FILE_TYPES

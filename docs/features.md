@@ -1485,7 +1485,9 @@ path, and Flectar Mail never replaces a file there, also when another program
 adds one at the same time. It doesn't save in hidden folders, in the folders
 where apps keep their settings, in the folders where the system finds programs
 (the folders on PATH and the autostart folders), or in its own. The new file
-never gets permission to run as a program. The attachments of drafts and
+never gets permission to run as a program. On Windows, a shell file such as a
+`.lnk` or a `.url` gets `.download` added to its name, as the files you save
+do. The attachments of drafts and
 encrypted messages are withheld. A saved file comes from the sender, so examine
 it before you open it. The Flatpak can save only in folders that you share with
 it, and its error tells the agent how you share a folder.
