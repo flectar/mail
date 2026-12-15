@@ -755,10 +755,11 @@ macOS asks you to confirm the change.
 ## Calendar, contacts, and files
 
 Mail, calendars, and contacts sit side by side, synced over Google, Microsoft,
-CalDAV, and CardDAV. Mailbox and calendar data are stored locally, so synced
-data stays useful without a connection. Saving an event on a Google, Microsoft
-or CalDAV calendar changes only what you edited, so its time zone, its guests'
-details, its alarms and what other calendar apps keep in it stay as they were.
+CalDAV, CardDAV, and JMAP. Mailbox and calendar data are stored locally, so
+synced data stays useful without a connection. Saving an event on a Google,
+Microsoft or CalDAV calendar changes only what you edited, so its time zone,
+its guests' details, its alarms and what other calendar apps keep in it stay
+as they were.
 Besides the events you make here, you can edit the appointments in CalDAV and
 Google calendars you may write to, and the meetings you organize in your own
 CalDAV calendars. Invitations from others, events in a calendar you can only
@@ -821,12 +822,20 @@ preview, forward and show in the Files view like any other. A larger one says
 **Open to see the files inside** until you open it, and one with no files
 inside, such as one that only carries formatting, stays a file.
 
-[Contacts and CardDAV](carddav-contacts.md) describes how contacts are stored
-and synced. To sync an account's contacts with a CardDAV server, open its card
-in Settings → Accounts and choose **Connect** under Contacts. A Gmail account
-that signs in with Google can sync its Google Contacts instead. Choose
+[Contacts, CardDAV and JMAP](carddav-contacts.md) describes how contacts are
+stored and synced. To sync an account's contacts with a CardDAV server, open its
+card in Settings → Accounts and choose **Connect** under Contacts. A Gmail
+account that signs in with Google can sync its Google Contacts instead. Choose
 **Connect Google Contacts** there and allow contacts access when Google asks in
 the browser.
+
+A JMAP account whose server offers contacts syncs them with nothing to set up,
+and the **Contacts** switch on its card turns that off on this device.
+**Address books** next to it lists the account's address books on the server.
+Choose which ones sync, make one the default for new contacts, or create,
+rename and delete them. An account that already syncs its contacts over CardDAV
+keeps doing so until you choose **Switch to JMAP** there, which moves them
+without making copies.
 
 To bring contacts from another address book, a phone or Google Contacts,
 export them there as a vCard file and choose **Import contacts…** in the menu

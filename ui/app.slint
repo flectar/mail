@@ -18,6 +18,7 @@ export { SharedMailboxes } from "shared-mailboxes.slint";
 import { SharedMailboxes } from "shared-mailboxes.slint";
 export { MessageSource } from "message-source.slint";
 export { FolderVisibility, FolderShownRow } from "folder-visibility.slint";
+export { AddressBooksUi, AddressBookRow } from "address-books.slint";
 export { Translation, TranslationLanguage } from "translation.slint";
 export { Ai, AiPromptRow } from "ai.slint";
 export { AiSummary } from "ai-summary.slint";
@@ -660,6 +661,19 @@ export global I18n {
         if (key == "Could not update CardDAV sync: {}") { return @tr("Could not update CardDAV sync: {}", argument); }
         if (key == "CardDAV disconnected.") { return @tr("CardDAV disconnected."); }
         if (key == "Could not disconnect CardDAV: {}") { return @tr("Could not disconnect CardDAV: {}", argument); }
+        if (key == "JMAP contacts sync enabled.") { return @tr("JMAP contacts sync enabled."); }
+        if (key == "JMAP contacts sync paused.") { return @tr("JMAP contacts sync paused."); }
+        if (key == "Could not update JMAP contacts sync: {}") { return @tr("Could not update JMAP contacts sync: {}", argument); }
+        if (key == "Contacts now sync over JMAP.") { return @tr("Contacts now sync over JMAP."); }
+        if (key == "Could not switch contacts to JMAP: {}") { return @tr("Could not switch contacts to JMAP: {}", argument); }
+        if (key == "Could not read the address books: {}") { return @tr("Could not read the address books: {}", argument); }
+        if (key == "Could not create the address book: {}") { return @tr("Could not create the address book: {}", argument); }
+        if (key == "Could not rename the address book: {}") { return @tr("Could not rename the address book: {}", argument); }
+        if (key == "Could not delete the address book: {}") { return @tr("Could not delete the address book: {}", argument); }
+        if (key == "Could not sync the address book: {}") { return @tr("Could not sync the address book: {}", argument); }
+        if (key == "Could not stop syncing the address book: {}") { return @tr("Could not stop syncing the address book: {}", argument); }
+        if (key == "Could not make the address book the default: {}") { return @tr("Could not make the address book the default: {}", argument); }
+        if (key == "The server kept its default address book.") { return @tr("The server kept its default address book."); }
         // What an account downloads ahead of time (#253).
         if (key == "Updating download settings…") { return @tr("Updating download settings…"); }
         if (key == "Download settings updated.") { return @tr("Download settings updated."); }
@@ -1355,6 +1369,8 @@ export component AppWindow inherits Window {
     callback connect_google_contacts(int);
     callback set_account_carddav_enabled(int, bool);
     callback disconnect_carddav(int);
+    callback set_account_jmap_contacts_enabled(int, bool);
+    callback use_jmap_contacts(int);
     callback export_account_backup();
     callback import_accounts();
     callback export_database_snapshot();
@@ -3080,6 +3096,8 @@ export component AppWindow inherits Window {
             connect_google_contacts(account-id) => { root.connect_google_contacts(account-id); }
             set_account_carddav_enabled(account-id, enabled) => { root.set_account_carddav_enabled(account-id, enabled); }
             disconnect_carddav(account-id) => { root.disconnect_carddav(account-id); }
+            set_account_jmap_contacts_enabled(account-id, enabled) => { root.set_account_jmap_contacts_enabled(account-id, enabled); }
+            use_jmap_contacts(account-id) => { root.use_jmap_contacts(account-id); }
             export_account_backup => { root.export_account_backup(); }
             import_accounts => { root.import_accounts(); }
             export_database_snapshot => { root.export_database_snapshot(); }
