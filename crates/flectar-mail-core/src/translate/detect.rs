@@ -269,6 +269,45 @@ pub(crate) fn own_words(text: &str, own: bool) -> String {
     kept.join(" ")
 }
 
+/// What the sender wrote, line by line, as notes taken from a message
+/// show it: its text up to a quote or the signature, without quoted lines,
+/// links kept. Mail without a text part gives its HTML's shown text,
+/// without quotes and signatures. Runs of blank lines become one.
+pub(crate) fn own_text(text: Option<&str>, html: Option<&str>) -> String {
+    let source = match text.filter(|text| has_words(text)) {
+        Some(text) => text.to_owned(),
+        None => html
+            .and_then(|html| visible_text(html, true))
+            .unwrap_or_default(),
+    };
+    let lines: Vec<&str> = source.lines().collect();
+    let mut kept: Vec<&str> = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        let trimmed = line.trim();
+        if is_reply_header(trimmed)
+            || is_original_message(trimmed)
+            || trimmed.starts_with("Sent from my ")
+            || line.trim_end() == "--"
+            || *line == "-- "
+            || (index > 0 && header_block_at(&lines, index))
+        {
+            break;
+        }
+        if trimmed.starts_with('>') {
+            continue;
+        }
+        let line = line.trim_end();
+        if line.trim().is_empty() && kept.last().is_none_or(|last| last.is_empty()) {
+            continue;
+        }
+        kept.push(if line.trim().is_empty() { "" } else { line });
+    }
+    while kept.last().is_some_and(|last| last.is_empty()) {
+        kept.pop();
+    }
+    kept.join("\n")
+}
+
 /// What whatlang reads: nothing under [`SHORTEST`], and the start, middle
 /// and end of anything longer than [`SAMPLE`].
 fn sample(text: &str) -> Option<String> {

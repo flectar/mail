@@ -2525,7 +2525,9 @@ fn persist_attachment_parts(
         retained.push(id);
     }
     let old = {
-        let mut q = db.prepare("SELECT id FROM attachments WHERE message_id=?1")?;
+        // The files inside an attachment go with it.
+        let mut q =
+            db.prepare("SELECT id FROM attachments WHERE message_id=?1 AND parent_id IS NULL")?;
         q.query_map([message], |r| r.get::<_, i64>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?
     };
@@ -4663,10 +4665,14 @@ async fn fetch_body_over(
     let raw = download_message_bounded(connected, &expected_blob).await?;
     let parsed = crate::mime::parse_message(&raw)?;
     let calendar_events = crate::sync::ingest::calendar_parts(&parsed);
-    let dir = ctx.paths.mail_dir(config.id);
-    tokio::fs::create_dir_all(&dir).await?;
-    let path = dir.join(format!("{message_id}.jmap.eml"));
-    crate::file_io::write_atomic(&path, &raw, "JMAP message cache").await?;
+    let path = crate::mail_files::write(
+        &ctx.paths,
+        config.id,
+        &format!("{message_id}.jmap.eml"),
+        &raw,
+        "JMAP message cache",
+    )
+    .await?;
     let path_string = path.to_string_lossy().into_owned();
     let guarded_remote = remote_id.clone();
     let guarded_blob = expected_blob.clone();

@@ -1,6 +1,6 @@
 use super::{
-    Record, Service, TYPE_MX, TYPE_SRV, TYPE_TXT, chosen, preferred, read_name, record_in_data,
-    records_in_message,
+    Record, Service, TYPE_MX, TYPE_SRV, TYPE_TXT, chosen, chosen_on_port, preferred, read_name,
+    record_in_data, records_in_message,
 };
 
 fn name(host: &str) -> Vec<u8> {
@@ -228,4 +228,23 @@ fn a_root_target_means_the_service_isnt_offered() {
             .target,
         "dav.example.com"
     );
+}
+
+#[test]
+fn a_port_leaves_out_the_servers_on_others() {
+    let on = |priority, port, target: &str| Service {
+        port,
+        ..service(priority, 0, target)
+    };
+    let services = vec![
+        on(0, 80, "plain.example.com"),
+        on(5, 443, "secure.example.com"),
+    ];
+    assert_eq!(
+        chosen_on_port(services.clone(), 443, 0),
+        Some(on(5, 443, "secure.example.com"))
+    );
+    assert_eq!(chosen_on_port(services, 8443, 0), None);
+    // A root target, as a domain without the service names, has no port.
+    assert_eq!(chosen_on_port(vec![on(0, 0, "")], 443, 0), None);
 }

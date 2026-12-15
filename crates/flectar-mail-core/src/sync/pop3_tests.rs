@@ -274,6 +274,7 @@ async fn fixture(maildrop: Vec<Stored>) -> Fixture {
                     username: "me",
                     jmap_url: "",
                     jmap_account_id: None,
+                    ews_url: "",
                     incoming_host: "127.0.0.1",
                     incoming_port: port,
                     smtp_host: "127.0.0.1",
@@ -456,7 +457,22 @@ impl Fixture {
         if let Ok(mut entries) = tokio::fs::read_dir(self.ctx.paths.mail_dir(self.config.id)).await
         {
             while let Some(entry) = entries.next_entry().await.unwrap() {
-                found.push(entry.path());
+                if entry.file_type().await.unwrap().is_file() {
+                    found.push(entry.path());
+                }
+            }
+        }
+        found
+    }
+
+    /// What the mail folder keeps beside its mail: files being written, and
+    /// the notes of originals written ahead of their transactions.
+    async fn scratch(&self) -> Vec<std::ffi::OsString> {
+        let scratch = self.ctx.paths.mail_dir(self.config.id).join("tmp");
+        let mut found = Vec::new();
+        if let Ok(mut entries) = tokio::fs::read_dir(scratch).await {
+            while let Some(entry) = entries.next_entry().await.unwrap() {
+                found.push(entry.file_name());
             }
         }
         found
@@ -471,6 +487,8 @@ async fn new_mail_is_downloaded_once_and_the_session_ends_with_quit() {
     assert_eq!(fixture.retrieved(), ["RETR 2", "RETR 1"]);
     assert_eq!(fixture.last_session().last().unwrap(), "QUIT");
     assert_eq!(fixture.originals().await.len(), 2);
+    // Each is part of the account, so no note of them stays.
+    assert!(fixture.scratch().await.is_empty());
 
     let account_id = fixture.config.id;
     let unread: i64 = fixture
@@ -574,6 +592,7 @@ async fn mail_sent_to_yourself_stays_in_sent() {
     // The downloaded copy was not kept beside the existing one, so the Sent
     // copy can't be restored from it.
     assert!(fixture.originals().await.is_empty());
+    assert!(fixture.scratch().await.is_empty());
     assert_eq!(downloaded_as, None);
 }
 
