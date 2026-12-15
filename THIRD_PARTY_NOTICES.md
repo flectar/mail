@@ -17,7 +17,8 @@ documented in [`patches/slint-winit/README.md`](patches/slint-winit/README.md).
 The locally patched `i-slint-backend-android-activity` 1.19.1 crate likewise
 retains its upstream license texts in
 [`crates/i-slint-backend-android-activity/LICENSES`](crates/i-slint-backend-android-activity/LICENSES),
-and its patch, Back as a close request, is documented in
+and its patches, Back as a close request and the text menu of read-only text,
+are documented in
 [`patches/slint-android-activity/README.md`](patches/slint-android-activity/README.md).
 The locally patched `i-slint-renderer-software` 1.19.1 crate retains its
 upstream license texts in
@@ -62,6 +63,17 @@ upstream source is <https://github.com/stalwartlabs/jmap-client>. Its proxy,
 TLS, compression, null removal and crypto library patches, source checksum,
 and removal condition are documented in
 [`patches/jmap-client/README.md`](patches/jmap-client/README.md).
+
+## web_atoms
+
+html5ever, which reads HTML mail, takes its named character references from
+the locally patched `web_atoms` 0.3.0 crate, copyright © The html5ever Project
+Developers and used under its `MIT` option. It retains its license texts in
+[`crates/web_atoms/LICENSE-MIT`](crates/web_atoms/LICENSE-MIT) and
+[`crates/web_atoms/LICENSE-APACHE`](crates/web_atoms/LICENSE-APACHE). The
+upstream source is <https://github.com/servo/html5ever>. Its patch, source
+checksum, and removal condition are documented in
+[`patches/web_atoms/README.md`](patches/web_atoms/README.md).
 
 ## Blitz
 

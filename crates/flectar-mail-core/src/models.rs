@@ -4729,6 +4729,43 @@ pub struct CreateEventArgs {
     /// else by mail (ICS METHOD:REQUEST).
     #[serde(default)]
     pub attendees: Vec<Address>,
+    /// A link the event keeps (RFC 5545 URL): a web address, or the `mid:`
+    /// address of the message it was made from (see [`crate::mid_url`]).
+    #[serde(default)]
+    pub url: Option<String>,
+}
+
+/// What an event made from a message starts with (#260), for the user to
+/// change before saving it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventFromMessage {
+    /// The message's account, whose calendar the event goes to first.
+    pub account_id: i64,
+    /// Its subject without reply and forward markers or tags.
+    pub title: String,
+    /// Its sender and recipients to invite, without the user's own
+    /// addresses. Never its Bcc, and nobody for mail a mailing list or a
+    /// program sent, which goes to many or comes from no one to invite.
+    pub people: Vec<Address>,
+    /// What its sender wrote, without quotes and the signature, cut short
+    /// at a line once it's long.
+    pub notes: String,
+    /// When it was sent, in ms since the epoch: the day words in it such as
+    /// "tomorrow" count from.
+    pub sent_at: i64,
+    /// Its `mid:` address (RFC 2392), which the event keeps to lead back to
+    /// it. None for a message without a Message-ID.
+    pub link: Option<String>,
+}
+
+/// The stored message a `mid:` link names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkedMessage {
+    pub account_id: i64,
+    pub thread_id: i64,
+    pub message_id: i64,
 }
 
 /// What a message's calendar does with its event.

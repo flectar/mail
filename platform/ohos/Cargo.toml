@@ -53,3 +53,4 @@ vello = { path = "../../crates/vello" }
 # jmap-client makes its own HTTP clients, which can't take the app's proxy and
 # TLS settings; see patches/jmap-client/README.md.
 jmap-client = { path = "../../crates/jmap-client" }
+web_atoms = { path = "../../crates/web_atoms" }

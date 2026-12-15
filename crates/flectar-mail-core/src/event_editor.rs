@@ -117,6 +117,23 @@ pub(crate) fn apply_in(
             calendar::editor::EXCEPTION_MODE_ERROR.into(),
         ));
     }
+    // A series given a time of day goes on this device's time zone (see
+    // `calendar::edit::edited`), where it keeps that time when clocks
+    // change. Without one the series stays all day, as a timed event can't
+    // be made to repeat then (see `calendar::editor::apply`).
+    if mode_changed
+        && !row.event.all_day
+        && patch
+            .rrule
+            .as_deref()
+            .or(row.event.rrule.as_deref())
+            .is_some_and(|rule| !rule.is_empty())
+        && calendar::editor::time_zone(&raw, &row.ical_uid).is_none()
+    {
+        return Err(CoreError::Other(
+            calendar::editor::LOCAL_TIME_ZONE_ERROR.into(),
+        ));
+    }
     let rule_changed = patch.rrule.is_some();
     let timing_changed = mode_changed
         || before
@@ -276,6 +293,8 @@ mod tests {
 
     #[test]
     fn mode_only_saves_convert_until_preserve_overrides_and_roll_back_invalid_dates() {
+        // This device's time zone, which a series given a time of day goes on.
+        let _zone = calendar::test_zone::set("UTC");
         // The imported Friday pattern starts on Thursday and its exception
         // locks the rule controls. Neither retiming nor mode changes edit it.
         for (floating, pattern) in [
@@ -301,6 +320,7 @@ mod tests {
                 None,
                 "mode",
                 "Master",
+                None,
                 None,
                 None,
                 None,
@@ -412,5 +432,102 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_series_given_a_time_keeps_it_on_this_devices_clock() {
+        let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:weekly\r\n\
+            DTSTART;VALUE=DATE:20261019\r\nDTEND;VALUE=DATE:20261020\r\n\
+            RRULE:FREQ=WEEKLY;UNTIL=20261116\r\nSUMMARY:Weekly\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let source = calendar::parse_ics(raw).remove(0);
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::calendar_migrations::run(&mut conn).unwrap();
+        let id = repo::calendar::insert_local(
+            &conn,
+            0,
+            None,
+            "weekly",
+            "Weekly",
+            None,
+            None,
+            None,
+            None,
+            "",
+            &[],
+            source.starts_at_ms,
+            source.ends_at_ms.unwrap(),
+            true,
+        )
+        .unwrap();
+        repo::calendar::set_series_copy(&conn, id, raw, source.rrule.as_deref()).unwrap();
+        // 9:00 to 10:00 in New York, whose summer time ends on 1 November.
+        let starts_at = calendar::parse_dt("20261019T130000Z").unwrap().0;
+        let edit = UpdateEventArgs {
+            event_id: id,
+            summary: "Weekly".into(),
+            location: None,
+            description: None,
+            join_url: None,
+            starts_at,
+            ends_at: Some(starts_at + 3_600_000),
+            all_day: false,
+            attendees: vec![],
+            notify: false,
+            occurrence: None,
+            series: true,
+        };
+        {
+            // In UTC it would be an hour off for half the year.
+            let _zone = calendar::test_zone::set("Nowhere/Unknown");
+            let tx = conn.transaction().unwrap();
+            repo::calendar::update_local_fields(&tx, &edit, &[]).unwrap();
+            assert_eq!(
+                apply_in(&tx, id, None, &EventEditorPatch::default())
+                    .unwrap_err()
+                    .to_string(),
+                calendar::editor::LOCAL_TIME_ZONE_ERROR,
+            );
+        }
+        let _zone = calendar::test_zone::set("America/New_York");
+        {
+            let tx = conn.transaction().unwrap();
+            repo::calendar::update_local_fields(&tx, &edit, &[]).unwrap();
+            apply_in(&tx, id, None, &EventEditorPatch::default()).unwrap();
+            tx.commit().unwrap();
+        }
+        let row = repo::calendar::sync_row_for(&conn, id).unwrap().unwrap();
+        // The last day ends at midnight in New York.
+        assert_eq!(
+            row.event.rrule.as_deref(),
+            Some("FREQ=WEEKLY;UNTIL=20261117T045959Z")
+        );
+        let copy = row.ical_raw.unwrap();
+        assert_eq!(
+            calendar::editor::time_zone(&copy, "weekly").as_deref(),
+            Some("America/New_York")
+        );
+        let occurrences = crate::caldav::rrule::expand(
+            row.event.rrule.as_deref().unwrap(),
+            starts_at,
+            3_600_000,
+            false,
+            Some(&copy),
+            starts_at,
+            starts_at + 60 * 86_400_000,
+        )
+        .unwrap();
+        assert_eq!(
+            occurrences
+                .iter()
+                .map(|occurrence| calendar::fmt_utc(occurrence.start))
+                .collect::<Vec<_>>(),
+            [
+                "20261019T130000Z",
+                "20261026T130000Z",
+                "20261102T140000Z",
+                "20261109T140000Z",
+                "20261116T140000Z",
+            ]
+        );
     }
 }

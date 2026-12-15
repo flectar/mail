@@ -3425,6 +3425,41 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    /// What an event made from a message starts with (#260): from the
+    /// message itself, or a conversation's newest one.
+    pub async fn event_from_message(
+        &self,
+        target: MailTarget,
+    ) -> Result<flectar_mail_core::models::EventFromMessage, String> {
+        let message_id = match target {
+            MailTarget::Message { id, .. } => id,
+            MailTarget::Thread(thread_id) => {
+                self.core
+                    .get_latest_thread_body(thread_id)
+                    .await
+                    .map_err(|error| error.to_string())?
+                    .id
+            }
+        };
+        self.core
+            .event_from_message(message_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// The message here that an event's `mid:` link names, looked for in the
+    /// event's account first.
+    pub async fn message_for_link(
+        &self,
+        link: String,
+        account_id: i64,
+    ) -> Result<Option<flectar_mail_core::models::LinkedMessage>, String> {
+        self.core
+            .message_for_link(&link, account_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     /// Answer an invitation, or with `occurrence` (a RECURRENCE-ID) one
     /// occurrence of it; the core tells its organizer.
     pub async fn rsvp_event(

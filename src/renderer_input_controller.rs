@@ -84,6 +84,7 @@ pub(super) fn register_renderer_input_callbacks(
     gpu: bool,
     opener: ExternalUrlOpener,
 ) {
+    renderer.borrow_mut().set_overlay_selection(!gpu);
     let reader = host.host();
     let appearance_renderer = renderer.clone();
     let appearance_pending = Rc::new(Cell::new(false));
@@ -181,6 +182,16 @@ pub(super) fn register_renderer_input_callbacks(
             .unwrap_or_default()
             .into()
     });
+    let reader = host.host();
+    host.email().on_show_magnifier(move |x, y| {
+        if let Some(host) = reader.upgrade() {
+            let scale = host.window().scale_factor();
+            crate::platform::show_magnifier(x * scale, y * scale);
+        }
+    });
+    host.email().on_dismiss_magnifier(|| {
+        crate::platform::dismiss_magnifier();
+    });
 
     let reader = host.host();
     let r = renderer.clone();
@@ -204,16 +215,30 @@ pub(super) fn register_renderer_input_callbacks(
             if kind == "up" || kind == "cancel" {
                 update_email_selection(&host, &r);
             }
-            if changed && !pending.replace(true) {
-                let reader = host.host();
-                let r = Rc::downgrade(&r);
-                let pending = pending.clone();
-                Timer::single_shot(Duration::from_millis(16), move || {
-                    pending.set(false);
-                    if let (Some(host), Some(r)) = (reader.upgrade(), r.upgrade()) {
-                        repaint_reader(&host, &r, gpu);
+            if changed {
+                let (start, end) = r.borrow().selection_carets();
+                let reader_ui = host.email();
+                reader_ui.set_selection_start(start);
+                reader_ui.set_selection_end(end);
+                if !gpu {
+                    let rects = r.borrow().selection_rects();
+                    reader_ui.set_selection_rects(ModelRc::new(VecModel::from(rects)));
+                    host.ui().set_has_selection(r.borrow().has_selection());
+                    if !r.borrow().needs_repaint() {
+                        return;
                     }
-                });
+                }
+                if !pending.replace(true) {
+                    let reader = host.host();
+                    let r = Rc::downgrade(&r);
+                    let pending = pending.clone();
+                    Timer::single_shot(Duration::from_millis(16), move || {
+                        pending.set(false);
+                        if let (Some(host), Some(r)) = (reader.upgrade(), r.upgrade()) {
+                            repaint_reader(&host, &r, gpu);
+                        }
+                    });
+                }
             }
         });
     let reader = host.host();
@@ -226,6 +251,11 @@ pub(super) fn register_renderer_input_callbacks(
         let dirty = r
             .borrow_mut()
             .set_visible_region((y - banner_height(&host)).max(0.0), height);
+        if !gpu && r.borrow().has_selection() {
+            let rects = r.borrow().selection_rects();
+            host.email()
+                .set_selection_rects(ModelRc::new(VecModel::from(rects)));
+        }
         if dirty {
             schedule_scroll_frame(&host, &r, gpu, &scroll_pending);
         }
@@ -245,7 +275,7 @@ pub(super) fn register_renderer_input_callbacks(
                     copy_text(&host, text);
                 }
                 if r.borrow().needs_repaint() {
-                    let (_, caret) = r.borrow().selection_carets();
+                    let caret = r.borrow().focus_caret();
                     if caret.valid {
                         let top = (-host.ui().get_email_scroll_y() - banner_height(&host)).max(0.0);
                         let height = host.ui().get_email_viewport_height();

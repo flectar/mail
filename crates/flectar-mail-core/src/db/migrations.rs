@@ -113,8 +113,9 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!("migrations/088_reference_order.sql")),
     Migration::Plain(include_str!("migrations/089_files_of_sent_mail.sql")),
     Migration::Plain(include_str!("migrations/090_no_subject_threading.sql")),
-    Migration::TableRebuild(include_str!("migrations/091_exchange_accounts.sql")),
-    Migration::Plain(include_str!("migrations/092_exchange_mail.sql")),
+    Migration::Plain(include_str!("migrations/091_label_keywords.sql")),
+    Migration::TableRebuild(include_str!("migrations/092_exchange_accounts.sql")),
+    Migration::Plain(include_str!("migrations/093_exchange_mail.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -132,6 +133,7 @@ fn convert(conn: &Connection, version: i64) -> Result<()> {
             list_sent_files(conn)?;
             recount_files(conn)
         }
+        91 => rekey_labels(conn),
         _ => Ok(()),
     }
 }
@@ -259,6 +261,73 @@ fn list_sent_files(conn: &Connection) -> Result<()> {
                 file.is_inline,
             ])?;
         }
+    }
+    Ok(())
+}
+
+/// Gives each label whose keyword its server refuses the keyword a new label
+/// of its name gets: one with letters beyond ASCII, which no server takes, or
+/// on JMAP one with `/` or `~`, which went into the JSON Pointer of the change
+/// unescaped, and which Cyrus refuses too. Its queued changes carry the new
+/// keyword, and mail of an IMAP or JMAP account that has the label here and a
+/// copy on the server is labelled there again, as the server's copy is
+/// without it.
+fn rekey_labels(conn: &Connection) -> Result<()> {
+    let mut labels = Vec::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT l.id, l.name, l.owner_account_id, l.keyword,
+                    a.mail_protocol IS 'jmap'
+             FROM labels l LEFT JOIN accounts a ON a.id = l.owner_account_id
+             WHERE l.is_auto = 0 ORDER BY l.id",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let keyword: String = row.get(3)?;
+            let jmap: bool = row.get(4)?;
+            if !super::repo::labels::is_atom(&keyword) || (jmap && keyword.contains(['/', '~'])) {
+                labels.push((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<i64>>(2)?,
+                ));
+            }
+        }
+    }
+    let now = crate::models::now_ms();
+    for (id, name, owner_account_id) in labels {
+        let keyword = super::repo::labels::unused_keyword(conn, &name, owner_account_id)?;
+        conn.execute(
+            "UPDATE labels SET keyword = ?2 WHERE id = ?1",
+            rusqlite::params![id, keyword],
+        )?;
+        conn.execute(
+            "UPDATE pending_actions SET payload = json_set(payload, '$.keyword', ?2)
+             WHERE kind IN ('add_label', 'remove_label')
+               AND json_extract(payload, '$.labelId') = ?1",
+            rusqlite::params![id, keyword],
+        )?;
+        conn.execute(
+            "INSERT INTO pending_actions (
+               account_id, kind, message_id, thread_id, payload, created_at
+             )
+             SELECT m.account_id, 'add_label', m.id, m.thread_id,
+                    json_object('labelId', ?1, 'keyword', ?2), ?4
+             FROM message_labels ml
+             JOIN messages m ON m.id = ml.message_id
+             JOIN accounts a ON a.id = m.account_id
+             WHERE ml.label_id = ?1 AND m.account_id IS ?3
+               AND ((a.mail_protocol = 'imap' AND m.uid IS NOT NULL)
+                    OR (a.mail_protocol = 'jmap' AND m.jmap_id IS NOT NULL))
+               AND NOT EXISTS (
+                 SELECT 1 FROM pending_actions queued
+                 WHERE queued.message_id = m.id AND queued.kind = 'add_label'
+                   AND queued.state IN ('pending', 'inflight')
+                   AND json_extract(queued.payload, '$.labelId') = ?1
+               )
+             ORDER BY m.id",
+            rusqlite::params![id, keyword, owner_account_id, now],
+        )?;
     }
     Ok(())
 }
@@ -2010,7 +2079,7 @@ mod tests {
 
     #[test]
     fn exchange_accounts_keep_their_web_services_address() {
-        let mut conn = staged(90);
+        let mut conn = staged(91);
         seed_mail_graph(&conn);
         conn.execute(
             "INSERT INTO accounts (
@@ -2030,7 +2099,7 @@ mod tests {
             .collect::<rusqlite::Result<_>>()
             .unwrap();
 
-        upgrade_to(&mut conn, 91).unwrap();
+        upgrade_to(&mut conn, 92).unwrap();
 
         assert_eq!(account_dependents(&conn), dependents);
         let after: Vec<(i64, Option<String>, String, String)> = conn
@@ -2865,6 +2934,126 @@ mod tests {
             .collect::<rusqlite::Result<_>>()
             .unwrap();
         assert_eq!(counts, [(1, 0), (2, 2)]);
+    }
+
+    #[test]
+    fn labels_whose_keywords_no_server_takes_get_new_ones() {
+        let mut conn = staged(90);
+        seed_mail_graph(&conn);
+        conn.execute_batch(
+            "INSERT INTO accounts (
+               id, email, provider, auth_kind, mail_protocol, username, incoming_host,
+               incoming_port, smtp_host, smtp_port, created_at, settings_json
+             ) VALUES
+               (2, 'g@test.dev', 'gmail', 'oauth2', 'gmail', 'g', 'h', 993, 'h', 587, 0, '{}'),
+               (3, 'j@test.dev', 'generic', 'password', 'jmap', 'j', 'h', 443, 'h', 587, 0, '{}');
+             INSERT INTO folders (id, account_id, path, role) VALUES
+               (3, 2, 'INBOX', 'inbox'), (4, 3, 'Inbox', 'inbox');
+             INSERT INTO threads (id, account_id, subject_norm) VALUES
+               (2, 2, 'gmail'), (3, 3, 'jmap');
+             INSERT INTO messages (id, account_id, thread_id, folder_id, uid, jmap_id,
+                                   subject, date) VALUES
+               (2, 1, 1, 1, 8, NULL, 'On the server', 2),
+               (3, 1, 1, 1, NULL, NULL, 'Only here', 3),
+               (4, 2, 2, 3, NULL, NULL, 'Gmail', 4),
+               (5, 3, 3, 4, NULL, 'M5', 'On the server', 5),
+               (6, 3, 3, 4, NULL, NULL, 'Only here', 6);
+             INSERT INTO labels (id, name, keyword, scope, owner_account_id) VALUES
+               (10, '仕事', '仕事', 'account', 1),
+               (11, 'Work', 'Work', 'account', 1),
+               (12, 'Déjà', 'Déjà', 'account', 2),
+               (13, 'Privé', 'Privé', 'global', NULL),
+               (14, 'Ärger', 'Ärger', 'account', 3),
+               (15, 'Work/Home', 'Work/Home', 'account', 3),
+               (16, 'Home/Garden', 'Home/Garden', 'account', 1);
+             INSERT INTO message_labels (message_id, label_id) VALUES
+               (1, 10), (1, 11), (1, 13), (1, 16), (2, 10), (3, 10), (4, 12),
+               (5, 14), (5, 15), (6, 14);
+             INSERT INTO pending_actions (
+               id, account_id, kind, message_id, thread_id, payload, state, created_at
+             ) VALUES
+               (1, 1, 'add_label', 2, 1, '{\"labelId\":10,\"keyword\":\"仕事\"}', 'pending', 0),
+               (2, 1, 'remove_label', 1, 1, '{\"labelId\":11,\"keyword\":\"Work\"}', 'pending', 0),
+               (3, 1, 'add_label', 1, 1, '{\"labelId\":10,\"keyword\":\"仕事\"}', 'failed', 0);",
+        )
+        .unwrap();
+        upgrade_to(&mut conn, 91).unwrap();
+
+        let keywords: Vec<(i64, String)> = conn
+            .prepare("SELECT id, keyword FROM labels WHERE id >= 10 ORDER BY id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            keywords,
+            [
+                (10, "=e4=bb=95=e4=ba=8b".to_owned()),
+                (11, "Work".to_owned()),
+                (12, "d=c3=a9j=c3=a0".to_owned()),
+                (13, "priv=c3=a9".to_owned()),
+                (14, "=c3=84rger".to_owned()),
+                // On JMAP, but not on IMAP, which takes a slash.
+                (15, "work=2fhome".to_owned()),
+                (16, "Home/Garden".to_owned()),
+            ]
+        );
+        let actions: Vec<(i64, i64, String, i64, String, String)> = conn
+            .prepare(
+                "SELECT id, account_id, kind, message_id, payload, state
+                 FROM pending_actions ORDER BY id",
+            )
+            .unwrap()
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let work = r#"{"labelId":10,"keyword":"=e4=bb=95=e4=ba=8b"}"#;
+        // The mail the servers have with a label here, but not the copy only
+        // this device has, nor a Gmail or global label, which no server keeps
+        // as a keyword. Mail already on its way there isn't queued twice.
+        assert_eq!(
+            actions,
+            [
+                (1, 1, "add_label".into(), 2, work.into(), "pending".into()),
+                (
+                    2,
+                    1,
+                    "remove_label".into(),
+                    1,
+                    r#"{"labelId":11,"keyword":"Work"}"#.into(),
+                    "pending".into()
+                ),
+                (3, 1, "add_label".into(), 1, work.into(), "failed".into()),
+                (4, 1, "add_label".into(), 1, work.into(), "pending".into()),
+                (
+                    5,
+                    3,
+                    "add_label".into(),
+                    5,
+                    r#"{"labelId":14,"keyword":"=c3=84rger"}"#.into(),
+                    "pending".into()
+                ),
+                (
+                    6,
+                    3,
+                    "add_label".into(),
+                    5,
+                    r#"{"labelId":15,"keyword":"work=2fhome"}"#.into(),
+                    "pending".into()
+                ),
+            ]
+        );
     }
 
     #[test]

@@ -40,4 +40,7 @@ vello = { path = "../../../crates/vello" }
 # jmap-client makes its own HTTP clients, which can't take the app's proxy; see
 # patches/jmap-client/README.md.
 jmap-client = { path = "../../../crates/jmap-client" }
+# html5ever's table of named character references costs 230 KiB of private
+# memory at every start; see patches/web_atoms/README.md.
+web_atoms = { path = "../../../crates/web_atoms" }
 
