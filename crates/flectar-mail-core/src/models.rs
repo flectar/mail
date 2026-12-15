@@ -1714,6 +1714,18 @@ pub struct CardDavConnection {
     pub last_error: Option<String>,
 }
 
+/// The contacts a JMAP account's server offers (RFC 9610), as this device
+/// syncs them.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct JmapContacts {
+    pub account_id: i64,
+    /// Whether they sync on this device.
+    pub enabled: bool,
+    /// Why their last sync failed.
+    pub last_error: Option<String>,
+}
+
 /// Why a contacts file can't be imported at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

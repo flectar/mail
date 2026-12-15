@@ -2080,6 +2080,26 @@ msgid "Could not disconnect CardDAV: {}"
 msgstr ""
 
 #: ui/app.slint
+msgid "JMAP contacts sync enabled."
+msgstr ""
+
+#: ui/app.slint
+msgid "JMAP contacts sync paused."
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not update JMAP contacts sync: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Contacts now sync over JMAP."
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not switch contacts to JMAP: {}"
+msgstr ""
+
+#: ui/app.slint
 msgid "Updating download settings…"
 msgstr ""
 
@@ -11757,6 +11777,10 @@ msgid "Sync contacts with your Google account."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "From this account's JMAP server"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Sync contacts with a standards-compliant CardDAV server."
 msgstr ""
 
@@ -11778,6 +11802,10 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Fix CardDAV"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Switch to JMAP"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint

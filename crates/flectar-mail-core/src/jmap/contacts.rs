@@ -89,54 +89,76 @@ pub(crate) fn remote_account(connected: &ConnectedClient) -> Option<String> {
 }
 
 /// Brings the account's contacts up to date with its server, unless CardDAV
-/// syncs them, as the same cards would show twice. Mail syncs whatever
-/// happens here, so this records its own failures. Returns whether it
-/// succeeded.
+/// syncs them, as the same cards would show twice, or the user turned them
+/// off on this device. Mail syncs whatever happens here, so this records
+/// its own failures. Returns whether it succeeded.
 pub(crate) async fn sync(ctx: &SyncCtx, account_id: i64, connected: &ConnectedClient) -> bool {
     let outcome = sync_contacts(ctx, account_id, connected).await;
-    let error = outcome.as_ref().err().map(ToString::to_string);
     if let Err(error) = &outcome {
         tracing::warn!(account_id, %error, "JMAP contacts failed");
     }
-    if let Err(error) = ctx
-        .db
-        .write(move |conn| {
-            repo::jmap_contacts::finish(conn, account_id, error.as_deref(), now_ms())
-        })
-        .await
-    {
-        tracing::warn!(account_id, %error, "JMAP contacts sync unrecorded");
+    // Contacts that don't sync here have no sync to record.
+    if !matches!(outcome, Ok(Pass::Skipped { .. })) {
+        let error = outcome.as_ref().err().map(ToString::to_string);
+        if let Err(error) = ctx
+            .db
+            .write(move |conn| {
+                repo::jmap_contacts::finish(conn, account_id, error.as_deref(), now_ms())
+            })
+            .await
+        {
+            tracing::warn!(account_id, %error, "JMAP contacts sync unrecorded");
+        }
     }
-    let succeeded = outcome.is_ok();
-    // A sync that failed may have changed some contacts first.
-    if outcome.unwrap_or(true) {
+    let changed = match &outcome {
+        Ok(Pass::Synced { changed } | Pass::Skipped { changed }) => *changed,
+        // A sync that failed may have changed some contacts first.
+        Err(_) => true,
+    };
+    if changed {
         ctx.bus.emit(CoreEvent::ContactsUpdated { account_id });
     }
-    succeeded
+    outcome.is_ok()
 }
 
-/// Returns whether the contacts changed.
-async fn sync_contacts(ctx: &SyncCtx, account_id: i64, c: &ConnectedClient) -> Result<bool> {
-    let carddav = ctx
-        .db
-        .read(move |conn| Ok(repo::carddav::get_config(conn, account_id)?.is_some()))
-        .await?;
-    if carddav {
-        return ctx
-            .db
-            .write(move |conn| repo::jmap_contacts::forget(conn, account_id))
-            .await;
-    }
+/// What a pass over an account's contacts came to.
+enum Pass {
+    /// They synced with the server, which `changed` them or not.
+    Synced { changed: bool },
+    /// They don't sync here now: the server doesn't offer them, CardDAV
+    /// syncs them, or the user turned them off on this device. Leaving them
+    /// to CardDAV, or finding them gone, may have `changed` them.
+    Skipped { changed: bool },
+}
+
+async fn sync_contacts(ctx: &SyncCtx, account_id: i64, c: &ConnectedClient) -> Result<Pass> {
     let Some(remote) = remote_account(c) else {
-        return ctx
+        let changed = ctx
             .db
             .write(move |conn| repo::jmap_contacts::set_available(conn, account_id, false))
-            .await;
+            .await?;
+        return Ok(Pass::Skipped { changed });
     };
+    // The account's settings show that the server offers contacts also
+    // while they don't sync here.
     let opened = remote.clone();
-    ctx.db
-        .write(move |conn| repo::jmap_contacts::open(conn, account_id, &opened))
+    let stopped = ctx
+        .db
+        .write(move |conn| {
+            let tx = conn.transaction()?;
+            let account = repo::jmap_contacts::open(&tx, account_id, &opened)?;
+            let stopped = if repo::carddav::get_config(&tx, account_id)?.is_some() {
+                Some(repo::jmap_contacts::forget(&tx, account_id)?)
+            } else {
+                (!account.enabled).then_some(false)
+            };
+            tx.commit()?;
+            Ok(stopped)
+        })
         .await?;
+    if let Some(changed) = stopped {
+        return Ok(Pass::Skipped { changed });
+    }
     let source = Source {
         ctx,
         account_id,
@@ -148,7 +170,7 @@ async fn sync_contacts(ctx: &SyncCtx, account_id: i64, c: &ConnectedClient) -> R
     let mut tried = HashSet::new();
     for _ in 0..MAX_UPLOADS {
         match source.push(&mut tried).await? {
-            Pushed::Nothing => return Ok(changed),
+            Pushed::Nothing => return Ok(Pass::Synced { changed }),
             Pushed::Sent {
                 taken,
                 changed: recorded,
@@ -157,7 +179,9 @@ async fn sync_contacts(ctx: &SyncCtx, account_id: i64, c: &ConnectedClient) -> R
                 if taken {
                     source.pull().await?;
                 }
-                return Ok(changed || taken || recorded);
+                return Ok(Pass::Synced {
+                    changed: changed || taken || recorded,
+                });
             }
             // Changes that went up before are read back with the others.
             Pushed::Outdated => {
