@@ -385,8 +385,10 @@ mod tests {
         let plan = "Thanks for the ".len() as i32;
         let source = written.text().to_owned();
         written.set_link("https://example.org/plan", &source, plan, plan + 4);
-        let (text, html) =
-            quote.below(&written.plain_text(), written.body_html_with(true, |_| None));
+        let (text, html) = quote.below(
+            &written.plain_text(),
+            written.body_html_with(true, None, |_| None),
+        );
         let text = crate::rich_compose::with_plain_text_quotes(&text);
         assert!(
             text.starts_with("Thanks for the plan <https://example.org/plan>.\n\n"),
@@ -425,7 +427,8 @@ mod tests {
         // Blank lines the user left at the end, and a tab, reopen too.
         let mut written = crate::rich_compose::RichComposeDocument::default();
         written.load("Qty:\t3\n\n\n", 0, 0);
-        let (text, html) = quote.below(written.text(), written.body_html_with(true, |_| None));
+        let (text, html) =
+            quote.below(written.text(), written.body_html_with(true, None, |_| None));
         assert_eq!(text, format!("Qty:\t3\n\n{}", quote.plain));
         let saved =
             ComposeQuote::split_saved(&html, &text, |own| document.load_html_start(own, &text))

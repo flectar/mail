@@ -8,7 +8,8 @@
 use std::sync::Arc;
 
 pub(crate) const MAX_DOCUMENT_BYTES: usize = 16 * 1024 * 1024;
-const MAX_EDGE: u32 = 2880;
+/// The longest side of a preview bitmap, for PDF pages and pictures alike.
+pub(crate) const MAX_EDGE: u32 = 2880;
 #[cfg(desktop)]
 const MAGIC: &[u8; 4] = b"FPD1";
 /// The argument that starts the desktop executable as the PDF worker.
@@ -342,44 +343,14 @@ fn sandbox() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-// PDFium is loaded and the document read, so the worker needs nothing from
-// the system but memory and the output pipe it already holds. The built-in
-// pure computation profile denies opening files, networking, starting
-// processes and reaching other processes' services. Fonts can't be read
-// either, so PDFs that rely on installed fonts render with PDFium's built-in
-// ones. A worker that can't be sandboxed stops before it parses anything.
+// PDFium is loaded and the document read, so the worker only needs memory
+// and the output pipe it already holds. Deny every operation mediated by the
+// sandbox, including opening files and network connections. PDFs that need
+// installed fonts use PDFium's built-in fonts instead. If the sandbox fails
+// to initialize, the worker stops before parsing anything.
 #[cfg(target_os = "macos")]
-pub(crate) fn sandbox() -> Result<(), Box<dyn std::error::Error>> {
-    use std::ffi::{CStr, c_char, c_int};
-    // These come from sandbox.h. Apple deprecated them, but the named profiles
-    // still work, and they need no entitlements or separate helper app.
-    unsafe extern "C" {
-        static kSBXProfilePureComputation: c_char;
-        fn sandbox_init(profile: *const c_char, flags: u64, error: *mut *mut c_char) -> c_int;
-        fn sandbox_free_error(error: *mut c_char);
-    }
-    const SANDBOX_NAMED: u64 = 1;
-    let mut error = std::ptr::null_mut();
-    // SAFETY: the profile is a NUL terminated name that the system library
-    // exports, and an error message is freed the way sandbox.h says.
-    unsafe {
-        if sandbox_init(
-            &raw const kSBXProfilePureComputation,
-            SANDBOX_NAMED,
-            &mut error,
-        ) == 0
-        {
-            return Ok(());
-        }
-        let message = if error.is_null() {
-            "unknown error".to_string()
-        } else {
-            let message = CStr::from_ptr(error).to_string_lossy().into_owned();
-            sandbox_free_error(error);
-            message
-        };
-        Err(format!("Could not sandbox the PDF renderer: {message}").into())
-    }
+fn sandbox() -> std::io::Result<()> {
+    flectar_macos_sandbox::deny_all()
 }
 
 #[cfg(desktop)]
@@ -409,6 +380,7 @@ fn library_path(executable: &std::path::Path) -> Result<std::path::PathBuf, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn reject_unbounded_renderer_dimensions() {
         assert!(dimensions(0, 10).is_err());

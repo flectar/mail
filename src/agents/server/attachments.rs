@@ -6,6 +6,7 @@ use super::{
     Failure,
     save_attachment::{has_settings_name, in_hidden_folder, path_on_this_computer},
 };
+use crate::agents::{flatpak_id, shell_word};
 use flectar_mail_core::{
     Core, MAX_DRAFT_ATTACHMENT_BYTES, MAX_DRAFT_ATTACHMENTS,
     mime::shown_attachment_name,
@@ -462,33 +463,6 @@ fn no_file(path: &str, flatpak_id: Option<&str>) -> String {
     )
 }
 
-/// `text` as one word of a shell command.
-fn shell_word(text: &str) -> String {
-    let plain = !text.is_empty()
-        && text
-            .chars()
-            .all(|c| c.is_alphanumeric() || "/._-+,:@%=".contains(c));
-    if plain {
-        text.to_owned()
-    } else {
-        format!("'{}'", text.replace('\'', r"'\''"))
-    }
-}
-
-/// The id of the app in the Flatpak, or `None` outside it.
-fn flatpak_id() -> Option<String> {
-    #[cfg(linux_desktop)]
-    {
-        if let Some(id) = std::env::var("FLATPAK_ID").ok().filter(|id| !id.is_empty()) {
-            return Some(id);
-        }
-        if cfg!(feature = "flatpak") || Path::new("/.flatpak-info").exists() {
-            return Some("com.flectar.mail".to_owned());
-        }
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -570,10 +544,12 @@ mod tests {
         );
         // The folder is one word of the command.
         let error = no_file("/home/alex/Q3 report's/plan.pdf", Some("com.flectar.mail"));
-        assert!(
-            error.contains(r"--filesystem='/home/alex/Q3 report'\''s' com.flectar.mail"),
-            "{error}"
-        );
+        if !cfg!(windows) {
+            assert!(
+                error.contains(r"--filesystem='/home/alex/Q3 report'\''s' com.flectar.mail"),
+                "{error}"
+            );
+        }
     }
 
     /// Settings saved before the switch existed do not let agents attach

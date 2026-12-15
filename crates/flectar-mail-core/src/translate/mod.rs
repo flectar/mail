@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 
 mod detect;
 pub(crate) mod document;
+pub(crate) use detect::own_text;
 mod languages;
 mod service;
 #[cfg(test)]
@@ -748,7 +749,8 @@ impl Core {
         match html {
             Some(html) => Some(
                 self.inline_cid_images(message_id, html, crate::InlineImageLimits::READER)
-                    .await,
+                    .await
+                    .html,
             ),
             None => None,
         }

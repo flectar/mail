@@ -547,6 +547,45 @@ user_pref(\"mail.smtpservers\", \"smtp1\");
 }
 
 #[test]
+fn thunderbird_identities_that_leave_out_the_signature_separator_keep_doing_so() {
+    let base = "user_pref(\"mail.accountmanager.accounts\", \"account1\");
+user_pref(\"mail.account.account1.identities\", \"id1\");
+user_pref(\"mail.account.account1.server\", \"server1\");
+user_pref(\"mail.identity.id1.useremail\", \"ana@example.org\");
+user_pref(\"mail.server.server1.hostname\", \"imap.example.org\");
+user_pref(\"mail.server.server1.socketType\", 3);
+user_pref(\"mail.server.server1.type\", \"imap\");
+user_pref(\"mail.server.server1.userName\", \"ana\");
+user_pref(\"mail.smtpserver.smtp1.hostname\", \"smtp.example.org\");
+user_pref(\"mail.smtpserver.smtp1.try_ssl\", 3);
+user_pref(\"mail.smtpserver.smtp1.username\", \"ana\");
+user_pref(\"mail.smtpservers\", \"smtp1\");
+";
+    // The identity's own setting, or the default every identity takes.
+    let own = "user_pref(\"mail.identity.id1.suppress_signature_separator\", true);\n";
+    let default = "user_pref(\"mail.identity.default.suppress_signature_separator\", true);\n";
+    let kept = "user_pref(\"mail.identity.id1.suppress_signature_separator\", false);\n";
+    for (extra, separator) in [
+        (String::new(), true),
+        (own.to_owned(), false),
+        (default.to_owned(), false),
+        (format!("{default}{kept}"), true),
+    ] {
+        let profile = tempfile::tempdir().unwrap();
+        std::fs::write(profile.path().join("prefs.js"), format!("{base}{extra}")).unwrap();
+        let plans = migration::plan(&accounts(migration::open(profile.path()).unwrap()), &[]);
+        assert_eq!(
+            plans[0].status,
+            PlanStatus::Ready,
+            "{:?}",
+            plans[0].findings
+        );
+        let settings = &plans[0].draft.as_ref().unwrap().config.settings;
+        assert_eq!(settings.signature_separator, separator, "{extra}");
+    }
+}
+
+#[test]
 fn thunderbird_pop3_accounts_keep_their_rules_for_mail_on_the_server() {
     let profile = tempfile::tempdir().unwrap();
     let mut prefs = String::from(

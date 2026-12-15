@@ -54,10 +54,10 @@ pub(super) fn install(
             Some(core) => load_runtime
                 .block_on(core.event_reminder_choice(event_id, occurrence))
                 .unwrap_or_else(|error| {
-                    app.set_sync_status(UiMessage::detail(
-                        "Could not load the event's reminders: {}",
-                        error,
-                    ));
+                    crate::undo::warn(
+                        &app,
+                        UiMessage::detail("Could not load the event's reminders: {}", error),
+                    );
                     ReminderChoice::default()
                 }),
             None => ReminderChoice::default(),
@@ -86,10 +86,10 @@ pub(super) fn install(
             let choice = runtime
                 .block_on(core.choose_event_reminders(event_id, occurrence, minutes))
                 .unwrap_or_else(|error| {
-                    app.set_sync_status(UiMessage::detail(
-                        "Could not change the event's reminders: {}",
-                        error,
-                    ));
+                    crate::undo::warn(
+                        &app,
+                        UiMessage::detail("Could not change the event's reminders: {}", error),
+                    );
                     // What it still has, as a select shows the choice.
                     runtime
                         .block_on(core.event_reminder_choice(event_id, occurrence))

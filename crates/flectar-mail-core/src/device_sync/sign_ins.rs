@@ -38,7 +38,7 @@ use crate::accounts::credentials::{self, Slot};
 use crate::db::repo;
 use crate::db::repo::sign_ins::{Arrival, Share};
 use crate::error::{CoreError, Result};
-use crate::models::{AuthKind, Provider, now_ms};
+use crate::models::{AccountConfig, AuthKind, Provider, now_ms};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use flectar_mail_sync_client::{Secrets, SyncClient};
@@ -161,12 +161,7 @@ fn travels(kind: Kind, secret: &str) -> bool {
 fn is_rejection(error: &CoreError) -> bool {
     match error {
         CoreError::NeedsReauth => true,
-        // An OAuth error the token service answered with (RFC 6749 §5.2),
-        // such as invalid_client: not a page a network in between served,
-        // nor a sign-in that isn't stored here.
-        CoreError::Auth(message) => {
-            message.starts_with("token refresh failed:") && message.contains("\"error\"")
-        }
+        CoreError::Auth(message) => crate::oauth::tokens::is_refresh_rejection(message),
         _ => false,
     }
 }
@@ -365,9 +360,16 @@ impl Core {
                 // Accounts this device had before it joined share only once
                 // the user says so.
                 let held = repo::sign_ins::held(conn)?;
+                // A shared mailbox has no sign-in of its own: it opens with
+                // its Outlook account's.
+                let shared: std::collections::HashSet<i64> = repo::accounts::list_configs(conn)?
+                    .into_iter()
+                    .filter(AccountConfig::is_shared_mailbox)
+                    .map(|config| config.id)
+                    .collect();
                 let candidates = repo::accounts::list(conn)?
                     .into_iter()
-                    .filter(|account| !held.contains(&account.id))
+                    .filter(|account| !held.contains(&account.id) && !shared.contains(&account.id))
                     .filter_map(|account| {
                         Some(Candidate {
                             id: account.id,
@@ -881,11 +883,15 @@ mod tests {
     fn only_a_provider_rejection_makes_a_sign_in_stale() {
         assert!(is_rejection(&CoreError::NeedsReauth));
         assert!(is_rejection(&CoreError::Auth(
-            r#"token refresh failed: {"error":"invalid_client"}"#.into()
+            crate::oauth::tokens::TOKEN_REFRESH_REJECTED.into()
         )));
+        assert!(is_rejection(&CoreError::Auth(format!(
+            "{} (invalid_client)",
+            crate::oauth::tokens::TOKEN_REFRESH_REJECTED
+        ))));
         // A captive portal's or a proxy's page is not the provider.
         assert!(!is_rejection(&CoreError::Auth(
-            "token refresh failed: <html><title>Sign in to the network</title>".into()
+            "token refresh returned an invalid response".into()
         )));
         assert!(!is_rejection(&CoreError::Auth(
             "no stored credential".into()

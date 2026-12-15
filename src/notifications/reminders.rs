@@ -335,7 +335,7 @@ async fn present(
 }
 
 /// The notification of `reminder`, raised at `raised_at`: Join where its
-/// event has a meeting link, then Snooze and Dismiss.
+/// event has a meeting link the app opens, then Snooze and Dismiss.
 fn alert(
     reminder: &EventReminder,
     title: String,
@@ -345,7 +345,12 @@ fn alert(
     raised_at: i64,
 ) -> Alert {
     let mut actions = Vec::with_capacity(3);
-    if reminder.join_url.is_some() {
+    if reminder
+        .join_url
+        .as_deref()
+        .and_then(crate::mail_render_projection::external_link)
+        .is_some()
+    {
         actions.push((Act::Join, words.join.clone()));
     }
     actions.push((Act::Snooze, words.snooze.clone()));
@@ -793,6 +798,16 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_meeting_link_that_hides_its_site_offers_no_join() {
+        let host = FakeHost::new(Ok(()));
+        let hidden = reminder(1, Some("https://meet.example@phish.example/j/1"));
+        present(&host, &FakeWindow(true), vec![hidden], true).await;
+        let shown = host.shown();
+        let buttons: Vec<_> = shown[0].actions.iter().map(|(act, _)| *act).collect();
+        assert_eq!(buttons, [Act::Snooze, Act::Dismiss]);
+    }
+
+    #[tokio::test]
     async fn what_the_system_refuses_is_tried_again_or_given_up() {
         let off = FakeHost::new(Err(Failure::Unavailable("turned off".into())));
         let outcomes = present(&off, &FakeWindow(true), vec![reminder(1, None)], true).await;
@@ -947,6 +962,7 @@ mod tests {
                 ends_at: starts_at + 30 * minute,
                 all_day: false,
                 attendees: Vec::new(),
+                url: None,
             })
         };
         let soon = now_ms() + 30 * minute;
@@ -1026,6 +1042,7 @@ mod tests {
                 ends_at: starts_at + 30 * minute,
                 all_day: false,
                 attendees: Vec::new(),
+                url: None,
             })
         };
         let dropped = make("Standup").await.unwrap();
@@ -1105,6 +1122,7 @@ mod tests {
                 ends_at: starts_at + 30 * minute,
                 all_day: false,
                 attendees: Vec::new(),
+                url: None,
             })
             .await
             .unwrap();

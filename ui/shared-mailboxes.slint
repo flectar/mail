@@ -1,0 +1,177 @@
+import { AppTheme, LayoutMetrics } from "design-system.slint";
+import { TypeScale } from "typography.slint";
+import { Button } from "components/button.slint";
+import { IconButton, LineEdit } from "components/controls.slint";
+
+// Microsoft 365 shared mailboxes (src/shared_mailboxes.rs). A work or school
+// Outlook account adds one it has Full Access to, and it opens with that
+// account's sign-in.
+export global SharedMailboxes {
+    // The Outlook account the dialog adds a shared mailbox to, and its
+    // address; -1 while the dialog is closed.
+    in-out property <int> account-id: -1;
+    in-out property <string> account-email;
+    // The address typed in the dialog.
+    in-out property <string> address;
+    // The address is being opened, which proves the access before it's
+    // added.
+    in property <bool> adding;
+    // Why the address wasn't added, or "".
+    in-out property <string> error;
+    // Add the shared mailbox at an address to an account. It closes the
+    // dialog once it's added.
+    callback add(int, string);
+}
+
+export component SharedMailboxDialog inherits Rectangle {
+    in property <bool> compact;
+    callback close();
+
+    // Up to the content's height.
+    out property <length> content-height: content.preferred-height;
+
+    private property <bool> can-add: SharedMailboxes.address != "" && !SharedMailboxes.adding;
+
+    function add() {
+        if root.can-add {
+            SharedMailboxes.add(SharedMailboxes.account-id, SharedMailboxes.address);
+        }
+    }
+
+    // The card is drawn on a face, so the root stays plain.
+    face := Rectangle {
+        background: AppTheme.surface;
+        border-radius: LayoutMetrics.container-radius;
+        border-width: 1px;
+        border-color: AppTheme.border-subtle;
+        drop-shadow-blur: 24px;
+        drop-shadow-offset-y: 8px;
+        drop-shadow-color: #00000055;
+
+        // Escape closes the dialog, before the field sees it.
+        FocusScope {
+            capture-key-pressed(event) => {
+                if event.text == Key.Escape {
+                    root.close();
+                    return accept;
+                }
+                reject
+            }
+
+            content := VerticalLayout {
+                padding-top: 20px;
+                padding-right: 18px;
+                padding-bottom: 18px;
+                padding-left: 18px;
+                spacing: 14px;
+
+                HorizontalLayout {
+                    spacing: 12px;
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 1px;
+                        Text {
+                            text: @tr("Add a shared mailbox");
+                            color: AppTheme.title;
+                            font-size: TypeScale.heading;
+                            font-weight: 700;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: SharedMailboxes.account-email;
+                            color: AppTheme.secondary;
+                            font-size: TypeScale.secondary;
+                            overflow: elide;
+                        }
+                    }
+                    IconButton {
+                        width: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.desktop-icon-button-size;
+                        height: self.width;
+                        icon: @image-url("icons/lucide/outline/x.svg");
+                        icon-color: AppTheme.secondary;
+                        ghost: true;
+                        hover-background: AppTheme.accent-soft;
+                        tooltip-text: @tr("Close");
+                        clicked => { root.close(); }
+                    }
+                }
+
+                Text {
+                    text: @tr("Open a mailbox your organization shares with you, such as a team's address. It signs in with this account.");
+                    color: AppTheme.muted;
+                    font-size: TypeScale.caption;
+                    wrap: word-wrap;
+                }
+
+                VerticalLayout {
+                    spacing: 5px;
+                    Text {
+                        text: @tr("Email address");
+                        color: AppTheme.secondary;
+                        font-size: TypeScale.caption;
+                        font-weight: 600;
+                        wrap: word-wrap;
+                    }
+                    field := LineEdit {
+                        height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+                        text <=> SharedMailboxes.address;
+                        placeholder-text: @tr("name@example.com");
+                        input-label: @tr("Email address");
+                        enabled: !SharedMailboxes.adding;
+                        invalid: SharedMailboxes.error != "";
+                        init => { self.focus(); }
+                        edited(value) => { SharedMailboxes.error = ""; }
+                        accepted(value) => { root.add(); }
+                    }
+                }
+
+                if SharedMailboxes.error != "" : Text {
+                    text: SharedMailboxes.error;
+                    color: AppTheme.destructive-text;
+                    font-size: TypeScale.caption;
+                    wrap: word-wrap;
+                }
+
+                Text {
+                    text: @tr("This account needs Full Access to the mailbox, and Send As to send from it. New permissions can take up to an hour to apply.");
+                    color: AppTheme.faint;
+                    font-size: TypeScale.caption;
+                    wrap: word-wrap;
+                }
+
+                // Phones stack the buttons at full width.
+                if !root.compact : HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    Button {
+                        min-width: max(64px, self.content-width);
+                        text: @tr("Cancel");
+                        clicked => { root.close(); }
+                    }
+                    Button {
+                        min-width: max(64px, self.content-width);
+                        text: SharedMailboxes.adding ? @tr("Adding…") : @tr("Add");
+                        primary: true;
+                        enabled: root.can-add;
+                        clicked => { root.add(); }
+                    }
+                }
+                if root.compact : VerticalLayout {
+                    spacing: 8px;
+                    Button {
+                        height: LayoutMetrics.touch-target;
+                        text: @tr("Cancel");
+                        clicked => { root.close(); }
+                    }
+                    Button {
+                        height: LayoutMetrics.touch-target;
+                        text: SharedMailboxes.adding ? @tr("Adding…") : @tr("Add");
+                        primary: true;
+                        enabled: root.can-add;
+                        clicked => { root.add(); }
+                    }
+                }
+            }
+        }
+    }
+}

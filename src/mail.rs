@@ -468,6 +468,10 @@ pub fn preview_document(preview: &str) -> String {
     )
 }
 
+/// How long a refresh the user asked for waits for the servers, as the core
+/// waits for an Inbox. Changes that come later still show.
+const REFRESH_LIMIT: std::time::Duration = std::time::Duration::from_secs(45);
+
 /// Thin native host adapter over the existing offline-first mail core.
 /// Authentication, synchronization, persistence, folder discovery, draft
 /// saving, and sending remain owned by flectar-mail-core rather than being
@@ -1437,14 +1441,22 @@ impl CoreMailSource {
             self.answering_account(message).await?;
         // The original's own images come inline, fetched now if they weren't
         // yet: the thread leaves those still downloading as cid: links, which
-        // a reply or forward could not carry.
-        let html_body =
-            match tokio::time::timeout(COMPOSE_IMAGES_WAIT, self.core.get_body(message.id)).await {
-                Ok(Ok(detail)) => detail.html_body,
-                _ => None,
-            }
-            .or_else(|| message.html_body.clone())
-            .filter(|html| !html.trim().is_empty());
+        // a reply or forward could not carry. Its files are those the HTML
+        // it carries doesn't show, whatever their disposition says.
+        let (html_body, attachments) = match tokio::time::timeout(
+            COMPOSE_IMAGES_WAIT,
+            self.core.get_body_for_compose(message.id),
+        )
+        .await
+        {
+            Ok(Ok(detail)) if detail.html_body.is_some() => (detail.html_body, detail.attachments),
+            _ => (message.html_body.clone(), message.attachments.clone()),
+        };
+        let html_body = html_body.filter(|html| !html.trim().is_empty());
+        let attachments = attachments
+            .into_iter()
+            .filter(|attachment| html_body.is_none() || !attachment.in_body)
+            .collect();
 
         Ok(ComposeSource {
             message_id: message.id,
@@ -1463,13 +1475,7 @@ impl CoreMailSource {
                 .filter(|body| !body.trim().is_empty())
                 .unwrap_or_else(|| message.snippet.clone()),
             html_body,
-            // Images shown in the text are part of it, not files.
-            attachments: message
-                .attachments
-                .iter()
-                .filter(|attachment| !attachment.is_inline)
-                .cloned()
-                .collect(),
+            attachments,
         })
     }
 
@@ -2028,6 +2034,16 @@ impl CoreMailSource {
             .await
     }
 
+    pub async fn set_remove_link_tracking(&self, enabled: bool) -> Result<(), String> {
+        self.update_settings(move |settings| settings.remove_link_tracking = enabled)
+            .await
+    }
+
+    pub async fn set_single_key_shortcuts(&self, enabled: bool) -> Result<(), String> {
+        self.update_settings(move |settings| settings.single_key_shortcuts = enabled)
+            .await
+    }
+
     pub async fn set_check_for_updates(&self, enabled: bool) -> Result<(), String> {
         self.update_settings(move |settings| settings.check_for_updates = enabled)
             .await
@@ -2409,6 +2425,16 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    pub async fn set_first_weekday(
+        &self,
+        first_weekday: flectar_mail_core::models::FirstWeekday,
+    ) -> Result<(), String> {
+        self.core
+            .set_first_weekday(first_weekday)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     pub async fn set_workspace_layout(&self, layout: &str) -> Result<(), String> {
         let layout = match layout {
             "minimal" => "minimal",
@@ -2511,6 +2537,20 @@ impl CoreMailSource {
     ) -> Result<(), String> {
         self.core
             .reorder_account(source_id, target_id, after)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// Add the Microsoft 365 shared mailbox at `address` to the Outlook
+    /// account `owner_id`, whose sign-in opens it.
+    pub async fn add_microsoft_shared_mailbox(
+        &self,
+        owner_id: i64,
+        address: &str,
+    ) -> Result<Result<Account, flectar_mail_core::shared_mailboxes::SharedMailboxRefusal>, String>
+    {
+        self.core
+            .add_microsoft_shared_mailbox(owner_id, address)
             .await
             .map_err(|error| error.to_string())
     }
@@ -2640,6 +2680,12 @@ impl CoreMailSource {
                     .map(|book| book.display_name.unwrap_or(book.url))
             })
             .map_err(|e| e.to_string())
+    }
+
+    /// Check the address books with their servers now, and return once each
+    /// check has finished or the time for them is up.
+    pub async fn sync_contacts_now(&self) {
+        let _ = tokio::time::timeout(REFRESH_LIMIT, self.core.sync_contacts_now()).await;
     }
 
     pub async fn contact_photo(&self, hash: String) -> Result<Option<Vec<u8>>, String> {
@@ -3283,6 +3329,56 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    pub async fn event_editor_details(
+        &self,
+        id: i64,
+        occurrence: Option<i64>,
+    ) -> Result<flectar_mail_core::calendar::editor::EventEditorDetails, String> {
+        self.core
+            .event_editor_details(id, occurrence)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn event_category_suggestions(
+        &self,
+        account_id: i64,
+        calendar_id: Option<i64>,
+    ) -> Result<Vec<String>, String> {
+        self.core
+            .event_category_suggestions(account_id, calendar_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub async fn create_event_with_details(
+        &self,
+        args: CreateEventArgs,
+        details: flectar_mail_core::calendar::editor::EventEditorPatch,
+    ) -> Result<CalendarEvent, String> {
+        if details.is_empty() {
+            return self.create_event(args).await;
+        }
+        self.core
+            .create_event_with_details(args, details)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn update_event_with_details(
+        &self,
+        args: flectar_mail_core::models::UpdateEventArgs,
+        details: flectar_mail_core::calendar::editor::EventEditorPatch,
+    ) -> Result<CalendarEvent, String> {
+        if details.is_empty() {
+            return self.update_event(args).await;
+        }
+        self.core
+            .update_event_with_details(args, details)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
     /// The card above a message that carries a calendar. One that can't be
     /// read leaves the message without a card.
     pub async fn invitation_card(&self, message_id: i64) -> Option<InvitationCard> {
@@ -3316,6 +3412,51 @@ impl CoreMailSource {
             .add_invitation(message_id)
             .await
             .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+
+    /// Change the calendar's event as a message says, although its sender
+    /// wasn't confirmed: the user chose to trust it.
+    pub async fn trust_invitation(&self, message_id: i64) -> Result<(), String> {
+        self.core
+            .trust_invitation(message_id)
+            .await
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+
+    /// What an event made from a message starts with (#260): from the
+    /// message itself, or a conversation's newest one.
+    pub async fn event_from_message(
+        &self,
+        target: MailTarget,
+    ) -> Result<flectar_mail_core::models::EventFromMessage, String> {
+        let message_id = match target {
+            MailTarget::Message { id, .. } => id,
+            MailTarget::Thread(thread_id) => {
+                self.core
+                    .get_latest_thread_body(thread_id)
+                    .await
+                    .map_err(|error| error.to_string())?
+                    .id
+            }
+        };
+        self.core
+            .event_from_message(message_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// The message here that an event's `mid:` link names, looked for in the
+    /// event's account first.
+    pub async fn message_for_link(
+        &self,
+        link: String,
+        account_id: i64,
+    ) -> Result<Option<flectar_mail_core::models::LinkedMessage>, String> {
+        self.core
+            .message_for_link(&link, account_id)
+            .await
             .map_err(|error| error.to_string())
     }
 
@@ -3382,6 +3523,12 @@ impl CoreMailSource {
             .delete_occurrence(event_id, occurrence)
             .await
             .map_err(|error| error.to_string())
+    }
+
+    /// Check the calendars with their servers now, and return once each check
+    /// has finished or the time for them is up.
+    pub async fn sync_calendars_now(&self) {
+        let _ = tokio::time::timeout(REFRESH_LIMIT, self.core.sync_calendars_now()).await;
     }
 
     pub async fn load_calendar_connections(&self) -> Result<Vec<CalendarConnection>, String> {
@@ -3756,10 +3903,13 @@ const fn standard_mailbox_role(mailbox: StandardMailbox) -> Option<&'static str>
     }
 }
 
-fn is_standard_folder(folder: &FolderInfo) -> bool {
+/// Whether the sidebar shows the folder as one of its own mailboxes rather
+/// than in the folder tree: a standard mailbox, or the account's Scheduled
+/// mailbox (RFC 9979), whose mail Scheduled shows.
+fn is_built_in_folder(folder: &FolderInfo) -> bool {
     matches!(
         folder.role.as_deref(),
-        Some("inbox" | "sent" | "archive" | "spam" | "trash" | "drafts")
+        Some("inbox" | "sent" | "archive" | "spam" | "trash" | "drafts" | "scheduled")
     )
 }
 
@@ -3952,7 +4102,7 @@ fn append_mailboxes(
     let mut tree_folders = account_folders
         .into_iter()
         .filter(|folder| {
-            role_folder_ids.contains(&folder.id) || (!gmail && !is_standard_folder(folder))
+            role_folder_ids.contains(&folder.id) || (!gmail && !is_built_in_folder(folder))
         })
         .collect::<Vec<_>>();
     // Lowercase once per folder: `sort_by_key` would re-allocate the key on
@@ -5232,6 +5382,39 @@ mod tests {
     }
 
     #[test]
+    fn a_jmap_scheduled_mailbox_is_scheduled_rather_than_a_folder() {
+        let folder = |id, name: &str, role: Option<&str>| FolderInfo {
+            id,
+            account_id: 1,
+            parent_id: None,
+            display_name: name.into(),
+            is_jmap: true,
+            path: name.into(),
+            delimiter: None,
+            role: role.map(str::to_owned),
+            selectable: true,
+            can_create_children: true,
+            can_rename: true,
+            can_delete: true,
+        };
+        let folders = [
+            folder(1, "Inbox", Some("inbox")),
+            folder(2, "Scheduled", Some("scheduled")),
+            folder(3, "Projects", None),
+        ];
+        let entries = mailbox_entries_with_counts(&[test_account()], &folders, None, &[]);
+        let shown = entries
+            .iter()
+            .filter_map(|entry| match entry.scope {
+                Some(Scope::Folder(id)) => Some(id),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(shown, [3]);
+        assert!(entries.iter().all(|entry| entry.folder_id != 2));
+    }
+
+    #[test]
     fn single_account_scopes_preserve_every_standard_view() {
         for (provider, mail_protocol) in [
             (Provider::Generic, MailProtocol::Imap),
@@ -5562,6 +5745,7 @@ mod tests {
                 mime_type: Some("application/pdf".into()),
                 size: Some(2048),
                 is_inline: false,
+                in_body: false,
             }),
             attachment_total: 2,
         };

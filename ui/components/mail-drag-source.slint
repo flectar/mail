@@ -1,0 +1,17 @@
+import { MailDragApi } from "../models.slint";
+
+// Mail dragged from the list, to be dropped on a mailbox in the sidebar.
+// Sidebar rows the drag opens close again if it ends without a drop.
+export component MailDragSource inherits DragArea {
+    allow-copy: true;
+    allow-move: true;
+
+    changed dragging => {
+        if self.dragging {
+            MailDragApi.drag-started();
+        }
+    }
+    drag-finished(action) => {
+        MailDragApi.drag-finished(action != DragAction.none);
+    }
+}

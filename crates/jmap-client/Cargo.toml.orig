@@ -13,7 +13,7 @@ readme = "README.md"
 resolver = "2"
 
 [dependencies]
-reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2"] }
 tokio-tungstenite = { version = "0.29", features = ["rustls-tls-native-roots"], optional = true}
 tokio = { version = "1.51", default-features = false, features = ["io-util"], optional = true }
 futures-util = { version = "0.3", optional = true}
@@ -34,7 +34,7 @@ async = ["futures-util", "async-stream", "reqwest/stream"]
 websockets = ["tokio", "tokio-tungstenite", "rustls"]
 blocking = ["reqwest/blocking", "maybe-async/is_sync"]
 ring = ["rustls/ring"]
-aws_lc_rs = ["rustls/aws_lc_rs"]
+aws_lc_rs = ["rustls/aws_lc_rs", "reqwest/rustls"]
 aws-lc-rs = ["aws_lc_rs"]
 debug = []
 

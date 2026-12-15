@@ -286,7 +286,6 @@ fn mail_list(compact: bool) -> (Screen, MailListHarness) {
         .iter()
         .enumerate()
         .map(|(index, email)| MailListEntry {
-            show_row: true,
             email_index: index as i32,
             email: email.clone(),
             ..Default::default()

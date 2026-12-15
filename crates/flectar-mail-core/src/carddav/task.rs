@@ -13,18 +13,39 @@ use crate::{
     net::proxy::Owner,
     oauth::tokens::TokenProvider,
 };
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 const COLLECTION_REFRESH_SECS: i64 = 6 * 60 * 60;
 
+#[derive(Clone)]
 pub struct CardDavTaskHandle {
     pub account_id: i64,
     tx: mpsc::Sender<()>,
     abort: tokio::task::AbortHandle,
+    cycles: watch::Receiver<Cycles>,
 }
+
+/// How many cycles a contacts task has started, and how many it finished.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Cycles {
+    started: u64,
+    finished: u64,
+}
+
 impl CardDavTaskHandle {
     pub fn nudge(&self) {
         let _ = self.tx.try_send(());
+    }
+
+    /// Nudge, and return once a cycle that started after the nudge has
+    /// finished, or the task has stopped.
+    pub async fn sync_now(&self) {
+        let mut cycles = self.cycles.clone();
+        // A cycle running now may have started before the caller asked:
+        // wait for the one after it.
+        let next = cycles.borrow_and_update().started + 1;
+        self.nudge();
+        let _ = cycles.wait_for(|cycles| cycles.finished >= next).await;
     }
 
     pub fn abort(&self) {
@@ -40,6 +61,7 @@ pub fn spawn(
     account_id: i64,
 ) -> CardDavTaskHandle {
     let (tx, mut rx) = mpsc::channel(1);
+    let (cycles, seen) = watch::channel(Cycles::default());
     let task = tokio::spawn(async move {
         // Connection setup has just discovered collections, and persisted
         // startup configurations are immediately usable. Refresh later
@@ -52,6 +74,7 @@ pub fn spawn(
                 break;
             }
             while rx.try_recv().is_ok() {}
+            cycles.send_modify(|cycles| cycles.started += 1);
             let refresh_collections = crate::models::now_ms() - last_collection_refresh_ms
                 >= COLLECTION_REFRESH_SECS * 1_000;
             let result = run_cycle(
@@ -76,12 +99,14 @@ pub fn spawn(
             let _ = db
                 .write(move |conn| repo::carddav::set_error(conn, account_id, error.as_deref()))
                 .await;
+            cycles.send_modify(|cycles| cycles.finished += 1);
         }
     });
     CardDavTaskHandle {
         account_id,
         tx,
         abort: task.abort_handle(),
+        cycles: seen,
     }
 }
 
@@ -149,4 +174,77 @@ async fn run_cycle(
     sync_account(db, bus, transport.as_ref(), account_id)
         .await
         .map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::accounts::credentials::UnavailableCredentialStore;
+
+    fn handle() -> (CardDavTaskHandle, mpsc::Receiver<()>, watch::Sender<Cycles>) {
+        let (tx, rx) = mpsc::channel(1);
+        let (cycles, seen) = watch::channel(Cycles::default());
+        let handle = CardDavTaskHandle {
+            account_id: 1,
+            tx,
+            abort: tokio::spawn(async {}).abort_handle(),
+            cycles: seen,
+        };
+        (handle, rx, cycles)
+    }
+
+    /// A cycle running as the sync is asked for may have started before the
+    /// caller asked: the sync waits for the next.
+    #[tokio::test]
+    async fn a_sync_now_waits_for_a_cycle_that_starts_after_it() {
+        let (handle, mut nudges, cycles) = handle();
+        cycles.send_modify(|cycles| cycles.started += 1);
+        let mut sync = std::pin::pin!(handle.sync_now());
+        assert!(futures::poll!(sync.as_mut()).is_pending());
+        assert!(nudges.try_recv().is_ok(), "the task is nudged");
+
+        cycles.send_modify(|cycles| cycles.finished += 1);
+        assert!(futures::poll!(sync.as_mut()).is_pending());
+        cycles.send_modify(|cycles| cycles.started += 1);
+        assert!(futures::poll!(sync.as_mut()).is_pending());
+        cycles.send_modify(|cycles| cycles.finished += 1);
+        assert!(futures::poll!(sync.as_mut()).is_ready());
+    }
+
+    #[tokio::test]
+    async fn a_sync_now_ends_when_the_task_stops() {
+        let (handle, _nudges, cycles) = handle();
+        let mut sync = std::pin::pin!(handle.sync_now());
+        assert!(futures::poll!(sync.as_mut()).is_pending());
+        drop(cycles);
+        assert!(futures::poll!(sync.as_mut()).is_ready());
+    }
+
+    /// An account without an address book connection finishes its cycles at
+    /// once, and each sync waits for one of them.
+    #[tokio::test]
+    async fn the_task_counts_the_cycles_a_sync_now_waits_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("mail.db")).unwrap();
+        let credentials: CredentialStoreHandle = std::sync::Arc::new(UnavailableCredentialStore);
+        let tokens = TokenProvider::new(
+            credentials.clone(),
+            std::sync::Arc::new(crate::oauth::redirect::LoopbackRedirectBroker::default()),
+        );
+        let handle = spawn(db, EventBus::new(), credentials, tokens, 1);
+        let limit = std::time::Duration::from_secs(10);
+        tokio::time::timeout(limit, handle.sync_now())
+            .await
+            .unwrap();
+        tokio::time::timeout(limit, handle.sync_now())
+            .await
+            .unwrap();
+        assert_eq!(
+            *handle.cycles.borrow(),
+            Cycles {
+                started: 2,
+                finished: 2
+            }
+        );
+    }
 }

@@ -28,6 +28,8 @@ thiserror.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
 chrono.workspace = true
+jiff = { version = "1.1", default-features = false, features = ["std", "tzdb-bundle-always"] }
+iana-time-zone = "0.1"
 
 # email protocols
 async-imap = { version = "0.12", default-features = false, features = ["runtime-tokio"] }
@@ -39,15 +41,17 @@ lettre = { version = "0.11", default-features = false, features = ["smtp-transpo
 mail-parser = { version = "0.11", features = ["full_encoding"] }
 mail-builder = "0.4"
 
-# TLS
-tokio-rustls = "0.26"
-rustls = "0.23"
+# TLS, with ring as its one crypto library (`net::tls` installs it). The
+# default features of these crates, and reqwest's `rustls` feature, would
+# also build aws-lc, which nothing would use.
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "logging", "tls12"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }
 webpki = { package = "rustls-webpki", version = "0.103" }
 webpki-roots = "1"
 futures = "0.3"
 
 # storage
-rusqlite = { version = "0.41", features = ["backup", "bundled", "functions"] }
+rusqlite = { version = "0.41", features = ["backup", "bundled", "functions", "trace"] }
 
 # Local embeddings use Candle's CPU backend only: no MKL, CUDA, Metal, or
 # Accelerate runtime. Match Candle's tokenizer version so the opt-in feature
@@ -66,8 +70,17 @@ unicode-width = "0.2"
 url = "2"
 percent-encoding = "2"
 
+# Exchange Web Services: hyper's own HTTP/1.1 connections, which NTLM signs
+# in one at a time, and NTLM's hashes. reqwest already links hyper.
+hyper = { version = "1", default-features = false, features = ["client", "http1"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+http-body-util = "0.1"
+md4 = "0.11"
+md-5 = "0.11"
+hmac = "0.13"
+
 # CalDAV (HTTP + multistatus XML); rustls keeps the no-native-TLS property
-reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "form", "json", "socks", "stream", "gzip"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2", "form", "json", "socks", "stream", "gzip"] }
 quick-xml = { version = "0.42", features = ["encoding"] }
 async-trait = "0.1"
 
@@ -79,9 +92,9 @@ flectar-mail-sync-crypto = { git = "https://github.com/flectar/mail-sync-client"
 hostname = "0.4"
 
 # misc
-ammonia = "4.1.9"
+ammonia = "4.2.6"
 # The version ammonia parses with, so no second copy is built.
-html5ever = "0.39"
+html5ever = "0.40"
 # Finds the language a message is written in, for translation (#240).
 whatlang = "0.18"
 deunicode = "1"
@@ -96,6 +109,13 @@ zip = { version = "9.0.4", default-features = false, features = ["deflate-flate2
 # The registrable domain of a mail server, for autoconfig's MX step: the
 # Public Suffix List keeps it from looking under a suffix such as co.uk.
 psl = "2"
+# Site names in links as people should read them, and whether one could
+# pass for another (#257): url's IDNA crate, which Firefox's IDN display
+# uses too, and Unicode's security mechanisms (UTS #39), which rustc uses.
+idna = "1.1"
+unicode-normalization = "0.1"
+unicode-script = "0.5"
+unicode-security = "0.1.3"
 
 # Used only by build.rs, which cargo-machete does not scan.
 [package.metadata.cargo-machete]

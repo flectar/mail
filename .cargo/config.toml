@@ -12,8 +12,14 @@ jobs = 1
 # scheduler's reads every few seconds allocate it again. Chromium builds its
 # SQLite the same way. Chromium also turns off the lookaside pool, but that
 # made SQLite's speedtest1 lookups by rowid about 50% slower here.
+#
+# The bundled build also keeps samples of column values (STAT4) and plans
+# around them and the values a statement binds. They are taken when a table is
+# analyzed and go stale as mail arrives: mail newer than the newest sample
+# looks like no mail at all, and the planner reads a table once for each row
+# of another. SQLite's own default build leaves them out.
 [env]
-LIBSQLITE3_FLAGS = "-DSQLITE_DEFAULT_PCACHE_INITSZ=0"
+LIBSQLITE3_FLAGS = "-DSQLITE_DEFAULT_PCACHE_INITSZ=0 -USQLITE_ENABLE_STAT4"
 
 # Slint's desktop guide recommends matching Linux's larger main-thread stack on
 # Windows. This prevents stack overflows in debug builds with deep UI trees.

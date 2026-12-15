@@ -197,6 +197,7 @@ fn same_row(a: &SidebarRow, b: &SidebarRow) -> bool {
         color,
         has_custom_color,
         status,
+        opens_shared_mailboxes,
     } = &a.mailbox;
     let other = &b.mailbox;
     a.key == b.key
@@ -231,6 +232,7 @@ fn same_row(a: &SidebarRow, b: &SidebarRow) -> bool {
         && *color == other.color
         && *has_custom_color == other.has_custom_color
         && *status == other.status
+        && *opens_shared_mailboxes == other.opens_shared_mailboxes
         && (!has_avatar || *avatar_image == other.avatar_image)
 }
 
@@ -335,6 +337,9 @@ pub(super) fn refresh_sidebar_with_motion(state: &Rc<RefCell<InboxState>>, anima
         if let Some(status) = statuses.get(&mailbox.account_id) {
             mailbox.status = status.clone();
         }
+        mailbox.opens_shared_mailboxes = state.account_configs.iter().any(|config| {
+            config.id == i64::from(mailbox.account_id) && config.opens_shared_mailboxes()
+        });
     }
     let account_names = mailboxes
         .iter()
@@ -2474,6 +2479,7 @@ mod interaction_tests {
                 enabled: true,
                 is_default: id == 1,
                 last_synced_at: None,
+                connection_id: 1,
             })
             .collect();
         let calendar = Rc::new(RefCell::new(calendar));

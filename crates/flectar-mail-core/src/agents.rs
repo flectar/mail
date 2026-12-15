@@ -141,6 +141,7 @@ impl Core {
                     filename: Some(crate::mime::shown_attachment_name(&file.filename)),
                     size,
                     is_inline: false,
+                    in_body: false,
                 });
             }
         }
@@ -458,6 +459,7 @@ mod tests {
             mime_type: Some(mime_type.into()),
             size: Some(10),
             is_inline: false,
+            in_body: false,
         }
     }
 

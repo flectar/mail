@@ -879,6 +879,8 @@ export component ImportDialog inherits Rectangle {
 // shown above the mail list until the dialog is opened again or dismissed.
 export component ImportActivity inherits Rectangle {
     in property <bool> compact: false;
+    // Invoked when the keyboard moves to one of its buttons.
+    callback keyboard-entered();
     private property <bool> running: AccountImport.stage == "importing";
     private property <bool> shown: AccountImport.in-background && !AccountImport.open;
     private property <string> title: root.running
@@ -942,6 +944,11 @@ export component ImportActivity inherits Rectangle {
                 width: max(64px, self.content-width);
                 text: @tr("Show");
                 clicked => { AccountImport.open = true; }
+                changed focus-visible => {
+                    if self.focus-visible {
+                        root.keyboard-entered();
+                    }
+                }
             }
         }
         if !root.running : VerticalLayout {
@@ -952,6 +959,11 @@ export component ImportActivity inherits Rectangle {
                 icon-color: AppTheme.secondary;
                 tooltip-text: @tr("Dismiss");
                 clicked => { AccountImport.close(); }
+                changed focus-visible => {
+                    if self.focus-visible {
+                        root.keyboard-entered();
+                    }
+                }
             }
         }
     }

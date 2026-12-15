@@ -214,6 +214,91 @@ fn trim_heap() {
     unsafe {
         libc::malloc_trim(0);
     }
+    keep_heap_in_small_pages();
+}
+
+/// Keep the kernel from bringing the trimmed pages back.
+///
+/// Where transparent huge pages are on for every program, as Debian, Arch
+/// and openSUSE ship them, the kernel's khugepaged thread goes round the
+/// running programs and turns each stretch of memory the size of a huge page,
+/// 2 MiB on most machines, with even one page in use into a single huge page.
+/// On the heap that makes every page `malloc_trim` returned resident again:
+/// after a first sync it took private memory from 19.8 back to 23.7 MiB while
+/// the app sat idle. Asking for small pages on the heap stops that. The
+/// switch for a whole process, `PR_SET_THP_DISABLE`, would pass to every
+/// program the app starts, a browser or a document viewer among them.
+///
+/// The request stays with the memory it was made for and not with what the
+/// heap grows by later, so it is made again after every trim.
+#[cfg(glibc)]
+fn keep_heap_in_small_pages() {
+    let Some(start) = heap_start() else {
+        return;
+    };
+    // SAFETY: sbrk(0) only reads where the heap ends.
+    let end = unsafe { libc::sbrk(0) } as usize;
+    if end != usize::MAX {
+        ask_for_small_pages(start, end);
+    }
+}
+
+/// Ask for small pages on the whole huge pages between `start` and `end`.
+///
+/// The kernel rebuilds nothing less than a whole huge page inside one
+/// mapping, so the heap's two ends need no request, and the one at the top is
+/// better off without. A request splits the heap into mappings, and what the
+/// heap grows by above a mapping that has one can never join it: with every
+/// page asked for, 60 rounds of new mail and clicks took the heap from 3
+/// mappings to 12. With the top left alone the heap grows inside its last
+/// mapping and stayed in three.
+#[cfg(glibc)]
+fn ask_for_small_pages(start: usize, end: usize) {
+    let Some(pages) = whole_huge_pages(start, end, huge_page_size()) else {
+        return;
+    };
+    // SAFETY: the advice changes how the kernel backs these pages, never what
+    // they hold.
+    unsafe {
+        libc::madvise(
+            pages.start as *mut libc::c_void,
+            pages.len(),
+            libc::MADV_NOHUGEPAGE,
+        );
+    }
+}
+
+/// The whole huge pages between `start` and `end`, if there are any.
+#[cfg(glibc)]
+fn whole_huge_pages(start: usize, end: usize, huge: usize) -> Option<std::ops::Range<usize>> {
+    let first = start.checked_next_multiple_of(huge)?;
+    let last = end / huge * huge;
+    (first < last).then_some(first..last)
+}
+
+/// The size of a huge page: the memory one page of page-table entries maps,
+/// 2 MiB with 4 KiB pages. The kernel's own figure is under `/sys/kernel/mm`,
+/// which a Flatpak sandbox hides.
+#[cfg(glibc)]
+fn huge_page_size() -> usize {
+    // SAFETY: sysconf only reads a constant.
+    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
+    page * (page / size_of::<u64>())
+}
+
+/// Where the heap starts: the first mapping the kernel lists as `[heap]`.
+#[cfg(glibc)]
+fn heap_start() -> Option<usize> {
+    use std::io::{BufRead, BufReader};
+    static START: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    *START.get_or_init(|| {
+        let maps = std::fs::File::open("/proc/self/maps").ok()?;
+        BufReader::new(maps)
+            .lines()
+            .map_while(Result::ok)
+            .find(|line| line.ends_with("[heap]"))
+            .and_then(|line| usize::from_str_radix(line.split('-').next()?, 16).ok())
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -369,5 +454,94 @@ mod tests {
         advance(UI_IDLE_DELAY / 2);
         assert!(!pending(), "the release runs once the window stays idle");
         assert_eq!(released.get(), 1, "the app's idle release runs with it");
+    }
+
+    /// Where the kernel keeps its huge page settings.
+    #[cfg(glibc)]
+    const HUGE_PAGES: &str = "/sys/kernel/mm/transparent_hugepage";
+
+    #[cfg(glibc)]
+    #[test]
+    fn only_whole_huge_pages_are_asked_for() {
+        use super::whole_huge_pages;
+        const HUGE: usize = 2 << 20;
+        assert_eq!(
+            whole_huge_pages(HUGE - 4096, 3 * HUGE + 4096, HUGE),
+            Some(HUGE..3 * HUGE)
+        );
+        assert_eq!(whole_huge_pages(HUGE, 2 * HUGE, HUGE), Some(HUGE..2 * HUGE));
+        assert_eq!(whole_huge_pages(HUGE + 4096, 3 * HUGE - 4096, HUGE), None);
+        assert_eq!(whole_huge_pages(HUGE, 2 * HUGE - 4096, HUGE), None);
+        assert_eq!(whole_huge_pages(usize::MAX - 4096, usize::MAX, HUGE), None);
+    }
+
+    #[cfg(glibc)]
+    #[test]
+    fn the_huge_page_size_is_the_kernels() {
+        // Where a sandbox hides the kernel's figure there is nothing to compare.
+        let Ok(size) = std::fs::read_to_string(format!("{HUGE_PAGES}/hpage_pmd_size")) else {
+            return;
+        };
+        assert_eq!(
+            super::huge_page_size(),
+            size.trim().parse::<usize>().unwrap()
+        );
+    }
+
+    /// The kernel lists the request as `nh` among a mapping's flags.
+    #[cfg(glibc)]
+    #[test]
+    fn the_kernel_takes_the_request_for_whole_huge_pages() {
+        // A kernel built without transparent huge pages refuses the request.
+        if !std::path::Path::new(HUGE_PAGES).exists() {
+            return;
+        }
+        let huge = super::huge_page_size();
+        // SAFETY: sysconf only reads a constant.
+        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
+        let len = 3 * huge;
+        // SAFETY: a new mapping of memory nobody uses, unmapped below.
+        let map = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                len,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
+                -1,
+                0,
+            )
+        };
+        assert_ne!(map, libc::MAP_FAILED);
+        // A page in from both ends, so neither end is a whole huge page.
+        let (start, end) = (map as usize + page, map as usize + len - page);
+        let pages = super::whole_huge_pages(start, end, huge).unwrap();
+        super::ask_for_small_pages(start, end);
+
+        let mappings = std::fs::read_to_string("/proc/self/smaps").unwrap();
+        let mut asked = Vec::new();
+        let mut mapping = 0..0;
+        for line in mappings.lines() {
+            let bounds = line
+                .split(' ')
+                .next()
+                .and_then(|range| range.split_once('-'));
+            if let Some((from, to)) = bounds
+                && let Ok(from) = usize::from_str_radix(from, 16)
+                && let Ok(to) = usize::from_str_radix(to, 16)
+            {
+                mapping = from..to;
+            } else if line.starts_with("VmFlags:")
+                && line.split_whitespace().any(|flag| flag == "nh")
+                && mapping.start < end
+                && start < mapping.end
+            {
+                asked.push(mapping.clone());
+            }
+        }
+        // SAFETY: the mapping made above.
+        unsafe {
+            libc::munmap(map, len);
+        }
+        assert_eq!(asked, [pages]);
     }
 }

@@ -453,6 +453,9 @@ export component IconButton inherits Rectangle {
     // toolbar turn this off, so the text keeps the focus and its selection. Tab still
     // reaches them.
     in property <bool> focus-on-click: true;
+    // Tab reaches the button. A field's own button, such as a date field's
+    // calendar, turns this off, since a key in the field does what it does.
+    in property <bool> tab-focusable: true;
     // A floating button lifts off the page with a shadow under its face.
     in property <length> face-shadow-blur: 0px;
     in property <length> face-shadow-offset-y: 0px;
@@ -519,7 +522,7 @@ export component IconButton inherits Rectangle {
         // A tap focuses the button too; only focus from the keyboard shows
         // its help, so a phone does not keep the bubble up.
         changed has-focus => { if self.focus-visible { ActionTooltip.keyboard = true; } }
-        focus-on-tab-navigation: true;
+        focus-on-tab-navigation: root.tab-focusable;
         accessible-role: none;
         key-pressed(event) => {
             ActionTooltip.keyboard = true;
@@ -600,6 +603,9 @@ export component LineEdit inherits Rectangle {
     in-out property <string> text;
     in property <string> placeholder-text;
     in property <string> input-label;
+    // What screen readers say after the label, such as what is wrong with
+    // the text.
+    in property <string> input-description;
     in property <InputType> input-type: InputType.text;
     in property <bool> enabled: true;
     in property <bool> read-only: false;
@@ -615,6 +621,21 @@ export component LineEdit inherits Rectangle {
     // A search field: a soft fill with no edge at rest, which turns into a
     // form field while it has the focus (docs/design-system.md).
     in property <bool> filled: false;
+    // A search field's clear button: while there is text, a button at the
+    // end, before the trailing content, empties the field, and so does
+    // Escape. An empty field passes Escape on, so a dialog still closes on
+    // it. Clearing puts the caret in the field, and the button is not a Tab
+    // stop, as in the search fields of Windows, macOS and GNOME.
+    in property <bool> clearable: false;
+    // The clear button's tooltip, also what screen readers announce.
+    in property <string> clear-label: @tr("Clear search");
+    in property <string> clear-accessible-id;
+    in property <length> clear-icon-size: LayoutMetrics.icon-size;
+    in property <color> clear-hover-background: AppTheme.muted-control-bg;
+    private property <bool> can-clear: root.clearable && root.text != ""
+        && root.enabled && !root.read-only;
+    // The clear button is a square as tall as the field.
+    private property <length> clear-width: root.can-clear ? root.height : 0px;
     private property <length> text-inset: root.show-leading-icon ? 40px : 12px;
     // Password fields can be shown while typing (NIST SP 800-63B-4
     // 3.1.1.2), on desktop only: a shown password is plain text to the input
@@ -636,6 +657,12 @@ export component LineEdit inherits Rectangle {
         if root.text == "" {
             root.revealed = false;
         }
+    }
+
+    // What the clear button and Escape do. The list hears it as an edit.
+    function clear() {
+        root.text = "";
+        root.edited("");
     }
 
     height: LayoutMetrics.medium-control-height;
@@ -662,7 +689,7 @@ export component LineEdit inherits Rectangle {
 
         Text {
             x: root.text-inset;
-            width: max(0px, parent.width - root.text-inset - root.text-end-inset - root.trailing-content-width);
+            width: max(0px, parent.width - root.text-inset - root.text-end-inset - root.trailing-content-width - root.clear-width);
             height: parent.height;
             visible: root.text == "";
             text: root.placeholder-text;
@@ -674,7 +701,7 @@ export component LineEdit inherits Rectangle {
 
         editor := TextInput {
             x: root.text-inset;
-            width: max(0px, parent.width - root.text-inset - root.text-end-inset - root.trailing-content-width);
+            width: max(0px, parent.width - root.text-inset - root.text-end-inset - root.trailing-content-width - root.clear-width);
             height: parent.height;
             text <=> root.text;
             color: AppTheme.heading;
@@ -685,6 +712,7 @@ export component LineEdit inherits Rectangle {
             vertical-alignment: center;
             input-type: root.revealed ? InputType.text : root.input-type;
             accessible-label: root.input-label;
+            accessible-description: root.input-description;
             enabled: root.enabled;
             read-only: root.read-only;
             edited => {
@@ -692,6 +720,16 @@ export component LineEdit inherits Rectangle {
                 root.edited(self.text);
             }
             accepted => { root.accepted(self.text); }
+            // Escape clears a search field with text and passes on otherwise.
+            key-pressed(event) => {
+                if root.can-clear && event.text == Key.Escape
+                    && !event.modifiers.control && !event.modifiers.alt
+                    && !event.modifiers.meta && !event.modifiers.shift {
+                    root.clear();
+                    return accept;
+                }
+                reject
+            }
         }
 
         if root.show-leading-icon : Image {
@@ -703,6 +741,28 @@ export component LineEdit inherits Rectangle {
             colorize: root.leading-icon-color;
             image-fit: contain;
             accessible-role: none;
+        }
+
+        if root.can-clear : IconButton {
+            x: parent.width - root.trailing-content-width - self.width;
+            width: root.clear-width;
+            height: parent.height;
+            icon: @image-url("../icons/lucide/outline/x.svg");
+            icon-size: root.clear-icon-size;
+            icon-color: root.leading-icon-color;
+            ghost: true;
+            hover-background: root.clear-hover-background;
+            active-background: root.clear-hover-background;
+            // It never takes the focus, so the caret stays in the field and
+            // nothing is left focused when the button goes with the text.
+            tab-focusable: false;
+            focus-on-click: false;
+            tooltip-text: root.clear-label;
+            accessible-id: root.clear-accessible-id;
+            clicked => {
+                root.clear();
+                editor.focus();
+            }
         }
 
         if root.can-reveal : IconButton {
@@ -729,6 +789,124 @@ export component LineEdit inherits Rectangle {
 
     select-all => { editor.select-all(); }
     copy => { editor.copy(); }
+
+    if editor.has-focus && root.enabled : FocusRing {
+        radius: root.border-radius;
+        around-width: root.width;
+        around-height: root.height;
+    }
+}
+
+// Email addresses separated by commas, such as an event's attendees: a text
+// field that wraps the addresses onto more lines as they grow, up to five,
+// and then scrolls to the caret, as the composer's recipient rows do. Return
+// never starts a new line.
+export component AddressField inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder-text;
+    in property <string> input-label;
+    // What screen readers say after the label, such as what is wrong with
+    // the text.
+    in property <string> input-description;
+    in property <bool> enabled: true;
+    in property <bool> invalid: false;
+    // As tall as a text field with one line of addresses.
+    in property <length> line-box: LayoutMetrics.medium-control-height;
+    out property <bool> has-focus: editor.has-focus;
+    callback edited(string);
+    forward-focus: editor;
+
+    private property <length> line-height: line-probe.preferred-height;
+    private property <length> inset: max(0px, (root.line-box - root.line-height) / 2);
+    private property <length> most-text-height: five-line-probe.preferred-height;
+
+    // Typing goes on after text the field was given, such as the address a
+    // suggestion completed.
+    public function move-caret-to-end() {
+        // Offsets past the end of the text land at its end.
+        editor.set-selection-offsets(2147483647, 2147483647);
+    }
+
+    height: max(root.line-box, min(editor.preferred-height, root.most-text-height) + 2 * root.inset);
+    min-width: 80px;
+    border-radius: LayoutMetrics.corner-radius;
+
+    line-probe := Text {
+        visible: false;
+        text: "Ag";
+        font-size: TypeScale.body;
+    }
+
+    five-line-probe := Text {
+        visible: false;
+        text: "Ag\nAg\nAg\nAg\nAg";
+        font-size: TypeScale.body;
+    }
+
+    // The face draws the control and the root stays a plain box, as in
+    // LineEdit.
+    face := Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: root.border-radius;
+        border-width: 1px;
+        border-color: root.invalid ? AppTheme.destructive
+            : editor.has-focus ? AppTheme.focus-ring : AppTheme.input-border;
+        background: AppTheme.input-bg;
+        drop-shadow-blur: 2px;
+        drop-shadow-offset-y: 1px;
+        drop-shadow-color: AppTheme.control-shadow;
+        opacity: root.enabled ? 1 : 0.5;
+
+        Text {
+            x: 12px;
+            y: root.inset;
+            width: max(0px, parent.width - 24px);
+            height: root.line-height;
+            visible: root.text == "";
+            text: root.placeholder-text;
+            color: AppTheme.placeholder;
+            font-size: TypeScale.body;
+            overflow: elide;
+        }
+
+        scroller := Flickable {
+            x: 12px;
+            y: root.inset;
+            width: max(0px, parent.width - 24px);
+            height: max(0px, parent.height - 2 * root.inset);
+            content-height: editor.height;
+
+            editor := TextInput {
+                width: scroller.width;
+                height: max(scroller.height, self.preferred-height);
+                text <=> root.text;
+                color: AppTheme.heading;
+                selection-background-color: AppTheme.accent;
+                selection-foreground-color: white;
+                font-size: TypeScale.body;
+                single-line: false;
+                wrap: word-wrap;
+                accessible-label: root.input-label;
+                accessible-description: root.input-description;
+                enabled: root.enabled;
+                edited => { root.edited(self.text); }
+                cursor-position-changed(position) => {
+                    if position.y + scroller.content-y < 0px {
+                        scroller.content-y = -position.y;
+                    } else if position.y + root.line-height + scroller.content-y > scroller.height {
+                        scroller.content-y = min(0px, scroller.height - position.y - root.line-height);
+                    }
+                }
+                key-pressed(event) => {
+                    if event.text == Key.Return {
+                        return accept;
+                    }
+                    reject
+                }
+            }
+        }
+    }
 
     if editor.has-focus && root.enabled : FocusRing {
         radius: root.border-radius;

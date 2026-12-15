@@ -15,7 +15,7 @@ use flectar_mail_core::translate::{
 };
 use slint::SharedString;
 
-mod names;
+pub(crate) mod names;
 
 /// The services in Settings' order, after None.
 const SERVICES: [&str; 3] = [DEEPL, LIBRETRANSLATE, MODEL];

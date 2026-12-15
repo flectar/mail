@@ -73,6 +73,7 @@ export component Tabs inherits Rectangle {
     // The height of a tab, track included, while the tabs are in a row.
     in property <length> row-height: LayoutMetrics.medium-control-height;
     out property <bool> stacked: root.stack-when-narrow && root.width < row-measure.preferred-width - 0.5px;
+    out property <bool> focus-visible: scope.focus-visible;
     callback chosen(index: int);
 
     private property <length> inset: 3px;

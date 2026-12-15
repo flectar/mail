@@ -48,7 +48,7 @@ if [[ "$preview" == true ]]; then
   fi
   python3 "$project_dir/scripts/verify-android-oauth.py"
 else
-  python3 "$project_dir/scripts/verify-android-oauth.py" --require-all
+  python3 "$project_dir/scripts/verify-android-oauth.py" --production
 fi
 if [[ "$preview" == false || -n "${FLECTAR_MICROSOFT_ANDROID_REDIRECT_URI:-}" ]]; then
   if [[ ! "${FLECTAR_MICROSOFT_ANDROID_REDIRECT_URI:-}" =~ ^msauth://com\.flectar\.mail/.+ ]]; then

@@ -107,6 +107,9 @@ pub(super) fn register_update_callbacks(
                 .unwrap_or_default();
             updates.set_version(version.into());
             updates.set_summary(summary.into());
+            // A check frees about half a MiB when it ends, and nothing else
+            // may follow it for hours: return that once the window is still.
+            crate::memory::release_free_heap_when_idle();
         });
     });
 }
@@ -144,6 +147,47 @@ pub(super) fn register_settings_preference_callbacks(
             }
         }
     });
+
+    let app_weak = app.as_weak();
+    let state_for_link_tracking = Rc::clone(state);
+    let runtime_for_link_tracking = runtime.clone();
+    app.global::<LinkTracking>().on_set_remove(move |enabled| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        apply_link_tracking(&app, enabled);
+        let Some(core) = state_for_link_tracking.borrow().core.clone() else {
+            return;
+        };
+        match runtime_for_link_tracking.block_on(core.set_remove_link_tracking(enabled)) {
+            Ok(()) => app.set_sync_status(UiMessage::plain("Link preference saved.")),
+            Err(error) => app.set_sync_status(UiMessage::detail(
+                "Could not save the link preference: {}",
+                error,
+            )),
+        }
+    });
+
+    let app_weak = app.as_weak();
+    let state_for_single_keys = Rc::clone(state);
+    let runtime_for_single_keys = runtime.clone();
+    app.global::<Shortcuts>()
+        .on_set_single_keys(move |enabled| {
+            let Some(app) = app_weak.upgrade() else {
+                return;
+            };
+            apply_single_keys(&app, enabled);
+            let Some(core) = state_for_single_keys.borrow().core.clone() else {
+                return;
+            };
+            match runtime_for_single_keys.block_on(core.set_single_key_shortcuts(enabled)) {
+                Ok(()) => app.set_sync_status(UiMessage::plain("Shortcut preference saved.")),
+                Err(error) => app.set_sync_status(UiMessage::detail(
+                    "Could not save the shortcut preference: {}",
+                    error,
+                )),
+            }
+        });
 
     let app_weak = app.as_weak();
     let state_for_badge = Rc::clone(state);
@@ -825,6 +869,32 @@ pub(super) fn register_settings_preference_callbacks(
     });
 
     let app_weak = app.as_weak();
+    let state_for_first_weekday = Rc::clone(state);
+    let runtime_for_first_weekday = runtime.clone();
+    app.on_save_first_weekday(move |value| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        let Some(first_weekday) = flectar_mail_core::models::FirstWeekday::parse(&value) else {
+            return;
+        };
+        date_format::reload(&app);
+        let Some(core) = state_for_first_weekday.borrow().core.clone() else {
+            app.set_sync_status(UiMessage::plain(
+                "First day of week updated for this session.",
+            ));
+            return;
+        };
+        match runtime_for_first_weekday.block_on(core.set_first_weekday(first_weekday)) {
+            Ok(()) => app.set_sync_status(UiMessage::plain("First day of week saved.")),
+            Err(error) => app.set_sync_status(UiMessage::detail(
+                "Could not save first day of week: {}",
+                error,
+            )),
+        }
+    });
+
+    let app_weak = app.as_weak();
     let state_for_app_icon = Rc::clone(state);
     let runtime_for_app_icon = runtime.clone();
     app.global::<AppIcon>().on_choose(move |variant| {
@@ -1357,6 +1427,20 @@ pub(crate) const REMINDER_LEADS: [i64; 10] = [0, 5, 10, 15, 30, 60, 120, 1440, 2
 /// The snoozes it offers, in minutes, in step with `snooze-choices` there.
 const SNOOZE_MINUTES: [i64; 5] = [5, 10, 15, 30, 60];
 
+/// Take tracking out of links in mail, or keep it. Links already laid out
+/// follow when they show, copy or open.
+pub(crate) fn apply_link_tracking(app: &AppWindow, enabled: bool) {
+    app.global::<LinkTracking>().set_remove(enabled);
+    crate::link_cleaning::set_enabled(enabled);
+}
+
+/// Let keys that type a character act on mail, or not, in every window.
+pub(crate) fn apply_single_keys(app: &AppWindow, enabled: bool) {
+    app.global::<Shortcuts>().set_single_keys(enabled);
+    #[cfg(desktop)]
+    crate::reader_window::single_keys_changed(enabled);
+}
+
 /// Show this device's reminder settings.
 pub(crate) fn apply_event_reminders(
     app: &AppWindow,
@@ -1641,9 +1725,10 @@ fn save_oauth_settings(
                     if update_microsoft {
                         app.set_ms_client_id(settings.ms_client_id.clone().into());
                     }
-                    app.set_custom_oauth_configured(
-                        !settings.google_client_id.is_empty() || !settings.ms_client_id.is_empty(),
-                    );
+                    app.set_custom_oauth_configured(startup::custom_oauth_configured(
+                        &settings.google_client_id,
+                        &settings.ms_client_id,
+                    ));
                     startup::refresh_oauth_availability(&app);
                     app.set_sync_status(UiMessage::plain("OAuth app keys saved."));
                     if close_dialog {

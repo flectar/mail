@@ -54,11 +54,16 @@ fn shared_workspace_pagination_handles_geometry_retries_and_inactive_views() {
             clock.set(clock.get() + Duration::from_millis(2));
             slint::platform::update_timers_and_animations();
         }
+        assert!(
+            slint::platform::duration_until_next_timer_update().is_none(),
+            "a check that has run leaves no timer behind"
+        );
     };
     settle();
     assert_eq!(requests.get(), 0, "do not load while far from the tail");
     ui.set_position(-7400.);
     ui.invoke_scroll();
+    settle();
     assert_eq!(requests.get(), 1, "prefetch before reaching the bottom");
     ui.set_loading(true);
     ui.invoke_scroll();
@@ -75,6 +80,7 @@ fn shared_workspace_pagination_handles_geometry_retries_and_inactive_views() {
     assert_eq!(requests.get(), 1);
     ui.set_position(-15600.);
     ui.invoke_scroll();
+    settle();
     assert_eq!(requests.get(), 2);
     // An error does not increment revision. Time alone must not retry.
     ui.set_loading(true);
@@ -83,6 +89,7 @@ fn shared_workspace_pagination_handles_geometry_retries_and_inactive_views() {
     settle();
     assert_eq!(requests.get(), 2);
     ui.invoke_scroll();
+    settle();
     assert_eq!(requests.get(), 3, "a new gesture retries an error");
     ui.set_active(false);
     ui.set_content(100.);
@@ -103,4 +110,13 @@ fn shared_workspace_pagination_handles_geometry_retries_and_inactive_views() {
     ui.invoke_scroll();
     settle();
     assert_eq!(requests.get(), 4, "stop at the last page");
+    ui.set_content(8200.);
+    ui.set_more(true);
+    ui.invoke_reset();
+    settle();
+    assert_eq!(requests.get(), 4);
+    // A fling moves the list on after its last scroll event.
+    ui.set_position(-7400.);
+    settle();
+    assert_eq!(requests.get(), 5, "a list that glides to the tail pages");
 }

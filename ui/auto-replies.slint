@@ -27,6 +27,8 @@ export global AutoReplies {
 
 export component AutoReplyActivity inherits Rectangle {
     in property <bool> compact: false;
+    // Invoked when the keyboard moves to its button.
+    callback keyboard-entered();
     private property <bool> shown: AutoReplies.on;
     private property <string> title: @tr("Automatic replies are on");
 
@@ -83,6 +85,11 @@ export component AutoReplyActivity inherits Rectangle {
                         AutoReplies.turn-off(AutoReplies.account-id);
                     } else {
                         AutoReplies.open-settings();
+                    }
+                }
+                changed focus-visible => {
+                    if self.focus-visible {
+                        root.keyboard-entered();
                     }
                 }
             }
