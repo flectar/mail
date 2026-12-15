@@ -3,7 +3,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: 2026-12-12 19:28+0000\n"
+"PO-Revision-Date: 2026-12-13 08:41+0000\n"
 "Last-Translator: Lukas Zlesak <lzlesak@gmail.com>\n"
 "Language-Team: Czech <https://translate.flectar.com/projects/flectar-mail/"
 "mail/cs/>\n"
@@ -2482,10 +2482,8 @@ msgid "Could not save event: {}"
 msgstr "Událost se nepodařilo uložit: {}"
 
 #: ui/app.slint:768
-#, fuzzy
-#| msgid "Could not load contacts: {}"
 msgid "Could not load event details: {}"
-msgstr "Nepodařilo se načíst kontakty: {}"
+msgstr "Nepodařilo se načíst podrobnosti události: {}"
 
 #: ui/app.slint:769
 msgid "Event saved, but refresh failed: {}"
@@ -4983,124 +4981,121 @@ msgid "New event"
 msgstr "Nová událost"
 
 #: ui/components/calendar-description.slint:160
-#, fuzzy
-#| msgid "Add action"
 msgid "Add a description"
-msgstr "Přidat akci"
+msgstr "Přidejte popis"
 
 #: ui/components/calendar-description.slint:179
-#, fuzzy
-#| msgid "Event details"
 msgid "Event description"
-msgstr "Podrobnosti události"
+msgstr "Popis události"
 
 #: ui/components/calendar-editor-extras.slint:59
-#, fuzzy
-#| msgid "Choose a date from {} to {}"
 msgid "Choose a repeat interval from 1 to 10000."
-msgstr "Vyberte datum od {} do {}"
+msgstr "Zvolte interval opakování v rozmezí od 1 do 10 000."
 
 #: ui/components/calendar-editor-extras.slint:60
 msgid "Choose a number of events from 1 to 10000."
-msgstr ""
+msgstr "Zvolte počet událostí od 1 do 10 000."
 
 #: ui/components/calendar-editor-extras.slint:61
-#, fuzzy
-#| msgid "Choose an end date on or after the start date."
 msgid "Choose a valid last repeat date on or after the start date."
 msgstr ""
-"Zvolte datum ukončení, které je stejné jako datum zahájení nebo pozdější."
+"Zvolte platné datum posledního opakování, které připadá na datum zahájení "
+"nebo na dobu po něm."
 
 #: ui/components/calendar-editor-extras.slint:62
-#, fuzzy
-#| msgid "Choose a calendar before saving."
 msgid "Choose at least one weekday."
-msgstr "Před uložením vyberte kalendář."
+msgstr "Vyberte alespoň jeden všední den."
 
 #: ui/components/calendar-editor-extras.slint:63
-#, fuzzy
-#| msgid "Choose an end date on or after the start date."
 msgid "Choose a repeating pattern that includes the start date."
-msgstr ""
-"Zvolte datum ukončení, které je stejné jako datum zahájení nebo pozdější."
+msgstr "Zvolte opakující se vzorec, který zahrnuje datum zahájení."
 
 #: ui/components/calendar-editor-extras.slint:64
 msgid "Choose a day from 1 to 31, or a weekday of the month."
-msgstr ""
+msgstr "Zvolte den od 1 do 31, nebo den v týdnu v daném měsíci."
 
 #: ui/components/calendar-editor-extras.slint:65
 msgid "Enter a whole number from zero to four weeks before the event."
-msgstr ""
+msgstr "Zadejte celé číslo v rozmezí od nuly do čtyř týdnů před událostí."
 
 #: ui/components/calendar-editor-extras.slint:66
 msgid ""
 "This calendar supports fewer reminders. Remove the extra reminders before "
 "saving."
 msgstr ""
+"Tento kalendář podporuje méně připomínek. Před uložením odstraňte přebytečné "
+"připomínky."
 
 #: ui/components/calendar-editor-extras.slint:67
 msgid "The formatted description is too large. Shorten it before saving."
-msgstr ""
+msgstr "Formátovaný popis je příliš rozsáhlý. Před uložením jej zkraťte."
 
 #: ui/components/calendar-editor-extras.slint:68
 msgid ""
 "The calendar's rich formatting could not be matched to its description. The "
 "description text is kept."
 msgstr ""
+"Formátování kalendáře nebylo možné sladit s jeho popisem. Text popisu "
+"zůstává zachován."
 
 #: ui/components/calendar-editor-extras.slint:69
 msgid "Use up to 32 categories, each no longer than 256 bytes."
-msgstr ""
+msgstr "Použijte až 32 kategorií, z nichž každá není delší než 256 bajtů."
 
 #: ui/components/calendar-editor-extras.slint:70
 msgid "Use a supported DAILY, WEEKLY, MONTHLY or YEARLY recurrence rule."
 msgstr ""
+"Použijte podporované pravidlo opakování: DENNÍ, TÝDENNÍ, MĚSÍČNÍ nebo ROČNÍ."
 
 #: ui/components/calendar-editor-extras.slint:71
 msgid ""
 "Outlook supports up to 999 events, monthly dates up to 28, and first through "
 "fourth or last weekday patterns. Choose a supported pattern."
 msgstr ""
+"Outlook podporuje až 999 událostí, dny v měsíci do 28 a vzorce opakování "
+"vázané na první až čtvrtý nebo poslední pracovní den v měsíci. Zvolte "
+"podporovaný vzorec."
 
 #: ui/components/calendar-editor-extras.slint:72
 msgid ""
 "The local time zone is unavailable. Configure an IANA time zone before "
 "creating a timed repeating event."
 msgstr ""
+"Místní časové pásmo není k dispozici. Před vytvořením opakující se události "
+"s časovým určením nastavte časové pásmo IANA."
 
 #: ui/components/calendar-editor-extras.slint:73
 msgid ""
 "This series has events with their own clock times or durations. Keep its "
 "current timed or all-day mode to preserve them."
 msgstr ""
+"Tato řada obsahuje události, které mají vlastní konkrétní časy nebo délky "
+"trvání. Ponechte u ní aktuální režim (s časovým vymezením nebo celodenní), "
+"aby tyto údaje zůstaly zachovány."
 
 #: ui/components/calendar-editor-extras.slint:106
 msgid "REPEAT"
-msgstr ""
+msgstr "OPAKOVAT"
 
 #: ui/components/calendar-editor-extras.slint:109
 msgid "Does not repeat"
-msgstr ""
+msgstr "Neopakuje se"
 
 #: ui/components/calendar-editor-extras.slint:109
 msgid "Daily"
-msgstr ""
+msgstr "Denně"
 
 #: ui/components/calendar-editor-extras.slint:109
-#, fuzzy
-#| msgid "Week"
 msgid "Weekly"
-msgstr "Týden"
+msgstr "Týdně"
 
 #: ui/components/calendar-editor-extras.slint:109
 msgid "Every weekday"
-msgstr ""
+msgstr "Každý všední den"
 
 #: ui/components/calendar-editor-extras.slint:109
-#, fuzzy
-#| msgid "Every 5 minutes"
 msgid "Every two weeks"
-msgstr "Každých 5 minut"
+msgstr "Každé dva týdny"
 
 #: ui/components/calendar-editor-extras.slint:109 ui/device-sync.slint:349
 msgid "Monthly"
@@ -5112,218 +5107,177 @@ msgstr "Ročně"
 
 #: ui/components/calendar-editor-extras.slint:110
 msgid "Custom recurrence rule"
-msgstr ""
+msgstr "Vlastní pravidlo opakování"
 
 #: ui/components/calendar-editor-extras.slint:114
-#, fuzzy
-#| msgid "Repeats"
 msgid "Repeat"
-msgstr "Opakuje se"
+msgstr "Opakování"
 
 #: ui/components/calendar-editor-extras.slint:121
 msgid ""
 "This series has separately changed events. Its existing repeating pattern is "
 "preserved."
 msgstr ""
+"Tato řada má pozměněné události. Její stávající opakující se vzorec zůstává "
+"zachován."
 
 #: ui/components/calendar-editor-extras.slint:126
-#, fuzzy
-#| msgid "Repeats"
 msgid "Repeat every"
-msgstr "Opakuje se"
+msgstr "Opakovat každých"
 
 #: ui/components/calendar-editor-extras.slint:129
 msgid "Repeat interval"
-msgstr ""
+msgstr "Interval opakování"
 
 #: ui/components/calendar-editor-extras.slint:134
-#, fuzzy
-#| msgid "7 days"
 msgid "days"
-msgstr "7 dní"
+msgstr "dny"
 
 #: ui/components/calendar-editor-extras.slint:135
-#, fuzzy
-#| msgid "3 months"
 msgid "months"
-msgstr "3 měsíce"
+msgstr "měsíce"
 
 #: ui/components/calendar-editor-extras.slint:136
-#, fuzzy
-#| msgid "/ year"
 msgid "years"
-msgstr "/ rok"
+msgstr "roky"
 
 #: ui/components/calendar-editor-extras.slint:136
 msgid "weeks"
-msgstr ""
+msgstr "týdny"
 
 #: ui/components/calendar-editor-extras.slint:141
 msgid "Repeats every two weeks on the selected days."
-msgstr ""
+msgstr "Opakuje se každé dva týdny ve vybrané dny."
 
 #: ui/components/calendar-editor-extras.slint:146
-#, fuzzy
-#| msgid "In a week"
 msgid "On weekdays"
-msgstr "Za týden"
+msgstr "Ve všední dny"
 
 #: ui/components/calendar-editor-extras.slint:162
-#, fuzzy
-#| msgid "any of these conditions"
 msgid "Day of the month"
-msgstr "kteroukoli z těchto podmínek"
+msgstr "Den v měsíci"
 
 #: ui/components/calendar-editor-extras.slint:162
-#, fuzzy
-#| msgid "any of these conditions"
 msgid "Weekday of the month"
-msgstr "kteroukoli z těchto podmínek"
+msgstr "Den v týdnu v měsíci"
 
 #: ui/components/calendar-editor-extras.slint:166
-#, fuzzy
-#| msgctxt "rule comparison"
-#| msgid "doesn't match pattern"
 msgid "Monthly repeat pattern"
-msgstr "neodpovídá vzoru"
+msgstr "Měsíční opakující se vzorec"
 
 #: ui/components/calendar-editor-extras.slint:171
 msgid "Day from 1 to 31"
-msgstr ""
+msgstr "Den od 1 do 31"
 
 #: ui/components/calendar-editor-extras.slint:178
-#, fuzzy
-#| msgid "First day"
 msgctxt "monthly weekday ordinal"
 msgid "First"
-msgstr "První den"
+msgstr "První"
 
 #: ui/components/calendar-editor-extras.slint:178
-#, fuzzy
-#| msgid "5 seconds"
 msgctxt "monthly weekday ordinal"
 msgid "Second"
-msgstr "5 sekund"
+msgstr "sekund"
 
 #: ui/components/calendar-editor-extras.slint:178
 msgctxt "monthly weekday ordinal"
 msgid "Third"
-msgstr ""
+msgstr "Třetí"
 
 #: ui/components/calendar-editor-extras.slint:178
 msgctxt "monthly weekday ordinal"
 msgid "Fourth"
-msgstr ""
+msgstr "Čtvrtý"
 
 #: ui/components/calendar-editor-extras.slint:178
 msgctxt "monthly weekday ordinal"
 msgid "Fifth"
-msgstr ""
+msgstr "Pátý"
 
 #: ui/components/calendar-editor-extras.slint:178
-#, fuzzy
-#| msgid "Last day"
 msgctxt "monthly weekday ordinal"
 msgid "Last"
-msgstr "Poslední den"
+msgstr "Poslední"
 
 #: ui/components/calendar-editor-extras.slint:178
-#, fuzzy
-#| msgid "5 seconds"
 msgctxt "monthly weekday ordinal"
 msgid "Second last"
-msgstr "5 sekund"
+msgstr "Předposlední"
 
 #: ui/components/calendar-editor-extras.slint:178
 msgctxt "monthly weekday ordinal"
 msgid "Third last"
-msgstr ""
+msgstr "Třetí od konce"
 
 #: ui/components/calendar-editor-extras.slint:178
-#, fuzzy
-#| msgid "Your last name"
 msgctxt "monthly weekday ordinal"
 msgid "Fourth last"
-msgstr "Vaše příjmení"
+msgstr "Čtvrtý od konce"
 
 #: ui/components/calendar-editor-extras.slint:178
 msgctxt "monthly weekday ordinal"
 msgid "Fifth last"
-msgstr ""
+msgstr "Pátý od konce"
 
 #: ui/components/calendar-editor-extras.slint:182
 msgid "Week of the month"
-msgstr ""
+msgstr "Týden v měsíci"
 
 #: ui/components/calendar-editor-extras.slint:190
-#, fuzzy
-#| msgid "Monthly"
 msgid "Monthly weekday"
-msgstr "Měsíčně"
+msgstr "Měsíčně ve všední den"
 
 #: ui/components/calendar-editor-extras.slint:199
-#, fuzzy
-#| msgid "Run rule"
 msgid "Recurrence rule"
-msgstr "Spustit pravidlo"
+msgstr "Pravidlo opakování"
 
 #: ui/components/calendar-editor-extras.slint:203
 msgid ""
 "This pattern cannot be shown with the repeat controls. Its original rule is "
 "kept unless you change it."
 msgstr ""
+"Tento vzor nelze zobrazit pomocí ovládacích prvků opakování. Jeho původní "
+"pravidlo zůstává zachováno, dokud jej nezměníte."
 
 #: ui/components/calendar-editor-extras.slint:210
-#, fuzzy
-#| msgid "Never send"
 msgid "Never ends"
-msgstr "Nikdy neodesílat"
+msgstr "Nikdy nekončí"
 
 #: ui/components/calendar-editor-extras.slint:210
-#, fuzzy
-#| msgid "At the time of the event"
 msgid "After a number of events"
-msgstr "V době události"
+msgstr "Po řadě událostí"
 
 #: ui/components/calendar-editor-extras.slint:210
-#, fuzzy
-#| msgid "Until downloaded"
 msgid "Until a date"
-msgstr "Dokud není stažena"
+msgstr "Do určitého data"
 
 #: ui/components/calendar-editor-extras.slint:214
-#, fuzzy
-#| msgid "Repeats"
 msgid "Repeat ends"
-msgstr "Opakuje se"
+msgstr "Konec opakování"
 
 #: ui/components/calendar-editor-extras.slint:218
-#, fuzzy
-#| msgid "New event"
 msgid "Number of events"
-msgstr "Nová událost"
+msgstr "Počet událostí"
 
 #: ui/components/calendar-editor-extras.slint:231
-#, fuzzy
-#| msgid "Start date"
 msgid "Last repeat date"
-msgstr "Datum zahájení"
+msgstr "Datum posledního opakování"
 
 #: ui/components/calendar-editor-extras.slint:232
-#, fuzzy
-#| msgid "Choose start date"
 msgid "Choose last repeat date"
-msgstr "Zvolte datum zahájení"
+msgstr "Zvolte datum posledního opakování"
 
 #: ui/components/calendar-editor-extras.slint:241
 msgid ""
 "New repeating events follow the local clock, including daylight-saving "
 "changes."
 msgstr ""
+"Nové opakující se události se řídí místním časem, včetně změn spojených s "
+"letním časem."
 
 #: ui/components/calendar-editor-extras.slint:275
 msgid "CATEGORIES"
-msgstr ""
+msgstr "KATEGORIE"
 
 #: ui/components/calendar-editor-extras.slint:278
 msgid "Categories"
@@ -5331,33 +5285,27 @@ msgstr "Kategorie"
 
 #: ui/components/calendar-editor-extras.slint:279
 msgid "Work; Personal"
-msgstr ""
+msgstr "Práce; Osobní"
 
 #: ui/components/calendar-editor-extras.slint:285
-#, fuzzy
-#| msgid "Show in category"
 msgid "Add an existing category"
-msgstr "Zobrazit v kategorii"
+msgstr "Přidat existující kategorii"
 
 #: ui/components/calendar-editor-extras.slint:287
-#, fuzzy
-#| msgid "Show in category"
 msgid "Choose an existing category"
-msgstr "Zobrazit v kategorii"
+msgstr "Vyberte existující kategorii"
 
 #: ui/components/calendar-editor-extras.slint:291
 msgid "Separate categories with semicolons."
-msgstr ""
+msgstr "Kategorie oddělte středníky."
 
 #: ui/components/calendar-editor-extras.slint:296
 msgid "REMINDERS"
 msgstr "PŘIPOMÍNKY"
 
 #: ui/components/calendar-editor-extras.slint:297
-#, fuzzy
-#| msgid "Add reminder"
 msgid "No reminders"
-msgstr "Přidat připomínku"
+msgstr "Žádné připomínky"
 
 #: ui/components/calendar-editor-extras.slint:304
 msgid "Reminder"
@@ -5368,52 +5316,40 @@ msgid "Remove reminder"
 msgstr "Odebrat připomínku"
 
 #: ui/components/calendar-editor-extras.slint:315
-#, fuzzy
-#| msgid "Reminder sound"
 msgid "Reminder amount"
-msgstr "Zvuk připomínky"
+msgstr "Množství opakování"
 
 #: ui/components/calendar-editor-extras.slint:320
-#, fuzzy
-#| msgid "Reminder sound"
 msgid "Custom reminder amount"
-msgstr "Zvuk připomínky"
+msgstr "Vlastní množství připomenutí"
 
 #: ui/components/calendar-editor-extras.slint:321
-#, fuzzy
-#| msgid "Delete event"
 msgid "Before the event"
-msgstr "Smazat událost"
+msgstr "Před událostí"
 
 #: ui/components/calendar-editor-extras.slint:327
-#, fuzzy
-#| msgid "2 minutes"
 msgctxt "reminder amount unit"
 msgid "Minutes"
-msgstr "2 minuty"
+msgstr "Minuty"
 
 #: ui/components/calendar-editor-extras.slint:327
 msgctxt "reminder amount unit"
 msgid "Hours"
-msgstr ""
+msgstr "Hodiny"
 
 #: ui/components/calendar-editor-extras.slint:327
 msgctxt "reminder amount unit"
 msgid "Days"
-msgstr ""
+msgstr "Dny"
 
 #: ui/components/calendar-editor-extras.slint:327
-#, fuzzy
-#| msgid "Week"
 msgctxt "reminder amount unit"
 msgid "Weeks"
-msgstr "Týden"
+msgstr "Týdny"
 
 #: ui/components/calendar-editor-extras.slint:331
-#, fuzzy
-#| msgid "Reminder sound"
 msgid "Reminder unit"
-msgstr "Zvuk připomínky"
+msgstr "Jednotka pro připomínání"
 
 #: ui/components/calendar-editor-extras.slint:335
 msgid "Add reminder"
@@ -5422,11 +5358,11 @@ msgstr "Přidat připomínku"
 #: ui/components/calendar-editor-extras.slint:341
 msgid ""
 "Other alarms from the calendar are kept unless you change the reminders."
-msgstr ""
+msgstr "Ostatní upozornění z kalendáře zůstanou zachována, pokud je neupravíte."
 
 #: ui/components/calendar-editor-extras.slint:347
 msgid "For a repeating event, reminder choices apply to the series."
-msgstr ""
+msgstr "U opakující se události se možnosti připomenutí vztahují na celou řadu."
 
 #: ui/components/calendar-editor-extras.slint:351
 msgid "DESCRIPTION"
@@ -6673,12 +6609,16 @@ msgid ""
 "Flectar Mail couldn't confirm that {} sent this cancellation, so the event "
 "stays in your calendar."
 msgstr ""
+"Flectar Mail nemohl potvrdit, že toto zrušení odeslal uživatel {}, takže "
+"událost zůstává ve vašem kalendáři."
 
 #: ui/components/invitation-card.slint:229
 msgid ""
 "Flectar Mail couldn't confirm that {} sent this update, so your calendar "
 "keeps its version."
 msgstr ""
+"Flectar Mail nemohl potvrdit, že tuto aktualizaci odeslal uživatel {}, takže "
+"váš kalendář si ponechává svou verzi."
 
 #: ui/components/invitation-card.slint:233
 msgid "{} has answered again since."
@@ -6730,17 +6670,12 @@ msgid "Add to calendar"
 msgstr "Přidat do kalendáře"
 
 #: ui/components/invitation-card.slint:291
-#, fuzzy
-#| msgid "One calendar"
-#| msgid_plural "{n} calendars"
 msgid "Cancel in calendar"
-msgstr "Jeden kalendář"
+msgstr "Zrušit v kalendáři"
 
 #: ui/components/invitation-card.slint:291
-#, fuzzy
-#| msgid "Edit calendar"
 msgid "Update calendar"
-msgstr "Upravit kalendář"
+msgstr "Aktualizovat kalendář"
 
 #: ui/components/kbd.slint:23
 msgctxt "Keyboard key"
@@ -8972,10 +8907,8 @@ msgid "Save a repeating event?"
 msgstr "Uložit opakující se událost?"
 
 #: ui/dialogs/calendar-event-dialog.slint:422
-#, fuzzy
-#| msgid "Reminders are for every event in the series."
 msgid "The repeating pattern changes every event in the series."
-msgstr "Připomínky platí pro všechny události v sérii."
+msgstr "Opakující se vzorec mění každou událost v řadě."
 
 #: ui/dialogs/calendar-event-dialog.slint:423
 msgid "Change only this event, or every event in the series?"
@@ -8986,28 +8919,20 @@ msgid "Events changed on their own keep those changes."
 msgstr "Události změněné samostatně si tyto změny ponechají."
 
 #: ui/dialogs/calendar-event-dialog.slint:440
-#, fuzzy
-#| msgid "Unsaved changes"
 msgid "Discard event changes?"
-msgstr "Neuložené změny"
+msgstr "Zahodit změny události?"
 
 #: ui/dialogs/calendar-event-dialog.slint:441
-#, fuzzy
-#| msgid "This event has since been cancelled."
 msgid "The event has not been saved."
-msgstr "Tato událost byla mezitím zrušena."
+msgstr "Událost nebyla uložena."
 
 #: ui/dialogs/calendar-event-dialog.slint:443
-#, fuzzy
-#| msgid "Unsaved changes"
 msgid "Discard changes"
-msgstr "Neuložené změny"
+msgstr "Zahodit změny"
 
 #: ui/dialogs/calendar-event-dialog.slint:444
-#, fuzzy
-#| msgid "Keep syncing"
 msgid "Keep editing"
-msgstr "Ponechat synchronizaci"
+msgstr "Pokračovat v úpravách"
 
 #: ui/dialogs/compose-dialog.slint:118 ui/dialogs/compose-dialog.slint:160
 msgid "Show the message"
