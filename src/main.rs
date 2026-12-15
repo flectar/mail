@@ -5,6 +5,8 @@ mod account_status;
 #[cfg(desktop)]
 pub mod agents;
 mod ai_features;
+#[cfg(any(test, all(glibc, target_arch = "aarch64")))]
+pub mod allocator_restart;
 mod app_icon;
 #[cfg(test)]
 mod account_removal_tests;
@@ -48,6 +50,7 @@ mod default_email_app;
 mod document_preview;
 pub mod documents;
 mod email_document;
+mod event_from_message;
 mod event_reminder_choice;
 mod exchange_setup;
 pub mod favicon;
@@ -58,6 +61,7 @@ mod folder_roles;
 mod folder_visibility;
 mod han_fallback;
 mod import_controller;
+mod installed_fonts;
 mod invitation;
 mod kept_messages;
 mod keyboard_keys;
@@ -2139,6 +2143,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // A chosen text size follows the system's, which Linux's desktop portal
     // reports only once the event loop runs.
     let _system_text_size = text_size::follow_system(&app);
+    installed_fonts::connect(&app);
     // The first frame shows the saved look, language and mail list. Slint
     // runs the changed handlers this sets off, such as the color scheme's,
     // before it draws.
@@ -3685,6 +3690,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let Some(app) = app_weak.upgrade() else {
             return;
         };
+        // A new event from a message, as "Create event…" in its menu asks.
+        let prefill = calendar_for_editor.borrow_mut().prefill.take();
         let calendar = calendar_for_editor.borrow();
         calendar::apply_editor_targets(
             &app,
@@ -3692,6 +3699,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             None,
             &inbox_for_editor.borrow().calendar_connections,
         );
+        if let Some(prefill) = &prefill {
+            calendar::choose_editor_account(&app, prefill.account_id);
+        }
         editing_event_for_new.set(None);
         editing_occurrence_for_new.set(None);
         editing_opened_for_new.replace(None);
@@ -3699,28 +3709,41 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         app.set_calendar_event_editing(false);
         app.set_calendar_event_repeats(false);
         app.set_calendar_event_untitled(false);
-        app.set_calendar_event_title("".into());
+        app.set_calendar_event_title(
+            prefill
+                .as_ref()
+                .map_or("", |prefill| prefill.title.as_str())
+                .into(),
+        );
         app.set_calendar_event_location("".into());
         // A new event lasts an hour from nine on the day selected.
         let date = calendar.selected_date.format("%Y-%m-%d").to_string();
-        calendar_editor_times::show(
-            &app.global::<CalendarEditorTimes>(),
-            &calendar_editor::EditorFields {
+        let times = prefill.as_ref().map_or_else(
+            || calendar_editor::EditorFields {
                 start_date: date.clone(),
                 start_minutes: 9 * 60,
-                end_date: date,
+                end_date: date.clone(),
                 end_minutes: 10 * 60,
                 all_day: false,
             },
+            |prefill| prefill.times.clone(),
         );
-        form_for_new.borrow_mut().open(
+        calendar_editor_times::show(&app.global::<CalendarEditorTimes>(), &times);
+        let mut form = form_for_new.borrow_mut();
+        form.open(
             &app,
             Default::default(),
-            "",
+            prefill
+                .as_ref()
+                .map_or("", |prefill| prefill.notes.as_str()),
             calendar_form::CalendarForm::defaults(&app),
             false,
             true,
         );
+        if let Some(prefill) = prefill {
+            form.invite(&app, &prefill.attendees, prefill.link);
+        }
+        drop(form);
         app.global::<CalendarEditorForm>()
             .invoke_request_category_suggestions();
         app.set_calendar_editor_open(true);
@@ -4095,6 +4118,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 undo::warn(&app, UiMessage::plain("Choose a calendar before saving."));
                 return;
             };
+            // The field says what isn't an address.
+            let Ok(attendees) = form_for_save.borrow().attendees(&app) else {
+                return;
+            };
             let location = app.get_calendar_event_location().trim().to_owned();
             runtime_for_calendar_save.block_on(core.create_event_with_details(
                 CreateEventArgs {
@@ -4107,7 +4134,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     starts_at,
                     ends_at,
                     all_day,
-                    attendees: Vec::new(),
+                    attendees,
+                    url: form_for_save.borrow().link(),
                 },
                 details_patch,
             ))
@@ -5673,15 +5701,20 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         state.calendar_connections = calendar_connections;
                         state.carddav_connections = carddav_connections;
                     }
-                    {
+                    let editor_asked = {
                         let mut calendar = startup_calendar.borrow_mut();
                         calendar.events = calendar_events;
                         calendar.accounts = calendar_accounts;
                         calendar.sources = calendar_sources;
                         apply_calendar(&app, &calendar, Local::now().date_naive());
                         calendar::reveal_asked_event(&app, &mut calendar);
-                    }
+                        calendar.prefill.is_some()
+                    };
                     refresh_connected_accounts(&app, &startup_state);
+                    // An event from a message, which needs the calendars.
+                    if editor_asked {
+                        app.invoke_calendar_open_editor();
+                    }
                 }
                 StartupUpdate::Connections { calendar, contacts } => {
                     let mut state = startup_state.borrow_mut();
@@ -5758,6 +5791,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             }
             if previous == "calendar" {
                 let mut calendar = product_calendar.borrow_mut();
+                // An event from a message asked for before the calendar
+                // loaded isn't wanted once the user went elsewhere.
+                calendar.prefill = None;
                 calendar.events = Vec::new();
                 calendar.sources = Vec::new();
                 calendar.accounts = Vec::new();
@@ -7409,6 +7445,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     server_search::install(&app, &state, &runtime);
     mail_rules::install(&app, &state, &runtime, platform.external_urls.clone());
     invitation::install(&app, &state, &calendar_state, &runtime);
+    event_from_message::install(&app, &state, &calendar_state, &runtime);
     event_reminder_choice::install(&app, &state, &runtime);
     exchange_setup::install(&app);
     #[cfg(target_os = "macos")]

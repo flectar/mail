@@ -23,6 +23,7 @@
     {
       "id": 101,
       "thread_id": 101,
+      "account_id": 1,
       "account": "Example account",
       "folder": "Inbox",
       "sender": "Design team",
@@ -42,6 +43,7 @@
     {
       "id": 102,
       "thread_id": 102,
+      "account_id": 1,
       "account": "Example account",
       "folder": "Inbox",
       "sender": "Build service",
@@ -61,6 +63,7 @@
     {
       "id": 103,
       "thread_id": 103,
+      "account_id": 1,
       "account": "Example account",
       "folder": "Inbox",
       "sender": "Product team",

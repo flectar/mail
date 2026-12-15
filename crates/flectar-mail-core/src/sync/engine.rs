@@ -3975,8 +3975,16 @@ async fn search_server(
                 next: None,
             });
         }
+        // Spelled as RFC 3501 writes it: some servers refuse `utf-8`.
         ImapSearch::Criteria { criteria, utf8 } if utf8 => format!("CHARSET UTF-8 {criteria}"),
         ImapSearch::Criteria { criteria, .. } => criteria,
+    };
+    // Literals hold the only line breaks in the criteria. They go without
+    // waiting where the server takes them so.
+    let literals = if criteria.contains('\n') {
+        imap::capabilities(session).await?.literals
+    } else {
+        imap::Literals::default()
     };
     let scope = server::imap_folders(tree);
     let account_id = config.id;
@@ -4018,7 +4026,7 @@ async fn search_server(
             }
             Err(error) => return Err(error),
         }
-        let mut uids = imap::uid_search_matching(session, &criteria).await?;
+        let mut uids = imap::uid_search_matching(session, &criteria, literals).await?;
         uids.retain(|uid| below.is_none_or(|below| *uid < below));
         let folder_id = folder.id;
         let wanted = uids.clone();

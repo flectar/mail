@@ -13,6 +13,8 @@ use flectar_mail_core::models::{FirstWeekday, TimeFormat};
 use slint::ComponentHandle;
 use std::{cell::RefCell, fmt::Write, rc::Rc, time::Duration};
 
+pub(crate) mod finder;
+
 /// The clock used for times of day.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HourCycle {
