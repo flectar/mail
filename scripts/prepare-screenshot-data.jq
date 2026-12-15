@@ -73,6 +73,7 @@ def event_defaults:
     | .has_profile = true
     | .has_account_color = false
     | .jmap_url = (.jmap_url // "")
+    | .ews_url = (.ews_url // "")
     | .incoming_security = (.incoming_security // "tls")
     | .smtp_security = (.smtp_security // "tls")
     | .trusted_certificate_pem = (.trusted_certificate_pem // "")

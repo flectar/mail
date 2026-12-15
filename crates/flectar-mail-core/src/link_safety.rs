@@ -10,6 +10,8 @@ use unicode_security::mixed_script::AugmentedScriptSet;
 use unicode_security::{RestrictionLevel, RestrictionLevelDetection};
 use url::{Host, Position, Url};
 
+mod ascii_lookalikes;
+
 /// What to tell the user before a link of a message opens.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LinkWarning {
@@ -206,7 +208,7 @@ const CYRILLIC_COUNTRIES: &[&str] = &["bg", "by", "kz", "ru", "su", "ua", "uz"];
 /// in it.
 fn reads_as_latin(label: &str, tld: &str) -> bool {
     if label.chars().any(|c| c.script() == Script::Latin)
-        || !unicode_security::skeleton(label).all(|c| c.is_ascii())
+        || !label.chars().all(ascii_lookalikes::reads_as_ascii)
     {
         return false;
     }
