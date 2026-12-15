@@ -116,6 +116,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!("migrations/091_label_keywords.sql")),
     Migration::TableRebuild(include_str!("migrations/092_exchange_accounts.sql")),
     Migration::Plain(include_str!("migrations/093_files_inside_files.sql")),
+    Migration::Plain(include_str!("migrations/094_messages_inside_files.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -637,6 +638,7 @@ mod tests {
             "app_settings",
             "auto_replies",
             "attachment_files_fts",
+            "attachment_messages",
             "attachment_text_fts",
             "attachments",
             "blocked_senders",

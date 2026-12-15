@@ -38,15 +38,34 @@ pub struct EmbeddedHeaders {
     pub date_iso: Option<String>,
 }
 
-/// A message inside another that the body shows.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// A message inside another that the body shows. One an Outlook message
+/// file holds is kept as JSON until the reader shows it (#257).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmbeddedMessage {
+    #[serde(default)]
     pub headers: EmbeddedHeaders,
+    #[serde(default)]
     pub text: Option<String>,
     /// Sanitized.
+    #[serde(default)]
     pub html: Option<String>,
     /// The messages it shows in turn.
+    #[serde(default)]
     pub messages: Vec<EmbeddedMessage>,
+}
+
+impl EmbeddedMessage {
+    /// What the body of a message shows of `message`, which it carries
+    /// `depth` messages deep: its header lines, its text, and the messages
+    /// it shows in turn.
+    pub(crate) fn of(message: &mail_parser::Message, depth: usize) -> Self {
+        Self {
+            headers: EmbeddedHeaders::of(message),
+            text: super::first_body_text(message),
+            html: message.body_html(0).map(|html| sanitize_html(&html)),
+            messages: shown_in(message, depth + 1),
+        }
+    }
 }
 
 /// Whether `media_type` is a whole message, as message/rfc822 and
@@ -182,12 +201,7 @@ pub(crate) fn shown_in(message: &mail_parser::Message, depth: usize) -> Vec<Embe
         .attachments()
         .filter(|part| shows_in_body(&part_media_type(part), disposition(part)))
         .filter_map(|part| part.message())
-        .map(|inner| EmbeddedMessage {
-            headers: EmbeddedHeaders::of(inner),
-            text: super::first_body_text(inner),
-            html: inner.body_html(0).map(|html| sanitize_html(&html)),
-            messages: shown_in(inner, depth + 1),
-        })
+        .map(|inner| EmbeddedMessage::of(inner, depth))
         .collect()
 }
 
@@ -266,6 +280,14 @@ pub(crate) fn with_messages(
         None => format!("<html><head>{head}</head><body>{blocks}</body></html>"),
     };
     (Some(plain), Some(html))
+}
+
+/// What the plain text of a body says of `message` below its own text, as
+/// [`with_messages`] writes it, which search reads.
+pub(crate) fn message_text(message: &EmbeddedMessage) -> String {
+    let mut text = String::new();
+    append_text(&mut text, message);
+    text
 }
 
 /// Plain text as HTML, as the body of a plain message is.

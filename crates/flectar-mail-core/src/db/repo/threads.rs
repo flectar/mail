@@ -39,12 +39,13 @@ fn summary_from_row(row: &Row) -> rusqlite::Result<ThreadSummary> {
             .map(|(id, filename, mime_type, size, unread)| AttachmentMeta {
                 id,
                 holds_files: unread != 0
-                    && crate::mime::tnef::is_tnef(mime_type.as_deref(), filename.as_deref()),
+                    && crate::mime::holds_files(mime_type.as_deref(), filename.as_deref()),
                 filename: filename.map(|name| crate::mime::shown_attachment_name(&name)),
                 mime_type,
                 size,
                 is_inline: false,
                 in_body: false,
+                inside_message: false,
             }),
         attachment_total: row.get("attachment_total")?,
     })
@@ -815,12 +816,13 @@ fn message_summary_from_row(row: &Row) -> rusqlite::Result<MessageSummary> {
             .map(|(id, filename, mime_type, size, unread)| AttachmentMeta {
                 id,
                 holds_files: unread != 0
-                    && crate::mime::tnef::is_tnef(mime_type.as_deref(), filename.as_deref()),
+                    && crate::mime::holds_files(mime_type.as_deref(), filename.as_deref()),
                 filename: filename.map(|name| crate::mime::shown_attachment_name(&name)),
                 mime_type,
                 size,
                 is_inline: false,
                 in_body: false,
+                inside_message: false,
             }),
         attachment_total: row.get("attachment_total")?,
     })
