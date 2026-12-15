@@ -8,8 +8,7 @@
 
 use super::engine::{
     PauseEnd, PriorityFetchCmd, SERVER_SEARCH_PAGES, ServerHits, SyncCmd, SyncCtx, caught_up,
-    check_interval, emit_sync_status, note_limit, set_state, set_state_error, wait_for_turn,
-    wait_out_pause,
+    check_interval, note_limit, set_state, set_state_error, wait_for_turn, wait_out_pause,
 };
 use super::{drop_agent_save, pacing};
 use crate::db::repo::{self, messages::NewMessage};
@@ -2445,7 +2444,12 @@ struct LabelMapping {
 enum Arrivals {
     #[default]
     None,
-    /// The messages the history added.
+    /// The messages a page of the history added, and what else the account
+    /// received since it was last complete: since a sync caught up or,
+    /// before any did, since the first one began. A conversation the page
+    /// names is read as it is by then, with the mail that came in after the
+    /// page's last record. The page that lists that mail finds it stored,
+    /// and only mail stored in the same step is sorted.
     Added(HashSet<String>),
     /// Mail received since the account last caught up, when it ever did: a
     /// full sync after the history expired finds what came in meanwhile, and
@@ -2531,13 +2535,21 @@ async fn store_resources(
                 Arrivals::None => None,
                 _ => Some(crate::rules::Sorter::load(&tx, account_id)?),
             };
-            let caught_up_at = match arrivals {
+            let new_since = match arrivals {
+                Arrivals::None => None,
+                Arrivals::Added(_) => tx.query_row(
+                    "SELECT COALESCE(a.caught_up_at, s.full_started_at)
+                     FROM accounts a
+                     LEFT JOIN gmail_sync_state s ON s.account_id = a.id
+                     WHERE a.id = ?1",
+                    params![account_id],
+                    |row| row.get::<_, Option<i64>>(0),
+                )?,
                 Arrivals::SinceCaughtUp => tx.query_row(
                     "SELECT caught_up_at FROM accounts WHERE id = ?1",
                     params![account_id],
                     |row| row.get::<_, Option<i64>>(0),
                 )?,
-                _ => None,
             };
             let mut outcome = StoreOutcome::default();
             let mut complete_by_thread = HashMap::<String, HashSet<String>>::new();
@@ -2763,12 +2775,11 @@ async fn store_resources(
                 let turned_away = inserted && crate::turn_away(&tx, local_message_id)?;
                 // Then rules sort new mail. What they file away or mark read
                 // stays silent.
+                let came_since = new_since.is_some_and(|at| resource.internal_date >= at);
                 let arrived = match &arrivals {
                     Arrivals::None => false,
-                    Arrivals::Added(ids) => ids.contains(&resource.provider_id),
-                    Arrivals::SinceCaughtUp => {
-                        caught_up_at.is_some_and(|at| resource.internal_date >= at)
-                    }
+                    Arrivals::Added(ids) => ids.contains(&resource.provider_id) || came_since,
+                    Arrivals::SinceCaughtUp => came_since,
                 };
                 let sorted = match &sorter {
                     Some(sorter) if inserted && !turned_away && arrived => sorter.arrived(
@@ -3180,14 +3191,18 @@ async fn hydrate_at(
         .unwrap_or_default();
     let raw = api.raw_message_at(base, provider_message_id, size).await?;
     let parsed = crate::sync::ingest::parse_or_text(&raw);
-    let dir = ctx.paths.mail_dir(config.id);
-    tokio::fs::create_dir_all(&dir).await?;
     let name: String = provider_message_id
         .chars()
         .filter(char::is_ascii_alphanumeric)
         .collect();
-    let path = dir.join(format!("gmail-{name}.eml"));
-    crate::file_io::write_atomic(&path, &raw, "Gmail message cache").await?;
+    let path = crate::mail_files::write(
+        &ctx.paths,
+        config.id,
+        &format!("gmail-{name}.eml"),
+        &raw,
+        "Gmail message cache",
+    )
+    .await?;
     Ok(HydratedBody {
         text: parsed.text,
         html: parsed.html,
@@ -3814,10 +3829,8 @@ async fn sync_once(
             .await?;
         if next_cursor.is_none() {
             sync_draft_map(ctx, config, api).await?;
-            emit_sync_status(ctx, account_id).await;
             return Ok(Reached::End);
         }
-        emit_sync_status(ctx, account_id).await;
         return Ok(Reached::OlderMail);
     }
 
@@ -5454,24 +5467,6 @@ async fn run_actor(
                 // New mail's bodies follow it in.
                 let _ = prefetch.try_send(());
                 ctx.bus.emit(CoreEvent::NetworkState { online: true });
-                let (done, total) = ctx
-                    .db
-                    .read(move |conn| {
-                        repo::messages::body_progress_since(
-                            conn,
-                            account_id,
-                            mail_history.cutoff_ms_at(now_ms()),
-                        )
-                    })
-                    .await
-                    .unwrap_or((0, 0));
-                ctx.bus.emit(CoreEvent::SyncProgress(SyncProgress {
-                    account_id,
-                    folder: "Gmail".into(),
-                    phase: "idle".into(),
-                    done,
-                    total,
-                }));
                 for waiter in waiters.drain(..) {
                     let _ = waiter.send(Ok(()));
                 }
@@ -6732,6 +6727,109 @@ mod tests {
             })
             .await
             .unwrap();
+    }
+
+    /// A page of the history names a conversation, which is read as it is by
+    /// then: with a reply that came in after the page's records, which a
+    /// later page lists. Rules sort the reply when it is stored, and once.
+    #[tokio::test]
+    async fn rules_sort_mail_a_conversation_holds_before_the_history_lists_it() {
+        use crate::models::{MailRule, RuleAction, RuleCondition, RuleField, RuleOp};
+        let (_dir, ctx, config) = gmail_account().await;
+        let now = now_ms();
+        let hour = 60 * 60 * 1000;
+        ctx.db
+            .write(move |conn| {
+                repo::rules::save(
+                    conn,
+                    &MailRule {
+                        id: 0,
+                        account_id: None,
+                        name: "Shop".into(),
+                        enabled: true,
+                        match_all: true,
+                        conditions: vec![RuleCondition {
+                            field: RuleField::From,
+                            header: String::new(),
+                            op: RuleOp::EndsWith,
+                            value: "@shop.test".into(),
+                            negate: false,
+                        }],
+                        actions: vec![RuleAction::MarkRead, RuleAction::Archive],
+                        stop: false,
+                    },
+                    0,
+                )?;
+                repo::accounts::set_caught_up(conn, 1, now - hour)
+            })
+            .await
+            .unwrap();
+        let resource = |id: &str, received: i64| {
+            json!({
+                "id": id, "threadId": "thread",
+                "labelIds": ["INBOX", "UNREAD"], "internalDate": received.to_string(),
+                "sizeEstimate": 100, "snippet": "Hello",
+                "payload": {"headers": [
+                    {"name": "From", "value": "Shop <ads@shop.test>"},
+                    {"name": "Subject", "value": "Sale"},
+                    {"name": "Message-ID", "value": format!("<{id}@shop.test>")},
+                ]}
+            })
+        };
+        // The page lists "first". The conversation also holds a message from
+        // before the account caught up, which wasn't stored, and the reply.
+        let resources = [
+            resource("before", now - 2 * hour),
+            resource("first", now - 60_000),
+            resource("reply", now),
+        ];
+        let store = |added: &str| {
+            store_resources(
+                &ctx,
+                &config,
+                &resources,
+                None,
+                true,
+                true,
+                None,
+                Arrivals::Added([added.to_owned()].into()),
+            )
+        };
+        let queued = || async {
+            ctx.db
+                .read(|conn| {
+                    let kinds: Vec<String> = conn
+                        .prepare("SELECT kind FROM pending_actions ORDER BY id")?
+                        .query_map([], |row| row.get(0))?
+                        .collect::<rusqlite::Result<_>>()?;
+                    Ok(kinds)
+                })
+                .await
+                .unwrap()
+        };
+        store("first").await.unwrap();
+        ctx.db
+            .read(|conn| {
+                let state = |gm_msgid: &str| -> rusqlite::Result<(i64, bool)> {
+                    conn.query_row(
+                        "SELECT folder_id, is_read FROM messages WHERE gm_msgid = ?1",
+                        [gm_msgid],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                };
+                assert_eq!(state("before")?, (1, false));
+                assert_eq!(state("first")?, (3, true));
+                assert_eq!(state("reply")?, (3, true));
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let sorted_twice = ["mark_read", "archive", "mark_read", "archive"];
+        assert_eq!(queued().await, sorted_twice);
+
+        // The page that lists the reply finds it stored.
+        store("reply").await.unwrap();
+        assert_eq!(queued().await, sorted_twice);
     }
 
     #[tokio::test]

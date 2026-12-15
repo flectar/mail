@@ -66,6 +66,7 @@ async fn signs_in_with_ntlm_once_per_connection() {
     assert_eq!(ntlm.channel_bindings, Some(channel_bindings()));
     let host = format!("localhost:{}", server.port);
     for request in &seen {
+        assert_eq!(request.path, "/EWS/Exchange.asmx");
         // Every POST states its length, even an empty one (RFC 9110 8.6).
         assert_eq!(request.content_length, Some(request.body.len()));
         assert_eq!(request.host.as_deref(), Some(host.as_str()));
@@ -409,6 +410,8 @@ fn needs_an_https_address() {
         "http://mail.example.com/EWS/Exchange.asmx",
         "mail.example.com",
         "https://",
+        "https://ana:s3cret@mail.example.com/EWS/Exchange.asmx",
+        "https://ana@mail.example.com/EWS/Exchange.asmx",
     ] {
         assert!(
             matches!(
@@ -437,6 +440,46 @@ fn needs_an_https_address() {
     assert_eq!(longest.len(), 253);
     assert_eq!(Server::new(&address(&longest)).unwrap().host, longest);
     assert!(Server::new(&address(&format!("a{longest}"))).is_err());
+}
+
+#[test]
+fn typed_addresses_are_completed() {
+    for (typed, url) in [
+        (
+            " mail.example.com ",
+            "https://mail.example.com/EWS/Exchange.asmx",
+        ),
+        (
+            "https://mail.example.com/",
+            "https://mail.example.com/EWS/Exchange.asmx",
+        ),
+        (
+            "mail.example.com:8443",
+            "https://mail.example.com:8443/EWS/Exchange.asmx",
+        ),
+        (
+            "mail.example.com/ews/exchange.asmx",
+            "https://mail.example.com/ews/exchange.asmx",
+        ),
+        (
+            "https://mail.example.com/EWS/Exchange.asmx",
+            "https://mail.example.com/EWS/Exchange.asmx",
+        ),
+    ] {
+        assert_eq!(web_services_url(typed).unwrap(), url, "{typed}");
+    }
+    assert!(matches!(web_services_url("  "), Err(CoreError::Auth(_))));
+    for typed in [
+        "http://mail.example.com",
+        "https://",
+        "mail example com",
+        "ana@mail.example.com",
+    ] {
+        assert!(
+            matches!(web_services_url(typed), Err(CoreError::Exchange(_))),
+            "{typed}"
+        );
+    }
 }
 
 #[test]

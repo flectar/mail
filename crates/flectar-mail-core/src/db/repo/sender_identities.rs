@@ -319,6 +319,7 @@ mod tests {
                 username: "login@example.test",
                 jmap_url: "",
                 jmap_account_id: None,
+                ews_url: "",
                 incoming_host: "",
                 incoming_port: 993,
                 smtp_host: "",

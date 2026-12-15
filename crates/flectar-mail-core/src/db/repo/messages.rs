@@ -988,19 +988,31 @@ pub fn content_progress_since(
     .map_err(Into::into)
 }
 
-/// Compatibility tuple used by the existing body worker.
-pub fn body_progress(conn: &Connection, account_id: i64) -> Result<(u64, u64)> {
-    let progress = content_progress(conn, account_id)?;
-    Ok((progress.done, progress.total))
-}
-
-pub fn body_progress_since(
+/// Whether mail of `account_id` since `cutoff_ms` waits for its text to be
+/// downloaded in the background: mail [`content_progress_since`] counts as
+/// unfinished, short of what is being fetched right now. It is asked after
+/// every sync cycle, so it reads the index of waiting mail one folder of the
+/// account after another, in the order written, and costs the same whatever
+/// the account holds and whatever waits in another one.
+pub fn text_waits_since(
     conn: &Connection,
     account_id: i64,
     cutoff_ms: Option<i64>,
-) -> Result<(u64, u64)> {
-    let progress = content_progress_since(conn, account_id, cutoff_ms)?;
-    Ok((progress.done, progress.total))
+) -> Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (
+           SELECT 1 FROM accounts a
+           CROSS JOIN folders f ON f.account_id = a.id
+           CROSS JOIN messages m INDEXED BY idx_messages_pending_body_page
+             ON m.folder_id = f.id
+           WHERE a.id = ?1 AND a.provider <> 'gmail'
+             AND COALESCE(f.role, '') <> 'all'
+             AND m.uid IS NOT NULL AND m.body_state = 'none'
+             AND (?2 IS NULL OR COALESCE(m.internal_date, m.date) >= ?2))",
+        params![account_id, cutoff_ms],
+        |row| row.get(0),
+    )
+    .map_err(Into::into)
 }
 
 pub fn set_body_state(conn: &Connection, id: i64, state: &str) -> Result<()> {
@@ -3341,7 +3353,7 @@ mod tests {
                 failed: 1,
             }
         );
-        assert_eq!(body_progress(&c, 1).unwrap(), (1, 2));
+        assert!(text_waits_since(&c, 1, None).unwrap());
 
         c.execute(
             "UPDATE messages SET date = CASE id WHEN ?1 THEN 100 ELSE 200 END
@@ -3357,6 +3369,32 @@ mod tests {
                 failed: 1,
             }
         );
+        // The downloads are woken for mail the count takes as unfinished,
+        // and for no other: not for mail from before the account's history,
+        // not for another account's, and not for what is being fetched.
+        assert!(text_waits_since(&c, 1, Some(150)).unwrap());
+        assert!(!text_waits_since(&c, 1, Some(250)).unwrap());
+        assert!(!text_waits_since(&c, 2, None).unwrap());
+        c.execute(
+            "UPDATE messages SET body_state = 'fetching' WHERE id = ?1",
+            params![missing_id],
+        )
+        .unwrap();
+        assert!(!text_waits_since(&c, 1, None).unwrap());
+        c.execute(
+            "UPDATE messages SET body_state = 'none' WHERE id = ?1",
+            params![missing_id],
+        )
+        .unwrap();
+        // Gmail's mail counts as finished however it is kept.
+        c.execute_batch(
+            "UPDATE accounts SET provider = 'gmail', mail_protocol = 'gmail';
+             UPDATE messages SET gm_msgid = 'g' || id WHERE uid IS NOT NULL",
+        )
+        .unwrap();
+        let progress = content_progress(&c, 1).unwrap();
+        assert_eq!((progress.done, progress.total), (3, 3));
+        assert!(!text_waits_since(&c, 1, None).unwrap());
     }
 
     #[test]

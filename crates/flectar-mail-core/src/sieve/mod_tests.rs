@@ -325,6 +325,7 @@ fn the_server_is_the_imap_host_secured_as_its_mail_is() {
         username: "me".into(),
         jmap_url: String::new(),
         jmap_account_id: None,
+        ews_url: String::new(),
         incoming_host: "imap.example.test".into(),
         incoming_port: 993,
         smtp_host: String::new(),

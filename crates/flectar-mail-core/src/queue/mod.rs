@@ -1528,9 +1528,14 @@ async fn send_action(
     // Message-ID and lets Sent filing run independently after delivery without
     // retaining composer attachments or rebuilding encrypted content.
     let msg_id_bare = msg_id.trim_matches(['<', '>']).to_string();
-    let mail_dir = ctx.paths.mail_dir(config.id);
-    let raw_path = mail_dir.join(format!("{draft_id}.outgoing.eml"));
-    crate::file_io::write_atomic(&raw_path, &raw, "outgoing MIME snapshot").await?;
+    let raw_path = crate::mail_files::write(
+        &ctx.paths,
+        config.id,
+        &format!("{draft_id}.outgoing.eml"),
+        &raw,
+        "outgoing MIME snapshot",
+    )
+    .await?;
     let raw_path_string = raw_path.to_string_lossy().into_owned();
     let stable_id = msg_id_bare.clone();
     let snapshot_path = raw_path_string.clone();
@@ -1735,7 +1740,7 @@ async fn send_action(
                 // Mail kept on this device is never sent.
                 MailProtocol::Local => false,
                 // These submit through their own APIs, which file sent mail.
-                MailProtocol::Gmail | MailProtocol::Jmap => false,
+                MailProtocol::Gmail | MailProtocol::Jmap | MailProtocol::Exchange => false,
             };
 
             tx.execute(

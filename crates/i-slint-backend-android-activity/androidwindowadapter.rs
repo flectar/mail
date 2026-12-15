@@ -880,9 +880,11 @@ fn button_for_event(
 }
 
 impl AndroidWindowAdapter {
-    /// Back that no element took, before Android 14: the app gets it as a close
-    /// request when it's released, as before Slint 1.18, and keeps the window by
-    /// refusing it. The press waits for that, so Android doesn't act on it.
+    /// Back that no element took, which comes as a key while Android's
+    /// OnBackInvokedCallback is off, as Flectar Mail's manifest sets it. The app
+    /// gets it as a close request when it's released, as before Slint 1.18, and
+    /// keeps the window by refusing it. The press waits for that, so Android
+    /// doesn't act on it.
     fn unhandled_back(&self, action: KeyAction) -> InputStatus {
         if action == KeyAction::Up
             && WindowInner::from_pub(&self.window).request_close()

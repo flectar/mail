@@ -34,6 +34,7 @@ mod invitation_card;
 pub mod jmap;
 pub mod link_safety;
 pub mod links;
+mod mail_files;
 pub mod mail_import;
 pub mod mail_security;
 pub mod mailto;
@@ -423,6 +424,7 @@ pub(crate) fn validate_portable_account(config: &PortableAccountConfig) -> Resul
             .as_ref()
             .is_some_and(|login| login.len() > 320)
         || config.jmap_url.len() > 2048
+        || config.ews_url.len() > 2048
         || config.incoming_host.len() > 253
         || config.smtp_host.len() > 253
     {
@@ -460,7 +462,7 @@ pub(crate) fn validate_portable_account(config: &PortableAccountConfig) -> Resul
             account_kind,
             (Provider::Generic, AuthKind::Password) | (Provider::Microsoft, AuthKind::Oauth2)
         ),
-        MailProtocol::Jmap | MailProtocol::Pop3 => {
+        MailProtocol::Jmap | MailProtocol::Pop3 | MailProtocol::Exchange => {
             account_kind == (Provider::Generic, AuthKind::Password)
         }
         // Mail kept on this device has no server to sign in to again.
@@ -469,6 +471,11 @@ pub(crate) fn validate_portable_account(config: &PortableAccountConfig) -> Resul
     if !supported {
         return Err(CoreError::Other(format!(
             "unsupported sign-in type for {email}"
+        )));
+    }
+    if config.mail_protocol != MailProtocol::Exchange && !config.ews_url.trim().is_empty() {
+        return Err(CoreError::Other(format!(
+            "{email} isn't an Exchange account, yet has the address of Exchange Web Services"
         )));
     }
     if config.mail_protocol != MailProtocol::Pop3
@@ -498,6 +505,10 @@ pub(crate) fn validate_portable_account(config: &PortableAccountConfig) -> Resul
                 && (config.smtp_host.trim().is_empty() || config.smtp_port != 0)
         }
         MailProtocol::Jmap => !config.username.trim().is_empty(),
+        MailProtocol::Exchange => {
+            !config.username.trim().is_empty()
+                && exchange::Endpoint::check_url(&config.ews_url).is_ok()
+        }
         MailProtocol::Local => false,
     };
     if !complete {
@@ -535,12 +546,13 @@ fn restored_account(mut config: PortableAccountConfig) -> PortableAccountConfig 
     config
 }
 
-/// Separator between the levels of a stored folder path. JMAP paths are
-/// composed by Flectar from mailbox names; IMAP servers and Gmail labels
-/// report their own, and POP3 and local folders exist only on this device.
+/// Separator between the levels of a stored folder path. JMAP and Exchange
+/// paths are composed by Flectar from mailbox and folder names; IMAP servers
+/// and Gmail labels report their own, and POP3 and local folders exist only
+/// on this device.
 fn folder_path_delimiter(protocol: MailProtocol, folder: &repo::folders::Folder) -> String {
     match protocol {
-        MailProtocol::Jmap => " / ".to_owned(),
+        MailProtocol::Jmap | MailProtocol::Exchange => " / ".to_owned(),
         MailProtocol::Gmail | MailProtocol::Imap => {
             folder.delimiter.clone().unwrap_or_else(|| "/".into())
         }
@@ -607,6 +619,7 @@ fn password_account_config(args: &AddPasswordAccountArgs, id: i64) -> AccountCon
         username: args.username.clone(),
         jmap_url: String::new(),
         jmap_account_id: None,
+        ews_url: args.ews_url.clone(),
         incoming_host: args.incoming_host.clone(),
         incoming_port: args.incoming_port,
         smtp_host: args.smtp_host.clone(),
@@ -630,6 +643,27 @@ async fn check_smtp(args: &AddPasswordAccountArgs, id: i64) -> Result<()> {
         )
     };
     smtp::test_connection(&password_account_config(args, id), &auth).await
+}
+
+/// Signs in to the web services of the Exchange account `args` describe, a
+/// new one or account `id` being edited.
+async fn check_exchange(args: &AddPasswordAccountArgs, id: i64) -> Result<()> {
+    let endpoint = exchange::Endpoint {
+        url: args.ews_url.clone(),
+        trusted_certificate_pem: args.connection.trusted_certificate_pem.clone(),
+        owner: password_account_config(args, id).proxy_owner(),
+    };
+    let user = match args.username.trim() {
+        "" => args.email.trim(),
+        username => username,
+    };
+    let credentials = exchange::Credentials {
+        user: user.to_owned(),
+        password: args.password.clone(),
+    };
+    exchange::Client::new(&endpoint, credentials)?
+        .check_sign_in()
+        .await
 }
 
 /// The setup check signed in, so the first sync respects the server's
@@ -804,6 +838,7 @@ mod username_fallback_tests {
             password: "secret".into(),
             mail_protocol: MailProtocol::Imap,
             jmap_url: String::new(),
+            ews_url: String::new(),
             incoming_host: "mail.example.com".into(),
             incoming_port: 993,
             smtp_host: "mail.example.com".into(),
@@ -959,6 +994,7 @@ mod apple_sign_in_guidance_tests {
             password: "secret".into(),
             mail_protocol: MailProtocol::Imap,
             jmap_url: String::new(),
+            ews_url: String::new(),
             incoming_host: host.into(),
             incoming_port: 993,
             smtp_host: "smtp.mail.me.com".into(),
@@ -1988,6 +2024,7 @@ impl Core {
                             username: config.username.trim(),
                             jmap_url: config.jmap_url.trim(),
                             jmap_account_id: None,
+                            ews_url: config.ews_url.trim(),
                             incoming_host: config.incoming_host.trim(),
                             incoming_port: config.incoming_port,
                             smtp_host: config.smtp_host.trim(),
@@ -2070,6 +2107,8 @@ impl Core {
                     // The next sync weighs skipped server messages against
                     // the new boundary.
                     MailProtocol::Pop3 => {}
+                    // Its mail doesn't sync yet (#809).
+                    MailProtocol::Exchange => {}
                     MailProtocol::Local => {
                         return Err(CoreError::Other(
                             "mail kept on this device has no server history".into(),
@@ -2139,7 +2178,10 @@ impl Core {
                 let mut config = repo::accounts::get_config(&tx, account_id)?
                     .ok_or_else(|| CoreError::NotFound(format!("account {account_id}")))?;
                 match config.mail_protocol {
-                    MailProtocol::Gmail | MailProtocol::Imap | MailProtocol::Jmap => {}
+                    MailProtocol::Gmail
+                    | MailProtocol::Imap
+                    | MailProtocol::Jmap
+                    | MailProtocol::Exchange => {}
                     MailProtocol::Pop3 => {
                         return Err(CoreError::Other(
                             "POP3 accounts keep sent mail on this device".into(),
@@ -2182,7 +2224,8 @@ impl Core {
                     MailProtocol::Gmail
                     | MailProtocol::Jmap
                     | MailProtocol::Pop3
-                    | MailProtocol::Local => {
+                    | MailProtocol::Local
+                    | MailProtocol::Exchange => {
                         return Err(CoreError::Other(
                             "only IMAP accounts have folder subscriptions".into(),
                         ));
@@ -2719,7 +2762,8 @@ impl Core {
                     MailProtocol::Gmail
                     | MailProtocol::Imap
                     | MailProtocol::Jmap
-                    | MailProtocol::Local => {
+                    | MailProtocol::Local
+                    | MailProtocol::Exchange => {
                         return Err(CoreError::Other(
                             "only POP3 accounts remove downloaded mail from their server".into(),
                         ));
@@ -2760,6 +2804,9 @@ impl Core {
                 .check_pop3_smtp(&mut args, 0)
                 .await
                 .map(drop)
+                .map_err(|error| error.to_string()),
+            MailProtocol::Exchange => check_exchange(&args, 0)
+                .await
                 .map_err(|error| error.to_string()),
             MailProtocol::Gmail => Err(gmail_needs_google_sign_in().to_string()),
             MailProtocol::Local => Err(local_mail_has_no_server().to_string()),
@@ -2835,6 +2882,7 @@ impl Core {
             password: normalize_account_password(args.password),
             mail_protocol: args.mail_protocol,
             jmap_url: args.jmap_url.trim().to_owned(),
+            ews_url: args.ews_url.trim().to_owned(),
             incoming_host: args.incoming_host.trim().to_owned(),
             incoming_port: args.incoming_port,
             smtp_host: args.smtp_host.trim().to_owned(),
@@ -2879,6 +2927,7 @@ impl Core {
                 .as_ref()
                 .is_some_and(|username| username.len() > 512)
             || args.jmap_url.len() > 2048
+            || args.ews_url.len() > 2048
             || args.incoming_host.len() > 253
             || args.smtp_host.len() > 253
         {
@@ -2900,8 +2949,28 @@ impl Core {
                 args.jmap_url =
                     crate::jmap::client::normalize_base_url(&args.jmap_url, &args.email)?;
             }
+            MailProtocol::Exchange => {
+                args.ews_url = exchange::web_services_url(&args.ews_url)?;
+                // Its mail comes and goes through its web services alone,
+                // which take HTTPS alone.
+                if !args.incoming_host.is_empty()
+                    || args.incoming_port != 0
+                    || !args.smtp_host.is_empty()
+                {
+                    return Err(CoreError::Auth(
+                        "an Exchange account has no IMAP, POP3 or SMTP server".into(),
+                    ));
+                }
+                args.connection.incoming_security = ConnectionSecurity::Tls;
+                args.connection.smtp_security = ConnectionSecurity::Tls;
+            }
             MailProtocol::Gmail => return Err(gmail_needs_google_sign_in()),
             MailProtocol::Local => return Err(local_mail_has_no_server()),
+        }
+        if args.mail_protocol != MailProtocol::Exchange && !args.ews_url.is_empty() {
+            return Err(CoreError::Auth(
+                "only Exchange accounts have the address of Exchange Web Services".into(),
+            ));
         }
 
         credentials::check_available_async(self.credentials.clone()).await?;
@@ -2953,6 +3022,15 @@ impl Core {
             return Err(CoreError::Auth(
                 "an account can't switch between POP3 and IMAP or JMAP".into(),
             ));
+        }
+        if let Some(existing) = &existing
+            && (existing.mail_protocol == MailProtocol::Exchange)
+                != (args.mail_protocol == MailProtocol::Exchange)
+        {
+            return Err(CoreError::Auth(format!(
+                "{} is already added, and can't switch between Exchange and other protocols yet",
+                existing.email
+            )));
         }
 
         // An edit keeps the account's own proxy, which the Network page of
@@ -3031,6 +3109,10 @@ impl Core {
                 );
                 None
             }
+            MailProtocol::Exchange => {
+                net::timeouts::scope(server_timeout, check_exchange(&args, checked_as)).await?;
+                None
+            }
             MailProtocol::Gmail => return Err(gmail_needs_google_sign_in()),
             MailProtocol::Local => return Err(local_mail_has_no_server()),
         };
@@ -3074,6 +3156,7 @@ impl Core {
                             username: &a.username,
                             jmap_url: &a.jmap_url,
                             jmap_account_id: remote_account.as_deref(),
+                            ews_url: &a.ews_url,
                             incoming_host: &a.incoming_host,
                             incoming_port: a.incoming_port,
                             smtp_host: &a.smtp_host,
@@ -3122,6 +3205,7 @@ impl Core {
                             username: &a.username,
                             jmap_url: &a.jmap_url,
                             jmap_account_id: remote_account.as_deref(),
+                            ews_url: &a.ews_url,
                             incoming_host: &a.incoming_host,
                             incoming_port: a.incoming_port,
                             smtp_host: &a.smtp_host,
@@ -3411,6 +3495,7 @@ impl Core {
                         username: &email,
                         jmap_url: "",
                         jmap_account_id: None,
+                        ews_url: "",
                         incoming_host: servers.incoming_host,
                         incoming_port: servers.incoming_port,
                         smtp_host: servers.smtp_host,
@@ -3901,51 +3986,55 @@ impl Core {
     /// finds is from an earlier run.
     ///
     /// Launch waits for the temporary files, returning how many went, and
-    /// for the list of originals. Finding the ones nothing refers to takes a
-    /// read of every message, so that runs behind launch, only when there
-    /// are originals, on a connection of its own that sees the store as it
-    /// is now.
+    /// for the list of originals, which it has only where a writer was
+    /// interrupted ([`mail_files`]). Finding the ones nothing refers to
+    /// takes a read of every message, so that runs behind launch, on a
+    /// connection of its own that sees the store as it is now.
     async fn remove_interrupted_mail_files(&self) -> Result<usize> {
-        let mut accounts = match tokio::fs::read_dir(self.paths.mail_root()).await {
-            Ok(accounts) => accounts,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
-            Err(error) => return Err(error.into()),
-        };
-        let mut removed = 0;
-        let mut originals = Vec::new();
-        while let Some(account) = accounts.next_entry().await? {
-            if !account.file_type().await?.is_dir() {
-                continue;
-            }
-            removed += crate::file_io::remove_partial_writes(account.path(), |name, file| {
-                if DURABLE_ORIGINAL_SUFFIXES
-                    .iter()
-                    .any(|suffix| name.ends_with(suffix))
-                {
-                    originals.push(file.path());
-                }
-            })
-            .await?;
-        }
-        if !originals.is_empty() {
-            let store = db::pinned_reader(&self.paths.db_file());
-            tokio::spawn(async move {
-                let removed = match store {
-                    Ok(store) => remove_unreferenced_originals(store, originals).await,
-                    Err(error) => Err(error),
-                };
-                match removed {
-                    Ok(0) => {}
-                    Ok(removed) => {
-                        tracing::info!(removed, "removed originals of interrupted mail writes");
-                    }
-                    Err(error) => {
-                        tracing::warn!("removing originals of interrupted mail writes: {error}");
-                    }
-                }
-            });
+        let (removed, unreferenced) = self.interrupted_mail_files().await?;
+        if let Some(unreferenced) = unreferenced {
+            tokio::spawn(unreferenced);
         }
         Ok(removed)
+    }
+
+    /// The first part of [`Self::remove_interrupted_mail_files`], which
+    /// launch waits for, and the part to run behind it, if any.
+    async fn interrupted_mail_files(
+        &self,
+    ) -> Result<(usize, Option<futures::future::BoxFuture<'static, ()>>)> {
+        let mut interrupted = mail_files::interrupted(&self.paths, |name| {
+            DURABLE_ORIGINAL_SUFFIXES
+                .iter()
+                .any(|suffix| name.ends_with(suffix))
+        })
+        .await?;
+        let removed = interrupted.removed;
+        let originals = std::mem::take(&mut interrupted.originals);
+        if originals.is_empty() {
+            interrupted.settled().await;
+            return Ok((removed, None));
+        }
+        let store = db::pinned_reader(&self.paths.db_file());
+        let unreferenced = async move {
+            let removed = match store {
+                Ok(store) => remove_unreferenced_originals(store, originals).await,
+                Err(error) => Err(error),
+            };
+            match removed {
+                Ok(removed) => {
+                    if removed > 0 {
+                        tracing::info!(removed, "removed originals of interrupted mail writes");
+                    }
+                    interrupted.settled().await;
+                }
+                // The folders are read again at the next launch.
+                Err(error) => {
+                    tracing::warn!("removing originals of interrupted mail writes: {error}");
+                }
+            }
+        };
+        Ok((removed, Some(Box::pin(unreferenced))))
     }
 
     async fn cleanup_orphaned_draft_files(&self) -> Result<usize> {
@@ -4180,7 +4269,10 @@ impl Core {
     ) -> Result<MailExport> {
         match self.account_protocol(account_id).await? {
             MailProtocol::Pop3 | MailProtocol::Local => {}
-            MailProtocol::Gmail | MailProtocol::Imap | MailProtocol::Jmap => {
+            MailProtocol::Gmail
+            | MailProtocol::Imap
+            | MailProtocol::Jmap
+            | MailProtocol::Exchange => {
                 return Err(CoreError::Other(
                     "only POP3 accounts and mail kept on this device are here alone".into(),
                 ));
@@ -6032,6 +6124,7 @@ impl Core {
                     })
                     .await?
             }
+            MailProtocol::Exchange => return Err(exchange::mail_not_synced()),
             MailProtocol::Pop3 | MailProtocol::Local => {
                 self.db
                     .write(move |conn| {
@@ -6203,6 +6296,7 @@ impl Core {
                     })
                     .await?;
             }
+            MailProtocol::Exchange => return Err(exchange::mail_not_synced()),
             MailProtocol::Pop3 | MailProtocol::Local => {
                 let new_name = parent_prefix
                     .map(|parent| format!("{parent}{delimiter}{name}"))
@@ -6307,6 +6401,7 @@ impl Core {
                 sync::delete_folder_tree(&self.sync_ctx(), account_id, folder.path, delimiter)
                     .await?;
             }
+            MailProtocol::Exchange => return Err(exchange::mail_not_synced()),
             // The folders and their mail exist only here.
             MailProtocol::Pop3 | MailProtocol::Local => {
                 sync::delete_folder_tree(&self.sync_ctx(), account_id, folder.path, delimiter)
@@ -7733,7 +7828,10 @@ impl Core {
                 // recipient lists must never cause a plaintext server upload.
                 let uploads_drafts = match mail_protocol {
                     MailProtocol::Gmail | MailProtocol::Jmap => true,
-                    MailProtocol::Imap | MailProtocol::Pop3 | MailProtocol::Local => false,
+                    MailProtocol::Imap
+                    | MailProtocol::Pop3
+                    | MailProtocol::Local
+                    | MailProtocol::Exchange => false,
                 };
                 let sync_remote_account = if !security.enabled() && uploads_drafts {
                     tx.execute(
@@ -8082,7 +8180,10 @@ impl Core {
                         )?;
                         nudge_account = Some(row.0);
                     }
-                    MailProtocol::Imap | MailProtocol::Pop3 | MailProtocol::Local => {
+                    MailProtocol::Imap
+                    | MailProtocol::Pop3
+                    | MailProtocol::Local
+                    | MailProtocol::Exchange => {
                         // Purely local drafts have no remote copy to preserve.
                         staged_paths = repo::messages::take_draft_attachment_paths(conn, draft_id)?;
                         repo::messages::delete(conn, draft_id)?;
@@ -8402,7 +8503,8 @@ impl Core {
             | MailProtocol::Gmail
             | MailProtocol::Imap
             | MailProtocol::Jmap
-            | MailProtocol::Local => {
+            | MailProtocol::Local
+            | MailProtocol::Exchange => {
                 return Err(error);
             }
         }
@@ -11975,7 +12077,7 @@ impl Core {
                     account.id == account_id
                         && !matches!(
                             account.mail_protocol,
-                            MailProtocol::Pop3 | MailProtocol::Local
+                            MailProtocol::Pop3 | MailProtocol::Local | MailProtocol::Exchange
                         )
                 });
                 if !searchable {
@@ -12049,6 +12151,49 @@ impl Core {
         let mut parsed = self.parse_search(&query);
         parsed.account_ids = Some(account_ids);
         self.search_messages_parsed(parsed, cursor, limit).await
+    }
+
+    /// The conversation `thread_id` as the mail list's search of `query`
+    /// lists it, however far down the list, or None once nothing in it
+    /// matches. `relaxed` comes from the list's cursors. The search covers
+    /// `account_ids` when given, as
+    /// [`Self::search_chronological_page_for_accounts`] does, and otherwise
+    /// `account_id`.
+    pub async fn search_thread_row(
+        &self,
+        query: String,
+        account_id: Option<i64>,
+        account_ids: Option<Vec<i64>>,
+        thread_id: i64,
+        relaxed: bool,
+    ) -> Result<Option<ThreadSummary>> {
+        let mut parsed = self.parse_search(&query);
+        parsed.account_id = account_id;
+        parsed.account_ids = account_ids;
+        self.db
+            .read(move |conn| repo::search::chronological_thread(conn, &parsed, thread_id, relaxed))
+            .await
+    }
+
+    /// [`Self::search_thread_row`] for a list of single messages: the
+    /// message `message_id` as the search lists it, or None once it does not
+    /// match.
+    pub async fn search_message_row(
+        &self,
+        query: String,
+        account_id: Option<i64>,
+        account_ids: Option<Vec<i64>>,
+        message_id: i64,
+        relaxed: bool,
+    ) -> Result<Option<MessageSummary>> {
+        let mut parsed = self.parse_search(&query);
+        parsed.account_id = account_id;
+        parsed.account_ids = account_ids;
+        self.db
+            .read(move |conn| {
+                repo::search::chronological_message(conn, &parsed, message_id, relaxed)
+            })
+            .await
     }
 
     /// `query` parsed for the mail list's search, with what searches of the
@@ -18590,6 +18735,7 @@ mod account_backup_import_tests {
             mail_protocol: MailProtocol::Imap,
             username: email.into(),
             jmap_url: String::new(),
+            ews_url: String::new(),
             incoming_host: "imap.example.com".into(),
             incoming_port: 993,
             smtp_host: "smtp.example.com".into(),
@@ -18634,6 +18780,59 @@ mod account_backup_import_tests {
 
         pop3.incoming_host.clear();
         assert!(validate_portable_account(&pop3).is_err());
+    }
+
+    fn portable_exchange(email: &str) -> PortableAccountConfig {
+        PortableAccountConfig {
+            mail_protocol: MailProtocol::Exchange,
+            ews_url: "https://mail.example.com/EWS/Exchange.asmx".into(),
+            incoming_host: String::new(),
+            incoming_port: 0,
+            smtp_host: String::new(),
+            smtp_port: 0,
+            ..portable_imap(email)
+        }
+    }
+
+    #[test]
+    fn exchange_accounts_import_with_the_address_of_their_web_services() {
+        let exchange = portable_exchange("ana@example.com");
+        validate_portable_account(&exchange).unwrap();
+        for url in [
+            "",
+            "http://mail.example.com/EWS/Exchange.asmx",
+            "mail.example.com",
+        ] {
+            let mut wrong = exchange.clone();
+            wrong.ews_url = url.into();
+            assert!(validate_portable_account(&wrong).is_err(), "{url:?}");
+        }
+        let mut oauth = exchange.clone();
+        oauth.provider = Provider::Microsoft;
+        oauth.auth_kind = AuthKind::Oauth2;
+        assert!(validate_portable_account(&oauth).is_err());
+
+        let mut imap = portable_imap("imap@example.com");
+        imap.ews_url = exchange.ews_url.clone();
+        assert!(validate_portable_account(&imap).is_err());
+    }
+
+    #[tokio::test]
+    async fn imported_exchange_accounts_keep_the_address_of_their_web_services() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        core.import_account_configs(vec![portable_exchange("ana@example.com")])
+            .await
+            .unwrap();
+        let configs = core.list_account_configs().await.unwrap();
+        let [config] = configs.as_slice() else {
+            panic!("{configs:?}");
+        };
+        assert_eq!(config.mail_protocol, MailProtocol::Exchange);
+        assert_eq!(config.ews_url, "https://mail.example.com/EWS/Exchange.asmx");
+        assert_eq!(PortableAccountConfig::from(config).ews_url, config.ews_url);
     }
 
     #[test]
@@ -19137,6 +19336,66 @@ mod local_data_reset_tests {
         assert!(stored.exists());
         assert!(!downloaded.exists());
         assert!(!imported.exists());
+    }
+
+    #[tokio::test]
+    async fn launch_reads_a_mail_folder_only_where_a_write_was_interrupted() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = Paths::for_tests(temp.path());
+        let core = start_test_core(&paths).await;
+        let mail_dir = paths.mail_dir(1);
+        std::fs::create_dir_all(&mail_dir).unwrap();
+        let file = |name: &str| {
+            let path = mail_dir.join(name);
+            std::fs::write(&path, b"x").unwrap();
+            path
+        };
+        // A folder written without a scratch folder: launch reads it.
+        let stored = file("00000000000000000000000000000001.pop3.eml");
+        let stray = file("00000000000000000000000000000002.pop3.eml");
+        let partial = file(".3.eml.00ab.partial");
+        let stored_path = stored.to_string_lossy().into_owned();
+        core.db
+            .write(move |conn| {
+                db::testutil::seed_account(conn);
+                let (_, message) = db::testutil::seed_message(conn, "me@test.dev", "kept", false);
+                conn.execute(
+                    "UPDATE messages SET raw_path = ?2 WHERE id = ?1",
+                    rusqlite::params![message, stored_path],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let (removed, behind_launch) = core.interrupted_mail_files().await.unwrap();
+        assert_eq!(removed, 1);
+        assert!(!partial.exists());
+        behind_launch.expect("originals to check").await;
+        assert!(stored.exists());
+        assert!(!stray.exists());
+
+        // Once read, the folder is left alone, whatever is in it.
+        let unnoted = file("00000000000000000000000000000004.pop3.eml");
+        let (removed, behind_launch) = core.interrupted_mail_files().await.unwrap();
+        assert_eq!(removed, 0);
+        assert!(behind_launch.is_none());
+        assert!(unnoted.exists());
+
+        // A writer that was stopped left a note, so launch reads the folder
+        // again, for that original and any other.
+        let writer = mail_files::Originals::of(&paths, 1);
+        let stopped = writer
+            .write("00000000000000000000000000000005.pop3.eml", b"x", "test")
+            .await
+            .unwrap();
+        drop(writer);
+        let (_, behind_launch) = core.interrupted_mail_files().await.unwrap();
+        behind_launch.expect("originals to check").await;
+        assert!(stored.exists());
+        assert!(!stopped.exists());
+        assert!(!unnoted.exists());
+        let (_, behind_launch) = core.interrupted_mail_files().await.unwrap();
+        assert!(behind_launch.is_none());
     }
 
     #[tokio::test]

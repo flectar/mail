@@ -629,6 +629,7 @@ fn new_window(app: &AppWindow) -> Option<Host> {
     copy_appearance(app, &window);
     crate::date_fields_ui::install(&window, crate::date_format::current);
     crate::date_fields_ui::set_today(&window, chrono::Local::now().date_naive());
+    crate::installed_fonts::connect(&window);
     // At the size the last message's window had (#254).
     crate::window_places::restore(crate::window_places::Kind::Composer, &window);
     window.set_attachment_picker_supported(app.get_document_apis_supported());
@@ -6253,6 +6254,7 @@ mod tests {
             username: "me@example.test".into(),
             jmap_url: String::new(),
             jmap_account_id: None,
+            ews_url: String::new(),
             incoming_host: "imap.example.test".into(),
             incoming_port: 993,
             smtp_host: "smtp.example.test".into(),

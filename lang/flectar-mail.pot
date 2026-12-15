@@ -3550,6 +3550,24 @@ msgid "Discovering JMAP and checking capabilities…"
 msgstr ""
 
 #: ui/app.slint
+msgid "Looking for the Exchange server of {}…"
+msgstr ""
+
+#: ui/app.slint
+msgid "Signing in to Exchange…"
+msgstr ""
+
+#: ui/app.slint
+msgid "No Exchange server was found for {}. Enter its server address."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"Autodiscover signs in with your password. Enter it to find the Exchange "
+"server."
+msgstr ""
+
+#: ui/app.slint
 msgid "Certificate imported. Connect to verify the server."
 msgstr ""
 
@@ -3950,6 +3968,28 @@ msgid "Run both"
 msgstr ""
 
 #: ui/app.slint
+msgid "Send your password to another site?"
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"Looking for the Exchange server of {} led to this site, which isn't part of "
+"that domain."
+msgstr ""
+
+#: ui/app.slint
+msgid "Send it only if your organization runs its Exchange Server there."
+msgstr ""
+
+#: ui/app.slint
+msgid "Send password"
+msgstr ""
+
+#: ui/app.slint
+msgid "Don't send"
+msgstr ""
+
+#: ui/app.slint
 msgid "Mailbox startup failed"
 msgstr ""
 
@@ -4193,7 +4233,7 @@ msgid "Showing {} of {} addresses. Search to find the others."
 msgstr ""
 
 #: ui/components/account-mail-preferences.slint
-#: ui/components/sender-picker.slint
+#: ui/components/search-picker.slint
 msgid "No matching addresses"
 msgstr ""
 
@@ -4599,7 +4639,7 @@ msgstr ""
 #: ui/components/notice-toast.slint
 #: ui/components/profile-controls.slint
 #: ui/components/rule-editor.slint
-#: ui/components/sender-picker.slint
+#: ui/components/search-picker.slint
 #: ui/device-sync.slint
 #: ui/dialogs/attachment-preview-dialog.slint
 #: ui/dialogs/calendar-details-dialog.slint
@@ -5614,6 +5654,10 @@ msgid "Fixed width"
 msgstr ""
 
 #: ui/components/composer-actions.slint
+msgid "Installed fonts…"
+msgstr ""
+
+#: ui/components/composer-actions.slint
 #: ui/dialogs/settings-dialog.slint
 msgid "Text size"
 msgstr ""
@@ -6444,6 +6488,18 @@ msgstr ""
 msgid "Play a sound with reminders."
 msgstr ""
 
+#: ui/components/font-picker.slint
+msgid "Installed fonts"
+msgstr ""
+
+#: ui/components/font-picker.slint
+msgid "Search fonts"
+msgstr ""
+
+#: ui/components/font-picker.slint
+msgid "No matching fonts"
+msgstr ""
+
 #: ui/components/invitation-card.slint
 msgid "You sent this invitation"
 msgstr ""
@@ -6725,6 +6781,30 @@ msgid "Space"
 msgstr ""
 
 #: ui/components/mail-security-fields.slint
+msgid "Manage trusted certificate"
+msgstr ""
+
+#: ui/components/mail-security-fields.slint
+msgid "Custom server certificate…"
+msgstr ""
+
+#: ui/components/mail-security-fields.slint
+msgid "Import certificate file"
+msgstr ""
+
+#: ui/components/mail-security-fields.slint
+msgid "PEM certificate only. Do not paste a private key."
+msgstr ""
+
+#: ui/components/mail-security-fields.slint
+msgid "Remove certificate"
+msgstr ""
+
+#: ui/components/mail-security-fields.slint
+msgid "Custom certificate added for this account."
+msgstr ""
+
+#: ui/components/mail-security-fields.slint
 msgid "Connection security"
 msgstr ""
 
@@ -6751,34 +6831,10 @@ msgid ""
 msgstr ""
 
 #: ui/components/mail-security-fields.slint
-msgid "Manage trusted certificate"
-msgstr ""
-
-#: ui/components/mail-security-fields.slint
-msgid "Custom server certificate…"
-msgstr ""
-
-#: ui/components/mail-security-fields.slint
 msgid ""
 "For Proton Bridge, export its certificate from Bridge settings and import it "
 "here. Only trust certificates from your server administrator. Server names "
 "and expiry dates are still checked."
-msgstr ""
-
-#: ui/components/mail-security-fields.slint
-msgid "Import certificate file"
-msgstr ""
-
-#: ui/components/mail-security-fields.slint
-msgid "PEM certificate only. Do not paste a private key."
-msgstr ""
-
-#: ui/components/mail-security-fields.slint
-msgid "Remove certificate"
-msgstr ""
-
-#: ui/components/mail-security-fields.slint
-msgid "Custom certificate added for this account."
 msgstr ""
 
 #: ui/components/mail-security-fields.slint
@@ -7354,6 +7410,14 @@ msgstr ""
 msgid "Save rule"
 msgstr ""
 
+#: ui/components/search-picker.slint
+msgid "Search by name or address"
+msgstr ""
+
+#: ui/components/search-picker.slint
+msgid "Showing {} of {} addresses. Type more to narrow them down."
+msgstr ""
+
 #: ui/components/search-tips.slint
 msgid "From or to a name or address"
 msgstr ""
@@ -7407,14 +7471,6 @@ msgstr ""
 msgid ""
 "Search on server, at the end of the results, finds mail that isn't on this "
 "device."
-msgstr ""
-
-#: ui/components/sender-picker.slint
-msgid "Search by name or address"
-msgstr ""
-
-#: ui/components/sender-picker.slint
-msgid "Showing {} of {} addresses. Type more to narrow them down."
 msgstr ""
 
 #: ui/components/settings-components.slint
@@ -10151,6 +10207,11 @@ msgid "30 seconds"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgctxt "font"
+msgid "Installed font"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Important mail"
 msgstr ""
 
@@ -10453,6 +10514,10 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Send new messages from"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Installed font"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -10907,6 +10972,16 @@ msgstr ""
 msgid ""
 "New messages, replies and forwards start in this font. Default names none, "
 "so each reader sees their own."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"Any font on this device. Readers who don't have it see a similar one of "
+"their own."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Choose a font"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -11434,6 +11509,10 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Connected · JMAP"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Connected · Exchange"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -12211,6 +12290,10 @@ msgid "Uses JMAP for mail sync and sending, with automatic discovery."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Uses Exchange Web Services on your organization's Exchange Server."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Downloads mail from a POP3 server to this device and sends through SMTP."
 msgstr ""
 
@@ -12225,7 +12308,18 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 #: ui/views/onboarding-view.slint
+msgid "Email address or DOMAIN\\name"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
 msgid "Password, app password, or API token"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+#: ui/network.slint
+#: ui/views/onboarding-view.slint
+msgid "Password"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -12248,12 +12342,26 @@ msgstr ""
 msgid "JMAP"
 msgstr ""
 
+#. The longest label, kept whole in one row.
+#: ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
+msgid "Exchange"
+msgstr ""
+
 #: ui/dialogs/settings-dialog.slint
 msgid "Server address · Optional"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Discovered from your email domain"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
+msgid ""
+"If your organization signs its servers' certificates itself, import its "
+"certificate here. Only trust certificates from your server administrator. "
+"Server names and expiry dates are still checked."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -12962,10 +13070,6 @@ msgstr ""
 
 #: ui/network.slint
 msgid "Remove password"
-msgstr ""
-
-#: ui/network.slint
-msgid "Password"
 msgstr ""
 
 #: ui/network.slint
@@ -14679,6 +14783,11 @@ msgstr ""
 
 #: ui/views/onboarding-view.slint
 msgid ""
+"Connect to your organization's Exchange Server through Exchange Web Services."
+msgstr ""
+
+#: ui/views/onboarding-view.slint
+msgid ""
 "Connect using POP3 and SMTP. Mail is downloaded to this device and kept here."
 msgstr ""
 
@@ -14696,6 +14805,10 @@ msgstr ""
 
 #: ui/views/onboarding-view.slint
 msgid "Leave blank to discover /.well-known/jmap from your email domain."
+msgstr ""
+
+#: ui/views/onboarding-view.slint
+msgid "Leave blank to find it with Autodiscover from your email domain."
 msgstr ""
 
 #: ui/window-chrome.slint

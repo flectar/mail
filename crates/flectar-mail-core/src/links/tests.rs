@@ -521,6 +521,7 @@ async fn mail_account(core: &Core, provider: Provider, email: &'static str) -> i
                     username: email,
                     jmap_url: "",
                     jmap_account_id: None,
+                    ews_url: "",
                     incoming_host: "imap.example.com",
                     incoming_port: 993,
                     smtp_host: "smtp.example.com",
