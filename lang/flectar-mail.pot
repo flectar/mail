@@ -3550,6 +3550,24 @@ msgid "Discovering JMAP and checking capabilities…"
 msgstr ""
 
 #: ui/app.slint
+msgid "Looking for the Exchange server of {}…"
+msgstr ""
+
+#: ui/app.slint
+msgid "Signing in to Exchange…"
+msgstr ""
+
+#: ui/app.slint
+msgid "No Exchange server was found for {}. Enter its server address."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"Autodiscover signs in with your password. Enter it to find the Exchange "
+"server."
+msgstr ""
+
+#: ui/app.slint
 msgid "Certificate imported. Connect to verify the server."
 msgstr ""
 
@@ -3947,6 +3965,28 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Run both"
+msgstr ""
+
+#: ui/app.slint
+msgid "Send your password to another site?"
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"Looking for the Exchange server of {} led to this site, which isn't part of "
+"that domain."
+msgstr ""
+
+#: ui/app.slint
+msgid "Send it only if your organization runs its Exchange Server there."
+msgstr ""
+
+#: ui/app.slint
+msgid "Send password"
+msgstr ""
+
+#: ui/app.slint
+msgid "Don't send"
 msgstr ""
 
 #: ui/app.slint
@@ -6741,6 +6781,30 @@ msgid "Space"
 msgstr ""
 
 #: ui/components/mail-security-fields.slint
+msgid "Manage trusted certificate"
+msgstr ""
+
+#: ui/components/mail-security-fields.slint
+msgid "Custom server certificate…"
+msgstr ""
+
+#: ui/components/mail-security-fields.slint
+msgid "Import certificate file"
+msgstr ""
+
+#: ui/components/mail-security-fields.slint
+msgid "PEM certificate only. Do not paste a private key."
+msgstr ""
+
+#: ui/components/mail-security-fields.slint
+msgid "Remove certificate"
+msgstr ""
+
+#: ui/components/mail-security-fields.slint
+msgid "Custom certificate added for this account."
+msgstr ""
+
+#: ui/components/mail-security-fields.slint
 msgid "Connection security"
 msgstr ""
 
@@ -6767,34 +6831,10 @@ msgid ""
 msgstr ""
 
 #: ui/components/mail-security-fields.slint
-msgid "Manage trusted certificate"
-msgstr ""
-
-#: ui/components/mail-security-fields.slint
-msgid "Custom server certificate…"
-msgstr ""
-
-#: ui/components/mail-security-fields.slint
 msgid ""
 "For Proton Bridge, export its certificate from Bridge settings and import it "
 "here. Only trust certificates from your server administrator. Server names "
 "and expiry dates are still checked."
-msgstr ""
-
-#: ui/components/mail-security-fields.slint
-msgid "Import certificate file"
-msgstr ""
-
-#: ui/components/mail-security-fields.slint
-msgid "PEM certificate only. Do not paste a private key."
-msgstr ""
-
-#: ui/components/mail-security-fields.slint
-msgid "Remove certificate"
-msgstr ""
-
-#: ui/components/mail-security-fields.slint
-msgid "Custom certificate added for this account."
 msgstr ""
 
 #: ui/components/mail-security-fields.slint
@@ -11472,6 +11512,10 @@ msgid "Connected · JMAP"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Connected · Exchange"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Connected without encryption · POP3"
 msgstr ""
 
@@ -12246,6 +12290,10 @@ msgid "Uses JMAP for mail sync and sending, with automatic discovery."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Uses Exchange Web Services on your organization's Exchange Server."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Downloads mail from a POP3 server to this device and sends through SMTP."
 msgstr ""
 
@@ -12260,7 +12308,18 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 #: ui/views/onboarding-view.slint
+msgid "Email address or DOMAIN\\name"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
 msgid "Password, app password, or API token"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+#: ui/network.slint
+#: ui/views/onboarding-view.slint
+msgid "Password"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -12283,12 +12342,26 @@ msgstr ""
 msgid "JMAP"
 msgstr ""
 
+#. The longest label, kept whole in one row.
+#: ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
+msgid "Exchange"
+msgstr ""
+
 #: ui/dialogs/settings-dialog.slint
 msgid "Server address · Optional"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Discovered from your email domain"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
+msgid ""
+"If your organization signs its servers' certificates itself, import its "
+"certificate here. Only trust certificates from your server administrator. "
+"Server names and expiry dates are still checked."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -12997,10 +13070,6 @@ msgstr ""
 
 #: ui/network.slint
 msgid "Remove password"
-msgstr ""
-
-#: ui/network.slint
-msgid "Password"
 msgstr ""
 
 #: ui/network.slint
@@ -14709,6 +14778,11 @@ msgstr ""
 
 #: ui/views/onboarding-view.slint
 msgid ""
+"Connect to your organization's Exchange Server through Exchange Web Services."
+msgstr ""
+
+#: ui/views/onboarding-view.slint
+msgid ""
 "Connect using POP3 and SMTP. Mail is downloaded to this device and kept here."
 msgstr ""
 
@@ -14726,6 +14800,10 @@ msgstr ""
 
 #: ui/views/onboarding-view.slint
 msgid "Leave blank to discover /.well-known/jmap from your email domain."
+msgstr ""
+
+#: ui/views/onboarding-view.slint
+msgid "Leave blank to find it with Autodiscover from your email domain."
 msgstr ""
 
 #: ui/window-chrome.slint

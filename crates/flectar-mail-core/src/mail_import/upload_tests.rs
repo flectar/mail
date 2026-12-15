@@ -331,6 +331,7 @@ async fn account(
                     username: "me@example.com",
                     jmap_url: &address,
                     jmap_account_id: None,
+                    ews_url: "",
                     incoming_host: "127.0.0.1",
                     incoming_port: port,
                     smtp_host: "127.0.0.1",

@@ -452,7 +452,12 @@ pub struct SyncCtx {
 
 pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
     let account_id = config.id;
-    if config.mail_protocol != MailProtocol::Local {
+    // Neither mail on this device nor, until it syncs, an Exchange account
+    // connects.
+    if !matches!(
+        config.mail_protocol,
+        MailProtocol::Local | MailProtocol::Exchange
+    ) {
         ctx.pace.starting(account_id);
     }
     let (tx, rx) = mpsc::channel(SYNC_COMMAND_QUEUE_CAPACITY);
@@ -575,6 +580,11 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
                 vec![tokio::spawn(crate::sync::local::run(
                     ctx, account_id, rx, body_rx,
                 ))],
+                None,
+                None,
+            ),
+            MailProtocol::Exchange => (
+                vec![tokio::spawn(crate::sync::exchange::run(rx, body_rx))],
                 None,
                 None,
             ),
@@ -1899,13 +1909,14 @@ pub async fn status_for_account(db: &Db, account_id: i64) -> Result<SyncStatus> 
             MailProtocol::Gmail | MailProtocol::Imap => {
                 repo::messages::content_progress_since(conn, account_id, cutoff)?
             }
-            MailProtocol::Jmap | MailProtocol::Pop3 | MailProtocol::Local => {
-                repo::messages::ContentProgress {
-                    done: 0,
-                    total: 0,
-                    failed: 0,
-                }
-            }
+            MailProtocol::Jmap
+            | MailProtocol::Pop3
+            | MailProtocol::Exchange
+            | MailProtocol::Local => repo::messages::ContentProgress {
+                done: 0,
+                total: 0,
+                failed: 0,
+            },
         };
         let gmail = account.mail_protocol == MailProtocol::Gmail;
         let (header_done, header_total): (i64, i64) = match account.mail_protocol {
@@ -1929,9 +1940,10 @@ pub async fn status_for_account(db: &Db, account_id: i64) -> Result<SyncStatus> 
                 rusqlite::params![account_id, account.mail_protocol == MailProtocol::Jmap],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )?,
-            // POP3 downloads whole messages in its foreground sync, and
-            // imported mail has nothing to download.
-            MailProtocol::Pop3 | MailProtocol::Local => (0, 0),
+            // POP3 downloads whole messages in its foreground sync, imported
+            // mail has nothing to download, and Exchange mail doesn't sync
+            // yet.
+            MailProtocol::Pop3 | MailProtocol::Local | MailProtocol::Exchange => (0, 0),
         };
         let header_failed: i64 = conn.query_row(
             "SELECT COUNT(*)

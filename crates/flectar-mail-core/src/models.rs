@@ -60,6 +60,9 @@ pub enum MailProtocol {
     /// only on this device. There is at most one such account, and it has no
     /// address, sign-in, or settings, so it never sends.
     Local,
+    /// Exchange Web Services, for the Exchange Servers organizations run
+    /// themselves (#809). Its mail doesn't sync yet.
+    Exchange,
 }
 
 impl MailProtocol {
@@ -70,6 +73,7 @@ impl MailProtocol {
             Self::Jmap => "jmap",
             Self::Pop3 => "pop3",
             Self::Local => "local",
+            Self::Exchange => "exchange",
         }
     }
 
@@ -80,6 +84,7 @@ impl MailProtocol {
             "jmap" => Some(Self::Jmap),
             "pop3" => Some(Self::Pop3),
             "local" => Some(Self::Local),
+            "exchange" => Some(Self::Exchange),
             _ => None,
         }
     }
@@ -90,7 +95,7 @@ impl MailProtocol {
     pub const fn has_multi_mailbox_messages(self) -> bool {
         match self {
             Self::Gmail | Self::Jmap => true,
-            Self::Imap | Self::Pop3 | Self::Local => false,
+            Self::Imap | Self::Pop3 | Self::Local | Self::Exchange => false,
         }
     }
 }
@@ -835,6 +840,7 @@ mod account_settings_tests {
             username: "sales@contoso.test".into(),
             jmap_url: String::new(),
             jmap_account_id: None,
+            ews_url: String::new(),
             incoming_host: "outlook.office365.com".into(),
             incoming_port: 993,
             smtp_host: "smtp.office365.com".into(),
@@ -1177,6 +1183,9 @@ pub struct AccountConfig {
     pub jmap_url: String,
     /// Selected JMAP Mail account id advertised by the Session resource.
     pub jmap_account_id: Option<String>,
+    /// The address of an Exchange account's web services, empty for other
+    /// protocols.
+    pub ews_url: String,
     /// Incoming mail server (IMAP). Unused by API protocols.
     pub incoming_host: String,
     pub incoming_port: u16,
@@ -1270,7 +1279,8 @@ impl AccountConfig {
         match self.mail_protocol {
             MailProtocol::Imap | MailProtocol::Pop3 => !self.smtp_host.is_empty(),
             MailProtocol::Gmail | MailProtocol::Jmap => true,
-            MailProtocol::Local => false,
+            // Exchange accounts don't send yet (#809).
+            MailProtocol::Local | MailProtocol::Exchange => false,
         }
     }
 
@@ -1301,6 +1311,8 @@ pub struct PortableAccountConfig {
     pub username: String,
     #[serde(default)]
     pub jmap_url: String,
+    #[serde(default)]
+    pub ews_url: String,
     pub incoming_host: String,
     pub incoming_port: u16,
     pub smtp_host: String,
@@ -1319,6 +1331,7 @@ impl From<&AccountConfig> for PortableAccountConfig {
             mail_protocol: config.mail_protocol,
             username: config.username.clone(),
             jmap_url: config.jmap_url.clone(),
+            ews_url: config.ews_url.clone(),
             incoming_host: config.incoming_host.clone(),
             incoming_port: config.incoming_port,
             smtp_host: config.smtp_host.clone(),
@@ -2579,6 +2592,9 @@ pub struct AddPasswordAccountArgs {
     pub mail_protocol: MailProtocol,
     #[serde(default)]
     pub jmap_url: String,
+    /// The address of an Exchange account's web services.
+    #[serde(default)]
+    pub ews_url: String,
     pub incoming_host: String,
     pub incoming_port: u16,
     /// Empty, with port 0, for an account that only receives mail.
@@ -4989,6 +5005,7 @@ mod tests {
             MailProtocol::Jmap,
             MailProtocol::Pop3,
             MailProtocol::Local,
+            MailProtocol::Exchange,
         ] {
             assert_eq!(MailProtocol::parse(protocol.as_str()), Some(protocol));
         }

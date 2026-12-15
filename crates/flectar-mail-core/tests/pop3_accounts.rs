@@ -158,6 +158,7 @@ fn pop3_args(pop3_port: u16, smtp_port: u16) -> AddPasswordAccountArgs {
         password: "secret".into(),
         mail_protocol: MailProtocol::Pop3,
         jmap_url: String::new(),
+        ews_url: String::new(),
         incoming_host: "127.0.0.1".into(),
         incoming_port: pop3_port,
         smtp_host: "127.0.0.1".into(),
