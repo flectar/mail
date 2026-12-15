@@ -1479,6 +1479,18 @@ impl CoreMailSource {
         })
     }
 
+    /// The files a message's file stands for: those inside a winmail.dat
+    /// (#257), else the file itself.
+    pub async fn files_inside(
+        &self,
+        attachment_id: i64,
+    ) -> Result<Vec<flectar_mail_core::models::AttachmentMeta>, String> {
+        self.core
+            .files_inside(attachment_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     /// Where a message's file is kept here, downloading it first if needed.
     pub async fn attachment_path(&self, attachment_id: i64) -> Result<String, String> {
         self.core
