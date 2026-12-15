@@ -13,6 +13,7 @@ pub mod flowed;
 mod html_text;
 mod nesting;
 mod seven_bit;
+pub mod tnef;
 
 pub use seven_bit::{seven_bit, seven_bit_for_signing};
 
