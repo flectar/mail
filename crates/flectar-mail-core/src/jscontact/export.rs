@@ -91,6 +91,24 @@ fn non_empty<'a>(object: &'a Map<String, Value>, member: &str) -> Option<&'a str
     str_member(object, member).filter(|value| !value.is_empty())
 }
 
+/// The entries of an `Id[...]` map, an unordered set (RFC 9553 section
+/// 1.4.1), most preferred first, as `pref` orders them, then by key. One
+/// without a preference is least preferred (section 1.5.3).
+fn by_preference(map: Option<&Map<String, Value>>) -> Vec<(&str, &Map<String, Value>)> {
+    let mut entries = map
+        .into_iter()
+        .flatten()
+        .filter_map(|(key, value)| Some((key.as_str(), value.as_object()?)))
+        .collect::<Vec<_>>();
+    entries.sort_by_key(|(_, object)| {
+        object
+            .get("pref")
+            .and_then(Value::as_u64)
+            .unwrap_or(u64::MAX)
+    });
+    entries
+}
+
 /// The keys of a `String[Boolean]` set whose value is true.
 fn set_keys(value: Option<&Value>) -> Vec<&str> {
     value
@@ -234,13 +252,9 @@ impl<'a> Export<'a> {
         self.card.get(member).and_then(Value::as_object)
     }
 
-    /// The entries of an `Id[...]` map, in key order.
+    /// The entries of an `Id[...]` member, most preferred first.
     fn entries(&self, member: &str) -> Vec<(&'a str, &'a Map<String, Value>)> {
-        self.object(member)
-            .into_iter()
-            .flatten()
-            .filter_map(|(key, value)| Some((key.as_str(), value.as_object()?)))
-            .collect()
+        by_preference(self.object(member))
     }
 
     fn run(mut self) -> Vec<Line> {
@@ -419,13 +433,7 @@ impl<'a> Export<'a> {
         if let Some(gender) = non_empty(speak, "grammaticalGender") {
             self.lines.push(Line::new("GRAMGENDER", text(gender)));
         }
-        let pronouns: Vec<(&str, &Map<String, Value>)> = speak
-            .get("pronouns")
-            .and_then(Value::as_object)
-            .into_iter()
-            .flatten()
-            .filter_map(|(key, value)| Some((key.as_str(), value.as_object()?)))
-            .collect();
+        let pronouns = by_preference(speak.get("pronouns").and_then(Value::as_object));
         for (key, object) in pronouns {
             if let Some(value) = non_empty(object, "pronouns") {
                 self.finish(Line::new("PRONOUNS", text(value)), key, object, Vec::new());

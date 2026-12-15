@@ -265,6 +265,18 @@ pub(crate) async fn change_address_books(
             .map(|refused| &response[refused][key])
             .find(|error| !error.is_null())
             .unwrap_or(&Value::Null);
+        // Cyrus keeps the user subscribed to their own address books.
+        let kept = matches!(
+            change,
+            AddressBookChange::Subscribe {
+                subscribed: false,
+                ..
+            }
+        ) && error["type"] == "invalidProperties"
+            && strings(&error["properties"]) == ["isSubscribed"];
+        if kept {
+            return Err(CoreError::Jmap("the server always keeps it synced".into()));
+        }
         return Err(CoreError::Jmap(reason(error)));
     }
     Ok(managed_books(c, &remote, objects(answer(), BOOKS.get)?))
@@ -329,6 +341,20 @@ fn may_create_books(c: &ConnectedClient, remote: &str) -> bool {
         Some(Capabilities::Other(capability)) => capability["mayCreateAddressBook"]
             .as_bool()
             .unwrap_or(false),
+        _ => false,
+    }
+}
+
+/// Whether the server's account `remote` is from before RFC 9610, as its
+/// capability then lacks `maxAddressBooksPerCard` (section 1.4.1). Cyrus
+/// 3.12 is, and names the one address book of a card in `addressBookId`.
+fn before_rfc_9610(c: &ConnectedClient, remote: &str) -> bool {
+    let session = c.client.session();
+    match session
+        .account(remote)
+        .and_then(|account| account.capability(CAPABILITY))
+    {
+        Some(Capabilities::Other(capability)) => capability.get("maxAddressBooksPerCard").is_none(),
         _ => false,
     }
 }
@@ -468,6 +494,7 @@ impl Source<'_> {
             return Ok(Pushed::Nothing);
         };
         let (limit, budget) = set_limits(self.c);
+        let before_rfc = before_rfc_9610(self.c, self.remote);
         let mut pushed = Pushed::Nothing;
         loop {
             let skipped = tried.iter().copied().collect::<Vec<_>>();
@@ -486,7 +513,10 @@ impl Source<'_> {
                         };
                         uploads.push((upload, book));
                     }
-                    let one_book = repo::jmap_contacts::names_one_book(&tx, account_id)?;
+                    // Its cards show how the server names their address
+                    // book, and its capability tells before it has any.
+                    let one_book =
+                        repo::jmap_contacts::names_one_book(&tx, account_id)?.unwrap_or(before_rfc);
                     tx.commit()?;
                     Ok((uploads, one_book))
                 })
@@ -560,9 +590,9 @@ impl Source<'_> {
                     }
                 }
                 // Creations a server refused for members it doesn't take,
-                // such as Cyrus 3.12 for version 2.0, go once more without
-                // them. New cards can't overwrite anything, so this call
-                // needs no state.
+                // such as Cyrus for version 2.0, go once more without them.
+                // New cards can't overwrite anything, so this call needs no
+                // state.
                 if !again.is_empty()
                     && let Some(answer) = self.set(&again, None).await?
                 {
@@ -1412,8 +1442,8 @@ enum Retry {
 
 /// Whether a refused change goes again. A server may refuse a new card for
 /// a UID it has already (RFC 9610 section 3), or for members it doesn't
-/// take: Cyrus 3.12 version 2.0 (which it reads as `addressBookId` and
-/// version 1.0), and Stalwart the vCard conversion members at the top
+/// take: Cyrus version 2.0 (RFC 9982 section 3), as it has version 1.0
+/// of RFC 9553 only, and Stalwart the vCard conversion members at the top
 /// (RFC 9555 section 2.15), which then stay out.
 fn retry(sending: &Sending, error: &Value) -> Retry {
     let SendKind::Create(card) = &sending.kind else {
@@ -1433,7 +1463,7 @@ fn retry(sending: &Sending, error: &Value) -> Retry {
     let mut card = card.clone();
     for property in &properties {
         if property == "version" {
-            to_one_book(&mut card);
+            card.insert("version".into(), "1.0".into());
         } else {
             card.remove(property);
         }

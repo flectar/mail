@@ -354,6 +354,26 @@ fn figure_16_to_20_communications() {
 }
 
 #[test]
+fn map_entries_go_out_most_preferred_first() {
+    // A JSContact map has no order but `pref` (RFC 9553 sections 1.4.1 and
+    // 1.5.3), so the vCard lists the preferred number first, whatever keys
+    // the server gave, such as Cyrus's hashes.
+    let vcard = round_trip(&json!({
+        "phones": {
+            "0cbd": { "number": "+1 555 0101" },
+            "f642": { "number": "+1 555 0100", "pref": 1 },
+            "a7e0": { "number": "+1 555 0102", "pref": 2 }
+        }
+    }));
+    let numbers = lines(&vcard)
+        .into_iter()
+        .filter(|line| line.starts_with("TEL"))
+        .map(|line| line.rsplit(':').next().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(numbers, ["+1 555 0100", "+1 555 0102", "+1 555 0101"]);
+}
+
+#[test]
 fn figure_22_to_27_organizational() {
     assert_eq!(
         import(&[
@@ -1377,8 +1397,9 @@ fn addresses_read_as_one_line_of_text() {
         ),
         "Floor 2 Apt 4, 123 Main Street, Town, 12345"
     );
-    // JSCOMPS orders the values and separates them, with a space where it
-    // names no separator.
+    // JSCOMPS orders the values and separates them. Where it names no
+    // separator, values of one part of the address take a space and the
+    // parts a comma.
     assert_eq!(
         address_text(
             "ADR;JSCOMPS=\";11;s, ;10;s,\\, ;5;s, ;3\":;;Hauptstraße 5;Berlin;;10115;;;;;5;Hauptstraße;;;;;;"
@@ -1391,7 +1412,14 @@ fn addresses_read_as_one_line_of_text() {
     );
     assert_eq!(
         address_text("ADR;JSCOMPS=\";3;2\":;;Main St;Town;;;"),
-        "Town Main St"
+        "Town, Main St"
+    );
+    // As Stalwart orders every address it stores.
+    assert_eq!(
+        address_text(
+            "ADR;JSCOMPS=\";11;10;3;5;6\":;;Hauptstraße 5;Berlin;;10115;Germany;;;;5;Hauptstraße;;;;;;"
+        ),
+        "Hauptstraße 5, Berlin, 10115, Germany"
     );
     // One that does not fit the value says nothing.
     assert_eq!(
