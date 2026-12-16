@@ -16563,6 +16563,12 @@ mod notification_dispatch_tests {
             let db = Db::open(&paths.db_file()).unwrap();
             db.write(move |conn| {
                 db::testutil::seed_account(conn);
+                // An earlier start already ran the routing backfill, whose
+                // MailUpdated could otherwise come before the MailNew below.
+                conn.execute(
+                    "INSERT INTO route_cache(sender_domain, route_key) VALUES('__routing_backfill__', '1')",
+                    [],
+                )?;
                 repo::accounts::set_caught_up(conn, 1, now - 60 * minute)?;
                 arrived(conn, "While away", now - 10 * minute)
             })
