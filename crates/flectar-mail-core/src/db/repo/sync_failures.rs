@@ -176,6 +176,18 @@ pub fn due_content(
     due(conn, account_id, "content", now, limit)
 }
 
+/// The UIDs of `folder_id` whose headers the ledger tries again by itself.
+pub fn header_uids(conn: &Connection, folder_id: i64) -> Result<std::collections::HashSet<i64>> {
+    let mut stmt = conn.prepare(
+        "SELECT uid FROM sync_failures
+         WHERE stage = 'header' AND folder_id = ?1 AND uid IS NOT NULL",
+    )?;
+    let uids = stmt
+        .query_map(params![folder_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(uids)
+}
+
 pub fn clear_header(conn: &Connection, folder_id: i64, uid: i64) -> Result<bool> {
     Ok(conn.execute(
         "DELETE FROM sync_failures
