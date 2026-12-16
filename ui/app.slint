@@ -63,7 +63,7 @@ import { InterfaceText, TypeScale } from "typography.slint";
 import { ActionTooltip, ActionTooltipLayer, TooltipBubble } from "components/tooltip-bubble.slint";
 // The window event filters report key presses to it (window_chrome.rs, composer.rs).
 export { ActionTooltip }
-export { AppTheme, LayoutMetrics, MotionSettings, ThemeUtilities } from "design-system.slint";
+export { AppTheme, LayoutMetrics, LookSettings, MotionSettings, ThemeUtilities } from "design-system.slint";
 export { InterfaceText } from "typography.slint";
 export { InstalledFonts } from "components/font-picker.slint";
 import { AppTheme, LayoutMetrics, MotionSettings, RailMetrics, SettingsMetrics, TabStripMetrics } from "design-system.slint";
@@ -504,6 +504,7 @@ export global I18n {
         if (key == "Corners saved.") { return @tr("Corners saved."); }
         if (key == "Corners updated for this session.") { return @tr("Corners updated for this session."); }
         if (key == "Could not save the corners: {}") { return @tr("Could not save the corners: {}", argument); }
+        if (key == "Could not save the look: {}") { return @tr("Could not save the look: {}", argument); }
         if (key == "Could not save the sidebar: {}") { return @tr("Could not save the sidebar: {}", argument); }
         if (key == "Could not save theme: {}") { return @tr("Could not save theme: {}", argument); }
         if (key == "Theme palette updated for this session.") { return @tr("Theme palette updated for this session."); }

@@ -5,6 +5,19 @@
 export { AppTheme, AvatarTones, ControlMetrics, LayoutMetrics, MailListMetrics, ProfilePillMetrics, RailMetrics, ReaderMetrics, SettingsMetrics, SidebarMetrics, TabStripMetrics } from "@look/tokens.slint";
 import { AppTheme } from "@look/tokens.slint";
 
+// The look the interface is drawn in (docs/design-system.md). Flectar Mail's
+// own takes its theme, corners and sidebar icons from their settings. A look
+// that follows the system sets them itself (src/look.rs), and Settings
+// leaves them out while it shows.
+export global LookSettings {
+    // "flectar", or "omarchy" for the theme Omarchy shows.
+    in property <string> name: "flectar";
+    // This system runs Omarchy, so its look can be chosen.
+    in property <bool> omarchy-available: false;
+    out property <bool> follows-system-theme: root.name == "omarchy";
+    callback choose(string);
+}
+
 // Runtime motion stays enabled by default. Deterministic renderers such as the
 // README screenshot generator can opt out so they capture the settled state
 // without changing the motion users see in the application.

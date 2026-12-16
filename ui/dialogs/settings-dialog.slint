@@ -53,7 +53,7 @@ import { SenderPicker } from "../components/search-picker.slint";
 import { RuntimeColorPicker, ThemeEditor } from "../components/theme-editor.slint";
 import { InterfaceText, TypeScale } from "../typography.slint";
 import { FontPicker, InstalledFonts } from "../components/font-picker.slint";
-import { AppTheme, LayoutMetrics, MotionSettings, SettingsIconPalette, SettingsMetrics, ServiceIconPalette, SidebarMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, LookSettings, MotionSettings, SettingsIconPalette, SettingsMetrics, ServiceIconPalette, SidebarMetrics } from "../design-system.slint";
 import { CompactPageHeader, WorkspaceSidebarSurface } from "../components/workspace-layout.slint";
 import { TabSwitcherButton } from "../components/tab-overview.slint";
 import { LocalMailUi } from "../local-mail.slint";
@@ -1151,13 +1151,18 @@ export component SettingsDialog inherits Rectangle {
     // settings, and words for what they do. A card the platform doesn't
     // show has none.
     pure function general-card-terms(card: int) -> string {
-        return card == 0 ? @tr("Message appearance")
-            : card == 1 ? @tr("Theme") + " " + @tr("Color scheme") + " " + @tr("Palette")
+        return card == 0 ? @tr("Message appearance") + (LookSettings.omarchy-available ? " " + @tr("Look") + " Omarchy" : "")
+            : card == 1 ? (LookSettings.follows-system-theme ? ""
+                : SettingsMetrics.offers-palette ? @tr("Theme") + " " + @tr("Color scheme") + " " + @tr("Palette")
+                : @tr("Theme") + " " + @tr("Color scheme"))
             : card == 2 ? (AppIcon.available ? @tr("App icon") : "")
-            : card == 3 ? @tr("Interface") + " " + @tr("Monochrome sidebar icons") + " " + @tr("No avatars")
+            : card == 3 ? @tr("Interface")
+                + (!SettingsMetrics.offers-palette || LookSettings.follows-system-theme ? "" : " " + @tr("Monochrome sidebar icons"))
+                + " " + @tr("No avatars")
                 + " " + @tr("Message list density") + " " + @tr("Message preview") + " " + @tr("Tabs")
                 + (WindowChrome.available ? " " + @tr("Frameless window") : "")
-                + " " + @tr("Reduce motion") + " " + @tr("Interface text size") + " " + @tr("Corners")
+                + " " + @tr("Reduce motion") + " " + @tr("Interface text size")
+                + (!SettingsMetrics.offers-palette || LookSettings.follows-system-theme ? "" : " " + @tr("Corners"))
                 + " " + @tr("Workspace layout")
                 + " " + @tr("message list density compact comfortable rows preview lines")
             : card == 4 ? @tr("Sidebar")
@@ -1881,6 +1886,23 @@ export component SettingsDialog inherits Rectangle {
                                         padding: 16px;
                                         padding-top: SettingsMetrics.single-row-padding;
                                         padding-bottom: SettingsMetrics.single-row-padding;
+                                        spacing: 5px;
+                                        if LookSettings.omarchy-available : SettingsSelectRow {
+                                            compact: root.compact;
+                                            // A setting's name: the design the app is drawn in.
+                                            title: @tr("Look");
+                                            description: @tr("Omarchy shows the colors of the system's theme, with square corners and sidebar icons of one color.");
+                                            choices: [@tr("Default"), "Omarchy"];
+                                            selected-index: LookSettings.name == "omarchy" ? 1 : 0;
+                                            title-color: root.body-text;
+                                            description-color: root.secondary-text;
+                                            selected(index, value) => {
+                                                LookSettings.choose(index == 1 ? "omarchy" : "flectar");
+                                                // A look that could not be saved doesn't show.
+                                                self.selected-index = LookSettings.name == "omarchy" ? 1 : 0;
+                                            }
+                                        }
+                                        if LookSettings.omarchy-available : Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
                                         SettingsSelectRow {
                                             compact: root.compact;
                                             title: @tr("Message appearance");
@@ -1897,7 +1919,7 @@ export component SettingsDialog inherits Rectangle {
                                     }
                                 }
 
-                                if root.general-card-shown(1) : theme-editor := ThemeEditor {
+                                if !LookSettings.follows-system-theme && root.general-card-shown(1) : theme-editor := ThemeEditor {
                                     compact: root.compact;
                                     theme-mode <=> root.theme_mode;
                                     save-theme-mode(mode) => { root.save_theme(mode); }
@@ -1943,7 +1965,7 @@ export component SettingsDialog inherits Rectangle {
                                         padding-left: 20px;
                                         spacing: 5px;
                                         Text { text: @tr("Interface"); color: SettingsMetrics.accent-headings ? AppTheme.accent : root.heading; font-size: TypeScale.subtitle; font-weight: SettingsMetrics.heading-weight; wrap: word-wrap; }
-                                        SettingsSwitchRow {
+                                        if SettingsMetrics.offers-palette && !LookSettings.follows-system-theme : SettingsSwitchRow {
                                             compact: root.compact;
                                             title: @tr("Monochrome sidebar icons");
                                             description: @tr("Use one neutral color for mailbox and folder icons.");
@@ -1955,7 +1977,7 @@ export component SettingsDialog inherits Rectangle {
                                                 root.save_sidebar_icon_style(checked);
                                             }
                                         }
-                                        Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
+                                        if SettingsMetrics.offers-palette && !LookSettings.follows-system-theme : Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
                                         SettingsSwitchRow {
                                             compact: root.compact;
                                             title: @tr("No avatars");
@@ -2051,7 +2073,7 @@ export component SettingsDialog inherits Rectangle {
                                             }
                                         }
                                         Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
-                                        SettingsSelectRow {
+                                        if SettingsMetrics.offers-palette && !LookSettings.follows-system-theme : SettingsSelectRow {
                                             compact: root.compact;
                                             title: @tr("Corners");
                                             description: @tr("How round buttons, fields, cards and menus are.");
@@ -2067,7 +2089,7 @@ export component SettingsDialog inherits Rectangle {
                                                     : index == 3 ? "large" : index == 4 ? "larger" : "default");
                                             }
                                         }
-                                        Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
+                                        if SettingsMetrics.offers-palette && !LookSettings.follows-system-theme : Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
                                         Text { height: max(20px, self.preferred-height); text: @tr("Workspace layout"); color: root.secondary-text; font-size: TypeScale.secondary; vertical-alignment: center; }
                                         HorizontalBox {
                                             padding: 0px;

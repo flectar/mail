@@ -1566,6 +1566,10 @@ msgid "Could not save the corners: {}"
 msgstr ""
 
 #: ui/app.slint
+msgid "Could not save the look: {}"
+msgstr ""
+
+#: ui/app.slint
 msgid "Could not save the sidebar: {}"
 msgstr ""
 
@@ -10599,6 +10603,11 @@ msgstr ""
 msgid "Message appearance"
 msgstr ""
 
+#. A setting's name: the design the app is drawn in.
+#: ui/dialogs/settings-dialog.slint
+msgid "Look"
+msgstr ""
+
 #: ui/dialogs/settings-dialog.slint
 msgid "Interface"
 msgstr ""
@@ -10999,6 +11008,12 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Manage appearance, privacy, and synchronization."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"Omarchy shows the colors of the system's theme, with square corners and "
+"sidebar icons of one color."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
