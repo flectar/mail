@@ -9,6 +9,7 @@
 mod bridge;
 pub(crate) mod endpoint;
 pub(crate) mod protocol;
+mod sandbox;
 pub(crate) mod server;
 mod settings;
 pub(crate) mod tools;

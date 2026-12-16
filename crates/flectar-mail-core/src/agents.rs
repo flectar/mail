@@ -208,10 +208,12 @@ impl Core {
 
     /// Tells if `path` is in a folder where Flectar Mail keeps mail, keys
     /// and settings. Agents cannot attach those files, and cannot save files
-    /// there. A path can name these folders as the app names them, or with
-    /// their links resolved.
+    /// there. A path can name these folders as the app names them, with their
+    /// links resolved, or through another mount of the same folder, as the
+    /// Flatpak's `/var/data` is.
     pub async fn keeps_file(&self, path: &Path) -> bool {
-        for folder in [&self.paths.data_dir, &self.paths.cache_dir] {
+        let folders = [self.paths.data_dir.clone(), self.paths.cache_dir.clone()];
+        for folder in &folders {
             if path.starts_with(folder) {
                 return true;
             }
@@ -221,7 +223,10 @@ impl Core {
                 return true;
             }
         }
-        false
+        let path = path.to_owned();
+        tokio::task::spawn_blocking(move || is_in_one_of(&folders, &path))
+            .await
+            .unwrap_or(true)
     }
 
     /// The folder for the copies of the files that agents attach. A copy
@@ -448,6 +453,30 @@ pub fn is_end_to_end_encrypted(message: &MessageDetail) -> bool {
                 || mime.starts_with("application/pkcs7-mime")
                 || mime.starts_with("application/x-pkcs7-mime")
         })
+}
+
+/// Tells if `path`, or a folder above it, is one of `folders`. The check asks
+/// the system which folder each path leads to, so it doesn't depend on how
+/// the path spells it. A bind mount shows a folder at a second path, and the
+/// Flatpak shows the app's own folders at `/var/data` and `/var/cache` too.
+fn is_in_one_of(folders: &[std::path::PathBuf], path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let kept = folders
+            .iter()
+            .filter_map(|folder| std::fs::metadata(folder).ok())
+            .map(|folder| (folder.dev(), folder.ino()))
+            .collect::<Vec<_>>();
+        path.ancestors()
+            .filter_map(|folder| std::fs::metadata(folder).ok())
+            .any(|folder| kept.contains(&(folder.dev(), folder.ino())))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (folders, path);
+        false
+    }
 }
 
 #[cfg(test)]
@@ -1154,5 +1183,28 @@ mod tests {
         }
         message.attachments = vec![attachment("signature.asc", "application/pgp-signature")];
         assert!(!is_end_to_end_encrypted(&message));
+    }
+
+    /// The Flatpak also shows the app's data folder at /var/data. The check
+    /// goes by the folder that a path leads to, so that path is the app's too.
+    #[cfg(unix)]
+    #[test]
+    fn the_folders_of_the_app_are_closed_at_any_path() {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("data");
+        let mail = root.path().join("mail");
+        std::fs::create_dir(&data).unwrap();
+        std::fs::create_dir(&mail).unwrap();
+        // A link leads to the folder the way a bind mount does, which a test
+        // can't make without privileges. The check doesn't read the text of
+        // the path.
+        let elsewhere = root.path().join("elsewhere");
+        std::os::unix::fs::symlink(&data, &elsewhere).unwrap();
+        let folders = [data.clone()];
+        assert!(is_in_one_of(&folders, &elsewhere.join("flectar-mail.db")));
+        assert!(is_in_one_of(&folders, &elsewhere.join("attachments/1")));
+        assert!(is_in_one_of(&folders, &data));
+        assert!(!is_in_one_of(&folders, &mail.join("flectar-mail.db")));
+        assert!(!is_in_one_of(&folders, root.path()));
     }
 }
