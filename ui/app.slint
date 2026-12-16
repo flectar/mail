@@ -48,6 +48,7 @@ export { LinkWarning } from "link-warning.slint";
 import { LinkWarning } from "link-warning.slint";
 export { StoreDamage } from "store-damage.slint";
 import { StoreDamage } from "store-damage.slint";
+import { DialogBack } from "dialog-back.slint";
 export { EventReminderChoice, EventReminders } from "event-reminders.slint";
 import { AppIcon, AppIconVariant } from "app-icon.slint";
 import { AgentAccess } from "agent-access.slint";
@@ -2169,6 +2170,9 @@ export component AppWindow inherits Window {
         if root.trash-delete-open { return "trash-delete"; }
         if root.send-trash-open { return "send-trash"; }
         if root.welcome-join-shown { return "welcome-join"; }
+        // A question or a picker over the content closes as Escape closes
+        // it, and keeps back from what lies beneath it.
+        if root.question-open || LinkWarning.open { return "question"; }
         // Sign-in settings over the welcome screen. Settings shows a copy of
         // its own.
         if !root.has-mail && root.oauth_setup_open { return "oauth-setup"; }
@@ -2219,6 +2223,8 @@ export component AppWindow inherits Window {
             root.send_trash_cancelled();
         } else if step == "welcome-join" {
             root.close-welcome-join();
+        } else if step == "question" {
+            DialogBack.presses += 1;
         } else if step == "oauth-setup" {
             // As Escape in the dialog, which waits while the keys save.
             if !root.oauth_settings_saving { root.oauth_setup_open = false; }
