@@ -5520,16 +5520,19 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                             let diagnostic_id = startup_diagnostic_id(&error);
                             tracing::error!(%diagnostic_id, error = %error, "mail core startup failed");
                             app.set_startup_diagnostic_id(diagnostic_id.clone().into());
-                            // A damaged database is named: no retry opens it.
-                            app.set_startup_damaged(failure.damaged.is_some());
-                            app.set_startup_error(failure.damaged.map_or_else(
-                                || {
-                                    UiMessage::plain(
-                                        "Your local mailbox could not be opened. No account operation was started. Retry, or copy the diagnostics for support.",
-                                    )
-                                },
-                                store_damage::launch_message,
-                            ));
+                            // The damaged mail database is named: no
+                            // retry opens it. A launch goes on without the
+                            // calendar and the files database.
+                            let damaged =
+                                failure.damaged == Some(flectar_mail_core::db::StoreKind::Mail);
+                            app.set_startup_damaged(damaged);
+                            app.set_startup_error(if damaged {
+                                store_damage::launch_message()
+                            } else {
+                                UiMessage::plain(
+                                    "Your local mailbox could not be opened. No account operation was started. Retry, or copy the diagnostics for support.",
+                                )
+                            });
                             app.set_diagnostics_text(
                                 startup_diagnostics(
                                     &startup_paths_for_ui,

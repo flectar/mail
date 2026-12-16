@@ -1299,6 +1299,26 @@ type ServerFound = std::collections::VecDeque<(String, Vec<i64>)>;
 /// How many searches' server results [`Core`] keeps.
 const SERVER_FOUND_SEARCHES: usize = 8;
 
+/// A launch goes on without a calendar or a files database that SQLite calls
+/// damaged: mail needs neither, the store is told of like any other damaged
+/// one, and what the step would have finished waits for a launch that can
+/// read the database again (#948). Damage in the mail database stops the
+/// launch, as every other failure does.
+fn without_a_damaged_side_store(step: Result<()>) -> Result<()> {
+    match step {
+        Err(error)
+            if matches!(
+                error.damaged_store(),
+                Some(db::StoreKind::Calendar | db::StoreKind::Files)
+            ) =>
+        {
+            tracing::warn!(%error, "core startup: going on without a damaged database");
+            Ok(())
+        }
+        step => step,
+    }
+}
+
 impl Core {
     #[cfg(desktop)]
     pub async fn start(paths: Paths) -> Result<Core> {
@@ -1421,7 +1441,7 @@ impl Core {
         // Finish any destructive operation interrupted between the mail and
         // calendar stores, then remove calendar rows that predate the durable
         // operation journal and no longer have a mail account owner.
-        core.recover_cross_store_state().await?;
+        without_a_damaged_side_store(core.recover_cross_store_state().await)?;
         if core.paths.files_db_file().exists()
             || core
                 .db
@@ -1434,7 +1454,7 @@ impl Core {
                 })
                 .await?
         {
-            core.recover_files().await?;
+            without_a_damaged_side_store(core.recover_files().await)?;
             core.files_db.release_idle_connections().await?;
         }
         let removed_staged_files = core.cleanup_orphaned_draft_files().await?;
@@ -19352,20 +19372,87 @@ mod store_damage_tests {
     }
 
     #[tokio::test]
-    async fn a_launch_that_a_damaged_store_stops_names_it() {
-        for store in [StoreKind::Mail, StoreKind::Calendar, StoreKind::Files] {
+    async fn a_launch_that_the_damaged_mail_store_stops_names_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = Paths::for_tests(temp.path());
+        paths.ensure().unwrap();
+        write_garbage(&paths.db_file());
+        let failed = start(&paths).await.err().unwrap();
+        assert_eq!(failed.damaged_store(), Some(StoreKind::Mail), "{failed}");
+        assert_eq!(failed.code(), "store_damaged");
+    }
+
+    /// Mail needs neither the calendar nor the files database, so a launch
+    /// goes on without a damaged one, and the store is there to be told of.
+    #[tokio::test]
+    async fn a_launch_goes_on_without_a_damaged_calendar_or_files_store() {
+        for store in [StoreKind::Calendar, StoreKind::Files] {
             let temp = tempfile::tempdir().unwrap();
             let paths = Paths::for_tests(temp.path());
             paths.ensure().unwrap();
             write_garbage(&match store {
-                StoreKind::Mail => paths.db_file(),
                 StoreKind::Calendar => paths.calendar_db_file(),
-                StoreKind::Files => paths.files_db_file(),
+                _ => paths.files_db_file(),
             });
-            let failed = start(&paths).await.err().unwrap();
-            assert_eq!(failed.damaged_store(), Some(store), "{failed}");
-            assert_eq!(failed.code(), "store_damaged");
+            let core = start(&paths).await.unwrap();
+            assert_eq!(
+                core.damaged_stores(),
+                [(
+                    store,
+                    "file is not a database (SQLite result code 26)".to_string()
+                )]
+            );
+            assert!(core.list_accounts().await.unwrap().is_empty());
         }
+    }
+
+    /// An account removal that was interrupted keeps its place while the
+    /// calendar database can't be read, so the account's number is not given
+    /// to another account over calendar rows that still carry it. The first
+    /// launch that can read the database finishes the removal.
+    #[tokio::test]
+    async fn an_interrupted_removal_waits_for_a_calendar_store_it_can_read() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = Paths::for_tests(temp.path());
+        let core = start(&paths).await.unwrap();
+        core.db
+            .write(|conn| {
+                db::testutil::seed_account(conn);
+                conn.execute(
+                    "INSERT INTO cross_store_operations (kind, account_id, created_at)
+                     VALUES ('remove_account', 1, 1000)",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let pending = |core: &Core| {
+            let db = core.db.clone();
+            async move {
+                db.read(|conn| {
+                    Ok((
+                        conn.query_row("SELECT COUNT(*) FROM accounts", [], |row| {
+                            row.get::<_, i64>(0)
+                        })?,
+                        conn.query_row("SELECT COUNT(*) FROM cross_store_operations", [], |row| {
+                            row.get::<_, i64>(0)
+                        })?,
+                    ))
+                })
+                .await
+                .unwrap()
+            }
+        };
+
+        write_garbage(&paths.calendar_db_file());
+        without_a_damaged_side_store(core.recover_cross_store_state().await).unwrap();
+        assert_eq!(pending(&core).await, (1, 1));
+        assert_eq!(core.damaged_stores().len(), 1);
+
+        std::fs::remove_file(paths.calendar_db_file()).unwrap();
+        core.recover_cross_store_state().await.unwrap();
+        assert_eq!(pending(&core).await, (0, 0));
     }
 }
 
