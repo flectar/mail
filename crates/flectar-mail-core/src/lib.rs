@@ -5005,10 +5005,10 @@ impl Core {
 
     /// A message to reply to, forward or edit as new: as [`Self::get_body`],
     /// but its images name no attachment, since what it carries goes out,
-    /// and its body as it was written. The message an Outlook message file
-    /// holds goes along as that file, not in the text, as Thunderbird leaves
-    /// attached messages out of what it quotes (`mail.reply_quote_inline`)
-    /// (#257).
+    /// and its body as it was written. A message it carries, or one an
+    /// Outlook message file holds, goes along as that file, not in the text,
+    /// as Thunderbird leaves attached messages out of what it quotes
+    /// (`mail.reply_quote_inline`) (#257).
     pub async fn get_body_for_compose(&self, message_id: i64) -> Result<MessageDetail> {
         self.load_body(message_id, None, InlineImageLimits::QUOTE, false)
             .await
@@ -5087,22 +5087,26 @@ impl Core {
         }
     }
 
-    /// `messages_inside` is whether the messages inside its Outlook message
-    /// files show below its text, as the reader shows them (#257).
+    /// `as_shown` is whether its body is as the reader shows it, with the
+    /// messages it carries and those inside its Outlook message files below
+    /// its text, or as it was written (#257).
     async fn load_body(
         &self,
         message_id: i64,
         preview_thread: Option<i64>,
         limits: InlineImageLimits,
-        messages_inside: bool,
+        as_shown: bool,
     ) -> Result<MessageDetail> {
         self.read_body_again(message_id).await;
         let (mut detail, cached_raw_path) = self
             .db
             .read(move |conn| {
                 let mut detail = repo::messages::detail(conn, message_id)?;
-                if messages_inside {
+                if as_shown {
                     repo::messages::show_messages_inside(conn, std::slice::from_mut(&mut detail))?;
+                } else if let Some(written) = repo::messages::written_body(conn, message_id)? {
+                    detail.text_body = written.text;
+                    detail.html_body = written.html;
                 }
                 let cached_raw_path = if detail.sender_verification.is_verified() {
                     None
@@ -8016,6 +8020,11 @@ impl Core {
                                                            html_body = excluded.html_body",
                     rusqlite::params![draft_id, args.body_text, args.body_html],
                 )?;
+                // What was written is all its body now (#257).
+                tx.execute(
+                    "DELETE FROM written_bodies WHERE message_id = ?1",
+                    rusqlite::params![draft_id],
+                )?;
                 tx.execute(
                     "UPDATE messages SET body_state = 'cached', snippet = ?2 WHERE id = ?1",
                     rusqlite::params![draft_id, crate::mime::make_snippet(&args.body_text)],
@@ -8152,14 +8161,20 @@ impl Core {
             .read(move |conn| {
                 let mut draft = conn
                     .query_row(
+                        // Its body as it was written, without a message it
+                        // carries, which goes along as a file (#257).
                         "SELECT m.account_id, m.from_name, m.from_addr,
                                 m.to_json, m.cc_json, m.bcc_json, m.subject,
-                                COALESCE(b.text_body, ''), b.html_body,
+                                COALESCE(CASE WHEN w.message_id IS NULL THEN b.text_body
+                                              ELSE w.text_body END, ''),
+                                CASE WHEN w.message_id IS NULL THEN b.html_body
+                                     ELSE w.html_body END,
                                 COALESCE(dm.mode, 'new'), dm.in_reply_to_message_id,
                                 m.is_draft, dm.in_reply_to_header, m.receipt_to IS NOT NULL,
                                 m.importance
                          FROM messages m
                          LEFT JOIN message_bodies b ON b.message_id = m.id
+                         LEFT JOIN written_bodies w ON w.message_id = m.id
                          LEFT JOIN drafts_meta dm ON dm.message_id = m.id
                          WHERE m.id = ?1",
                         rusqlite::params![draft_id],
@@ -17988,6 +18003,67 @@ mod draft_staging_tests {
         }
     }
 
+    /// A draft carrying a message opens as it was written, without the
+    /// message the reader shows below it, and a save here writes all of its
+    /// body (#257).
+    #[tokio::test]
+    async fn issue_257_a_draft_opens_as_it_was_written() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        core.db
+            .write(|conn| {
+                db::testutil::seed_account(conn);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let source = temp.path().join("note.txt");
+        tokio::fs::write(&source, b"note").await.unwrap();
+        let id = core
+            .save_draft(draft_args(None, &source, "note.txt"))
+            .await
+            .unwrap();
+        // As a draft synced from elsewhere is kept.
+        core.db
+            .write(move |conn| {
+                repo::messages::store_body(
+                    conn,
+                    id,
+                    Some("body\n\n---------- Forwarded message ----------"),
+                    Some("<p>body</p><div class=\"flectar-embedded-message\"></div>"),
+                    None,
+                    true,
+                    None,
+                )?;
+                repo::messages::store_written_body(
+                    conn,
+                    id,
+                    &crate::mime::WrittenBody {
+                        text: Some("body".into()),
+                        html: Some("<p>body</p>".into()),
+                    },
+                )
+            })
+            .await
+            .unwrap();
+        let draft = core.get_draft(id).await.unwrap();
+        assert_eq!(draft.body_text, "body");
+        assert_eq!(draft.body_html.as_deref(), Some("<p>body</p>"));
+
+        core.save_draft(SaveDraftArgs {
+            body_text: "edited".into(),
+            body_html: None,
+            ..draft
+        })
+        .await
+        .unwrap();
+        let draft = core.get_draft(id).await.unwrap();
+        assert_eq!(draft.body_text, "edited");
+        assert_eq!(draft.body_html, None);
+    }
+
     #[tokio::test]
     async fn a_draft_keeps_its_read_receipt_request() {
         let temp = tempfile::tempdir().unwrap();
@@ -23446,6 +23522,32 @@ mod body_read_again_tests {
         };
         assert_eq!(file.filename.as_deref(), Some("Original message.eml"));
         assert!(!marked(&core, id).await);
+    }
+
+    /// A reply, a forward and Edit as New take the body as it was written,
+    /// and the message it carries goes along as its file (#257).
+    #[tokio::test]
+    async fn issue_257_compose_takes_the_body_as_it_was_written() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let original = temp.path().join("kept.eml");
+        std::fs::write(&original, FORWARD).unwrap();
+        let id = kept(&core, Some(original.to_string_lossy().into_owned())).await;
+
+        let source = core.get_body_for_compose(id).await.unwrap();
+        assert_eq!(source.text_body.as_deref(), Some("Outer body."));
+        assert!(!source.html_body.unwrap().contains("Forwarded body."));
+        let names: Vec<_> = source
+            .attachments
+            .iter()
+            .map(|file| file.filename.as_deref())
+            .collect();
+        assert_eq!(names, [Some("Original message.eml")]);
+        // The reader shows the message below it.
+        let shown = core.get_body(id).await.unwrap();
+        assert!(shown.text_body.unwrap().ends_with("Forwarded body."));
     }
 
     #[tokio::test]

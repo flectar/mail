@@ -1,9 +1,14 @@
 //! Messages carried inside a message as message/rfc822 parts: a forward sent
-//! whole, the message a bounce returns, the messages of a digest (#455). One
-//! the sender didn't send as an attachment shows in the body, under its own
-//! header lines, as RFC 2183 asks of an inline part and as Thunderbird, K-9
-//! Mail, Roundcube and Evolution show it. It is a file as well, named after
-//! its subject, and so is each file it carries.
+//! whole, the message a bounce returns, the messages of a digest (#455). Each
+//! shows in the body below its text, under its own header lines, sent as an
+//! attachment or not, as Thunderbird, Evolution and Roundcube show it (#257).
+//! It is a file as well, named after its subject, and so is each file it
+//! carries.
+//!
+//! What the reader shows isn't what was written: a reply, a forward, Edit as
+//! New and a draft take the body as it was written, without these messages
+//! ([`super::WrittenBody`]), as Thunderbird's quote leaves one's text out
+//! unless `mail.reply_quote_inline` is set (#257).
 
 use super::{
     addr_from, collect_addrs, display_name, media_type, raw_header, sanitize_html,
@@ -74,13 +79,6 @@ impl EmbeddedMessage {
 pub fn is_message_type(media_type: &str) -> bool {
     let media = media_type.split(';').next().unwrap_or_default().trim();
     media.eq_ignore_ascii_case("message/rfc822") || media.eq_ignore_ascii_case("message/global")
-}
-
-/// Whether a part of `media_type` with this Content-Disposition type is a
-/// message the body shows: one the sender didn't send as an attachment.
-pub(crate) fn shows_in_body(media_type: &str, disposition: Option<&str>) -> bool {
-    is_message_type(media_type)
-        && !disposition.is_some_and(|value| value.trim().eq_ignore_ascii_case("attachment"))
 }
 
 /// The part of a file name that a message with `subject` takes: the subject
@@ -227,7 +225,7 @@ pub(crate) fn shown_in(message: &mail_parser::Message, depth: usize) -> Vec<Embe
     }
     message
         .attachments()
-        .filter(|part| shows_in_body(&part_media_type(part), disposition(part)))
+        .filter(|part| is_message_type(&part_media_type(part)))
         .filter_map(|part| part.message())
         .map(|inner| EmbeddedMessage::of(inner, depth))
         .collect()
@@ -567,6 +565,9 @@ mod tests {
         ));
         assert!(html.ends_with("</body></html>"), "{html}");
         assert!(parsed.snippet.starts_with("Outer body."));
+        let written = parsed.written.as_ref().unwrap();
+        assert_eq!(written.text.as_deref(), Some("Outer body."));
+        assert!(!written.html.as_deref().unwrap().contains("Forwarded body."));
 
         let [file] = parsed.attachments.as_slice() else {
             panic!("{:?}", parsed.attachments);
@@ -584,19 +585,33 @@ mod tests {
     }
 
     #[test]
-    fn a_message_sent_as_an_attachment_stays_a_file() {
+    fn issue_257_a_message_sent_as_an_attachment_shows_below_the_text_too() {
         let raw = forward(
             "Content-Disposition: attachment\r\n",
             "From: original@example.com\r\nSubject: Original message\r\n\r\nForwarded body.",
         );
         let parsed = parse_message(raw.as_bytes()).unwrap();
-        assert_eq!(parsed.text.as_deref(), Some("See below."));
-        assert!(!parsed.html.unwrap().contains("Forwarded body."));
+        assert_eq!(
+            parsed.text.as_deref(),
+            Some(
+                "See below.\n\n\
+                 ---------- Forwarded message ----------\n\
+                 From: original@example.com\n\
+                 Subject: Original message\n\n\
+                 Forwarded body."
+            )
+        );
+        assert!(parsed.html.unwrap().contains("Forwarded body."));
+        // What a reply quotes, and what a forward and a draft take.
+        let written = parsed.written.unwrap();
+        assert_eq!(written.text.as_deref(), Some("See below."));
+        assert!(!written.html.unwrap().contains("Forwarded body."));
         let [file] = parsed.attachments.as_slice() else {
             panic!("{:?}", parsed.attachments);
         };
         assert_eq!(file.filename.as_deref(), Some("Original message.eml"));
         assert!(!file.is_inline);
+        assert!(!file.inside_message);
 
         // The name the sender gave it wins over the subject.
         let raw = forward(
@@ -656,6 +671,7 @@ mod tests {
                     file.filename.as_deref(),
                     file.mime_type.as_deref(),
                     file.is_inline,
+                    file.inside_message,
                 )
             })
             .collect();
@@ -666,11 +682,18 @@ mod tests {
                     "0",
                     Some("Q3 plan — draft.eml"),
                     Some("message/rfc822"),
+                    true,
+                    false
+                ),
+                ("0.0", None, Some("image/png"), true, true),
+                (
+                    "0.1",
+                    Some("plan.pdf"),
+                    Some("application/pdf"),
+                    false,
                     true
                 ),
-                ("0.0", None, Some("image/png"), true),
-                ("0.1", Some("plan.pdf"), Some("application/pdf"), false),
-                ("0.2", None, Some("text/calendar"), false),
+                ("0.2", None, Some("text/calendar"), false, true),
             ]
         );
         assert_eq!(
@@ -913,19 +936,23 @@ mod tests {
     }
 
     #[test]
-    fn the_imap_plan_keeps_a_message_sent_as_an_attachment_whole() {
+    fn issue_257_the_imap_plan_reads_a_message_sent_as_an_attachment_too() {
         let response = b"* 1 FETCH (UID 7 BODYSTRUCTURE ((\"text\" \"plain\" NIL NIL NIL \"7bit\" 10 1 NIL NIL NIL NIL)\
             (\"message\" \"rfc822\" NIL NIL NIL \"7bit\" 300 (NIL \"Original\" NIL NIL NIL NIL NIL NIL NIL NIL) \
             (\"text\" \"plain\" NIL NIL NIL \"7bit\" 16 1 NIL NIL NIL NIL) 6 NIL (\"attachment\" NIL) NIL NIL) \"mixed\" (\"boundary\" \"b\") NIL NIL NIL))\r\n";
         let plan = plan_of(response);
-        assert!(plan.messages.is_empty());
-        assert_eq!(plan.text_sections.len(), 1);
+        assert_eq!(plan.messages.len(), 1);
+        assert_eq!(plan.messages[0].section, "2");
+        assert_eq!(plan.text_sections.len(), 2);
+        assert_eq!(plan.text_sections[1].section, "2.1");
+        assert_eq!(plan.text_sections[1].message, Some(0));
         assert_eq!(plan.attachments.len(), 1);
         assert_eq!(
             plan.attachments[0].filename.as_deref(),
             Some("Original.eml")
         );
         assert!(!plan.attachments[0].is_inline);
+        assert_eq!(plan.attachments[0].message, None);
     }
 
     #[test]

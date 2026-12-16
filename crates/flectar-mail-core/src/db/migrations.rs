@@ -124,6 +124,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!("migrations/099_folder_refusals.sql")),
     Migration::Plain(include_str!("migrations/100_exchange_mail.sql")),
     Migration::Plain(include_str!("migrations/101_messages_inside_files.sql")),
+    Migration::Plain(include_str!("migrations/102_attached_messages_shown.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -712,6 +713,7 @@ mod tests {
             "synced_sends",
             "synced_snoozes",
             "threads",
+            "written_bodies",
         ]
         .into_iter()
         .map(str::to_owned)
@@ -3146,6 +3148,53 @@ mod tests {
                 [],
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn issue_257_attached_messages_upgrade_marks_their_files_and_reads_bodies_again() {
+        let mut conn = staged(101);
+        seed_mail_graph(&conn);
+        conn.execute_batch(
+            "INSERT INTO messages (id, account_id, thread_id, folder_id, subject, date,
+                                   body_state, is_draft)
+             VALUES (2, 1, 1, 1, 'Fwd', 2, 'cached', 0),
+                    (3, 1, 1, 1, 'Draft', 3, 'cached', 1),
+                    (4, 1, 1, 1, 'Plain', 4, 'cached', 0);
+             INSERT INTO attachments (id, message_id, part_id, imap_section, parent_id,
+                                      filename, mime_type)
+             VALUES (1, 2, '1', NULL, NULL, 'Fwd.eml', 'message/rfc822'),
+                    (2, 2, '1.0', NULL, NULL, 'a.pdf', 'application/pdf'),
+                    (3, 2, NULL, '3', NULL, 'Other.eml', 'MESSAGE/RFC822'),
+                    (4, 2, NULL, '3.2', NULL, 'b.pdf', 'application/pdf'),
+                    (5, 2, NULL, '4', NULL, 'c.pdf', 'application/pdf'),
+                    (6, 2, '5', NULL, NULL, 'mail.msg', 'application/vnd.ms-outlook'),
+                    (7, 2, '0', NULL, 6, 'Held.eml', 'message/rfc822'),
+                    (8, 2, '0.0', NULL, 6, 'd.pdf', 'application/pdf'),
+                    (9, 4, '1.1', NULL, NULL, 'e.pdf', 'application/pdf'),
+                    (10, 3, '1', NULL, NULL, 'Kept.eml', 'message/rfc822');",
+        )
+        .unwrap();
+        upgrade_to(&mut conn, 102).unwrap();
+        let ids = |sql: &str| -> Vec<i64> {
+            conn.prepare(sql)
+                .unwrap()
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        // The files numbered after a message, by its part or its IMAP
+        // section, and those of the message an Outlook message file holds.
+        // A multipart's parts aren't inside a message.
+        assert_eq!(
+            ids("SELECT id FROM attachments WHERE inside_message = 1 ORDER BY id"),
+            [2, 4, 8]
+        );
+        // A draft keeps what was written here.
+        assert_eq!(
+            ids("SELECT message_id FROM bodies_to_read_again ORDER BY message_id"),
+            [2]
         );
     }
 }

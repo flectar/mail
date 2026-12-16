@@ -1136,8 +1136,9 @@ pub fn set_files_inside(
     if let Some(files) = files {
         let mut insert = tx.prepare_cached(
             "INSERT INTO attachments (
-               message_id, parent_id, part_id, filename, mime_type, size, content_id, is_inline
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+               message_id, parent_id, part_id, filename, mime_type, size, content_id, is_inline,
+               inside_message
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         )?;
         for file in files {
             insert.execute(params![
@@ -1149,6 +1150,8 @@ pub fn set_files_inside(
                 file.size,
                 file.content_id,
                 file.is_inline,
+                // The files of the message an Outlook message file holds.
+                file.part_id.contains('.'),
             ])?;
         }
         if let Some(message) = message {
@@ -1238,6 +1241,9 @@ pub fn store_body(
          ON CONFLICT(message_id) DO UPDATE SET text_body = excluded.text_body, html_body = excluded.html_body",
         params![id, text_body, html_body],
     )?;
+    // Kept again by the one storing a body that shows messages below what
+    // was written ([`store_written_body`]).
+    conn.execute("DELETE FROM written_bodies WHERE message_id = ?1", [id])?;
     // The full text replaces the preview a code was first looked for in.
     let received: Option<(String, String)> = conn
         .query_row(
@@ -1272,6 +1278,65 @@ pub fn store_body(
         ],
     )?;
     Ok(())
+}
+
+/// Keeps what message `id`'s body was as written beside the body just
+/// stored ([`store_body`]), which shows the messages it carries below that
+/// (#455, #257). A reply, a forward, Edit as New and a draft take it
+/// ([`written_body`]).
+pub fn store_written_body(
+    conn: &Connection,
+    id: i64,
+    written: &crate::mime::WrittenBody,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO written_bodies (message_id, text_body, html_body) VALUES (?1, ?2, ?3)
+         ON CONFLICT(message_id) DO UPDATE SET text_body = excluded.text_body,
+                                               html_body = excluded.html_body",
+        params![id, written.text, written.html],
+    )?;
+    // A code is the reader's to enter only where the sender wrote it, not
+    // in a message the mail carries, which was sent to someone else.
+    let subject: Option<String> = conn
+        .query_row(
+            "SELECT subject FROM messages
+             WHERE id = ?1 AND is_outgoing = 0 AND is_draft = 0 AND sender_verification != ''",
+            [id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(subject) = subject {
+        conn.execute(
+            "UPDATE messages SET verification_code = ?2 WHERE id = ?1",
+            params![
+                id,
+                find_verification_code(
+                    &subject,
+                    written.text.as_deref(),
+                    written.html.as_deref(),
+                    "",
+                )
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+/// What message `id`'s body was as written, when the body stored shows the
+/// messages it carries below that (#257).
+pub fn written_body(conn: &Connection, id: i64) -> Result<Option<crate::mime::WrittenBody>> {
+    Ok(conn
+        .query_row(
+            "SELECT text_body, html_body FROM written_bodies WHERE message_id = ?1",
+            [id],
+            |row| {
+                Ok(crate::mime::WrittenBody {
+                    text: row.get(0)?,
+                    html: row.get(1)?,
+                })
+            },
+        )
+        .optional()?)
 }
 
 /// A message whose kept body is to be read again (#455), with its account
@@ -1587,6 +1652,8 @@ pub struct NewAttachment<'a> {
     pub size: Option<i64>,
     pub content_id: Option<&'a str>,
     pub is_inline: bool,
+    /// See [`AttachmentMeta::inside_message`].
+    pub inside_message: bool,
 }
 
 pub fn replace_attachments(
@@ -1667,7 +1734,7 @@ pub fn replace_attachments(
             conn.execute(
                 "UPDATE attachments
                  SET part_id = ?2, filename = ?3, mime_type = ?4, size = ?5,
-                     content_id = ?6, is_inline = ?7
+                     content_id = ?6, is_inline = ?7, inside_message = ?8
                  WHERE id = ?1",
                 params![
                     id,
@@ -1677,13 +1744,15 @@ pub fn replace_attachments(
                     a.size,
                     a.content_id,
                     a.is_inline as i64,
+                    a.inside_message,
                 ],
             )?;
         } else {
             conn.execute(
                 "INSERT INTO attachments (
-                   message_id, part_id, filename, mime_type, size, content_id, is_inline
-                 ) VALUES (?1,?2,?3,?4,?5,?6,?7)",
+                   message_id, part_id, filename, mime_type, size, content_id, is_inline,
+                   inside_message
+                 ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
                 params![
                     message_id,
                     a.part_id,
@@ -1692,6 +1761,7 @@ pub fn replace_attachments(
                     a.size,
                     a.content_id,
                     a.is_inline as i64,
+                    a.inside_message,
                 ],
             )?;
             used.insert(conn.last_insert_rowid());
@@ -1800,7 +1870,8 @@ pub fn upsert_planned_attachments(
                      mime_type = COALESCE(?4, mime_type),
                      size = COALESCE(?5, size),
                      content_id = COALESCE(?6, content_id),
-                     is_inline = ?7
+                     is_inline = ?7,
+                     inside_message = ?8
                  WHERE id = ?1",
                 params![
                     id,
@@ -1810,14 +1881,16 @@ pub fn upsert_planned_attachments(
                     attachment.size as i64,
                     attachment.content_id,
                     attachment.is_inline as i64,
+                    attachment.message.is_some(),
                 ],
             )?;
             id
         } else {
             conn.execute(
                 "INSERT INTO attachments (
-                   message_id, filename, mime_type, size, content_id, is_inline, imap_section
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                   message_id, filename, mime_type, size, content_id, is_inline, imap_section,
+                   inside_message
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
                     message_id,
                     attachment.filename,
@@ -1826,6 +1899,7 @@ pub fn upsert_planned_attachments(
                     attachment.content_id,
                     attachment.is_inline as i64,
                     attachment.section,
+                    attachment.message.is_some(),
                 ],
             )?;
             conn.last_insert_rowid()
@@ -2026,8 +2100,7 @@ const DETAIL_MESSAGE_COLS: &str = "
 /// the rest: an attachment whose files show in its place isn't listed, and
 /// those files are listed where it would be.
 const ATTACHMENT_META_COLUMNS: &str = "a.id, a.filename, a.mime_type, a.size, a.is_inline,
-     a.content_id, a.unpacked IS NULL AND a.parent_id IS NULL,
-     a.parent_id IS NOT NULL AND COALESCE(instr(a.part_id, '.'), 0) > 0";
+     a.content_id, a.unpacked IS NULL AND a.parent_id IS NULL, a.inside_message";
 const LISTED_ATTACHMENTS: &str = "COALESCE(a.unpacked, 0) = 0";
 const ATTACHMENT_ORDER: &str = "COALESCE(a.parent_id, a.id), a.id";
 
@@ -2142,6 +2215,43 @@ pub fn staged_attachments(conn: &Connection, draft_id: i64) -> Result<Vec<Staged
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// Notes draft `id`, which just went out as it was written, to be read again
+/// from the server when it carries a message, so that its sent copy shows
+/// that message below its text as a received one does (#257). Sending over
+/// SMTP reads the message it sent instead. Before the draft's files are let
+/// go ([`take_draft_attachment_paths`]).
+pub fn read_sent_draft_again(conn: &Connection, id: i64) -> Result<()> {
+    let files = conn
+        .prepare(
+            "SELECT filename, mime_type FROM draft_attachments WHERE draft_id = ?1
+             UNION ALL
+             SELECT COALESCE(filename, ''), mime_type FROM attachments
+             WHERE message_id = ?1 AND inside_message = 0",
+        )?
+        .query_map([id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    // A file sent without a type goes out with the one its name gives it.
+    let carries = files.into_iter().any(|(filename, mime_type)| {
+        crate::mime::is_message_type(
+            &mime_type.unwrap_or_else(|| crate::queue::mime_guess_from_name(&filename)),
+        )
+    });
+    // Read from the server: an original the draft kept may be from before it
+    // was changed here. One showing what it carries already is as it went.
+    if carries {
+        conn.execute(
+            "INSERT OR IGNORE INTO bodies_to_read_again (message_id)
+             SELECT id FROM messages
+             WHERE id = ?1 AND raw_path IS NULL
+               AND NOT EXISTS (SELECT 1 FROM written_bodies WHERE message_id = ?1)",
+            [id],
+        )?;
+    }
+    Ok(())
 }
 
 /// Remove composer staging rows and return their app-managed file paths so the
@@ -2295,6 +2405,10 @@ pub fn max_uid_in_folder(conn: &Connection, folder_id: i64) -> Result<i64> {
     )?)
 }
 
+/// The text of message body `b` as it was written, with `written_bodies` `w`
+/// joined to it (#257).
+const WRITTEN_TEXT: &str = "CASE WHEN w.message_id IS NULL THEN b.text_body ELSE w.text_body END";
+
 /// The user's own sent messages with bodies, newest first - the corpus for
 /// learning their writing voice. `(id, subject, text_body)`.
 pub fn list_sent_bodies(
@@ -2306,12 +2420,15 @@ pub fn list_sent_bodies(
         Some(id) => ("AND m.account_id = ?2", vec![Box::new(limit), Box::new(id)]),
         None => ("", vec![Box::new(limit)]),
     };
+    // What the user wrote, without the messages a forward of theirs carried
+    // (#257).
     let sql = format!(
-        "SELECT m.id, m.subject, b.text_body
+        "SELECT m.id, m.subject, {WRITTEN_TEXT}
          FROM messages m
          JOIN folders f ON f.id = m.folder_id AND f.role = 'sent'
          JOIN message_bodies b ON b.message_id = m.id
-         WHERE m.is_draft = 0 AND b.text_body IS NOT NULL AND b.text_body <> '' {acc_sql}
+         LEFT JOIN written_bodies w ON w.message_id = m.id
+         WHERE m.is_draft = 0 AND {WRITTEN_TEXT} <> '' {acc_sql}
          ORDER BY m.date DESC LIMIT ?1"
     );
     let mut stmt = conn.prepare(&sql)?;
@@ -3719,6 +3836,7 @@ mod tests {
                 size: Some(900),
                 content_id: None,
                 is_inline: false,
+                inside_message: false,
             }],
         )
         .unwrap();
@@ -3743,6 +3861,174 @@ mod tests {
             .unwrap(),
             1
         );
+    }
+
+    /// The files of a message that is one of the files go where it goes,
+    /// as each way of listing files says (#257).
+    #[test]
+    fn issue_257_files_inside_a_message_are_marked_as_each_listing_says() {
+        let c = testutil::conn();
+        testutil::seed_account(&c);
+        let (_, message_id) = testutil::seed_message(&c, "a@test.dev", "Fwd", false);
+        let file = |part_id, filename, mime_type, inside_message| NewAttachment {
+            message_id,
+            part_id: Some(part_id),
+            filename: Some(filename),
+            mime_type: Some(mime_type),
+            size: Some(90),
+            content_id: None,
+            is_inline: false,
+            inside_message,
+        };
+        replace_attachments(
+            &c,
+            message_id,
+            &[
+                file("0", "Original.eml", "message/rfc822", false),
+                file("0.0", "plan.pdf", "application/pdf", true),
+            ],
+        )
+        .unwrap();
+        let planned = |section: &str, message| PlannedAttachment {
+            section: section.into(),
+            filename: Some(format!("{section}.pdf")),
+            mime_type: "application/pdf".into(),
+            size: 9,
+            content_id: None,
+            is_inline: false,
+            transfer_encoding: "base64".into(),
+            message,
+            whole_body: false,
+        };
+        upsert_planned_attachments(
+            &c,
+            message_id,
+            &[planned("3", None), planned("2.2", Some(0))],
+        )
+        .unwrap();
+        let listed: Vec<_> = detail(&c, message_id)
+            .unwrap()
+            .attachments
+            .into_iter()
+            .map(|file| (file.filename.unwrap(), file.inside_message))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("Original.eml".to_owned(), false),
+                ("plan.pdf".to_owned(), true),
+                ("3.pdf".to_owned(), false),
+                ("2.2.pdf".to_owned(), true),
+            ]
+        );
+    }
+
+    /// What was written is kept beside a body that shows the messages it
+    /// carries, and goes when the body is stored anew or let go (#257).
+    #[test]
+    fn issue_257_a_written_body_goes_with_the_body_it_was_kept_beside() {
+        let c = testutil::conn();
+        testutil::seed_account(&c);
+        let (_, id) = testutil::seed_message(&c, "a@test.dev", "Fwd", false);
+        let written = crate::mime::WrittenBody {
+            text: Some("Own.".into()),
+            html: None,
+        };
+        store_body(&c, id, Some("Own.\n\nForwarded."), None, None, true, None).unwrap();
+        store_written_body(&c, id, &written).unwrap();
+        assert_eq!(written_body(&c, id).unwrap(), Some(written.clone()));
+        // A body stored anew is as it was written, unless it says otherwise.
+        store_body(&c, id, Some("Other."), None, None, false, None).unwrap();
+        assert_eq!(written_body(&c, id).unwrap(), None);
+        // A body let go takes what was written with it.
+        store_written_body(&c, id, &written).unwrap();
+        c.execute("DELETE FROM message_bodies WHERE message_id = ?1", [id])
+            .unwrap();
+        assert_eq!(written_body(&c, id).unwrap(), None);
+    }
+
+    /// A code in a message the mail carries was sent to someone else, so
+    /// only what the sender wrote offers one (#257).
+    #[test]
+    fn issue_257_a_code_in_a_carried_message_is_not_offered() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        conn.execute(
+            "INSERT INTO threads (id, account_id, subject_norm) VALUES (10, 1, 'fwd')",
+            [],
+        )
+        .unwrap();
+        let code = |id: i64| -> Option<String> {
+            conn.query_row(
+                "SELECT verification_code FROM messages WHERE id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        let carried = "See below.\n\nFrom: Acme\nSubject: Your Acme code\n\n\
+                       Your verification code is 482913";
+        let id = insert(&conn, &received("Fwd: Acme", "See below.", false), 10).unwrap();
+        store_body(&conn, id, Some(carried), None, None, true, Some(carried)).unwrap();
+        assert_eq!(code(id).as_deref(), Some("482913"));
+        let written = |text: &str| crate::mime::WrittenBody {
+            text: Some(text.into()),
+            html: None,
+        };
+        store_written_body(&conn, id, &written("See below.")).unwrap();
+        assert_eq!(code(id), None);
+        // One the sender wrote still counts.
+        store_body(&conn, id, Some(carried), None, None, true, Some(carried)).unwrap();
+        store_written_body(&conn, id, &written("Your verification code is 551203")).unwrap();
+        assert_eq!(code(id).as_deref(), Some("551203"));
+    }
+
+    /// A draft that went out as it was written is read again from the
+    /// server when it carries a message, so that its sent copy shows that
+    /// message below its text (#257).
+    #[test]
+    fn issue_257_a_sent_draft_carrying_a_message_is_read_again() {
+        let c = testutil::conn();
+        testutil::seed_account(&c);
+        let sent = |subject: &str, filename: &str, mime_type: Option<&str>| -> i64 {
+            let (_, id) = testutil::seed_message(&c, "me@test.dev", subject, false);
+            c.execute(
+                "INSERT INTO draft_attachments (draft_id, file_path, filename, mime_type)
+                 VALUES (?1, 'staged', ?2, ?3)",
+                params![id, filename, mime_type],
+            )
+            .unwrap();
+            id
+        };
+        let read_again = |id: i64| {
+            read_sent_draft_again(&c, id).unwrap();
+            body_to_read_again(&c, id).unwrap().is_some()
+        };
+        assert!(read_again(sent("Fwd", "Lunch.eml", Some("message/rfc822"))));
+        // A file sent without a type goes with the one its name gives it.
+        assert!(read_again(sent("Fwd 2", "Lunch.EML", None)));
+        assert!(!read_again(sent(
+            "Plan",
+            "plan.pdf",
+            Some("application/pdf")
+        )));
+        // An original the draft kept may be from before it was changed here.
+        let kept = sent("Fwd 3", "Lunch.eml", Some("message/rfc822"));
+        c.execute(
+            "UPDATE messages SET raw_path = '/drafts/kept.eml' WHERE id = ?1",
+            [kept],
+        )
+        .unwrap();
+        assert!(!read_again(kept));
+        // A body that shows what it carries already is as it went.
+        let shown = sent("Fwd 4", "Lunch.eml", Some("message/rfc822"));
+        store_body(&c, shown, Some("Own.\n\nLunch."), None, None, true, None).unwrap();
+        let written = crate::mime::WrittenBody {
+            text: Some("Own.".into()),
+            html: None,
+        };
+        store_written_body(&c, shown, &written).unwrap();
+        assert!(!read_again(shown));
     }
 
     #[test]
@@ -3913,6 +4199,7 @@ mod tests {
                 size: Some(900),
                 content_id: None,
                 is_inline: false,
+                inside_message: false,
             }],
         )
         .unwrap();
