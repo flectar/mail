@@ -3619,14 +3619,14 @@ export component SettingsDialog inherits Rectangle {
                                 private property <bool> has-push: account.mail_protocol == "imap" || account.mail_protocol == "jmap";
                                 // IMAP and JMAP accounts download messages ahead of time
                                 // in the background, which this turns down or up (#253).
-                                private property <bool> has-download: account.mail_protocol == "imap" || account.mail_protocol == "jmap" || account.mail_protocol == "gmail";
+                                private property <bool> has-download: account.mail_protocol == "imap" || account.mail_protocol == "jmap" || account.mail_protocol == "gmail" || account.mail_protocol == "exchange";
                                 // Which folders show (#253): Gmail's labels are its own.
-                                private property <bool> has-shown-folders: account.mail_protocol == "imap" || account.mail_protocol == "jmap" || account.mail_protocol == "pop3";
+                                private property <bool> has-shown-folders: account.mail_protocol == "imap" || account.mail_protocol == "jmap" || account.mail_protocol == "pop3" || account.mail_protocol == "exchange";
                                 // Work and school Outlook accounts add the shared mailboxes
                                 // they have Full Access to.
                                 private property <bool> has-shared-mailboxes: account.opens_shared_mailboxes;
                                 // Gmail's servers keep the standard wait.
-                                private property <bool> has-timeout: account.mail_protocol == "imap" || account.mail_protocol == "pop3" || account.mail_protocol == "jmap";
+                                private property <bool> has-timeout: account.mail_protocol == "imap" || account.mail_protocol == "pop3" || account.mail_protocol == "jmap" || account.mail_protocol == "exchange";
                                 private property <bool> unencrypted: account.incoming_security == "none" || (!account.receive_only && account.smtp_security == "none");
                                 // A card shows the account's settings while it's the open one,
                                 // and always when it's the only account.
@@ -4117,7 +4117,7 @@ export component SettingsDialog inherits Rectangle {
                                                 shown-description := Text {
                                                     x: 0px; y: shown-label.y + shown-label.height + 1px;
                                                     width: shown-label.width; height: max(18px, self.preferred-height);
-                                                    text: account.mail_protocol == "imap" || account.mail_protocol == "jmap" ? @tr("Which folders show in the sidebar and sync") : @tr("Which folders show in the sidebar");
+                                                    text: account.mail_protocol == "imap" || account.mail_protocol == "jmap" || account.mail_protocol == "exchange" ? @tr("Which folders show in the sidebar and sync") : @tr("Which folders show in the sidebar");
                                                     color: root.faint-text;
                                                     font-size: TypeScale.caption;
                                                     wrap: word-wrap;
