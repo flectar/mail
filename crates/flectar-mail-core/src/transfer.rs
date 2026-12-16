@@ -39,6 +39,7 @@ struct Run {
     imap: HashMap<i64, ImapSource>,
     jmap: HashMap<i64, jmap::client::ConnectedClient>,
     gmail: HashMap<i64, sync::gmail::Uploader>,
+    exchange: HashMap<i64, crate::exchange::Client>,
     /// The originals written to the accounts that keep their mail on this
     /// device, ahead of the transactions that refer to them.
     originals: HashMap<i64, crate::mail_files::Originals>,
@@ -389,7 +390,7 @@ impl crate::Core {
                 MailProtocol::Pop3 | MailProtocol::Local => {
                     return Err(CoreError::NotFound("the message's original".into()));
                 }
-                MailProtocol::Exchange => return Err(crate::exchange::mail_not_synced()),
+                MailProtocol::Exchange => self.fetch_from_exchange(run, source).await?,
             },
         };
         if raw.len() > crate::MAX_CACHED_MESSAGE_BYTES {
@@ -496,6 +497,21 @@ impl crate::Core {
         jmap::sync::download_message_bounded(client, &blob_id).await
     }
 
+    async fn fetch_from_exchange(&self, run: &mut Run, source: &Source) -> Result<Vec<u8>> {
+        let ews_id = source
+            .ews_id
+            .clone()
+            .ok_or_else(|| CoreError::NotFound("the message on the server".into()))?;
+        let client = match run.exchange.entry(source.account_id) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let config = self.folder_account_config(source.account_id).await?;
+                entry.insert(sync::exchange::connect(&self.sync_ctx(), &config).await?)
+            }
+        };
+        sync::exchange::download(client, &ews_id, source.size).await
+    }
+
     async fn fetch_from_gmail(&self, run: &mut Run, source: &Source) -> Result<Vec<u8>> {
         let provider_id = source
             .gm_msgid
@@ -549,8 +565,10 @@ impl crate::Core {
                     &mut run.originals,
                 )
                 .await?),
-            MailProtocol::Exchange => Err(crate::exchange::mail_not_synced()),
-            MailProtocol::Imap | MailProtocol::Jmap | MailProtocol::Gmail => {
+            MailProtocol::Imap
+            | MailProtocol::Jmap
+            | MailProtocol::Gmail
+            | MailProtocol::Exchange => {
                 match self
                     .upload_to_folder(
                         &mut run.uploads,
@@ -573,10 +591,10 @@ impl crate::Core {
     }
 
     /// Removes the source of a move, now that the copy is in place, the way
-    /// its platform removes the original of a move between accounts: IMAP
-    /// and JMAP delete it (see `remove_transferred` in the queue), Gmail
-    /// moves it to Trash as deleting it there does, and mail kept only on
-    /// this device goes from it.
+    /// its platform removes the original of a move between accounts: IMAP,
+    /// JMAP and Exchange delete it (see `remove_transferred` in the queue),
+    /// Gmail moves it to Trash as deleting it there does, and mail kept only
+    /// on this device goes from it.
     async fn remove_original(&self, transfer: &Transfer) -> Result<()> {
         let Some(message_id) = transfer.source_message_id else {
             // Gone already.
@@ -590,7 +608,7 @@ impl crate::Core {
             return Ok(());
         };
         match source.protocol {
-            MailProtocol::Imap | MailProtocol::Jmap => {
+            MailProtocol::Imap | MailProtocol::Jmap | MailProtocol::Exchange => {
                 let account_id = source.account_id;
                 let queued = self
                     .db
@@ -667,7 +685,6 @@ impl crate::Core {
             MailProtocol::Pop3 | MailProtocol::Local => {
                 sync::finish_permanent_delete(&self.sync_ctx(), Some(message_id)).await
             }
-            MailProtocol::Exchange => Err(crate::exchange::mail_not_synced()),
         }
     }
 
@@ -711,6 +728,7 @@ struct Source {
     is_outgoing: bool,
     jmap_blob_id: Option<String>,
     gm_msgid: Option<String>,
+    ews_id: Option<String>,
 }
 
 impl Source {
@@ -718,7 +736,8 @@ impl Source {
         Ok(conn
             .query_row(
                 "SELECT m.account_id, a.mail_protocol, m.folder_id, m.uid, m.message_id,
-                        m.size, m.raw_path, m.is_outgoing, m.jmap_blob_id, m.gm_msgid
+                        m.size, m.raw_path, m.is_outgoing, m.jmap_blob_id, m.gm_msgid,
+                        m.ews_id
                  FROM messages m JOIN accounts a ON a.id = m.account_id
                  WHERE m.id = ?1",
                 params![message_id],
@@ -734,6 +753,7 @@ impl Source {
                         is_outgoing: row.get::<_, i64>(7)? != 0,
                         jmap_blob_id: row.get(8)?,
                         gm_msgid: row.get(9)?,
+                        ews_id: row.get(10)?,
                     })
                 },
             )

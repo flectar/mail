@@ -176,8 +176,9 @@ pub struct AccountHandle {
     /// Separate channel + connection for on-demand body reads so opening a
     /// message never waits behind a long bulk-sync cycle on the main actor.
     body_tx: mpsc::Sender<PriorityFetchCmd>,
-    /// Coalesced wake-up for the dedicated SMTP submission worker. Gmail and
-    /// JMAP own their native send queues and therefore leave this unset.
+    /// Coalesced wake-up for the dedicated submission worker of SMTP and
+    /// Exchange accounts. Gmail and JMAP own their native send queues and
+    /// therefore leave this unset.
     send_tx: Option<mpsc::Sender<()>>,
     /// Set for accounts whose mail exists only on this device (POP3), where a
     /// message's original file can only be downloaded again from the server.
@@ -186,8 +187,8 @@ pub struct AccountHandle {
     settings_tx: Option<watch::Sender<crate::models::AccountSettings>>,
     /// The account's server timeout, which its tasks wait by (#252).
     server_timeout: std::time::Duration,
-    /// IMAP and JMAP accounts: folders opened that the account's sync leaves
-    /// out, which its next pass checks (#253).
+    /// IMAP, JMAP and Exchange accounts: folders opened that the account's
+    /// sync leaves out, which its next pass checks (#253).
     folder_checks: Option<FolderChecks>,
     /// JMAP accounts, whose worker syncs their contacts: requests to sync
     /// them now.
@@ -195,7 +196,8 @@ pub struct AccountHandle {
     tasks: Vec<tokio::task::AbortHandle>,
 }
 
-/// Folders an IMAP or JMAP account's worker checks in its next pass (#253).
+/// Folders an IMAP, JMAP or Exchange account's worker checks in its next
+/// pass (#253).
 pub(crate) type FolderChecks = Arc<std::sync::Mutex<HashSet<i64>>>;
 
 /// A request to download a stored message's original file again after it
@@ -469,12 +471,8 @@ pub struct SyncCtx {
 
 pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
     let account_id = config.id;
-    // Neither mail on this device nor, until it syncs, an Exchange account
-    // connects.
-    if !matches!(
-        config.mail_protocol,
-        MailProtocol::Local | MailProtocol::Exchange
-    ) {
+    // Mail on this device connects nowhere.
+    if config.mail_protocol != MailProtocol::Local {
         ctx.pace.starting(account_id);
     }
     let (tx, rx) = mpsc::channel(SYNC_COMMAND_QUEUE_CAPACITY);
@@ -485,14 +483,15 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
     let server_timeout = config.settings.connection.server_timeout();
     let folder_checks = matches!(
         config.mail_protocol,
-        MailProtocol::Imap | MailProtocol::Jmap
+        MailProtocol::Imap | MailProtocol::Jmap | MailProtocol::Exchange
     )
     .then(FolderChecks::default);
     // A JMAP account's worker syncs its contacts too.
     let (contacts_tx, contacts_rx) = mpsc::channel(CONTACT_REQUEST_QUEUE_CAPACITY);
     let contacts_tx = (config.mail_protocol == MailProtocol::Jmap).then_some(contacts_tx);
-    // API protocols own their submission queues. SMTP-based protocols get a
-    // dedicated submission worker that never waits behind mailbox sync.
+    // Gmail and JMAP own their submission queues. SMTP-based protocols and
+    // Exchange get a dedicated submission worker that never waits behind
+    // mailbox sync.
     let (joins, send_tx, restore_tx) =
         crate::net::timeouts::sync_scope(server_timeout, || match config.mail_protocol {
             MailProtocol::Gmail => {
@@ -604,11 +603,26 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
                 None,
                 None,
             ),
-            MailProtocol::Exchange => (
-                vec![tokio::spawn(crate::sync::exchange::run(rx, body_rx))],
-                None,
-                None,
-            ),
+            // Its sends go out through a submission worker of their own, as
+            // SMTP ones do, so they never wait behind the mailbox's sync.
+            MailProtocol::Exchange => {
+                let (send_tx, send_rx) = mpsc::channel(1);
+                let mut joins = vec![crate::net::timeouts::spawn(run_send_dispatcher(
+                    ctx.clone(),
+                    config.clone(),
+                    send_rx,
+                    tx.clone(),
+                ))];
+                joins.extend(crate::sync::exchange::spawn(
+                    ctx,
+                    config,
+                    rx,
+                    body_rx,
+                    settings_rx,
+                    folder_checks.clone().unwrap_or_default(),
+                ));
+                (joins, Some(send_tx), None)
+            }
         });
     AccountHandle {
         account_id,
@@ -1956,10 +1970,25 @@ pub async fn status_for_account(db: &Db, account_id: i64) -> Result<SyncStatus> 
                 rusqlite::params![account_id, account.mail_protocol == MailProtocol::Jmap],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )?,
-            // POP3 downloads whole messages in its foreground sync, imported
-            // mail has nothing to download, and Exchange mail doesn't sync
-            // yet.
-            MailProtocol::Pop3 | MailProtocol::Local | MailProtocol::Exchange => (0, 0),
+            // The folders whose listing is done, of those the account syncs.
+            MailProtocol::Exchange => {
+                let unsynced = repo::accounts::get_config(conn, account_id)?
+                    .map(|config| config.settings.unsynced_folders)
+                    .unwrap_or_default();
+                repo::ews::synced_folders(conn, account_id)?
+                    .into_iter()
+                    .filter(|folder| {
+                        repo::folders::always_synced(&folder.path, folder.role.as_deref())
+                            || !unsynced.contains(&folder.path)
+                    })
+                    .fold((0, 0), |(done, total), folder| {
+                        let listed = folder.item_state.is_some() && !folder.listing;
+                        (done + i64::from(listed), total + 1)
+                    })
+            }
+            // POP3 downloads whole messages in its foreground sync, and
+            // imported mail has nothing to download.
+            MailProtocol::Pop3 | MailProtocol::Local => (0, 0),
         };
         let header_failed: i64 = conn.query_row(
             "SELECT COUNT(*)
