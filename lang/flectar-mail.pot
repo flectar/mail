@@ -1232,6 +1232,10 @@ msgid "Read a message"
 msgstr ""
 
 #: ui/app.slint
+msgid "Saved an attachment"
+msgstr ""
+
+#: ui/app.slint
 msgid "Read a conversation"
 msgstr ""
 
@@ -4902,6 +4906,17 @@ msgstr ""
 msgid ""
 "Agents can save drafts in Drafts for you to check and send. They can't send "
 "anything themselves."
+msgstr ""
+
+#: ui/components/agent-access-page.slint
+msgid "Save attachments"
+msgstr ""
+
+#: ui/components/agent-access-page.slint
+msgid ""
+"Agents can save the files attached to messages as new files on your "
+"computer. They never replace a file, and never save in hidden folders or in "
+"folders that start programs."
 msgstr ""
 
 #: ui/components/agent-access-page.slint
