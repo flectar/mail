@@ -2770,8 +2770,11 @@ export component MailReadingPane inherits FocusScope {
                                                                 y: 1px + root.attachment-name-line;
                                                                 width: max(0px, parent.width - self.x - 6px);
                                                                 height: root.attachment-detail-line;
-                                                                // Under a winmail.dat attachment, which opens as the files inside it.
-                                                                text: attachment.holds_files ? @tr("Open to see the files inside.") : attachment.detail;
+                                                                text: !attachment.holds_files ? attachment.detail
+                                                                    // Under an Outlook message file, which opens as the message it holds.
+                                                                    : attachment.kind == "message" ? @tr("Open to see the message inside.")
+                                                                    // Under a winmail.dat attachment, which opens as the files inside it.
+                                                                    : @tr("Open to see the files inside.");
                                                                 color: root.secondary-text;
                                                                 font-size: TypeScale.caption;
                                                                 overflow: elide;

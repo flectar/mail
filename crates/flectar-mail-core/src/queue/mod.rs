@@ -1798,8 +1798,16 @@ async fn send_action(
     // so the Sent-folder sync dedupes against this row instead of duplicating.
     let sent_at = now_ms();
     let send_action_id = action.id;
-    let sent_attachments = match crate::mime::attachments_of(&raw) {
-        Ok(attachments) => attachments,
+    // The files of what was sent, and its body as mail that comes in shows
+    // it when it carries a message: that message below what was written
+    // (#257).
+    let (sent_attachments, sent_body) = match crate::mime::parse_message(&raw) {
+        Ok(parsed) => {
+            let shown = parsed
+                .written
+                .map(|written| (parsed.text, parsed.html, parsed.snippet, written));
+            (parsed.attachments, shown)
+        }
         Err(error) => {
             tracing::warn!(
                 account_id,
@@ -1807,7 +1815,7 @@ async fn send_action(
                 %error,
                 "smtp send: could not parse sent MIME attachments"
             );
-            Vec::new()
+            (Vec::new(), None)
         }
     };
     // The rule the list paperclip follows everywhere else (store_body, the
@@ -1859,9 +1867,22 @@ async fn send_action(
                     size: Some(attachment.size),
                     content_id: attachment.content_id.as_deref(),
                     is_inline: attachment.is_inline,
+                    inside_message: attachment.inside_message,
                 })
                 .collect();
             repo::messages::replace_attachments(&tx, draft_id, &attachments)?;
+            if let Some((text, html, snippet, written)) = &sent_body {
+                repo::messages::store_body(
+                    &tx,
+                    draft_id,
+                    text.as_deref(),
+                    html.as_deref(),
+                    None,
+                    has_attachments,
+                    Some(snippet),
+                )?;
+                repo::messages::store_written_body(&tx, draft_id, written)?;
+            }
             tx.execute(
                 "DELETE FROM drafts_meta WHERE message_id = ?1",
                 rusqlite::params![draft_id],

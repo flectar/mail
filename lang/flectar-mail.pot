@@ -9507,7 +9507,7 @@ msgstr ""
 msgid ""
 "This is not a supported settings export or mail file. Choose a .k9s file, a "
 "Thunderbird profile export or prefs.js, a Flectar Mail backup, or mail saved "
-"as .mbox or .eml files."
+"as .mbox, .eml or .msg files."
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint
@@ -9690,15 +9690,15 @@ msgstr ""
 msgid ""
 "Supported: Thunderbird for Android and K-9 Mail settings (.k9s), Thunderbird "
 "profile exports (.zip), profile folders and prefs.js, Flectar Mail backups "
-"(.json), and mail saved as .mbox or .eml files, in maildir folders, or in "
-"ZIP archives of them."
+"(.json), and mail saved as .mbox, .eml or .msg files, in maildir folders, or "
+"in ZIP archives of them."
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
 "Supported: Thunderbird for Android and K-9 Mail settings (.k9s), Thunderbird "
 "profile exports (.zip) and prefs.js, Flectar Mail backups (.json), and mail "
-"saved as .mbox or .eml files or in ZIP archives of them."
+"saved as .mbox, .eml or .msg files or in ZIP archives of them."
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint
@@ -15060,6 +15060,11 @@ msgstr ""
 
 #: ui/views/mail-reading-pane.slint
 msgid "Link: {}"
+msgstr ""
+
+#. Under an Outlook message file, which opens as the message it holds.
+#: ui/views/mail-reading-pane.slint
+msgid "Open to see the message inside."
 msgstr ""
 
 #. Under a winmail.dat attachment, which opens as the files inside it.

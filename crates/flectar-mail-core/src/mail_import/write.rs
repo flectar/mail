@@ -653,6 +653,11 @@ fn read_file(
         })
         .map_err(|error| Halt::Failed(error.to_string()))?;
     *read += raw.len() as u64;
+    // An Outlook message is read as the message it stands for (#257).
+    if raw.len() <= MAX_MESSAGE_BYTES && crate::mime::msg::is_compound_file(&raw) {
+        raw = crate::mime::msg::to_eml(&raw)
+            .ok_or_else(|| Halt::Failed("An Outlook message file could not be read".into()))?;
+    }
     let item = if raw.len() > MAX_MESSAGE_BYTES {
         Item::TooLarge {
             folder,

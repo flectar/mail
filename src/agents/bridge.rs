@@ -2674,7 +2674,8 @@ mod tests {
             b"\r\n--inner--\r\n".to_vec(),
         ]
         .concat();
-        // A message sent as an attachment stays one file.
+        // A message sent as an attachment stays one file. The reader shows it
+        // below the text with its files, so they are listed after it (#257).
         let parts = [
             part("Content-Type: text/plain", b"See the receipt below."),
             part(
@@ -2695,13 +2696,24 @@ mod tests {
             .iter()
             .map(|file| file["name"].clone())
             .collect::<Vec<_>>();
-        assert_eq!(names, [json!("Receipt.eml")]);
+        assert_eq!(
+            names,
+            [
+                json!("Receipt.eml"),
+                json!("receipt.csv"),
+                json!("receipt.pdf")
+            ]
+        );
         let saved = save_named(&mut host, &read, "Receipt.eml", archive.path()).await;
         assert_eq!(
             String::from_utf8_lossy(&saved),
             String::from_utf8_lossy(&forwarded)
         );
         assert_eq!(saved, forwarded);
+        let saved = save_named(&mut host, &read, "receipt.csv", archive.path()).await;
+        assert_eq!(saved, "Prévu;€12".as_bytes());
+        let saved = save_named(&mut host, &read, "receipt.pdf", archive.path()).await;
+        assert_eq!(saved, invoice());
 
         // The text shows a message that is forwarded inline. Its files are
         // files of the outer message too.

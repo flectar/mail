@@ -8,7 +8,8 @@ use rusqlite::{Connection, params};
 use std::collections::HashMap;
 
 /// What the search index holds of each message: its subject, who it is from
-/// and to, and its text, or its snippet while it has no text.
+/// and to, and its text, or its snippet while it has no text, with the text
+/// of the messages inside its files.
 macro_rules! search_rows {
     () => {
         "INSERT INTO messages_fts (rowid, subject, from_text, to_text, body)
@@ -22,6 +23,11 @@ macro_rules! search_rows {
                   THEN COALESCE(m.snippet, '')
                   ELSE b.text_body
                 END
+                -- The messages inside its Outlook message files (#257).
+                || COALESCE((SELECT char(10) || group_concat(am.text, char(10))
+                             FROM attachments a
+                             JOIN attachment_messages am ON am.attachment_id = a.id
+                             WHERE a.message_id = m.id AND a.unpacked = 1), '')
          FROM messages m LEFT JOIN message_bodies b ON b.message_id = m.id"
     };
 }
