@@ -53,12 +53,13 @@ fn first_attachment(row: &Row) -> rusqlite::Result<Option<AttachmentMeta>> {
     Ok(Some(AttachmentMeta {
         id,
         holds_files: unread != 0
-            && crate::mime::tnef::is_tnef(mime_type.as_deref(), filename.as_deref()),
+            && crate::mime::holds_files(mime_type.as_deref(), filename.as_deref()),
         filename: filename.map(|name| crate::mime::shown_attachment_name(&name)),
         mime_type,
         size,
         is_inline: false,
         in_body: false,
+        inside_message: false,
     }))
 }
 

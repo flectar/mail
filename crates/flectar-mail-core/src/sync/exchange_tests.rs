@@ -1,0 +1,988 @@
+//! The Exchange worker against a fake mailbox (#809).
+
+use super::*;
+use crate::accounts::credentials::{CredentialStoreHandle, DevelopmentFileCredentialStore};
+use crate::config::Paths;
+use crate::db::Db;
+use crate::events::EventBus;
+use crate::exchange::test_mailbox::{Item as Mail, Mailbox, NOTIFY_READ, ROOT, SUBMITTED, ago};
+use crate::exchange::test_server::{CERT, FakeExchange, Setup};
+use crate::models::{
+    AccountSettings, ActionKind, ActionParams, AuthKind, ConnectionSecurity,
+    MailConnectionSettings, MailHistory, Provider,
+};
+use crate::oauth::tokens::TokenProvider;
+use std::sync::Arc;
+use tokio::sync::broadcast;
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    _server: FakeExchange,
+    ctx: SyncCtx,
+    config: AccountConfig,
+    session: Session,
+    live_since: i64,
+    counted: HashSet<i64>,
+    events: broadcast::Receiver<CoreEvent>,
+}
+
+async fn fixture(mailbox: &Mailbox) -> Fixture {
+    fixture_with(mailbox, MailHistory::All).await
+}
+
+async fn fixture_with(mailbox: &Mailbox, history: MailHistory) -> Fixture {
+    let server = FakeExchange::start(Setup {
+        answer: mailbox.answer(),
+        ..Setup::ntlm()
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let credentials: CredentialStoreHandle = Arc::new(DevelopmentFileCredentialStore::new(
+        dir.path().join("credentials.json"),
+    ));
+    let ctx = SyncCtx {
+        db: Db::open(&dir.path().join("mail.db")).unwrap(),
+        calendar_db: Db::open_calendar(&dir.path().join("calendar.db")).unwrap(),
+        bus: EventBus::new(),
+        paths: Arc::new(Paths::for_tests(dir.path())),
+        tokens: TokenProvider::new(
+            credentials.clone(),
+            Arc::new(crate::oauth::redirect::LoopbackRedirectBroker::default()),
+        ),
+        credentials,
+        pace: Default::default(),
+        metered: Default::default(),
+    };
+    let mut settings = AccountSettings::new(MailConnectionSettings {
+        trusted_certificate_pem: CERT.into(),
+        ..MailConnectionSettings::new(ConnectionSecurity::Tls, ConnectionSecurity::Tls)
+    });
+    settings.mail_history = history;
+    let url = server.url();
+    let config = ctx
+        .db
+        .write(move |conn| {
+            let account_id = repo::accounts::insert(
+                conn,
+                &repo::accounts::NewAccount {
+                    email: "ana@example.com",
+                    display_name: Some("Ana"),
+                    avatar_url: None,
+                    provider: Provider::Generic,
+                    auth_kind: AuthKind::Password,
+                    mail_protocol: MailProtocol::Exchange,
+                    username: "EXAMPLE\\ana",
+                    jmap_url: "",
+                    jmap_account_id: None,
+                    ews_url: &url,
+                    incoming_host: "",
+                    incoming_port: 0,
+                    smtp_host: "",
+                    smtp_port: 0,
+                },
+                &settings,
+            )?;
+            Ok(repo::accounts::get_config(conn, account_id)?.unwrap())
+        })
+        .await
+        .unwrap();
+    credentials::store_async(
+        ctx.credentials.clone(),
+        config.id,
+        Slot::Password,
+        "s3cret".into(),
+    )
+    .await
+    .unwrap();
+    let session = Session {
+        client: connect(&ctx, &config).await.unwrap(),
+        folders: None,
+    };
+    let events = ctx.bus.subscribe();
+    Fixture {
+        _dir: dir,
+        _server: server,
+        live_since: ingest::live_since(now_ms()),
+        ctx,
+        config,
+        session,
+        counted: HashSet::new(),
+        events,
+    }
+}
+
+/// A message as the tests compare them: its folder's path, its subject,
+/// whether it's read and whether it's starred.
+type Kept = (String, String, bool, bool);
+
+fn kept(path: &str, subject: &str, read: bool, starred: bool) -> Kept {
+    (path.into(), subject.into(), read, starred)
+}
+
+impl Fixture {
+    async fn pass(&mut self) -> Pass {
+        self.pass_checking(&HashSet::new()).await
+    }
+
+    async fn pass_checking(&mut self, checks: &HashSet<i64>) -> Pass {
+        sync_mail(
+            &self.ctx,
+            &self.config,
+            &mut self.session,
+            self.live_since,
+            checks,
+            &mut self.counted,
+        )
+        .await
+        .unwrap()
+    }
+
+    /// The account's folders as (path, role), by path.
+    async fn folders(&self) -> Vec<(String, Option<String>)> {
+        let account_id = self.config.id;
+        self.ctx
+            .db
+            .read(move |conn| {
+                let mut statement = conn.prepare(
+                    "SELECT path, role FROM folders WHERE account_id = ?1 ORDER BY path",
+                )?;
+                Ok(statement
+                    .query_map([account_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?)
+            })
+            .await
+            .unwrap()
+    }
+
+    async fn folder_id(&self, path: &str) -> i64 {
+        let (account_id, path) = (self.config.id, path.to_owned());
+        self.ctx
+            .db
+            .read(move |conn| {
+                Ok(conn.query_row(
+                    "SELECT id FROM folders WHERE account_id = ?1 AND path = ?2",
+                    params![account_id, path],
+                    |row| row.get(0),
+                )?)
+            })
+            .await
+            .unwrap()
+    }
+
+    /// The account's messages, by folder and subject.
+    async fn messages(&self) -> Vec<Kept> {
+        let account_id = self.config.id;
+        self.ctx
+            .db
+            .read(move |conn| {
+                let mut statement = conn.prepare(
+                    "SELECT f.path, m.subject, m.is_read, m.is_starred FROM messages m
+                     JOIN folders f ON f.id = m.folder_id
+                     WHERE m.account_id = ?1 ORDER BY f.path, m.subject",
+                )?;
+                Ok(statement
+                    .query_map([account_id], |row| {
+                        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?)
+            })
+            .await
+            .unwrap()
+    }
+
+    /// The row of the message `ews_id` on the server.
+    async fn message_id(&self, ews_id: &str) -> Option<i64> {
+        let (account_id, ews_id) = (self.config.id, ews_id.to_owned());
+        self.ctx
+            .db
+            .read(move |conn| repo::ews::message(conn, account_id, &ews_id))
+            .await
+            .unwrap()
+            .map(|message| message.id)
+    }
+
+    /// The unread count the server gave a folder, and how many of those
+    /// messages are only on the server.
+    async fn unread_on_server(&self, path: &str) -> (Option<i64>, Option<i64>) {
+        let folder_id = self.folder_id(path).await;
+        self.ctx
+            .db
+            .read(move |conn| {
+                Ok(conn.query_row(
+                    "SELECT server_unseen, server_only_unseen FROM folders WHERE id = ?1",
+                    [folder_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?)
+            })
+            .await
+            .unwrap()
+    }
+
+    /// The events since the last call.
+    fn events(&mut self) -> Vec<CoreEvent> {
+        let mut events = Vec::new();
+        while let Ok(event) = self.events.try_recv() {
+            events.push(event);
+        }
+        events
+    }
+
+    /// The threads the events since the last call announced as new mail.
+    fn announced(&mut self) -> Vec<i64> {
+        self.events()
+            .into_iter()
+            .flat_map(|event| match event {
+                CoreEvent::MailNew { thread_ids, .. } => thread_ids,
+                _ => Vec::new(),
+            })
+            .collect()
+    }
+
+    async fn thread_of(&self, message_id: i64) -> i64 {
+        self.ctx
+            .db
+            .read(move |conn| {
+                Ok(conn.query_row(
+                    "SELECT thread_id FROM messages WHERE id = ?1",
+                    [message_id],
+                    |row| row.get(0),
+                )?)
+            })
+            .await
+            .unwrap()
+    }
+
+    /// Takes `kind` on the message `message_id` as the user does: here at
+    /// once, and queued for the server.
+    async fn act(&self, message_id: i64, kind: ActionKind, folder: Option<i64>) {
+        let thread_id = self.thread_of(message_id).await;
+        self.ctx
+            .db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                let params = ActionParams {
+                    wake_at: None,
+                    target_folder_id: folder,
+                    label_id: None,
+                };
+                crate::apply_thread_action_in(
+                    &tx,
+                    thread_id,
+                    Some(&[message_id]),
+                    kind,
+                    folder.is_some().then_some(&params),
+                )?;
+                tx.commit()?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+
+    /// Carries out the queued work, as the worker does around each pass.
+    async fn actions(&self) {
+        run_actions(&self.ctx, &self.config, &self.session.client)
+            .await
+            .unwrap();
+    }
+
+    /// The queued work not done, as (kind, state, error).
+    async fn unfinished(&self) -> Vec<(String, String, Option<String>)> {
+        let account_id = self.config.id;
+        self.ctx
+            .db
+            .read(move |conn| {
+                let mut statement = conn.prepare(
+                    "SELECT kind, state, last_error FROM pending_actions
+                     WHERE account_id = ?1 AND state <> 'done' ORDER BY id",
+                )?;
+                Ok(statement
+                    .query_map([account_id], |row| {
+                        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?)
+            })
+            .await
+            .unwrap()
+    }
+
+    /// The subjects of the messages whose read receipts wait for the
+    /// user's answer.
+    async fn receipts_waiting(&self) -> Vec<String> {
+        let account_id = self.config.id;
+        self.ctx
+            .db
+            .read(move |conn| {
+                let mut statement = conn.prepare(
+                    "SELECT subject FROM messages
+                     WHERE account_id = ?1 AND receipt_to IS NOT NULL AND receipt_handled = 0
+                     ORDER BY subject",
+                )?;
+                Ok(statement
+                    .query_map([account_id], |row| row.get(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?)
+            })
+            .await
+            .unwrap()
+    }
+
+    async fn download_ahead(&self) -> bool {
+        download_ahead(&self.ctx, &self.config, &self.session.client)
+            .await
+            .unwrap()
+    }
+
+    /// The body state and stored file of the message `ews_id`.
+    async fn body(&self, ews_id: &str) -> (String, Option<String>) {
+        let message_id = self.message_id(ews_id).await.unwrap();
+        self.ctx
+            .db
+            .read(move |conn| {
+                Ok(conn.query_row(
+                    "SELECT body_state, raw_path FROM messages WHERE id = ?1",
+                    [message_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?)
+            })
+            .await
+            .unwrap()
+    }
+}
+
+/// Operations of the requests after the first `from`.
+fn since(mailbox: &Mailbox, from: usize) -> Vec<String> {
+    mailbox.operations()[from..].to_vec()
+}
+
+#[tokio::test]
+async fn a_first_sync_keeps_the_folders_that_hold_mail_and_their_mail() {
+    let mailbox = Mailbox::new();
+    mailbox.add_folder("f-projects", ROOT, "Projects");
+    mailbox.add_folder("f-2026", "f-projects", "2026");
+    // Outlook's reports, hidden folders, and folders of other things.
+    mailbox.add_folder("f-issues", ROOT, "Sync Issues");
+    mailbox.name("syncissues", "f-issues");
+    mailbox.add_folder("f-conflicts", "f-issues", "Conflicts");
+    mailbox.add_folder("f-hidden", ROOT, "Conversation Action Settings");
+    mailbox.change_folder("f-hidden", |folder| folder.hidden = true);
+    mailbox.add_folder_as("f-notes", "f-projects", "Notes", "Folder", "IPF.StickyNote");
+    mailbox.add_folder_as(
+        "f-contacts",
+        ROOT,
+        "Contacts",
+        "ContactsFolder",
+        "IPF.Contact",
+    );
+    mailbox.add_item(Mail::message("m-1", "f-inbox", "Quarterly plan", &ago(3)));
+    mailbox.add_item(Mail {
+        is_read: true,
+        flagged: true,
+        ..Mail::message("m-2", "f-inbox", "Lunch", &ago(2))
+    });
+    mailbox.add_item(Mail::message("m-3", "f-2026", "Budget", &ago(5)));
+    mailbox.add_item(Mail::message(
+        "m-4",
+        "f-conflicts",
+        "Conflict report",
+        &ago(5),
+    ));
+    mailbox.add_item(Mail {
+        element: "CalendarItem",
+        is_read: true,
+        ..Mail::message("c-1", "f-2026", "Standup", &ago(1))
+    });
+    let mut fixture = fixture(&mailbox).await;
+
+    let pass = fixture.pass().await;
+    assert!(pass.inbox_current && !pass.more, "{pass:?}");
+    let role = |role: &str| Some(role.to_owned());
+    assert_eq!(
+        fixture.folders().await,
+        vec![
+            ("Deleted Items".into(), role(roles::TRASH)),
+            ("Drafts".into(), role(roles::DRAFTS)),
+            ("Inbox".into(), role(roles::INBOX)),
+            ("Junk Email".into(), role(roles::SPAM)),
+            ("Projects".into(), None),
+            ("Projects / 2026".into(), None),
+            ("Sent Items".into(), role(roles::SENT)),
+        ]
+    );
+    assert_eq!(
+        fixture.messages().await,
+        vec![
+            kept("Inbox", "Lunch", true, true),
+            kept("Inbox", "Quarterly plan", false, false),
+            kept("Projects / 2026", "Budget", false, false),
+        ]
+    );
+    assert_eq!(fixture.unread_on_server("Inbox").await, (Some(1), Some(0)));
+    assert_eq!(
+        fixture.unread_on_server("Projects / 2026").await,
+        (Some(1), Some(0))
+    );
+    // Mail from before the worker started is caught up on silently.
+    assert!(fixture.announced().is_empty());
+
+    // With nothing changed, a pass asks for changes alone.
+    let before = mailbox.operations().len();
+    let pass = fixture.pass().await;
+    assert!(pass.inbox_current && !pass.more, "{pass:?}");
+    let mut expected = vec!["SyncFolderHierarchy".to_owned()];
+    expected.extend(std::iter::repeat_n("SyncFolderItems".to_owned(), 7));
+    assert_eq!(since(&mailbox, before), expected);
+}
+
+#[tokio::test]
+async fn changes_on_the_server_reach_the_folders_and_their_mail() {
+    let mailbox = Mailbox::new();
+    mailbox.add_folder("f-projects", ROOT, "Projects");
+    mailbox.add_folder("f-2026", "f-projects", "2026");
+    mailbox.add_item(Mail::message("m-1", "f-inbox", "Quarterly plan", &ago(3)));
+    mailbox.add_item(Mail::message("m-2", "f-inbox", "Lunch", &ago(2)));
+    mailbox.add_item(Mail::message("m-3", "f-inbox", "Budget", &ago(5)));
+    mailbox.add_item(Mail::message("m-4", "f-inbox", "Offsite", &ago(4)));
+    mailbox.add_item(Mail::message("m-5", "f-inbox", "Old news", &ago(6)));
+    mailbox.add_item(Mail::message("m-6", "f-2026", "Invoices", &ago(6)));
+    mailbox.add_item(Mail {
+        is_draft: true,
+        is_read: true,
+        ..Mail::message("d-1", "f-drafts", "Notes for Ana", &ago(1))
+    });
+    let mut fixture = fixture(&mailbox).await;
+    fixture.pass().await;
+    let projects = fixture.folder_id("Projects").await;
+    let draft = fixture.message_id("d-1").await.unwrap();
+    let lunch = fixture.message_id("m-2").await.unwrap();
+
+    mailbox.set_read("m-1", true);
+    mailbox.change_item("m-2", |item| item.flagged = true);
+    mailbox.delete_item("m-3");
+    // A move gives the message a new id in the folder it went to.
+    mailbox.move_item("m-4", "f-projects", "m-4b");
+    // Deleted Items can take a message keeping its id.
+    mailbox.relocate_item("m-5", "f-deleted");
+    // A draft edited on another device.
+    mailbox.change_item("d-1", |item| {
+        item.subject = "Notes for Ana, edited".into();
+        item.mime = item.mime.replace("Notes for Ana", "Notes for Ana, edited");
+    });
+    mailbox.change_folder("f-projects", |folder| folder.name = "Work".into());
+    mailbox.delete_folder("f-2026");
+    mailbox.add_item(Mail::message("m-7", "f-inbox", "Just in", &ago(0)));
+    fixture.events();
+
+    let pass = fixture.pass().await;
+    assert!(pass.inbox_current && !pass.more, "{pass:?}");
+    assert_eq!(
+        fixture.messages().await,
+        vec![
+            kept("Deleted Items", "Old news", false, false),
+            kept("Drafts", "Notes for Ana, edited", true, false),
+            kept("Inbox", "Just in", false, false),
+            kept("Inbox", "Lunch", false, true),
+            kept("Inbox", "Quarterly plan", true, false),
+            kept("Work", "Offsite", false, false),
+        ]
+    );
+    // The folder renamed keeps its row, and the message its own.
+    assert_eq!(fixture.folder_id("Work").await, projects);
+    assert!(
+        !fixture
+            .folders()
+            .await
+            .iter()
+            .any(|(path, _)| path.contains("2026"))
+    );
+    assert_eq!(fixture.message_id("m-2").await, Some(lunch));
+    // The draft came again whole.
+    assert_ne!(fixture.message_id("d-1").await, Some(draft));
+    // Only the mail that arrived while the worker ran is new.
+    let just_in = fixture.message_id("m-7").await.unwrap();
+    assert_eq!(fixture.announced(), vec![fixture.thread_of(just_in).await]);
+}
+
+#[tokio::test]
+async fn states_the_server_no_longer_takes_list_the_folders_again() {
+    let mailbox = Mailbox::new();
+    mailbox.add_folder("f-projects", ROOT, "Projects");
+    mailbox.add_item(Mail::message("m-1", "f-inbox", "Quarterly plan", &ago(3)));
+    mailbox.add_item(Mail::message("m-2", "f-inbox", "Lunch", &ago(2)));
+    mailbox.add_item(Mail::message("m-3", "f-projects", "Budget", &ago(5)));
+    let mut fixture = fixture(&mailbox).await;
+    fixture.pass().await;
+    let (inbox, plan) = (
+        fixture.folder_id("Inbox").await,
+        fixture.message_id("m-1").await,
+    );
+
+    mailbox.forget_states();
+    mailbox.delete_item("m-2");
+    mailbox.add_item(Mail::message("m-4", "f-inbox", "Offsite", &ago(1)));
+    let before = mailbox.operations().len();
+    let pass = fixture.pass().await;
+    assert!(pass.inbox_current && !pass.more, "{pass:?}");
+    let operations = since(&mailbox, before);
+    assert_eq!(
+        operations
+            .iter()
+            .filter(|operation| *operation == "SyncFolderHierarchy")
+            .count(),
+        2
+    );
+    // The folders and the mail met again keep their rows; what wasn't met
+    // went.
+    assert_eq!(fixture.folder_id("Inbox").await, inbox);
+    assert_eq!(fixture.message_id("m-1").await, plan);
+    assert_eq!(
+        fixture.messages().await,
+        vec![
+            kept("Inbox", "Offsite", false, false),
+            kept("Inbox", "Quarterly plan", false, false),
+            kept("Projects", "Budget", false, false),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_long_listing_goes_on_in_the_next_pass() {
+    let mailbox = Mailbox::new();
+    mailbox.set_page(2);
+    for n in 0..10 {
+        mailbox.add_item(Mail::message(
+            &format!("m-{n}"),
+            "f-inbox",
+            &format!("Message {n}"),
+            &ago(n + 1),
+        ));
+    }
+    let mut fixture = fixture(&mailbox).await;
+
+    let pass = fixture.pass().await;
+    assert!(pass.more && !pass.inbox_current, "{pass:?}");
+    // Four pages of two, newest first.
+    let subjects = |messages: Vec<Kept>| {
+        let mut subjects = messages
+            .into_iter()
+            .map(|(_, subject, ..)| subject)
+            .collect::<Vec<_>>();
+        subjects.sort();
+        subjects
+    };
+    assert_eq!(
+        subjects(fixture.messages().await),
+        (0..8).map(|n| format!("Message {n}")).collect::<Vec<_>>()
+    );
+
+    // A shorter history while the listing runs is kept, as the rest of
+    // the listing skips what came before it.
+    fixture.config.settings.mail_history = MailHistory::OneMonth;
+    let pass = fixture.pass().await;
+    assert!(!pass.more && pass.inbox_current, "{pass:?}");
+    assert_eq!(
+        subjects(fixture.messages().await),
+        (0..10).map(|n| format!("Message {n}")).collect::<Vec<_>>()
+    );
+    let account_id = fixture.config.id;
+    let inbox = fixture
+        .ctx
+        .db
+        .read(move |conn| repo::ews::synced_folders(conn, account_id))
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|folder| folder.role.as_deref() == Some(roles::INBOX))
+        .unwrap();
+    assert!(!inbox.listing);
+    assert_eq!(
+        inbox.history_from,
+        MailHistory::OneMonth.cutoff_ms_at(now_ms())
+    );
+}
+
+#[tokio::test]
+async fn the_mail_history_bounds_a_listing_and_a_longer_one_lists_again() {
+    let mailbox = Mailbox::new();
+    mailbox.add_item(Mail::message("m-new", "f-inbox", "Recent", &ago(2)));
+    mailbox.add_item(Mail::message("m-old", "f-inbox", "Last year", &ago(400)));
+    let mut fixture = fixture_with(&mailbox, MailHistory::OneMonth).await;
+    fixture.pass().await;
+    assert_eq!(
+        fixture.messages().await,
+        vec![kept("Inbox", "Recent", false, false)]
+    );
+    // The server counts the unread mail before the history too.
+    assert_eq!(fixture.unread_on_server("Inbox").await, (Some(2), Some(1)));
+
+    // Mail new to the folder comes whenever it was received, as a message
+    // moved in from another folder keeps its date.
+    mailbox.add_item(Mail::message("m-moved", "f-inbox", "Moved in", &ago(500)));
+    // Read and flagged elsewhere: what's only there stays there, but its
+    // count changes.
+    mailbox.set_read("m-old", true);
+    mailbox.change_item("m-old", |item| item.flagged = true);
+    fixture.pass().await;
+    assert_eq!(
+        fixture.messages().await,
+        vec![
+            kept("Inbox", "Moved in", false, false),
+            kept("Inbox", "Recent", false, false),
+        ]
+    );
+    assert_eq!(fixture.unread_on_server("Inbox").await, (Some(2), Some(0)));
+
+    fixture.config.settings.mail_history = MailHistory::All;
+    let moved = fixture.message_id("m-moved").await;
+    fixture.pass().await;
+    assert_eq!(
+        fixture.messages().await,
+        vec![
+            kept("Inbox", "Last year", true, true),
+            kept("Inbox", "Moved in", false, false),
+            kept("Inbox", "Recent", false, false),
+        ]
+    );
+    assert_eq!(fixture.message_id("m-moved").await, moved);
+    // A longer history lists the folder once.
+    let before = mailbox.operations().len();
+    fixture.pass().await;
+    assert!(!since(&mailbox, before).contains(&"GetItem".to_owned()));
+}
+
+#[tokio::test]
+async fn items_of_every_mail_kind_are_read_with_the_properties_they_have() {
+    let mailbox = Mailbox::new();
+    mailbox.add_folder("f-posts", ROOT, "Team posts");
+    mailbox.add_item(Mail {
+        element: "PostItem",
+        ..Mail::message("p-1", "f-posts", "Welcome", &ago(2))
+    });
+    mailbox.add_item(Mail {
+        element: "Item",
+        ..Mail::message("i-1", "f-inbox", "Shared folder", &ago(3))
+    });
+    // An item that says it's a message but has only an item's properties.
+    mailbox.add_item(Mail {
+        element: "Item",
+        listed_as: Some("Message"),
+        ..Mail::message("i-2", "f-inbox", "Custom form", &ago(4))
+    });
+    mailbox.add_item(Mail::message("m-1", "f-inbox", "Plain", &ago(1)));
+    let mut fixture = fixture(&mailbox).await;
+    fixture.pass().await;
+    assert_eq!(
+        fixture.messages().await,
+        vec![
+            kept("Inbox", "Custom form", false, false),
+            kept("Inbox", "Plain", false, false),
+            kept("Inbox", "Shared folder", false, false),
+            kept("Team posts", "Welcome", false, false),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn bodies_download_ahead_and_attachments_come_from_them() {
+    let mailbox = Mailbox::new();
+    let report = Mail {
+        mime: concat!(
+            "From: Ana <ana@example.test>\r\nTo: me@example.test\r\nSubject: Report\r\n",
+            "Message-ID: <r-1@example.test>\r\nDate: Mon, 7 Dec 2026 10:00:00 +0000\r\n",
+            "MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b1\"\r\n\r\n",
+            "--b1\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nThe report is attached.\r\n",
+            "--b1\r\nContent-Type: text/plain; name=\"report.txt\"\r\n",
+            "Content-Disposition: attachment; filename=\"report.txt\"\r\n\r\n",
+            "Quarterly numbers.\r\n--b1--\r\n",
+        )
+        .into(),
+        ..Mail::message("m-1", "f-inbox", "Report", &ago(2))
+    };
+    mailbox.add_item(report);
+    mailbox.add_item(Mail::message("m-2", "f-inbox", "Lunch", &ago(3)));
+    mailbox.add_item(Mail::message("m-3", "f-inbox", "Deleted soon", &ago(4)));
+    let mut fixture = fixture(&mailbox).await;
+    fixture.pass().await;
+
+    // Nothing downloads ahead for an account that keeps headers alone.
+    let mut headers_only = fixture.config.clone();
+    headers_only.settings.download = DownloadPolicy::Headers;
+    let before = mailbox.operations().len();
+    assert!(
+        !download_ahead(&fixture.ctx, &headers_only, &fixture.session.client)
+            .await
+            .unwrap()
+    );
+    assert!(since(&mailbox, before).is_empty());
+
+    // Gone from the server before its body came: it waits as a failed body
+    // does, and the next comes.
+    mailbox.delete_item("m-3");
+    for _ in 0..3 {
+        assert!(fixture.download_ahead().await);
+    }
+    assert!(!fixture.download_ahead().await);
+    let (state, path) = fixture.body("m-1").await;
+    assert_eq!(state, "cached");
+    let path = path.unwrap();
+    assert!(path.ends_with(".ews.eml"), "{path}");
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("Quarterly numbers.")
+    );
+    assert_eq!(fixture.body("m-2").await.0, "cached");
+    assert_ne!(fixture.body("m-3").await.0, "cached");
+
+    let message_id = fixture.message_id("m-1").await.unwrap();
+    let attachment_id = fixture
+        .ctx
+        .db
+        .read(move |conn| {
+            Ok(conn.query_row(
+                "SELECT id FROM attachments WHERE message_id = ?1 AND filename = 'report.txt'",
+                [message_id],
+                |row| row.get::<_, i64>(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    let mut client = None;
+    let before = mailbox.operations().len();
+    let bytes = fetch_attachment(&fixture.ctx, &fixture.config, &mut client, attachment_id)
+        .await
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&bytes).trim(), "Quarterly numbers.");
+    assert!(since(&mailbox, before).is_empty());
+    // A stored message whose file went downloads again.
+    std::fs::remove_file(&path).unwrap();
+    let bytes = fetch_attachment(&fixture.ctx, &fixture.config, &mut client, attachment_id)
+        .await
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&bytes).trim(), "Quarterly numbers.");
+    assert_eq!(since(&mailbox, before), vec!["GetItem".to_owned()]);
+    assert!(std::path::Path::new(&path).exists());
+}
+
+/// A message whose sender asked for a read receipt, delivered with the
+/// header that asks.
+fn asking(id: &str, subject: &str) -> Mail {
+    let mut mail = Mail {
+        message_flags: Some(NOTIFY_READ),
+        delivered: true,
+        ..Mail::message(id, "f-inbox", subject, &ago(1))
+    };
+    mail.mime = mail.mime.replace(
+        "Subject:",
+        "Disposition-Notification-To: Ana <ana@example.test>\r\nSubject:",
+    );
+    mail
+}
+
+#[tokio::test]
+async fn changes_queued_here_reach_the_server_and_moves_keep_the_new_ids() {
+    let mailbox = Mailbox::new();
+    mailbox.add_folder("f-archive", ROOT, "Archive");
+    mailbox.add_item(Mail::message("m-1", "f-inbox", "Plan", &ago(2)));
+    mailbox.add_item(Mail::message("m-2", "f-inbox", "Offer", &ago(1)));
+    let mut fixture = fixture(&mailbox).await;
+    fixture.pass().await;
+    let plan = fixture.message_id("m-1").await.unwrap();
+    let offer = fixture.message_id("m-2").await.unwrap();
+    // The folder Outlook's Archive button files mail in is known by its
+    // name, and stays the user's to rename.
+    let archive = fixture.folder_id("Archive").await;
+    assert!(
+        fixture
+            .folders()
+            .await
+            .contains(&("Archive".into(), Some(roles::ARCHIVE.into())))
+    );
+    let can_rename = fixture
+        .ctx
+        .db
+        .read(move |conn| Ok(repo::folders::get(conn, archive)?.unwrap().can_rename))
+        .await
+        .unwrap();
+    assert!(can_rename);
+    fixture.act(plan, ActionKind::MarkRead, None).await;
+    fixture.act(plan, ActionKind::Star, None).await;
+    fixture.act(offer, ActionKind::Archive, None).await;
+
+    fixture.actions().await;
+    let flagged = mailbox.item("m-1").unwrap();
+    assert!(flagged.is_read && flagged.flagged);
+    let [moved] = <[Mail; 1]>::try_from(mailbox.items_in("f-archive")).unwrap();
+    assert_eq!(moved.subject, "Offer");
+    assert_eq!(fixture.message_id(&moved.id).await, Some(offer));
+    assert!(fixture.unfinished().await.is_empty());
+    // The next pass reads what the changes made, and brings nothing twice.
+    fixture.pass().await;
+    assert_eq!(
+        fixture.messages().await,
+        vec![
+            kept("Archive", "Offer", false, false),
+            kept("Inbox", "Plan", true, true)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_change_to_mail_gone_from_the_server_forgets_it() {
+    let mailbox = Mailbox::new();
+    mailbox.add_item(Mail::message("m-1", "f-inbox", "Plan", &ago(2)));
+    let mut fixture = fixture(&mailbox).await;
+    fixture.pass().await;
+    let plan = fixture.message_id("m-1").await.unwrap();
+    // Deleted on another device before this one heard of it.
+    mailbox.delete_item("m-1");
+    fixture.act(plan, ActionKind::MarkRead, None).await;
+
+    fixture.actions().await;
+    assert!(fixture.messages().await.is_empty());
+    assert!(fixture.unfinished().await.is_empty());
+}
+
+#[tokio::test]
+async fn marking_a_folder_read_leaves_the_mail_that_came_since() {
+    let mailbox = Mailbox::new();
+    mailbox.add_item(Mail::message("m-1", "f-inbox", "Old", &ago(3)));
+    mailbox.add_item(Mail::message("m-2", "f-inbox", "New", &ago(0)));
+    let mut fixture = fixture(&mailbox).await;
+    fixture.pass().await;
+    let (account_id, inbox) = (fixture.config.id, fixture.folder_id("Inbox").await);
+    let before = now_ms() - 24 * 60 * 60 * 1000;
+    fixture
+        .ctx
+        .db
+        .write(move |conn| {
+            let payload = serde_json::json!({ "folderId": inbox, "before": before });
+            repo::actions::enqueue(
+                conn,
+                account_id,
+                "mark_folder_read",
+                None,
+                None,
+                &payload,
+                None,
+            )
+        })
+        .await
+        .unwrap();
+
+    fixture.actions().await;
+    assert!(mailbox.item("m-1").unwrap().is_read);
+    assert!(!mailbox.item("m-2").unwrap().is_read);
+    assert!(fixture.unfinished().await.is_empty());
+}
+
+#[tokio::test]
+async fn rules_that_wait_for_a_body_get_it_in_the_same_pass() {
+    let mailbox = Mailbox::new();
+    let mut fixture = fixture(&mailbox).await;
+    fixture.pass().await;
+    let account_id = fixture.config.id;
+    fixture
+        .ctx
+        .db
+        .write(move |conn| {
+            let rule = crate::models::MailRule {
+                id: 0,
+                account_id: Some(account_id),
+                name: "Invoices".into(),
+                enabled: true,
+                match_all: true,
+                conditions: vec![crate::models::RuleCondition {
+                    field: crate::models::RuleField::Body,
+                    header: String::new(),
+                    op: crate::models::RuleOp::Contains,
+                    value: "invoice".into(),
+                    negate: false,
+                }],
+                actions: vec![crate::models::RuleAction::MarkRead],
+                stop: false,
+            };
+            repo::rules::save(conn, &rule, now_ms()).map(drop)
+        })
+        .await
+        .unwrap();
+    // Its body says "About Your invoice."
+    mailbox.add_item(Mail::message("m-1", "f-inbox", "Your invoice", &ago(0)));
+    mailbox.add_item(Mail::message("m-2", "f-inbox", "Lunch", &ago(0)));
+
+    fixture.pass().await;
+    assert_eq!(
+        fixture.messages().await,
+        vec![
+            kept("Inbox", "Lunch", false, false),
+            kept("Inbox", "Your invoice", true, false)
+        ]
+    );
+    assert_eq!(fixture.body("m-1").await.0, "cached");
+    fixture.actions().await;
+    assert!(mailbox.item("m-1").unwrap().is_read);
+    assert!(!mailbox.item("m-2").unwrap().is_read);
+}
+
+#[tokio::test]
+async fn mail_on_its_way_out_waits_until_the_server_files_it() {
+    let mailbox = Mailbox::new();
+    mailbox.add_item(Mail {
+        is_draft: true,
+        message_flags: Some(SUBMITTED),
+        ..Mail::message("o-1", "f-drafts", "Leaving", &ago(0))
+    });
+    mailbox.add_item(Mail {
+        is_draft: true,
+        ..Mail::message("d-1", "f-drafts", "Notes", &ago(1))
+    });
+    let mut fixture = fixture(&mailbox).await;
+    fixture.pass().await;
+    assert_eq!(
+        fixture.messages().await,
+        vec![kept("Drafts", "Notes", false, false)]
+    );
+    // A draft that another device sends leaves Drafts.
+    mailbox.change_item("d-1", |item| item.message_flags = Some(SUBMITTED));
+    fixture.pass().await;
+    assert!(fixture.messages().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_receipt_answered_on_another_device_is_not_asked_about_here() {
+    let mailbox = Mailbox::new();
+    mailbox.add_item(asking("m-1", "Plan"));
+    mailbox.add_item(asking("m-2", "Offer"));
+    mailbox.add_item(asking("m-3", "Notes"));
+    let mut fixture = fixture(&mailbox).await;
+    fixture.pass().await;
+    assert_eq!(fixture.receipts_waiting().await, ["Notes", "Offer", "Plan"]);
+
+    // Answered elsewhere without reading it here, read elsewhere, and left
+    // as it was.
+    mailbox.change_item("m-1", |item| item.message_flags = Some(0));
+    mailbox.set_read("m-2", true);
+    fixture.pass().await;
+    assert_eq!(fixture.receipts_waiting().await, ["Notes"]);
+}
+
+#[tokio::test]
+async fn a_folder_left_out_syncs_when_it_is_checked() {
+    let mailbox = Mailbox::new();
+    mailbox.add_folder("f-archive", ROOT, "Archive 2020");
+    mailbox.add_item(Mail::message("m-1", "f-archive", "Old project", &ago(9)));
+    let mut fixture = fixture(&mailbox).await;
+    fixture
+        .config
+        .settings
+        .unsynced_folders
+        .insert("Archive 2020".into());
+    fixture.pass().await;
+    assert!(fixture.messages().await.is_empty());
+
+    let archive = fixture.folder_id("Archive 2020").await;
+    fixture.pass_checking(&HashSet::from([archive])).await;
+    assert_eq!(
+        fixture.messages().await,
+        vec![kept("Archive 2020", "Old project", false, false)]
+    );
+}

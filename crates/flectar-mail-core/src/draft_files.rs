@@ -46,6 +46,7 @@ impl Core {
                 is_inline: false,
                 in_body: false,
                 holds_files: false,
+                inside_message: false,
             });
         }
         Ok(files)

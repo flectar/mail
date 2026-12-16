@@ -345,18 +345,39 @@ mod platform {
     /// `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING` fails if `to`
     /// exists, also if it is a link.
     fn move_no_replace(from: &Path, to: &Path) -> io::Result<()> {
-        let wide = |path: &Path| {
-            path.as_os_str()
-                .encode_wide()
-                .chain(Some(0))
-                .collect::<Vec<u16>>()
-        };
-        let (from, to) = (wide(from), wide(to));
+        let (from, to) = (long_path(from)?, long_path(to)?);
         // SAFETY: both paths end with a null.
         if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
             return Err(io::Error::last_os_error());
         }
         Ok(())
+    }
+
+    /// `path` as a call of Windows takes it, with a null at the end. The app
+    /// doesn't declare long paths, so Windows takes a path of 260 characters
+    /// or more only with the prefix `\\?\`. Windows doesn't check the names
+    /// in a path with the prefix, so the path is made whole first. The
+    /// standard library does the same for its own calls, thus the file gets
+    /// the name that it gets in a short path.
+    fn long_path(path: &Path) -> io::Result<Vec<u16>> {
+        // The limit of some calls is 248, and the standard library uses it.
+        const LONG: usize = 248;
+        let mut wide = path.as_os_str().encode_wide().collect::<Vec<u16>>();
+        if wide.len() + 1 >= LONG {
+            let whole = std::path::absolute(path)?;
+            let text = whole.as_os_str().encode_wide();
+            wide = match whole.components().next() {
+                Some(Component::Prefix(prefix)) => match prefix.kind() {
+                    Prefix::Disk(_) => r"\\?\".encode_utf16().chain(text).collect(),
+                    // \\server\share becomes \\?\UNC\server\share.
+                    Prefix::UNC(..) => r"\\?\UNC".encode_utf16().chain(text.skip(1)).collect(),
+                    _ => text.collect(),
+                },
+                _ => text.collect(),
+            };
+        }
+        wide.push(0);
+        Ok(wide)
     }
 
     #[cfg(test)]
@@ -374,6 +395,35 @@ mod platform {
                 PathBuf::from(r"\\files.example\share\bills")
             );
             assert_eq!(usual_form(r"D:\bills".into()), PathBuf::from(r"D:\bills"));
+        }
+
+        /// The app saves a file whose path has more than 260 characters.
+        #[test]
+        fn new_files_save_in_long_paths() {
+            let dir = tempfile::tempdir().unwrap();
+            let mut deep = dir.path().to_path_buf();
+            while deep.as_os_str().len() < 300 {
+                deep.push("a folder with a long name");
+            }
+            std::fs::create_dir_all(&deep).unwrap();
+            let folder = Folder::open(&deep).unwrap();
+            let name = OsStr::new("invoice.pdf");
+            folder.save_new(name, &mut &b"%PDF-1.7"[..]).unwrap();
+            assert_eq!(std::fs::read(deep.join(name)).unwrap(), b"%PDF-1.7");
+            let short = long_path(Path::new(r"C:\Users\alex\invoice.pdf")).unwrap();
+            assert_eq!(
+                String::from_utf16_lossy(&short),
+                "C:\\Users\\alex\\invoice.pdf\0"
+            );
+            let server = format!(r"\\files.example\share\{}\invoice.pdf", "a".repeat(250));
+            let long = long_path(Path::new(&server)).unwrap();
+            assert_eq!(
+                String::from_utf16_lossy(&long),
+                format!(
+                    r"\\?\UNC\files.example\share\{}\invoice.pdf",
+                    "a".repeat(250)
+                ) + "\0"
+            );
         }
 
         #[test]

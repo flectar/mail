@@ -822,6 +822,15 @@ preview, forward and show in the Files view like any other. A larger one says
 **Open to see the files inside** until you open it, and one with no files
 inside, such as one that only carries formatting, stays a file.
 
+An Outlook message saved as a `.msg` file and attached to mail opens as the
+message it is. Opening the mail reads it, within the same 16 MB, and shows the
+message below the text, under the sender, date, subject and recipients it had,
+with its formatting and pictures. It's listed as an `.eml` file, followed by
+the files it carries. The `.eml` file opens and downloads as any message file
+does, and a forward sends it with those files inside it. A reply quotes only
+the mail's own text. Search finds the message's text. One that isn't an
+Outlook message stays a file.
+
 [Contacts, CardDAV and JMAP](carddav-contacts.md) describes how contacts are
 stored and synced. To sync an account's contacts with a CardDAV server, open its
 card in Settings → Accounts and choose **Connect** under Contacts. A Gmail
@@ -1019,11 +1028,13 @@ from this device or from the server, and a copy of mail sent from here leaves
 out who it was blind copied to. A forward waits for its files, these and the
 original's attachments, before it can be sent.
 
-A message that carries another message inside it, as some mail apps forward
-one and as a bounce returns one, shows that message below its own text, under
-the sender, date, subject and recipients it had. One sent as an attachment
-stays a file. Either way it's listed with the files as an `.eml` file named
-after its subject, and so are the files it carries.
+A message that carries another message inside it, forwarded inline or as an
+attachment, or returned by a bounce, shows that message below its own text,
+under the sender, date, subject and recipients it had. It's listed with the
+files as an `.eml` file named after its subject, and so are the files it
+carries. A reply quotes only the text written in the message. A forward, a
+message edited as new and a draft take that text too, with the `.eml` file
+carrying its files inside it.
 
 **Email templates** keep a subject and message to start from, which the
 composer's template list inserts at the cursor. **Insert placeholder** in a
@@ -1502,11 +1513,12 @@ path, and Flectar Mail never replaces a file there, also when another program
 adds one at the same time. It doesn't save in hidden folders, in the folders
 where apps keep their settings, in the folders where the system finds programs
 (the folders on PATH and the autostart folders), or in its own. The new file
-never gets permission to run as a program. Its name follows the rules of the
-files you save: characters that change the direction of text are taken out,
-and on Windows a shell file such as a `.lnk` or a `.url` gets `.download`
-added. The attachments of drafts and
-encrypted messages are withheld. A saved file comes from the sender, so examine
+never gets permission to run as a program. Windows has no such permission, so
+there a program such as an `.exe` or a `.bat` gets `.download` added. The name
+also follows the rules of the files you save: characters that change the
+direction of text are taken out, and on Windows a shell file such as a `.lnk`
+or a `.url` gets `.download` added. The attachments of drafts and encrypted
+messages are withheld. A saved file comes from the sender, so examine
 it before you open it. The Flatpak can save only in folders that you share with
 it, and its error tells the agent how you share a folder.
 
@@ -1673,15 +1685,16 @@ modified, and passwords are never imported.
 
 Saved mail comes over the same way: Thunderbird's Local Folders and the mail
 its POP3 accounts downloaded, mbox files such as a Google Takeout export or
-Flectar Mail's own, `.eml` messages, maildir folders, Apple Mail mailboxes, and
-ZIP archives of them. You pick the files, several at once if you like, then the
-folders, with Trash and Junk left out unless you check them, and the folder
-structure and read and starred states come along. Mail that's already there is
-skipped, so a stopped import can simply run again, and a long one can carry on
-in the background. Mail that belongs to no account goes to **On this device**:
-folders kept only here, which Settings → Storage can export or delete. It can
-also go into a POP3 account's folders, or up to the server of an IMAP, JMAP or
-Gmail account, into a folder of its own there.
+Flectar Mail's own, `.eml` messages, messages Outlook saved as `.msg` files,
+maildir folders, Apple Mail mailboxes, and ZIP archives of them. You pick the
+files, several at once if you like, then the folders, with Trash and Junk left
+out unless you check them, and the folder structure and read and starred states
+come along. Mail that's already there is skipped, so a stopped import can
+simply run again, and a long one can carry on in the background. Mail that
+belongs to no account goes to **On this device**: folders kept only here, which
+Settings → Storage can export or delete. It can also go into a POP3 account's
+folders, or up to the server of an IMAP, JMAP or Gmail account, into a folder
+of its own there.
 
 ## HTML rendering
 

@@ -7,6 +7,8 @@
 //! - Maildirs, whose messages are files in `cur` and `new`. Dovecot keeps
 //!   subfolders as `.<name>` maildirs inside; Thunderbird in `<name>.sbd`.
 //! - `.eml` files, one message each.
+//! - Outlook's `.msg` files, one message each, read as the `.eml` files
+//!   they stand for (#257).
 //! - ZIP archives of any of these.
 
 use super::{FolderKind, Location, MailSource, Part, SourceFolder};
@@ -151,7 +153,10 @@ pub fn scan_files(files: &[ChosenFile]) -> Result<MailSource, SourceError> {
                 size,
                 children: Vec::new(),
             });
-        } else if has_extension(name, "eml") || is_message(&head) {
+        } else if has_extension(name, "eml")
+            || is_message(&head)
+            || is_outlook_message(&file.path, &head)
+        {
             loose.parts.push(Part::Message(location));
             loose.size += size;
         } else {
@@ -162,6 +167,13 @@ pub fn scan_files(files: &[ChosenFile]) -> Result<MailSource, SourceError> {
         folders.insert(0, loose);
     }
     source(folders, None)
+}
+
+/// Whether the file at `path`, which starts with `head`, is an Outlook
+/// message, whatever its name: a picker may leave the extension out.
+pub(crate) fn is_outlook_message(path: &Path, head: &[u8]) -> bool {
+    crate::mime::msg::is_compound_file(head)
+        && std::fs::File::open(path).is_ok_and(crate::mime::msg::holds_message)
 }
 
 /// Whether a file's first bytes are those of an mbox file.
@@ -428,7 +440,7 @@ fn find(tree: &mut Tree, nodes: &[&Node], depth: usize) -> Level {
         if node.name.starts_with('.') || NOT_MAIL.iter().any(|ext| has_extension(&node.name, ext)) {
             continue;
         }
-        if has_extension(&node.name, "eml") {
+        if has_extension(&node.name, "eml") || has_extension(&node.name, "msg") {
             level.loose.push(Part::Message(location.clone()));
             level.loose_size += size;
             continue;

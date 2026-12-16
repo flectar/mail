@@ -61,7 +61,7 @@ pub enum MailProtocol {
     /// address, sign-in, or settings, so it never sends.
     Local,
     /// Exchange Web Services, for the Exchange Servers organizations run
-    /// themselves (#809). Its mail doesn't sync yet.
+    /// themselves (#809).
     Exchange,
 }
 
@@ -1278,9 +1278,8 @@ impl AccountConfig {
     pub fn sends_mail(&self) -> bool {
         match self.mail_protocol {
             MailProtocol::Imap | MailProtocol::Pop3 => !self.smtp_host.is_empty(),
-            MailProtocol::Gmail | MailProtocol::Jmap => true,
-            // Exchange accounts don't send yet (#809).
-            MailProtocol::Local | MailProtocol::Exchange => false,
+            MailProtocol::Gmail | MailProtocol::Jmap | MailProtocol::Exchange => true,
+            MailProtocol::Local => false,
         }
     }
 
@@ -2015,9 +2014,14 @@ pub struct AttachmentMeta {
     /// exactly; until the body is here, the part's headers do
     /// ([`crate::mime::is_file_part`]).
     pub in_body: bool,
-    /// A winmail.dat not read yet (#257): once it's downloaded, the files
-    /// inside it show in its place ([`crate::Core::get_attachment`]).
+    /// A winmail.dat or an Outlook message file not read yet (#257): once
+    /// it's downloaded, what it holds shows in its place
+    /// ([`crate::Core::get_attachment`]).
     pub holds_files: bool,
+    /// A file of a message that is one of the files, listed with them: it
+    /// goes where that message goes, so a forward carries it only inside
+    /// that message (#257).
+    pub inside_message: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

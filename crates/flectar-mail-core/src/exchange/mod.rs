@@ -5,7 +5,7 @@
 //! This part connects and signs in: SOAP requests over HTTPS on HTTP/1.1
 //! connections, which NTLM signs in one at a time ([MS-NTHT]), with Basic
 //! when the server offers nothing else. [`autodiscover`] finds the address
-//! of a mailbox's web services.
+//! of a mailbox's web services, and [`mail`] reads the mailbox.
 //!
 //! [MS-NTHT]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-ntht/
 
@@ -13,14 +13,21 @@
 mod account_tests;
 mod auth;
 pub mod autodiscover;
+pub(crate) mod changes;
 mod channel_bindings;
 mod connection;
+pub(crate) mod mail;
 mod ntlm;
 mod soap;
 #[cfg(test)]
-mod test_server;
+pub(crate) mod test_mailbox;
+#[cfg(test)]
+pub(crate) mod test_server;
 #[cfg(test)]
 mod tests;
+mod xml;
+
+pub(crate) use soap::Problem;
 
 use crate::error::{CoreError, LimitKind, Result};
 use crate::net;
@@ -59,11 +66,9 @@ const CHALLENGE_BODY_LIMIT: usize = 64 * 1024;
 /// The most a sign-in check's answer may take. It holds one folder id.
 const SIGN_IN_ANSWER_LIMIT: usize = 64 * 1024;
 
-/// What an Exchange account answers for mail it would read or change, until
-/// its mail syncs (#809).
-pub(crate) fn mail_not_synced() -> CoreError {
-    CoreError::Other("Flectar Mail doesn't sync Exchange mail yet".into())
-}
+/// Saves, to stable storage, that a request that mustn't run twice, such
+/// as a send, may reach the server from here on (see [`Client::call_once`]).
+pub(crate) type BeforeSend<'a> = &'a (dyn Fn() -> crate::smtp::BeforeEnd + Send + Sync);
 
 /// Where an Exchange account's web services are.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -270,7 +275,37 @@ impl Client {
     /// of at most `max_bytes`.
     pub async fn call(&self, operation: &str, max_bytes: usize) -> Result<String> {
         let envelope = Bytes::from(soap::envelope(operation));
-        let answer = self.post(&envelope, max_bytes).await?;
+        let answer = self.post(&envelope, max_bytes, None).await?;
+        self.checked(answer)
+    }
+
+    /// Run an operation that mustn't run twice, such as a send. `before`
+    /// saves that the request may reach the server from here on, and runs
+    /// each time before any of the request goes out, which waits for it.
+    /// A failure once the request may have reached the server is
+    /// [`CoreError::SendUncertain`], as nothing here can tell whether the
+    /// server ran it.
+    pub(crate) async fn call_once(
+        &self,
+        operation: &str,
+        max_bytes: usize,
+        before: BeforeSend<'_>,
+    ) -> Result<String> {
+        let envelope = Bytes::from(soap::envelope(operation));
+        let answer = self.post(&envelope, max_bytes, Some(before)).await?;
+        // EWS answers a request it turned down with a SOAP fault, or with
+        // a status of its own before reading it. Any other failure, as from
+        // a proxy that gave up waiting for the server, may come after the
+        // server ran it.
+        let status = answer.status;
+        let fault = status == StatusCode::INTERNAL_SERVER_ERROR
+            && std::str::from_utf8(&answer.body)
+                .ok()
+                .and_then(soap::fault)
+                .is_some();
+        if status.is_server_error() && !fault {
+            return Err(self.uncertain(&format!("it answered {status}")));
+        }
         self.checked(answer)
     }
 
@@ -286,7 +321,14 @@ impl Client {
     }
 
     /// POST `envelope` and read the answer, signing in as the server asks.
-    async fn post(&self, envelope: &Bytes, max_bytes: usize) -> Result<Answer> {
+    /// `once` is set for a request that mustn't run twice (see
+    /// [`Client::call_once`]).
+    async fn post(
+        &self,
+        envelope: &Bytes,
+        max_bytes: usize,
+        once: Option<BeforeSend<'_>>,
+    ) -> Result<Answer> {
         let mut opened = 0;
         let mut connection = match self.take_idle() {
             Some(connection) => connection,
@@ -296,7 +338,10 @@ impl Client {
             }
         };
         loop {
-            match self.exchange(&mut connection, envelope, max_bytes).await? {
+            match self
+                .exchange(&mut connection, envelope, max_bytes, once)
+                .await?
+            {
                 Outcome::Answered(answer) => {
                     if answer.read {
                         self.keep(connection);
@@ -324,6 +369,7 @@ impl Client {
         connection: &mut Connection,
         envelope: &Bytes,
         max_bytes: usize,
+        once: Option<BeforeSend<'_>>,
     ) -> Result<Outcome> {
         loop {
             let scheme = *lock(&self.scheme);
@@ -355,16 +401,20 @@ impl Client {
                         ))
                     );
                     let request = self.request(Some(envelope), Some(&basic));
-                    let Sent::Answered(response) = connection.send(request).await? else {
+                    let Sent::Answered(response) =
+                        self.send_body(connection, request, once).await?
+                    else {
                         return Ok(Outcome::Closed);
                     };
-                    self.answer(response, max_bytes)
+                    self.answer_once(response, max_bytes, once)
                         .await
                         .map(Outcome::Answered)
                 }
                 Scheme::Ntlm | Scheme::Negotiate if connection.signed_in => {
                     let request = self.request(Some(envelope), None);
-                    let Sent::Answered(response) = connection.send(request).await? else {
+                    let Sent::Answered(response) =
+                        self.send_body(connection, request, once).await?
+                    else {
                         return Ok(Outcome::Closed);
                     };
                     if response.status() == StatusCode::UNAUTHORIZED {
@@ -375,12 +425,13 @@ impl Client {
                         connection.signed_in = false;
                         continue;
                     }
-                    self.answer(response, max_bytes)
+                    self.answer_once(response, max_bytes, once)
                         .await
                         .map(Outcome::Answered)
                 }
                 Scheme::Ntlm | Scheme::Negotiate => {
-                    self.sign_in(connection, scheme, envelope, max_bytes).await
+                    self.sign_in(connection, scheme, envelope, max_bytes, once)
+                        .await
                 }
             };
         }
@@ -394,6 +445,7 @@ impl Client {
         scheme: Scheme,
         envelope: &Bytes,
         max_bytes: usize,
+        once: Option<BeforeSend<'_>>,
     ) -> Result<Outcome> {
         let negotiate = ntlm::negotiate();
         let offer = format!("{} {}", scheme.name(), BASE64.encode(&negotiate));
@@ -427,12 +479,56 @@ impl Client {
             .map_err(|error| CoreError::Exchange(format!("NTLM sign-in failed: {}", error.0)))?;
         let authenticate = format!("{} {}", scheme.name(), BASE64.encode(message));
         let request = self.request(Some(envelope), Some(&authenticate));
-        let Sent::Answered(response) = connection.send(request).await? else {
+        let Sent::Answered(response) = self.send_body(connection, request, once).await? else {
             return Ok(Outcome::Closed);
         };
-        let answer = self.answer(response, max_bytes).await?;
+        let answer = self.answer_once(response, max_bytes, once).await?;
         connection.signed_in = true;
         Ok(Outcome::Answered(answer))
+    }
+
+    /// Send a request with its body on `connection`. For a request that
+    /// mustn't run twice, `once` notes first that it may reach the server,
+    /// and a failure once some of it may have is uncertain. One that never
+    /// went out can go on another connection.
+    async fn send_body(
+        &self,
+        connection: &mut Connection,
+        request: Request<connection::Body>,
+        once: Option<BeforeSend<'_>>,
+    ) -> Result<Sent> {
+        if let Some(before) = once {
+            before().await?;
+        }
+        match connection.send(request).await {
+            Err(error) if once.is_some() => Err(self.uncertain(&error.to_string())),
+            sent => sent,
+        }
+    }
+
+    /// [`Client::answer`] for a request with its body: reading the answer
+    /// of a request that mustn't run twice fails uncertain, as the server
+    /// got the request. A rejected sign-in means it didn't run it.
+    async fn answer_once(
+        &self,
+        response: Response<Incoming>,
+        max_bytes: usize,
+        once: Option<BeforeSend<'_>>,
+    ) -> Result<Answer> {
+        match self.answer(response, max_bytes).await {
+            Err(error @ CoreError::Auth(_)) => Err(error),
+            Err(error) if once.is_some() => Err(self.uncertain(&error.to_string())),
+            answer => answer,
+        }
+    }
+
+    /// The error of a request that mustn't run twice and may have reached
+    /// the server, which is never sent again by itself.
+    fn uncertain(&self, why: &str) -> CoreError {
+        CoreError::SendUncertain(format!(
+            "{} may have taken the request, but its answer didn't come ({why})",
+            self.server.authority
+        ))
     }
 
     /// The ways of signing in that a 401 answer offers. Any other answer to
