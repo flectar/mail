@@ -158,6 +158,7 @@ mod sidebar_views;
 mod single_instance;
 mod startup;
 mod startup_metrics;
+mod store_damage;
 mod sync_controller;
 mod tabs;
 #[cfg(test)]
@@ -1893,8 +1894,15 @@ fn startup_diagnostic_id(error: &str) -> String {
     )
 }
 
-fn startup_diagnostics(paths: &Paths, diagnostic_id: &str, error: &str) -> String {
-    format!(
+/// What Copy diagnostics copies on the launch failure screen. `damaged` is
+/// the database SQLite called damaged, when that stopped the launch (#869).
+fn startup_diagnostics(
+    paths: &Paths,
+    diagnostic_id: &str,
+    error: &str,
+    damaged: Option<flectar_mail_core::db::StoreKind>,
+) -> String {
+    let mut text = format!(
         "Flectar Mail {}\nplatform={}\nabi={}\ndiagnostic_id={}\nmail_db={}\ncalendar_db={}\nmail_db_exists={}\ncalendar_db_exists={}\nstartup_error={}\n",
         env!("CARGO_PKG_VERSION"),
         std::env::consts::OS,
@@ -1905,7 +1913,11 @@ fn startup_diagnostics(paths: &Paths, diagnostic_id: &str, error: &str) -> Strin
         paths.db_file().is_file(),
         paths.calendar_db_file().is_file(),
         error,
-    )
+    );
+    if let Some(store) = damaged {
+        text.push_str(&store_damage::database_lines(paths, store));
+    }
+    text
 }
 
 fn spawn_startup_load(
@@ -4949,6 +4961,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let contact_state_for_core_updates = Rc::clone(&contact_state);
     let device_sync_for_core_updates = Rc::clone(&device_sync);
     let ui_task_tx_for_device_sync = ui_task_tx.clone();
+    let store_damage = store_damage::StoreDamageNotice::new(&app, &platform.paths);
     app.on_drain_core_updates(move || {
         let pending = {
             let mut pending = pending_core_updates_for_ui
@@ -5086,6 +5099,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             } else {
                 undo::tell(&app, message);
             }
+        }
+        // A database SQLite called damaged is told of once (#869).
+        if !pending.damaged_stores.is_empty()
+            && let Some(app) = mail_update_app.upgrade()
+        {
+            store_damage.tell(&app, pending.damaged_stores);
         }
         if pending.calendar_changed
             && let Some(app) = mail_update_app.upgrade()
@@ -5496,18 +5515,30 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 StartupUpdate::Ready(result) => {
                     let snapshot = match result {
                         Ok(snapshot) => *snapshot,
-                        Err(error) => {
+                        Err(failure) => {
+                            let error = failure.message;
                             let diagnostic_id = startup_diagnostic_id(&error);
                             tracing::error!(%diagnostic_id, error = %error, "mail core startup failed");
                             app.set_startup_diagnostic_id(diagnostic_id.clone().into());
-                            app.set_startup_error(UiMessage::plain(
-                                "Your local mailbox could not be opened. No account operation was started. Retry, or copy the diagnostics for support.",
-                            ));
+                            // The damaged mail database is named: no
+                            // retry opens it. A launch goes on without the
+                            // calendar and the files database.
+                            let damaged =
+                                failure.damaged == Some(flectar_mail_core::db::StoreKind::Mail);
+                            app.set_startup_damaged(damaged);
+                            app.set_startup_error(if damaged {
+                                store_damage::launch_message()
+                            } else {
+                                UiMessage::plain(
+                                    "Your local mailbox could not be opened. No account operation was started. Retry, or copy the diagnostics for support.",
+                                )
+                            });
                             app.set_diagnostics_text(
                                 startup_diagnostics(
                                     &startup_paths_for_ui,
                                     &diagnostic_id,
                                     &error,
+                                    failure.damaged,
                                 )
                                 .into(),
                             );

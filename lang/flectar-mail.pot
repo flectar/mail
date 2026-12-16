@@ -129,6 +129,7 @@ msgstr ""
 #: ui/dialogs/move-dialog.slint
 #: ui/dialogs/rendering-info-dialog.slint
 #: ui/dialogs/settings-dialog.slint
+#: ui/dialogs/store-damage-dialog.slint
 #: ui/dialogs/unsubscribe-dialog.slint
 #: ui/dialogs/when-dialog.slint
 #: ui/folder-roles.slint
@@ -1228,6 +1229,10 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Read a message"
+msgstr ""
+
+#: ui/app.slint
+msgid "Saved an attachment"
 msgstr ""
 
 #: ui/app.slint
@@ -2679,6 +2684,12 @@ msgstr ""
 msgid ""
 "Your local mailbox could not be opened. No account operation was started. "
 "Retry, or copy the diagnostics for support."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"The mail database on this device is damaged. Mail on your mail servers is "
+"not affected. Copy the diagnostics for support."
 msgstr ""
 
 #: ui/app.slint
@@ -4161,7 +4172,14 @@ msgid "Retry"
 msgstr ""
 
 #: ui/app.slint
+#: ui/device-sync.slint
+#: ui/dialogs/store-damage-dialog.slint
+msgid "Copied"
+msgstr ""
+
+#: ui/app.slint
 #: ui/components/copyable-diagnostic.slint
+#: ui/dialogs/store-damage-dialog.slint
 msgid "Copy diagnostics"
 msgstr ""
 
@@ -4888,6 +4906,17 @@ msgstr ""
 msgid ""
 "Agents can save drafts in Drafts for you to check and send. They can't send "
 "anything themselves."
+msgstr ""
+
+#: ui/components/agent-access-page.slint
+msgid "Save attachments"
+msgstr ""
+
+#: ui/components/agent-access-page.slint
+msgid ""
+"Agents can save the files attached to messages as new files on your "
+"computer. They never replace a file, and never save in hidden folders or in "
+"folders that start programs."
 msgstr ""
 
 #: ui/components/agent-access-page.slint
@@ -8639,10 +8668,6 @@ msgid ""
 "who has them can read your synced setup, so write them down or save them "
 "somewhere only you can reach, such as a password manager. Flectar Mail "
 "cannot show them again."
-msgstr ""
-
-#: ui/device-sync.slint
-msgid "Copied"
 msgstr ""
 
 #: ui/device-sync.slint
@@ -12811,6 +12836,51 @@ msgstr ""
 msgid ""
 "Gmail can’t sign in with Google in this copy of the app. To use this "
 "account here, remove it and add it again with a Google app password."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "The calendar database is damaged"
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "The files database is damaged"
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "The mail database is damaged"
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Flectar Mail found damage in its calendar database on this device. Some "
+"events may not show or save until it is repaired."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Flectar Mail found damage in its files database on this device. Offline "
+"files and transfers may not show or save until it is repaired."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Flectar Mail found damage in its mail database on this device. Some mail may "
+"not show or save until it is repaired."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Calendars on your servers are not affected. Copy the diagnostics for support."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Files on your servers are not affected. Copy the diagnostics for support."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Mail on your mail servers is not affected. Copy the diagnostics for support."
 msgstr ""
 
 #: ui/dialogs/unsubscribe-dialog.slint

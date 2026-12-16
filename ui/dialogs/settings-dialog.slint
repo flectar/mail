@@ -6065,6 +6065,7 @@ export component SettingsDialog inherits Rectangle {
         }
 
         ConfirmationDialog {
+            z: 1000;
             width: parent.width;
             height: parent.height;
             open <=> root.delete_data_confirmation;
@@ -6091,6 +6092,7 @@ export component SettingsDialog inherits Rectangle {
         }
 
         ConfirmationDialog {
+            z: 1000;
             width: parent.width;
             height: parent.height;
             open <=> root.withdraw_privacy_confirmation;
@@ -6109,6 +6111,7 @@ export component SettingsDialog inherits Rectangle {
         }
 
         ConfirmationDialog {
+            z: 1000;
             width: parent.width;
             height: parent.height;
             open <=> root.delete_local_mail_confirmation;
@@ -6132,6 +6135,7 @@ export component SettingsDialog inherits Rectangle {
         }
 
         ConfirmationDialog {
+            z: 1000;
             width: parent.width;
             height: parent.height;
             open <=> root.delete_account_confirmation;
@@ -6159,6 +6163,7 @@ export component SettingsDialog inherits Rectangle {
         }
 
         ConfirmationDialog {
+            z: 1000;
             width: parent.width;
             height: parent.height;
             open <=> root.delete-profile-confirmation;
@@ -6178,6 +6183,7 @@ export component SettingsDialog inherits Rectangle {
         }
 
         ConfirmationDialog {
+            z: 1000;
             width: parent.width;
             height: parent.height;
             open <=> root.remove-calendar-confirmation;
@@ -6263,6 +6269,7 @@ export component SettingsDialog inherits Rectangle {
         }
 
         ConfirmationDialog {
+            z: 1000;
             width: parent.width;
             height: parent.height;
             open <=> root.sync-delete-confirmation;
@@ -6282,6 +6289,7 @@ export component SettingsDialog inherits Rectangle {
 
         // Built only while it asks, like the Sync dialogs above.
         if root.sync-remove-confirmation : ConfirmationDialog {
+            z: 1000;
             width: parent.width;
             height: parent.height;
             open <=> root.sync-remove-confirmation;
