@@ -125,7 +125,8 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!("migrations/100_exchange_mail.sql")),
     Migration::Plain(include_str!("migrations/101_messages_inside_files.sql")),
     Migration::Plain(include_str!("migrations/102_attached_messages_shown.sql")),
-    Migration::Plain(include_str!("migrations/103_files_of_drafts.sql")),
+    Migration::Plain(include_str!("migrations/103_ledger_new_mail.sql")),
+    Migration::Plain(include_str!("migrations/104_files_of_drafts.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -2957,7 +2958,7 @@ mod tests {
     /// The Gmail sync of an older version cleared the paperclip of a draft.
     #[test]
     fn drafts_with_files_get_their_paperclip_back() {
-        let mut conn = staged(102);
+        let mut conn = staged(103);
         seed_mail_graph(&conn);
         conn.execute_batch(
             "INSERT INTO threads (id, account_id, subject_norm, attachment_count)
@@ -2980,7 +2981,7 @@ mod tests {
                     (7, 'offer.pdf', 'application/pdf', NULL, 0);",
         )
         .unwrap();
-        upgrade_to(&mut conn, 103).unwrap();
+        upgrade_to(&mut conn, 104).unwrap();
         let pairs = |sql: &str| -> Vec<(i64, i64)> {
             conn.prepare(sql)
                 .unwrap()

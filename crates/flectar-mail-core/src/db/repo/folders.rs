@@ -1451,8 +1451,15 @@ mod tests {
             )
             .unwrap()
         });
-        crate::db::repo::sync_failures::record_header(&conn, projects, 11, None, "bad header")
-            .unwrap();
+        crate::db::repo::sync_failures::record_header(
+            &conn,
+            projects,
+            11,
+            None,
+            "bad header",
+            None,
+        )
+        .unwrap();
 
         // The server spells INBOX its own way, and JMAP folders aren't IMAP's.
         let listed = HashSet::from(["Inbox".to_owned()]);
@@ -1850,7 +1857,8 @@ mod tests {
             params![local],
         )
         .unwrap();
-        crate::db::repo::sync_failures::record_header(&conn, 1, 12, None, "bad header").unwrap();
+        crate::db::repo::sync_failures::record_header(&conn, 1, 12, None, "bad header", None)
+            .unwrap();
         crate::db::repo::sync_failures::record_content(&conn, received, None, "no body").unwrap();
 
         reset_uid_mappings(&conn, 1).unwrap();

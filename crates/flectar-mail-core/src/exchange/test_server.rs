@@ -1,6 +1,6 @@
 //! A fake Exchange server for tests: HTTPS with the test certificate, on
 //! HTTP/1.1, signing connections in with NTLM as IIS does with Extended
-//! Protection, or requests with Basic.
+//! Protection, or requests with Basic or a Bearer token.
 
 use super::ntlm::server::{
     SignedIn, WINDOWS_FLAGS, challenge_message, message_type, verify, windows_target_info,
@@ -112,7 +112,12 @@ pub(crate) struct Setup {
     pub(crate) close_after_answer: bool,
     /// The answer to a signed-in request, given its body.
     pub(crate) answer: Answer,
+    /// The access tokens it takes as Bearer, when it offers Bearer.
+    pub(crate) bearer: Option<Taken>,
 }
+
+/// Access tokens a fake server takes, which tests hand out and take back.
+pub(crate) type Taken = Arc<Mutex<Vec<String>>>;
 
 /// How the server answers a signed-in request, given its body.
 pub(crate) type Answer = Arc<dyn Fn(&str) -> Reply + Send + Sync>;
@@ -127,6 +132,7 @@ impl Setup {
             keep_sign_in: true,
             close_after_answer: false,
             answer: Arc::new(|_| Reply::new(200, INBOX)),
+            bearer: None,
         }
     }
 }
@@ -141,6 +147,8 @@ pub(crate) struct Seen {
     pub(crate) authorization: String,
     /// What Basic credentials said.
     pub(crate) basic: Option<String>,
+    /// The Bearer token it carried.
+    pub(crate) bearer: Option<String>,
     /// What an NTLM AUTHENTICATE_MESSAGE with the right password said.
     pub(super) ntlm: Option<SignedIn>,
     pub(crate) path: String,
@@ -259,6 +267,10 @@ where
         };
         let mut authorized = signed_in || setup.offers.is_empty();
         let mut reply = None;
+        // An empty Bearer header asks how to sign in with OAuth.
+        if !authorized && authorization.as_deref() == Some("Bearer") {
+            request.authorization = "Bearer".into();
+        }
         if !authorized
             && let Some((scheme, token)) = authorization
                 .as_deref()
@@ -271,6 +283,13 @@ where
                     .split_once(':')
                     .is_some_and(|(_, password)| password == setup.password);
                 request.basic = Some(decoded);
+            } else if scheme == "Bearer" && offered("Bearer") {
+                request.authorization = "Bearer".into();
+                authorized = setup
+                    .bearer
+                    .as_ref()
+                    .is_some_and(|taken| taken.lock().unwrap().iter().any(|taken| taken == token));
+                request.bearer = Some(token.to_owned());
             } else if (scheme == "NTLM" || scheme == "Negotiate") && offered(scheme) {
                 let message = BASE64.decode(token).unwrap();
                 let kind = message_type(&message).unwrap();
