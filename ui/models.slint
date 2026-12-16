@@ -116,6 +116,9 @@ export struct MailboxRow {
     has_custom_color: bool,
     // Account rows only.
     status: AccountStatus,
+    // Folder rows only: the server turned down the folder's sync, and no
+    // sync of it went through since (#979).
+    refused: bool,
     // Account rows only: a work or school Outlook account, whose menu adds
     // shared mailboxes.
     opens_shared_mailboxes: bool,
@@ -472,6 +475,11 @@ export struct AccountRow {
     carddav_status: string,
     carddav_url: string,
     carddav_username: string,
+    // The account's JMAP server offers contacts (RFC 9610). They sync over
+    // JMAP unless CardDAV syncs them, or the switch is off on this device.
+    jmap_contacts: bool,
+    jmap_contacts_enabled: bool,
+    jmap_contacts_status: string,
     // A Microsoft 365 shared mailbox: the address of the Outlook account it
     // was added from, whose sign-in opens it. Empty for other accounts.
     opened_with: string,

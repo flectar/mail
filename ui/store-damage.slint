@@ -1,0 +1,16 @@
+// Tells that SQLite called one of the app's databases damaged (#869,
+// src/store_damage.rs).
+export global StoreDamage {
+    // The dialog is due. The window shows it once the launch is over and no
+    // other dialog is open.
+    in-out property <bool> open;
+    // The database it tells of: "mail", "calendar" or "files".
+    in property <string> store;
+    // What Copy diagnostics copies.
+    in property <string> diagnostics;
+    // Counts Android's back and a mouse's back button while the dialog
+    // shows. The dialog takes each as it takes Escape.
+    in-out property <int> back-presses;
+    // The dialog closed.
+    callback closed();
+}

@@ -2059,8 +2059,8 @@ pub fn detail(conn: &Connection, id: i64) -> Result<MessageDetail> {
     Ok(detail)
 }
 
-/// A file that the composer attached to a draft. The file is in the app's
-/// staging area until the draft is sent.
+/// A file that the composer or an agent attached to a draft. The file is in
+/// the app's staging area until the draft is sent.
 pub struct StagedAttachment {
     pub id: i64,
     pub file_path: String,
