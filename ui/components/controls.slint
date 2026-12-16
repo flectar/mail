@@ -241,7 +241,7 @@ export component SelectionCheckBox inherits FocusVisibleScope {
                 y: (parent.height - self.height) / 2;
                 width: 18px;
                 height: 18px;
-                border-radius: max(2px, LayoutMetrics.corner-base * 0.4);
+                border-radius: min(self.width / 4, max(2px, LayoutMetrics.corner-base * 0.4));
                 border-width: root.checked || root.indeterminate ? 0px : 1px;
                 border-color: AppTheme.secondary;
                 background: root.checked || root.indeterminate ? AppTheme.accent : AppTheme.input-bg;
@@ -317,7 +317,7 @@ export component CheckBox inherits FocusVisibleScope {
             y: (parent.height - self.height) / 2;
             width: 18px;
             height: 18px;
-            border-radius: max(2px, LayoutMetrics.corner-base * 0.4);
+            border-radius: min(self.width / 4, max(2px, LayoutMetrics.corner-base * 0.4));
             border-width: root.checked ? 0px : 1px;
             border-color: root.focus-visible ? AppTheme.focus-ring : AppTheme.secondary;
             background: root.checked ? AppTheme.accent : AppTheme.input-bg;
