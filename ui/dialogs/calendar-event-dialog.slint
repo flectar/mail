@@ -520,6 +520,7 @@ export component CalendarEventDialog inherits Rectangle {
         }
 
         ConfirmationDialog {
+            z: 1000;
             width: parent.width;
             height: parent.height;
             open <=> root.asking-series;
@@ -541,6 +542,7 @@ export component CalendarEventDialog inherits Rectangle {
             alternative-confirmed => { root.calendar-save-event(true); }
         }
         if CalendarEditorForm.confirm-discard : ConfirmationDialog {
+            z: 1000;
             width: parent.width; height: parent.height;
             open <=> CalendarEditorForm.confirm-discard;
             title: @tr("Discard event changes?");
