@@ -332,6 +332,57 @@ mod tests {
         assert_eq!(found(&core, "has:attachment").await, 0);
     }
 
+    /// A draft from another device has only files that sync stored. The user
+    /// removes all of them in the composer, and none comes back.
+    #[tokio::test]
+    async fn the_synced_files_of_a_draft_stay_removed() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = start(temp.path()).await;
+        let draft_id = save(&core, draft(None, Vec::new())).await;
+        let folder = temp.path().to_path_buf();
+        core.db
+            .write(move |conn| {
+                for (part, name) in ["offer.pdf", "plan.txt"].into_iter().enumerate() {
+                    let path = folder.join(name);
+                    std::fs::write(&path, format!("The {name} file"))?;
+                    conn.execute(
+                        "INSERT INTO attachments (message_id, part_id, filename, mime_type,
+                             is_inline, file_path)
+                         VALUES (?1, ?2, ?3, 'application/octet-stream', 0, ?4)",
+                        rusqlite::params![
+                            draft_id,
+                            (part + 1).to_string(),
+                            name,
+                            path.to_string_lossy()
+                        ],
+                    )?;
+                }
+                conn.execute(
+                    "UPDATE messages SET has_attachments = 1 WHERE id = ?1",
+                    [draft_id],
+                )?;
+                let thread_id = repo::messages::get_row(conn, draft_id)?
+                    .and_then(|row| row.thread_id)
+                    .unwrap();
+                repo::threads::recompute(conn, thread_id)
+            })
+            .await
+            .unwrap();
+        assert_eq!(shown(&core, draft_id).await.len(), 2);
+
+        let mut opened = core.get_draft(draft_id).await.unwrap();
+        assert_eq!(opened.attachments.len(), 2);
+        opened.attachments.clear();
+        save(&core, opened).await;
+
+        assert_eq!(listed(&core).await, [(false, None, 0), (false, None, 0)]);
+        assert!(shown(&core, draft_id).await.is_empty());
+        assert_eq!(found(&core, "has:attachment").await, 0);
+        assert_eq!(found(&core, "filename:offer").await, 0);
+        let opened = core.get_draft(draft_id).await.unwrap();
+        assert!(opened.attachments.is_empty());
+    }
+
     /// A picture that the body of a draft shows stays in the reader. A file
     /// that sync stored for the draft gives way to the files of the composer.
     #[tokio::test]
