@@ -188,6 +188,7 @@ pub(super) fn register_settings_preference_callbacks(
                 )),
             }
         });
+    crate::shortcuts::install(app, state, runtime);
 
     let app_weak = app.as_weak();
     let state_for_badge = Rc::clone(state);

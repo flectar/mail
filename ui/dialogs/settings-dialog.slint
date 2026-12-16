@@ -35,14 +35,14 @@ import { CopyableDiagnostic } from "../components/copyable-diagnostic.slint";
 import { AccountDiscovery, AccountDiscoveryNotice, DavLookup, DavLookupNotice } from "../account-discovery.slint";
 import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
 import { ProviderButton } from "../components/provider-button.slint";
-import { FormField, SettingsCard, SettingsLinkRow, SettingsNavItem, SettingsPickerRow, SettingsSelectRow, SettingsSidebarViewRow, SettingsSwitchRow, SettingsTextRow, ShortcutRow, ShortcutSection } from "../components/settings-components.slint";
+import { FormField, SettingsCard, SettingsLinkRow, SettingsNavItem, SettingsPickerRow, SettingsSelectRow, SettingsSidebarViewRow, SettingsSwitchRow, SettingsTextRow, FixedShortcutRow, ShortcutRow, ShortcutSection } from "../components/settings-components.slint";
 import { SidebarViewsUi } from "../sidebar-views.slint";
 import { SidebarGroupLabel, SidebarSearch } from "../components/sidebar-controls.slint";
 import { SidebarStyle } from "../components/sidebar-row.slint";
 import { Shortcuts } from "../shortcuts.slint";
+import { ShortcutEditor } from "shortcut-editor.slint";
 import { LinkTracking } from "../link-tracking.slint";
 import { ReaderWindows } from "../reader-ui.slint";
-import { KeyboardKeys } from "../components/kbd.slint";
 import { TabsUi } from "../components/workspace-navigation.slint";
 import { AccountProfilePicker, ProfileColorChoice, ProfileMemberChoice, ProfilePalette } from "../components/profile-controls.slint";
 import { FolderRoles, FolderRolesDialog } from "../folder-roles.slint";
@@ -895,6 +895,16 @@ export component SettingsDialog inherits Rectangle {
     private property <bool> sync-remove-confirmation: false;
     private property <string> sync-remove-id;
     private property <string> sync-remove-name;
+    // The action whose keys the shortcut editor changes; "" while it's closed.
+    private property <string> shortcut-action;
+    // Whether a pointer opened it, so its first control shows no focus ring.
+    private property <bool> shortcut-open-quiet;
+    // The row the keyboard goes back to as the editor closes, and whether a
+    // pointer closed it.
+    private property <string> shortcut-return;
+    private property <bool> shortcut-return-quiet;
+    // Asked before every action's keys go back to the defaults.
+    private property <bool> reset-shortcuts-confirmation: false;
 
     // Whether one of the dialogs at the end of this page is open; keep it in
     // step with them. They cover the whole page, and the window dims around
@@ -922,6 +932,8 @@ export component SettingsDialog inherits Rectangle {
         || SyncUi.dialog == "invite" || SyncUi.dialog == "join" || SyncUi.dialog == "redeem"
         || root.sync-delete-confirmation
         || root.sync-remove-confirmation
+        || root.shortcut-action != ""
+        || root.reset-shortcuts-confirmation
         || root.oauth-setup-open;
     out property <DialogArea> dialog-area: {
         open: root.dialog-open,
@@ -1271,7 +1283,7 @@ export component SettingsDialog inherits Rectangle {
             : section == "Notifications"
             ? @tr("notifications alerts sounds desktop new mail unread count badge app icon dock taskbar background app refresh low power mode battery saver")
             : section == "Shortcuts"
-            ? @tr("shortcuts keyboard keys compose search archive spam junk trash delete navigation messages reading find zoom caret tabs")
+            ? @tr("shortcuts keyboard keys change customize rebind reset compose search archive spam junk trash delete navigation messages reading find zoom caret tabs")
             : section == "Data"
             ? @tr("storage data usage mail attachments files databases backup snapshot import export delete")
             : section == "Network"
@@ -1719,8 +1731,9 @@ export component SettingsDialog inherits Rectangle {
         root.remove-calendar-confirmation = true;
     }
 
-    // A confirmation or a Sync dialog open over the settings page. These
-    // close themselves on Back.
+    // A confirmation, a Sync dialog or the shortcut editor open over the
+    // settings page. These close themselves on Back, the editor one step at
+    // a time as Escape takes it.
     private property <bool> question-open: root.delete_data_confirmation
         || root.withdraw_privacy_confirmation
         || root.delete_local_mail_confirmation
@@ -1730,7 +1743,9 @@ export component SettingsDialog inherits Rectangle {
         || SyncUi.recovery-words.length > 0
         || SyncUi.dialog != ""
         || root.sync-delete-confirmation
-        || root.sync-remove-confirmation;
+        || root.sync-remove-confirmation
+        || root.shortcut-action != ""
+        || root.reset-shortcuts-confirmation;
     // A form, picker or confirmation open over the settings page. Escape
     // closes that first, and never closes Settings behind it. Back closes
     // each one too, in `changed back-presses` below, so a new one needs its
@@ -1751,9 +1766,27 @@ export component SettingsDialog inherits Rectangle {
         || root.question-open
         || root.oauth-setup-open;
     // A closed overlay takes the focus with it, and a hidden focused item
-    // drops keys, so the page takes it back for Escape to keep working.
+    // drops keys, so the page takes it back for Escape to keep working. The
+    // shortcut editor gives it to the row it was opened from instead.
     changed overlay-open => {
-        if !root.overlay-open { settings-keys.focus(); }
+        if root.overlay-open {
+            root.shortcut-return = "";
+        } else if root.shortcut-return == "" {
+            settings-keys.focus();
+        }
+    }
+
+    function open-shortcut-editor(action: string, pointer: bool) {
+        root.shortcut-open-quiet = pointer;
+        root.shortcut-action = action;
+    }
+
+    // Recording stops with the editor, so the tab keys work again.
+    function close-shortcut-editor(pointer: bool) {
+        Shortcuts.recording(false);
+        root.shortcut-return-quiet = pointer;
+        root.shortcut-return = root.shortcut-action;
+        root.shortcut-action = "";
     }
 
     // Back closes what Escape would, one at a time, before it leaves
@@ -4740,9 +4773,9 @@ export component SettingsDialog inherits Rectangle {
                         content-width: self.visible-width;
                         VerticalBox { x: root.compact ? 16px : max(24px, (shortcuts-scroll.visible-width - 920px) / 2); width: root.compact ? shortcuts-scroll.visible-width - 32px : min(920px, shortcuts-scroll.visible-width - 48px); padding-top: root.compact ? LayoutMetrics.compact-header-height + 16px : 28px; padding-bottom: 32px; spacing: 10px;
                             SettingsPageTitle { label: @tr("Keyboard shortcuts"); title-color: root.title-color; }
-                            Text { height: max(20px, self.preferred-height); text: @tr("Move through mail without leaving the keyboard."); color: root.secondary-text; font-size: TypeScale.secondary; vertical-alignment: center; wrap: word-wrap; }
+                            Text { height: max(20px, self.preferred-height); text: @tr("Move through mail without leaving the keyboard.") + " " + @tr("Choose an action to change its keys."); color: root.secondary-text; font-size: TypeScale.secondary; vertical-alignment: center; wrap: word-wrap; }
                             // Shortcuts of one character can be turned off, as WCAG 2.1.4
-                            // asks. The rows below list only the keys that work.
+                            // asks. The rows show those keys dimmed while they're off.
                             CardSurface {
                                 vertical-stretch: 0;
                                 fill: root.surface;
@@ -4764,52 +4797,89 @@ export component SettingsDialog inherits Rectangle {
                                     }
                                 }
                             }
+                            // Each action's row opens the editor for its keys. The
+                            // order is the one `src/shortcuts.rs` lists them in.
                             ShortcutSection { vertical-stretch: 0; title: @tr("Mail"); surface: root.surface; card-border-color: root.border-subtle; heading: root.heading;
-                                ShortcutRow { title: @tr("Compose a new message"); keys: [Shortcuts.compose]; title-color: root.body-text; separator-color: root.faint-text; }
-                                ShortcutRow { title: @tr("Reply"); keys: [Shortcuts.reply]; title-color: root.body-text; separator-color: root.faint-text; }
-                                ShortcutRow { title: @tr("Reply all"); keys: [Shortcuts.reply-all]; title-color: root.body-text; separator-color: root.faint-text; }
-                                ShortcutRow { title: @tr("Forward"); keys: KeyboardKeys.apple ? [Shortcuts.forward] : [Shortcuts.forward, Shortcuts.forward-alternate]; title-color: root.body-text; separator-color: root.faint-text; }
-                                ShortcutRow { title: @tr("Edit a message as new"); keys: [Shortcuts.edit-as-new]; title-color: root.body-text; separator-color: root.faint-text; }
-                                ShortcutRow { title: @tr("Show a message's source"); keys: [Shortcuts.message-source]; title-color: root.body-text; separator-color: root.faint-text; }
-                                ShortcutRow { title: @tr("Take back a message just sent"); keys: [Shortcuts.undo]; title-color: root.body-text; separator-color: root.faint-text; }
-                                ShortcutRow { title: @tr("Check for new mail"); keys: [Shortcuts.check-mail]; title-color: root.body-text; separator-color: root.faint-text; }
-                                ShortcutRow { title: @tr("Check every account for new mail"); keys: KeyboardKeys.apple ? [Shortcuts.check-all-mail, Shortcuts.check-all-mail-alternate] : [Shortcuts.check-all-mail]; title-color: root.body-text; separator-color: root.faint-text; }
-                                ShortcutRow { title: @tr("Search mail"); keys: Shortcuts.single-keys ? [Shortcuts.search, Shortcuts.search-alternate] : [Shortcuts.search]; title-color: root.body-text; separator-color: root.faint-text; }
-                                if Shortcuts.single-keys || KeyboardKeys.apple : ShortcutRow { title: @tr("Mark as read or unread"); keys: !KeyboardKeys.apple ? [Shortcuts.toggle-read] : Shortcuts.single-keys ? [Shortcuts.toggle-read, Shortcuts.toggle-read-alternate] : [Shortcuts.toggle-read-alternate]; title-color: root.body-text; separator-color: root.faint-text; }
-                                if Shortcuts.single-keys : ShortcutRow { title: @tr("Mark as read"); keys: [Shortcuts.mark-read]; title-color: root.body-text; separator-color: root.faint-text; }
-                                if Shortcuts.single-keys : ShortcutRow { title: @tr("Mark as unread"); keys: [Shortcuts.mark-unread]; title-color: root.body-text; separator-color: root.faint-text; }
-                                ShortcutRow { title: @tr("Star or remove star"); keys: Shortcuts.single-keys ? [Shortcuts.toggle-star, Shortcuts.toggle-star-alternate] : [Shortcuts.toggle-star-alternate]; title-color: root.body-text; separator-color: root.faint-text; }
-                                if Shortcuts.single-keys : ShortcutRow { title: @tr("Archive"); keys: [Shortcuts.archive]; title-color: root.body-text; separator-color: root.faint-text; }
-                                ShortcutRow { title: @tr("Move to a folder"); keys: [Shortcuts.move-to]; title-color: root.body-text; separator-color: root.faint-text; }
-                                ShortcutRow { title: @tr("Copy to a folder"); keys: [Shortcuts.copy-to]; title-color: root.body-text; separator-color: root.faint-text; }
-                                if Shortcuts.single-keys : ShortcutRow { title: @tr("Move to spam"); keys: [Shortcuts.spam]; title-color: root.body-text; separator-color: root.faint-text; }
-                                ShortcutRow { title: @tr("Move to trash"); keys: [Shortcuts.trash]; title-color: root.body-text; separator-color: root.faint-text; }
+                                for action in ["compose", "reply", "reply-all", "forward", "edit-as-new", "message-source", "undo",
+                                    "check-mail", "check-all-mail", "search", "toggle-read", "mark-read", "mark-unread", "toggle-star",
+                                    "archive", "move-to", "copy-to", "spam", "trash"] : ShortcutRow {
+                                    action: action;
+                                    compact: root.compact;
+                                    title-color: root.body-text;
+                                    separator-color: root.faint-text;
+                                    accent: root.accent;
+                                    hover-background: root.accent-soft;
+                                    refocus: root.shortcut-return == action;
+                                    quiet-focus: root.shortcut-return-quiet;
+                                    clicked(pointer) => { root.open-shortcut-editor(action, pointer); }
+                                }
                             }
                             ShortcutSection { vertical-stretch: 0; title: @tr("Navigation"); surface: root.surface; card-border-color: root.border-subtle; heading: root.heading;
-                                ShortcutRow { title: @tr("Move between messages"); keys: [Shortcuts.previous-message, Shortcuts.next-message]; title-color: root.body-text; separator-color: root.faint-text; }
-                                ShortcutRow { title: @tr("Open message"); keys: [Shortcuts.open-message]; title-color: root.body-text; separator-color: root.faint-text; }
-                                if ReaderWindows.available : ShortcutRow { title: @tr("Open message in a new window"); keys: [Shortcuts.open-message-in-window]; title-color: root.body-text; separator-color: root.faint-text; }
-                                ShortcutRow { title: @tr("Select message"); keys: [Shortcuts.select-message]; title-color: root.body-text; separator-color: root.faint-text; }
-                                ShortcutRow { title: @tr("Switch between list and message"); keys: [Shortcuts.switch-pane]; title-color: root.body-text; separator-color: root.faint-text; }
+                                for action in ReaderWindows.available
+                                    ? ["previous-message", "next-message", "open-message", "open-message-in-window", "select-message", "switch-pane"]
+                                    : ["previous-message", "next-message", "open-message", "select-message", "switch-pane"] : ShortcutRow {
+                                    action: action;
+                                    compact: root.compact;
+                                    title-color: root.body-text;
+                                    separator-color: root.faint-text;
+                                    accent: root.accent;
+                                    hover-background: root.accent-soft;
+                                    refocus: root.shortcut-return == action;
+                                    quiet-focus: root.shortcut-return-quiet;
+                                    clicked(pointer) => { root.open-shortcut-editor(action, pointer); }
+                                }
                             }
                             ShortcutSection { vertical-stretch: 0; title: @tr("Reading"); surface: root.surface; card-border-color: root.border-subtle; heading: root.heading;
-                                ShortcutRow { title: @tr("Find in message"); keys: [Shortcuts.find]; title-color: root.body-text; separator-color: root.faint-text; }
-                                ShortcutRow { title: @tr("Zoom in"); keys: [Shortcuts.zoom-in]; title-color: root.body-text; separator-color: root.faint-text; }
-                                ShortcutRow { title: @tr("Zoom out"); keys: [Shortcuts.zoom-out]; title-color: root.body-text; separator-color: root.faint-text; }
-                                ShortcutRow { title: @tr("Reset zoom"); keys: [Shortcuts.zoom-reset]; title-color: root.body-text; separator-color: root.faint-text; }
-                                ShortcutRow { title: @tr("Caret browsing"); keys: [Shortcuts.caret-browsing]; title-color: root.body-text; separator-color: root.faint-text; }
+                                for action in ["find", "zoom-in", "zoom-out", "zoom-reset", "caret-browsing"] : ShortcutRow {
+                                    action: action;
+                                    compact: root.compact;
+                                    title-color: root.body-text;
+                                    separator-color: root.faint-text;
+                                    accent: root.accent;
+                                    hover-background: root.accent-soft;
+                                    refocus: root.shortcut-return == action;
+                                    quiet-focus: root.shortcut-return-quiet;
+                                    clicked(pointer) => { root.open-shortcut-editor(action, pointer); }
+                                }
                             }
                             if TabsUi.enabled : ShortcutSection { vertical-stretch: 0; title: @tr("Tabs"); surface: root.surface; card-border-color: root.border-subtle; heading: root.heading;
-                                ShortcutRow { title: @tr("New tab"); keys: [Shortcuts.new-tab]; title-color: root.body-text; separator-color: root.faint-text; }
-                                ShortcutRow { title: @tr("Close tab"); keys: [Shortcuts.close-tab]; title-color: root.body-text; separator-color: root.faint-text; }
-                                ShortcutRow { title: @tr("Reopen closed tab"); keys: [Shortcuts.reopen-tab]; title-color: root.body-text; separator-color: root.faint-text; }
-                                ShortcutRow { title: @tr("Next tab"); keys: [Shortcuts.next-tab]; title-color: root.body-text; separator-color: root.faint-text; }
-                                ShortcutRow { title: @tr("Previous tab"); keys: [Shortcuts.previous-tab]; title-color: root.body-text; separator-color: root.faint-text; }
-                                ShortcutRow { title: @tr("Go to tab 1–8"); keys: [Shortcuts.first-tab, Shortcuts.eighth-tab]; separator: "–"; title-color: root.body-text; separator-color: root.faint-text; }
-                                ShortcutRow { title: @tr("Go to last tab"); keys: [Shortcuts.last-tab]; title-color: root.body-text; separator-color: root.faint-text; }
+                                for action in ["new-tab", "close-tab", "reopen-tab", "next-tab", "previous-tab"] : ShortcutRow {
+                                    action: action;
+                                    compact: root.compact;
+                                    title-color: root.body-text;
+                                    separator-color: root.faint-text;
+                                    accent: root.accent;
+                                    hover-background: root.accent-soft;
+                                    refocus: root.shortcut-return == action;
+                                    quiet-focus: root.shortcut-return-quiet;
+                                    clicked(pointer) => { root.open-shortcut-editor(action, pointer); }
+                                }
+                                // Tabs by their place keep their keys.
+                                FixedShortcutRow { title: @tr("Go to tab 1–8"); compact: root.compact; keys: [Shortcuts.first-tab, Shortcuts.eighth-tab]; separator: "–"; title-color: root.body-text; separator-color: root.faint-text; }
+                                FixedShortcutRow { title: @tr("Go to last tab"); compact: root.compact; keys: [Shortcuts.last-tab]; title-color: root.body-text; separator-color: root.faint-text; }
                             }
                             if WindowChrome.platform == "linux" : ShortcutSection { vertical-stretch: 0; title: @tr("General"); surface: root.surface; card-border-color: root.border-subtle; heading: root.heading;
-                                ShortcutRow { title: @tr("Quit Flectar Mail"); keys: [Shortcuts.quit]; title-color: root.body-text; separator-color: root.faint-text; }
+                                for action in ["quit"] : ShortcutRow {
+                                    action: action;
+                                    compact: root.compact;
+                                    title-color: root.body-text;
+                                    separator-color: root.faint-text;
+                                    accent: root.accent;
+                                    hover-background: root.accent-soft;
+                                    refocus: root.shortcut-return == action;
+                                    quiet-focus: root.shortcut-return-quiet;
+                                    clicked(pointer) => { root.open-shortcut-editor(action, pointer); }
+                                }
+                            }
+                            HorizontalLayout {
+                                alignment: root.compact ? stretch : start;
+                                Button {
+                                    min-width: max(64px, self.content-width);
+                                    height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+                                    text: @tr("Reset all shortcuts…");
+                                    enabled: Shortcuts.any-changed;
+                                    clicked => { root.reset-shortcuts-confirmation = true; }
+                                }
                             }
                         }
                     }
@@ -6021,6 +6091,27 @@ export component SettingsDialog inherits Rectangle {
             }
         }
 
+        if root.shortcut-action != "" : Rectangle {
+            width: parent.width;
+            height: parent.height;
+            background: AppTheme.scrim;
+            z: 950;
+            accessible-role: groupbox;
+            accessible-label: @tr("Shortcut for {}", Shortcuts.title(root.shortcut-action));
+
+            TouchArea { clicked => { root.close-shortcut-editor(true); } }
+            ShortcutEditor {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: min(460px, parent.width - 24px);
+                height: min(self.content-height, parent.height - 24px);
+                compact: root.compact;
+                action: root.shortcut-action;
+                pointer-opened: root.shortcut-open-quiet;
+                close(pointer) => { root.close-shortcut-editor(pointer); }
+            }
+        }
+
         if root.folder-roles-id >= 0
             && root.folder-roles-account.id == root.folder-roles-id : Rectangle {
             width: parent.width;
@@ -6343,6 +6434,24 @@ export component SettingsDialog inherits Rectangle {
             body-color: root.body-text;
             muted-color: root.secondary-text;
             confirmed => { SyncUi.remove-device(root.sync-remove-id); }
+        }
+
+        // Built only while it asks, like the Sync dialogs above.
+        if root.reset-shortcuts-confirmation : ConfirmationDialog {
+            z: 1000;
+            width: parent.width;
+            height: parent.height;
+            open <=> root.reset-shortcuts-confirmation;
+            title: @tr("Reset all shortcuts?");
+            description: @tr("Every action goes back to its default keys.");
+            confirm-label: @tr("Reset all");
+            icon: Icons.undo;
+            surface: root.surface;
+            dialog-border-color: root.border-subtle;
+            title-color: root.title-color;
+            body-color: root.body-text;
+            muted-color: root.secondary-text;
+            confirmed => { Shortcuts.reset-all(); }
         }
 
         OAuthSetupDialog {

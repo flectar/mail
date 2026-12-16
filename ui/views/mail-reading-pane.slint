@@ -21,8 +21,7 @@ import { TypeScale } from "../typography.slint";
 import { AppTheme, LayoutMetrics, MailIconPalette, MotionSettings, ReaderMetrics } from "../design-system.slint";
 import { MessageColors } from "../message-colors.slint";
 import { WindowChrome, WindowControlsClearance } from "../window-chrome.slint";
-import { Shortcuts } from "../shortcuts.slint";
-import { KeyboardKeys } from "../components/kbd.slint";
+import { Shortcut, Shortcuts } from "../shortcuts.slint";
 import { LocalMailUi } from "../local-mail.slint";
 import { Unsubscribe } from "../unsubscribe.slint";
 import { ScrollFade } from "../components/scroll-fade.slint";
@@ -788,37 +787,37 @@ export component MailReadingPane inherits FocusScope {
     private property <bool> menu-send-off: root.menu-local && !LocalMailUi.can-send;
     private property <[PopupMenuEntry]> message-menu-entries: [
         { id: "edit_draft", title: @tr("Continue editing"), icon: Icons.compose, hidden: !root.menu-draft },
-        { id: "reply", title: @tr("Reply"), icon: Icons.reply, shortcut: KeyboardKeys.text(Shortcuts.reply), hidden: root.menu-draft, disabled: root.menu-send-off },
-        { id: "reply_all", title: @tr("Reply all"), icon: Icons.reply-all, shortcut: KeyboardKeys.text(Shortcuts.reply-all), hidden: root.menu-draft, disabled: root.menu-send-off },
-        { id: "forward", title: @tr("Forward"), icon: Icons.forward, shortcut: KeyboardKeys.text(Shortcuts.forward), hidden: root.menu-draft, disabled: root.menu-send-off },
+        { id: "reply", title: @tr("Reply"), icon: Icons.reply, shortcut: Shortcuts.menu-text(Shortcuts.reply), hidden: root.menu-draft, disabled: root.menu-send-off },
+        { id: "reply_all", title: @tr("Reply all"), icon: Icons.reply-all, shortcut: Shortcuts.menu-text(Shortcuts.reply-all), hidden: root.menu-draft, disabled: root.menu-send-off },
+        { id: "forward", title: @tr("Forward"), icon: Icons.forward, shortcut: Shortcuts.menu-text(Shortcuts.forward), hidden: root.menu-draft, disabled: root.menu-send-off },
         { id: "forward_attachment", title: @tr("Forward as attachment"), icon: Icons.paperclip, hidden: root.menu-draft, disabled: root.menu-send-off },
-        { id: "edit_as_new", title: @tr("Edit as new"), icon: Icons.compose, shortcut: KeyboardKeys.text(Shortcuts.edit-as-new), hidden: root.menu-draft, disabled: root.menu-send-off },
-        { id: "star", title: root.selected_starred ? @tr("Remove star") : @tr("Star message"), icon: root.selected_starred ? Icons.star-filled : Icons.star, shortcut: KeyboardKeys.text(Shortcuts.single-keys ? Shortcuts.toggle-star : Shortcuts.toggle-star-alternate), group: 1, hidden: root.menu-draft },
+        { id: "edit_as_new", title: @tr("Edit as new"), icon: Icons.compose, shortcut: Shortcuts.menu-text(Shortcuts.edit-as-new), hidden: root.menu-draft, disabled: root.menu-send-off },
+        { id: "star", title: root.selected_starred ? @tr("Remove star") : @tr("Star message"), icon: root.selected_starred ? Icons.star-filled : Icons.star, shortcut: Shortcuts.menu-text(Shortcuts.toggle-star), group: 1, hidden: root.menu-draft },
         { id: "labels", title: @tr("Manage labels"), icon: root.selected-account-uses-labels ? Icons.tag-filled : Icons.file-directory-filled, group: 1, hidden: root.menu-draft },
         { id: "openpgp", title: @tr("Decrypt / verify OpenPGP"), icon: Icons.lock, group: 1, hidden: root.menu-draft },
         { id: "print", title: @tr("Print message"), icon: Icons.printer, group: 2, hidden: root.menu-draft || !root.print_supported },
         { id: "browser", title: @tr("Open in browser"), icon: Icons.browser, group: 2, hidden: root.menu-draft },
         { id: "rendering_info", title: @tr("About email rendering"), icon: Icons.info, group: 2 },
         { id: "source", title: root.source_mode ? @tr("Show rendered message") : @tr("Show HTML source"), icon: root.source_mode ? Icons.browser : Icons.code, group: 2 },
-        { id: "message_source", title: @tr("Show message source"), icon: Icons.mail-open, shortcut: KeyboardKeys.text(Shortcuts.message-source), group: 2 },
+        { id: "message_source", title: @tr("Show message source"), icon: Icons.mail-open, shortcut: Shortcuts.menu-text(Shortcuts.message-source), group: 2 },
         { id: "plain_text", title: EmailReader.plain-text && EmailReader.html-part ? @tr("Show formatted message") : @tr("View plain text"), icon: EmailReader.plain-text && EmailReader.html-part ? Icons.browser : Icons.file, group: 2, disabled: !EmailReader.html-part },
-        { id: "find", title: @tr("Find in message"), icon: Icons.search, shortcut: KeyboardKeys.text(Shortcuts.find), group: 2 },
+        { id: "find", title: @tr("Find in message"), icon: Icons.search, shortcut: Shortcuts.menu-text(Shortcuts.find), group: 2 },
         { id: "original_colors", title: MessageColors.original ? @tr("Use message appearance") : @tr("Show original colors"), icon: Icons.contrast, group: 2 },
         { id: "reader_mode", title: EmailReader.reader-mode ? @tr("Show original layout") : @tr("Reader mode"), icon: Icons.book, group: 2 },
         { id: "translate", title: Translation.state == "shown" ? @tr("Show original") : @tr("Translate message"), icon: Icons.languages, group: 3, hidden: root.menu-draft },
         { id: "summarize", title: @tr("Summarize conversation"), icon: Icons.sparkles, group: 3, hidden: root.menu-draft },
-        { id: "read", title: root.selected_unread ? @tr("Mark as read") : @tr("Mark as unread"), icon: root.selected_unread ? Icons.mail-open : Icons.mail, shortcut: Shortcuts.single-keys ? KeyboardKeys.text(Shortcuts.toggle-read) : KeyboardKeys.apple ? KeyboardKeys.text(Shortcuts.toggle-read-alternate) : "", group: 4, hidden: root.menu-draft },
-        { id: "archive", title: @tr("Archive"), icon: Icons.archive, shortcut: Shortcuts.single-keys ? KeyboardKeys.text(Shortcuts.archive) : "", group: 4, hidden: root.menu-draft || root.menu-local },
+        { id: "read", title: root.selected_unread ? @tr("Mark as read") : @tr("Mark as unread"), icon: root.selected_unread ? Icons.mail-open : Icons.mail, shortcut: Shortcuts.menu-text(Shortcuts.toggle-read), group: 4, hidden: root.menu-draft },
+        { id: "archive", title: @tr("Archive"), icon: Icons.archive, shortcut: Shortcuts.menu-text(Shortcuts.archive), group: 4, hidden: root.menu-draft || root.menu-local },
         { id: SnoozeUi.view ? "unsnooze" : "snooze", title: SnoozeUi.view ? @tr("Unsnooze") : @tr("Snooze…"), icon: Icons.alarm-clock, group: 4, hidden: root.menu-draft || root.menu-local },
         { id: "remind", title: ReminderUi.open-remind-time != "" ? @tr("Change reminder…") : @tr("Remind me if no reply…"), icon: Icons.bell, group: 4, hidden: root.menu-draft || root.menu-local, disabled: !ReminderUi.can-remind },
         { id: "event", title: @tr("Create event…"), icon: Icons.calendar-plus, group: 4, hidden: root.menu-draft },
-        { id: "move", title: @tr("Move to…"), icon: Icons.folder-move, shortcut: KeyboardKeys.text(Shortcuts.move-to), group: 4, hidden: root.menu-draft },
-        { id: "copy", title: @tr("Copy to…"), icon: Icons.copy, shortcut: KeyboardKeys.text(Shortcuts.copy-to), group: 4, hidden: root.menu-draft },
+        { id: "move", title: @tr("Move to…"), icon: Icons.folder-move, shortcut: Shortcuts.menu-text(Shortcuts.move-to), group: 4, hidden: root.menu-draft },
+        { id: "copy", title: @tr("Copy to…"), icon: Icons.copy, shortcut: Shortcuts.menu-text(Shortcuts.copy-to), group: 4, hidden: root.menu-draft },
         { id: "unsubscribe", title: @tr("Unsubscribe…"), icon: Icons.mail-x, group: 5, hidden: root.menu-draft || root.menu-local, disabled: !Unsubscribe.available },
-        { id: "spam", title: @tr("Move to spam"), icon: Icons.alert, shortcut: Shortcuts.single-keys ? KeyboardKeys.text(Shortcuts.spam) : "", group: 5, hidden: root.menu-draft || root.menu-local },
+        { id: "spam", title: @tr("Move to spam"), icon: Icons.alert, shortcut: Shortcuts.menu-text(Shortcuts.spam), group: 5, hidden: root.menu-draft || root.menu-local },
         { id: "block", title: BlockSender.blocked ? @tr("Unblock sender") : @tr("Block sender…"), icon: Icons.ban, group: 5, hidden: root.menu-draft || root.menu-local, disabled: !BlockSender.available },
         { id: "rule", title: @tr("Create rule…"), icon: Icons.list-filter-plus, group: 5, hidden: root.menu-draft || root.menu-local },
-        { id: root.trash_view ? "delete_permanently" : "trash", title: root.trash_view ? @tr("Delete permanently…") : @tr("Move to trash"), icon: Icons.trash, shortcut: KeyboardKeys.text(Shortcuts.trash), group: 6, destructive: true },
+        { id: root.trash_view ? "delete_permanently" : "trash", title: root.trash_view ? @tr("Delete permanently…") : @tr("Move to trash"), icon: Icons.trash, shortcut: Shortcuts.menu-text(Shortcuts.trash), group: 6, destructive: true },
     ];
     // The reader toolbar drops actions that the More menu also offers when
     // integrated window controls or a narrow pane leave too little room.
@@ -1072,39 +1071,45 @@ export component MailReadingPane inherits FocusScope {
     // Message shortcuts act on the open conversation, as its toolbar does,
     // but not behind a dialog the reader shows.
     private property <bool> message-keys: root.has_selected && !root.rendering_info_open && !root.label-editor-open;
-    KeyBinding {
-        keys: Shortcuts.archive;
-        enabled: Shortcuts.single-keys && root.message-keys && !root.selected_is_draft && !LocalMailUi.selected;
+    // Whether a key of a message action works now. Letters typed in find go
+    // there, so keys that type a character need only the Single-key
+    // switch; the others wait while find is open, as text fields elsewhere
+    // use keys such as Ctrl+Shift+V to paste plain text.
+    pure function message-key(shortcut: Shortcut) -> bool {
+        shortcut.character ? Shortcuts.single-keys : !EmailReader.find-open
+    }
+    for shortcut in Shortcuts.archive : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.message-keys && !root.selected_is_draft && !LocalMailUi.selected && root.message-key(shortcut);
         activated => { root.message_action("archive"); }
     }
-    KeyBinding {
-        keys: Shortcuts.spam;
-        enabled: Shortcuts.single-keys && root.message-keys && !root.selected_is_draft && !LocalMailUi.selected;
+    for shortcut in Shortcuts.spam : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.message-keys && !root.selected_is_draft && !LocalMailUi.selected && root.message-key(shortcut);
         activated => { root.message_action("spam"); }
     }
-    KeyBinding {
-        keys: Shortcuts.trash;
-        enabled: root.message-keys;
+    for shortcut in Shortcuts.trash : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.message-keys && root.message-key(shortcut);
         activated => { root.message_action(root.trash_view ? "delete_permanently" : "trash"); }
     }
-    KeyBinding {
-        keys: Shortcuts.move-to;
-        // Not in find: text fields elsewhere paste plain text with it.
-        enabled: root.message-keys && !root.selected_is_draft && !EmailReader.find-open;
+    for shortcut in Shortcuts.move-to : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.message-keys && !root.selected_is_draft && root.message-key(shortcut);
         activated => {
             MovePickerUi.return-to = "reader";
             MovePickerUi.request("move", "open", -1);
         }
     }
-    KeyBinding {
-        keys: Shortcuts.edit-as-new;
-        enabled: root.message-keys && !root.selected_is_draft && !EmailReader.find-open
-            && (!LocalMailUi.selected || LocalMailUi.can-send);
+    for shortcut in Shortcuts.edit-as-new : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.message-keys && !root.selected_is_draft
+            && (!LocalMailUi.selected || LocalMailUi.can-send) && root.message-key(shortcut);
         activated => { root.compose_message_action("edit_as_new"); }
     }
-    KeyBinding {
-        keys: Shortcuts.message-source;
-        enabled: root.message-keys && !EmailReader.find-open;
+    for shortcut in Shortcuts.message-source : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.message-keys && root.message-key(shortcut);
         activated => {
             if MessageSource.shown {
                 MessageSource.shown = false;
@@ -1123,9 +1128,9 @@ export component MailReadingPane inherits FocusScope {
             EmailReader.reader-mode = false;
         }
     }
-    KeyBinding {
-        keys: Shortcuts.copy-to;
-        enabled: root.message-keys && !root.selected_is_draft && !EmailReader.find-open;
+    for shortcut in Shortcuts.copy-to : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.message-keys && !root.selected_is_draft && root.message-key(shortcut);
         activated => {
             MovePickerUi.return-to = "reader";
             MovePickerUi.request("copy", "open", -1);
@@ -1135,56 +1140,41 @@ export component MailReadingPane inherits FocusScope {
     // account that sends.
     private property <bool> compose-keys: root.message-keys && !root.selected_is_draft
         && !EmailReader.find-open && LocalMailUi.can-send;
-    KeyBinding {
-        keys: Shortcuts.reply;
-        enabled: root.compose-keys;
+    for shortcut in Shortcuts.reply : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.compose-keys && Shortcuts.on(shortcut);
         activated => { root.compose_message_action("reply"); }
     }
-    KeyBinding {
-        keys: Shortcuts.reply-all;
-        enabled: root.compose-keys;
+    for shortcut in Shortcuts.reply-all : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.compose-keys && Shortcuts.on(shortcut);
         activated => { root.compose_message_action("reply_all"); }
     }
-    KeyBinding {
-        keys: Shortcuts.forward;
-        enabled: root.compose-keys;
-        activated => { root.compose_message_action("forward"); }
-    }
-    KeyBinding {
-        keys: Shortcuts.forward-alternate;
-        enabled: root.compose-keys && !KeyboardKeys.apple;
+    for shortcut in Shortcuts.forward : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.compose-keys && Shortcuts.on(shortcut);
         activated => { root.compose_message_action("forward"); }
     }
     // As in the More menu, drafts have no read state or star to set.
     private property <bool> mark-keys: root.message-keys && !root.selected_is_draft;
-    KeyBinding {
-        keys: Shortcuts.toggle-read;
-        enabled: Shortcuts.single-keys && root.mark-keys;
+    for shortcut in Shortcuts.toggle-read : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.mark-keys && root.message-key(shortcut);
         activated => { root.message_action(root.selected_unread ? "mark_read" : "mark_unread"); }
     }
-    KeyBinding {
-        keys: Shortcuts.toggle-read-alternate;
-        enabled: KeyboardKeys.apple && root.mark-keys && !EmailReader.find-open;
-        activated => { root.message_action(root.selected_unread ? "mark_read" : "mark_unread"); }
-    }
-    KeyBinding {
-        keys: Shortcuts.mark-read;
-        enabled: Shortcuts.single-keys && root.mark-keys && root.selected_unread;
+    for shortcut in Shortcuts.mark-read : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.mark-keys && root.selected_unread && root.message-key(shortcut);
         activated => { root.message_action("mark_read"); }
     }
-    KeyBinding {
-        keys: Shortcuts.mark-unread;
-        enabled: Shortcuts.single-keys && root.mark-keys && !root.selected_unread;
+    for shortcut in Shortcuts.mark-unread : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.mark-keys && !root.selected_unread && root.message-key(shortcut);
         activated => { root.message_action("mark_unread"); }
     }
-    KeyBinding {
-        keys: Shortcuts.toggle-star;
-        enabled: Shortcuts.single-keys && root.mark-keys;
-        activated => { root.message_action(root.selected_starred ? "unstar" : "star"); }
-    }
-    KeyBinding {
-        keys: Shortcuts.toggle-star-alternate;
-        enabled: root.mark-keys && !EmailReader.find-open;
+    for shortcut in Shortcuts.toggle-star : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.mark-keys && root.message-key(shortcut);
         activated => { root.message_action(root.selected_starred ? "unstar" : "star"); }
     }
 
@@ -2516,15 +2506,15 @@ export component MailReadingPane inherits FocusScope {
                                                         }
                                                     }
 
-                                                    KeyBinding {
-                                                        keys: Shortcuts.find;
+                                                    for shortcut in Shortcuts.find : KeyBinding {
+                                                        keys: shortcut.keys;
+                                                        enabled: Shortcuts.on(shortcut);
                                                         activated => { EmailReader.find-open = true; EmailReader.reader-mode = false; find-input.focus(); }
                                                     }
-                                                    KeyBinding { keys: Shortcuts.zoom-in; activated => { EmailReader.command("zoom-in"); } }
-                                                    KeyBinding { keys: Shortcuts.zoom-in-alternate; activated => { EmailReader.command("zoom-in"); } }
-                                                    KeyBinding { keys: Shortcuts.zoom-out; activated => { EmailReader.command("zoom-out"); } }
-                                                    KeyBinding { keys: Shortcuts.zoom-reset; activated => { EmailReader.command("zoom-reset"); } }
-                                                    KeyBinding { keys: Shortcuts.caret-browsing; activated => { EmailReader.caret-mode = !EmailReader.caret-mode; } }
+                                                    for shortcut in Shortcuts.zoom-in : KeyBinding { keys: shortcut.keys; enabled: Shortcuts.on(shortcut); activated => { EmailReader.command("zoom-in"); } }
+                                                    for shortcut in Shortcuts.zoom-out : KeyBinding { keys: shortcut.keys; enabled: Shortcuts.on(shortcut); activated => { EmailReader.command("zoom-out"); } }
+                                                    for shortcut in Shortcuts.zoom-reset : KeyBinding { keys: shortcut.keys; enabled: Shortcuts.on(shortcut); activated => { EmailReader.command("zoom-reset"); } }
+                                                    for shortcut in Shortcuts.caret-browsing : KeyBinding { keys: shortcut.keys; enabled: Shortcuts.on(shortcut); activated => { EmailReader.caret-mode = !EmailReader.caret-mode; } }
                                                     key-pressed(event) => {
                                                         if event.text == Key.Escape { EmailReader.command("clear-selection"); return accept; }
                                                         if !event.modifiers.shift && !EmailReader.caret-mode {

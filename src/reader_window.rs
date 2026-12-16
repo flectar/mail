@@ -257,6 +257,7 @@ fn open(row_id: i32) {
     window
         .global::<Shortcuts>()
         .set_single_keys(app.global::<Shortcuts>().get_single_keys());
+    crate::shortcuts::show_in(&window.global::<Shortcuts>());
     crate::date_fields_ui::install(&window, crate::date_format::current);
     crate::date_fields_ui::set_today(&window, chrono::Local::now().date_naive());
     let renderer = new_renderer(&windows, &window, id);
@@ -679,6 +680,14 @@ pub(super) fn appearance_changed(app: &AppWindow) {
 pub(super) fn single_keys_changed(enabled: bool) {
     for reader in all() {
         reader.window.global::<Shortcuts>().set_single_keys(enabled);
+    }
+}
+
+/// Actions got other keys in Settings, or from another device: the windows
+/// follow.
+pub(super) fn shortcuts_changed() {
+    for reader in all() {
+        crate::shortcuts::show_in(&reader.window.global::<Shortcuts>());
     }
 }
 

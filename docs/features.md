@@ -73,9 +73,17 @@ forwards. On a Mac they're **Command-R**, **Shift-Command-R** and
 **Shift-Command-F**, **Shift-Command-U** marks mail read or unread too, and
 **Shift-Command-L** stars it in place of **Insert**.
 
-Settings → Keyboard shortcuts lists every key. Letter keys, such as **A** to
-archive or **M**, and **/** for search can be turned off there with
-**Single-key shortcuts**, for when they get pressed by accident.
+Settings → Keyboard shortcuts lists every key, and choosing an action there
+changes its keys. **Add a shortcut** takes the keys you press next, up to four
+for each action, and **Reset to default** brings back the ones it came with. A
+key that another action has moves only once you choose **Use instead**, so one
+key never does two things. Keys the app needs for itself, such as Tab, Esc,
+the arrow keys and copy and paste, are refused with the reason. **Reset all
+shortcuts…** puts every key back. Letter keys, such as **A** to archive or
+**M**, and **/** for search can be turned off there with **Single-key
+shortcuts**, for when they get pressed by accident, and keys of one character
+you add follow that switch too. With Flectar Mail Sync, the keys you change
+reach your other devices with the same operating system.
 
 To mark everything in a mailbox read, right-click it in the sidebar, or press
 and hold it on a phone, and choose **Mark all as read…**. In an Inbox, a folder
@@ -1597,6 +1605,9 @@ much mail history it downloads and what it downloads ahead of time, which
 folders of an IMAP account it syncs, its proxy and server timeout, its
 notifications and event reminders, and settings that belong to the device
 itself, such as reduced motion, text size and the look.
+
+Keyboard shortcuts you change go only to devices with the same operating
+system, as their keyboards differ.
 
 Accounts arrive with their passwords, so they work on a new device at once.
 Google and Microsoft sign-ins go only to devices of the same kind. A
