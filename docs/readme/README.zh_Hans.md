@@ -91,7 +91,7 @@ Flectar Mail 是一个轻量、原生的客户端，用来承载你的邮件、�
 | [日历、联系人与文件](../features.md#calendar-contacts-and-files) | CalDAV 与 CardDAV 同步、JMAP 与 WebDAV 文件、附件搜索、离线文件与文件预览。 |
 | [签名与 OpenPGP](../features.md#signatures-and-openpgp) | 具名签名，以及桌面端通过 GnuPG 实现的 OpenPGP/MIME 签名与加密。 |
 | [存储与备份](../features.md#storage-and-backups) | 按类型显示的空间占用、数据库快照、账户备份以及 POP3 服务器保留规则。 |
-| [导入账户与邮件](../features.md#importing-accounts-and-mail) | 支持 Thunderbird、K-9 Mail、mbox、`.eml`、maildir、Apple Mail 以及 ZIP 归档。 |
+| [导入账户与邮件](../features.md#importing-accounts-and-mail) | 支持 Thunderbird、K-9 Mail、mbox、`.eml`、Outlook `.msg`、maildir、Apple Mail 以及 ZIP 归档。 |
 | [HTML 渲染](../features.md#html-rendering) | 使用以 Rust 编写的 Blitz 渲染邮件 HTML，可在 CPU 或 GPU 上运行。 |
 
 ### 完整与极简工作区

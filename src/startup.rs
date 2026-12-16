@@ -1720,6 +1720,7 @@ mod warm_start_tests {
                 is_inline: false,
                 in_body: false,
                 holds_files: false,
+                inside_message: false,
             }),
             attachment_total: 1,
             detached: false,

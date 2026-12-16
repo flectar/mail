@@ -3,7 +3,6 @@ import { AccountRow, ComposeContact } from "../models.slint";
 import { Avatar } from "avatar.slint";
 import { IconButton, ToolbarIconButton } from "controls.slint";
 import { ModeButton, RecipientRow } from "composer-controls.slint";
-import { ComposerContactMenu } from "composer-contact-menu.slint";
 import { TypeScale } from "../typography.slint";
 import { MotionSettings, LayoutMetrics } from "../design-system.slint";
 import { WindowControlsClearance } from "../window-chrome.slint";
@@ -685,8 +684,14 @@ export component ComposerRecipients inherits Rectangle {
     in property <color> raised-color;
     in property <color> subtle-border-color;
     in property <color> title-color;
-    out property <bool> contact-menu-open: contact-popup.is-open && root.contacts.length > 0;
+    out property <bool> contact-menu-open: root.open && to-row.has-focus && !root.suggestions-dismissed && root.contacts.length > 0;
     in-out property <int> highlighted-contact: 0;
+    in-out property <bool> suggestions-dismissed: false;
+    in property <int> accept-revision: 0;
+    out property <length> menu-y: self.y + to-row.height - 3px;
+    // Suggestion rows hold a name and an address that grow with the platform font.
+    out property <length> suggestion-pitch: 13px + max(18px, suggestion-name-probe.preferred-height)
+        + max(15px, suggestion-email-probe.preferred-height);
     callback search-contacts(string);
     callback contact-selected(int);
     private property <bool> show-cc: root.cc != "";
@@ -695,10 +700,10 @@ export component ComposerRecipients inherits Rectangle {
     // show, even in a row that was toggled off.
     changed cc => { if (root.cc != "") { root.show-cc = true; } }
     changed bcc => { if (root.bcc != "") { root.show-bcc = true; } }
-    private property <bool> suggestions-dismissed: false;
-    // Suggestion rows hold a name and an address that grow with the platform font.
-    private property <length> suggestion-pitch: 13px + max(18px, suggestion-name-probe.preferred-height)
-        + max(15px, suggestion-email-probe.preferred-height);
+    changed accept-revision => {
+        to-row.focus();
+        to-row.move-caret-to-end();
+    }
 
     function move-contact-highlight(delta: int) {
         if (root.contacts.length == 0) {
@@ -712,7 +717,6 @@ export component ComposerRecipients inherits Rectangle {
     function accept-contact(index: int) {
         root.contact-selected(index);
         root.suggestions-dismissed = true;
-        contact-popup.close();
         to-row.focus();
         to-row.move-caret-to-end();
     }
@@ -731,7 +735,7 @@ export component ComposerRecipients inherits Rectangle {
                 to-row.focus();
             }
         } else {
-            contact-popup.close();
+            root.suggestions-dismissed = true;
         }
     }
 
@@ -754,12 +758,6 @@ export component ComposerRecipients inherits Rectangle {
                         root.suggestions-dismissed = false;
                         root.highlighted-contact = 0;
                         root.search-contacts(value);
-                        if (root.contacts.length > 0) {
-                            contact-popup.show();
-                            to-row.focus();
-                        } else {
-                            contact-popup.close();
-                        }
                     }
                     move-suggestion(delta) => { root.move-contact-highlight(delta); }
                     accept-suggestion => { root.choose-highlighted-contact(); }
@@ -820,31 +818,6 @@ export component ComposerRecipients inherits Rectangle {
 
             suggestion-name-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.secondary; font-weight: 600; }
             suggestion-email-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.caption; }
-
-            contact-popup := PopupWindow {
-                x: 44px;
-                y: to-row.height - 3px;
-                width: min(430px, root.width - 56px);
-                height: min(6, root.contacts.length) * root.suggestion-pitch + 8px;
-                close-policy: close-on-click-outside;
-                forward-focus: to-row;
-
-                ComposerContactMenu {
-                    width: parent.width;
-                    height: parent.height;
-                    row-pitch: root.suggestion-pitch;
-                    contacts: root.contacts;
-                    highlighted-contact: root.highlighted-contact;
-                    accent-background: root.accent-background;
-                    accent-color: root.accent-color;
-                    background-color: root.background-color;
-                    frame-border-color: root.subtle-border-color;
-                    hover-color: root.raised-color;
-                    muted-color: root.muted-color;
-                    title-color: root.title-color;
-                    selected(index) => { root.accept-contact(index); }
-                }
-            }
 
 }
 
