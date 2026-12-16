@@ -77,8 +77,8 @@ impl Core {
     /// its HTML. A body that isn't downloaded yet starts downloading.
     ///
     /// A draft with files from the composer or an agent lists these files in
-    /// place of its synced attachments. Their `id` is the `id` of a
-    /// `draft_attachments` row, thus `get_attachment` does not accept it.
+    /// place of its synced attachments, with the `id` that the reader gives
+    /// them.
     pub async fn stored_message(&self, message_id: i64) -> Result<MessageDetail> {
         let mut message = self
             .db
@@ -109,11 +109,7 @@ impl Core {
     /// files stay out: an agent gets the name, the type and the size.
     async fn show_staged_attachments(&self, messages: &mut [MessageDetail]) -> Result<()> {
         for message in messages.iter_mut().filter(|message| message.is_draft) {
-            let draft_id = message.id;
-            let staged = self
-                .db
-                .read(move |conn| repo::messages::staged_attachments(conn, draft_id))
-                .await?;
+            let staged = self.staged_files(message.id).await?;
             if staged.is_empty() {
                 // The synced files without a name get the names that
                 // `get_draft` gives them. Thus the draft tools find them.
@@ -127,24 +123,7 @@ impl Core {
             message
                 .attachments
                 .retain(|attachment| attachment.is_inline);
-            for file in staged {
-                let size = tokio::fs::metadata(&file.file_path)
-                    .await
-                    .ok()
-                    .map(|metadata| i64::try_from(metadata.len()).unwrap_or(i64::MAX));
-                message.attachments.push(AttachmentMeta {
-                    id: file.id,
-                    mime_type: Some(
-                        file.mime_type
-                            .unwrap_or_else(|| crate::queue::mime_guess_from_name(&file.filename)),
-                    ),
-                    filename: Some(crate::mime::shown_attachment_name(&file.filename)),
-                    size,
-                    is_inline: false,
-                    in_body: false,
-                    holds_files: false,
-                });
-            }
+            message.attachments.extend(staged);
         }
         Ok(())
     }

@@ -22,39 +22,47 @@ pub(crate) fn staged_row_id(attachment_id: i64) -> Option<i64> {
 }
 
 impl Core {
+    /// The files that the composer or an agent attached to draft `draft_id`.
+    /// The app and the agent view show them with the same `id`.
+    pub(crate) async fn staged_files(&self, draft_id: i64) -> Result<Vec<AttachmentMeta>> {
+        let staged = self
+            .db
+            .read(move |conn| repo::messages::staged_attachments(conn, draft_id))
+            .await?;
+        let mut files = Vec::with_capacity(staged.len());
+        for file in staged {
+            let size = tokio::fs::metadata(&file.file_path)
+                .await
+                .ok()
+                .map(|metadata| i64::try_from(metadata.len()).unwrap_or(i64::MAX));
+            files.push(AttachmentMeta {
+                id: staged_file_id(file.id),
+                mime_type: Some(
+                    file.mime_type
+                        .unwrap_or_else(|| crate::queue::mime_guess_from_name(&file.filename)),
+                ),
+                filename: Some(crate::mime::shown_attachment_name(&file.filename)),
+                size,
+                is_inline: false,
+                in_body: false,
+                holds_files: false,
+            });
+        }
+        Ok(files)
+    }
+
     /// Give each draft in `messages` the files that the composer attached to
     /// it. These files replace the files that sync stored for the draft. The
     /// parts that the body shows stay, thus call this after
     /// `mark_shown_attachments`.
     pub(crate) async fn show_draft_files(&self, messages: &mut [MessageDetail]) -> Result<()> {
         for message in messages.iter_mut().filter(|message| message.is_draft) {
-            let draft_id = message.id;
-            let staged = self
-                .db
-                .read(move |conn| repo::messages::staged_attachments(conn, draft_id))
-                .await?;
+            let staged = self.staged_files(message.id).await?;
             if staged.is_empty() {
                 continue;
             }
             message.attachments.retain(|attachment| attachment.in_body);
-            for file in staged {
-                let size = tokio::fs::metadata(&file.file_path)
-                    .await
-                    .ok()
-                    .map(|metadata| i64::try_from(metadata.len()).unwrap_or(i64::MAX));
-                message.attachments.push(AttachmentMeta {
-                    id: staged_file_id(file.id),
-                    mime_type: Some(
-                        file.mime_type
-                            .unwrap_or_else(|| crate::queue::mime_guess_from_name(&file.filename)),
-                    ),
-                    filename: Some(crate::mime::shown_attachment_name(&file.filename)),
-                    size,
-                    is_inline: false,
-                    in_body: false,
-                    holds_files: false,
-                });
-            }
+            message.attachments.extend(staged);
         }
         Ok(())
     }
@@ -241,6 +249,55 @@ mod tests {
         );
         assert_eq!(found(&core, "has:attachment").await, 1);
         assert_eq!(found(&core, "filename:plan").await, 1);
+    }
+
+    /// The list, the reader and the agent view give a file of a draft the same
+    /// `id`, also when a synced attachment has the `id` of its row.
+    #[tokio::test]
+    async fn a_file_of_a_draft_has_one_id_in_the_app_and_the_agent_view() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = start(temp.path()).await;
+        let draft_id = save(&core, draft(None, two_files(temp.path()))).await;
+        let rows = core
+            .db
+            .write(move |conn| {
+                let rows = repo::messages::staged_attachments(conn, draft_id)?
+                    .into_iter()
+                    .map(|file| file.id)
+                    .collect::<Vec<_>>();
+                let (_, received) =
+                    testutil::seed_message(conn, "dana@partner.example", "Other", false);
+                conn.execute(
+                    "INSERT INTO attachments (id, message_id, filename, is_inline)
+                     VALUES (?1, ?2, 'other.pdf', 0)",
+                    [rows[0], received],
+                )?;
+                Ok(rows)
+            })
+            .await
+            .unwrap();
+        let expected = rows.into_iter().map(staged_file_id).collect::<Vec<_>>();
+
+        let ids = |message: &MessageDetail| {
+            let files = message.attachments.iter();
+            files.map(|file| file.id).collect::<Vec<_>>()
+        };
+        let read = core.get_body(draft_id).await.unwrap();
+        assert_eq!(ids(&read), expected);
+        assert_eq!(ids(&core.stored_message(draft_id).await.unwrap()), expected);
+        let thread = core.stored_thread_messages(read.thread_id).await.unwrap();
+        let in_thread = thread.iter().find(|m| m.id == draft_id).unwrap();
+        assert_eq!(ids(in_thread), expected);
+        let listed = core
+            .db
+            .read(move |conn| repo::threads::get_message_summaries(conn, &[draft_id]))
+            .await
+            .unwrap();
+        let first = listed[0].first_attachment.as_ref().unwrap();
+        assert_eq!(first.id, expected[0]);
+
+        let path = core.get_attachment(expected[0]).await.unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "The offer.pdf file");
     }
 
     #[tokio::test]
