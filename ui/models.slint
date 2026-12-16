@@ -767,6 +767,8 @@ export global EmailReader {
     pure callback link-at(float, float) -> string;
     // What the link at a point shows.
     pure callback link-text-at(float, float) -> string;
+    // Whether text is drawn at a point, rather than an image or empty space.
+    pure callback text-at(float, float) -> bool;
     // A link's address as its tooltip and menus show it, which is how to
     // read it: its site last whole, a site's name that could pass for
     // another in ASCII, and no user name or password (#257).
@@ -794,6 +796,8 @@ export global EmailReader {
     in-out property <int> zoom-revision: 0;
     in-out property <float> width-ratio: 1;
     in-out property <string> destination;
+    // The pointer is over text of the body, which shows the text cursor.
+    in-out property <bool> over-text: false;
     in-out property <string> context-link;
     in-out property <string> context-link-text;
     // The attachment the image under the body's menu shows.

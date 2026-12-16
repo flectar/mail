@@ -992,6 +992,25 @@ fn links_carry_the_text_they_show() {
 }
 
 #[test]
+fn text_is_told_from_the_space_around_it() {
+    let mut r = renderer(
+        "<body style='margin:0'><p style='margin:0;font-size:20px;line-height:40px'>Text</p><table cellpadding='30' style='border-spacing:0'><tr><td style='font-size:20px;line-height:40px'>Cell</td></tr></table><img width='100' height='40'></body>",
+    );
+    assert!(r.text_at(5.0, 20.0));
+    // Right of a line, in a cell's padding, on an image, and below it all.
+    assert!(!r.text_at(400.0, 20.0));
+    assert!(!r.text_at(10.0, 50.0));
+    assert!(r.text_at(35.0, 90.0));
+    assert!(!r.text_at(20.0, 160.0));
+    assert!(!r.text_at(5.0, 5000.0));
+    // Points are in the zoomed body's pixels.
+    r.set_zoom(2.0);
+    r.render_cpu_if_needed(520, 400, 1.0).unwrap();
+    assert!(r.text_at(10.0, 40.0));
+    assert!(!r.text_at(20.0, 100.0));
+}
+
+#[test]
 fn images_name_the_attachment_they_show() {
     let r = renderer(
         "<body style='margin:0'><img width='100' height='40' data-attachment='7'><a href='https://example.com/'><img width='100' height='40' data-attachment='8'></a><img width='100' height='40' data-attachment='x'><img width='100' height='40'><p style='margin:0'>Text</p></body>",

@@ -146,6 +146,7 @@ pub(super) fn clear_reader_projection(host: &ReaderRef) {
     reader.set_find_open(false);
     reader.set_find_status("".into());
     reader.set_destination("".into());
+    reader.set_over_text(false);
     reader.set_context_link("".into());
     reader.set_width_ratio(1.0);
     reader.set_failed_images(0);
@@ -285,6 +286,7 @@ pub(super) fn apply_email(
         reader.set_find_status("".into());
         reader.set_notice("".into());
         reader.set_destination("".into());
+        reader.set_over_text(false);
     }
     crate::attachment_controller::project(host, &email, same_message);
     ui.set_email_scroll_y(scroll);
