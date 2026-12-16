@@ -2,6 +2,7 @@ mod account_controller;
 mod account_discovery;
 mod account_mail_preferences;
 mod account_status;
+mod address_books;
 #[cfg(desktop)]
 pub mod agents;
 mod ai_features;
@@ -211,8 +212,9 @@ use flectar_mail_core::models::ThreadCursor;
 use flectar_mail_core::models::{
     Account, AccountConfig, AddPasswordAccountArgs, CalendarConnection, CardDavConnection,
     CheckInterval, ConnectionSecurity, ContactRecord, ContactRecordCursor, ContactRecordPage,
-    CreateEventArgs, DraftAttachmentIn, Label, ListOrder, LoginMethod, MailConnectionSettings,
-    MailGrouping, MailProfile, MailProtocol, Provider, Settings, Snippet, UpdateEventArgs,
+    CreateEventArgs, DraftAttachmentIn, JmapContacts, Label, ListOrder, LoginMethod,
+    MailConnectionSettings, MailGrouping, MailProfile, MailProtocol, Provider, Settings, Snippet,
+    UpdateEventArgs,
 };
 #[cfg(test)]
 use mail::fixture_messages;
@@ -842,6 +844,7 @@ struct InboxState {
     profile_accounts: Option<Vec<i64>>,
     calendar_connections: Vec<CalendarConnection>,
     carddav_connections: Vec<CardDavConnection>,
+    jmap_contacts: Vec<JmapContacts>,
     calendar_errors: HashMap<i64, String>,
     profile_avatar_loader: Option<ProfileAvatarLoader>,
     profile_avatar_images: HashMap<i64, ProfileAvatarImages>,
@@ -1489,6 +1492,7 @@ impl InboxState {
             profile_accounts: None,
             calendar_connections: Vec::new(),
             carddav_connections: Vec::new(),
+            jmap_contacts: Vec::new(),
             calendar_errors: HashMap::new(),
             profile_avatar_loader,
             profile_avatar_images: HashMap::new(),
@@ -5691,6 +5695,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 StartupUpdate::Calendar { generation, month, snapshot: StartupCalendarSnapshot {
                     calendar_connections,
                     carddav_connections,
+                    jmap_contacts,
                     calendar_events,
                     calendar_accounts,
                     calendar_sources,
@@ -5705,6 +5710,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         let mut state = startup_state.borrow_mut();
                         state.calendar_connections = calendar_connections;
                         state.carddav_connections = carddav_connections;
+                        state.jmap_contacts = jmap_contacts;
                     }
                     let editor_asked = {
                         let mut calendar = startup_calendar.borrow_mut();
@@ -5721,10 +5727,15 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         app.invoke_calendar_open_editor();
                     }
                 }
-                StartupUpdate::Connections { calendar, contacts } => {
+                StartupUpdate::Connections {
+                    calendar,
+                    contacts,
+                    jmap_contacts,
+                } => {
                     let mut state = startup_state.borrow_mut();
                     state.calendar_connections = calendar;
                     state.carddav_connections = contacts;
+                    state.jmap_contacts = jmap_contacts;
                     drop(state);
                     refresh_connected_accounts(&app, &startup_state);
                 }
@@ -5750,20 +5761,29 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let connections_state = state.clone();
     let connections_runtime = runtime.clone();
     let connections_updates = startup_tx.clone();
+    // The JMAP contacts actions send what Settings shows of them.
+    let contact_connections_tx = startup_tx.clone();
     app.on_reload_calendar_connections(move || {
         let Some(core) = connections_state.borrow().core.clone() else {
             return;
         };
         let updates = connections_updates.clone();
         connections_runtime.spawn(async move {
-            let (calendar, contacts) = tokio::join!(
+            let (calendar, contacts, jmap_contacts) = tokio::join!(
                 core.load_calendar_connections(),
-                core.load_carddav_connections()
+                core.load_carddav_connections(),
+                core.load_jmap_contacts()
             );
             // A failed read keeps what Settings shows.
-            if let (Ok(calendar), Ok(contacts)) = (calendar, contacts) {
+            if let (Ok(calendar), Ok(contacts), Ok(jmap_contacts)) =
+                (calendar, contacts, jmap_contacts)
+            {
                 let _ = updates
-                    .send(StartupUpdate::Connections { calendar, contacts })
+                    .send(StartupUpdate::Connections {
+                        calendar,
+                        contacts,
+                        jmap_contacts,
+                    })
                     .await;
             }
         });
@@ -5854,14 +5874,16 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         if view == "settings" {
             let updates = product_updates.clone();
             product_runtime.spawn(async move {
-                let (calendar, contacts) = tokio::join!(
+                let (calendar, contacts, jmap_contacts) = tokio::join!(
                     core.load_calendar_connections(),
-                    core.load_carddav_connections()
+                    core.load_carddav_connections(),
+                    core.load_jmap_contacts()
                 );
                 let _ = updates
                     .send(StartupUpdate::Connections {
                         calendar: calendar.unwrap_or_default(),
                         contacts: contacts.unwrap_or_default(),
+                        jmap_contacts: jmap_contacts.unwrap_or_default(),
                     })
                     .await;
             });
@@ -7435,6 +7457,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     shared_mailboxes::install(&app, &state, &runtime, &ui_task_tx);
     message_source::install(&app, &state, &runtime, platform.documents.clone());
     folder_visibility::install(&app, &state, &runtime);
+    address_books::install(&app, &state, &runtime);
     translation::install(&app, &state, &runtime);
     plain_text_view::install(&app, &state, &runtime);
     ai_features::install(&app, &state, &runtime);
@@ -8211,6 +8234,74 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     accounts: None,
                     calendar_connections: None,
                     carddav_connections: connections,
+                    calendar_error: None,
+                    account_removal: None,
+                    clear_account_form: false,
+                    finishes_account_setup: false,
+                    finishes_oauth: false,
+                })
+                .await;
+        });
+    });
+
+    let state_for_jmap_contacts_toggle = Rc::clone(&state);
+    let runtime_for_jmap_contacts_toggle = runtime.clone();
+    let updates_for_jmap_contacts_toggle = ui_task_tx.clone();
+    let connections_for_jmap_contacts_toggle = contact_connections_tx.clone();
+    app.on_set_account_jmap_contacts_enabled(move |account_id, enabled| {
+        let Some(core) = state_for_jmap_contacts_toggle.borrow().core.clone() else {
+            return;
+        };
+        let updates = updates_for_jmap_contacts_toggle.clone();
+        let connections = connections_for_jmap_contacts_toggle.clone();
+        runtime_for_jmap_contacts_toggle.spawn(async move {
+            let message = match core
+                .set_jmap_contacts_enabled(i64::from(account_id), enabled)
+                .await
+            {
+                Ok(()) if enabled => UiMessage::plain("JMAP contacts sync enabled."),
+                Ok(()) => UiMessage::plain("JMAP contacts sync paused."),
+                Err(error) => UiMessage::detail("Could not update JMAP contacts sync: {}", error),
+            };
+            send_contact_connections(&core, &connections).await;
+            let _ = updates
+                .send(UiTaskUpdate {
+                    message,
+                    accounts: None,
+                    calendar_connections: None,
+                    carddav_connections: None,
+                    calendar_error: None,
+                    account_removal: None,
+                    clear_account_form: false,
+                    finishes_account_setup: false,
+                    finishes_oauth: false,
+                })
+                .await;
+        });
+    });
+
+    let state_for_jmap_contacts_move = Rc::clone(&state);
+    let runtime_for_jmap_contacts_move = runtime.clone();
+    let updates_for_jmap_contacts_move = ui_task_tx.clone();
+    let connections_for_jmap_contacts_move = contact_connections_tx;
+    app.on_use_jmap_contacts(move |account_id| {
+        let Some(core) = state_for_jmap_contacts_move.borrow().core.clone() else {
+            return;
+        };
+        let updates = updates_for_jmap_contacts_move.clone();
+        let connections = connections_for_jmap_contacts_move.clone();
+        runtime_for_jmap_contacts_move.spawn(async move {
+            let message = match core.use_jmap_contacts(i64::from(account_id)).await {
+                Ok(()) => UiMessage::plain("Contacts now sync over JMAP."),
+                Err(error) => UiMessage::detail("Could not switch contacts to JMAP: {}", error),
+            };
+            send_contact_connections(&core, &connections).await;
+            let _ = updates
+                .send(UiTaskUpdate {
+                    message,
+                    accounts: None,
+                    calendar_connections: None,
+                    carddav_connections: None,
                     calendar_error: None,
                     account_removal: None,
                     clear_account_form: false,
@@ -9026,6 +9117,25 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         return Err(Box::new(renderer_preferences::GpuStartupError(error)));
     }
     Ok(())
+}
+
+/// Sends what Settings shows of the accounts' calendar and contacts
+/// servers, read again. A failed read keeps what it shows.
+async fn send_contact_connections(core: &CoreMailSource, updates: &UiSender<StartupUpdate>) {
+    let (calendar, contacts, jmap_contacts) = tokio::join!(
+        core.load_calendar_connections(),
+        core.load_carddav_connections(),
+        core.load_jmap_contacts()
+    );
+    if let (Ok(calendar), Ok(contacts), Ok(jmap_contacts)) = (calendar, contacts, jmap_contacts) {
+        let _ = updates
+            .send(StartupUpdate::Connections {
+                calendar,
+                contacts,
+                jmap_contacts,
+            })
+            .await;
+    }
 }
 
 /// Put the bundled outline emoji face in Parley's dedicated emoji slot.
