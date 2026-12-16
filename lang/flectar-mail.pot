@@ -4909,6 +4909,17 @@ msgid ""
 msgstr ""
 
 #: ui/components/agent-access-page.slint
+#: ui/components/composer-actions.slint
+msgid "Attach files"
+msgstr ""
+
+#: ui/components/agent-access-page.slint
+msgid ""
+"Agents can attach files from your computer to their drafts. Links, hidden "
+"files and folders, and the files of Flectar Mail stay closed to them."
+msgstr ""
+
+#: ui/components/agent-access-page.slint
 msgid "Save attachments"
 msgstr ""
 
@@ -6000,10 +6011,6 @@ msgstr ""
 #: ui/components/composer-actions.slint
 #: ui/dialogs/when-dialog.slint
 msgid "Schedule send"
-msgstr ""
-
-#: ui/components/composer-actions.slint
-msgid "Attach files"
 msgstr ""
 
 #: ui/components/composer-actions.slint
