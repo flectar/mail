@@ -8015,6 +8015,15 @@ impl Core {
         if let Some(account_id) = sync_remote_account {
             self.nudge(Some(account_id), || SyncCmd::RunActions).await;
         }
+        // The composer still uses the files that it opened for the earlier
+        // draft. When this save made a new draft, the new draft takes them
+        // over, thus a protected send of it removes them.
+        if let Some(earlier) = args.draft_id.filter(|&earlier| earlier != draft_id)
+            && let Err(error) =
+                take_over_draft_files(&self.paths, earlier, args.account_id, draft_id).await
+        {
+            tracing::warn!(%error, draft_id, earlier, "could not take over the draft's files");
+        }
         if let Some(previous) = replaced {
             // The new copy is saved, so a failure here leaves a duplicate in
             // the previous account rather than losing the message.
@@ -14983,6 +14992,67 @@ pub(crate) async fn attachment_cache_dir(
         paths.attachments_dir(account_id)
     };
     Ok(root.join(attachment_id.to_string()))
+}
+
+/// The file in [`Paths::draft_cache_dir`] that lists the earlier drafts whose
+/// files the draft took over, one id on each line.
+const EARLIER_DRAFTS: &str = "earlier-drafts";
+
+/// Record that draft `draft_id` of account `account_id` takes over the files
+/// of draft `earlier`, when `earlier` has files in the cache.
+async fn take_over_draft_files(
+    paths: &Paths,
+    earlier: i64,
+    account_id: i64,
+    draft_id: i64,
+) -> Result<()> {
+    if draft_file_dirs(paths, earlier).await.is_empty() {
+        return Ok(());
+    }
+    let dir = paths.draft_cache_dir(account_id, draft_id);
+    tokio::fs::create_dir_all(&dir).await?;
+    let mut list = tokio::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join(EARLIER_DRAFTS))
+        .await?;
+    tokio::io::AsyncWriteExt::write_all(&mut list, format!("{earlier}\n").as_bytes()).await?;
+    Ok(())
+}
+
+/// The directories in the caches of all accounts that hold the files of
+/// draft `draft_id` and of the earlier drafts that it took over. A draft that
+/// moves to another account gets a new id, and the composer can open a draft
+/// in one account and save it in another.
+pub(crate) async fn draft_file_dirs(paths: &Paths, draft_id: i64) -> Vec<std::path::PathBuf> {
+    let mut accounts = Vec::new();
+    if let Ok(mut entries) = tokio::fs::read_dir(paths.attachments_root()).await {
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            accounts.push(entry.path());
+        }
+    }
+    let mut ids = vec![draft_id];
+    let mut dirs = Vec::new();
+    let mut next = 0;
+    while let Some(&id) = ids.get(next) {
+        next += 1;
+        for account in &accounts {
+            let dir = account.join(format!("draft-{id}"));
+            if !tokio::fs::try_exists(&dir).await.unwrap_or(false) {
+                continue;
+            }
+            let earlier = tokio::fs::read_to_string(dir.join(EARLIER_DRAFTS)).await;
+            for earlier in earlier.unwrap_or_default().lines() {
+                if let Ok(earlier) = earlier.parse()
+                    && !ids.contains(&earlier)
+                {
+                    ids.push(earlier);
+                }
+            }
+            dirs.push(dir);
+        }
+    }
+    dirs
 }
 
 pub(crate) async fn remove_staged_attachment(root: &std::path::Path, path: &str) {

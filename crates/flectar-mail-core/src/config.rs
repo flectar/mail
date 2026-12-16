@@ -105,16 +105,21 @@ impl Paths {
         self.data_dir.join("transfers")
     }
 
+    /// Directory for extracted attachment files of all accounts.
+    pub fn attachments_root(&self) -> PathBuf {
+        self.cache_dir.join("attachments")
+    }
+
     /// Directory for extracted attachment files.
     pub fn attachments_dir(&self, account_id: i64) -> PathBuf {
-        self.cache_dir
-            .join("attachments")
-            .join(account_id.to_string())
+        self.attachments_root().join(account_id.to_string())
     }
 
     /// Directory for the files extracted of one draft. A save replaces the
     /// attachment rows of a draft while the composer still uses their files,
-    /// thus the files are found by the draft and not by those rows.
+    /// thus the files are found by the draft and not by those rows. A save
+    /// that makes a new draft records the earlier one here, see
+    /// `draft_file_dirs`.
     pub fn draft_cache_dir(&self, account_id: i64, draft_id: i64) -> PathBuf {
         self.attachments_dir(account_id)
             .join(format!("draft-{draft_id}"))

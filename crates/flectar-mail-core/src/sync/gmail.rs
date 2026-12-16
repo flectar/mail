@@ -4757,11 +4757,12 @@ async fn finalize_sent_draft(
         }
     }
     if protected {
-        let dir = ctx.paths.draft_cache_dir(account_id, draft_id);
-        if let Err(error) = tokio::fs::remove_dir_all(&dir).await
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
-            tracing::warn!(%error, draft_id, "could not remove the files of a protected draft");
+        for dir in crate::draft_file_dirs(&ctx.paths, draft_id).await {
+            if let Err(error) = tokio::fs::remove_dir_all(&dir).await
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!(%error, draft_id, "could not remove the files of a protected draft");
+            }
         }
     }
     if let Some(thread_id) = thread_id {

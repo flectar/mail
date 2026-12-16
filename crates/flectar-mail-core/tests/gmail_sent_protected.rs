@@ -268,35 +268,47 @@ fn protected_sent_drafts_show_what_went_out() {
         assert_eq!(holding(dir.path(), &secrets), Vec::<PathBuf>::new());
 
         // Nor what a draft from another Gmail app holds, which the composer
-        // downloads: a file, and an image that the text shows.
+        // downloads: a file, and two images that the text shows. Gmail gives
+        // the one without a name in the thread, and the others on their own.
         let picture = b"the secret picture";
+        let drawing = b"the secret drawing";
         let shared = format!(
             "From: me@gmail.example\r\nTo: buyer@shop.example\r\nSubject: shared\r\n\
              Message-ID: <shared@gmail.example>\r\nMIME-Version: 1.0\r\n\
              Content-Type: multipart/mixed; boundary=\"b\"\r\n\r\n\
              --b\r\nContent-Type: text/html\r\n\r\n\
-             <p>The plan is attached.</p><img src=\"cid:picture\">\r\n\
+             <p>The plan is attached.</p><img src=\"cid:picture\"><img src=\"cid:drawing\">\r\n\
              --b\r\nContent-Type: image/png; name=\"picture.png\"\r\n\
              Content-Disposition: inline; filename=\"picture.png\"\r\n\
              Content-ID: <picture>\r\nContent-Transfer-Encoding: base64\r\n\r\n{}\r\n\
+             --b\r\nContent-Type: image/png\r\nContent-ID: <drawing>\r\n\
+             Content-Transfer-Encoding: base64\r\n\r\n{}\r\n\
              --b\r\nContent-Type: application/pdf; name=\"plan.pdf\"\r\n\
              Content-Disposition: attachment; filename=\"plan.pdf\"\r\n\
              Content-Transfer-Encoding: base64\r\n\r\n{encoded}\r\n--b--\r\n",
             STANDARD.encode(picture),
+            STANDARD.encode(drawing),
         );
         gmail.lock().unwrap().write("shared", &shared);
         sync(&core).await;
         let page = core.list_threads(View::Drafts, None, None, None, None, (None, 10));
         let thread = page.await.unwrap().threads[0].id;
         let opened = open(&core, thread, 1).await;
-        let composed = core.get_draft(opened[0].id).await.unwrap();
+        let mut composed = core.get_draft(opened[0].id).await.unwrap();
         assert_eq!(composed.attachments.len(), 1);
-        let secrets = [&secrets[..], &[&picture[..]]].concat();
-        assert_eq!(holding(dir.path(), &secrets).len(), 2);
-        // The composer saves from the same files each time.
-        core.save_draft(composed.clone()).await.unwrap();
+        let secrets = [&secrets[..], &[&picture[..], &drawing[..]]].concat();
+        assert_eq!(holding(dir.path(), &secrets).len(), 3);
+        // The composer saves from the same files each time, also when the
+        // user moves the draft to the other account and back. Each move makes
+        // a new draft.
+        composed.from = None;
+        for account_id in [1, 2, 1] {
+            composed.account_id = account_id;
+            composed.draft_id = Some(core.save_draft(composed.clone()).await.unwrap());
+        }
         save_and_send(&core, composed).await;
-        assert!(mime("shared").contains("multipart/encrypted"));
+        // The first move put the draft from the other app in Trash.
+        assert!(mime("shared2").contains("multipart/encrypted"));
         assert_eq!(holding(dir.path(), &secrets), Vec::<PathBuf>::new());
 
         // Then the user only signs it.
