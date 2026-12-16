@@ -2479,6 +2479,7 @@ msgid "Choose a calendar before saving."
 msgstr ""
 
 #: ui/app.slint
+#: ui/components/composer-controls.slint
 msgid "“{}” is not an email address."
 msgstr ""
 
