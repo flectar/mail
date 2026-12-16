@@ -2189,6 +2189,34 @@ pub fn detail(conn: &Connection, id: i64) -> Result<MessageDetail> {
     Ok(detail)
 }
 
+/// A file that the composer or an agent attached to a draft. The file is in
+/// the app's staging area until the draft is sent.
+pub struct StagedAttachment {
+    pub id: i64,
+    pub file_path: String,
+    pub filename: String,
+    pub mime_type: Option<String>,
+}
+
+/// The files attached to draft `draft_id`, in the order of attachment.
+/// `detail` does not give them: they are not parts of a stored message.
+pub fn staged_attachments(conn: &Connection, draft_id: i64) -> Result<Vec<StagedAttachment>> {
+    let mut statement = conn.prepare(
+        "SELECT id, file_path, filename, mime_type
+         FROM draft_attachments WHERE draft_id = ?1 ORDER BY id",
+    )?;
+    Ok(statement
+        .query_map(params![draft_id], |row| {
+            Ok(StagedAttachment {
+                id: row.get(0)?,
+                file_path: row.get(1)?,
+                filename: row.get(2)?,
+                mime_type: row.get(3)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
 /// Notes draft `id`, which just went out as it was written, to be read again
 /// from the server when it carries a message, so that its sent copy shows
 /// that message below its text as a received one does (#257). Sending over
