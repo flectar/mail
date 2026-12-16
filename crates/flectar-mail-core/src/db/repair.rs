@@ -1063,6 +1063,21 @@ mod tests {
                 ],
             )
             .unwrap();
+            if n % 60 == 0 {
+                // A file that holds a message, read: its message's search
+                // row has that message's text.
+                conn.execute(
+                    "UPDATE attachments SET unpacked = 1 WHERE id = ?1",
+                    [attachment],
+                )
+                .unwrap();
+                conn.execute(
+                    "INSERT INTO attachment_messages (attachment_id, message, text)
+                     VALUES (?1, '{}', ?2)",
+                    params![attachment, format!("heldnote{n} minutes of the meeting")],
+                )
+                .unwrap();
+            }
             repo::search::index_message(&conn, message).unwrap();
         }
         // A row without a number of its own column, and a counter that is
@@ -1263,6 +1278,7 @@ mod tests {
         );
         // Each search table holds terms to compare.
         assert_eq!(found(&fixture.store, "messages_fts", "quarterly"), 240);
+        assert_eq!(found(&fixture.store, "messages_fts", "heldnote60"), 1);
         assert_eq!(
             found(&fixture.store, "attachment_files_fts", "invoice"),
             240
@@ -1832,6 +1848,9 @@ mod tests {
         assert_eq!(found(store, "messages_fts", "leftover"), 0);
         assert_eq!(found(store, "messages_fts", "quarterly"), 239);
         assert_eq!(found(store, "messages_fts", "budget239"), 1);
+        // The text of a message inside a file is in its message's row.
+        assert_eq!(found(store, "messages_fts", "heldnote120"), 1);
+        assert_eq!(found(store, "messages_fts", "minutes"), 4);
         // One file: its new name and its message's new subject.
         assert_eq!(found(store, "attachment_files_fts", "renamed"), 1);
         assert_eq!(found(store, "attachment_files_fts", "invoice"), 239);
