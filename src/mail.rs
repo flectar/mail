@@ -526,6 +526,15 @@ pub fn preview_document(preview: &str) -> String {
 /// waits for an Inbox. Changes that come later still show.
 const REFRESH_LIMIT: std::time::Duration = std::time::Duration::from_secs(45);
 
+/// Why the core did not start.
+#[derive(Debug)]
+pub struct StartFailure {
+    /// The core's words for it, which the diagnostics hold.
+    pub message: String,
+    /// The store SQLite called damaged, when that stopped the start (#869).
+    pub damaged: Option<flectar_mail_core::db::StoreKind>,
+}
+
 /// Thin native host adapter over the existing offline-first mail core.
 /// Authentication, synchronization, persistence, folder discovery, draft
 /// saving, and sending remain owned by flectar-mail-core rather than being
@@ -724,10 +733,13 @@ impl CoreMailSource {
         paths: Paths,
         credentials: flectar_mail_core::accounts::credentials::CredentialStoreHandle,
         oauth_redirects: flectar_mail_core::oauth::redirect::OAuthRedirectBrokerHandle,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, StartFailure> {
         let core = Core::start_mail_ui_with_platform(paths, credentials, oauth_redirects)
             .await
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| StartFailure {
+                damaged: error.damaged_store(),
+                message: error.to_string(),
+            })?;
         // A list whose saved order can't be read is newest first, as before
         // it was turned around.
         let oldest_first =
