@@ -755,10 +755,11 @@ macOS asks you to confirm the change.
 ## Calendar, contacts, and files
 
 Mail, calendars, and contacts sit side by side, synced over Google, Microsoft,
-CalDAV, and CardDAV. Mailbox and calendar data are stored locally, so synced
-data stays useful without a connection. Saving an event on a Google, Microsoft
-or CalDAV calendar changes only what you edited, so its time zone, its guests'
-details, its alarms and what other calendar apps keep in it stay as they were.
+CalDAV, CardDAV, and JMAP. Mailbox and calendar data are stored locally, so
+synced data stays useful without a connection. Saving an event on a Google,
+Microsoft or CalDAV calendar changes only what you edited, so its time zone,
+its guests' details, its alarms and what other calendar apps keep in it stay
+as they were.
 Besides the events you make here, you can edit the appointments in CalDAV and
 Google calendars you may write to, and the meetings you organize in your own
 CalDAV calendars. Invitations from others, events in a calendar you can only
@@ -821,12 +822,20 @@ preview, forward and show in the Files view like any other. A larger one says
 **Open to see the files inside** until you open it, and one with no files
 inside, such as one that only carries formatting, stays a file.
 
-[Contacts and CardDAV](carddav-contacts.md) describes how contacts are stored
-and synced. To sync an account's contacts with a CardDAV server, open its card
-in Settings → Accounts and choose **Connect** under Contacts. A Gmail account
-that signs in with Google can sync its Google Contacts instead. Choose
+[Contacts, CardDAV and JMAP](carddav-contacts.md) describes how contacts are
+stored and synced. To sync an account's contacts with a CardDAV server, open its
+card in Settings → Accounts and choose **Connect** under Contacts. A Gmail
+account that signs in with Google can sync its Google Contacts instead. Choose
 **Connect Google Contacts** there and allow contacts access when Google asks in
 the browser.
+
+A JMAP account whose server offers contacts syncs them with nothing to set up,
+and the **Contacts** switch on its card turns that off on this device.
+**Address books** next to it lists the account's address books on the server.
+Choose which ones sync, make one the default for new contacts, or create,
+rename and delete them. An account that already syncs its contacts over CardDAV
+keeps doing so until you choose **Switch to JMAP** there, which moves them
+without making copies.
 
 To bring contacts from another address book, a phone or Google Contacts,
 export them there as a vCard file and choose **Import contacts…** in the menu
@@ -1487,10 +1496,42 @@ out when any folder or label it's in is hidden from agents, even if it's also
 in one they can read, such as Gmail's All Mail. Encrypted messages are
 withheld, and passwords, sign-in tokens and keys never reach an agent.
 
+With Save attachments on, an agent can save an attachment of a message it can
+read as a new file on your computer, for example to file invoices. It gives the
+path, and Flectar Mail never replaces a file there, also when another program
+adds one at the same time. It doesn't save in hidden folders, in the folders
+where apps keep their settings, in the folders where the system finds programs
+(the folders on PATH and the autostart folders), or in its own. The new file
+never gets permission to run as a program. Its name follows the rules of the
+files you save: characters that change the direction of text are taken out,
+and on Windows a shell file such as a `.lnk` or a `.url` gets `.download`
+added. The attachments of drafts and
+encrypted messages are withheld. A saved file comes from the sender, so examine
+it before you open it. The Flatpak can save only in folders that you share with
+it, and its error tells the agent how you share a folder.
+
 With Write drafts on, agents can also save plain-text drafts, new messages or
 replies, in Drafts for you to check and send yourself. An agent can change its
 own draft until you edit it or move it to Trash or Spam, and never anyone
 else's.
+
+With Attach files on too, an agent can attach files from your computer to its
+own draft. It's off until you turn it on, and an agent can remove its files
+from its draft without it. A draft can hold 32 files, and 25 MB in all. The
+agent gives the absolute path of a file, on Windows a path on a drive such as
+C:\, and Flectar Mail copies the file into the draft at once. Later changes
+to the file don't change the draft. When you open the draft, you see its
+attachments. Examine them before you send the draft. Gmail and JMAP accounts
+keep drafts on the mail server too. Thus an agent's draft goes to the server
+with its attachments when the agent saves it, unless the account signs or
+encrypts its mail with OpenPGP.
+
+Agents can't attach a link, a folder or a device, hidden files and the files
+in hidden folders, files in the folders where apps keep their settings, the
+files of /proc, /sys and /dev, or the files of Flectar Mail itself. A link to a
+folder doesn't open these places to them. The Flatpak sees only the folders
+that you share with it, and when an agent names a file it can't see, the error
+tells how to share the folder.
 
 Three more switches let agents mark messages read or flagged, move them to the
 archive, to Trash or to another folder, and add or take off your labels. They

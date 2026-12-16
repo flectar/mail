@@ -21,12 +21,14 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # The same as quality.yml's, since they go into the cache key below.
+  # The same as quality.yml's test job, since they go into the cache key below.
   CARGO_TERM_COLOR: always
   CARGO_BUILD_JOBS: "1"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
 
 jobs:
-  # quality.yml's main job has this id too, and the cache key includes it, so
+  # quality.yml's test job has this id too, and the cache key includes it, so
   # this restores the cache main saves for that job.
   quality:
     name: Translations
@@ -71,8 +73,12 @@ jobs:
         run: |
           cargo install slint-tr-extractor --version 1.19.0 --locked
           bash scripts/check-translations.sh
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-nextest@0.9.152
+          fallback: none
       # A long translation can overflow its box (tests/text_fit.rs), and other
       # tests read the catalogs too. The end-to-end sync tests skip without
       # the sync server, and the catalogs don't reach them.
       - name: Run the default test suite
-        run: cargo test --workspace --all-targets --locked
+        run: cargo nextest run --workspace --all-targets --locked --no-fail-fast

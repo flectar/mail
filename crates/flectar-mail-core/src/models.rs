@@ -1714,6 +1714,76 @@ pub struct CardDavConnection {
     pub last_error: Option<String>,
 }
 
+/// The contacts a JMAP account's server offers (RFC 9610), as this device
+/// syncs them.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct JmapContacts {
+    pub account_id: i64,
+    /// Whether they sync on this device.
+    pub enabled: bool,
+    /// Why their last sync failed.
+    pub last_error: Option<String>,
+}
+
+/// The address books of a JMAP account's contacts as its server has them
+/// (RFC 9610 section 2), for the user to manage.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct JmapAddressBooks {
+    /// Whether the user may create address books there.
+    pub may_create: bool,
+    /// Whether the server has a default address book, which the user can
+    /// choose. One that predates `isDefault` lists none.
+    pub has_default: bool,
+    /// By their `sortOrder`, then by name.
+    pub books: Vec<JmapAddressBook>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct JmapAddressBook {
+    /// The server's id of it.
+    pub id: String,
+    pub name: String,
+    /// Where new contacts go.
+    pub is_default: bool,
+    /// Its contacts show on this device. Those only in address books the
+    /// user doesn't subscribe to stay on the server.
+    pub is_subscribed: bool,
+    /// The user may add, change and remove its contacts.
+    pub may_write: bool,
+    /// The user may delete it.
+    pub may_delete: bool,
+    /// Others have access to it (RFC 9670).
+    pub shared: bool,
+}
+
+/// A change to a JMAP account's address books on its server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AddressBookChange {
+    Create {
+        name: String,
+    },
+    Rename {
+        id: String,
+        name: String,
+    },
+    /// Its contacts show on this device, or stay on the server.
+    Subscribe {
+        id: String,
+        subscribed: bool,
+    },
+    /// New contacts go to it.
+    MakeDefault {
+        id: String,
+    },
+    /// Deletes it, with its contacts that are in no other address book.
+    Delete {
+        id: String,
+    },
+}
+
 /// Why a contacts file can't be imported at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -4274,6 +4344,11 @@ pub struct AgentAccess {
     pub shown_folders: Vec<i64>,
     /// Write drafts for the user to review and send. Agents never send them.
     pub can_write_drafts: bool,
+    /// Attach files from the user's computer to the drafts that agents
+    /// write. Settings saved before this switch existed read it as off.
+    pub can_attach_files: bool,
+    /// Save the attachments of messages as new files on this computer.
+    pub can_save_attachments: bool,
     /// Mark messages read or unread, flagged or not.
     pub can_mark: bool,
     /// Move messages between folders, to the archive or to the trash.
@@ -5280,5 +5355,21 @@ mod tests {
             serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
         assert_eq!(saved.start_minimized, Some(false));
         assert!(!saved.starts_minimized());
+    }
+
+    /// Settings saved before agents could save attachments keep them off.
+    #[test]
+    fn saving_attachments_is_off_until_the_user_turns_it_on() {
+        assert!(!AgentAccess::default().can_save_attachments);
+        let saved: AgentAccess =
+            serde_json::from_str(r#"{"enabled":true,"canWriteDrafts":true}"#).unwrap();
+        assert!(saved.enabled && saved.can_write_drafts);
+        assert!(!saved.can_save_attachments);
+        let on = AgentAccess {
+            can_save_attachments: true,
+            ..AgentAccess::default()
+        };
+        let text = serde_json::to_string(&on).unwrap();
+        assert!(text.contains(r#""canSaveAttachments":true"#), "{text}");
     }
 }

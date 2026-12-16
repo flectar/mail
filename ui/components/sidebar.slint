@@ -712,6 +712,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                             : entry.mailbox.role == MailboxRole.drafts ? MailIconPalette.drafts
                             : entry.mailbox.has_custom_color ? entry.mailbox.color
                             : MailIconPalette.folders;
+                        refused: entry.mailbox.refused;
                         mark-all-read(scope, name) => { root.request-mark-all-read(scope, name); }
                         opens-on-drag: true;
                         clicked(scope) => {
