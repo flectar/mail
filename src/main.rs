@@ -4956,7 +4956,20 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let contact_state_for_core_updates = Rc::clone(&contact_state);
     let device_sync_for_core_updates = Rc::clone(&device_sync);
     let ui_task_tx_for_device_sync = ui_task_tx.clone();
-    let store_damage = store_damage::StoreDamageNotice::new(&app, &platform.paths);
+    let repair_state = Rc::clone(&state);
+    let repair_runtime = runtime.clone();
+    let store_damage = store_damage::StoreDamageNotice::new(&app, &platform.paths, move |store| {
+        let core = repair_state.borrow().core.as_ref()?.file_core();
+        let (ended_tx, ended) = tokio::sync::oneshot::channel();
+        let repairing = Arc::clone(&core);
+        repair_runtime.spawn(async move {
+            let _ = ended_tx.send(repairing.repair_store(store).await);
+        });
+        Some(store_damage::Repair {
+            ended,
+            progress: Box::new(move || core.repair_progress(store)),
+        })
+    });
     app.on_drain_core_updates(move || {
         let pending = {
             let mut pending = pending_core_updates_for_ui
@@ -5482,6 +5495,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let startup_paths_for_ui = platform.paths.clone();
     let startup_metrics_for_ui = startup_metrics.clone();
     let startup_benchmark_disable_background = benchmark_disable_background;
+    // A repair of the mail database before the launch could not read the
+    // text of attachment files, and the core that starts takes it again.
+    let attachment_text_lost = Rc::new(Cell::new(false));
+    let startup_attachment_text_lost = Rc::clone(&attachment_text_lost);
     app.on_drain_startup_updates(move || {
         while let Ok(update) = startup_rx.borrow_mut().try_recv() {
             let Some(app) = startup_app.upgrade() else {
@@ -5520,6 +5537,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                             let damaged =
                                 failure.damaged == Some(flectar_mail_core::db::StoreKind::Mail);
                             app.set_startup_damaged(damaged);
+                            app.set_startup_repair("".into());
                             app.set_startup_error(if damaged {
                                 store_damage::launch_message()
                             } else {
@@ -5559,6 +5577,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     let allow_remote_images = remote_images_enabled
                         && cfg!(feature = "remote-content")
                         && !startup_benchmark_disable_background;
+                    if startup_attachment_text_lost.take() {
+                        let core = core.file_core();
+                        startup_runtime
+                            .spawn(async move { core.take_attachment_text_again().await });
+                    }
                     {
                         let mut state = startup_state.borrow_mut();
                         state.core = Some(core.clone());
@@ -5969,6 +5992,61 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             retry_oauth_redirects.clone(),
             retry_tx.clone(),
             retry_metrics.clone(),
+        );
+    });
+    // The launch failure screen repairs the damaged mail database (#948).
+    // No core has it open, and a repair that went well starts the launch
+    // again.
+    let repair_app = app.as_weak();
+    let repair_runtime = runtime.clone();
+    let repair_paths = platform.paths.clone();
+    let repair_looks = Rc::new(Timer::default());
+    app.on_repair_startup(move || {
+        let Some(app) = repair_app.upgrade() else {
+            return;
+        };
+        if app.get_startup_repair() == "repairing" {
+            return;
+        }
+        app.set_startup_repair_progress(0.0);
+        app.set_startup_repair("repairing".into());
+        let (ended_tx, ended) = tokio::sync::oneshot::channel();
+        let paths = repair_paths.clone();
+        let progress = flectar_mail_core::db::repair::Progress::default();
+        let watched = progress.clone();
+        repair_runtime.spawn_blocking(move || {
+            let _ = ended_tx.send(flectar_mail_core::repair_mail_store(&paths, &progress));
+        });
+        let (progress_app, ended_app) = (repair_app.clone(), repair_app.clone());
+        let text_lost = Rc::clone(&attachment_text_lost);
+        store_damage::watch_repair(
+            &repair_looks,
+            store_damage::REPAIR_LOOK,
+            store_damage::Repair {
+                ended,
+                progress: Box::new(move || watched.so_far()),
+            },
+            move |so_far| {
+                if let Some(app) = progress_app.upgrade() {
+                    app.set_startup_repair_progress(so_far);
+                }
+            },
+            move |outcome| {
+                let Some(app) = ended_app.upgrade() else {
+                    return;
+                };
+                let (how, lines) = store_damage::repair_outcome(&outcome);
+                if let Ok(flectar_mail_core::db::repair::Rebuild::Whole(rebuilt)) = &outcome {
+                    text_lost.set(rebuilt.attachment_text_lost);
+                    app.set_startup_repair("".into());
+                    app.invoke_retry_startup();
+                } else {
+                    app.set_diagnostics_text(
+                        format!("{}{lines}", app.get_diagnostics_text()).into(),
+                    );
+                    app.set_startup_repair(how.into());
+                }
+            },
         );
     });
     spawn_startup_load(
