@@ -42,6 +42,8 @@ pub fn trust_server() {
 pub struct Draft {
     /// The id of its message, which each save replaces with a new one.
     message: String,
+    /// The id of its thread.
+    thread: String,
     pub mime: String,
     pub labels: BTreeSet<String>,
 }
@@ -53,10 +55,11 @@ impl Draft {
 }
 
 /// The drafts on Gmail, and the messages sent from them, by id, which is also
-/// the id of their thread; the drafts that changed, in order; the changes the
-/// account asked for; each request, as its method and target; a draft that
-/// another app discards right after the account next reads it; and how many
-/// changes a page of the history holds, when not all of them.
+/// the id of their thread, with the replies that came in; the drafts that
+/// changed, in order; the changes the account asked for; each request, as its
+/// method and target; a draft that another app discards right after the
+/// account next reads it; and how many changes a page of the history holds,
+/// when not all of them.
 #[derive(Default)]
 pub struct Gmail {
     pub drafts: BTreeMap<String, Draft>,
@@ -80,10 +83,24 @@ impl Gmail {
         self.history.push(id.to_owned());
         let draft = Draft {
             message: format!("{id}-{}", self.history.len()),
+            thread: id.to_owned(),
             mime: mime.to_owned(),
             labels,
         };
         self.drafts.insert(id.to_owned(), draft);
+    }
+
+    /// Reply `id` comes into the Inbox, in the thread of draft `thread`.
+    #[allow(dead_code)] // Not every test that uses this module gets one.
+    pub fn receive(&mut self, id: &str, thread: &str, mime: &str) {
+        self.history.push(id.to_owned());
+        let reply = Draft {
+            message: format!("{id}-received"),
+            thread: thread.to_owned(),
+            mime: mime.to_owned(),
+            labels: BTreeSet::from(["INBOX".to_owned(), "UNREAD".to_owned()]),
+        };
+        self.drafts.insert(id.to_owned(), reply);
     }
 
     /// The id for a new draft: its subject, numbered when a draft has that.
@@ -125,7 +142,7 @@ impl Gmail {
             })
         };
         json!({
-            "id": draft.message, "threadId": id, "labelIds": draft.labels,
+            "id": draft.message, "threadId": draft.thread, "labelIds": draft.labels,
             "internalDate": now_ms().to_string(),
             "payload": payload,
         })
@@ -214,7 +231,7 @@ impl Gmail {
                 });
                 json!({
                     "messages": found
-                        .map(|(id, draft)| json!({"id": draft.message, "threadId": id}))
+                        .map(|(_, draft)| json!({"id": draft.message, "threadId": draft.thread}))
                         .collect::<Vec<_>>()
                 })
             }
@@ -227,7 +244,14 @@ impl Gmail {
                     None => return missing,
                 }
             }
-            ("GET", ["threads", id]) => json!({"id": id, "messages": [self.message(id, full)]}),
+            ("GET", ["threads", thread]) => {
+                let messages = self
+                    .drafts
+                    .iter()
+                    .filter(|(_, draft)| draft.thread == *thread);
+                let messages = messages.map(|(id, _)| self.message(id, full));
+                json!({"id": thread, "messages": messages.collect::<Vec<_>>()})
+            }
             ("GET", ["drafts"]) => json!({
                 "drafts": self.listed(query, true)
                     .map(|(id, draft)| json!({"id": id, "message": {"id": draft.message}}))
@@ -288,7 +312,11 @@ impl Gmail {
                 let changed = self.history[from..]
                     .iter()
                     .take(page)
-                    .map(|id| json!({"messages": [{"id": id, "threadId": id}]}))
+                    .map(|id| {
+                        let draft = self.drafts.get(id);
+                        let thread = draft.map_or(id, |draft| &draft.thread);
+                        json!({"messages": [{"id": id, "threadId": thread}]})
+                    })
                     .collect::<Vec<_>>();
                 let mut answer = json!({"historyId": self.history_id()});
                 if changed.len() == page {
