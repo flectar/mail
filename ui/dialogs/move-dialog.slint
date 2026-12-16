@@ -5,6 +5,7 @@ import { MailboxWords } from "../mailbox-words.slint";
 import { MailboxRole } from "../models.slint";
 import { LineEdit, ToolbarIconButton } from "../components/controls.slint";
 import { FolderDialog } from "folder-dialog.slint";
+import { DialogBack } from "../dialog-back.slint";
 
 // One destination in the Move to picker, or a heading above a group of them.
 export struct MoveTargetRow {
@@ -151,6 +152,22 @@ export component MoveDialog inherits Rectangle {
         root.opened-rows = root.rows.length;
         root.reset();
         search-field.focus();
+    }
+
+    function stop-naming() {
+        root.naming = false;
+        MovePickerUi.folder-error = "";
+        search-field.focus();
+    }
+    // Android's back and a mouse's back button close the picker as Escape
+    // does, and the new folder's name before it.
+    private property <int> back-presses: DialogBack.presses;
+    changed back-presses => {
+        if !root.naming {
+            MovePickerUi.open = false;
+        } else if !MovePickerUi.creating {
+            root.stop-naming();
+        }
     }
 
     // A click outside the card closes the picker.
@@ -380,11 +397,7 @@ export component MoveDialog inherits Rectangle {
         ui-border-color: AppTheme.border;
         title-color: AppTheme.title;
         muted-color: AppTheme.muted;
-        cancel => {
-            root.naming = false;
-            MovePickerUi.folder-error = "";
-            search-field.focus();
-        }
+        cancel => { root.stop-naming(); }
         submit(name) => { MovePickerUi.create-folder(name); }
     }
 }

@@ -46,6 +46,9 @@ export { InvitationSettings } from "invitation-settings.slint";
 export { LinkTracking } from "link-tracking.slint";
 export { LinkWarning } from "link-warning.slint";
 import { LinkWarning } from "link-warning.slint";
+export { StoreDamage } from "store-damage.slint";
+import { StoreDamage } from "store-damage.slint";
+import { DialogBack } from "dialog-back.slint";
 export { EventReminderChoice, EventReminders } from "event-reminders.slint";
 import { AppIcon, AppIconVariant } from "app-icon.slint";
 import { AgentAccess } from "agent-access.slint";
@@ -86,6 +89,7 @@ import { NoticeToast } from "components/notice-toast.slint";
 import { Notice } from "notice.slint";
 import { UnsubscribeDialog } from "dialogs/unsubscribe-dialog.slint";
 import { LinkWarningDialog } from "dialogs/link-warning-dialog.slint";
+import { StoreDamageDialog } from "dialogs/store-damage-dialog.slint";
 import { Unsubscribe } from "unsubscribe.slint";
 import { BlockSenderDialog } from "dialogs/block-sender-dialog.slint";
 import { ContactImportDialog } from "dialogs/contact-import-dialog.slint";
@@ -119,6 +123,7 @@ import { LocalMailUi } from "local-mail.slint";
 import { JoinDeviceDialog, SyncUi } from "device-sync.slint";
 export { AccountImport, ImportAccountRow, ImportFailureRow, ImportFindingRow, ImportMailRow, ImportProfileRow } from "dialogs/import-dialog.slint";
 export { AutoReplies } from "auto-replies.slint";
+export { FolderRefusals } from "folder-refusals.slint";
 import { AutoReplies } from "auto-replies.slint";
 export { ExchangeSetup } from "exchange-setup.slint";
 import { ExchangeSetup } from "exchange-setup.slint";
@@ -419,6 +424,7 @@ export global I18n {
         if (key == "Listed messages") { return @tr("Listed messages"); }
         if (key == "Searched messages") { return @tr("Searched messages"); }
         if (key == "Read a message") { return @tr("Read a message"); }
+        if (key == "Saved an attachment") { return @tr("Saved an attachment"); }
         if (key == "Read a conversation") { return @tr("Read a conversation"); }
         if (key == "Searched contacts") { return @tr("Searched contacts"); }
         if (key == "Listed calendar events") { return @tr("Listed calendar events"); }
@@ -807,6 +813,7 @@ export global I18n {
         if (key == "Message refresh failed: {}") { return @tr("Message refresh failed: {}", argument); }
         if (key == "Message load failed: {}") { return @tr("Message load failed: {}", argument); }
         if (key == "Your local mailbox could not be opened. No account operation was started. Retry, or copy the diagnostics for support.") { return @tr("Your local mailbox could not be opened. No account operation was started. Retry, or copy the diagnostics for support."); }
+        if (key == "The mail database on this device is damaged. Mail on your mail servers is not affected. Copy the diagnostics for support.") { return @tr("The mail database on this device is damaged. Mail on your mail servers is not affected. Copy the diagnostics for support."); }
         if (key == "Local storage startup failed.") { return @tr("Local storage startup failed."); }
         if (key == "Loading local data…") { return @tr("Loading local data…"); }
         if (key == "Local data ready.") { return @tr("Local data ready."); }
@@ -1486,6 +1493,8 @@ export component AppWindow inherits Window {
     callback suspend-rendering(bool);
     in property <bool> startup_ready: false;
     in property <bool> startup_failed: false;
+    // A damaged database stopped the launch, which no retry opens (#869).
+    in property <bool> startup_damaged: false;
     in property <LocalizedMessage> startup-message;
     property <string> startup_error: I18n.ui-message(root.startup-message.key, root.startup-message.argument, root.startup-message.second_argument, root.startup-message.third_argument);
     in property <string> startup_diagnostic_id: "";
@@ -1933,12 +1942,8 @@ export component AppWindow inherits Window {
     private property <length> content-y: root.safe-area-insets.top + (root.top-bar ? WindowChrome.band-height : 0px);
     private property <length> content-width: root.width - root.safe-area-insets.left - root.safe-area-insets.right;
     private property <length> content-height: root.height - root.content-y - root.safe-area-insets.bottom;
-    // Dialogs dim the whole window. A dialog's own scrim covers the part of
-    // the window it opens over, and the backdrop dims the rest, the top bar,
-    // the tabs and the rail included. The dialogs placed here cover the
-    // content area; on phones the composer, the event editor and the
-    // attachment preview are full pages instead.
-    private property <bool> window-dialog-open: Unsubscribe.stage != ""
+    // The questions, pickers and forms placed over the content area.
+    private property <bool> question-open: Unsubscribe.stage != ""
         || BlockSender.stage != ""
         || ContactImport.stage != ""
         || root.trash-delete-open
@@ -1952,7 +1957,20 @@ export component AppWindow inherits Window {
         || WhenUi.open
         || SavedSearchUi.stage != ""
         || root.folder-dialog-open
-        || root.welcome-join-shown
+        || root.welcome-join-shown;
+    // The app opens the damaged database dialog by itself, so it waits for
+    // the launch and for a dialog the user is in, a view's own included, and
+    // shows as that one closes. A message or an event being written does not
+    // hold it back: it may be the one that can't be saved.
+    private property <bool> store-damage-shown: StoreDamage.open && root.startup_ready
+        && !root.question-open && !LinkWarning.open && !root.view-dialog.open;
+    // Dialogs dim the whole window. A dialog's own scrim covers the part of
+    // the window it opens over, and the backdrop dims the rest, the top bar,
+    // the tabs and the rail included. The dialogs placed here cover the
+    // content area; on phones the composer, the event editor and the
+    // attachment preview are full pages instead.
+    private property <bool> window-dialog-open: root.question-open
+        || root.store-damage-shown
         || (!root.compact-layout && (ComposerUi.modal || root.calendar-editor-shown || MailAttachments.open));
     // The views report where their own dialogs open. Only the view on screen
     // counts, since a view that goes away can't take its report back.
@@ -2135,6 +2153,9 @@ export component AppWindow inherits Window {
     // close button does first on a desktop: it closes what covers the window,
     // never Settings, the open message or a Files folder.
     pure function back-step(navigating: bool) -> string {
+        // The damaged database dialog lies over whatever it shows on. The
+        // window's close button leaves it for the next time the window shows.
+        if navigating && root.store-damage-shown { return "store-damage"; }
         // The import dialog covers everything; accounts being written cannot
         // be abandoned, so back waits for that step to finish.
         if AccountImport.open { return "import"; }
@@ -2151,6 +2172,9 @@ export component AppWindow inherits Window {
         if root.trash-delete-open { return "trash-delete"; }
         if root.send-trash-open { return "send-trash"; }
         if root.welcome-join-shown { return "welcome-join"; }
+        // A question or a picker over the content closes as Escape closes
+        // it, and keeps back from what lies beneath it.
+        if root.question-open || LinkWarning.open { return "question"; }
         // Sign-in settings over the welcome screen. Settings shows a copy of
         // its own.
         if !root.has-mail && root.oauth_setup_open { return "oauth-setup"; }
@@ -2172,7 +2196,9 @@ export component AppWindow inherits Window {
 
     // Takes the step `back-step` chose; false when there was none.
     function take-back-step(step: string) -> bool {
-        if step == "import" {
+        if step == "store-damage" {
+            StoreDamage.back-presses += 1;
+        } else if step == "import" {
             if AccountImport.stage != "importing" { AccountImport.close(); }
         } else if step == "attachments" {
             MailAttachments.command("close", "");
@@ -2199,6 +2225,8 @@ export component AppWindow inherits Window {
             root.send_trash_cancelled();
         } else if step == "welcome-join" {
             root.close-welcome-join();
+        } else if step == "question" {
+            DialogBack.presses += 1;
         } else if step == "oauth-setup" {
             // As Escape in the dialog, which waits while the keys save.
             if !root.oauth_settings_saving { root.oauth_setup_open = false; }
@@ -3249,6 +3277,14 @@ export component AppWindow inherits Window {
         z: 16000;
     }
 
+    if root.store-damage-shown : StoreDamageDialog {
+        x: root.content-x;
+        y: root.content-y;
+        width: root.content-width;
+        height: root.content-height;
+        z: 16000;
+    }
+
     if BlockSender.stage != "" : BlockSenderDialog {
         x: root.content-x;
         y: root.content-y;
@@ -3647,6 +3683,9 @@ export component AppWindow inherits Window {
             width: 460px.min(parent.width - 32px);
             height: 330px.min(parent.height - 32px);
             private property <bool> cramped: parent.height < 420px;
+            // Copy diagnostics says that it copied: no notice shows over
+            // this screen.
+            private property <bool> copied;
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             border-radius: LayoutMetrics.corner-base * 1.2;
@@ -3682,27 +3721,32 @@ export component AppWindow inherits Window {
                 Button {
                     height: root.compact-layout ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                     text: @tr("Retry");
-                    primary: true;
+                    primary: !root.startup_damaged;
                     clicked => {
+                        // A launch that fails again has diagnostics of its
+                        // own, and they are not copied yet.
+                        startup-card.copied = false;
                         root.retry-startup();
                     }
                 }
                 Button {
                     height: root.compact-layout ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
-                    text: @tr("Copy diagnostics");
+                    text: startup-card.copied ? @tr("Copied") : @tr("Copy diagnostics");
+                    primary: root.startup_damaged;
                     clicked => {
                         diagnostic-copy.text = root.diagnostics_text;
                         diagnostic-copy.select-all();
                         diagnostic-copy.copy();
+                        startup-card.copied = true;
                     }
                 }
             }
 
             // Slint's native text input is the cross-platform clipboard bridge.
             diagnostic-copy := TextInput {
-                width: 1px;
-                height: 1px;
-                opacity: 0;
+                x: -10000px; y: -10000px; width: 1px; height: 1px;
+                visible: false; enabled: false; read-only: true;
+                accessible-role: none;
             }
         }
     }

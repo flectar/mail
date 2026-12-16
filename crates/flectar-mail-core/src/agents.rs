@@ -8,12 +8,13 @@ use crate::db::repo;
 use crate::db::repo::agent_activity::{NewAgentActivity, Undo};
 use crate::error::Result;
 use crate::models::{
-    ActionKind, ActionParams, ActionTarget, Address, AgentAccess, AgentActivity, FolderInfo,
-    MailProtocol, MessageCursor, MessageDetail, MessagePage, MessageSearchCursor,
+    ActionKind, ActionParams, ActionTarget, Address, AgentAccess, AgentActivity, AttachmentMeta,
+    FolderInfo, MailProtocol, MessageCursor, MessageDetail, MessagePage, MessageSearchCursor,
     MessageSearchPage, PerformActionArgs, SaveDraftArgs, now_ms, roles,
 };
 use crate::search::{Filter, ParsedQuery};
 use std::collections::{BTreeMap, HashSet};
+use std::path::Path;
 
 impl Core {
     /// Messages matching `query` in any of `folder_ids`, newest first, that
@@ -74,22 +75,78 @@ impl Core {
 
     /// A message as sync stored it, without the pictures `get_body` puts in
     /// its HTML. A body that isn't downloaded yet starts downloading.
+    ///
+    /// A draft with files from the composer or an agent lists these files in
+    /// place of its synced attachments. Their `id` is the `id` of a
+    /// `draft_attachments` row, thus `get_attachment` does not accept it.
     pub async fn stored_message(&self, message_id: i64) -> Result<MessageDetail> {
-        let message = self
+        let mut message = self
             .db
             .read(move |conn| repo::messages::detail(conn, message_id))
             .await?;
         if message.body_state == "none" {
             self.request_body(message.account_id, message_id).await;
         }
+        self.show_staged_attachments(std::slice::from_mut(&mut message))
+            .await?;
         Ok(message)
     }
 
-    /// A conversation's messages as sync stored them, oldest first.
+    /// A conversation's messages as sync stored them, oldest first. Its
+    /// drafts list their files as `stored_message` tells.
     pub async fn stored_thread_messages(&self, thread_id: i64) -> Result<Vec<MessageDetail>> {
-        self.db
+        let mut messages = self
+            .db
             .read(move |conn| repo::messages::list_for_thread(conn, thread_id))
-            .await
+            .await?;
+        self.show_staged_attachments(&mut messages).await?;
+        Ok(messages)
+    }
+
+    /// Give each draft the files that the composer or an agent attached to
+    /// it, as the composer shows them. These files replace the attachments
+    /// that sync stored for the draft, as in `get_draft`. The paths of the
+    /// files stay out: an agent gets the name, the type and the size.
+    async fn show_staged_attachments(&self, messages: &mut [MessageDetail]) -> Result<()> {
+        for message in messages.iter_mut().filter(|message| message.is_draft) {
+            let draft_id = message.id;
+            let staged = self
+                .db
+                .read(move |conn| repo::messages::staged_attachments(conn, draft_id))
+                .await?;
+            if staged.is_empty() {
+                // The synced files without a name get the names that
+                // `get_draft` gives them. Thus the draft tools find them.
+                for file in message.attachments.iter_mut() {
+                    if !file.is_inline && file.filename.as_deref().is_none_or(str::is_empty) {
+                        file.filename = Some(crate::mime::unnamed_attachment_name(file.id));
+                    }
+                }
+                continue;
+            }
+            message
+                .attachments
+                .retain(|attachment| attachment.is_inline);
+            for file in staged {
+                let size = tokio::fs::metadata(&file.file_path)
+                    .await
+                    .ok()
+                    .map(|metadata| i64::try_from(metadata.len()).unwrap_or(i64::MAX));
+                message.attachments.push(AttachmentMeta {
+                    id: file.id,
+                    mime_type: Some(
+                        file.mime_type
+                            .unwrap_or_else(|| crate::queue::mime_guess_from_name(&file.filename)),
+                    ),
+                    filename: Some(crate::mime::shown_attachment_name(&file.filename)),
+                    size,
+                    is_inline: false,
+                    in_body: false,
+                    holds_files: false,
+                });
+            }
+        }
+        Ok(())
     }
 
     /// Contacts matching `query` that `account_ids` know, or every account
@@ -147,6 +204,36 @@ impl Core {
         self.db
             .read(move |conn| repo::agent_drafts::unchanged(conn, draft_id))
             .await
+    }
+
+    /// Tells if `path` is in a folder where Flectar Mail keeps mail, keys
+    /// and settings. Agents cannot attach those files, and cannot save files
+    /// there. A path can name these folders as the app names them, with their
+    /// links resolved, or through another mount of the same folder, as the
+    /// Flatpak's `/var/data` is.
+    pub async fn keeps_file(&self, path: &Path) -> bool {
+        let folders = [self.paths.data_dir.clone(), self.paths.cache_dir.clone()];
+        for folder in &folders {
+            if path.starts_with(folder) {
+                return true;
+            }
+            if let Ok(folder) = tokio::fs::canonicalize(folder).await
+                && path.starts_with(folder)
+            {
+                return true;
+            }
+        }
+        let path = path.to_owned();
+        tokio::task::spawn_blocking(move || is_in_one_of(&folders, &path))
+            .await
+            .unwrap_or(true)
+    }
+
+    /// The folder for the copies of the files that agents attach. A copy
+    /// stays there until its draft keeps a copy of its own. If the app stops
+    /// before that, the app removes the copy when it starts again.
+    pub fn agent_file_copies_dir(&self) -> std::path::PathBuf {
+        self.paths.temp_dir()
     }
 
     /// Changes what agents may do, read and written on the writer thread so
@@ -368,12 +455,35 @@ pub fn is_end_to_end_encrypted(message: &MessageDetail) -> bool {
         })
 }
 
+/// Tells if `path`, or a folder above it, is one of `folders`. The check asks
+/// the system which folder each path leads to, so it doesn't depend on how
+/// the path spells it. A bind mount shows a folder at a second path, and the
+/// Flatpak shows the app's own folders at `/var/data` and `/var/cache` too.
+fn is_in_one_of(folders: &[std::path::PathBuf], path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let kept = folders
+            .iter()
+            .filter_map(|folder| std::fs::metadata(folder).ok())
+            .map(|folder| (folder.dev(), folder.ino()))
+            .collect::<Vec<_>>();
+        path.ancestors()
+            .filter_map(|folder| std::fs::metadata(folder).ok())
+            .any(|folder| kept.contains(&(folder.dev(), folder.ino())))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (folders, path);
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::db::testutil;
     use crate::error::CoreError;
-    use crate::models::AttachmentMeta;
 
     fn attachment(filename: &str, mime_type: &str) -> AttachmentMeta {
         AttachmentMeta {
@@ -803,6 +913,135 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn agents_read_the_files_attached_to_a_draft() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(crate::config::Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        core.db
+            .write(|conn| {
+                testutil::seed_account(conn);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let notes = temp.path().join("notes.txt");
+        std::fs::write(&notes, "Bring the plans.").unwrap();
+        let draft = SaveDraftArgs {
+            draft_id: None,
+            account_id: 1,
+            from: None,
+            to: Vec::new(),
+            cc: Vec::new(),
+            bcc: Vec::new(),
+            subject: "Plans".into(),
+            body_text: "Hi".into(),
+            body_html: None,
+            mode: "new".into(),
+            in_reply_to_message_id: None,
+            in_reply_to_header: None,
+            attachments: vec![crate::models::DraftAttachmentIn {
+                file_path: notes.to_string_lossy().into_owned(),
+                filename: "notes.txt".into(),
+                mime_type: None,
+            }],
+            request_read_receipt: false,
+            importance: Default::default(),
+        };
+        let id = core
+            .save_agent_draft(draft.clone(), "Test agent".into())
+            .await
+            .unwrap();
+        let plain = core
+            .save_agent_draft(
+                SaveDraftArgs {
+                    attachments: Vec::new(),
+                    ..draft
+                },
+                "Test agent".into(),
+            )
+            .await
+            .unwrap();
+        // Sync stored parts for both drafts, as for a draft from another
+        // device. The files of the composer replace them, except the inline
+        // image that the text shows. Parts without a name get the names that
+        // `get_draft` gives them.
+        core.db
+            .write(move |conn| {
+                conn.execute(
+                    "INSERT INTO attachments (id, message_id, filename, mime_type, size, is_inline)
+                     VALUES (1, ?1, 'old.pdf', 'application/pdf', 5, 0),
+                            (2, ?1, 'logo.png', 'image/png', 3, 1),
+                            (3, ?2, 'kept.pdf', 'application/pdf', 7, 0),
+                            (4, ?2, NULL, 'application/pdf', 4, 0),
+                            (5, ?2, '\u{202E}', 'application/pdf', 4, 0)",
+                    [id, plain],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        let files = |message: &MessageDetail| {
+            message
+                .attachments
+                .iter()
+                .map(|file| {
+                    (
+                        file.filename.clone().unwrap_or_default(),
+                        file.mime_type.clone().unwrap_or_default(),
+                        file.size,
+                        file.is_inline,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let expected = [
+            ("logo.png".to_owned(), "image/png".to_owned(), Some(3), true),
+            (
+                "notes.txt".to_owned(),
+                "text/plain".to_owned(),
+                Some(16),
+                false,
+            ),
+        ];
+        assert_eq!(files(&core.stored_message(id).await.unwrap()), expected);
+        let synced = |name: &str, size| {
+            (
+                name.to_owned(),
+                "application/pdf".to_owned(),
+                Some(size),
+                false,
+            )
+        };
+        let kept = [
+            synced("kept.pdf", 7),
+            synced("attachment-4", 4),
+            synced("attachment-5", 4),
+        ];
+        assert_eq!(files(&core.stored_message(plain).await.unwrap()), kept);
+
+        let thread_id = core.stored_message(id).await.unwrap().thread_id;
+        let thread = core.stored_thread_messages(thread_id).await.unwrap();
+        let draft = thread.iter().find(|message| message.id == id).unwrap();
+        assert_eq!(files(draft), expected);
+
+        // A staged file that is gone does not stop the read. The draft still
+        // lists it, without a size.
+        let staged = core.get_draft(id).await.unwrap().attachments[0]
+            .file_path
+            .clone();
+        std::fs::remove_file(staged).unwrap();
+        assert_eq!(
+            files(&core.stored_message(id).await.unwrap()),
+            [
+                expected[0].clone(),
+                ("notes.txt".to_owned(), "text/plain".to_owned(), None, false),
+            ]
+        );
+    }
+
+    #[tokio::test]
     async fn the_user_undoes_what_an_agent_changed_from_its_log_entry() {
         use crate::models::AgentOutcome;
 
@@ -944,5 +1183,28 @@ mod tests {
         }
         message.attachments = vec![attachment("signature.asc", "application/pgp-signature")];
         assert!(!is_end_to_end_encrypted(&message));
+    }
+
+    /// The Flatpak also shows the app's data folder at /var/data. The check
+    /// goes by the folder that a path leads to, so that path is the app's too.
+    #[cfg(unix)]
+    #[test]
+    fn the_folders_of_the_app_are_closed_at_any_path() {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("data");
+        let mail = root.path().join("mail");
+        std::fs::create_dir(&data).unwrap();
+        std::fs::create_dir(&mail).unwrap();
+        // A link leads to the folder the way a bind mount does, which a test
+        // can't make without privileges. The check doesn't read the text of
+        // the path.
+        let elsewhere = root.path().join("elsewhere");
+        std::os::unix::fs::symlink(&data, &elsewhere).unwrap();
+        let folders = [data.clone()];
+        assert!(is_in_one_of(&folders, &elsewhere.join("flectar-mail.db")));
+        assert!(is_in_one_of(&folders, &elsewhere.join("attachments/1")));
+        assert!(is_in_one_of(&folders, &data));
+        assert!(!is_in_one_of(&folders, &mail.join("flectar-mail.db")));
+        assert!(!is_in_one_of(&folders, root.path()));
     }
 }

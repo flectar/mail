@@ -49,7 +49,6 @@ pub struct DbConnectionCacheUsage {
 
 struct LazyStore {
     path: PathBuf,
-    kind: StoreKind,
     opened: tokio::sync::OnceCell<Db>,
 }
 
@@ -66,11 +65,112 @@ const MAIL_READER_MMAP_BYTES: i64 = 2_097_152;
 /// milliseconds on a large store, and an idle writer does not look.
 const STATISTICS_LOOK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
 
-#[derive(Clone, Copy)]
-enum StoreKind {
+/// One of the app's stores, each a file of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoreKind {
+    /// Mail, with the accounts and the settings.
     Mail,
     Calendar,
+    /// What the app knows of the files it keeps for offline use and of
+    /// its transfers.
     Files,
+}
+
+impl std::fmt::Display for StoreKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            StoreKind::Mail => "mail",
+            StoreKind::Calendar => "calendar",
+            StoreKind::Files => "files",
+        })
+    }
+}
+
+/// Whether SQLite has called a store's file damaged, and whom to tell. A
+/// store's jobs run through [`Db::call`] on its connection threads, and its
+/// writer looks at the planner's statistics between them. The first statement
+/// of either to run into the damage reports the store, once, whatever a
+/// caller makes of the error (#869).
+struct Damage {
+    kind: StoreKind,
+    state: std::sync::Mutex<DamageState>,
+}
+
+#[derive(Default)]
+struct DamageState {
+    /// SQLite's words the first time it called the file damaged.
+    found: Option<String>,
+    tell: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl Damage {
+    fn new(kind: StoreKind) -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self {
+            kind,
+            state: std::sync::Mutex::default(),
+        })
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, DamageState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// `error` as the store's callers get it. SQLite's word that the file is
+    /// damaged becomes [`CoreError::StoreDamaged`], and the store is told of.
+    fn named(&self, error: CoreError) -> CoreError {
+        match error {
+            CoreError::Db(source) if says_damaged(&source) => {
+                self.found(&source);
+                CoreError::StoreDamaged {
+                    store: self.kind,
+                    source,
+                }
+            }
+            error => error,
+        }
+    }
+
+    fn found(&self, source: &rusqlite::Error) {
+        let words = sqlite_words(source);
+        let tell = {
+            let mut state = self.state();
+            if state.found.is_some() {
+                return;
+            }
+            state.found = Some(words.clone());
+            state.tell.clone()
+        };
+        tracing::error!(store = %self.kind, sqlite = %words, "SQLite reports this store's file as damaged");
+        crate::events::sync_diagnostic("store_damaged", None, &self.kind.to_string());
+        if let Some(tell) = tell {
+            tell();
+        }
+    }
+}
+
+/// SQLite's words for `error` with its extended result code, which tells
+/// where damage showed.
+pub(crate) fn sqlite_words(error: &rusqlite::Error) -> String {
+    match error {
+        rusqlite::Error::SqliteFailure(failure, Some(message)) => {
+            format!("{message} (SQLite result code {})", failure.extended_code)
+        }
+        error => error.to_string(),
+    }
+}
+
+/// Whether this is SQLite's word that a file is damaged: it found the file's
+/// structure broken (`SQLITE_CORRUPT`, with its extended forms) or the file
+/// is no database (`SQLITE_NOTADB`). No retry gets past either.
+fn says_damaged(error: &rusqlite::Error) -> bool {
+    use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
+    matches!(
+        error,
+        rusqlite::Error::SqliteFailure(failure, _)
+            if matches!(failure.code, DatabaseCorrupt | NotADatabase)
+    )
 }
 
 fn configure_query_connection(conn: &Connection, kind: StoreKind) -> Result<()> {
@@ -91,6 +191,7 @@ pub struct Db {
     write_tx: Option<mpsc::Sender<Command>>,
     read_tx: Option<mpsc::Sender<Command>>,
     lazy: Option<std::sync::Arc<LazyStore>>,
+    damage: std::sync::Arc<Damage>,
 }
 
 /// What a connection thread's connection does for its store.
@@ -111,14 +212,22 @@ struct StatisticsKeeper {
     reader: Option<mpsc::Sender<Command>>,
     look_every: std::time::Duration,
     looked: std::time::Instant,
+    /// A look reads each table, for no caller. Damage it runs into is the
+    /// store's all the same.
+    damage: std::sync::Arc<Damage>,
 }
 
 impl StatisticsKeeper {
-    fn new(reader: Option<mpsc::Sender<Command>>, look_every: std::time::Duration) -> Self {
+    fn new(
+        reader: Option<mpsc::Sender<Command>>,
+        look_every: std::time::Duration,
+        damage: std::sync::Arc<Damage>,
+    ) -> Self {
         Self {
             reader,
             look_every,
             looked: std::time::Instant::now(),
+            damage,
         }
     }
 
@@ -138,7 +247,10 @@ impl StatisticsKeeper {
                 }
             }
             Ok(false) => {}
-            Err(error) => tracing::debug!("refreshing the planner's statistics: {error}"),
+            Err(error) => {
+                let error = self.damage.named(error);
+                tracing::debug!("refreshing the planner's statistics: {error}");
+            }
         }
     }
 }
@@ -495,9 +607,9 @@ impl Db {
             read_tx: None,
             lazy: Some(std::sync::Arc::new(LazyStore {
                 path,
-                kind,
                 opened: tokio::sync::OnceCell::new(),
             })),
+            damage: Damage::new(kind),
         }
     }
 
@@ -520,19 +632,17 @@ impl Db {
                 // Keep initialization alive if its first UI caller is cancelled.
                 // Otherwise a second caller could race the abandoned migration.
                 let initializing = store.clone();
+                // The store that opens tells of damage as this one.
+                let damage = self.damage.clone();
                 tokio::spawn(async move {
                     initializing
                         .opened
                         .get_or_try_init(|| async {
                             let path = initializing.path.clone();
-                            let kind = initializing.kind;
-                            tokio::task::spawn_blocking(move || match kind {
-                                StoreKind::Calendar => Self::open_calendar(&path),
-                                StoreKind::Files => Self::open_files(&path),
-                                StoreKind::Mail => Self::open(&path),
-                            })
-                            .await
-                            .map_err(|error| CoreError::Other(error.to_string()))?
+                            let damage = damage.clone();
+                            tokio::task::spawn_blocking(move || Self::open_store(&path, damage))
+                                .await
+                                .map_err(|error| CoreError::Other(error.to_string()))?
                         })
                         .await
                         .map(|_| ())
@@ -618,6 +728,30 @@ impl Db {
     }
 
     pub fn open(path: &Path) -> Result<Self> {
+        Self::open_store(path, Damage::new(StoreKind::Mail))
+    }
+
+    /// Open the physically separate calendar store.
+    pub fn open_calendar(path: &Path) -> Result<Self> {
+        Self::open_store(path, Damage::new(StoreKind::Calendar))
+    }
+
+    pub fn open_files(path: &Path) -> Result<Self> {
+        Self::open_store(path, Damage::new(StoreKind::Files))
+    }
+
+    /// Open the store `damage` is of. No connection thread sees a store that
+    /// can't open, so SQLite's word of damage is taken here for it.
+    fn open_store(path: &Path, damage: std::sync::Arc<Damage>) -> Result<Self> {
+        let opened = match damage.kind {
+            StoreKind::Mail => Self::mail_store(path, &damage),
+            StoreKind::Calendar => Self::calendar_store(path, &damage),
+            StoreKind::Files => Self::files_store(path, &damage),
+        };
+        opened.map_err(|error| damage.named(error))
+    }
+
+    fn mail_store(path: &Path, damage: &std::sync::Arc<Damage>) -> Result<Self> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -626,29 +760,37 @@ impl Db {
             migrations::run(conn)?;
             repo::contacts::backfill_folded(conn)
         })?;
-        Self::open_mail_threads(path, STATISTICS_LOOK_INTERVAL)
+        Self::open_mail_threads(path, STATISTICS_LOOK_INTERVAL, damage)
     }
 
     /// The mail store's reader and writer. The reader comes first: the writer
     /// tells it of new statistics.
-    fn open_mail_threads(path: &Path, look_every: std::time::Duration) -> Result<Self> {
+    fn open_mail_threads(
+        path: &Path,
+        look_every: std::time::Duration,
+        damage: &std::sync::Arc<Damage>,
+    ) -> Result<Self> {
         let read_tx =
             spawn_conn_thread(path.to_path_buf(), "reader", StoreKind::Mail, Role::Reader)?;
         let write_tx = spawn_conn_thread(
             path.to_path_buf(),
             "writer",
             StoreKind::Mail,
-            Role::Writer(StatisticsKeeper::new(Some(read_tx.clone()), look_every)),
+            Role::Writer(StatisticsKeeper::new(
+                Some(read_tx.clone()),
+                look_every,
+                damage.clone(),
+            )),
         )?;
         Ok(Db {
             write_tx: Some(write_tx),
             read_tx: Some(read_tx),
             lazy: None,
+            damage: damage.clone(),
         })
     }
 
-    /// Open the physically separate calendar store.
-    pub fn open_calendar(path: &Path) -> Result<Self> {
+    fn calendar_store(path: &Path, damage: &std::sync::Arc<Damage>) -> Result<Self> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -662,16 +804,21 @@ impl Db {
             path.to_path_buf(),
             "calendar",
             StoreKind::Calendar,
-            Role::Writer(StatisticsKeeper::new(None, STATISTICS_LOOK_INTERVAL)),
+            Role::Writer(StatisticsKeeper::new(
+                None,
+                STATISTICS_LOOK_INTERVAL,
+                damage.clone(),
+            )),
         )?;
         Ok(Db {
             read_tx: Some(write_tx.clone()),
             write_tx: Some(write_tx),
             lazy: None,
+            damage: damage.clone(),
         })
     }
 
-    pub fn open_files(path: &Path) -> Result<Self> {
+    fn files_store(path: &Path, damage: &std::sync::Arc<Damage>) -> Result<Self> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -689,13 +836,36 @@ impl Db {
             Role::Writer(StatisticsKeeper::new(
                 Some(read_tx.clone()),
                 STATISTICS_LOOK_INTERVAL,
+                damage.clone(),
             )),
         )?;
         Ok(Self {
             write_tx: Some(write_tx),
             read_tx: Some(read_tx),
             lazy: None,
+            damage: damage.clone(),
         })
+    }
+
+    /// SQLite's words for this store's file if it has called the file
+    /// damaged since the app started: its structure is broken, or it is no
+    /// database.
+    pub fn damage(&self) -> Option<String> {
+        self.damage.state().found.clone()
+    }
+
+    /// Have `tell` called when SQLite calls this store's file damaged, once,
+    /// and at once if it already has. A store keeps the last one given.
+    pub(crate) fn on_damage(&self, tell: impl Fn() + Send + Sync + 'static) {
+        let tell: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(tell);
+        let found = {
+            let mut state = self.damage.state();
+            state.tell = Some(tell.clone());
+            state.found.is_some()
+        };
+        if found {
+            tell();
+        }
     }
 
     async fn call<T, F>(&self, tx: &mpsc::Sender<Command>, f: F) -> Result<T>
@@ -704,8 +874,9 @@ impl Db {
         F: FnOnce(&mut Connection) -> Result<T> + Send + 'static,
     {
         let (reply_tx, reply_rx) = oneshot::channel();
+        let damage = self.damage.clone();
         tx.send(Command::Run(Box::new(move |conn| {
-            let _ = reply_tx.send(conn.and_then(f));
+            let _ = reply_tx.send(conn.and_then(f).map_err(|error| damage.named(error)));
         })))
         .await
         .map_err(|_| CoreError::Other("db thread gone".into()))?;
@@ -893,7 +1064,7 @@ mod slow_statement_tests {
 
 #[cfg(test)]
 mod connection_profile_tests {
-    use super::{Command, Db, StatisticsKeeper, refresh_statistics, statistics};
+    use super::{Command, Damage, Db, StatisticsKeeper, StoreKind, refresh_statistics, statistics};
     use rusqlite::Connection;
     use rusqlite::config::DbConfig;
     use std::time::Duration;
@@ -1204,7 +1375,11 @@ mod connection_profile_tests {
         let (reader, mut told) = tokio::sync::mpsc::channel(4);
 
         // The last look was a moment ago.
-        let mut keeper = StatisticsKeeper::new(Some(reader), Duration::from_secs(3_600));
+        let mut keeper = StatisticsKeeper::new(
+            Some(reader),
+            Duration::from_secs(3_600),
+            Damage::new(StoreKind::Mail),
+        );
         keeper.after_job(&conn);
         assert_eq!(rows_in_statistics(&conn), None);
         assert!(told.try_recv().is_err());
@@ -1225,7 +1400,8 @@ mod connection_profile_tests {
         let path = temp.path().join("mail.db");
         drop(Db::open(&path).unwrap());
         // A writer that looks after each of its jobs.
-        let db = Db::open_mail_threads(&path, Duration::ZERO).unwrap();
+        let db =
+            Db::open_mail_threads(&path, Duration::ZERO, &Damage::new(StoreKind::Mail)).unwrap();
         /// The statistics rows of the folders table.
         fn of_folders(conn: &mut Connection) -> crate::error::Result<usize> {
             let rows = statistics(conn)?;
@@ -1249,6 +1425,157 @@ mod connection_profile_tests {
         );
         assert!(db.read(of_folders).await.unwrap() > 0);
         assert_eq!(db.cache_usage().await.unwrap().len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod damage_tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    /// Counts how often a store tells of its damage.
+    fn told(db: &Db) -> Arc<AtomicUsize> {
+        let told = Arc::new(AtomicUsize::new(0));
+        let counter = told.clone();
+        db.on_damage(move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+        });
+        told
+    }
+
+    /// A store file with one table, a row to a page.
+    fn probe_store(path: &Path) {
+        Connection::open(path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE probe(body BLOB);
+                 WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 64)
+                 INSERT INTO probe SELECT randomblob(3000) FROM n;",
+            )
+            .unwrap();
+    }
+
+    /// The file keeps its header, its schema and the first pages of its
+    /// table, and loses the pages after them.
+    fn lose_pages(path: &Path) {
+        let mut bytes = std::fs::read(path).unwrap();
+        bytes[3 * 4096..].fill(0xA5);
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_store_whose_file_sqlite_calls_damaged_is_reported_once() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("mail.db");
+        probe_store(&path);
+        fn scan(conn: &mut Connection) -> Result<i64> {
+            Ok(conn.query_row("SELECT sum(length(body)) FROM probe", [], |row| row.get(0))?)
+        }
+        let open = || {
+            let damage = Damage::new(StoreKind::Mail);
+            Db::open_mail_threads(&path, Duration::from_secs(3600), &damage).unwrap()
+        };
+
+        // A sound store reports nothing, whatever fails in it.
+        let db = open();
+        let reports = told(&db);
+        assert_eq!(db.read(scan).await.unwrap(), 64 * 3000);
+        let failed = db
+            .read(|conn| Ok(conn.execute("DELETE FROM missing", [])?))
+            .await
+            .unwrap_err();
+        assert_eq!(failed.code(), "db", "{failed}");
+        assert_eq!(db.damage(), None);
+        assert_eq!(reports.load(Ordering::Relaxed), 0);
+        db.release_idle_connections().await.unwrap();
+        drop(db);
+
+        lose_pages(&path);
+        let db = open();
+        let reports = told(&db);
+        let failed = db.read(scan).await.unwrap_err();
+        assert_eq!(failed.damaged_store(), Some(StoreKind::Mail), "{failed}");
+        assert_eq!(failed.code(), "store_damaged");
+        assert_eq!(
+            failed.to_string(),
+            "the mail database on this device is damaged: \
+             database disk image is malformed (SQLite result code 11)"
+        );
+        assert_eq!(
+            db.damage().as_deref(),
+            Some("database disk image is malformed (SQLite result code 11)")
+        );
+        assert_eq!(reports.load(Ordering::Relaxed), 1);
+
+        // The next statement to run into it, on the other thread, fails the
+        // same way. The store was told of.
+        let failed = db
+            .write(|conn| Ok(conn.execute("DELETE FROM probe", [])?))
+            .await
+            .unwrap_err();
+        assert_eq!(failed.damaged_store(), Some(StoreKind::Mail), "{failed}");
+        assert_eq!(reports.load(Ordering::Relaxed), 1);
+        // Someone who asks later hears of it at once.
+        assert_eq!(told(&db).load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn damage_the_writer_finds_between_its_jobs_is_reported() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("mail.db");
+        probe_store(&path);
+        lose_pages(&path);
+        // A writer that looks at the planner's statistics after each of its
+        // jobs. The look counts the rows of a table that has no statistics.
+        let db =
+            Db::open_mail_threads(&path, Duration::ZERO, &Damage::new(StoreKind::Mail)).unwrap();
+        let reports = told(&db);
+        // No job reads a damaged page.
+        db.write(|_| Ok(())).await.unwrap();
+        // The writer looks once the job has answered. A second job is behind
+        // that look.
+        db.write(|_| Ok(())).await.unwrap();
+        assert_eq!(
+            db.damage().as_deref(),
+            Some("database disk image is malformed (SQLite result code 11)")
+        );
+        assert_eq!(reports.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn a_store_that_is_no_database_is_reported_when_it_opens() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("calendar.db");
+        std::fs::write(&path, [0xA5; 2 * 4096]).unwrap();
+        // Opened at once, the error names the store.
+        let failed = Db::open_calendar(&path).err().unwrap();
+        assert_eq!(
+            failed.damaged_store(),
+            Some(StoreKind::Calendar),
+            "{failed}"
+        );
+
+        // Opened by its first use, the store tells of it too.
+        let db = Db::deferred_calendar(path);
+        let reports = told(&db);
+        assert_eq!(db.damage(), None);
+        let failed = db.read(|_| Ok(())).await.unwrap_err();
+        assert_eq!(
+            failed.damaged_store(),
+            Some(StoreKind::Calendar),
+            "{failed}"
+        );
+        assert_eq!(
+            db.damage().as_deref(),
+            Some("file is not a database (SQLite result code 26)")
+        );
+        assert_eq!(reports.load(Ordering::Relaxed), 1);
+
+        // Each use tries to open it again, and it was told of.
+        assert!(db.write(|_| Ok(())).await.is_err());
+        assert_eq!(reports.load(Ordering::Relaxed), 1);
     }
 }
 

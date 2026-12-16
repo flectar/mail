@@ -116,6 +116,9 @@ export struct MailboxRow {
     has_custom_color: bool,
     // Account rows only.
     status: AccountStatus,
+    // Folder rows only: the server turned down the folder's sync, and no
+    // sync of it went through since (#979).
+    refused: bool,
     // Account rows only: a work or school Outlook account, whose menu adds
     // shared mailboxes.
     opens_shared_mailboxes: bool,

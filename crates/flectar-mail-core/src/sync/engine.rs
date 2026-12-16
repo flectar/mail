@@ -415,7 +415,7 @@ impl AccountHandle {
             restore_tx: None,
             settings_tx: None,
             server_timeout: crate::net::timeouts::STANDARD,
-            folder_checks: None,
+            folder_checks: Some(FolderChecks::default()),
             contacts_tx: None,
             tasks: Vec::new(),
         }
@@ -2241,6 +2241,12 @@ async fn run_cycle(
 
     let mut left_inbox = false;
     let mut refused = Vec::new();
+    // The folders the server turned down before, which show what it said
+    // until a sync of them goes through (#979).
+    let mut refusals = ctx
+        .db
+        .read(move |conn| repo::folders::sync_refusals(conn, Some(account_id)))
+        .await?;
     for folder in ordered {
         if folder.role.as_deref() == Some(roles::INBOX) {
             continue;
@@ -2268,13 +2274,16 @@ async fn run_cycle(
         {
             Ok(_) => {
                 listing.refused_but_listed.remove(&folder.id);
+                if refusals.remove(&folder.id).is_some() {
+                    note_refusal(ctx, account_id, folder.id, None).await?;
+                }
             }
             // The server turned down this folder alone, such as one renamed
             // or deleted since the folder list was read. The connection still
             // serves the others (RFC 9051 7.1).
             Err(CoreError::ImapRefused(reply)) => {
                 tracing::warn!(account_id, folder = %folder.path, "folder sync refused: {reply}");
-                refused.push(folder.id);
+                refused.push((folder.id, reply));
             }
             Err(e) => {
                 tracing::warn!(folder = %folder.path, "folder sync failed: {e}");
@@ -2294,7 +2303,11 @@ async fn run_cycle(
     // folders the server no longer has. One the list still had after its
     // first refusal waits for the list's next due read.
     let mut listed_new = false;
-    if listing.recheck(&refused) {
+    let refused_ids = refused
+        .iter()
+        .map(|(folder_id, _)| *folder_id)
+        .collect::<Vec<_>>();
+    if listing.recheck(&refused_ids) {
         if !listed_now {
             discover_folders(ctx, config, session, listing.subscribed_only).await?;
             listing.listed_at = Some(tokio::time::Instant::now());
@@ -2316,8 +2329,15 @@ async fn run_cycle(
             listed
                 .iter()
                 .map(|folder| folder.id)
-                .filter(|folder_id| refused.contains(folder_id)),
+                .filter(|folder_id| refused_ids.contains(folder_id)),
         );
+    }
+    // A folder the server turns down while the folder list still has it
+    // shows what the server said, until a sync of it goes through (#979).
+    for (folder_id, reply) in refused {
+        if listing.refused_but_listed.contains(&folder_id) {
+            note_refusal(ctx, account_id, folder_id, Some(reply)).await?;
+        }
     }
 
     // GC old finished actions (keep 7 days).
@@ -2327,6 +2347,26 @@ async fn run_cycle(
         .await;
 
     Ok(listed_new)
+}
+
+/// Notes on a folder what the server said when it turned down its sync, or
+/// with `None` that a sync of it went through, and tells the app when that
+/// changes what the folder shows (#979).
+async fn note_refusal(
+    ctx: &SyncCtx,
+    account_id: i64,
+    folder_id: i64,
+    reply: Option<String>,
+) -> Result<()> {
+    let changed = ctx
+        .db
+        .write(move |conn| repo::folders::set_sync_refused(conn, folder_id, reply.as_deref()))
+        .await?;
+    if changed {
+        ctx.bus
+            .emit(CoreEvent::FolderRefusalsChanged { account_id });
+    }
+    Ok(())
 }
 
 /// Without LIST-STATUS nothing reports the Inbox's counts: STATUS should not
@@ -2785,7 +2825,6 @@ async fn sync_folder(
             .and_then(|uids| uids.last())
             .copied()
         {
-            let set = imap::uid_set(&new_uids[..chunk_len]);
             // New Inbox mail brings the headers rules test (#238).
             let rule_headers = if is_inbox {
                 ctx.db
@@ -2794,7 +2833,14 @@ async fn sync_folder(
             } else {
                 Vec::new()
             };
-            let headers = imap::fetch_headers_with(session, &set, &rule_headers).await?;
+            let ListedHeaders { headers, closed } = fetch_listed_headers(
+                ctx,
+                session,
+                &fresh_folder,
+                &new_uids[..chunk_len],
+                &rule_headers,
+            )
+            .await?;
             let new: Vec<FetchedHeader> = headers
                 .into_iter()
                 .filter(|h| h.uid > last_seen && h.uid <= scanned_through)
@@ -2840,19 +2886,23 @@ async fn sync_folder(
                         thread_ids: fresh,
                     });
                 }
-                if is_inbox {
+                if is_inbox && closed.is_none() {
                     fetch_waiting_bodies(ctx, config, session, &fresh_folder).await?;
                 }
             }
             // The exact UID batch was scanned successfully. Advance even when
             // messages disappeared between SEARCH and FETCH, or every row was
-            // already present; parse failures are persisted for retry.
+            // already present; parse failures and the messages a cut-short
+            // FETCH left out are persisted for retry.
             let fid = fresh_folder.id;
             ctx.db
                 .write(move |conn| {
                     repo::folders::set_last_seen_uid(conn, fid, i64::from(scanned_through))
                 })
                 .await?;
+            if let Some(closed) = closed {
+                return Err(closed);
+            }
         } else if let Some(selected_high) = selected_high
             && selected_high > last_seen
         {
@@ -3252,9 +3302,88 @@ async fn relink_waiting_mail(
     Ok(())
 }
 
+/// Headers a FETCH of listed UIDs brought back.
+struct ListedHeaders {
+    headers: Vec<FetchedHeader>,
+    /// The server closed the session partway. The caller stores the headers
+    /// and moves its cursor, then ends its work with this error to connect
+    /// again.
+    closed: Option<CoreError>,
+}
+
+/// The headers of `uids`, which a SEARCH just listed in `folder`. When the
+/// server cuts the FETCH short, by turning it down or closing the session
+/// partway, the headers it sent are kept and the UIDs it left out go to the
+/// failure ledger, which tries each again by itself. One message the server
+/// can't read then holds up neither the rest nor the folder's cursor, and
+/// none is taken for gone (#968). A reply that asks to wait stays an error,
+/// for the account to wait with the whole batch.
+async fn fetch_listed_headers(
+    ctx: &SyncCtx,
+    session: &mut Session,
+    folder: &Folder,
+    uids: &[u32],
+    extra: &[String],
+) -> Result<ListedHeaders> {
+    let mut headers = Vec::new();
+    if uids.is_empty() {
+        return Ok(ListedHeaders {
+            headers,
+            closed: None,
+        });
+    }
+    let end = imap::fetch_headers_into(session, &imap::uid_set(uids), extra, &mut headers).await?;
+    let (reply, closed) = match end {
+        imap::FetchEnd::Done => {
+            return Ok(ListedHeaders {
+                headers,
+                closed: None,
+            });
+        }
+        imap::FetchEnd::Refused(reply) => (reply, None),
+        imap::FetchEnd::Closed(reply) => {
+            let closed = imap::closed_during_fetch(&reply);
+            (reply, Some(closed))
+        }
+    };
+    let sent: HashSet<u32> = headers.iter().map(|header| header.uid).collect();
+    let left_out: Vec<u32> = uids
+        .iter()
+        .copied()
+        .filter(|uid| !sent.contains(uid))
+        .collect();
+    tracing::warn!(
+        account_id = folder.account_id,
+        folder = %folder.path,
+        left_out = left_out.len(),
+        %reply,
+        "server cut a header FETCH short; the messages it left out wait to be tried alone",
+    );
+    let folder_id = folder.id;
+    let retry_at = now_ms() + 60_000;
+    ctx.db
+        .write(move |conn| {
+            let tx = conn.transaction()?;
+            for uid in left_out {
+                repo::sync_failures::record_header(
+                    &tx,
+                    folder_id,
+                    i64::from(uid),
+                    Some(retry_at),
+                    &reply,
+                )?;
+            }
+            tx.commit()?;
+            Ok(())
+        })
+        .await?;
+    Ok(ListedHeaders { headers, closed })
+}
+
 /// Retry one header that was fetched successfully but could not be parsed or
-/// persisted. The forward scan watermark is allowed to advance because this
-/// durable ledger keeps the UID independently retryable.
+/// persisted, or that the server left out of a FETCH it cut short. The
+/// forward scan watermark is allowed to advance because this durable ledger
+/// keeps the UID independently retryable.
 async fn retry_one_header_failure(
     ctx: &SyncCtx,
     config: &AccountConfig,
@@ -3307,9 +3436,16 @@ async fn retry_one_header_failure(
     .await;
     let headers = match fetched {
         Ok(headers) => headers,
-        // Turned down, such as a folder deleted on the server: try again
-        // later, by when the folder list may no longer have the folder.
-        Err(CoreError::ImapRefused(reply)) => {
+        // Try again later, by when the folder list may no longer have a
+        // folder deleted on the server. A message that makes the server close
+        // the session waits its turn too, rather than coming first again and
+        // holding up the rest. Only a refusal leaves the connection in step
+        // for the work after it.
+        Err(error) => {
+            let detail = match &error {
+                CoreError::ImapRefused(reply) => reply.clone(),
+                error => error.to_string(),
+            };
             let retry_at = now_ms() + 5 * 60_000;
             ctx.db
                 .write(move |conn| {
@@ -3318,21 +3454,24 @@ async fn retry_one_header_failure(
                         folder_id,
                         uid,
                         Some(retry_at),
-                        &reply,
+                        &detail,
                     )?;
                     Ok(())
                 })
                 .await?;
-            return Ok(true);
+            return match error {
+                CoreError::ImapRefused(_) => Ok(true),
+                error => Err(error),
+            };
         }
-        Err(error) => return Err(error),
     };
+    // The server completed the FETCH without the message, so it was
+    // expunged and there is nothing left to retry. A refused FETCH is an
+    // error above rather than an empty answer (#968).
     if headers.is_empty() {
-        let error = "server no longer returns this UID";
-        let retry_at = now_ms() + 5 * 60_000;
         ctx.db
             .write(move |conn| {
-                repo::sync_failures::record_header(conn, folder_id, uid, Some(retry_at), error)?;
+                repo::sync_failures::clear_header(conn, folder_id, uid)?;
                 Ok(())
             })
             .await?;
@@ -3366,33 +3505,35 @@ async fn bounded_history_backfill(
     // Resume support: a previous run may have died partway (flaky server, app
     // quit) - skip UIDs whose headers already landed so a restart only fetches
     // what's missing instead of re-downloading the whole window every time.
-    let existing: std::collections::HashSet<i64> = {
+    // UIDs the failure ledger tries again by itself count as handled, so a
+    // message the server won't send isn't asked for in every chunk.
+    let (existing, retried) = {
         let fid = folder.id;
         ctx.db
-            .read(move |conn| repo::messages::uids_in_folder(conn, fid))
+            .read(move |conn| {
+                let existing: HashSet<i64> = repo::messages::uids_in_folder(conn, fid)?
+                    .into_iter()
+                    .map(|(_, uid)| uid)
+                    .collect();
+                Ok((existing, repo::sync_failures::header_uids(conn, fid)?))
+            })
             .await?
-            .into_iter()
-            .map(|(_, uid)| uid)
-            .collect()
     };
     let missing: Vec<u32> = uids
         .iter()
         .copied()
-        .filter(|u| !existing.contains(&(*u as i64)))
+        .filter(|u| !existing.contains(&(*u as i64)) && !retried.contains(&(*u as i64)))
         .collect();
     let total = uids.len() as u64;
     let start = missing.len().saturating_sub(HEADER_CHUNK);
     let chunk = &missing[start..];
-    let mut fetched = 0u64;
-    if !chunk.is_empty() {
-        let set = imap::uid_set(chunk);
-        let headers = imap::fetch_headers(session, &set).await?;
-        fetched = headers.len() as u64;
-        let (thread_ids, _) =
-            store_headers(ctx, config, folder, headers, None, NewHeaders::Insert).await?;
-        if !thread_ids.is_empty() {
-            ctx.bus.emit(CoreEvent::MailUpdated { thread_ids });
-        }
+    let ListedHeaders { headers, closed } =
+        fetch_listed_headers(ctx, session, folder, chunk, &[]).await?;
+    let fetched = headers.len() as u64;
+    let (thread_ids, _) =
+        store_headers(ctx, config, folder, headers, None, NewHeaders::Insert).await?;
+    if !thread_ids.is_empty() {
+        ctx.bus.emit(CoreEvent::MailUpdated { thread_ids });
     }
 
     // Keep the oldest UID inside the bounded result. If the user later chooses
@@ -3430,7 +3571,7 @@ async fn bounded_history_backfill(
         done: already_present.saturating_add(fetched).min(total),
         total,
     }));
-    Ok(())
+    closed.map_or(Ok(()), Err)
 }
 
 async fn extend_history(
@@ -3457,8 +3598,12 @@ async fn extend_history(
     }
     let hi = (cursor - 1).max(1) as u32;
     let lo = hi.saturating_sub(HISTORY_CHUNK - 1).max(1);
-    let set = format!("{lo}:{hi}");
-    let headers = imap::fetch_headers(session, &set).await?;
+    // The UIDs first, so that the failure ledger can take exactly those a
+    // FETCH the server cuts short leaves out: most numbers in a range may
+    // belong to no message.
+    let uids = imap::uid_search_between(session, lo, hi).await?;
+    let ListedHeaders { headers, closed } =
+        fetch_listed_headers(ctx, session, folder, &uids, &[]).await?;
     let (thread_ids, _) =
         store_headers(ctx, config, folder, headers, None, NewHeaders::Insert).await?;
     if !thread_ids.is_empty() {
@@ -3484,7 +3629,7 @@ async fn extend_history(
         done: 0,
         total: 0,
     }));
-    Ok(())
+    closed.map_or(Ok(()), Err)
 }
 
 /// Fetch on this connection, now, the bodies of `folder`'s new mail that
@@ -3869,13 +4014,18 @@ async fn reconcile_mailbox(
             let local = repo::messages::uids_in_folder(conn, folder_id)?;
             let local_uids: std::collections::HashSet<i64> =
                 local.iter().map(|(_, uid)| *uid).collect();
+            let retried = repo::sync_failures::header_uids(conn, folder_id)?;
             // Bound recovery to already-scanned history and one batch per
-            // pass. The live and history workers own everything outside it.
+            // pass. The live and history workers own everything outside it,
+            // and the failure ledger the UIDs it tries again by itself.
             let missing: Vec<u32> = remote_uids
                 .into_iter()
                 .filter(|uid| {
                     let uid = i64::from(*uid);
-                    uid >= cursor && uid <= last_seen && !local_uids.contains(&uid)
+                    uid >= cursor
+                        && uid <= last_seen
+                        && !local_uids.contains(&uid)
+                        && !retried.contains(&uid)
                 })
                 .take(HEADER_CHUNK)
                 .collect();
@@ -3910,16 +4060,15 @@ async fn reconcile_mailbox(
             thread_ids: changed,
         });
     }
-    if !missing.is_empty() {
-        let headers = imap::fetch_headers(session, &imap::uid_set(&missing)).await?;
-        // Restoration is a list update, never a new-mail notification.
-        let (thread_ids, _) =
-            store_headers(ctx, config, folder, headers, None, NewHeaders::Insert).await?;
-        if !thread_ids.is_empty() {
-            ctx.bus.emit(CoreEvent::MailUpdated { thread_ids });
-        }
+    let ListedHeaders { headers, closed } =
+        fetch_listed_headers(ctx, session, folder, &missing, &[]).await?;
+    // Restoration is a list update, never a new-mail notification.
+    let (thread_ids, _) =
+        store_headers(ctx, config, folder, headers, None, NewHeaders::Insert).await?;
+    if !thread_ids.is_empty() {
+        ctx.bus.emit(CoreEvent::MailUpdated { thread_ids });
     }
-    Ok(())
+    closed.map_or(Ok(()), Err)
 }
 
 /// One folder's matches for a page of a server search, below where the last
@@ -5116,6 +5265,18 @@ async fn body_worker(
                     session = connect_in_background(&ctx, &config).await?;
                     selected = None;
                     continue;
+                } else if matches!(error, CoreError::ImapRefused(_)) {
+                    // A message the server won't send waits longer each time
+                    // rather than coming first again and stopping every
+                    // body after it (#968). This connection stops all the
+                    // same, as a server turning every message down for a
+                    // while would otherwise be asked for each one.
+                    let failures = retry
+                        .items
+                        .iter()
+                        .map(|(message_id, _)| (*message_id, error.to_string()))
+                        .collect();
+                    record_content_failure_details(&ctx, failures).await?;
                 } else {
                     queue.lock().await.push_front(retry);
                 }

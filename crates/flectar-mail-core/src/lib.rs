@@ -48,6 +48,7 @@ pub mod mime;
 pub mod models;
 pub mod net;
 mod network;
+pub mod new_file;
 pub mod oauth;
 pub mod pop3;
 mod prefetch;
@@ -166,8 +167,10 @@ fn mark_shown_attachments(detail: &mut MessageDetail, shown: &HashSet<i64>) {
         attachment.in_body = shown.contains(&attachment.id);
     }
 }
-const MAX_DRAFT_ATTACHMENTS: usize = 32;
-const MAX_DRAFT_ATTACHMENT_BYTES: usize = 25 * 1024 * 1024;
+/// The most files one draft carries.
+pub const MAX_DRAFT_ATTACHMENTS: usize = 32;
+/// The most a draft's files and images take in all.
+pub const MAX_DRAFT_ATTACHMENT_BYTES: usize = 25 * 1024 * 1024;
 const MAX_DRAFT_BODY_BYTES: usize = 8 * 1024 * 1024;
 const MAX_CACHED_MESSAGE_BYTES: usize = 128 * 1024 * 1024;
 /// The most bytes of winmail.dat files opening mail fetches to list the
@@ -1299,6 +1302,26 @@ type ServerFound = std::collections::VecDeque<(String, Vec<i64>)>;
 /// How many searches' server results [`Core`] keeps.
 const SERVER_FOUND_SEARCHES: usize = 8;
 
+/// A launch goes on without a calendar or a files database that SQLite calls
+/// damaged: mail needs neither, the store is told of like any other damaged
+/// one, and what the step would have finished waits for a launch that can
+/// read the database again (#948). Damage in the mail database stops the
+/// launch, as every other failure does.
+fn without_a_damaged_side_store(step: Result<()>) -> Result<()> {
+    match step {
+        Err(error)
+            if matches!(
+                error.damaged_store(),
+                Some(db::StoreKind::Calendar | db::StoreKind::Files)
+            ) =>
+        {
+            tracing::warn!(%error, "core startup: going on without a damaged database");
+            Ok(())
+        }
+        step => step,
+    }
+}
+
 impl Core {
     #[cfg(desktop)]
     pub async fn start(paths: Paths) -> Result<Core> {
@@ -1364,16 +1387,28 @@ impl Core {
         })?;
         let mail_db_path = paths.db_file();
         tracing::info!(database = %mail_db_path.display(), "core startup: opening mail database");
-        let db = Db::open(&mail_db_path).map_err(|error| {
-            CoreError::Other(format!(
+        let db = Db::open(&mail_db_path).map_err(|error| match error {
+            // The window says which store it is.
+            damaged @ CoreError::StoreDamaged { .. } => damaged,
+            error => CoreError::Other(format!(
                 "opening mail database {}: {error}",
                 mail_db_path.display()
-            ))
+            )),
         })?;
         // Product databases are opened by their first operation, not by Core construction.
         let calendar_db = Db::deferred_calendar(paths.calendar_db_file());
         let files_db = Db::deferred_files(paths.files_db_file());
         let bus = EventBus::new();
+        // A store whose file SQLite calls damaged is told of, whichever
+        // statement ran into the damage (#869).
+        for (store, kind) in [
+            (&db, db::StoreKind::Mail),
+            (&calendar_db, db::StoreKind::Calendar),
+            (&files_db, db::StoreKind::Files),
+        ] {
+            let bus = bus.clone();
+            store.on_damage(move || bus.emit(CoreEvent::StoreDamaged { store: kind }));
+        }
         // Read before any account worker starts, as each records how far it
         // caught up.
         let missed_since = db.read(|conn| repo::accounts::caught_up(conn)).await?;
@@ -1409,7 +1444,7 @@ impl Core {
         // Finish any destructive operation interrupted between the mail and
         // calendar stores, then remove calendar rows that predate the durable
         // operation journal and no longer have a mail account owner.
-        core.recover_cross_store_state().await?;
+        without_a_damaged_side_store(core.recover_cross_store_state().await)?;
         if core.paths.files_db_file().exists()
             || core
                 .db
@@ -1422,7 +1457,7 @@ impl Core {
                 })
                 .await?
         {
-            core.recover_files().await?;
+            without_a_damaged_side_store(core.recover_files().await)?;
             core.files_db.release_idle_connections().await?;
         }
         let removed_staged_files = core.cleanup_orphaned_draft_files().await?;
@@ -2583,7 +2618,7 @@ impl Core {
     /// keeps the mail it has. The Inbox, Sent, Drafts and Scheduled always
     /// sync.
     pub async fn set_folder_synced(&self, folder_id: i64, synced: bool) -> Result<()> {
-        let (account_id, settings) = self
+        let (account_id, settings, unmarked) = self
             .db
             .write(move |conn| {
                 let tx = conn.transaction()?;
@@ -2605,16 +2640,24 @@ impl Core {
                         "the Inbox, Sent, Drafts and Scheduled always sync".into(),
                     ));
                 }
-                if synced {
+                // Leaving a folder out drops what the server said of it, as
+                // the app stops checking it on its own (#979).
+                let unmarked = if synced {
                     config.settings.unsynced_folders.remove(&folder.path);
+                    false
                 } else {
                     config.settings.unsynced_folders.insert(folder.path);
-                }
+                    repo::folders::set_sync_refused(&tx, folder_id, None)?
+                };
                 repo::accounts::set_settings(&tx, folder.account_id, &config.settings)?;
                 tx.commit()?;
-                Ok((folder.account_id, config.settings))
+                Ok((folder.account_id, config.settings, unmarked))
             })
             .await?;
+        if unmarked {
+            self.bus
+                .emit(CoreEvent::FolderRefusalsChanged { account_id });
+        }
         // The worker syncs as the settings now say, catching a folder synced
         // again up at once.
         if let Some(handle) = self.handles.read().await.get(&account_id).cloned() {
@@ -2625,7 +2668,8 @@ impl Core {
     }
 
     /// Check a folder this device leaves out of its sync, as it's opened
-    /// (#253). Other folders sync anyway, so this does nothing for them.
+    /// (#253), or one whose sync the server turned down, at once (#979).
+    /// Other folders sync anyway, so this does nothing for them.
     pub async fn check_folder(&self, folder_id: i64) -> Result<()> {
         let folder = self
             .db
@@ -2643,7 +2687,9 @@ impl Core {
                     .is_some_and(|config| {
                         !repo::folders::syncs(&folder, &config.settings.unsynced_folders)
                     });
-                Ok(unsynced.then_some(folder))
+                let refused = repo::folders::sync_refusals(conn, Some(folder.account_id))?
+                    .contains_key(&folder.id);
+                Ok((unsynced || refused).then_some(folder))
             })
             .await?;
         if let Some(folder) = folder
@@ -4184,6 +4230,20 @@ impl Core {
             })
             .await?;
         self.complete_account_removal(account_id).await
+    }
+
+    /// The stores whose files SQLite has called damaged since the app
+    /// started, each with SQLite's words for it.
+    /// [`CoreEvent::StoreDamaged`] tells of each as it is found.
+    pub fn damaged_stores(&self) -> Vec<(db::StoreKind, String)> {
+        [
+            (&self.db, db::StoreKind::Mail),
+            (&self.calendar_db, db::StoreKind::Calendar),
+            (&self.files_db, db::StoreKind::Files),
+        ]
+        .into_iter()
+        .filter_map(|(store, kind)| Some((kind, store.damage()?)))
+        .collect()
     }
 
     /// Remove every user-owned record and secret while keeping the live
@@ -6016,6 +6076,14 @@ impl Core {
             .await
     }
 
+    /// What the server said of each folder whose sync it turned down, by
+    /// folder id, until a sync of the folder goes through (#979).
+    pub async fn folder_refusals(&self) -> Result<HashMap<i64, String>> {
+        self.db
+            .read(|conn| repo::folders::sync_refusals(conn, None))
+            .await
+    }
+
     /// How many unread messages of these folders are only on the server,
     /// older than the mail history this device keeps; `None` while no sync
     /// could tell for any of them.
@@ -7652,6 +7720,7 @@ impl Core {
             .iter()
             .map(|attachment| attachment.file_path.clone())
             .collect();
+        let by_agent = agent.is_some();
         let save_result = self
             .db
             .write(move |conn| {
@@ -7853,6 +7922,16 @@ impl Core {
                         rusqlite::params![draft_id, att.file_path, att.filename, att.mime_type],
                     )?;
                 }
+                // `get_draft` gave the parts that sync stored for the draft to
+                // the composer: the images that the HTML shows go in it as
+                // embedded data, and each other part is a file. Thus the saved
+                // HTML and files replace all of them. A part that stays is
+                // shown by no `cid:` link after the save, so it comes back as
+                // a file, also in a draft that has no files.
+                tx.execute(
+                    "DELETE FROM attachments WHERE message_id = ?1",
+                    rusqlite::params![draft_id],
+                )?;
                 tx.execute(
                     "UPDATE messages SET has_attachments = ?2 WHERE id = ?1",
                     rusqlite::params![draft_id, (!staged.is_empty()) as i64],
@@ -7918,9 +7997,15 @@ impl Core {
                 return Err(error);
             }
         };
-        for path in old_paths {
-            if !retained_paths.contains(&path) {
-                remove_staged_attachment(&staging_root, &path).await;
+        // An agent saves while the draft can be open in a composer, or in
+        // another call of the agent, that still uses the old files. Thus an
+        // agent's save keeps them, and the cleanup at the next start removes
+        // the files that no draft uses.
+        if !by_agent {
+            for path in old_paths {
+                if !retained_paths.contains(&path) {
+                    remove_staged_attachment(&staging_root, &path).await;
+                }
             }
         }
         let thread_ids: Vec<i64> = thread_id.into_iter().chain(left_thread).collect();
@@ -8052,8 +8137,9 @@ impl Core {
             let file_path = self.get_attachment(attachment_id).await?;
             draft.attachments.push(crate::models::DraftAttachmentIn {
                 file_path,
-                filename: if filename.is_empty() {
-                    format!("attachment-{attachment_id}")
+                // `stored_message` gives agents the same names.
+                filename: if crate::mime::shown_attachment_name(&filename).is_empty() {
+                    crate::mime::unnamed_attachment_name(attachment_id)
                 } else {
                     crate::mime::decode_encoded_words(&filename)
                 },
@@ -8817,7 +8903,7 @@ impl Core {
         let mut safe_name = safe_filename(
             &name
                 .map(|name| crate::mime::shown_attachment_name(&name))
-                .unwrap_or_else(|| format!("attachment-{attachment_id}")),
+                .unwrap_or_else(|| crate::mime::unnamed_attachment_name(attachment_id)),
         );
         // Invites and other body parts often carry no filename; give the temp
         // file an extension from its MIME type so opening it hands off to the
@@ -16583,6 +16669,12 @@ mod notification_dispatch_tests {
             let db = Db::open(&paths.db_file()).unwrap();
             db.write(move |conn| {
                 db::testutil::seed_account(conn);
+                // An earlier start already ran the routing backfill, whose
+                // MailUpdated could otherwise come before the MailNew below.
+                conn.execute(
+                    "INSERT INTO route_cache(sender_domain, route_key) VALUES('__routing_backfill__', '1')",
+                    [],
+                )?;
                 repo::accounts::set_caught_up(conn, 1, now - 60 * minute)?;
                 arrived(conn, "While away", now - 10 * minute)
             })
@@ -17785,6 +17877,64 @@ mod draft_staging_tests {
     }
 
     #[tokio::test]
+    async fn a_file_removed_from_a_synced_draft_does_not_come_back() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        core.db
+            .write(|conn| {
+                db::testutil::seed_account(conn);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let source = temp.path().join("note.txt");
+        tokio::fs::write(&source, b"note").await.unwrap();
+        let without_files = SaveDraftArgs {
+            attachments: Vec::new(),
+            ..draft_args(None, &source, "note.txt")
+        };
+        let id = core.save_draft(without_files.clone()).await.unwrap();
+        // Sync stores the parts of the draft, as for a draft from another
+        // client: a file, and an inline image that no `cid:` link shows.
+        core.db
+            .write(move |conn| {
+                conn.execute(
+                    "INSERT INTO attachments (message_id, filename, mime_type, size, is_inline)
+                     VALUES (?1, 'old.pdf', 'application/pdf', 5, 0),
+                            (?1, 'logo.png', 'image/png', 3, 1)",
+                    [id],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        // The user removes the file and saves the draft.
+        core.save_draft(SaveDraftArgs {
+            draft_id: Some(id),
+            ..without_files
+        })
+        .await
+        .unwrap();
+        assert!(core.get_draft(id).await.unwrap().attachments.is_empty());
+        let parts = core
+            .db
+            .read(move |conn| {
+                let mut statement = conn.prepare(
+                    "SELECT filename FROM attachments WHERE message_id = ?1 ORDER BY id",
+                )?;
+                Ok(statement
+                    .query_map([id], |row| row.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?)
+            })
+            .await
+            .unwrap();
+        assert!(parts.is_empty(), "{parts:?}");
+    }
+
+    #[tokio::test]
     async fn replies_join_threads_of_their_own_account_only() {
         let temp = tempfile::tempdir().unwrap();
         let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
@@ -18072,6 +18222,49 @@ mod draft_staging_tests {
             .await
             .unwrap();
         assert_ne!(first_staged, second_staged);
+        assert!(!std::path::Path::new(&first_staged).exists());
+        assert_eq!(std::fs::read(second_staged).unwrap(), b"second");
+    }
+
+    /// An agent's save keeps the files that it replaces, because a composer
+    /// can still use them. The cleanup at the next start removes them.
+    #[tokio::test]
+    async fn the_cleanup_removes_the_files_that_an_agent_replaced() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        core.db
+            .write(|conn| {
+                db::testutil::seed_account(conn);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let first_source = temp.path().join("first.txt");
+        let second_source = temp.path().join("second.txt");
+        tokio::fs::write(&first_source, b"first").await.unwrap();
+        tokio::fs::write(&second_source, b"second").await.unwrap();
+
+        let draft_id = core
+            .save_agent_draft(
+                draft_args(None, &first_source, "first.txt"),
+                "Test agent".into(),
+            )
+            .await
+            .unwrap();
+        let first_staged = staged_path(&core, draft_id).await;
+        core.save_agent_draft(
+            draft_args(Some(draft_id), &second_source, "second.txt"),
+            "Test agent".into(),
+        )
+        .await
+        .unwrap();
+        let second_staged = staged_path(&core, draft_id).await;
+        assert_ne!(first_staged, second_staged);
+        assert_eq!(std::fs::read(&first_staged).unwrap(), b"first");
+
+        assert_eq!(core.cleanup_orphaned_draft_files().await.unwrap(), 1);
         assert!(!std::path::Path::new(&first_staged).exists());
         assert_eq!(std::fs::read(second_staged).unwrap(), b"second");
     }
@@ -19281,6 +19474,146 @@ mod account_backup_import_tests {
                 config.email
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod store_damage_tests {
+    use super::*;
+    use db::StoreKind;
+
+    async fn start(paths: &Paths) -> Result<Core> {
+        Core::start_mail_ui_with_credentials(
+            paths.clone(),
+            Arc::new(credentials::DevelopmentFileCredentialStore::new(
+                paths.data_dir.join("test-credentials.json"),
+            )),
+        )
+        .await
+    }
+
+    /// A file that SQLite takes for no database.
+    fn write_garbage(path: &std::path::Path) {
+        std::fs::write(path, [0xA5; 2 * 4096]).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_store_found_damaged_is_told_of_once() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = Paths::for_tests(temp.path());
+        let core = start(&paths).await.unwrap();
+        assert!(core.damaged_stores().is_empty());
+        // Nothing has opened the calendar store yet.
+        assert!(!core.calendar_db.is_open());
+        write_garbage(&paths.calendar_db_file());
+        let mut events = core.bus.subscribe();
+
+        for _ in 0..2 {
+            let failed = core.calendar_db.read(|_| Ok(())).await.unwrap_err();
+            assert_eq!(
+                failed.damaged_store(),
+                Some(StoreKind::Calendar),
+                "{failed}"
+            );
+        }
+        assert_eq!(
+            core.damaged_stores(),
+            [(
+                StoreKind::Calendar,
+                "file is not a database (SQLite result code 26)".to_string()
+            )]
+        );
+        let mut told = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            if let CoreEvent::StoreDamaged { store } = event {
+                told.push(store);
+            }
+        }
+        assert_eq!(told, [StoreKind::Calendar]);
+    }
+
+    #[tokio::test]
+    async fn a_launch_that_the_damaged_mail_store_stops_names_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = Paths::for_tests(temp.path());
+        paths.ensure().unwrap();
+        write_garbage(&paths.db_file());
+        let failed = start(&paths).await.err().unwrap();
+        assert_eq!(failed.damaged_store(), Some(StoreKind::Mail), "{failed}");
+        assert_eq!(failed.code(), "store_damaged");
+    }
+
+    /// Mail needs neither the calendar nor the files database, so a launch
+    /// goes on without a damaged one, and the store is there to be told of.
+    #[tokio::test]
+    async fn a_launch_goes_on_without_a_damaged_calendar_or_files_store() {
+        for store in [StoreKind::Calendar, StoreKind::Files] {
+            let temp = tempfile::tempdir().unwrap();
+            let paths = Paths::for_tests(temp.path());
+            paths.ensure().unwrap();
+            write_garbage(&match store {
+                StoreKind::Calendar => paths.calendar_db_file(),
+                _ => paths.files_db_file(),
+            });
+            let core = start(&paths).await.unwrap();
+            assert_eq!(
+                core.damaged_stores(),
+                [(
+                    store,
+                    "file is not a database (SQLite result code 26)".to_string()
+                )]
+            );
+            assert!(core.list_accounts().await.unwrap().is_empty());
+        }
+    }
+
+    /// An account removal that was interrupted keeps its place while the
+    /// calendar database can't be read, so the account's number is not given
+    /// to another account over calendar rows that still carry it. The first
+    /// launch that can read the database finishes the removal.
+    #[tokio::test]
+    async fn an_interrupted_removal_waits_for_a_calendar_store_it_can_read() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = Paths::for_tests(temp.path());
+        let core = start(&paths).await.unwrap();
+        core.db
+            .write(|conn| {
+                db::testutil::seed_account(conn);
+                conn.execute(
+                    "INSERT INTO cross_store_operations (kind, account_id, created_at)
+                     VALUES ('remove_account', 1, 1000)",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let pending = |core: &Core| {
+            let db = core.db.clone();
+            async move {
+                db.read(|conn| {
+                    Ok((
+                        conn.query_row("SELECT COUNT(*) FROM accounts", [], |row| {
+                            row.get::<_, i64>(0)
+                        })?,
+                        conn.query_row("SELECT COUNT(*) FROM cross_store_operations", [], |row| {
+                            row.get::<_, i64>(0)
+                        })?,
+                    ))
+                })
+                .await
+                .unwrap()
+            }
+        };
+
+        write_garbage(&paths.calendar_db_file());
+        without_a_damaged_side_store(core.recover_cross_store_state().await).unwrap();
+        assert_eq!(pending(&core).await, (1, 1));
+        assert_eq!(core.damaged_stores().len(), 1);
+
+        std::fs::remove_file(paths.calendar_db_file()).unwrap();
+        core.recover_cross_store_state().await.unwrap();
+        assert_eq!(pending(&core).await, (0, 0));
     }
 }
 
@@ -20622,6 +20955,55 @@ mod hidden_folder_tests {
         protocol("pop3").await.unwrap();
         assert!(core.set_folder_synced(lists, false).await.is_err());
         assert!(!sync().await.iter().any(|(_, _, _, syncable)| *syncable));
+    }
+
+    /// A folder whose sync the server turned down is checked at once as
+    /// the user asks to try it again (#979). One that syncs anyway waits for
+    /// the account's next check. Leaving it out drops the refusal, as the
+    /// app stops checking it on its own.
+    #[tokio::test]
+    async fn a_refused_folder_is_checked_when_asked() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let lists = core
+            .db
+            .write(|conn| {
+                db::testutil::seed_account(conn);
+                repo::folders::upsert(conn, 1, "Lists", Some("/"), None)
+            })
+            .await
+            .unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        core.handles
+            .write()
+            .await
+            .insert(1, AccountHandle::for_test(1, tx));
+
+        core.check_folder(lists).await.unwrap();
+        assert!(rx.try_recv().is_err());
+
+        core.db
+            .write(move |conn| {
+                repo::folders::set_sync_refused(conn, lists, Some("NO [NOPERM] Permission denied"))
+            })
+            .await
+            .unwrap();
+        core.check_folder(lists).await.unwrap();
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(crate::sync::engine::SyncCmd::SyncNow { complete: None })
+        ));
+
+        let mut events = core.bus.subscribe();
+        core.set_folder_synced(lists, false).await.unwrap();
+        let refusals = core.folder_refusals().await.unwrap();
+        assert!(refusals.is_empty(), "{refusals:?}");
+        assert!(
+            std::iter::from_fn(|| events.try_recv().ok())
+                .any(|event| matches!(event, CoreEvent::FolderRefusalsChanged { account_id: 1 }))
+        );
     }
 }
 
@@ -22834,6 +23216,88 @@ mod body_image_tests {
             .iter()
             .map(|file| file.filename.as_str())
             .collect::<Vec<_>>();
+        assert_eq!(files, ["chart.png", "notes.pdf"]);
+    }
+
+    /// An agent saves a synced draft whose HTML shows an image by Content-ID.
+    /// The image stays in the HTML, so the draft that goes back to the server
+    /// still shows it. The parts that the HTML does not show stay files, and
+    /// no synced part stays to come back as a file.
+    #[tokio::test]
+    async fn an_agent_save_keeps_the_images_of_a_synced_draft() {
+        use mail_parser::MimeHeaders;
+
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let (id, _) = seeded(&core, temp.path(), true).await;
+        // An agent changes only the drafts that an agent wrote.
+        core.db
+            .write(move |conn| repo::agent_drafts::record(conn, id, "Claude"))
+            .await
+            .unwrap();
+
+        let draft = core.get_draft(id).await.unwrap();
+        core.save_agent_draft(
+            SaveDraftArgs {
+                draft_id: Some(id),
+                subject: "Logo, again".into(),
+                // The seeded message came from someone else.
+                from: None,
+                ..draft
+            },
+            "Claude".into(),
+        )
+        .await
+        .unwrap();
+        let parts = core
+            .db
+            .read(move |conn| {
+                Ok(conn.query_row(
+                    "SELECT COUNT(*) FROM attachments WHERE message_id = ?1",
+                    [id],
+                    |row| row.get::<_, i64>(0),
+                )?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(parts, 0);
+
+        let draft = core.get_draft(id).await.unwrap();
+        let html = draft.body_html.unwrap();
+        assert!(html.contains("data:image/png;base64,AQID"), "{html}");
+        let files = draft
+            .attachments
+            .iter()
+            .map(|file| file.filename.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(files, ["chart.png", "notes.pdf"]);
+
+        // The message shows the logo through a part of its own.
+        let raw = core.draft_message(id).await.unwrap();
+        let message = mail_parser::MessageParser::default().parse(&raw).unwrap();
+        let html = message.body_html(0).unwrap();
+        let cid = crate::mime::referenced_cids(&html)
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| panic!("no cid link in {html}"));
+        let is_logo = |part: &mail_parser::MessagePart<'_>| {
+            part.content_id().map(crate::mime::normalize_cid).as_ref() == Some(&cid)
+        };
+        assert!(
+            message
+                .parts
+                .iter()
+                .any(|part| is_logo(part) && part.contents() == [1, 2, 3]),
+            "no part for {cid}"
+        );
+        let mut files = message
+            .attachments()
+            .filter(|part| !is_logo(part))
+            .filter_map(|part| part.attachment_name())
+            .collect::<Vec<_>>();
+        files.sort();
         assert_eq!(files, ["chart.png", "notes.pdf"]);
     }
 }
