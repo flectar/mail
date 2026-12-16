@@ -1,4 +1,4 @@
-import { abilityAccessCtrl, common, ConfigurationConstant, PermissionRequestResult, Permissions, Want, wantAgent } from '@kit.AbilityKit';
+import { abilityAccessCtrl, common, ConfigurationConstant, PermissionRequestResult, Permissions, Want } from '@kit.AbilityKit';
 import { accessibility } from '@kit.AccessibilityKit';
 import { BusinessError, deviceInfo, pasteboard } from '@kit.BasicServicesKit';
 import { fileIo, fileUri, picker, statfs } from '@kit.CoreFileKit';
@@ -11,6 +11,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import { util } from '@kit.ArkTS';
 import { scanQr as scanWithKit } from './ScanQr';
+import { publishNotification, setBadge, withdrawNotifications } from '../common/NotificationPublisher';
 
 const LOG_TAG = 'FlectarOhos';
 const PRIVACY_STORE = 'flectar_ohos';
@@ -59,7 +60,9 @@ interface FlectarBridge {
   imeUpdateCursor: (left: number, top: number, width: number, height: number) => void;
   hideIme: () => void;
   readClipboard: (requestId: number) => void;
-  notify: (sender: string, subject: string, threadId: number, messageId: number) => void;
+  notify: (request: string) => void;
+  withdrawNotifications: (ids: string) => void;
+  setBadge: (count: number) => void;
   withdrawPrivacyConsent: () => void;
   requestNotificationPermission: () => void;
   openNotificationSettings: () => void;
@@ -94,6 +97,7 @@ interface FlectarNativeModule {
   clipboardResult?: (requestId: number, status: number, text: string, html: string,
     imagePath: string) => void;
   setNotificationAvailability?: (state: number) => void;
+  notificationResponse?: (payload: string, openOnly: boolean) => void;
 }
 
 @Entry
@@ -129,6 +133,23 @@ struct Index {
   private appBackgroundHandler: () => void = (): void => {
     this.nativeModule?.suspendPreview?.();
   };
+  private notificationResponseHandler = (payload: string, openOnly?: boolean): void => {
+    // Only the ability's word lets a payload act; anything else only opens,
+    // as on the native side.
+    const only = openOnly !== false;
+    if (this.nativeModule?.notificationResponse !== undefined) {
+      // The native side owns the payload now; clear the copy that a later
+      // XComponent load would otherwise run again.
+      AppStorage.setOrCreate('flectarNotificationPayload', '');
+      AppStorage.setOrCreate('flectarNotificationOpenOnly', true);
+      this.nativeModule.notificationResponse(payload, only);
+    } else {
+      // The page is still waiting for the XComponent module; keep the click
+      // and whether it may act until it installs the bridge.
+      AppStorage.setOrCreate('flectarNotificationPayload', payload);
+      AppStorage.setOrCreate('flectarNotificationOpenOnly', only);
+    }
+  };
   private memoryLevelHandler: (level: number) => void = (level: number): void => {
     this.nativeModule?.memoryLevel?.(level);
   };
@@ -156,6 +177,7 @@ struct Index {
       AppStorage.setOrCreate('flectarColorMode', context.config.colorMode ?? -1);
       context.eventHub.on('flectarBackground', this.appBackgroundHandler);
       context.eventHub.on('flectarMemoryLevel', this.memoryLevelHandler);
+      context.eventHub.on('flectarNotificationPayload', this.notificationResponseHandler);
     } catch (error) {
       hilog.error(0x0000, LOG_TAG, 'could not read the system color mode: %{public}s',
         (error as BusinessError).message);
@@ -208,6 +230,7 @@ struct Index {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
       context.eventHub.off('flectarBackground', this.appBackgroundHandler);
       context.eventHub.off('flectarMemoryLevel', this.memoryLevelHandler);
+      context.eventHub.off('flectarNotificationPayload', this.notificationResponseHandler);
     } catch (error) {
       hilog.error(0x0000, LOG_TAG, 'background listener cleanup failed: %{public}s',
         (error as BusinessError).message);
@@ -701,8 +724,14 @@ struct Index {
       readClipboard: (requestId: number): void => {
         this.readClipboard(requestId);
       },
-      notify: (sender: string, subject: string, threadId: number, messageId: number): void => {
-        this.notify(sender, subject, threadId, messageId);
+      notify: (request: string): void => {
+        this.notify(request);
+      },
+      withdrawNotifications: (ids: string): void => {
+        this.withdrawNotifications(ids);
+      },
+      setBadge: (count: number): void => {
+        this.setBadge(count);
       },
       withdrawPrivacyConsent: (): void => {
         this.withdrawPrivacy();
@@ -721,6 +750,20 @@ struct Index {
     this.applyReduceMotion();
     this.observeWindow();
     this.refreshNotificationAvailability();
+    this.deliverPendingNotification();
+  }
+
+  // A notification that launched the app arrives before the XComponent has
+  // installed the bridge; hand it over now that the native module is ready.
+  private deliverPendingNotification(): void {
+    const pending = AppStorage.get<string>('flectarNotificationPayload');
+    if (pending === undefined || pending.length === 0) {
+      return;
+    }
+    const openOnly = AppStorage.get<boolean>('flectarNotificationOpenOnly') !== false;
+    AppStorage.setOrCreate('flectarNotificationPayload', '');
+    AppStorage.setOrCreate('flectarNotificationOpenOnly', true);
+    this.nativeModule?.notificationResponse?.(pending, openOnly);
   }
 
   private reportBridgeResult(
@@ -1607,47 +1650,19 @@ struct Index {
     }
   }
 
-  // Publish one new-mail notification. Rust sends raw sender/subject fields;
-  // fixed fallback text comes from resources so the notification follows the
-  // application language. Tapping it opens the app; the want carries the
-  // thread id for opening the thread once the app handles it.
-  private async notify(
-    sender: string, subject: string, threadId: number, messageId: number): Promise<void> {
-    try {
-      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      const manager = context.resourceManager;
-      const title = sender.trim().length > 0
-        ? sender
-        : manager.getStringSync($r('app.string.notification_new_mail').id);
-      const text = subject.trim().length > 0
-        ? subject
-        : manager.getStringSync($r('app.string.notification_no_subject').id);
-      const id = Math.abs(threadId > 0 ? threadId : messageId) % 2147483647;
-      const agent = await wantAgent.getWantAgent({
-        wants: [{
-          bundleName: context.abilityInfo.bundleName,
-          abilityName: context.abilityInfo.name,
-          parameters: { threadId: threadId },
-        }],
-        actionType: wantAgent.OperationType.START_ABILITY,
-        requestCode: id,
-      });
-      const request: notificationManager.NotificationRequest = {
-        id,
-        notificationSlotType: notificationManager.SlotType.SOCIAL_COMMUNICATION,
-        content: {
-          notificationContentType:
-            notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
-          normal: { title, text },
-        },
-        wantAgent: agent,
-      };
-      await notificationManager.publish(request);
-      hilog.info(0x0000, LOG_TAG, 'notification published');
-    } catch (error) {
-      hilog.error(0x0000, LOG_TAG, 'notification failed: %{public}s',
-        (error as BusinessError).message);
-    }
+  // Publish one notification through the shared ArkTS publisher.
+  private async notify(json: string): Promise<void> {
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    await publishNotification(
+      context, context.abilityInfo.bundleName, context.abilityInfo.name, json);
+  }
+
+  private withdrawNotifications(idsJson: string): void {
+    withdrawNotifications(idsJson);
+  }
+
+  private setBadge(count: number): void {
+    setBadge(count);
   }
 
   // Copy a picked (URI-granted) file into the app cache so native code never

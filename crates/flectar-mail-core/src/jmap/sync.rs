@@ -63,7 +63,9 @@ const BODY_HEADERS: [&str; 5] = [
 ];
 
 /// `folder_checks` holds the folders left out of the account's sync that
-/// were opened, which its next pass checks (#253).
+/// were opened, which its next pass checks (#253). `contacts_rx` brings
+/// requests to sync the account's contacts now, each answered once a sync
+/// that started after it finished.
 pub(crate) fn spawn(
     ctx: SyncCtx,
     config: AccountConfig,
@@ -71,8 +73,13 @@ pub(crate) fn spawn(
     body_rx: mpsc::Receiver<PriorityFetchCmd>,
     settings_rx: watch::Receiver<crate::models::AccountSettings>,
     folder_checks: FolderChecks,
+    contacts_rx: mpsc::Receiver<oneshot::Sender<()>>,
 ) -> Vec<tokio::task::JoinHandle<()>> {
     debug_assert_eq!(config.mail_protocol, MailProtocol::Jmap);
+    let contacts = ContactRequests {
+        rx: contacts_rx,
+        waiting: Vec::new(),
+    };
     vec![
         crate::net::timeouts::spawn(actor(
             ctx.clone(),
@@ -80,9 +87,26 @@ pub(crate) fn spawn(
             rx,
             settings_rx,
             folder_checks,
+            contacts,
         )),
         crate::net::timeouts::spawn(body_actor(ctx, config, body_rx)),
     ]
+}
+
+/// Requests to sync the account's contacts now, and those waiting for a
+/// sync that started after theirs.
+struct ContactRequests {
+    rx: mpsc::Receiver<oneshot::Sender<()>>,
+    waiting: Vec<oneshot::Sender<()>>,
+}
+
+impl ContactRequests {
+    /// Tells those waiting that contacts synced, or couldn't.
+    fn answer(&mut self) {
+        for waiter in self.waiting.drain(..) {
+            let _ = waiter.send(());
+        }
+    }
 }
 
 const IDENTITY_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(15 * 60);
@@ -160,12 +184,18 @@ async fn actor(
     mut rx: mpsc::Receiver<SyncCmd>,
     mut settings: watch::Receiver<crate::models::AccountSettings>,
     folder_checks: FolderChecks,
+    mut contacts: ContactRequests,
 ) {
     let mut waiters = Vec::new();
     // Waits after failures other than the server asking to wait. Those the
     // account's pace keeps.
     let mut backoff = pacing::Backoff::default();
     let mut identities_synced_at: Option<std::time::Instant> = None;
+    // Contacts sync in idle time, after a pass that may have missed changes
+    // to them, or when a push of them or a request asks. A sync that failed
+    // tries again after the next pass.
+    let mut contacts_due = true;
+    let mut contacts_failed = false;
     // Mail that came in before this worker started is caught up on silently.
     let live_since = crate::sync::ingest::live_since(now_ms());
     let mut listing_bytes = ATTACHMENT_LISTING_BYTES;
@@ -185,9 +215,10 @@ async fn actor(
         while let Ok(cmd) = rx.try_recv() {
             match cmd {
                 SyncCmd::Shutdown => return,
-                SyncCmd::SyncNow {
-                    complete: Some(done),
-                } => waiters.push(done),
+                SyncCmd::SyncNow { complete } => {
+                    waiters.extend(complete);
+                    contacts_due = true;
+                }
                 _ => {}
             }
         }
@@ -303,6 +334,8 @@ async fn actor(
             Err(error @ (CoreError::Auth(_) | CoreError::NeedsReauth)) => {
                 set_state(&ctx, config.id, "needs_reauth").await;
                 finish_waiters(&mut waiters, Err(error.to_string()));
+                // Contacts can't sync without a connection either.
+                contacts.answer();
                 (None, interval.map(pacing::varied))
             }
             Err(error @ CoreError::RateLimited { .. }) => {
@@ -316,6 +349,7 @@ async fn actor(
                 set_state_error(&ctx, config.id, "offline", &message).await;
                 ctx.bus.emit(CoreEvent::NetworkState { online: false });
                 finish_waiters(&mut waiters, Err(message));
+                contacts.answer();
                 // Never later than the next check would be.
                 let retry = backoff.after(&error).duration;
                 (
@@ -333,18 +367,21 @@ async fn actor(
         {
             // RFC 8620 EventSource gives Stalwart an immediate new-mail path;
             // the selected periodic interval remains the correctness backstop.
+            let mut types = vec![
+                jmap_client::DataType::Email,
+                jmap_client::DataType::Mailbox,
+                jmap_client::DataType::EmailSubmission,
+            ];
+            // Contacts changed elsewhere show at once too.
+            if super::contacts::remote_account(connected).is_some() {
+                types.extend([
+                    jmap_client::DataType::AddressBook,
+                    jmap_client::DataType::ContactCard,
+                ]);
+            }
             match connected
                 .client
-                .event_source(
-                    Some([
-                        jmap_client::DataType::Email,
-                        jmap_client::DataType::Mailbox,
-                        jmap_client::DataType::EmailSubmission,
-                    ]),
-                    true,
-                    Some(60),
-                    None,
-                )
+                .event_source(Some(types), true, Some(60), None)
                 .await
             {
                 Ok(stream) => push = Some(stream),
@@ -356,8 +393,16 @@ async fn actor(
         let mut downloading = connected.is_some();
         let mut listing = connected.is_some();
         loop {
+            // Contacts, body downloads and attachment listing fill idle time
+            // and give way as soon as anything else needs the actor: contacts
+            // with a whole sync, which takes one request unless much changed,
+            // and the others one request at a time. Bodies go before
+            // attachments, as each of their requests lists the attachments
+            // too.
+            let idle_work = contacts_due || downloading || listing;
             let wake = next_wake(
                 &mut rx,
+                &mut contacts,
                 &mut settings,
                 &mut waiters,
                 push.as_mut(),
@@ -365,14 +410,15 @@ async fn actor(
                 config.id,
             );
             let wake = match &connected {
-                // Body downloads and attachment listing fill idle time one
-                // request at a time and give way as soon as anything else
-                // needs the actor. Bodies go first, as each of their requests
-                // lists the attachments too.
-                Some(connected) if downloading || listing => match wake.now_or_never() {
+                Some(connected) if idle_work => match wake.now_or_never() {
                     Some(wake) => wake,
                     None => {
-                        if downloading {
+                        if contacts_due {
+                            contacts_due = false;
+                            contacts_failed =
+                                !super::contacts::sync(&ctx, config.id, connected).await;
+                            contacts.answer();
+                        } else if downloading {
                             downloading = match download_bodies(
                                 &ctx,
                                 &config,
@@ -410,7 +456,17 @@ async fn actor(
             };
             match wake {
                 Wake::Shutdown => return,
-                Wake::Sync => break,
+                Wake::Sync { contacts } => {
+                    contacts_due |= contacts || contacts_failed;
+                    break;
+                }
+                // Mail is as it was. Without a connection, a pass makes one.
+                Wake::Contacts => {
+                    contacts_due = true;
+                    if connected.is_none() {
+                        break;
+                    }
+                }
             }
         }
         // The push stream borrows the session it was opened on.
@@ -419,15 +475,22 @@ async fn actor(
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
 enum Wake {
     Shutdown,
-    Sync,
+    /// A pass, after which contacts sync too if `contacts`.
+    Sync {
+        contacts: bool,
+    },
+    /// Contacts changed, or were asked for, and mail is as it was.
+    Contacts,
 }
 
-/// Waits for the next reason to sync: a command, a settings change, the
-/// sync interval, or a push notification.
+/// Waits for the next reason to sync: a command, a request for contacts, a
+/// settings change, the sync interval, or a push notification.
 async fn next_wake<S>(
     rx: &mut mpsc::Receiver<SyncCmd>,
+    contacts: &mut ContactRequests,
     settings: &mut watch::Receiver<crate::models::AccountSettings>,
     waiters: &mut Vec<oneshot::Sender<std::result::Result<(), String>>>,
     push: Option<&mut S>,
@@ -443,23 +506,56 @@ where
             None => std::future::pending().await,
         }
     };
+    // Checks asked for, and the interval, sync contacts as well. Queued
+    // actions and settings concern mail.
     tokio::select! {
         command = rx.recv() => match command {
             None | Some(SyncCmd::Shutdown) => Wake::Shutdown,
-            Some(SyncCmd::SyncNow { complete: Some(done) }) => {
-                waiters.push(done);
-                Wake::Sync
+            Some(SyncCmd::SyncNow { complete }) => {
+                waiters.extend(complete);
+                Wake::Sync { contacts: true }
             }
-            Some(_) => Wake::Sync,
+            Some(_) => Wake::Sync { contacts: false },
         },
-        _ = settings.changed() => Wake::Sync,
-        _ = deadline => Wake::Sync,
-        notification = notification => {
-            if let Some(Err(error)) = notification {
-                tracing::debug!(account_id, error=%error, "JMAP push stream ended; polling fallback will continue");
-            }
-            Wake::Sync
+        Some(done) = contacts.rx.recv() => {
+            contacts.waiting.push(done);
+            Wake::Contacts
         }
+        _ = settings.changed() => Wake::Sync { contacts: false },
+        _ = deadline => Wake::Sync { contacts: true },
+        notification = notification => match notification {
+            Some(Ok(PushNotification::StateChange(changes))) => pushed(&changes),
+            Some(Ok(_)) => Wake::Sync { contacts: false },
+            // Contacts may have changed unseen too.
+            Some(Err(error)) => {
+                tracing::debug!(account_id, error=%error, "JMAP push stream ended; polling fallback will continue");
+                Wake::Sync { contacts: true }
+            }
+            None => Wake::Sync { contacts: true },
+        }
+    }
+}
+
+/// What a push of changed states asks for: a pass when it tells of mail,
+/// with contacts when it tells of them too (RFC 9610), or contacts alone.
+/// One that names a type jmap-client doesn't know fails to parse instead,
+/// and syncs everything.
+fn pushed(changes: &jmap_client::event_source::Changes) -> Wake {
+    let (mut mail, mut contacts) = (false, false);
+    for account in changes.changed_accounts() {
+        for (kind, _) in changes.changes(account).into_iter().flatten() {
+            match kind {
+                jmap_client::DataType::AddressBook | jmap_client::DataType::ContactCard => {
+                    contacts = true;
+                }
+                _ => mail = true,
+            }
+        }
+    }
+    if contacts && !mail {
+        Wake::Contacts
+    } else {
+        Wake::Sync { contacts }
     }
 }
 

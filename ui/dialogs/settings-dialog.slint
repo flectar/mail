@@ -46,6 +46,8 @@ import { TabsUi } from "../components/workspace-navigation.slint";
 import { AccountProfilePicker, ProfileColorChoice, ProfileMemberChoice, ProfilePalette } from "../components/profile-controls.slint";
 import { FolderRoles, FolderRolesDialog } from "../folder-roles.slint";
 import { FolderVisibility, FoldersDialog } from "../folder-visibility.slint";
+import { AddressBooksDialog, AddressBooksUi } from "../address-books.slint";
+import { FolderDialog } from "folder-dialog.slint";
 import { SharedMailboxes, SharedMailboxDialog } from "../shared-mailboxes.slint";
 import { SenderPicker } from "../components/search-picker.slint";
 import { RuntimeColorPicker, ThemeEditor } from "../components/theme-editor.slint";
@@ -749,6 +751,10 @@ export component SettingsDialog inherits Rectangle {
     private property <int> folders-id: -1;
     private property <int> folders-index: -1;
     private property <AccountRow> folders-account: root.connected_accounts[root.folders-index];
+    // The account whose address books are open (#909), or -1.
+    private property <int> address-books-id: -1;
+    private property <int> address-books-index: -1;
+    private property <AccountRow> address-books-account: root.connected_accounts[root.address-books-index];
     private property <string> profile-editor-error: "";
     callback save_theme(string);
     callback save_theme_preset(string);
@@ -867,6 +873,8 @@ export component SettingsDialog inherits Rectangle {
     callback connect_google_contacts(int);
     callback set_account_carddav_enabled(int, bool);
     callback disconnect_carddav(int);
+    callback set_account_jmap_contacts_enabled(int, bool);
+    callback use_jmap_contacts(int);
     callback export_account_backup();
     callback import_accounts();
     callback export_database_snapshot();
@@ -898,6 +906,7 @@ export component SettingsDialog inherits Rectangle {
         || AccountMailPreferences.default-sender-picker-open
         || root.font-picker-open
         || (root.folders-id >= 0 && root.folders-account.id == root.folders-id)
+        || (root.address-books-id >= 0 && root.address-books-account.id == root.address-books-id)
         || (root.folder-roles-id >= 0 && root.folder-roles-account.id == root.folder-roles-id)
         || SharedMailboxes.account-id >= 0
         || root.delete_data_confirmation
@@ -1631,6 +1640,18 @@ export component SettingsDialog inherits Rectangle {
         root.folders-index = -1;
     }
 
+    function open-address-books(account: AccountRow, index: int) {
+        root.address-books-id = account.id;
+        root.address-books-index = index;
+        AddressBooksUi.load(account.id);
+    }
+
+    function close-address-books() {
+        root.address-books-id = -1;
+        root.address-books-index = -1;
+        AddressBooksUi.step = "";
+    }
+
     function add-caldav(account: AccountRow) {
         root.caldav_account_id = account.id;
         root.caldav_connection_id = -1;
@@ -1701,6 +1722,7 @@ export component SettingsDialog inherits Rectangle {
         || AccountMailPreferences.default-sender-picker-open
         || root.font-picker-open
         || root.folders-id >= 0
+        || root.address-books-id >= 0
         || root.folder-roles-id >= 0
         || SharedMailboxes.account-id >= 0
         || root.delete_data_confirmation
@@ -4154,6 +4176,12 @@ export component SettingsDialog inherits Rectangle {
                                                 // decides.
                                                 property <bool> offers-google: !account.carddav_connected && account.provider == "gmail";
                                                 property <bool> google: account.carddav_connected && account.carddav_google;
+                                                // A JMAP server that offers contacts syncs them, unless
+                                                // CardDAV does; then it offers to take over.
+                                                property <bool> jmap: account.jmap_contacts && !account.carddav_connected;
+                                                property <bool> offers-jmap: account.jmap_contacts && account.carddav_connected;
+                                                // Turned off, it offers CardDAV in its place.
+                                                property <bool> jmap-syncs: self.jmap && account.jmap_contacts_enabled;
                                                 property <bool> needs-sign-in: account.carddav_connected && account.carddav_status == "needs_reauth";
                                                 // The button that asks Google: to connect, or to sign in again.
                                                 property <bool> asks-google: self.offers-google || (self.google && self.needs-sign-in);
@@ -4162,7 +4190,8 @@ export component SettingsDialog inherits Rectangle {
                                                 property <string> connect-error: root.contacts_connect_error_account == account.id ? root.contacts_connect_error : "";
                                                 // A server error has no explanation of its own; it is shown
                                                 // as is, as the calendars show theirs.
-                                                property <string> sync-error: account.carddav_connected && account.carddav_status != "needs_reauth" && account.carddav_status != "offline"
+                                                property <string> sync-error: self.jmap-syncs ? account.jmap_contacts_status
+                                                    : account.carddav_connected && account.carddav_status != "needs_reauth" && account.carddav_status != "offline"
                                                     ? account.carddav_status : "";
                                                 property <bool> shows-error: self.connect-error != "" || self.sync-error != "";
                                                 // Below the texts: an error, then, on phones, the buttons.
@@ -4185,6 +4214,7 @@ export component SettingsDialog inherits Rectangle {
                                                     x: 0px; y: contacts-label.y + contacts-label.height + 1px;
                                                     width: root.compact ? parent.width : contacts-label.width; height: max(18px, self.preferred-height);
                                                     text: contacts-row.offers-google ? @tr("Sync contacts with your Google account.")
+                                                        : contacts-row.jmap ? @tr("From this account's JMAP server")
                                                         : !account.carddav_connected ? @tr("Sync contacts with a standards-compliant CardDAV server.")
                                                         : contacts-row.needs-sign-in
                                                             ? (contacts-row.google ? @tr("Sign-in required") : @tr("The server did not accept the username or app password."))
@@ -4210,6 +4240,11 @@ export component SettingsDialog inherits Rectangle {
                                                         control-label: @tr("Contacts");
                                                         toggled => { root.set_account_carddav_enabled(account.id, self.checked); }
                                                     }
+                                                    if contacts-row.jmap : Switch {
+                                                        checked: account.jmap_contacts_enabled;
+                                                        control-label: @tr("Contacts");
+                                                        toggled => { root.set_account_jmap_contacts_enabled(account.id, self.checked); }
+                                                    }
                                                     if !root.compact && contacts-row.asks-google : Button {
                                                         width: max(136px, self.content-width);
                                                         height: LayoutMetrics.medium-control-height;
@@ -4223,13 +4258,25 @@ export component SettingsDialog inherits Rectangle {
                                                         text: @tr("Disconnect");
                                                         clicked => { root.disconnect_carddav(account.id); }
                                                     }
-                                                    if !root.compact && !contacts-row.google : Button {
+                                                    if !root.compact && !contacts-row.google && !contacts-row.jmap-syncs : Button {
                                                         width: max(136px, self.content-width);
                                                         height: LayoutMetrics.medium-control-height;
-                                                        text: contacts-row.offers-google ? @tr("Connect CardDAV")
+                                                        text: contacts-row.offers-google || contacts-row.jmap ? @tr("Connect CardDAV")
                                                             : !account.carddav_connected ? @tr("Connect")
                                                             : account.carddav_status == "" ? @tr("Manage") : @tr("Fix CardDAV");
                                                         clicked => { root.open-carddav-settings(account); }
+                                                    }
+                                                    if !root.compact && contacts-row.offers-jmap : Button {
+                                                        width: max(136px, self.content-width);
+                                                        height: LayoutMetrics.medium-control-height;
+                                                        text: @tr("Switch to JMAP");
+                                                        clicked => { root.use_jmap_contacts(account.id); }
+                                                    }
+                                                    if !root.compact && contacts-row.jmap-syncs : Button {
+                                                        width: max(136px, self.content-width);
+                                                        height: LayoutMetrics.medium-control-height;
+                                                        text: @tr("Address books");
+                                                        clicked => { root.open-address-books(account, account-index); }
                                                     }
                                                 }
                                                 contacts-error := CopyableDiagnostic {
@@ -4260,12 +4307,22 @@ export component SettingsDialog inherits Rectangle {
                                                         text: @tr("Disconnect");
                                                         clicked => { root.disconnect_carddav(account.id); }
                                                     }
-                                                    if !contacts-row.google : Button {
+                                                    if !contacts-row.google && !contacts-row.jmap-syncs : Button {
                                                         height: LayoutMetrics.touch-target;
-                                                        text: contacts-row.offers-google ? @tr("Connect CardDAV")
+                                                        text: contacts-row.offers-google || contacts-row.jmap ? @tr("Connect CardDAV")
                                                             : !account.carddav_connected ? @tr("Connect")
                                                             : account.carddav_status == "" ? @tr("Manage") : @tr("Fix CardDAV");
                                                         clicked => { root.open-carddav-settings(account); }
+                                                    }
+                                                    if contacts-row.offers-jmap : Button {
+                                                        height: LayoutMetrics.touch-target;
+                                                        text: @tr("Switch to JMAP");
+                                                        clicked => { root.use_jmap_contacts(account.id); }
+                                                    }
+                                                    if contacts-row.jmap-syncs : Button {
+                                                        height: LayoutMetrics.touch-target;
+                                                        text: @tr("Address books");
+                                                        clicked => { root.open-address-books(account, account-index); }
                                                     }
                                                 }
                                             }
@@ -4585,8 +4642,8 @@ export component SettingsDialog inherits Rectangle {
                                             clicked => { SystemNotifications.open-app-settings(); }
                                         }
                                     }
-                                    Rectangle { height: 1px; background: root.border-subtle; }
-                                    SettingsSwitchRow {
+                                    if !(AppIcon.platform == "ohos" && SystemNotifications.sound-fixed) : Rectangle { height: 1px; background: root.border-subtle; }
+                                    if !(AppIcon.platform == "ohos" && SystemNotifications.sound-fixed) : SettingsSwitchRow {
                                         compact: root.compact;
                                         title: @tr("Notification sounds");
                                         description: SystemNotifications.sound-fixed
@@ -5945,6 +6002,46 @@ export component SettingsDialog inherits Rectangle {
                 compact: root.compact;
                 account: root.folder-roles-account;
                 close => { root.close-folder-roles(); }
+            }
+        }
+
+        if root.address-books-id >= 0
+            && root.address-books-account.id == root.address-books-id : Rectangle {
+            width: parent.width;
+            height: parent.height;
+            background: AppTheme.scrim;
+            z: 950;
+            accessible-role: groupbox;
+            accessible-label: @tr("Address books of {}", root.address-books-account.email);
+
+            TouchArea { clicked => { root.close-address-books(); } }
+            AddressBooksDialog {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: min(480px, parent.width - 24px);
+                height: min(self.content-height, parent.height - 24px);
+                compact: root.compact;
+                account: root.address-books-account;
+                close => { root.close-address-books(); }
+            }
+            // Names a new address book or another name for one, or deletes
+            // one, over the list.
+            if AddressBooksUi.step != "" : FolderDialog {
+                backdrop: transparent;
+                item-kind: "address-book";
+                mode: AddressBooksUi.step;
+                name <=> AddressBooksUi.step-name;
+                parent-name: root.address-books-account.email;
+                shared: AddressBooksUi.step-shared;
+                error: AddressBooksUi.step-error;
+                busy: AddressBooksUi.busy;
+                surface-color: AppTheme.surface;
+                ui-border-color: AppTheme.border;
+                title-color: AppTheme.title;
+                muted-color: AppTheme.muted;
+                cancel => { AddressBooksUi.step = ""; }
+                submit(name) => { AddressBooksUi.submit-step(root.address-books-id, name); }
+                confirm-delete => { AddressBooksUi.submit-step(root.address-books-id, ""); }
             }
         }
 

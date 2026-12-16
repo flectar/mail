@@ -625,10 +625,17 @@ impl crate::Core {
                 entry.insert(next);
             }
         }
-        if queue::uid_by_message_id(session, message_id)
-            .await?
-            .is_some()
-        {
+        // A server that won't search can't show the message is there
+        // already: it goes up, and importing it again may make a second copy.
+        let present = match queue::uid_by_message_id(session, message_id).await {
+            Ok(uid) => uid.is_some(),
+            Err(CoreError::ImapRefused(reply)) => {
+                tracing::warn!(folder = %target.path, "import duplicate check refused: {reply}");
+                false
+            }
+            Err(error) => return Err(error),
+        };
+        if present {
             return Ok(Outcome::Present);
         }
         match imap::append_message(session, &target.path, &message.raw, options).await {
