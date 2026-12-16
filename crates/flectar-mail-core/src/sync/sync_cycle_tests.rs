@@ -2205,6 +2205,11 @@ async fn a_folder_the_server_no_longer_has_does_not_stop_the_cycle() {
                 listed.iter().any(|(_, path)| path == "Renamed"),
                 "{listed:?}"
             );
+            // Gone, not refused: nothing to show on a folder that went.
+            assert_eq!(
+                repo::folders::sync_refusals(conn, Some(account_id))?,
+                HashMap::new()
+            );
             Ok(())
         })
         .await
@@ -2296,16 +2301,153 @@ async fn a_refused_folder_the_server_still_lists_is_not_listed_again() {
         .filter(|command| command.contains(" LIST "))
         .count();
     assert_eq!(lists, 1, "{commands:?}");
-    let locked_listed = ctx
+    let (locked_listed, refusals) = ctx
         .db
         .read(move |conn| {
-            Ok(repo::folders::list(conn, Some(account_id))?
-                .iter()
-                .any(|folder| folder.id == locked_id))
+            Ok((
+                repo::folders::list(conn, Some(account_id))?
+                    .iter()
+                    .any(|folder| folder.id == locked_id),
+                repo::folders::sync_refusals(conn, Some(account_id))?,
+            ))
         })
         .await
         .unwrap();
     assert!(locked_listed);
+    // The folder shows what the server said (#979).
+    assert_eq!(
+        refusals,
+        HashMap::from([(locked_id, "NO [NOPERM] Permission denied".to_owned())])
+    );
+}
+
+/// The reply a folder shows of the server's refusal goes once a sync of it
+/// goes through, here as the user opens it (#979). The app hears of both.
+#[tokio::test]
+async fn a_refused_folder_shows_the_reply_until_a_sync_goes_through() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let commands = Arc::new(Mutex::new(Vec::<String>::new()));
+    let mut refusing = true;
+    let server = serve(listener, commands.clone(), move |command, fields| {
+        let tag = fields[0];
+        match fields[1] {
+            "LOGIN" => format!("{tag} OK logged in\r\n"),
+            "CAPABILITY" => format!("* CAPABILITY IMAP4rev1 IDLE\r\n{tag} OK capability\r\n"),
+            "STATUS" | "SELECT" if refusing && command.contains("\"Locked\"") => {
+                refusing = fields[1] == "STATUS";
+                format!("{tag} NO [NOPERM] Permission denied\r\n")
+            }
+            "STATUS" if command.contains("\"Locked\"") => format!(
+                "* STATUS Locked (MESSAGES 20 UIDNEXT 21 UNSEEN 0 UIDVALIDITY 7)\r\n\
+                 {tag} OK status\r\n"
+            ),
+            "STATUS" => format!(
+                "* STATUS INBOX (MESSAGES 3 UIDNEXT 10 UNSEEN 0 UIDVALIDITY 7)\r\n\
+                 {tag} OK status\r\n"
+            ),
+            "SELECT" if command.contains("\"Locked\"") => format!(
+                "* 20 EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\n\
+                 * OK [UIDNEXT 21] next\r\n{tag} OK [READ-WRITE] selected\r\n"
+            ),
+            "SELECT" => format!(
+                "* 3 EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\n\
+                 * OK [UIDNEXT 10] next\r\n{tag} OK [READ-WRITE] selected\r\n"
+            ),
+            "UID" if fields[2] == "FETCH" => format!("{tag} OK fetched\r\n"),
+            "UID" if fields[2] == "SEARCH" => format!("* SEARCH\r\n{tag} OK searched\r\n"),
+            "LIST" => format!(
+                "* LIST (\\HasNoChildren) \"/\" INBOX\r\n\
+                 * LIST (\\HasNoChildren) \"/\" Locked\r\n\
+                 {tag} OK list completed\r\n"
+            ),
+            other => panic!("unexpected command {other}: {command:?}"),
+        }
+    });
+
+    let (_dir, ctx, config, inbox) = deleted_mail_context(port).await;
+    let account_id = config.id;
+    let inbox_id = inbox.id;
+    let locked_id = ctx
+        .db
+        .write(move |conn| {
+            repo::folders::set_uid_state(conn, inbox_id, Some(7), Some(10), None)?;
+            repo::folders::set_last_seen_uid(conn, inbox_id, 9)?;
+            synced_folder(conn, account_id, "Locked", 21, 20, 0)
+        })
+        .await
+        .unwrap();
+    let mut events = ctx.bus.subscribe();
+    let mut told = move || {
+        std::iter::from_fn(|| events.try_recv().ok())
+            .filter(|event| {
+                matches!(event, CoreEvent::FolderRefusalsChanged { account_id: id } if *id == account_id)
+            })
+            .count()
+    };
+    let refusals = || {
+        ctx.db
+            .read(move |conn| repo::folders::sync_refusals(conn, Some(account_id)))
+    };
+
+    let mut session = connect(&ctx, &config).await.unwrap();
+    let offered = imap::capabilities(&mut session).await.unwrap();
+    let (hist_tx, _hist_rx) = mpsc::channel(1);
+    let mut listing = listed_now();
+    let refused = run_cycle(
+        &ctx,
+        &config,
+        &mut session,
+        &hist_tx,
+        &mut None,
+        &mut listing,
+        CycleMode {
+            cycle: 1,
+            foreground_only: false,
+            immediate_follow_up: false,
+            list_status: offered.list_status,
+            inbox_pushed: PushedChanges::default(),
+            folders: FolderSync::default(),
+        },
+    )
+    .await;
+    assert!(matches!(refused, Ok(false)), "{refused:?}");
+    assert_eq!(
+        refusals().await.unwrap(),
+        HashMap::from([(locked_id, "NO [NOPERM] Permission denied".to_owned())])
+    );
+    assert_eq!(told(), 1);
+
+    let opened = run_cycle(
+        &ctx,
+        &config,
+        &mut session,
+        &hist_tx,
+        &mut None,
+        &mut listing,
+        CycleMode {
+            cycle: 2,
+            foreground_only: false,
+            immediate_follow_up: false,
+            list_status: offered.list_status,
+            inbox_pushed: PushedChanges::default(),
+            folders: FolderSync {
+                checks: HashSet::from([locked_id]),
+                ..FolderSync::default()
+            },
+        },
+    )
+    .await;
+    assert!(matches!(opened, Ok(false)), "{opened:?}");
+    imap::logout(session).await;
+    server.await.unwrap();
+    assert_eq!(refusals().await.unwrap(), HashMap::new());
+    assert_eq!(told(), 1);
+    let commands = commands.lock().unwrap().clone();
+    assert_eq!(
+        selected_folders(&commands),
+        ["INBOX", "Locked", "INBOX", "Locked"]
+    );
 }
 
 #[test]
