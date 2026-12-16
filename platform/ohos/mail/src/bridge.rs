@@ -123,7 +123,7 @@ pub(super) unsafe extern "C" fn set_bridge(
         );
         install_property(env, argv[0], b"pickSave\0", &PICK_SAVE, call_pick_save);
         install_property(env, argv[0], b"scanQr\0", &SCAN_QR, call_request_id);
-        install_property(env, argv[0], b"showIme\0", &SHOW_IME, call_bool_arg);
+        install_property(env, argv[0], b"showIme\0", &SHOW_IME, call_show_ime);
         install_property(env, argv[0], b"hideIme\0", &HIDE_IME, call_zero_arg);
         install_property(
             env,
@@ -534,8 +534,9 @@ async fn await_result(receiver: oneshot::Receiver<PickerReply>, timeout: Duratio
 }
 
 /// Raise the system keyboard through the ArkTS hook. Callable from any thread.
-pub(super) fn show_ime(password: bool) {
-    let _ = call_closure(&SHOW_IME, "showIme", password);
+/// `reason` is the ArkTS `RequestKeyboardReason` of the focus event.
+pub(super) fn show_ime(password: bool, reason: i32) {
+    let _ = call_closure(&SHOW_IME, "showIme", (password, reason));
 }
 
 /// Lower the system keyboard through the ArkTS hook.
@@ -1035,22 +1036,34 @@ unsafe extern "C" fn call_pick_save(
     }
 }
 
-/// JS-thread half of [`show_ime`] (one boolean: password field).
-unsafe extern "C" fn call_bool_arg(
+/// JS-thread half of [`show_ime`] (password field and focus reason).
+unsafe extern "C" fn call_show_ime(
     env: napi_env,
     js_callback: napi_value,
     _context: *mut c_void,
     data: *mut c_void,
 ) {
-    // SAFETY: `data` is the `bool` payload boxed by `call_closure`; this
+    // SAFETY: `data` is the `(bool, i32)` payload boxed by `call_closure`; this
     // callback owns it.
-    let password = unsafe { Box::from_raw(data.cast::<bool>()) };
-    let mut value: napi_value = core::ptr::null_mut();
+    let payload = unsafe { Box::from_raw(data.cast::<(bool, i32)>()) };
+    let (password, reason) = *payload;
+    let mut password_value: napi_value = core::ptr::null_mut();
     // SAFETY: NAPI call on the JS thread with a live boolean payload.
-    let rc = unsafe { ffi::napi_get_boolean(env, *password, &mut value) };
-    if rc == ffi::NAPI_OK {
+    let rc = unsafe { ffi::napi_get_boolean(env, password, &mut password_value) };
+    // SAFETY: NAPI call on the JS thread with a live integer payload.
+    let reason_value = unsafe { int_value(env, i64::from(reason)) };
+    if rc == ffi::NAPI_OK
+        && let Some(reason_value) = reason_value
+    {
         // SAFETY: NAPI call on the JS thread with live handles.
-        unsafe { call_with_args(env, js_callback, &[value], "showIme") };
+        unsafe {
+            call_with_args(
+                env,
+                js_callback,
+                &[password_value, reason_value],
+                "showIme",
+            )
+        };
     }
 }
 
