@@ -243,44 +243,6 @@ mod tests {
         assert_eq!(found(&core, "filename:plan").await, 1);
     }
 
-    /// The Gmail sync of an older version cleared the flag of a draft, because
-    /// Gmail lists no parts for the metadata of a message. The flag stays
-    /// clear in the stored mail.
-    #[tokio::test]
-    async fn has_attachment_finds_a_draft_after_sync_clears_its_flag() {
-        let temp = tempfile::tempdir().unwrap();
-        let core = start(temp.path()).await;
-        let draft_id = save(&core, draft(None, two_files(temp.path()))).await;
-        core.db
-            .write(move |conn| {
-                conn.execute(
-                    "UPDATE messages SET has_attachments = 0 WHERE id = ?1",
-                    [draft_id],
-                )?;
-                let thread_id = repo::messages::get_row(conn, draft_id)?
-                    .and_then(|row| row.thread_id)
-                    .unwrap();
-                repo::threads::recompute(conn, thread_id)
-            })
-            .await
-            .unwrap();
-
-        assert_eq!(found(&core, "has:attachment").await, 1);
-        let [message, thread] = listed(&core).await;
-        assert!(message.0 && thread.0);
-
-        // A conversation that was stored before the files of drafts counted.
-        core.db
-            .write(|conn| {
-                conn.execute("UPDATE threads SET attachment_count = 0", [])?;
-                Ok(())
-            })
-            .await
-            .unwrap();
-        let [_, thread] = listed(&core).await;
-        assert!(thread.0);
-    }
-
     #[tokio::test]
     async fn a_file_removed_in_the_composer_goes_from_the_list() {
         let temp = tempfile::tempdir().unwrap();
