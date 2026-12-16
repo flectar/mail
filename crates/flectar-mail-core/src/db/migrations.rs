@@ -121,8 +121,9 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!("migrations/096_jmap_contact_edits.sql")),
     Migration::Plain(include_str!("migrations/097_jmap_contacts_switch.sql")),
     Migration::Plain(include_str!("migrations/098_kept_contact_revisions.sql")),
-    Migration::Plain(include_str!("migrations/099_messages_inside_files.sql")),
-    Migration::Plain(include_str!("migrations/100_attached_messages_shown.sql")),
+    Migration::Plain(include_str!("migrations/099_folder_refusals.sql")),
+    Migration::Plain(include_str!("migrations/100_messages_inside_files.sql")),
+    Migration::Plain(include_str!("migrations/101_attached_messages_shown.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -3145,7 +3146,7 @@ mod tests {
 
     #[test]
     fn issue_257_attached_messages_upgrade_marks_their_files_and_reads_bodies_again() {
-        let mut conn = staged(99);
+        let mut conn = staged(100);
         seed_mail_graph(&conn);
         conn.execute_batch(
             "INSERT INTO messages (id, account_id, thread_id, folder_id, subject, date,
@@ -3167,7 +3168,7 @@ mod tests {
                     (10, 3, '1', NULL, NULL, 'Kept.eml', 'message/rfc822');",
         )
         .unwrap();
-        upgrade_to(&mut conn, 100).unwrap();
+        upgrade_to(&mut conn, 101).unwrap();
         let ids = |sql: &str| -> Vec<i64> {
             conn.prepare(sql)
                 .unwrap()
