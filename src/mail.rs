@@ -401,6 +401,9 @@ pub struct MailMetadata {
     /// Unread mail of `scope` older than the mail history this device
     /// keeps, which only the server has.
     pub server_only_unread: u32,
+    /// What the server said of each folder whose sync it turns down, by
+    /// folder id (#979).
+    pub folder_refusals: std::collections::HashMap<i64, String>,
 }
 
 /// A search kept in the sidebar, with the unread mail it finds here.
@@ -1137,6 +1140,11 @@ impl CoreMailSource {
                 .map_or(0, badge)
         };
         let saved_searches = self.saved_searches_for(profile).await?;
+        let folder_refusals = self
+            .core
+            .folder_refusals()
+            .await
+            .map_err(|error| error.to_string())?;
         Ok(MailMetadata {
             account_revision: self.account_revision(),
             scope,
@@ -1151,6 +1159,7 @@ impl CoreMailSource {
             non_empty_views: crate::sidebar_views::NonEmptyViews::of(&badges),
             local_mail,
             server_only_unread,
+            folder_refusals,
         })
     }
 

@@ -759,6 +759,7 @@ pub(super) fn render_current(
     saved_searches::show(app, &state.borrow());
     let title = list_title(&state.borrow());
     show_list_title(app, &title);
+    show_open_folder_refusal(app, &state.borrow());
     app.set_mail_spans_accounts(state.borrow().view_spans_accounts());
     app.set_trash_view(is_trash_scope(scope));
     app.global::<SnoozeUi>().set_view(scope == Scope::Snoozed);
@@ -1894,6 +1895,7 @@ pub(super) fn refresh_list_metadata(app: &AppWindow, state: &Rc<RefCell<InboxSta
     saved_searches::show(app, &state.borrow());
     let title = list_title(&state.borrow());
     show_list_title(app, &title);
+    show_open_folder_refusal(app, &state.borrow());
     app.set_mail_spans_accounts(state.borrow().view_spans_accounts());
     app.set_trash_view(is_trash_scope(scope));
     app.global::<SnoozeUi>().set_view(scope == Scope::Snoozed);
@@ -2207,8 +2209,9 @@ pub(super) fn make_mailbox_rows(
                 color: custom_color.unwrap_or_default(),
                 has_custom_color: custom_color.is_some(),
                 // The sidebar sets each account's status, and whether its
-                // menu adds shared mailboxes.
+                // menu adds shared mailboxes, and each folder's refusal.
                 status: AccountStatus::default(),
+                refused: Default::default(),
                 opens_shared_mailboxes: false,
             }
         })
@@ -2275,6 +2278,36 @@ fn show_list_title(app: &AppWindow, title: &MailTitle) {
     let (mailbox, text) = title.ui();
     app.set_selected_scope_mailbox(mailbox);
     app.set_selected_scope_title(text);
+}
+
+/// The folder the list shows, with what the server said when it last turned
+/// down the folder's sync, if it did (#979). Lists of more than one folder
+/// have none.
+fn open_folder_refusal<'a>(
+    scope: Scope,
+    mailboxes: &[MailboxEntry],
+    refusals: &'a HashMap<i64, String>,
+) -> Option<(i64, &'a str)> {
+    let folder_id = mailboxes
+        .iter()
+        .find(|mailbox| {
+            !mailbox.is_account && mailbox.folder_id >= 0 && mailbox.scope == Some(scope)
+        })?
+        .folder_id;
+    refusals
+        .get(&folder_id)
+        .map(|reply| (folder_id, reply.as_str()))
+}
+
+/// Tells the strip over the list what the server said when it last turned
+/// down the sync of the folder the list shows, if it did.
+fn show_open_folder_refusal(app: &AppWindow, state: &InboxState) {
+    let (folder_id, reply) =
+        open_folder_refusal(state.scope, &state.mailboxes, &state.folder_refusals)
+            .unwrap_or((-1, ""));
+    let refusals = app.global::<FolderRefusals>();
+    refusals.set_folder_id(i32::try_from(folder_id).unwrap_or(-1));
+    refusals.set_reply(reply.into());
 }
 
 fn scope_title(
@@ -3211,6 +3244,43 @@ mod tests {
             is_account: false,
             count: 0,
         }
+    }
+
+    #[test]
+    fn the_strip_over_the_list_tells_of_the_open_folder_the_server_turned_down() {
+        let sent = Scope::Account {
+            account_id: 3,
+            mailbox: StandardMailbox::Sent,
+        };
+        let mailboxes = [
+            MailboxEntry {
+                folder_id: 5,
+                ..sent_mailbox(sent, "Person")
+            },
+            MailboxEntry {
+                folder_id: 9,
+                is_standard: false,
+                ..sent_mailbox(Scope::Folder(9), "Person")
+            },
+        ];
+        let refusals = HashMap::from([(9, "NO [NOPERM] Permission denied".to_owned())]);
+        let refusal = |scope| open_folder_refusal(scope, &mailboxes, &refusals);
+        assert_eq!(
+            refusal(Scope::Folder(9)),
+            Some((9, "NO [NOPERM] Permission denied"))
+        );
+        assert_eq!(refusal(sent), None);
+        // An account's own Sent is a folder as well.
+        let refusals = HashMap::from([(5, "NO Mailbox is busy".to_owned())]);
+        assert_eq!(
+            open_folder_refusal(sent, &mailboxes, &refusals),
+            Some((5, "NO Mailbox is busy"))
+        );
+        // A list of the Sent mail of every account tells of no one folder.
+        assert_eq!(
+            open_folder_refusal(Scope::Unified(StandardMailbox::Sent), &mailboxes, &refusals),
+            None
+        );
     }
 
     #[test]
