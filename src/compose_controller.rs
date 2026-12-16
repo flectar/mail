@@ -729,7 +729,7 @@ fn last_recipient_separator_end(input: &str) -> Option<usize> {
 pub(crate) fn parse_recipient_chips(input: &str) -> Vec<crate::RecipientChip> {
     split_recipient_tokens(input)
         .into_iter()
-        .map(|raw| match crate::mail::parse_address(&raw) {
+        .map(|raw| match crate::recipient_field::parse_address(&raw) {
             Ok(address) => {
                 let label = address
                     .name

@@ -127,6 +127,7 @@ mod reader_validation;
 mod reader_window;
 #[cfg(all(test, desktop))]
 mod reader_window_tests;
+mod recipient_field;
 #[cfg(test)]
 mod screenshot_email;
 #[cfg(test)]
