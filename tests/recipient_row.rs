@@ -10,6 +10,13 @@ use slint::{Model, ModelRc, Rgb8Pixel, VecModel};
 use std::ops::ControlFlow;
 use std::rc::Rc;
 
+#[path = "../src/recipient_chips.rs"]
+#[allow(dead_code)]
+mod recipient_chips;
+#[path = "../src/recipient_field.rs"]
+#[allow(dead_code)]
+mod recipient_field;
+
 slint::slint! {
     #[edition = "1.19"]
     import { RecipientRow } from "../ui/components/composer-controls.slint";
@@ -77,68 +84,6 @@ fn render(window: &MinimalSoftwareWindow) {
     });
 }
 
-fn wire_recipient_chips(chips: RecipientChips<'_>) {
-    fn split(input: &str) -> Vec<String> {
-        input
-            .split([',', ';', '\n'])
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .collect()
-    }
-    chips.on_parse(|input| {
-        let items: Vec<RecipientChip> = split(&input)
-            .into_iter()
-            .map(|raw| RecipientChip {
-                label: raw.clone().into(),
-                raw: raw.into(),
-                invalid: false,
-            })
-            .collect();
-        ModelRc::new(VecModel::from(items))
-    });
-    chips.on_committed(|input| {
-        let Some(end) = input.rfind([',', ';', '\n']) else {
-            return "".into();
-        };
-        split(&input[..=end]).join(", ").into()
-    });
-    chips.on_trailing(|input| match input.rfind([',', ';', '\n']) {
-        Some(end) => input[end + 1..].trim_start().into(),
-        None => input,
-    });
-    chips.on_commit(|committed, draft| {
-        let mut parts = split(&committed);
-        for token in split(&draft) {
-            if !parts.iter().any(|p| p.eq_ignore_ascii_case(&token)) {
-                parts.push(token);
-            }
-        }
-        parts.join(", ").into()
-    });
-    chips.on_remove(|committed, index, draft| {
-        let mut parts = split(&committed);
-        if let Ok(index) = usize::try_from(index)
-            && index < parts.len()
-        {
-            parts.remove(index);
-        }
-        let draft = draft.trim();
-        if !draft.is_empty() {
-            parts.push(draft.to_owned());
-        }
-        parts.join(", ").into()
-    });
-    chips.on_join(|committed, draft| {
-        let mut parts = split(&committed);
-        let draft = draft.trim();
-        if !draft.is_empty() {
-            parts.push(draft.to_owned());
-        }
-        parts.join(", ").into()
-    });
-}
-
 /// The vertical span of an accessible item with `prop == text` in window coordinates.
 fn accessible_span(
     ui: &RecipientHarness,
@@ -164,7 +109,7 @@ fn recipients_wrap_to_five_lines_then_follow_the_caret() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
     let ui = RecipientHarness::new().unwrap();
-    wire_recipient_chips(ui.global::<RecipientChips>());
+    recipient_chips::install(&ui.global::<RecipientChips>());
     ui.window().set_size(slint::PhysicalSize::new(520, 240));
     ui.show().unwrap();
     render(&window);
@@ -220,7 +165,7 @@ fn typing_goes_on_after_a_chosen_suggestion() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
     let ui = SuggestionHarness::new().unwrap();
-    wire_recipient_chips(ui.global::<RecipientChips>());
+    recipient_chips::install(&ui.global::<RecipientChips>());
     ui.window().set_size(slint::PhysicalSize::new(520, 240));
     ui.show().unwrap();
 

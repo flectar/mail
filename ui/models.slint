@@ -693,18 +693,29 @@ export struct ComposeContact {
     avatar_tone: int,
 }
 
+// One entry of a recipient row: its name, or its address when it has none,
+// the entry as typed, and whether sending can't read it as an address.
 export struct RecipientChip {
     label: string,
     raw: string,
     invalid: bool,
 }
 
+// The recipient rows' text stays the list of addresses sending reads. Rust
+// answers these from it (src/recipient_chips.rs), so each chip is one of its
+// entries.
 export global RecipientChips {
+    // A chip for each entry of a row's text.
     pure callback parse(string) -> [RecipientChip];
+    // The entries before the text's last separator.
     pure callback committed(string) -> string;
+    // The entry after the last separator, still being typed.
     pure callback trailing(string) -> string;
+    // The first list with the second one's entries after it, each address once.
     pure callback commit(string, string) -> string;
-    pure callback remove(string, int, string) -> string;
+    // The list without its entry at an index.
+    pure callback remove(string, int) -> string;
+    // The list with the entry being typed after it.
     pure callback join(string, string) -> string;
 }
 

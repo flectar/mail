@@ -22,6 +22,15 @@ pub(crate) fn recipient_entries(field: &str) -> impl Iterator<Item = &str> {
         .filter(|entry| !entry.is_empty())
 }
 
+/// A field split at its last separator, into the entries before it and the
+/// one still being typed after it.
+pub(crate) fn split_last_entry(field: &str) -> (&str, &str) {
+    match separators(field).last() {
+        Some(&separator) => (&field[..separator], &field[separator + 1..]),
+        None => ("", field),
+    }
+}
+
 /// Where the separators are, as byte offsets: commas, semicolons and line
 /// breaks outside a quoted name. Each one is a single byte.
 fn separators(field: &str) -> Vec<usize> {
@@ -97,5 +106,19 @@ mod tests {
                 "ada@example.com"
             ]
         );
+    }
+
+    #[test]
+    fn the_entry_being_typed_follows_the_last_separator() {
+        assert_eq!(
+            split_last_entry("ada@example.com, gr"),
+            ("ada@example.com", " gr")
+        );
+        assert_eq!(split_last_entry("gr"), ("", "gr"));
+        assert_eq!(
+            split_last_entry("ada@example.com\ngrace@example.com\n"),
+            ("ada@example.com\ngrace@example.com", "")
+        );
+        assert_eq!(split_last_entry("\"Doe, Jane"), ("", "\"Doe, Jane"));
     }
 }

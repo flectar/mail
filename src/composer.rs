@@ -2440,26 +2440,7 @@ impl ComposeSession {
             Some(session) => session.select_contact(index, recipients),
             None => recipients,
         });
-        let chips = host.recipient_chips();
-        chips.on_parse(|input| {
-            ModelRc::new(VecModel::from(
-                crate::compose_controller::parse_recipient_chips(&input),
-            ))
-        });
-        chips.on_committed(|input| {
-            crate::compose_controller::recipient_committed_part(&input).into()
-        });
-        chips
-            .on_trailing(|input| crate::compose_controller::recipient_trailing_part(&input).into());
-        chips.on_commit(|committed, draft| {
-            crate::compose_controller::commit_recipient_token(&committed, &draft).into()
-        });
-        chips.on_remove(|committed, index, draft| {
-            crate::compose_controller::remove_recipient_token(&committed, index, &draft).into()
-        });
-        chips.on_join(|committed, draft| {
-            crate::compose_controller::join_recipient_parts(&committed, &draft).into()
-        });
+        crate::recipient_chips::install(&host.recipient_chips());
         let weak = self.reference();
         ui.on_refresh_templates(move || {
             if let Some(session) = weak.upgrade() {
@@ -4813,8 +4794,7 @@ impl ComposeSession {
         names.extend(signatures.iter().map(|s| SharedString::from(&s.name)));
         preferences.set_composer_signature_names(ModelRc::new(VecModel::from(names)));
         *self.signatures.borrow_mut() = signatures.clone();
-        self.signature_separator
-            .set(config.settings.signature_separator);
+        self.signature_separator.set(config.settings.signature_separator);
         preferences.set_composer_security(
             account_mail_preferences::security_state(&config.settings.security).into(),
         );

@@ -187,7 +187,7 @@ export component RecipientRow inherits Rectangle {
     }
 
     function remove-chip(index: int) {
-        root.committed-text = RecipientChips.remove(root.committed-text, index, "");
+        root.committed-text = RecipientChips.remove(root.committed-text, index);
         root.selected-chip = -1;
         root.notify-edited();
         field.focus();
@@ -197,7 +197,7 @@ export component RecipientRow inherits Rectangle {
         if (root.draft != "") {
             root.committed-text = RecipientChips.commit(root.committed-text, root.draft);
         }
-        root.committed-text = RecipientChips.remove(root.committed-text, index, "");
+        root.committed-text = RecipientChips.remove(root.committed-text, index);
         root.draft = raw;
         root.selected-chip = -1;
         root.notify-edited();
