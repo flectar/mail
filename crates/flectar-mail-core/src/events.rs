@@ -80,6 +80,11 @@ pub enum CoreEvent {
     ServerOnlyUnreadChanged {
         account_id: i64,
     },
+    /// A sync changed which of an account's folders the server turns down,
+    /// or what it said of one (#979).
+    FolderRefusalsChanged {
+        account_id: i64,
+    },
     ThreadWoke {
         thread_id: i64,
     },

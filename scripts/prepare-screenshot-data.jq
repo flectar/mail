@@ -132,6 +132,7 @@ def event_defaults:
     | .mailbox.can_delete = (.mailbox.can_delete // false)
     | .mailbox.status = (.mailbox.status // {checking: false, problem: "none", marked: false, reason: "", checked_day: -1, checked_at: "", resume_day: -1, resume_at: ""})
     | .mailbox.opens_shared_mailboxes = (.mailbox.opens_shared_mailboxes // false)
+    | .mailbox.refused = (.mailbox.refused // false)
     | .label.account_id = (.label.account_id // -1)
     | .label.account_name = (.label.account_name // "")
     | .label.display_name = (.label.display_name // .label.name // "")
