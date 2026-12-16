@@ -6,7 +6,7 @@ use super::{
     Failure,
     save_attachment::{TIME_TO_SAVE, has_settings_name, in_hidden_folder, path_on_this_computer},
 };
-use crate::agents::{flatpak_id, protocol::ANSWER_TIMEOUT, shell_word};
+use crate::agents::{flatpak_id, protocol::ANSWER_TIMEOUT, sandbox};
 use flectar_mail_core::{
     Core, MAX_DRAFT_ATTACHMENT_BYTES, MAX_DRAFT_ATTACHMENTS,
     mime::shown_attachment_name,
@@ -308,6 +308,7 @@ async fn open(core: &Core, path: &str) -> Result<File, Failure> {
     };
     let place = folder.join(name);
     closed_place(core, path, &place).await?;
+    shared_place(path, &place).await?;
     match tokio::fs::symlink_metadata(&place).await {
         Ok(found) if found.file_type().is_symlink() => return Err(link()),
         // Do this check before the app opens the file. A pipe blocks until a
@@ -337,6 +338,7 @@ async fn open(core: &Core, path: &str) -> Result<File, Failure> {
     }
     let resolved = path_of(&handle).map_err(unreadable)?;
     closed_place(core, path, &resolved).await?;
+    shared_place(path, &resolved).await?;
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -472,6 +474,21 @@ async fn closed_place(core: &Core, path: &str, place: &Path) -> Result<(), Failu
     Ok(())
 }
 
+/// Refuses a place, with its links resolved, that the Flatpak doesn't share.
+/// A file there exists only in the sandbox, or is a file of the app under
+/// another path, so the user can't see it.
+async fn shared_place(path: &str, place: &Path) -> Result<(), Failure> {
+    let place = place.to_owned();
+    let shared = tokio::task::spawn_blocking(move || sandbox::shares(&place))
+        .await
+        .unwrap_or(false);
+    if shared {
+        Ok(())
+    } else {
+        Err(Failure::Failed(no_file(path, flatpak_id().as_deref())))
+    }
+}
+
 fn hidden(path: &str) -> Failure {
     Failure::Refused(format!(
         "Agents can't attach {path}. Hidden files and folders, and folders where apps keep their \
@@ -489,9 +506,8 @@ fn no_file(path: &str, flatpak_id: Option<&str>) -> String {
     format!(
         "There's no file at {path} that Flectar Mail can see. It runs in a Flatpak, and sees \
          only the folders that the user shares with it. If the file is there, the user can \
-         share its folder in Flatseal, or with the command flatpak override --user \
-         --filesystem={} {app_id}, and then restart Flectar Mail.",
-        shell_word(&folder.to_string_lossy())
+         share its folder in Flatseal, or with the command {}, and then restart Flectar Mail.",
+        sandbox::share_command(app_id, folder, true)
     )
 }
 
@@ -587,9 +603,10 @@ mod tests {
         let error = no_file("/home/alex/Reports/plan.pdf", Some("com.flectar.mail"));
         assert!(error.contains("Flatpak"), "{error}");
         assert!(error.contains("Flatseal"), "{error}");
+        // Attaching only reads, so the folder is shared read-only.
         assert!(
             error.contains(
-                "flatpak override --user --filesystem=/home/alex/Reports com.flectar.mail"
+                "flatpak override --user --filesystem=/home/alex/Reports:ro com.flectar.mail"
             ),
             "{error}"
         );
@@ -597,7 +614,7 @@ mod tests {
         let error = no_file("/home/alex/Q3 report's/plan.pdf", Some("com.flectar.mail"));
         if !cfg!(windows) {
             assert!(
-                error.contains(r"--filesystem='/home/alex/Q3 report'\''s' com.flectar.mail"),
+                error.contains(r"--filesystem='/home/alex/Q3 report'\''s':ro com.flectar.mail"),
                 "{error}"
             );
         }
