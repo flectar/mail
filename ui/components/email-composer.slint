@@ -565,7 +565,16 @@ export component EmailComposer inherits Rectangle {
             raised-color: root.raised-color;
             subtle-border-color: root.subtle-border-color;
             title-color: root.title-color;
-            changed contact-menu-open => { root.contact-menu-open = self.contact-menu-open; }
+            // The menu is drawn outside this `if` from copies of these. A new
+            // row starts the copy of its open state, and the menu reads its
+            // place and row height again whenever it opens, since suggestions
+            // found for a new From account can open it without a search from To.
+            init => { root.contact-menu-open = self.contact-menu-open; }
+            changed contact-menu-open => {
+                root.contact-menu-open = self.contact-menu-open;
+                root.contact-menu-y = self.menu-y;
+                root.contact-suggestion-pitch = self.suggestion-pitch;
+            }
             changed menu-y => { root.contact-menu-y = self.menu-y; }
             changed suggestion-pitch => { root.contact-suggestion-pitch = self.suggestion-pitch; }
             search-contacts(value) => {
