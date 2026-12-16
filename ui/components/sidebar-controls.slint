@@ -193,6 +193,9 @@ export component SidebarItem inherits SidebarRowSurface {
     // The built-in mailbox the row is, whose menu chooses when the sidebar
     // shows it (#665). Other rows have none.
     in property <SidebarViewChoice> view;
+    // The server turned down the folder's sync, and no sync of it went
+    // through since (#979). Opening the folder tells what it said.
+    in property <bool> refused: false;
     in property <color> sidebar-background;
     in property <color> selection-background;
     in property <color> accent-color;
@@ -247,7 +250,7 @@ export component SidebarItem inherits SidebarRowSurface {
     Text {
         x: root.left-padding + SidebarStyle.label-offset;
         y: 0px;
-        width: max(0px, parent.width - self.x - (root.count == "" ? 6px : count-badge.width + 12px));
+        width: max(0px, parent.width - self.x - (root.count == "" ? 6px : count-badge.width + 12px) - (root.refused ? 22px : 0px));
         height: root.row-height;
         text: root.label;
         color: root.body-color;
@@ -266,6 +269,17 @@ export component SidebarItem inherits SidebarRowSurface {
         visible: root.count != "";
         text: root.count;
         tone: root.selected ? "accent" : "neutral";
+    }
+
+    if root.refused : Image {
+        x: (root.count == "" ? parent.width - 6px : count-badge.x - 6px) - self.width;
+        y: (root.row-height - self.height) / 2;
+        width: 16px;
+        height: 16px;
+        source: @image-url("../icons/lucide/outline/alert-circle.svg");
+        colorize: AppTheme.destructive;
+        image-fit: contain;
+        accessible-role: none;
     }
 
     // Folder and label actions. Rows without any keep the area disabled.
@@ -373,7 +387,7 @@ export component SidebarItem inherits SidebarRowSurface {
             menu-enabled: root.row-menu-enabled;
             accessible-role: button;
             accessible-label: root.accessible-name;
-            accessible-description: root.row-description;
+            accessible-description: root.refused ? @tr("Couldn't check this folder") : root.row-description;
             accessible-checked: root.selected;
             accessible-expandable: root.disclosure;
             accessible-expanded: root.disclosure-open;

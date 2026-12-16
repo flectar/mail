@@ -245,6 +245,25 @@ pub struct GpuEmailRenderer {
     pub(crate) activation: Option<String>,
     pub(crate) selection_anchor: Option<(NodeId, usize)>,
     pub(crate) selection_focus: Option<(NodeId, usize)>,
+    /// The word, or paragraph, a double click, triple click or long press
+    /// selected, which a drag that follows grows from and never shrinks below.
+    pub(crate) selection_unit: Option<(NodeId, usize, usize)>,
+    /// Cached inline-root order for the current document (updated when a
+    /// document loads or a `<details>` section toggles), so handle sorting and
+    /// word drags don't walk the DOM on every repaint or pointer move.
+    pub(crate) unit_order: Vec<NodeId>,
+    /// Where a long press landed, so small finger jitter before lifting
+    /// doesn't grow the selection until the pointer moves past touch slop.
+    pub(crate) long_press_origin: Option<(f32, f32)>,
+    /// Which selection endpoint an active touch handle drag moves (`Some(true)`
+    /// for `selection_anchor`, `Some(false)` for `selection_focus`), chosen in
+    /// text order when the drag starts so `anchor` and `focus` keep their
+    /// keyboard meaning.
+    pub(crate) handle_drags_anchor: Option<bool>,
+    /// When true (the live CPU reader path), selection highlights are drawn as
+    /// Slint overlay rectangles rather than baked into CPU tiles, avoiding
+    /// tile re-rasterization and keeping resting and active selections identical.
+    pub(crate) overlay_selection: bool,
     pub(crate) click_count: u8,
     pub(crate) find_matches: Vec<FindMatch>,
     pub(crate) find_index: usize,
@@ -307,6 +326,11 @@ impl GpuEmailRenderer {
             activation: None,
             selection_anchor: None,
             selection_focus: None,
+            selection_unit: None,
+            unit_order: Vec::new(),
+            long_press_origin: None,
+            handle_drags_anchor: None,
+            overlay_selection: false,
             click_count: 0,
             find_matches: Vec::new(),
             find_index: 0,
@@ -507,11 +531,15 @@ impl GpuEmailRenderer {
         {
             self.notice = Some(LIMITED_SURFACE.into());
         }
+        self.unit_order = details::inline_roots(&email.document);
         self.email = Some(email);
         self.layout_count += 1;
         self.metadata_revision += 1;
         self.selection_anchor = None;
         self.selection_focus = None;
+        self.selection_unit = None;
+        self.long_press_origin = None;
+        self.handle_drags_anchor = None;
         self.painted_marks = PaintedMarks::default();
         self.find_matches.clear();
         self.find_query.clear();
@@ -540,6 +568,7 @@ impl GpuEmailRenderer {
             return false;
         };
         let layout = lay_out_email(email, size, self.zoom);
+        self.unit_order = details::inline_roots(&email.document);
         self.layout_count += 1;
         self.metadata_revision += 1;
         self.content_height = layout.content_height;
@@ -613,6 +642,10 @@ impl GpuEmailRenderer {
         self.painted_marks = PaintedMarks::default();
         self.selection_anchor = None;
         self.selection_focus = None;
+        self.selection_unit = None;
+        self.unit_order.clear();
+        self.long_press_origin = None;
+        self.handle_drags_anchor = None;
         self.metadata_revision += 1;
         self.resource_poll_ticks.store(0, Ordering::Release);
         self.backend.borrow_mut().cpu_painter = None;
@@ -936,6 +969,16 @@ impl GpuEmailRenderer {
         self.email.is_some()
     }
 
+    /// Draw text selection only as Slint overlay rects on CPU tiles instead of
+    /// baking it into rasterized tile pixels.
+    pub fn set_overlay_selection(&mut self, enabled: bool) {
+        self.overlay_selection = enabled;
+    }
+
+    pub fn overlay_selection(&self) -> bool {
+        self.overlay_selection
+    }
+
     /// The backend it paints with, for renderers that share it.
     pub fn backend(&self) -> Rc<RefCell<PaintBackend>> {
         Rc::clone(&self.backend)
@@ -1126,6 +1169,17 @@ impl GpuEmailRenderer {
             return Ok(None);
         }
 
+        // On the live CPU path, keep selection out of the rasterized tiles so
+        // the Slint overlay is the single source of selection highlights.
+        let suspended_selection = if self.overlay_selection {
+            self.selection_anchor.zip(self.selection_focus)
+        } else {
+            None
+        };
+        if suspended_selection.is_some() {
+            email.document.clear_text_selection();
+        }
+
         if self.paint_dirty {
             invalidate_selection_tiles(
                 &email.document,
@@ -1137,6 +1191,7 @@ impl GpuEmailRenderer {
         if needs_layout {
             let start = render_timings_enabled().then(Instant::now);
             let layout = lay_out_email(email, size, self.zoom);
+            self.unit_order = details::inline_roots(&email.document);
             self.layout_count += 1;
             self.metadata_revision += 1;
             self.content_height = layout.content_height;
@@ -1201,7 +1256,13 @@ impl GpuEmailRenderer {
         self.dirty = false;
         self.paint_dirty = false;
         self.painted_marks = PaintedMarks::of(&email.document);
+        if let Some(((a, ai), (f, fi))) = suspended_selection {
+            email.document.set_text_selection(a, ai, f, fi);
+        }
         self.region_dirty = wanted.clone().any(|index| !self.tiles.contains_key(&index));
+        if self.overlay_selection && !needs_layout && rendered == 0 {
+            return Ok(None);
+        }
         Ok(Some(RenderedEmail {
             tiles: self.tiles.values().cloned().collect(),
             width: physical_width,
@@ -1319,6 +1380,7 @@ impl GpuEmailRenderer {
         }
         if needs_layout {
             let layout = lay_out_email(email, size, self.zoom);
+            self.unit_order = details::inline_roots(&email.document);
             self.layout_count += 1;
             self.metadata_revision += 1;
             self.content_height = layout.content_height;
@@ -2577,7 +2639,10 @@ mod tests {
             prepared.document.resolve(0.0);
             let node_id = prepared.document.query_selector("#x").unwrap().unwrap();
             let node = prepared.document.get_node(node_id).unwrap();
-            format!("{:?}", node.primary_styles().unwrap().get_font().font_family)
+            format!(
+                "{:?}",
+                node.primary_styles().unwrap().get_font().font_family
+            )
         };
         let fallback = family(r#"<p id="x">x</p>"#);
         assert!(fallback.contains("Arial"), "{fallback}");
@@ -2587,7 +2652,10 @@ mod tests {
             r#"<body><header>h</header><p id="x" style="font-family: Georgia">x</p></body>"#,
         ] {
             let family = family(html);
-            assert!(family.contains("Georgia") && !family.contains("Arial"), "{html}: {family}");
+            assert!(
+                family.contains("Georgia") && !family.contains("Arial"),
+                "{html}: {family}"
+            );
         }
     }
 

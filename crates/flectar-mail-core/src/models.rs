@@ -1713,6 +1713,76 @@ pub struct CardDavConnection {
     pub last_error: Option<String>,
 }
 
+/// The contacts a JMAP account's server offers (RFC 9610), as this device
+/// syncs them.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct JmapContacts {
+    pub account_id: i64,
+    /// Whether they sync on this device.
+    pub enabled: bool,
+    /// Why their last sync failed.
+    pub last_error: Option<String>,
+}
+
+/// The address books of a JMAP account's contacts as its server has them
+/// (RFC 9610 section 2), for the user to manage.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct JmapAddressBooks {
+    /// Whether the user may create address books there.
+    pub may_create: bool,
+    /// Whether the server has a default address book, which the user can
+    /// choose. One that predates `isDefault` lists none.
+    pub has_default: bool,
+    /// By their `sortOrder`, then by name.
+    pub books: Vec<JmapAddressBook>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct JmapAddressBook {
+    /// The server's id of it.
+    pub id: String,
+    pub name: String,
+    /// Where new contacts go.
+    pub is_default: bool,
+    /// Its contacts show on this device. Those only in address books the
+    /// user doesn't subscribe to stay on the server.
+    pub is_subscribed: bool,
+    /// The user may add, change and remove its contacts.
+    pub may_write: bool,
+    /// The user may delete it.
+    pub may_delete: bool,
+    /// Others have access to it (RFC 9670).
+    pub shared: bool,
+}
+
+/// A change to a JMAP account's address books on its server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AddressBookChange {
+    Create {
+        name: String,
+    },
+    Rename {
+        id: String,
+        name: String,
+    },
+    /// Its contacts show on this device, or stay on the server.
+    Subscribe {
+        id: String,
+        subscribed: bool,
+    },
+    /// New contacts go to it.
+    MakeDefault {
+        id: String,
+    },
+    /// Deletes it, with its contacts that are in no other address book.
+    Delete {
+        id: String,
+    },
+}
+
 /// Why a contacts file can't be imported at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1942,6 +2012,9 @@ pub struct AttachmentMeta {
     /// exactly; until the body is here, the part's headers do
     /// ([`crate::mime::is_file_part`]).
     pub in_body: bool,
+    /// A winmail.dat not read yet (#257): once it's downloaded, the files
+    /// inside it show in its place ([`crate::Core::get_attachment`]).
+    pub holds_files: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -4739,6 +4812,43 @@ pub struct CreateEventArgs {
     /// else by mail (ICS METHOD:REQUEST).
     #[serde(default)]
     pub attendees: Vec<Address>,
+    /// A link the event keeps (RFC 5545 URL): a web address, or the `mid:`
+    /// address of the message it was made from (see [`crate::mid_url`]).
+    #[serde(default)]
+    pub url: Option<String>,
+}
+
+/// What an event made from a message starts with (#260), for the user to
+/// change before saving it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventFromMessage {
+    /// The message's account, whose calendar the event goes to first.
+    pub account_id: i64,
+    /// Its subject without reply and forward markers or tags.
+    pub title: String,
+    /// Its sender and recipients to invite, without the user's own
+    /// addresses. Never its Bcc, and nobody for mail a mailing list or a
+    /// program sent, which goes to many or comes from no one to invite.
+    pub people: Vec<Address>,
+    /// What its sender wrote, without quotes and the signature, cut short
+    /// at a line once it's long.
+    pub notes: String,
+    /// When it was sent, in ms since the epoch: the day words in it such as
+    /// "tomorrow" count from.
+    pub sent_at: i64,
+    /// Its `mid:` address (RFC 2392), which the event keeps to lead back to
+    /// it. None for a message without a Message-ID.
+    pub link: Option<String>,
+}
+
+/// The stored message a `mid:` link names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkedMessage {
+    pub account_id: i64,
+    pub thread_id: i64,
+    pub message_id: i64,
 }
 
 /// What a message's calendar does with its event.

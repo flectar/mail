@@ -629,6 +629,7 @@ fn new_window(app: &AppWindow) -> Option<Host> {
     copy_appearance(app, &window);
     crate::date_fields_ui::install(&window, crate::date_format::current);
     crate::date_fields_ui::set_today(&window, chrono::Local::now().date_naive());
+    crate::installed_fonts::connect(&window);
     // At the size the last message's window had (#254).
     crate::window_places::restore(crate::window_places::Kind::Composer, &window);
     window.set_attachment_picker_supported(app.get_document_apis_supported());
@@ -3935,20 +3936,31 @@ impl ComposeSession {
         let request: documents::DocumentFuture<FetchedFiles> = Box::pin(async move {
             let mut fetched = Vec::with_capacity(attachments.len());
             for attachment in attachments {
-                let name = attachment
-                    .filename
-                    .clone()
-                    .unwrap_or_else(|| "attachment".into());
-                fetched.push(match core.attachment_path(attachment.id).await {
-                    Ok(path) => {
-                        let size = tokio::fs::metadata(&path)
-                            .await
-                            .map(|metadata| metadata.len())
-                            .unwrap_or_default();
-                        Ok((PathBuf::from(path), name, size))
+                // A winmail.dat goes as the files inside it (#257).
+                let files = if attachment.holds_files {
+                    match core.files_inside(attachment.id).await {
+                        Ok(files) => files,
+                        Err(_) => vec![attachment],
                     }
-                    Err(error) => Err(format!("{name}: {error}")),
-                });
+                } else {
+                    vec![attachment]
+                };
+                for attachment in files {
+                    let name = attachment
+                        .filename
+                        .clone()
+                        .unwrap_or_else(|| "attachment".into());
+                    fetched.push(match core.attachment_path(attachment.id).await {
+                        Ok(path) => {
+                            let size = tokio::fs::metadata(&path)
+                                .await
+                                .map(|metadata| metadata.len())
+                                .unwrap_or_default();
+                            Ok((PathBuf::from(path), name, size))
+                        }
+                        Err(error) => Err(format!("{name}: {error}")),
+                    });
+                }
             }
             Ok(fetched)
         });

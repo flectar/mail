@@ -776,6 +776,7 @@ async fn category_suggestions_do_not_leak_between_calendars_or_accounts() {
                     None,
                     None,
                     None,
+                    None,
                     "",
                     &[],
                     event.starts_at_ms,
@@ -833,6 +834,7 @@ async fn editing_a_new_series_keeps_its_named_clock_across_daylight_saving() {
                 ends_at: start + 3_600_000,
                 all_day: false,
                 attendees: vec![],
+                url: None,
             },
             calendar::editor::EventEditorPatch {
                 rrule: Some("FREQ=WEEKLY;COUNT=3".into()),
@@ -933,6 +935,7 @@ fn unavailable_device_zone_rejects_repeating_creation_without_leaving_a_partial_
                 ends_at: 1_797_003_600_000,
                 all_day: false,
                 attendees: vec![],
+                url: None,
             };
             let failed = core
                 .create_event_with_details(
@@ -1165,6 +1168,7 @@ async fn recurrence_must_include_dtstart_on_creation_and_edit_without_partial_sa
                     ends_at: before.ends_at.unwrap(),
                     all_day: true,
                     attendees: vec![],
+                    url: None,
                 },
                 patch.clone(),
             )
@@ -1323,6 +1327,7 @@ async fn new_local_repeat_validates_dtstart_on_its_clock_not_the_utc_date() {
                 ends_at: start + 3_600_000,
                 all_day: false,
                 attendees: vec![],
+                url: None,
             },
             calendar::editor::EventEditorPatch {
                 rrule: Some("FREQ=WEEKLY;BYDAY=FR;COUNT=3".into()),
@@ -1382,6 +1387,7 @@ async fn unchanged_outlook_month_end_rule_does_not_block_metadata_saves() {
 
 #[test]
 fn mode_changes_keep_moved_exception_identities_and_exdates_on_both_clocks() {
+    use chrono::{Local, TimeZone};
     const CHILD: &str = "FLECTAR_TEST_EXCEPTION_MODE_CLOCK";
     if std::env::var_os(CHILD).is_none() {
         for zone in ["UTC", "Europe/Copenhagen"] {
@@ -1560,11 +1566,15 @@ fn mode_changes_keep_moved_exception_identities_and_exdates_on_both_clocks() {
                                 assert!(raw.contains("EXDATE;VALUE=DATE:20261213\r\n"), "{raw}");
                                 assert!(raw.contains("DTSTART;VALUE=DATE:20261213\r\n"), "{raw}");
                             } else {
+                                // On this device's time zone, which a series
+                                // given a time of day goes on.
+                                let zone = std::env::var("TZ").unwrap();
+                                let wall = Local
+                                    .timestamp_millis_opt(original)
+                                    .unwrap()
+                                    .format("%Y%m%dT%H%M%S");
                                 assert!(
-                                    raw.contains(&format!(
-                                        "RECURRENCE-ID:{}\r\n",
-                                        calendar::fmt_utc(original)
-                                    )),
+                                    raw.contains(&format!("RECURRENCE-ID;TZID={zone}:{wall}\r\n")),
                                     "{raw}"
                                 );
                                 assert!(!raw.contains("RECURRENCE-ID;VALUE=DATE:"), "{raw}");
@@ -1746,6 +1756,7 @@ async fn save_all_moves_the_series_to_another_day_only_with_an_explicit_rule_cha
 #[tokio::test]
 async fn switching_event_mode_converts_unchanged_until_and_rejects_invalid_explicit_ends_atomically()
  {
+    use chrono::{Local, TimeZone};
     let timed = EVENT.replace(
         "SUMMARY:Appointment",
         "SUMMARY:Appointment\r\nRRULE:FREQ=DAILY;UNTIL=20261220T090000Z",
@@ -1837,10 +1848,19 @@ async fn switching_event_mode_converts_unchanged_until_and_rejects_invalid_expli
             core.event_reminder_choice(id, None).await.unwrap().minutes,
             vec![15]
         );
+        // A series given a time of day goes on this device's time zone,
+        // where its last day ends.
         let rule = if saved.all_day {
-            "FREQ=DAILY;UNTIL=20261220"
+            "FREQ=DAILY;UNTIL=20261220".to_owned()
         } else {
-            "FREQ=DAILY;UNTIL=20261220T235959Z"
+            let end = Local
+                .with_ymd_and_hms(2026, 12, 20, 23, 59, 59)
+                .earliest()
+                .unwrap();
+            format!(
+                "FREQ=DAILY;UNTIL={}",
+                calendar::fmt_utc(end.timestamp_millis())
+            )
         };
         let changed = core.update_event_with_details(saved, patch).await.unwrap();
         assert_ne!(changed.all_day, before.all_day);
@@ -1850,7 +1870,7 @@ async fn switching_event_mode_converts_unchanged_until_and_rejects_invalid_expli
                 .unwrap()
                 .rrule
                 .as_deref(),
-            Some(rule)
+            Some(rule.as_str())
         );
     }
 }
@@ -2121,6 +2141,7 @@ async fn local_creation_keeps_all_editor_fields_and_expands_the_rule() {
                 ends_at: 1_797_003_600_000,
                 all_day: false,
                 attendees: vec![],
+                url: None,
             },
             EventEditorPatch {
                 categories: Some(vec!["Work".into()]),
@@ -2177,6 +2198,7 @@ async fn outlook_provider_limits_reject_the_whole_editor_save() {
         ends_at: 1_797_003_600_000,
         all_day: false,
         attendees: vec![],
+        url: None,
     };
     let failed = core
         .create_event_with_details(
@@ -2670,6 +2692,7 @@ async fn locally_created_events_remain_editable() {
             ends_at: 3_601_000,
             all_day: false,
             attendees: Vec::new(),
+            url: None,
         })
         .await
         .unwrap();
@@ -2935,6 +2958,7 @@ async fn guests_of_a_meeting_made_here_hear_of_its_edits() {
                 name: Some("Guest".into()),
                 email: "guest@elsewhere.example".into(),
             }],
+            url: None,
         })
         .await
         .unwrap();
@@ -2980,6 +3004,7 @@ fn planning(calendar_id: Option<i64>) -> CreateEventArgs {
                 email: "owner@calendar.example".into(),
             },
         ],
+        url: None,
     }
 }
 

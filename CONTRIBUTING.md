@@ -99,6 +99,10 @@ cargo test --workspace --locked
 slint-viewer --edition 1.19 --check ui/app.slint
 ```
 
+CI runs the tests with [cargo-nextest](https://nexte.st/), which gives each
+test a process of its own. To run them the same way, use
+`cargo nextest run --workspace --all-targets --locked`.
+
 UI changes must be rendered and inspected in light and dark themes. Responsive
 changes must also be checked at the documented phone and tablet preview sizes.
 Use fictional data in screenshots.

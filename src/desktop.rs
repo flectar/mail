@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(all(glibc, target_arch = "aarch64"))]
+    flectar_mail::allocator_restart::restart_with_small_heap_steps();
     #[cfg(glibc)]
     tune_allocator();
     // Slint 1.19 keeps the native window and its rendering surface when
