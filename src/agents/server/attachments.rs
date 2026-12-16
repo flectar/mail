@@ -275,12 +275,13 @@ impl File {
 }
 
 /// Opens the file at `path`. The checks of the place examine the path as the
-/// agent gave it, and then the path of the open file, which the system finds
-/// from the handle. Thus a folder that changes to a link during the call
-/// cannot open a closed file. On Windows, the check of the hidden attribute
-/// of the folders does not get this guarantee: see `in_hidden_folder`. A link
-/// at the end of the path is refused: the draft shows the name of the file
-/// that it sends.
+/// agent gave it, the path with the links of its folder resolved, and then
+/// the path of the open file, which the system finds from the handle. Thus
+/// `..`, a link or another name of a folder doesn't get a closed file opened,
+/// and a folder that changes to a link during the call cannot open one. On
+/// Windows, the check of the hidden attribute of the folders does not get
+/// this guarantee: see `in_hidden_folder`. A link at the end of the path is
+/// refused: the draft shows the name of the file that it sends.
 async fn open(core: &Core, path: &str) -> Result<File, Failure> {
     let given = path_on_this_computer(path)?;
     closed_place(core, path, given).await?;
@@ -293,7 +294,21 @@ async fn open(core: &Core, path: &str) -> Result<File, Failure> {
             "{path} is a link. Give the path of the file that it links to."
         ))
     };
-    match tokio::fs::symlink_metadata(given).await {
+    // The checks of the names read only the text of the path. The app opens
+    // no file before they pass on the path with its folder resolved too:
+    // closing a handle of the database that the app has open would drop the
+    // app's locks on it.
+    let (Some(folder), Some(name)) = (given.parent(), given.file_name()) else {
+        return Err(not_regular());
+    };
+    let folder = match tokio::fs::canonicalize(folder).await {
+        Ok(folder) => folder,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Err(missing()),
+        Err(error) => return Err(unreadable(error)),
+    };
+    let place = folder.join(name);
+    closed_place(core, path, &place).await?;
+    match tokio::fs::symlink_metadata(&place).await {
         Ok(found) if found.file_type().is_symlink() => return Err(link()),
         // Do this check before the app opens the file. A pipe blocks until a
         // process writes to it.
@@ -304,7 +319,7 @@ async fn open(core: &Core, path: &str) -> Result<File, Failure> {
     }
     // The file can change after the checks. Thus the checks of the kind of
     // the file are done again on the open file.
-    let handle = open_no_follow(given).await.map_err(|error| {
+    let handle = open_no_follow(&place).await.map_err(|error| {
         if is_link_error(&error) {
             link()
         } else if error.kind() == ErrorKind::NotFound {

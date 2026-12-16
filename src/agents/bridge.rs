@@ -1184,6 +1184,51 @@ mod tests {
         }
     }
 
+    /// The checks of the place also read the path with the links of its
+    /// folder resolved, before the app opens the file. Thus a path through
+    /// `..`, a link or another name of a closed folder gets the refusal of
+    /// that folder, for a file that isn't there too.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn closed_folders_are_refused_before_the_open_at_any_path() {
+        let profile = visible_folder();
+        let cache = visible_folder();
+        let home = visible_folder();
+        let data_dir = profile.path().join("data");
+        std::fs::create_dir(&data_dir).unwrap();
+        let mut host = ConnectedHost::start_with(flectar_mail_core::config::Paths::new(
+            data_dir.clone(),
+            cache.path().to_path_buf(),
+        ))
+        .await;
+        let at = |name: &str| home.path().join(name);
+        // The two folders are in the same folder.
+        let mut refusals = vec![(
+            at("..")
+                .join(profile.path().file_name().unwrap())
+                .join("data")
+                .join("missing.db"),
+            "keeps its own data",
+        )];
+        #[cfg(unix)]
+        {
+            std::fs::create_dir(at(".private")).unwrap();
+            std::os::unix::fs::symlink(at(".private"), at("notes")).unwrap();
+            refusals.push((at("notes").join("missing.txt"), "Hidden files and folders"));
+        }
+        // Windows drops the dots at the end of a name.
+        if cfg!(windows) {
+            std::fs::create_dir(at("AppData")).unwrap();
+            refusals.push((
+                at("AppData.").join("missing.pdf"),
+                "Hidden files and folders",
+            ));
+        }
+        for (path, reason) in &refusals {
+            let error = host.create(json!([path])).await.unwrap_err();
+            assert!(error.contains(reason), "{path:?}: {error}");
+        }
+    }
+
     /// A pipe is not a regular file, and the app does not wait for a process
     /// to write to it.
     #[cfg(unix)]
