@@ -1570,7 +1570,8 @@ mod tests {
             )
             .unwrap()
         });
-        super::super::sync_failures::record_header(&conn, inbox, 4, None, "bad header").unwrap();
+        super::super::sync_failures::record_header(&conn, inbox, 4, None, "bad header", None)
+            .unwrap();
         let states = |conn: &Connection| {
             actions.map(|action| {
                 crate::db::repo::actions::get(conn, action)

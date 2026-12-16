@@ -125,6 +125,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!("migrations/100_exchange_mail.sql")),
     Migration::Plain(include_str!("migrations/101_messages_inside_files.sql")),
     Migration::Plain(include_str!("migrations/102_attached_messages_shown.sql")),
+    Migration::Plain(include_str!("migrations/103_ledger_new_mail.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
