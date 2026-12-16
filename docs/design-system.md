@@ -106,8 +106,19 @@ in `controls.slint`) take typed text. A text area is at least 80 px tall.
 **Address field** (`AddressField` in `controls.slint`) takes email addresses
 separated by commas, such as an event's attendees. It looks like a text field
 and wraps the addresses onto more lines as they grow, up to five, then scrolls
-to the caret, as the composer's recipient rows do. Return doesn't start a new
-line.
+to the caret. Return doesn't start a new line.
+
+**Recipient row** (`RecipientRow` in `composer-controls.slint`) is the
+composer's To, Cc and Bcc. Each address is a chip that shows the person's name
+when it has one, and a chip that isn't an email address takes the destructive
+color. What's typed after the chips becomes one at a comma, a semicolon, a line
+break or Return, or when the row loses the focus, so a list pasted one address
+per line makes a chip of each. Clicking a chip opens a menu with its whole
+address, Edit address and Remove, and its × removes it in one click. With
+nothing typed, Left and Right move through the chips, Backspace chooses the
+last one and removes a chosen one, as Delete does, Return edits it and Escape
+lets it go. The lines grow with the text size, and the row shows five of them
+before it scrolls. A long address scrolls sideways to keep the caret in view.
 
 **Date field** (`DateField` in `date-field.slint`) takes a date. It shows the
 date with its weekday in the UI language's words, and reads it back typed the

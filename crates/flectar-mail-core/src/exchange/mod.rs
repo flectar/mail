@@ -4,8 +4,9 @@
 //!
 //! This part connects and signs in: SOAP requests over HTTPS on HTTP/1.1
 //! connections, which NTLM signs in one at a time ([MS-NTHT]), with Basic
-//! when the server offers nothing else. [`autodiscover`] finds the address
-//! of a mailbox's web services, and [`mail`] reads the mailbox.
+//! when the server offers nothing else, or with an OAuth token from the
+//! organization's sign-in page ([`oauth`]). [`autodiscover`] finds the
+//! address of a mailbox's web services, and [`mail`] reads the mailbox.
 //!
 //! [MS-NTHT]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-ntht/
 
@@ -18,7 +19,12 @@ mod channel_bindings;
 mod connection;
 pub(crate) mod mail;
 mod ntlm;
+pub mod oauth;
+#[cfg(test)]
+mod oauth_tests;
 mod soap;
+#[cfg(test)]
+mod test_adfs;
 #[cfg(test)]
 pub(crate) mod test_mailbox;
 #[cfg(test)]
@@ -41,7 +47,7 @@ use hyper::body::{Bytes, Incoming};
 use hyper::header::{self, HeaderValue};
 use hyper::{HeaderMap, Method, Request, Response, StatusCode, Uri};
 use std::fmt;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use tokio_rustls::TlsConnector;
 
@@ -136,6 +142,23 @@ impl fmt::Debug for Credentials {
     }
 }
 
+/// Hands out the OAuth access tokens a client signs in with.
+#[async_trait::async_trait]
+pub trait Tokens: Send + Sync {
+    /// A token to sign in with. `rejected` is one the server just turned
+    /// down, which mustn't come back.
+    async fn access_token(&self, rejected: Option<&str>) -> Result<String>;
+}
+
+/// How a client signs in.
+enum SignIn {
+    /// With a user name and password, over NTLM or Basic as the server
+    /// asks.
+    Password(Credentials),
+    /// With an OAuth access token, as a Bearer token (RFC 6750 2.1).
+    Token(Arc<dyn Tokens>),
+}
+
 /// Where requests go, from an endpoint.
 struct Server {
     url: url::Url,
@@ -210,7 +233,8 @@ enum Service {
 pub struct Client {
     server: Server,
     service: Service,
-    credentials: Credentials,
+    /// How it signs in.
+    access: SignIn,
     connector: TlsConnector,
     /// Connections waiting for a request, with when they began to wait.
     idle: Mutex<Vec<(Connection, Instant)>>,
@@ -251,20 +275,30 @@ enum Outcome {
 
 impl Client {
     pub fn new(endpoint: &Endpoint, credentials: Credentials) -> Result<Self> {
-        Self::of(Service::Ews, endpoint, credentials)
+        Self::of(Service::Ews, endpoint, SignIn::Password(credentials))
+    }
+
+    /// A client that signs in with the OAuth access tokens `tokens` hands
+    /// out.
+    pub fn with_tokens(endpoint: &Endpoint, tokens: Arc<dyn Tokens>) -> Result<Self> {
+        Self::of(Service::Ews, endpoint, SignIn::Token(tokens))
     }
 
     /// A client of the Autodiscover service at `endpoint`.
     fn autodiscover(endpoint: &Endpoint, credentials: Credentials) -> Result<Self> {
-        Self::of(Service::Autodiscover, endpoint, credentials)
+        Self::of(
+            Service::Autodiscover,
+            endpoint,
+            SignIn::Password(credentials),
+        )
     }
 
-    fn of(service: Service, endpoint: &Endpoint, credentials: Credentials) -> Result<Self> {
+    fn of(service: Service, endpoint: &Endpoint, sign_in: SignIn) -> Result<Self> {
         Ok(Self {
             server: Server::new(endpoint)?,
             service,
             connector: net::tls::http1_connector(&endpoint.trusted_certificate_pem)?,
-            credentials,
+            access: sign_in,
             idle: Mutex::new(Vec::new()),
             scheme: Mutex::new(None),
         })
@@ -320,6 +354,47 @@ impl Client {
         }
     }
 
+    /// Check that the sign-in opens the mailbox of `address`, by asking for
+    /// its inbox by that address. A sign-in from the organization's sign-in
+    /// page names no address, and one of someone else's can't open it.
+    pub async fn check_mailbox(&self, address: &str) -> Result<()> {
+        let answer = self
+            .call(&soap::get_inbox_of(address), SIGN_IN_ANSWER_LIMIT)
+            .await?;
+        match soap::first_response(&answer) {
+            Some(Ok(())) => Ok(()),
+            Some(Err(problem)) => Err(match problem.into_error(&self.server.authority) {
+                CoreError::Exchange(detail) => CoreError::Auth(format!(
+                    "this sign-in can't open the mailbox of {address}, so sign in as its owner ({detail})"
+                )),
+                error => error,
+            }),
+            None => Err(self.not_exchange()),
+        }
+    }
+
+    /// The ways of signing in the server offers to a request that asks for
+    /// OAuth with an empty Bearer header, as [MS-XOAUTH] has clients find
+    /// the page users sign in at.
+    ///
+    /// [MS-XOAUTH]: https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-xoauth/
+    async fn oauth_challenges(&self) -> Result<Vec<auth::Challenge>> {
+        let mut connection = match self.take_idle() {
+            Some(connection) => connection,
+            None => Connection::open(&self.server, &self.connector).await?,
+        };
+        let Sent::Answered(response) = connection.send(self.request(None, Some("Bearer"))).await?
+        else {
+            return Err(CoreError::Network(format!(
+                "{} closed the connection before answering",
+                self.server.authority
+            )));
+        };
+        let offered = self.challenges(response).await?;
+        self.keep(connection);
+        Ok(offered)
+    }
+
     /// POST `envelope` and read the answer, signing in as the server asks.
     /// `once` is set for a request that mustn't run twice (see
     /// [`Client::call_once`]).
@@ -371,6 +446,14 @@ impl Client {
         max_bytes: usize,
         once: Option<BeforeSend<'_>>,
     ) -> Result<Outcome> {
+        let credentials = match &self.access {
+            SignIn::Password(credentials) => credentials,
+            SignIn::Token(tokens) => {
+                return self
+                    .with_token(connection, tokens.as_ref(), envelope, max_bytes, once)
+                    .await;
+            }
+        };
         loop {
             let scheme = *lock(&self.scheme);
             let Some(scheme) = scheme else {
@@ -395,10 +478,7 @@ impl Client {
                 Scheme::Basic => {
                     let basic = format!(
                         "Basic {}",
-                        BASE64.encode(format!(
-                            "{}:{}",
-                            self.credentials.user, self.credentials.password
-                        ))
+                        BASE64.encode(format!("{}:{}", credentials.user, credentials.password))
                     );
                     let request = self.request(Some(envelope), Some(&basic));
                     let Sent::Answered(response) =
@@ -430,10 +510,46 @@ impl Client {
                         .map(Outcome::Answered)
                 }
                 Scheme::Ntlm | Scheme::Negotiate => {
-                    self.sign_in(connection, scheme, envelope, max_bytes, once)
+                    self.sign_in(connection, scheme, credentials, envelope, max_bytes, once)
                         .await
                 }
             };
+        }
+    }
+
+    /// Send the request on `connection` with an access token. A token the
+    /// server turns down, which it may before the token's time is up, is
+    /// renewed once: a 401 means the server didn't run the request.
+    async fn with_token(
+        &self,
+        connection: &mut Connection,
+        tokens: &dyn Tokens,
+        envelope: &Bytes,
+        max_bytes: usize,
+        once: Option<BeforeSend<'_>>,
+    ) -> Result<Outcome> {
+        let mut rejected = None;
+        loop {
+            let token = tokens.access_token(rejected.as_deref()).await?;
+            // It goes in a header as it is (RFC 6750 2.1).
+            if !auth::is_token68(&token) {
+                return Err(CoreError::Auth(
+                    "the sign-in page's server sent a token that can't be used".into(),
+                ));
+            }
+            let request = self.request(Some(envelope), Some(&format!("Bearer {token}")));
+            let Sent::Answered(response) = self.send_body(connection, request, once).await? else {
+                return Ok(Outcome::Closed);
+            };
+            if response.status() == StatusCode::UNAUTHORIZED && rejected.is_none() {
+                read_challenge_body(response).await?;
+                rejected = Some(token);
+                continue;
+            }
+            return self
+                .answer_once(response, max_bytes, once)
+                .await
+                .map(Outcome::Answered);
         }
     }
 
@@ -443,6 +559,7 @@ impl Client {
         &self,
         connection: &mut Connection,
         scheme: Scheme,
+        credentials: &Credentials,
         envelope: &Bytes,
         max_bytes: usize,
         once: Option<BeforeSend<'_>>,
@@ -470,7 +587,7 @@ impl Client {
                     self.server.authority, error.0
                 ))
             })?;
-        let identity = ntlm::Identity::new(&self.credentials.user, &self.credentials.password);
+        let identity = ntlm::Identity::new(&credentials.user, &credentials.password);
         let binding = ntlm::Binding {
             target_name: &self.server.spn,
             channel_bindings: connection.channel_bindings.as_deref(),
@@ -555,10 +672,13 @@ impl Client {
         let (head, body) = response.into_parts();
         if head.status == StatusCode::UNAUTHORIZED {
             *lock(&self.scheme) = None;
-            return Err(CoreError::Auth(format!(
-                "{} rejected the user name and password for {}",
-                self.server.authority, self.credentials.user
-            )));
+            return Err(CoreError::Auth(match &self.access {
+                SignIn::Password(credentials) => format!(
+                    "{} rejected the user name and password for {}",
+                    self.server.authority, credentials.user
+                ),
+                SignIn::Token(_) => format!("{} turned down the sign-in", self.server.authority),
+            }));
         }
         let mut answer = Answer {
             status: head.status,

@@ -3666,6 +3666,14 @@ impl Core {
             })
             .await?
             .ok_or_else(|| CoreError::NotFound("account".into()))?;
+        // An Exchange account signs in at its organization's own page.
+        if account.mail_protocol == MailProtocol::Exchange && account.auth_kind == AuthKind::Oauth2
+        {
+            credentials::check_available_async(self.credentials.clone()).await?;
+            return self
+                .reauth_exchange(account, &exchange::oauth::REDIRECT_PORTS, open_url)
+                .await;
+        }
         // Only OAuth mailboxes reauth through the browser; password/IMAP
         // accounts recover by re-entering credentials in the account editor.
         let google_scopes;
@@ -3699,6 +3707,222 @@ impl Core {
             }
         };
         self.reconnect(account, outcome).await
+    }
+
+    /// Add an Exchange account that signs in through its organization's
+    /// sign-in page, which `open_url` opens in the browser (#809). An
+    /// Exchange account at the address that signs in this way already signs
+    /// in again.
+    pub async fn add_exchange_account_oauth(
+        &self,
+        args: AddExchangeOAuthArgs,
+        open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
+    ) -> Result<Account> {
+        self.add_exchange_account_oauth_at(args, &exchange::oauth::REDIRECT_PORTS, open_url)
+            .await
+    }
+
+    /// [`Core::add_exchange_account_oauth`], with the browser coming back
+    /// at the first of `ports` that's free.
+    pub(crate) async fn add_exchange_account_oauth_at(
+        &self,
+        args: AddExchangeOAuthArgs,
+        ports: &[u16],
+        open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
+    ) -> Result<Account> {
+        net::tls::trusted_certificates(&args.connection.trusted_certificate_pem)?;
+        let email = normalize_account_email(&args.email)
+            .ok_or_else(|| CoreError::Auth("enter a valid email address".into()))?;
+        if args.ews_url.len() > 2048 {
+            return Err(CoreError::Auth("an account field is too long".into()));
+        }
+        let ews_url = exchange::web_services_url(&args.ews_url)?;
+        let display_name = args
+            .display_name
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        let mut connection = args.connection;
+        // Its mail comes and goes through its web services, over HTTPS.
+        connection.incoming_security = ConnectionSecurity::Tls;
+        connection.smtp_security = ConnectionSecurity::Tls;
+        credentials::check_available_async(self.credentials.clone()).await?;
+        self.recover_incomplete_account_credentials().await?;
+
+        let existing = self
+            .db
+            .read({
+                let email = email.clone();
+                move |conn| repo::accounts::find_by_mailbox(conn, &email)
+            })
+            .await?;
+        if let Some(existing) = existing {
+            if existing.mail_protocol != MailProtocol::Exchange
+                || existing.auth_kind != AuthKind::Oauth2
+            {
+                return Err(CoreError::Auth(format!(
+                    "{} is already added",
+                    existing.email
+                )));
+            }
+            return self.reauth_exchange(existing, ports, open_url).await;
+        }
+
+        // A new account connects as the app does.
+        let endpoint = exchange::Endpoint {
+            url: ews_url.clone(),
+            trusted_certificate_pem: connection.trusted_certificate_pem.clone(),
+            owner: net::proxy::Owner::App,
+        };
+        let (granted, issuer) = self
+            .exchange_sign_in(
+                &endpoint,
+                &email,
+                connection.server_timeout(),
+                ports,
+                open_url,
+            )
+            .await?;
+        let id = self
+            .db
+            .write(move |conn| {
+                repo::accounts::insert_with_sync_state(
+                    conn,
+                    &repo::accounts::NewAccount {
+                        email: &email,
+                        display_name: display_name.as_deref(),
+                        avatar_url: None,
+                        provider: Provider::Generic,
+                        auth_kind: AuthKind::Oauth2,
+                        mail_protocol: MailProtocol::Exchange,
+                        username: &email,
+                        jmap_url: "",
+                        jmap_account_id: None,
+                        ews_url: &ews_url,
+                        incoming_host: "",
+                        incoming_port: 0,
+                        smtp_host: "",
+                        smtp_port: 0,
+                    },
+                    &AccountSettings::new(connection),
+                    repo::accounts::CREDENTIAL_SETUP_STATE,
+                )
+            })
+            .await?;
+        if let Err(error) = self
+            .tokens
+            .store_issued(
+                id,
+                granted.access_token,
+                granted.expires_in,
+                granted.refresh_token,
+                exchange::oauth::CLIENT_ID.to_owned(),
+                issuer.renewal(),
+            )
+            .await
+        {
+            self.rollback_incomplete_account_credentials(id).await;
+            return Err(error);
+        }
+        if let Err(error) = self
+            .db
+            .write(move |conn| repo::accounts::set_sync_state(conn, id, "idle"))
+            .await
+        {
+            self.rollback_incomplete_account_credentials(id).await;
+            return Err(error);
+        }
+        let cfg = self
+            .db
+            .read(move |conn| repo::accounts::get_config(conn, id))
+            .await?
+            .ok_or_else(|| CoreError::NotFound("account".into()))?;
+        self.spawn_actor(cfg).await;
+        self.db
+            .read(move |conn| repo::accounts::get(conn, id))
+            .await?
+            .ok_or_else(|| CoreError::NotFound("account".into()))
+    }
+
+    /// Sign the Exchange account `account` in again through its
+    /// organization's sign-in page, as it signed in before.
+    pub(crate) async fn reauth_exchange(
+        &self,
+        account: Account,
+        ports: &[u16],
+        open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
+    ) -> Result<Account> {
+        let account_id = account.id;
+        let config = self
+            .db
+            .read(move |conn| repo::accounts::get_config(conn, account_id))
+            .await?
+            .ok_or_else(|| CoreError::NotFound("account".into()))?;
+        let endpoint = exchange::Endpoint {
+            url: config.ews_url.clone(),
+            trusted_certificate_pem: config.settings.connection.trusted_certificate_pem.clone(),
+            owner: config.proxy_owner(),
+        };
+        let (granted, issuer) = self
+            .exchange_sign_in(
+                &endpoint,
+                &config.email,
+                config.settings.connection.server_timeout(),
+                ports,
+                open_url,
+            )
+            .await?;
+        self.tokens
+            .store_issued(
+                account_id,
+                granted.access_token,
+                granted.expires_in,
+                granted.refresh_token,
+                exchange::oauth::CLIENT_ID.to_owned(),
+                issuer.renewal(),
+            )
+            .await?;
+        self.share_fresh_sign_in(account_id).await;
+        self.resume_account(account_id).await?;
+        self.db
+            .read(move |conn| repo::accounts::get(conn, account_id))
+            .await?
+            .ok_or_else(|| CoreError::NotFound("account".into()))
+    }
+
+    /// Sign in to the Exchange server at `endpoint` through its
+    /// organization's sign-in page, and check that the sign-in opens the
+    /// mailbox of `email`. The requests to the servers wait as long as
+    /// `server_timeout` says, and the browser as long as sign-ins do.
+    async fn exchange_sign_in(
+        &self,
+        endpoint: &exchange::Endpoint,
+        email: &str,
+        server_timeout: std::time::Duration,
+        ports: &[u16],
+        open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
+    ) -> Result<(exchange::oauth::Granted, exchange::oauth::Issuer)> {
+        let token = Arc::new(exchange::oauth::SignInToken::default());
+        let client = exchange::Client::with_tokens(endpoint, token.clone())?;
+        let issuer = net::timeouts::scope(
+            server_timeout,
+            exchange::oauth::find_issuer(&client, endpoint.owner),
+        )
+        .await?;
+        let granted = tokio::select! {
+            granted = exchange::oauth::sign_in(
+                &issuer,
+                ports,
+                &self.oauth_redirects,
+                endpoint.owner,
+                open_url,
+            ) => granted?,
+            _ = self.oauth_cancel.notified() => {
+                return Err(CoreError::Auth("sign-in cancelled".into()));
+            }
+        };
+        token.set(granted.access_token.clone());
+        net::timeouts::scope(server_timeout, client.check_mailbox(email)).await?;
+        Ok((granted, issuer))
     }
 
     /// Store a completed sign-in for an existing account and resume its sync,
