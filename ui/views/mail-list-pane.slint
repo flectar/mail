@@ -10,7 +10,7 @@ import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
 import { LabelChip } from "../components/label-chip.slint";
 import { MailboxWords } from "../mailbox-words.slint";
 import { TypeScale } from "../typography.slint";
-import { AppTheme, AvatarTones, LayoutMetrics, MailIconPalette, MailListMetrics, MotionSettings, RailMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, MailIconPalette, MailListMetrics, MotionSettings, RailMetrics } from "../design-system.slint";
 import { ScrollFade } from "../components/scroll-fade.slint";
 import { WorkspaceSearchToolbar } from "../components/workspace-layout.slint";
 import { WorkspaceListLoadingRow, WorkspaceListTransition } from "../components/workspace-list.slint";
@@ -1518,14 +1518,14 @@ export component MailListPane inherits FocusScope {
                                     y: root.avatar-top;
                                     size: root.avatar-size;
                                     source: root.dense ? mail-data.favicon_small : mail-data.favicon;
-                                    has-source: !AvatarTones.senders-as-initials && mail-data.has_favicon;
+                                    has-source: mail-data.has_favicon;
                                     fallback: mail-data.initials;
                                     // The sender keeps their color on a selected row too.
                                     color-tone: mail-data.avatar_tone;
                                     image-fit: contain;
                                     background-color: mail-data.selected ? root.avatar-selected-bg : root.avatar-bg;
                                     foreground-color: mail-data.selected ? root.accent : root.secondary-text;
-                                    avatar-border-width: !AvatarTones.senders-as-initials && mail-data.has_favicon ? 1px : 0px;
+                                    avatar-border-width: mail-data.has_favicon ? 1px : 0px;
                                     avatar-border-color: root.border;
                                 }
 
