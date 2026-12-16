@@ -3601,10 +3601,14 @@ async fn store_hydrated_body(
     .await?;
 
     for (attachment_id, bytes) in cached_inline {
-        let dir = ctx
-            .paths
-            .attachments_dir(config.id)
-            .join(attachment_id.to_string());
+        let dir = crate::attachment_cache_dir(
+            &ctx.db,
+            &ctx.paths,
+            config.id,
+            local_message_id,
+            attachment_id,
+        )
+        .await?;
         tokio::fs::create_dir_all(&dir).await?;
         let path = dir.join("gmail-inline-part");
         crate::file_io::write_atomic(&path, &bytes, "Gmail inline attachment cache").await?;
@@ -4752,6 +4756,14 @@ async fn finalize_sent_draft(
             crate::remove_staged_attachment(&root, &path).await;
         }
     }
+    if protected {
+        let dir = ctx.paths.draft_cache_dir(account_id, draft_id);
+        if let Err(error) = tokio::fs::remove_dir_all(&dir).await
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(%error, draft_id, "could not remove the files of a protected draft");
+        }
+    }
     if let Some(thread_id) = thread_id {
         ctx.bus.emit(CoreEvent::MailUpdated {
             thread_ids: vec![thread_id],
@@ -4762,7 +4774,8 @@ async fn finalize_sent_draft(
 
 /// Forget the original and the files kept of draft `draft_id` as Gmail had
 /// it, and return their paths, to remove. They are from before mail security
-/// signed or encrypted the message.
+/// signed or encrypted the message. An earlier version of the app did not
+/// keep the files in [`Paths::draft_cache_dir`](crate::config::Paths).
 fn take_draft_copies(conn: &rusqlite::Connection, draft_id: i64) -> Result<Vec<String>> {
     let paths = conn
         .prepare(
@@ -6407,7 +6420,9 @@ mod tests {
         let (_dir, ctx, config) = gmail_account().await;
         let original = ctx.paths.mail_dir(1).join("gmail-draft.eml");
         let file = ctx.paths.attachments_dir(1).join("5").join("plan.pdf");
-        for path in [&original, &file] {
+        // A save deleted the row of this one.
+        let opened = ctx.paths.draft_cache_dir(1, 700).join("4").join("plan.pdf");
+        for path in [&original, &file, &opened] {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, "The plan.").unwrap();
         }
@@ -6480,6 +6495,7 @@ mod tests {
         );
         assert!(!original.exists());
         assert!(!file.exists());
+        assert!(!opened.exists());
     }
 
     /// Gmail dates a draft by its upload, some time after the local save.

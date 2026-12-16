@@ -8820,6 +8820,7 @@ impl Core {
         };
         self.store_attachment_file(
             attachment_id,
+            message_id,
             row.account_id,
             filename.or(parsed_name),
             mime_type.as_deref(),
@@ -8882,6 +8883,7 @@ impl Core {
         .ok_or_else(|| CoreError::NotFound("attachment part".into()))?;
         self.store_attachment_file(
             attachment_id,
+            message_id,
             account_id,
             filename,
             mime_type.as_deref(),
@@ -8890,11 +8892,13 @@ impl Core {
         .await
     }
 
-    /// Writes `bytes`, attachment `attachment_id` of account `account_id`,
-    /// named `name`, to its stable place in the cache, and records it there.
+    /// Writes `bytes`, attachment `attachment_id` of message `message_id` in
+    /// account `account_id`, named `name`, to its stable place in the cache,
+    /// and records it there.
     async fn store_attachment_file(
         &self,
         attachment_id: i64,
+        message_id: i64,
         account_id: i64,
         name: Option<String>,
         mime_type: Option<&str>,
@@ -8915,10 +8919,9 @@ impl Core {
             safe_name.push('.');
             safe_name.push_str(ext);
         }
-        let dir = self
-            .paths
-            .attachments_dir(account_id)
-            .join(attachment_id.to_string());
+        let dir =
+            attachment_cache_dir(&self.db, &self.paths, account_id, message_id, attachment_id)
+                .await?;
         tokio::fs::create_dir_all(&dir).await?;
         let path = dir.join(&safe_name);
         // Defense in depth: `safe_filename` guarantees a single path component,
@@ -14951,6 +14954,35 @@ async fn remove_unreferenced_originals(
         }
     }
     Ok(removed)
+}
+
+/// The directory in the cache for attachment `attachment_id` of message
+/// `message_id`: in [`Paths::draft_cache_dir`] while the message is a draft.
+pub(crate) async fn attachment_cache_dir(
+    db: &Db,
+    paths: &Paths,
+    account_id: i64,
+    message_id: i64,
+    attachment_id: i64,
+) -> Result<std::path::PathBuf> {
+    let is_draft = db
+        .read(move |conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT is_draft FROM messages WHERE id = ?1",
+                    rusqlite::params![message_id],
+                    |row| row.get::<_, bool>(0),
+                )
+                .optional()?
+                .unwrap_or_default())
+        })
+        .await?;
+    let root = if is_draft {
+        paths.draft_cache_dir(account_id, message_id)
+    } else {
+        paths.attachments_dir(account_id)
+    };
+    Ok(root.join(attachment_id.to_string()))
 }
 
 pub(crate) async fn remove_staged_attachment(root: &std::path::Path, path: &str) {

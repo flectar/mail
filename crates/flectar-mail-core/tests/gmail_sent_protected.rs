@@ -104,7 +104,12 @@ fn draft(subject: &str, text: &str, file: Option<&Path>) -> SaveDraftArgs {
 
 /// The user writes a draft with `file` and sends it.
 async fn send(core: &Core, subject: &str, text: &str, file: Option<&Path>) {
-    let draft = core.save_draft(draft(subject, text, file)).await.unwrap();
+    save_and_send(core, draft(subject, text, file)).await;
+}
+
+/// The user sends `draft` from the composer, which saves it first.
+async fn save_and_send(core: &Core, draft: SaveDraftArgs) {
+    let draft = core.save_draft(draft).await.unwrap();
     sync(core).await;
     let args = QueueSendArgs {
         draft_id: draft,
@@ -262,6 +267,38 @@ fn protected_sent_drafts_show_what_went_out() {
         ];
         assert_eq!(holding(dir.path(), &secrets), Vec::<PathBuf>::new());
 
+        // Nor what a draft from another Gmail app holds, which the composer
+        // downloads: a file, and an image that the text shows.
+        let picture = b"the secret picture";
+        let shared = format!(
+            "From: me@gmail.example\r\nTo: buyer@shop.example\r\nSubject: shared\r\n\
+             Message-ID: <shared@gmail.example>\r\nMIME-Version: 1.0\r\n\
+             Content-Type: multipart/mixed; boundary=\"b\"\r\n\r\n\
+             --b\r\nContent-Type: text/html\r\n\r\n\
+             <p>The plan is attached.</p><img src=\"cid:picture\">\r\n\
+             --b\r\nContent-Type: image/png; name=\"picture.png\"\r\n\
+             Content-Disposition: inline; filename=\"picture.png\"\r\n\
+             Content-ID: <picture>\r\nContent-Transfer-Encoding: base64\r\n\r\n{}\r\n\
+             --b\r\nContent-Type: application/pdf; name=\"plan.pdf\"\r\n\
+             Content-Disposition: attachment; filename=\"plan.pdf\"\r\n\
+             Content-Transfer-Encoding: base64\r\n\r\n{encoded}\r\n--b--\r\n",
+            STANDARD.encode(picture),
+        );
+        gmail.lock().unwrap().write("shared", &shared);
+        sync(&core).await;
+        let page = core.list_threads(View::Drafts, None, None, None, None, (None, 10));
+        let thread = page.await.unwrap().threads[0].id;
+        let opened = open(&core, thread, 1).await;
+        let composed = core.get_draft(opened[0].id).await.unwrap();
+        assert_eq!(composed.attachments.len(), 1);
+        let secrets = [&secrets[..], &[&picture[..]]].concat();
+        assert_eq!(holding(dir.path(), &secrets).len(), 2);
+        // The composer saves from the same files each time.
+        core.save_draft(composed.clone()).await.unwrap();
+        save_and_send(&core, composed).await;
+        assert!(mime("shared").contains("multipart/encrypted"));
+        assert_eq!(holding(dir.path(), &secrets), Vec::<PathBuf>::new());
+
         // Then the user only signs it.
         security.require_encryption = false;
         core.set_mail_security(1, security).await.unwrap();
@@ -275,7 +312,7 @@ fn protected_sent_drafts_show_what_went_out() {
         assert!(mime("signed").contains("multipart/signed"));
         assert_eq!(
             subjects(&core, View::Sent).await,
-            ["note", "secret", "signed"]
+            ["note", "secret", "shared", "signed"]
         );
 
         // The text of the draft stays until Gmail's copy is first read.
