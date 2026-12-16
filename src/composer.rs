@@ -245,6 +245,14 @@ impl HostRef {
         }
     }
 
+    pub(super) fn recipient_chips(&self) -> RecipientChips<'_> {
+        match self {
+            HostRef::Main(app) => app.global::<RecipientChips>(),
+            #[cfg(desktop)]
+            HostRef::Window(window) => window.global::<RecipientChips>(),
+        }
+    }
+
     fn window(&self) -> &slint::Window {
         match self {
             HostRef::Main(app) => app.window(),
@@ -2432,6 +2440,7 @@ impl ComposeSession {
             Some(session) => session.select_contact(index, recipients),
             None => recipients,
         });
+        crate::recipient_chips::install(&host.recipient_chips());
         let weak = self.reference();
         ui.on_refresh_templates(move || {
             if let Some(session) = weak.upgrade() {
@@ -4573,8 +4582,8 @@ impl ComposeSession {
         let core = composers.core();
         let account_id = i64::from(ui.get_account_id());
         let to = ui.get_to();
-        let recipient = crate::mail::recipient_entries(&to)
-            .find_map(|item| crate::mail::parse_address(item).ok())
+        let recipient = crate::recipient_field::recipient_entries(&to)
+            .find_map(|item| crate::recipient_field::parse_address(item).ok())
             .map_or_else(placeholders::Person::default, |address| {
                 let name = address.name.clone().or_else(|| {
                     let contacts = composers

@@ -311,8 +311,8 @@ impl RepeatForm {
 /// reads them, or the first entry that isn't an email address.
 pub(crate) fn parse_attendees(field: &str) -> Result<Vec<Address>, String> {
     let mut attendees: Vec<Address> = Vec::new();
-    for entry in crate::mail::recipient_entries(field) {
-        let address = crate::mail::parse_address(entry)
+    for entry in crate::recipient_field::recipient_entries(field) {
+        let address = crate::recipient_field::parse_address(entry)
             .ok()
             .filter(|address| flectar_mail_core::carddav::vcard::usable_email(&address.email))
             .ok_or_else(|| entry.to_owned())?;

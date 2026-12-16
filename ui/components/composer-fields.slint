@@ -745,7 +745,7 @@ export component ComposerRecipients inherits Rectangle {
             recipient-rows := VerticalLayout {
                 to-row := RecipientRow {
                     label: @tr("To");
-                    placeholder-text: @tr("name@example.com · separate with commas");
+                    placeholder-text: @tr("name@example.com");
                     right-padding: parent.width - recipient-modes.x + 8px;
                     text <=> root.to;
                     background-color: root.background-color;
@@ -753,6 +753,8 @@ export component ComposerRecipients inherits Rectangle {
                     text-color: root.body-color;
                     placeholder-color: root.muted-color;
                     focus-color: root.accent-color;
+                    chip-bg: root.raised-color;
+                    chip-border: root.subtle-border-color;
                     suggestions-open: root.contact-menu-open;
                     edited(value) => {
                         root.suggestions-dismissed = false;
@@ -773,6 +775,8 @@ export component ComposerRecipients inherits Rectangle {
                     text-color: root.body-color;
                     placeholder-color: root.muted-color;
                     focus-color: root.accent-color;
+                    chip-bg: root.raised-color;
+                    chip-border: root.subtle-border-color;
                 }
 
                 if root.show-bcc : RecipientRow {
@@ -784,6 +788,8 @@ export component ComposerRecipients inherits Rectangle {
                     text-color: root.body-color;
                     placeholder-color: root.muted-color;
                     focus-color: root.accent-color;
+                    chip-bg: root.raised-color;
+                    chip-border: root.subtle-border-color;
                 }
             }
 

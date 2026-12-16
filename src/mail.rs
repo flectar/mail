@@ -1,5 +1,6 @@
 use crate::favicon::domain_from_address;
 use crate::mail_scope::{LabelKind, Scope, StandardMailbox};
+use crate::recipient_field::{parse_address, recipient_entries};
 use flectar_mail_core::{
     Core, ReminderChoice,
     config::Paths,
@@ -4104,72 +4105,6 @@ fn compose_args(
 
 fn parse_recipients(value: &str) -> Result<Vec<Address>, String> {
     recipient_entries(value).map(parse_address).collect()
-}
-
-/// The entries of a recipient field. Commas, semicolons and line breaks
-/// separate them: rows wrap onto several lines, and pasted lists often put
-/// one address per line. A separator inside a quoted name, as in
-/// `"Doe, Jane" <jane@example.com>` (RFC 5322 section 3.2.4), doesn't.
-pub(crate) fn recipient_entries(field: &str) -> impl Iterator<Item = &str> {
-    let mut entries = Vec::new();
-    let (mut start, mut quoted, mut escaped) = (0, false, false);
-    for (index, character) in field.char_indices() {
-        match character {
-            _ if escaped => escaped = false,
-            '\\' if quoted => escaped = true,
-            '"' => quoted = !quoted,
-            ',' | ';' | '\n' if !quoted => {
-                entries.push(&field[start..index]);
-                start = index + character.len_utf8();
-            }
-            _ => {}
-        }
-    }
-    entries.push(&field[start..]);
-    entries
-        .into_iter()
-        .map(str::trim)
-        .filter(|entry| !entry.is_empty())
-}
-
-pub(crate) fn parse_address(value: &str) -> Result<Address, String> {
-    let (name, email) = value
-        .rsplit_once('<')
-        .and_then(|(name, email)| email.strip_suffix('>').map(|email| (Some(name), email)))
-        .unwrap_or((None, value));
-    let email = email.trim();
-    // Multiline/pasted input must never smuggle a header break into an
-    // address: reject any surviving control characters.
-    if email.contains(['\r', '\n']) || !email.contains('@') {
-        return Err(format!("invalid recipient: {value}"));
-    }
-    Ok(Address {
-        name: name
-            .map(str::trim)
-            .map(unquoted_name)
-            .filter(|name| !name.is_empty()),
-        email: email.to_owned(),
-    })
-}
-
-/// A display name without the quotes and backslashes a header puts around
-/// it, as copied from a message: `"Doe, Jane"` is `Doe, Jane`.
-fn unquoted_name(name: &str) -> String {
-    let Some(inner) = name
-        .strip_prefix('"')
-        .and_then(|name| name.strip_suffix('"'))
-    else {
-        return name.to_owned();
-    };
-    let mut unquoted = String::with_capacity(inner.len());
-    let mut characters = inner.chars();
-    while let Some(character) = characters.next() {
-        match character {
-            '\\' => unquoted.extend(characters.next()),
-            _ => unquoted.push(character),
-        }
-    }
-    unquoted.trim().to_owned()
 }
 
 const fn standard_mailbox_view(mailbox: StandardMailbox) -> View {
