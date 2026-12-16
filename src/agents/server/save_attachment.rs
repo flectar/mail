@@ -24,8 +24,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// The time that the app keeps free to write the file and to answer.
-const TIME_TO_SAVE: Duration = Duration::from_secs(10);
+/// The time that the app keeps free to write the file and to answer. A draft
+/// with new files gets the same time to save.
+pub(super) const TIME_TO_SAVE: Duration = Duration::from_secs(10);
 
 pub(super) async fn save_attachment(
     core: &Core,
@@ -106,7 +107,7 @@ fn already_there(path: &str) -> Failure {
 
 /// `path`, when it is the absolute path of a place on this computer. On
 /// Windows, only a drive path: see `is_drive_path`.
-fn path_on_this_computer(path: &str) -> Result<&Path, Failure> {
+pub(super) fn path_on_this_computer(path: &str) -> Result<&Path, Failure> {
     let given = Path::new(path);
     if !given.is_absolute() || (cfg!(windows) && !is_drive_path(path)) {
         let example = if cfg!(windows) {
@@ -458,7 +459,7 @@ fn holds_settings(file: &Path) -> bool {
 /// Tells if a folder of `file` has the hidden attribute of Windows. The check
 /// reads each folder by its path again. Thus a folder that changes to a
 /// junction after the caller resolved `file` can pass it.
-fn in_hidden_folder(file: &Path) -> bool {
+pub(super) fn in_hidden_folder(file: &Path) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -483,7 +484,7 @@ fn in_hidden_folder(file: &Path) -> bool {
 
 /// Tells if a name in `path` is hidden, or is a folder where apps keep their
 /// settings. The check reads only the text of `path`.
-fn has_settings_name(path: &Path) -> bool {
+pub(super) fn has_settings_name(path: &Path) -> bool {
     let mut names = path
         .components()
         .filter_map(|component| match component {
