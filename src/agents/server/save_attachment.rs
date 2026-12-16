@@ -6,7 +6,7 @@ use super::{
     Answer, Arguments, Changes, Failure, Scope, is_downloaded, listed_attachments,
     readable_message, turned_off,
 };
-use crate::agents::{flatpak_id, protocol::ANSWER_TIMEOUT, shell_word, tools::MAX_PATH_CHARS};
+use crate::agents::{flatpak_id, protocol::ANSWER_TIMEOUT, sandbox, tools::MAX_PATH_CHARS};
 use crate::documents::without_shell_type;
 use flectar_mail_core::{
     Core,
@@ -252,16 +252,18 @@ async fn new_file(core: &Core, path: &str) -> Result<Destination, Failure> {
         tokio::task::spawn_blocking(move || {
             let folder = Folder::open(&resolved)?;
             let entry = folder.entry(&name)?;
+            let shared = sandbox::shares(folder.path());
             Ok::<_, std::io::Error>((
                 folder,
                 entry,
+                shared,
                 program_folders(|name: &str| std::env::var_os(name)),
             ))
         })
         .await
         .map_err(|error| Failure::Failed(format!("Flectar Mail can't use {path}: {error}")))?
     };
-    let (opened, entry, programs) = match opened {
+    let (opened, entry, shared, programs) = match opened {
         Ok(opened) => opened,
         Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
             return Err(no_folder(error.kind()));
@@ -277,6 +279,14 @@ async fn new_file(core: &Core, path: &str) -> Result<Destination, Failure> {
         return Err(Failure::Refused(
             "Agents can't save files in the folders Flectar Mail keeps its own data in.".to_owned(),
         ));
+    }
+    // A file there would exist only in the sandbox, or in a folder of the
+    // app, so the user would never see it.
+    if !shared {
+        return Err(Failure::Failed(format!(
+            "Nothing was saved at {path}.{}",
+            sandbox_hint(ErrorKind::PermissionDenied, folder)
+        )));
     }
     // The sender controls the file. Programs read their settings, and the
     // system finds what it starts, in these places. The path as typed and the
@@ -399,9 +409,9 @@ fn share_hint(flatpak_id: Option<&str>, kind: ErrorKind, folder: &Path) -> Strin
     }
     format!(
         " Flectar Mail runs in a Flatpak sandbox, and can save files only in the folders that the \
-         user shares with it. To share this folder, the user can run flatpak override --user \
-         --filesystem={} {app_id} and restart Flectar Mail, or use Flatseal.",
-        shell_word(&folder.to_string_lossy())
+         user shares with it. To share this folder, the user can run {} and restart Flectar Mail, \
+         or use Flatseal.",
+        sandbox::share_command(app_id, folder, false)
     )
 }
 
