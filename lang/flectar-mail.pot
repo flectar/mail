@@ -129,6 +129,7 @@ msgstr ""
 #: ui/dialogs/move-dialog.slint
 #: ui/dialogs/rendering-info-dialog.slint
 #: ui/dialogs/settings-dialog.slint
+#: ui/dialogs/store-damage-dialog.slint
 #: ui/dialogs/unsubscribe-dialog.slint
 #: ui/dialogs/when-dialog.slint
 #: ui/folder-roles.slint
@@ -243,6 +244,7 @@ msgstr ""
 #: ui/ai-summary.slint
 #: ui/components/account-status.slint
 #: ui/dialogs/settings-dialog.slint
+#: ui/folder-refusals.slint
 #: ui/translation.slint
 #: ui/views/mail-list-pane.slint
 msgid "Try again"
@@ -2681,6 +2683,24 @@ msgid ""
 msgstr ""
 
 #: ui/app.slint
+msgid ""
+"The mail database on this device is damaged. Mail on your mail servers is "
+"not affected. Copy the diagnostics for support."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"The calendar database on this device is damaged. Calendars on your servers "
+"are not affected. Copy the diagnostics for support."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"The files database on this device is damaged. Files on your servers are not "
+"affected. Copy the diagnostics for support."
+msgstr ""
+
+#: ui/app.slint
 msgid "Local storage startup failed."
 msgstr ""
 
@@ -4160,7 +4180,14 @@ msgid "Retry"
 msgstr ""
 
 #: ui/app.slint
+#: ui/device-sync.slint
+#: ui/dialogs/store-damage-dialog.slint
+msgid "Copied"
+msgstr ""
+
+#: ui/app.slint
 #: ui/components/copyable-diagnostic.slint
+#: ui/dialogs/store-damage-dialog.slint
 msgid "Copy diagnostics"
 msgstr ""
 
@@ -7693,6 +7720,11 @@ msgid "Show in sidebar"
 msgstr ""
 
 #: ui/components/sidebar-controls.slint
+#: ui/folder-refusals.slint
+msgid "Couldn't check this folder"
+msgstr ""
+
+#: ui/components/sidebar-controls.slint
 msgid "Collapse label"
 msgstr ""
 
@@ -8633,10 +8665,6 @@ msgid ""
 "who has them can read your synced setup, so write them down or save them "
 "somewhere only you can reach, such as a password manager. Flectar Mail "
 "cannot show them again."
-msgstr ""
-
-#: ui/device-sync.slint
-msgid "Copied"
 msgstr ""
 
 #: ui/device-sync.slint
@@ -12805,6 +12833,51 @@ msgstr ""
 msgid ""
 "Gmail can’t sign in with Google in this copy of the app. To use this "
 "account here, remove it and add it again with a Google app password."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "The calendar database is damaged"
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "The files database is damaged"
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "The mail database is damaged"
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Flectar Mail found damage in its calendar database on this device. Some "
+"events may not show or save until it is repaired."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Flectar Mail found damage in its files database on this device. Offline "
+"files and transfers may not show or save until it is repaired."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Flectar Mail found damage in its mail database on this device. Some mail may "
+"not show or save until it is repaired."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Calendars on your servers are not affected. Copy the diagnostics for support."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Files on your servers are not affected. Copy the diagnostics for support."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Mail on your mail servers is not affected. Copy the diagnostics for support."
 msgstr ""
 
 #: ui/dialogs/unsubscribe-dialog.slint

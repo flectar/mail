@@ -1364,16 +1364,28 @@ impl Core {
         })?;
         let mail_db_path = paths.db_file();
         tracing::info!(database = %mail_db_path.display(), "core startup: opening mail database");
-        let db = Db::open(&mail_db_path).map_err(|error| {
-            CoreError::Other(format!(
+        let db = Db::open(&mail_db_path).map_err(|error| match error {
+            // The window says which store it is.
+            damaged @ CoreError::StoreDamaged { .. } => damaged,
+            error => CoreError::Other(format!(
                 "opening mail database {}: {error}",
                 mail_db_path.display()
-            ))
+            )),
         })?;
         // Product databases are opened by their first operation, not by Core construction.
         let calendar_db = Db::deferred_calendar(paths.calendar_db_file());
         let files_db = Db::deferred_files(paths.files_db_file());
         let bus = EventBus::new();
+        // A store whose file SQLite calls damaged is told of, whichever
+        // statement ran into the damage (#869).
+        for (store, kind) in [
+            (&db, db::StoreKind::Mail),
+            (&calendar_db, db::StoreKind::Calendar),
+            (&files_db, db::StoreKind::Files),
+        ] {
+            let bus = bus.clone();
+            store.on_damage(move || bus.emit(CoreEvent::StoreDamaged { store: kind }));
+        }
         // Read before any account worker starts, as each records how far it
         // caught up.
         let missed_since = db.read(|conn| repo::accounts::caught_up(conn)).await?;
@@ -2583,7 +2595,7 @@ impl Core {
     /// keeps the mail it has. The Inbox, Sent, Drafts and Scheduled always
     /// sync.
     pub async fn set_folder_synced(&self, folder_id: i64, synced: bool) -> Result<()> {
-        let (account_id, settings) = self
+        let (account_id, settings, unmarked) = self
             .db
             .write(move |conn| {
                 let tx = conn.transaction()?;
@@ -2605,16 +2617,24 @@ impl Core {
                         "the Inbox, Sent, Drafts and Scheduled always sync".into(),
                     ));
                 }
-                if synced {
+                // Leaving a folder out drops what the server said of it, as
+                // the app stops checking it on its own (#979).
+                let unmarked = if synced {
                     config.settings.unsynced_folders.remove(&folder.path);
+                    false
                 } else {
                     config.settings.unsynced_folders.insert(folder.path);
-                }
+                    repo::folders::set_sync_refused(&tx, folder_id, None)?
+                };
                 repo::accounts::set_settings(&tx, folder.account_id, &config.settings)?;
                 tx.commit()?;
-                Ok((folder.account_id, config.settings))
+                Ok((folder.account_id, config.settings, unmarked))
             })
             .await?;
+        if unmarked {
+            self.bus
+                .emit(CoreEvent::FolderRefusalsChanged { account_id });
+        }
         // The worker syncs as the settings now say, catching a folder synced
         // again up at once.
         if let Some(handle) = self.handles.read().await.get(&account_id).cloned() {
@@ -2625,7 +2645,8 @@ impl Core {
     }
 
     /// Check a folder this device leaves out of its sync, as it's opened
-    /// (#253). Other folders sync anyway, so this does nothing for them.
+    /// (#253), or one whose sync the server turned down, at once (#979).
+    /// Other folders sync anyway, so this does nothing for them.
     pub async fn check_folder(&self, folder_id: i64) -> Result<()> {
         let folder = self
             .db
@@ -2643,7 +2664,9 @@ impl Core {
                     .is_some_and(|config| {
                         !repo::folders::syncs(&folder, &config.settings.unsynced_folders)
                     });
-                Ok(unsynced.then_some(folder))
+                let refused = repo::folders::sync_refusals(conn, Some(folder.account_id))?
+                    .contains_key(&folder.id);
+                Ok((unsynced || refused).then_some(folder))
             })
             .await?;
         if let Some(folder) = folder
@@ -4184,6 +4207,20 @@ impl Core {
             })
             .await?;
         self.complete_account_removal(account_id).await
+    }
+
+    /// The stores whose files SQLite has called damaged since the app
+    /// started, each with SQLite's words for it.
+    /// [`CoreEvent::StoreDamaged`] tells of each as it is found.
+    pub fn damaged_stores(&self) -> Vec<(db::StoreKind, String)> {
+        [
+            (&self.db, db::StoreKind::Mail),
+            (&self.calendar_db, db::StoreKind::Calendar),
+            (&self.files_db, db::StoreKind::Files),
+        ]
+        .into_iter()
+        .filter_map(|(store, kind)| Some((kind, store.damage()?)))
+        .collect()
     }
 
     /// Remove every user-owned record and secret while keeping the live
@@ -6013,6 +6050,14 @@ impl Core {
     pub async fn recent_move_targets(&self, limit: usize) -> Result<Vec<i64>> {
         self.db
             .read(move |conn| repo::folders::recently_moved_to(conn, limit))
+            .await
+    }
+
+    /// What the server said of each folder whose sync it turned down, by
+    /// folder id, until a sync of the folder goes through (#979).
+    pub async fn folder_refusals(&self) -> Result<HashMap<i64, String>> {
+        self.db
+            .read(|conn| repo::folders::sync_refusals(conn, None))
             .await
     }
 
@@ -16544,6 +16589,12 @@ mod notification_dispatch_tests {
             let db = Db::open(&paths.db_file()).unwrap();
             db.write(move |conn| {
                 db::testutil::seed_account(conn);
+                // An earlier start already ran the routing backfill, whose
+                // MailUpdated could otherwise come before the MailNew below.
+                conn.execute(
+                    "INSERT INTO route_cache(sender_domain, route_key) VALUES('__routing_backfill__', '1')",
+                    [],
+                )?;
                 repo::accounts::set_caught_up(conn, 1, now - 60 * minute)?;
                 arrived(conn, "While away", now - 10 * minute)
             })
@@ -19246,6 +19297,79 @@ mod account_backup_import_tests {
 }
 
 #[cfg(test)]
+mod store_damage_tests {
+    use super::*;
+    use db::StoreKind;
+
+    async fn start(paths: &Paths) -> Result<Core> {
+        Core::start_mail_ui_with_credentials(
+            paths.clone(),
+            Arc::new(credentials::DevelopmentFileCredentialStore::new(
+                paths.data_dir.join("test-credentials.json"),
+            )),
+        )
+        .await
+    }
+
+    /// A file that SQLite takes for no database.
+    fn write_garbage(path: &std::path::Path) {
+        std::fs::write(path, [0xA5; 2 * 4096]).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_store_found_damaged_is_told_of_once() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = Paths::for_tests(temp.path());
+        let core = start(&paths).await.unwrap();
+        assert!(core.damaged_stores().is_empty());
+        // Nothing has opened the calendar store yet.
+        assert!(!core.calendar_db.is_open());
+        write_garbage(&paths.calendar_db_file());
+        let mut events = core.bus.subscribe();
+
+        for _ in 0..2 {
+            let failed = core.calendar_db.read(|_| Ok(())).await.unwrap_err();
+            assert_eq!(
+                failed.damaged_store(),
+                Some(StoreKind::Calendar),
+                "{failed}"
+            );
+        }
+        assert_eq!(
+            core.damaged_stores(),
+            [(
+                StoreKind::Calendar,
+                "file is not a database (SQLite result code 26)".to_string()
+            )]
+        );
+        let mut told = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            if let CoreEvent::StoreDamaged { store } = event {
+                told.push(store);
+            }
+        }
+        assert_eq!(told, [StoreKind::Calendar]);
+    }
+
+    #[tokio::test]
+    async fn a_launch_that_a_damaged_store_stops_names_it() {
+        for store in [StoreKind::Mail, StoreKind::Calendar, StoreKind::Files] {
+            let temp = tempfile::tempdir().unwrap();
+            let paths = Paths::for_tests(temp.path());
+            paths.ensure().unwrap();
+            write_garbage(&match store {
+                StoreKind::Mail => paths.db_file(),
+                StoreKind::Calendar => paths.calendar_db_file(),
+                StoreKind::Files => paths.files_db_file(),
+            });
+            let failed = start(&paths).await.err().unwrap();
+            assert_eq!(failed.damaged_store(), Some(store), "{failed}");
+            assert_eq!(failed.code(), "store_damaged");
+        }
+    }
+}
+
+#[cfg(test)]
 mod local_data_reset_tests {
     use super::*;
 
@@ -20583,6 +20707,55 @@ mod hidden_folder_tests {
         protocol("pop3").await.unwrap();
         assert!(core.set_folder_synced(lists, false).await.is_err());
         assert!(!sync().await.iter().any(|(_, _, _, syncable)| *syncable));
+    }
+
+    /// A folder whose sync the server turned down is checked at once as
+    /// the user asks to try it again (#979). One that syncs anyway waits for
+    /// the account's next check. Leaving it out drops the refusal, as the
+    /// app stops checking it on its own.
+    #[tokio::test]
+    async fn a_refused_folder_is_checked_when_asked() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let lists = core
+            .db
+            .write(|conn| {
+                db::testutil::seed_account(conn);
+                repo::folders::upsert(conn, 1, "Lists", Some("/"), None)
+            })
+            .await
+            .unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        core.handles
+            .write()
+            .await
+            .insert(1, AccountHandle::for_test(1, tx));
+
+        core.check_folder(lists).await.unwrap();
+        assert!(rx.try_recv().is_err());
+
+        core.db
+            .write(move |conn| {
+                repo::folders::set_sync_refused(conn, lists, Some("NO [NOPERM] Permission denied"))
+            })
+            .await
+            .unwrap();
+        core.check_folder(lists).await.unwrap();
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(crate::sync::engine::SyncCmd::SyncNow { complete: None })
+        ));
+
+        let mut events = core.bus.subscribe();
+        core.set_folder_synced(lists, false).await.unwrap();
+        let refusals = core.folder_refusals().await.unwrap();
+        assert!(refusals.is_empty(), "{refusals:?}");
+        assert!(
+            std::iter::from_fn(|| events.try_recv().ok())
+                .any(|event| matches!(event, CoreEvent::FolderRefusalsChanged { account_id: 1 }))
+        );
     }
 }
 

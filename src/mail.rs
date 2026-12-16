@@ -398,6 +398,9 @@ pub struct MailMetadata {
     /// Unread mail of `scope` older than the mail history this device
     /// keeps, which only the server has.
     pub server_only_unread: u32,
+    /// What the server said of each folder whose sync it turns down, by
+    /// folder id (#979).
+    pub folder_refusals: std::collections::HashMap<i64, String>,
 }
 
 /// A search kept in the sidebar, with the unread mail it finds here.
@@ -519,6 +522,15 @@ pub fn preview_document(preview: &str) -> String {
 /// How long a refresh the user asked for waits for the servers, as the core
 /// waits for an Inbox. Changes that come later still show.
 const REFRESH_LIMIT: std::time::Duration = std::time::Duration::from_secs(45);
+
+/// Why the core did not start.
+#[derive(Debug)]
+pub struct StartFailure {
+    /// The core's words for it, which the diagnostics hold.
+    pub message: String,
+    /// The store SQLite called damaged, when that stopped the start (#869).
+    pub damaged: Option<flectar_mail_core::db::StoreKind>,
+}
 
 /// Thin native host adapter over the existing offline-first mail core.
 /// Authentication, synchronization, persistence, folder discovery, draft
@@ -718,10 +730,13 @@ impl CoreMailSource {
         paths: Paths,
         credentials: flectar_mail_core::accounts::credentials::CredentialStoreHandle,
         oauth_redirects: flectar_mail_core::oauth::redirect::OAuthRedirectBrokerHandle,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, StartFailure> {
         let core = Core::start_mail_ui_with_platform(paths, credentials, oauth_redirects)
             .await
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| StartFailure {
+                damaged: error.damaged_store(),
+                message: error.to_string(),
+            })?;
         // A list whose saved order can't be read is newest first, as before
         // it was turned around.
         let oldest_first =
@@ -1134,6 +1149,11 @@ impl CoreMailSource {
                 .map_or(0, badge)
         };
         let saved_searches = self.saved_searches_for(profile).await?;
+        let folder_refusals = self
+            .core
+            .folder_refusals()
+            .await
+            .map_err(|error| error.to_string())?;
         Ok(MailMetadata {
             account_revision: self.account_revision(),
             scope,
@@ -1148,6 +1168,7 @@ impl CoreMailSource {
             non_empty_views: crate::sidebar_views::NonEmptyViews::of(&badges),
             local_mail,
             server_only_unread,
+            folder_refusals,
         })
     }
 
