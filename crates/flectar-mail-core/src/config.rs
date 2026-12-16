@@ -117,12 +117,11 @@ impl Paths {
 
     /// Directory for the files extracted of one draft. A save replaces the
     /// attachment rows of a draft while the composer still uses their files,
-    /// thus the files are found by the draft and not by those rows. A save
-    /// that makes a new draft records the earlier one here, see
-    /// `draft_file_dirs`.
+    /// thus the directory has the owner, see `draft_file_dirs`.
     pub fn draft_cache_dir(&self, account_id: i64, draft_id: i64) -> PathBuf {
         self.attachments_dir(account_id)
-            .join(format!("draft-{draft_id}"))
+            .join("drafts")
+            .join(draft_id.to_string())
     }
 
     /// Root for app-managed copies of outgoing (draft) attachments. Files
@@ -191,7 +190,7 @@ mod tests {
         assert_eq!(paths.attachments_dir(7), root.join("cache/attachments/7"));
         assert_eq!(
             paths.draft_cache_dir(7, 3),
-            root.join("cache/attachments/7/draft-3")
+            root.join("cache/attachments/7/drafts/3")
         );
         assert_eq!(paths.temp_dir(), root.join("cache/tmp"));
     }
