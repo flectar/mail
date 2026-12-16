@@ -11,6 +11,8 @@ use crate::documents::without_shell_type;
 use flectar_mail_core::{
     Core,
     agents::is_end_to_end_encrypted,
+    files::validate_name,
+    mime::without_bidi_controls,
     models::{AgentAccess, MessageDetail},
     new_file::{Entry, Folder},
 };
@@ -67,7 +69,7 @@ pub(super) async fn save_attachment(
         name,
         typed_folder,
         path,
-        renamed,
+        changes,
     } = destination;
     let saved = tokio::task::spawn_blocking(move || folder.save_new(&name, &mut source))
         .await
@@ -86,14 +88,8 @@ pub(super) async fn save_attachment(
             )));
         }
     };
-    let renamed = if renamed {
-        " Flectar Mail added .download to the name, because Windows reads files of this type \
-         when it shows their folder."
-    } else {
-        ""
-    };
     Ok(Answer {
-        text: format!("Saved the attachment at {path} ({size} bytes).{renamed}"),
+        text: format!("Saved the attachment at {path} ({size} bytes).{changes}"),
         structured: json!({ "path": path, "size": size }),
         account_id: Some(message.account_id),
         folder_id: folder_ids.first().copied(),
@@ -199,8 +195,9 @@ struct Destination {
     typed_folder: PathBuf,
     /// The path of the new file, as the agent typed it, with `name`.
     path: String,
-    /// The new file has a name other than the agent gave: see `saved_name`.
-    renamed: bool,
+    /// What changed in the name that the agent gave, as sentences for the
+    /// answer: see `saved_name`.
+    changes: String,
 }
 
 /// The file to make at `path`, checked. Nothing is there, and its folder
@@ -227,9 +224,8 @@ async fn new_file(core: &Core, path: &str) -> Result<Destination, Failure> {
     ) else {
         return Err(names_folder());
     };
-    let name = saved_name(typed_name, cfg!(windows));
-    let renamed = name != typed_name;
-    let path = if renamed {
+    let (name, changes) = saved_name(typed_name, cfg!(windows))?;
+    let path = if name != typed_name {
         folder.join(&name).to_string_lossy().into_owned()
     } else {
         path.to_owned()
@@ -310,7 +306,7 @@ async fn new_file(core: &Core, path: &str) -> Result<Destination, Failure> {
             name,
             typed_folder: folder.to_owned(),
             path: path.to_owned(),
-            renamed,
+            changes,
         }),
         Entry::Folder => Err(names_folder()),
         Entry::Other => Err(already_there(path)),
@@ -415,14 +411,42 @@ fn share_hint(flatpak_id: Option<&str>, kind: ErrorKind, folder: &Path) -> Strin
     )
 }
 
-/// The name of the new file for the name that the agent typed. On Windows, a
-/// shell file, such as a `.lnk` or a `.library-ms`, gets `.download` added,
-/// as the files that the user saves do: see `without_shell_type`.
-fn saved_name(typed: &OsStr, windows: bool) -> OsString {
-    match typed.to_str() {
-        Some(name) if windows => without_shell_type(name).into(),
-        _ => typed.to_owned(),
+/// The name of the new file for the name that the agent typed, and what
+/// changed in it, as sentences for the answer. The rules are those for the
+/// files that the user saves: see `documents::safe_name`. The characters that
+/// change the direction of text go, so that a name such as
+/// `invoice\u{202E}fdp.exe` doesn't read as a PDF. On Windows, a shell file,
+/// such as a `.lnk` or a `.library-ms`, gets `.download` added: see
+/// `without_shell_type`. A name that no file can have is refused, as the agent
+/// can give another.
+fn saved_name(typed: &OsStr, windows: bool) -> Result<(OsString, String), Failure> {
+    let typed = typed.to_string_lossy();
+    let name = without_bidi_controls(&typed);
+    if validate_name(&name).is_err() {
+        return Err(Failure::Failed(format!(
+            "{typed:?} can't be the name of a file. Give a name of 1 to 255 bytes without control \
+             characters or slashes."
+        )));
     }
+    let mut changes = String::new();
+    if name != typed {
+        changes.push_str(
+            " Flectar Mail took out the characters that change the direction of text, so that the \
+             name shows what the file is.",
+        );
+    }
+    let saved = if windows {
+        without_shell_type(&name)
+    } else {
+        name.to_string()
+    };
+    if saved != name {
+        changes.push_str(
+            " Flectar Mail added .download to the name, because Windows reads files of this type \
+             when it shows their folder.",
+        );
+    }
+    Ok((saved.into(), changes))
 }
 
 /// Tells if `file`, in a resolved folder, is hidden or in a folder where apps
@@ -693,16 +717,61 @@ mod tests {
     /// (CVE-2025-24054). Thus an agent saves one as an ordinary file there.
     #[test]
     fn shell_files_save_as_ordinary_files_on_windows() {
-        for (typed, saved) in [
+        let saved = |typed: &str, windows| match saved_name(OsStr::new(typed), windows) {
+            Ok(saved) => saved,
+            Err(_) => panic!("{typed} was refused"),
+        };
+        for (typed, renamed) in [
             ("Q4 report.library-ms", "Q4 report.library-ms.download"),
             ("Shortcut.LNK", "Shortcut.LNK.download"),
             ("Invoice.url. .", "Invoice.url.download"),
-            ("invoice.pdf", "invoice.pdf"),
         ] {
-            assert_eq!(saved_name(OsStr::new(typed), true), saved);
+            let (name, changes) = saved(typed, true);
+            assert_eq!(name, renamed);
+            assert!(changes.contains("added .download"), "{changes}");
         }
-        let shortcut = OsStr::new("Shortcut.lnk");
-        assert_eq!(saved_name(shortcut, false), shortcut);
+        assert_eq!(
+            saved("invoice.pdf", true),
+            ("invoice.pdf".into(), String::new())
+        );
+        assert_eq!(
+            saved("Shortcut.lnk", false),
+            ("Shortcut.lnk".into(), String::new())
+        );
+    }
+
+    /// The rules of the files that the user saves apply: the name reads as
+    /// what the file is, and a name that no file can have is refused.
+    #[test]
+    fn names_read_as_what_the_file_is() {
+        let Ok((name, changes)) = saved_name(OsStr::new("invoice\u{202E}fdp.exe"), false) else {
+            panic!("the name was refused");
+        };
+        assert_eq!(name, "invoicefdp.exe");
+        assert!(changes.contains("direction of text"), "{changes}");
+        // The controls go before the check of the type, so the name that is
+        // saved gets .download when it names a shell file.
+        let Ok((name, _)) = saved_name(OsStr::new("Shortcut.l\u{200E}nk"), true) else {
+            panic!("the name was refused");
+        };
+        assert_eq!(name, "Shortcut.lnk.download");
+        for typed in [
+            "bill\u{1b}[2J.pdf",
+            "line\nbreak.pdf",
+            "back\\slash.pdf",
+            "\u{202E}",
+        ] {
+            assert!(
+                matches!(
+                    saved_name(OsStr::new(typed), false),
+                    Err(Failure::Failed(error)) if error.contains("can't be the name of a file")
+                ),
+                "{typed:?}"
+            );
+        }
+        let long = "a".repeat(252) + ".pdf";
+        assert!(saved_name(OsStr::new(&long), false).is_err());
+        assert!(saved_name(OsStr::new(&long[1..]), false).is_ok());
     }
 
     #[test]
