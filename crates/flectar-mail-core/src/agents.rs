@@ -8,8 +8,8 @@ use crate::db::repo;
 use crate::db::repo::agent_activity::{NewAgentActivity, Undo};
 use crate::error::Result;
 use crate::models::{
-    ActionKind, ActionParams, ActionTarget, Address, AgentAccess, AgentActivity, AttachmentMeta,
-    FolderInfo, MailProtocol, MessageCursor, MessageDetail, MessagePage, MessageSearchCursor,
+    ActionKind, ActionParams, ActionTarget, Address, AgentAccess, AgentActivity, FolderInfo,
+    MailProtocol, MessageCursor, MessageDetail, MessagePage, MessageSearchCursor,
     MessageSearchPage, PerformActionArgs, SaveDraftArgs, now_ms, roles,
 };
 use crate::search::{Filter, ParsedQuery};
@@ -463,6 +463,7 @@ mod tests {
     use super::*;
     use crate::db::testutil;
     use crate::error::CoreError;
+    use crate::models::AttachmentMeta;
 
     fn attachment(filename: &str, mime_type: &str) -> AttachmentMeta {
         AttachmentMeta {
