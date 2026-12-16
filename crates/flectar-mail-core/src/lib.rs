@@ -625,7 +625,16 @@ fn lowercase_names(names: &[String]) -> Vec<String> {
 fn hides_folders(protocol: MailProtocol) -> bool {
     matches!(
         protocol,
-        MailProtocol::Imap | MailProtocol::Jmap | MailProtocol::Pop3
+        MailProtocol::Imap | MailProtocol::Jmap | MailProtocol::Pop3 | MailProtocol::Exchange
+    )
+}
+
+/// Whether an account's protocol syncs each folder on its own, so this
+/// device can leave some out (#253).
+fn syncs_per_folder(protocol: MailProtocol) -> bool {
+    matches!(
+        protocol,
+        MailProtocol::Imap | MailProtocol::Jmap | MailProtocol::Exchange
     )
 }
 
@@ -2191,7 +2200,8 @@ impl Core {
                     // The next sync weighs skipped server messages against
                     // the new boundary.
                     MailProtocol::Pop3 => {}
-                    // Its mail doesn't sync yet (#809).
+                    // Its next sync lists the folders again when the history
+                    // reaches further back than their listings did.
                     MailProtocol::Exchange => {}
                     MailProtocol::Local => {
                         return Err(CoreError::Other(
@@ -2216,6 +2226,8 @@ impl Core {
     /// Choose what an account downloads ahead of time within its mail history
     /// (#253). An IMAP or JMAP account's worker downloads messages unless only
     /// their headers are wanted, and attachments as well when everything is.
+    /// Gmail and Exchange accounts download whole messages, attachments
+    /// included, unless only their headers are wanted.
     pub async fn set_account_download(
         &self,
         account_id: i64,
@@ -2229,7 +2241,10 @@ impl Core {
                     .ok_or_else(|| CoreError::NotFound(format!("account {account_id}")))?;
                 if !matches!(
                     config.mail_protocol,
-                    MailProtocol::Imap | MailProtocol::Jmap | MailProtocol::Gmail
+                    MailProtocol::Imap
+                        | MailProtocol::Jmap
+                        | MailProtocol::Gmail
+                        | MailProtocol::Exchange
                 ) {
                     return Err(CoreError::Other(format!(
                         "{} downloads mail as its provider allows",
@@ -2536,11 +2551,8 @@ impl Core {
                     )));
                 }
                 let hidden_ids = repo::folders::hidden_ids(conn, Some(account_id))?;
-                // IMAP and JMAP accounts choose which folders sync.
-                let per_folder = matches!(
-                    config.mail_protocol,
-                    MailProtocol::Imap | MailProtocol::Jmap
-                );
+                // IMAP, JMAP and Exchange accounts choose which folders sync.
+                let per_folder = syncs_per_folder(config.mail_protocol);
                 let mut folders = repo::folders::list_info(conn, Some(account_id))?
                     .into_iter()
                     .map(|folder| {
@@ -2613,8 +2625,8 @@ impl Core {
         Ok(())
     }
 
-    /// Choose whether this device syncs a folder of an IMAP or JMAP account in
-    /// the background (#253). One left out is checked when it's opened, and
+    /// Choose whether this device syncs a folder of an IMAP, JMAP or Exchange
+    /// account in the background (#253). One left out is checked when it's opened, and
     /// keeps the mail it has. The Inbox, Sent, Drafts and Scheduled always
     /// sync.
     pub async fn set_folder_synced(&self, folder_id: i64, synced: bool) -> Result<()> {
@@ -2626,10 +2638,7 @@ impl Core {
                     .ok_or_else(|| CoreError::NotFound(format!("folder {folder_id}")))?;
                 let mut config = repo::accounts::get_config(&tx, folder.account_id)?
                     .ok_or_else(|| CoreError::NotFound(format!("account {}", folder.account_id)))?;
-                if !matches!(
-                    config.mail_protocol,
-                    MailProtocol::Imap | MailProtocol::Jmap
-                ) {
+                if !syncs_per_folder(config.mail_protocol) {
                     return Err(CoreError::Other(format!(
                         "{} syncs all its folders together",
                         config.email
@@ -2678,12 +2687,7 @@ impl Core {
                     return Ok(None);
                 };
                 let unsynced = repo::accounts::get_config(conn, folder.account_id)?
-                    .filter(|config| {
-                        matches!(
-                            config.mail_protocol,
-                            MailProtocol::Imap | MailProtocol::Jmap
-                        )
-                    })
+                    .filter(|config| syncs_per_folder(config.mail_protocol))
                     .is_some_and(|config| {
                         !repo::folders::syncs(&folder, &config.settings.unsynced_folders)
                     });
@@ -6258,7 +6262,52 @@ impl Core {
                     })
                     .await?
             }
-            MailProtocol::Exchange => return Err(exchange::mail_not_synced()),
+            MailProtocol::Exchange => {
+                let config = self.folder_account_config(account_id).await?;
+                if name.contains(repo::ews::DELIMITER) {
+                    return Err(CoreError::Other(format!(
+                        "folder names cannot contain the hierarchy separator {:?}",
+                        repo::ews::DELIMITER
+                    )));
+                }
+                let parent_local_id = parent.as_ref().map(|folder| folder.id);
+                let parent_remote = match parent_local_id {
+                    Some(folder_id) => Some(
+                        self.db
+                            .read(move |conn| repo::ews::folder_ews_id(conn, account_id, folder_id))
+                            .await?
+                            .ok_or_else(|| {
+                                CoreError::NotFound(format!("remote folder {folder_id}"))
+                            })?,
+                    ),
+                    None => None,
+                };
+                let created = sync::exchange_actions::create_folder(
+                    &self.sync_ctx(),
+                    &config,
+                    parent_remote.as_deref(),
+                    &name,
+                )
+                .await?;
+                let path = parent
+                    .as_ref()
+                    .map(|parent| format!("{}{}{name}", parent.path, repo::ews::DELIMITER))
+                    .unwrap_or(name);
+                self.db
+                    .write(move |conn| {
+                        let tx = conn.transaction()?;
+                        let folder_id = repo::ews::add_folder(
+                            &tx,
+                            account_id,
+                            &created,
+                            parent_local_id,
+                            &path,
+                        )?;
+                        tx.commit()?;
+                        Ok(folder_id)
+                    })
+                    .await?
+            }
             MailProtocol::Pop3 | MailProtocol::Local => {
                 self.db
                     .write(move |conn| {
@@ -6430,7 +6479,30 @@ impl Core {
                     })
                     .await?;
             }
-            MailProtocol::Exchange => return Err(exchange::mail_not_synced()),
+            MailProtocol::Exchange => {
+                let config = self.folder_account_config(account_id).await?;
+                let remote_id = self
+                    .db
+                    .read(move |conn| repo::ews::folder_ews_id(conn, account_id, folder_id))
+                    .await?
+                    .ok_or_else(|| CoreError::NotFound(format!("remote folder {folder_id}")))?;
+                sync::exchange_actions::rename_folder(&self.sync_ctx(), &config, &remote_id, &name)
+                    .await?;
+                let new_name = parent_prefix
+                    .map(|parent| format!("{parent}{delimiter}{name}"))
+                    .unwrap_or_else(|| name.clone());
+                self.db
+                    .write(move |conn| {
+                        let tx = conn.transaction()?;
+                        repo::ews::rename_in_tree(&tx, account_id, &remote_id, &name)?;
+                        repo::folders::rename_tree(
+                            &tx, account_id, &old_name, &new_name, &delimiter,
+                        )?;
+                        tx.commit()?;
+                        Ok(())
+                    })
+                    .await?;
+            }
             MailProtocol::Pop3 | MailProtocol::Local => {
                 let new_name = parent_prefix
                     .map(|parent| format!("{parent}{delimiter}{name}"))
@@ -6535,7 +6607,40 @@ impl Core {
                 sync::delete_folder_tree(&self.sync_ctx(), account_id, folder.path, delimiter)
                     .await?;
             }
-            MailProtocol::Exchange => return Err(exchange::mail_not_synced()),
+            MailProtocol::Exchange => {
+                let config = self.folder_account_config(account_id).await?;
+                let remote_ids = self
+                    .db
+                    .read({
+                        let ids = tree
+                            .iter()
+                            .map(|candidate| candidate.id)
+                            .collect::<Vec<_>>();
+                        move |conn| {
+                            let mut remote_ids = Vec::new();
+                            for id in ids {
+                                remote_ids.extend(repo::ews::folder_ews_id(conn, account_id, id)?);
+                            }
+                            Ok(remote_ids)
+                        }
+                    })
+                    .await?;
+                // The folder goes with those in it, so it alone is named.
+                let remote_id = self
+                    .db
+                    .read(move |conn| repo::ews::folder_ews_id(conn, account_id, folder_id))
+                    .await?
+                    .ok_or_else(|| CoreError::NotFound(format!("remote folder {folder_id}")))?;
+                sync::exchange_actions::delete_folder(&self.sync_ctx(), &config, &remote_id)
+                    .await?;
+                self.db
+                    .write(move |conn| {
+                        repo::ews::change_tree(conn, account_id, &[], &remote_ids, false)
+                    })
+                    .await?;
+                sync::delete_folder_tree(&self.sync_ctx(), account_id, folder.path, delimiter)
+                    .await?;
+            }
             // The folders and their mail exist only here.
             MailProtocol::Pop3 | MailProtocol::Local => {
                 sync::delete_folder_tree(&self.sync_ctx(), account_id, folder.path, delimiter)
@@ -8198,7 +8303,7 @@ impl Core {
                     .query_row(
                         "SELECT m.account_id, m.thread_id, m.folder_id, m.uid, m.is_draft,
                                 COALESCE(f.role, ''), m.gm_msgid, m.gmail_draft_id,
-                                a.mail_protocol, m.jmap_id
+                                a.mail_protocol, m.jmap_id, m.ews_id IS NOT NULL
                          FROM messages m LEFT JOIN folders f ON f.id = m.folder_id
                          JOIN accounts a ON a.id = m.account_id
                          WHERE m.id = ?1",
@@ -8215,6 +8320,7 @@ impl Core {
                                 row.get::<_, Option<String>>(7)?,
                                 row.get::<_, MailProtocol>(8)?,
                                 row.get::<_, Option<String>>(9)?,
+                                row.get::<_, bool>(10)?,
                             ))
                         },
                     )
@@ -8320,10 +8426,13 @@ impl Core {
                         staged_paths = repo::messages::take_draft_attachment_paths(conn, draft_id)?;
                         repo::messages::delete(conn, draft_id)?;
                     }
-                    MailProtocol::Imap if row.3.is_some() && row.5 != roles::TRASH => {
-                        // This draft exists on IMAP. Move it optimistically and
-                        // queue the matching remote move so the next sync cannot
-                        // resurrect the local row in Drafts.
+                    MailProtocol::Imap | MailProtocol::Exchange
+                        if (row.3.is_some() || row.10) && row.5 != roles::TRASH =>
+                    {
+                        // This draft exists on the IMAP or Exchange server.
+                        // Move it optimistically and queue the matching remote
+                        // move so the next sync cannot resurrect the local row
+                        // in Drafts.
                         let trash = repo::folders::by_role(conn, row.0, roles::TRASH)?
                             .ok_or_else(|| CoreError::NotFound("no trash folder".into()))?;
                         let payload = serde_json::json!({

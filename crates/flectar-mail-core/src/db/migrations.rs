@@ -122,8 +122,9 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!("migrations/097_jmap_contacts_switch.sql")),
     Migration::Plain(include_str!("migrations/098_kept_contact_revisions.sql")),
     Migration::Plain(include_str!("migrations/099_folder_refusals.sql")),
-    Migration::Plain(include_str!("migrations/100_messages_inside_files.sql")),
-    Migration::Plain(include_str!("migrations/101_attached_messages_shown.sql")),
+    Migration::Plain(include_str!("migrations/100_exchange_mail.sql")),
+    Migration::Plain(include_str!("migrations/101_messages_inside_files.sql")),
+    Migration::Plain(include_str!("migrations/102_attached_messages_shown.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -667,6 +668,8 @@ mod tests {
             "device_sync_outbox",
             "draft_attachments",
             "drafts_meta",
+            "ews_folders",
+            "ews_sync_state",
             "folders",
             "gmail_labels",
             "gmail_sync_state",
@@ -741,6 +744,10 @@ mod tests {
         );
         assert_eq!(
             index_columns("idx_messages_gmail_pending_body"),
+            ["account_id", "date", "id"]
+        );
+        assert_eq!(
+            index_columns("idx_messages_ews_pending_body"),
             ["account_id", "date", "id"]
         );
         assert_eq!(index_columns("idx_contacts_unfolded"), ["id"]);
@@ -3146,7 +3153,7 @@ mod tests {
 
     #[test]
     fn issue_257_attached_messages_upgrade_marks_their_files_and_reads_bodies_again() {
-        let mut conn = staged(100);
+        let mut conn = staged(101);
         seed_mail_graph(&conn);
         conn.execute_batch(
             "INSERT INTO messages (id, account_id, thread_id, folder_id, subject, date,
@@ -3168,7 +3175,7 @@ mod tests {
                     (10, 3, '1', NULL, NULL, 'Kept.eml', 'message/rfc822');",
         )
         .unwrap();
-        upgrade_to(&mut conn, 101).unwrap();
+        upgrade_to(&mut conn, 102).unwrap();
         let ids = |sql: &str| -> Vec<i64> {
             conn.prepare(sql)
                 .unwrap()

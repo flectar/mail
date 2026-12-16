@@ -42,6 +42,11 @@ pub enum CoreError {
     /// the app can't use.
     #[error("exchange error: {0}")]
     Exchange(String),
+    /// Exchange turned down a change to one item or folder, as for an item
+    /// over the size the server takes: only that change failed, and asking
+    /// again gets the same answer.
+    #[error("exchange error: {0}")]
+    ExchangeRefused(String),
     #[error("send status uncertain: {0}")]
     SendUncertain(String),
     #[error("smtp error: {0}")]
@@ -100,7 +105,7 @@ impl CoreError {
             CoreError::Imap(_) | CoreError::ImapRefused(_) | CoreError::ImapParse(_) => "imap",
             CoreError::Jmap(_) => "jmap",
             CoreError::Pop3(_) => "pop3",
-            CoreError::Exchange(_) => "exchange",
+            CoreError::Exchange(_) | CoreError::ExchangeRefused(_) => "exchange",
             CoreError::SendUncertain(_) => "send_uncertain",
             CoreError::Smtp(_) => "smtp",
             CoreError::Tls(_) => "tls",

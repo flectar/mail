@@ -63,6 +63,8 @@ pub struct ActionSliceResult {
 enum ActionTarget<'a> {
     /// The account's IMAP mailbox.
     Imap(&'a AccountConfig, &'a mut Session),
+    /// The account's Exchange mailbox, over its web services.
+    Exchange(&'a AccountConfig, &'a crate::exchange::Client),
     /// The SMTP submission worker, which only sends.
     Submission(&'a AccountConfig),
     /// Mail that exists only on this device.
@@ -75,6 +77,16 @@ pub async fn execute_due(
     session: &mut Session,
 ) -> Result<ActionSliceResult> {
     execute_due_except_send(ctx, config.id, ActionTarget::Imap(config, session)).await
+}
+
+/// Carry out the due actions of an Exchange account, but its sends, which
+/// its submission worker makes.
+pub(crate) async fn execute_due_on_exchange(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    client: &crate::exchange::Client,
+) -> Result<ActionSliceResult> {
+    execute_due_except_send(ctx, config.id, ActionTarget::Exchange(config, client)).await
 }
 
 /// Complete the due actions of an account whose mail exists only on this
@@ -317,8 +329,9 @@ async fn hold_due_sends(ctx: &SyncCtx, account_id: i64, until: i64, reason: &str
 fn is_permanent(error: &CoreError) -> bool {
     match error {
         CoreError::NotFound(_) => true,
-        // A tagged NO or BAD turns down the command itself.
-        CoreError::ImapRefused(_) => true,
+        // A tagged NO or BAD turns down the command itself, as an Exchange
+        // refusal does the change.
+        CoreError::ImapRefused(_) | CoreError::ExchangeRefused(_) => true,
         CoreError::Imap(message) => message
             .trim()
             .to_ascii_lowercase()
@@ -499,6 +512,9 @@ async fn execute_one(
             action.kind
         ))),
         ActionTarget::Imap(config, session) => execute_on_imap(ctx, config, session, action).await,
+        ActionTarget::Exchange(config, client) => {
+            crate::sync::exchange_actions::execute(ctx, config, client, action).await
+        }
         ActionTarget::Device => complete_on_device(ctx, action).await,
     }
 }
@@ -1591,7 +1607,29 @@ async fn send_action(
         "smtp send: message built",
     );
 
-    let auth = smtp::account_auth(ctx, config).await?;
+    // Exchange takes the message over its web services, which file it in
+    // Sent Items; the others hand it to an SMTP server.
+    let exchange = config.mail_protocol == MailProtocol::Exchange;
+    let auth = if exchange {
+        None
+    } else {
+        Some(smtp::account_auth(ctx, config).await?)
+    };
+    // A draft the Exchange server has, as one written in Outlook, is a
+    // message of its own there, which goes once this one is sent.
+    let server_draft = if exchange {
+        ctx.db
+            .read(move |conn| {
+                Ok(conn.query_row(
+                    "SELECT ews_id FROM messages WHERE id = ?1",
+                    rusqlite::params![draft_id],
+                    |row| row.get::<_, Option<String>>(0),
+                )?)
+            })
+            .await?
+    } else {
+        None
+    };
 
     if recipients.is_empty() {
         return Err(CoreError::Smtp("no recipients".into()));
@@ -1634,10 +1672,10 @@ async fn send_action(
     );
     let submitted = if already_sent {
         Ok(())
-    } else {
+    } else if let Some(auth) = &auth {
         match smtp::send_raw_before(
             config,
-            &auth,
+            auth,
             &from,
             &recipients,
             &raw,
@@ -1655,7 +1693,7 @@ async fn send_action(
                     provider = ?config.provider,
                     "SMTP rejected cached OAuth token; refreshing once"
                 );
-                if let smtp::SmtpAuth::XOAuth2(rejected) = &auth {
+                if let smtp::SmtpAuth::XOAuth2(rejected) = auth {
                     crate::sync::engine::invalidate_rejected(ctx, config, rejected).await?;
                 }
                 let retry_auth =
@@ -1673,11 +1711,30 @@ async fn send_action(
             }
             result => result,
         }
+    } else {
+        // A sender the server refused shows next to the identity, as over
+        // SMTP. What else it turns down fails the send as it is.
+        match crate::sync::exchange_actions::submit(ctx, config, &raw, &recipients, &end_of_data)
+            .await?
+        {
+            crate::sync::exchange_actions::Submitted::Accepted => Ok(()),
+            crate::sync::exchange_actions::Submitted::SenderRefused(message) => {
+                Err(CoreError::ExchangeRefused(message))
+            }
+        }
     };
     // Plain SMTP cannot list permitted From addresses, so the submission
     // outcome is the evidence shown next to the identity in settings.
     let (delivery, error) = match submitted {
         Ok(()) => (SenderDeliveryStatus::Confirmed, None),
+        // Exchange turned down the sender, as it does an address the
+        // account may not send as.
+        Err(CoreError::ExchangeRefused(message)) => {
+            let error = CoreError::ExchangeRefused(format!(
+                "the server refused to send as {from}; ask your administrator to allow this address or choose another sender ({message})"
+            ));
+            (SenderDeliveryStatus::Rejected, Some((message, error)))
+        }
         // Microsoft stopped the signed-in account sending for a while, its
         // own mail too: no sender is refused, and the mail goes later.
         Err(CoreError::Smtp(message)) if crate::shared_mailboxes::send_as_throttled(&message) => {
@@ -1851,6 +1908,26 @@ async fn send_action(
                     &serde_json::json!({}),
                     None,
                 )?;
+            }
+            // The Exchange server's draft goes, and its sync then meets the
+            // copy it filed in Sent Items as this message. A sync since that
+            // found the draft gone, or elsewhere, leaves it.
+            if let Some(server_draft) = &server_draft {
+                let cleared = tx.execute(
+                    "UPDATE messages SET ews_id = NULL WHERE id = ?1 AND ews_id = ?2",
+                    rusqlite::params![draft_id, server_draft],
+                )?;
+                if cleared == 1 {
+                    repo::actions::enqueue(
+                        &tx,
+                        account_id,
+                        "delete_permanently",
+                        None,
+                        None,
+                        &serde_json::json!({ "ewsId": server_draft }),
+                        None,
+                    )?;
+                }
             }
             // Commit delivery and its follow-up atomically. This narrows the
             // unavoidable SMTP/SQLite crash window and prevents a restart from
