@@ -2,9 +2,12 @@ mod account_controller;
 mod account_discovery;
 mod account_mail_preferences;
 mod account_status;
+mod address_books;
 #[cfg(desktop)]
 pub mod agents;
 mod ai_features;
+#[cfg(any(test, all(glibc, target_arch = "aarch64")))]
+pub mod allocator_restart;
 mod app_icon;
 #[cfg(test)]
 mod account_removal_tests;
@@ -28,6 +31,7 @@ pub use browser::ExternalUrlOpener;
 mod calendar;
 mod calendar_editor;
 mod calendar_editor_times;
+mod calendar_form;
 mod calendar_layout;
 mod compose_controller;
 mod compose_editor;
@@ -47,7 +51,9 @@ mod default_email_app;
 mod document_preview;
 pub mod documents;
 mod email_document;
+mod event_from_message;
 mod event_reminder_choice;
+mod exchange_setup;
 pub mod favicon;
 mod files_controller;
 #[cfg(all(linux_desktop, feature = "flatpak"))]
@@ -56,11 +62,14 @@ mod folder_roles;
 mod folder_visibility;
 mod han_fallback;
 mod import_controller;
+mod installed_fonts;
 mod invitation;
 mod kept_messages;
 mod keyboard_keys;
 mod latest_load;
+mod link_cleaning;
 mod link_services;
+mod link_warning;
 mod mail;
 #[cfg(test)]
 mod mail_drop_tests;
@@ -203,8 +212,9 @@ use flectar_mail_core::models::ThreadCursor;
 use flectar_mail_core::models::{
     Account, AccountConfig, AddPasswordAccountArgs, CalendarConnection, CardDavConnection,
     CheckInterval, ConnectionSecurity, ContactRecord, ContactRecordCursor, ContactRecordPage,
-    CreateEventArgs, DraftAttachmentIn, Label, ListOrder, LoginMethod, MailConnectionSettings,
-    MailGrouping, MailProfile, MailProtocol, Provider, Settings, Snippet, UpdateEventArgs,
+    CreateEventArgs, DraftAttachmentIn, JmapContacts, Label, ListOrder, LoginMethod,
+    MailConnectionSettings, MailGrouping, MailProfile, MailProtocol, Provider, Settings, Snippet,
+    UpdateEventArgs,
 };
 #[cfg(test)]
 use mail::fixture_messages;
@@ -227,7 +237,7 @@ use settings_controller::register_settings_preference_callbacks;
 use sidebar_model::{SidebarAnimation, SidebarModel, refresh_sidebar, refresh_sidebar_with_motion};
 use slint::{DataTransfer, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, VecModel};
 use startup::{
-    PendingCoreUpdates, StartupCalendarSnapshot, StartupSnapshot, StartupUpdate,
+    PendingCoreUpdates, SettingsChange, StartupCalendarSnapshot, StartupSnapshot, StartupUpdate,
     WarmStartCacheWriter, WarmStartCursor, WarmStartProjection, WarmStartSnapshot, apply_settings,
     apply_warm_start_snapshot, load_startup_calendar_snapshot, load_startup_mail_metadata,
     load_startup_snapshot, load_warm_start_snapshot, spawn_core_event_listener,
@@ -637,7 +647,7 @@ struct UiTaskUpdate {
     finishes_oauth: bool,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 struct AccountPresentationSettings {
     profiles: Vec<MailProfile>,
     /// The profile whose accounts the mail view shows.
@@ -753,6 +763,9 @@ struct InboxState {
     /// kept open beside the active message in `email_renderer` (#435).
     kept: kept_messages::KeptMessages,
     labels: Vec<Label>,
+    /// What the reader's label picker searches for, so that a refresh of the
+    /// list leaves it the labels it found.
+    label_search: String,
     email_rows: Rc<VecModel<EmailRow>>,
     mail_list_entries: Rc<VecModel<MailListEntry>>,
     mail_groups: MailGroupState,
@@ -831,6 +844,7 @@ struct InboxState {
     profile_accounts: Option<Vec<i64>>,
     calendar_connections: Vec<CalendarConnection>,
     carddav_connections: Vec<CardDavConnection>,
+    jmap_contacts: Vec<JmapContacts>,
     calendar_errors: HashMap<i64, String>,
     profile_avatar_loader: Option<ProfileAvatarLoader>,
     profile_avatar_images: HashMap<i64, ProfileAvatarImages>,
@@ -890,6 +904,32 @@ fn mail_operation_ids(
             .collect()
     } else {
         vec![trigger_id]
+    }
+}
+
+/// What a key that toggles a state, `toggle_read` or `toggle_star`, does to
+/// the checked messages: when any of them lacks the state, being read or
+/// starred, they all get it, and when none does, they all lose it. The
+/// order of the list doesn't matter. `None` for any other action, or with
+/// nothing checked.
+fn checked_toggle(
+    messages: &[MailMessage],
+    checked_ids: &HashSet<i32>,
+    action: &str,
+) -> Option<&'static str> {
+    let checked: Vec<_> = messages
+        .iter()
+        .filter(|message| checked_ids.contains(&message.id))
+        .collect();
+    if checked.is_empty() {
+        return None;
+    }
+    match action {
+        "toggle_read" if checked.iter().any(|message| message.unread) => Some("mark_read"),
+        "toggle_read" => Some("mark_unread"),
+        "toggle_star" if checked.iter().any(|message| !message.starred) => Some("star"),
+        "toggle_star" => Some("unstar"),
+        _ => None,
     }
 }
 
@@ -1417,6 +1457,7 @@ impl InboxState {
             conversation_rows: Rc::new(VecModel::default()),
             kept: kept_messages::KeptMessages::default(),
             labels: Vec::new(),
+            label_search: String::new(),
             email_rows: Rc::new(VecModel::default()),
             mail_list_entries: Rc::new(VecModel::default()),
             mail_groups: MailGroupState::default(),
@@ -1451,6 +1492,7 @@ impl InboxState {
             profile_accounts: None,
             calendar_connections: Vec::new(),
             carddav_connections: Vec::new(),
+            jmap_contacts: Vec::new(),
             calendar_errors: HashMap::new(),
             profile_avatar_loader,
             profile_avatar_images: HashMap::new(),
@@ -2045,7 +2087,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // Read before the backend is selected: native frame attributes are fixed
     // when the window is created. This is the same zero-wait lookup used for
     // the rest of the first frame's presentation state.
-    let startup_presentation = flectar_mail_core::startup_presentation(&platform.paths);
+    let mut startup_presentation = flectar_mail_core::startup_presentation(&platform.paths);
     let window_frame = startup_presentation.window_frame.as_deref().map_or_else(
         window_chrome::WindowFrame::default,
         window_chrome::WindowFrame::parse,
@@ -2109,6 +2151,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // A chosen text size follows the system's, which Linux's desktop portal
     // reports only once the event loop runs.
     let _system_text_size = text_size::follow_system(&app);
+    installed_fonts::connect(&app);
+    // The first frame shows the saved look, language and mail list. Slint
+    // runs the changed handlers this sets off, such as the color scheme's,
+    // before it draws.
+    if let Some(settings) = startup_presentation.settings.take() {
+        startup::apply_presentation(&app, &settings, SettingsChange::Startup);
+    }
     app_icon::apply(&app, startup_presentation.app_icon);
     app.set_app_version(env!("CARGO_PKG_VERSION").into());
     let privacy_consent = platform.privacy_consent.clone();
@@ -3310,10 +3359,81 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // the user changed since.
     let calendar_editing_opened = Rc::new(RefCell::new(None::<LocalCalendarEvent>));
     let calendar_editor_timing = Rc::new(RefCell::new(calendar_editor::EditorTiming::default()));
+    let calendar_editor_form = calendar_form::install(&app);
     calendar_editor_times::install(&app, Rc::clone(&calendar_editor_timing));
     // Date and time fields write and read the UI language's formats.
     date_fields_ui::install(&app, date_format::current);
     date_fields_ui::set_today(&app, Local::now().date_naive());
+
+    let app_for_categories = app.as_weak();
+    let inbox_for_categories = Rc::clone(&state);
+    let runtime_for_categories = runtime.clone();
+    app.global::<CalendarEditorForm>()
+        .on_request_category_suggestions(move || {
+            let Some(app) = app_for_categories.upgrade() else {
+                return;
+            };
+            let form = app.global::<CalendarEditorForm>();
+            form.invoke_refresh_reminder_defaults();
+            // A destination change must never retain another calendar's hints.
+            form.set_category_suggestions(ModelRc::default());
+            let targets = app.global::<CalendarEditorCalendars>();
+            let Some(target) = usize::try_from(targets.get_current_index())
+                .ok()
+                .and_then(|index| targets.get_targets().row_data(index))
+            else {
+                return;
+            };
+            let Ok(account_id) = target.account_id.parse::<i64>() else {
+                return;
+            };
+            let calendar_id = if target.local {
+                None
+            } else {
+                let Ok(id) = target.calendar_id.parse::<i64>() else {
+                    return;
+                };
+                Some(id)
+            };
+            let Some(core) = inbox_for_categories.borrow().core.clone() else {
+                return;
+            };
+            let weak = app.as_weak();
+            runtime_for_categories.spawn(async move {
+                let result = core
+                    .event_category_suggestions(account_id, calendar_id)
+                    .await;
+                let _ = weak.upgrade_in_event_loop(move |app| {
+                    let targets = app.global::<CalendarEditorCalendars>();
+                    let current = usize::try_from(targets.get_current_index())
+                        .ok()
+                        .and_then(|index| targets.get_targets().row_data(index));
+                    if !app.get_calendar_editor_open()
+                        || current.is_none_or(|target| {
+                            target.account_id.parse::<i64>().ok() != Some(account_id)
+                                || (if target.local {
+                                    None
+                                } else {
+                                    target.calendar_id.parse::<i64>().ok()
+                                }) != calendar_id
+                        })
+                    {
+                        return;
+                    }
+                    match result {
+                        Ok(categories) => app
+                            .global::<CalendarEditorForm>()
+                            .set_category_suggestions(ModelRc::new(VecModel::from(
+                                categories.into_iter().map(Into::into).collect::<Vec<_>>(),
+                            ))),
+                        Err(error) => undo::warn(
+                            &app,
+                            UiMessage::detail("Could not load calendar: {}", error),
+                        ),
+                    }
+                });
+            });
+        });
 
     // Counts group their digits the way the UI language does.
     app.global::<Numbers>()
@@ -3573,10 +3693,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let editing_occurrence_for_new = Rc::clone(&calendar_editing_occurrence);
     let editing_opened_for_new = Rc::clone(&calendar_editing_opened);
     let timing_for_new = Rc::clone(&calendar_editor_timing);
+    let form_for_new = Rc::clone(&calendar_editor_form);
     app.on_calendar_open_editor(move || {
         let Some(app) = app_weak.upgrade() else {
             return;
         };
+        // A new event from a message, as "Create event…" in its menu asks.
+        let prefill = calendar_for_editor.borrow_mut().prefill.take();
         let calendar = calendar_for_editor.borrow();
         calendar::apply_editor_targets(
             &app,
@@ -3584,6 +3707,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             None,
             &inbox_for_editor.borrow().calendar_connections,
         );
+        if let Some(prefill) = &prefill {
+            calendar::choose_editor_account(&app, prefill.account_id);
+        }
         editing_event_for_new.set(None);
         editing_occurrence_for_new.set(None);
         editing_opened_for_new.replace(None);
@@ -3591,20 +3717,43 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         app.set_calendar_event_editing(false);
         app.set_calendar_event_repeats(false);
         app.set_calendar_event_untitled(false);
-        app.set_calendar_event_title("".into());
+        app.set_calendar_event_title(
+            prefill
+                .as_ref()
+                .map_or("", |prefill| prefill.title.as_str())
+                .into(),
+        );
         app.set_calendar_event_location("".into());
         // A new event lasts an hour from nine on the day selected.
         let date = calendar.selected_date.format("%Y-%m-%d").to_string();
-        calendar_editor_times::show(
-            &app.global::<CalendarEditorTimes>(),
-            &calendar_editor::EditorFields {
+        let times = prefill.as_ref().map_or_else(
+            || calendar_editor::EditorFields {
                 start_date: date.clone(),
                 start_minutes: 9 * 60,
-                end_date: date,
+                end_date: date.clone(),
                 end_minutes: 10 * 60,
                 all_day: false,
             },
+            |prefill| prefill.times.clone(),
         );
+        calendar_editor_times::show(&app.global::<CalendarEditorTimes>(), &times);
+        let mut form = form_for_new.borrow_mut();
+        form.open(
+            &app,
+            Default::default(),
+            prefill
+                .as_ref()
+                .map_or("", |prefill| prefill.notes.as_str()),
+            calendar_form::CalendarForm::defaults(&app),
+            false,
+            true,
+        );
+        if let Some(prefill) = prefill {
+            form.invite(&app, &prefill.attendees, prefill.link);
+        }
+        drop(form);
+        app.global::<CalendarEditorForm>()
+            .invoke_request_category_suggestions();
         app.set_calendar_editor_open(true);
     });
 
@@ -3615,6 +3764,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let editing_occurrence_for_edit = Rc::clone(&calendar_editing_occurrence);
     let editing_opened_for_edit = Rc::clone(&calendar_editing_opened);
     let timing_for_edit = Rc::clone(&calendar_editor_timing);
+    let form_for_edit = Rc::clone(&calendar_editor_form);
+    let inbox_for_editor_details = Rc::clone(&state);
+    let runtime_for_editor_details = runtime.clone();
     app.on_calendar_edit_event(move |event_id, occurrence| {
         let Some(app) = app_weak.upgrade() else {
             return;
@@ -3640,6 +3792,22 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     "This event changed since you opened it. Open it again to edit it.",
                 ),
             );
+            return;
+        };
+        let Some(core) = inbox_for_editor_details.borrow().core.clone() else {
+            undo::warn(&app, UiMessage::plain("Calendar storage is unavailable."));
+            return;
+        };
+        let details = runtime_for_editor_details.block_on(async {
+            let details = core
+                .event_editor_details(i64::from(event.id), occurrence)
+                .await?;
+            let reminders = core
+                .event_reminder_choice(i64::from(event.id), occurrence)
+                .await?;
+            Ok::<_, String>((details, reminders))
+        });
+        let Some((details, reminders)) = calendar_editor_details_or_warn(&app, details) else {
             return;
         };
         editing_event_for_edit.set(Some(i64::from(event.id)));
@@ -3683,6 +3851,16 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 all_day: event.all_day,
             },
         );
+        form_for_edit.borrow_mut().open(
+            &app,
+            details,
+            &event.description,
+            reminders.minutes,
+            reminders.others > 0,
+            false,
+        );
+        app.global::<CalendarEditorForm>()
+            .invoke_request_category_suggestions();
         app.set_calendar_editor_open(true);
     });
 
@@ -3802,10 +3980,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let editing_occurrence_for_save = Rc::clone(&calendar_editing_occurrence);
     let editing_opened_for_save = Rc::clone(&calendar_editing_opened);
     let timing_for_save = Rc::clone(&calendar_editor_timing);
+    let form_for_save = Rc::clone(&calendar_editor_form);
     app.on_calendar_save_event(move |series| {
         let Some(app) = app_weak.upgrade() else {
             return;
         };
+        app.global::<CalendarEditorForm>().set_error("".into());
         // For one occurrence of a repeating event, that occurrence: on its
         // own, or with `series` as every event of the series.
         let occurrence = editing_occurrence_for_save.get();
@@ -3862,6 +4042,14 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             undo::warn(&app, UiMessage::plain("Calendar storage is unavailable."));
             return;
         };
+        let details_patch = match form_for_save.borrow().patch(&app) {
+            Ok(patch) => patch,
+            Err(error) => {
+                app.global::<CalendarEditorForm>().set_error(error.into());
+                return;
+            }
+        };
+        let changed_description = form_for_save.borrow().changed_description();
         let result = if let Some((event, opened)) = editing_event.zip(opened) {
             let mode_changed = all_day != opened.all_day;
             let edited_times = if mode_changed {
@@ -3893,20 +4081,26 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             } else {
                 location.trim().to_owned()
             };
-            runtime_for_calendar_save.block_on(core.update_event(UpdateEventArgs {
-                event_id: i64::from(event.id),
-                summary,
-                description: (!event.description.is_empty()).then_some(event.description),
-                location: (!location.is_empty()).then_some(location),
-                join_url: (!event.join_url.is_empty()).then_some(event.join_url),
-                starts_at,
-                ends_at,
-                all_day: if mode_changed { all_day } else { event.all_day },
-                attendees: event.attendee_addresses,
-                notify: true,
-                occurrence,
-                series,
-            }))
+            runtime_for_calendar_save.block_on(
+                core.update_event_with_details(
+                    UpdateEventArgs {
+                        event_id: i64::from(event.id),
+                        summary,
+                        description: Some(changed_description.unwrap_or(event.description))
+                            .filter(|text| !text.is_empty()),
+                        location: (!location.is_empty()).then_some(location),
+                        join_url: (!event.join_url.is_empty()).then_some(event.join_url),
+                        starts_at,
+                        ends_at,
+                        all_day: if mode_changed { all_day } else { event.all_day },
+                        attendees: event.attendee_addresses,
+                        notify: true,
+                        occurrence,
+                        series,
+                    },
+                    details_patch,
+                ),
+            )
         } else {
             let (starts_at, ends_at) = match timing_for_save.borrow().new_event_times(start, end) {
                 Ok(times) => times,
@@ -3932,23 +4126,46 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 undo::warn(&app, UiMessage::plain("Choose a calendar before saving."));
                 return;
             };
+            // The field says what isn't an address.
+            let Ok(attendees) = form_for_save.borrow().attendees(&app) else {
+                return;
+            };
             let location = app.get_calendar_event_location().trim().to_owned();
-            runtime_for_calendar_save.block_on(core.create_event(CreateEventArgs {
-                account_id,
-                calendar_id,
-                summary: title.trim().to_owned(),
-                description: None,
-                location: (!location.is_empty()).then_some(location),
-                join_url: None,
-                starts_at,
-                ends_at,
-                all_day,
-                attendees: Vec::new(),
-            }))
+            runtime_for_calendar_save.block_on(core.create_event_with_details(
+                CreateEventArgs {
+                    account_id,
+                    calendar_id,
+                    summary: title.trim().to_owned(),
+                    description: changed_description.filter(|text| !text.is_empty()),
+                    location: (!location.is_empty()).then_some(location),
+                    join_url: None,
+                    starts_at,
+                    ends_at,
+                    all_day,
+                    attendees,
+                    url: form_for_save.borrow().link(),
+                },
+                details_patch,
+            ))
         };
         if let Err(error) = result {
             // The editor stays open with what was typed.
-            undo::warn(&app, UiMessage::detail("Could not save event: {}", error));
+            let form = app.global::<CalendarEditorForm>();
+            form.set_error(match error.as_str() {
+                flectar_mail_core::calendar::editor::LOCAL_TIME_ZONE_ERROR => {
+                    form.invoke_validation_error("time-zone".into())
+                }
+                flectar_mail_core::calendar::editor::EXCEPTION_MODE_ERROR => {
+                    form.invoke_validation_error("exception-mode".into())
+                }
+                flectar_mail_core::calendar::editor::START_DAY_ERROR => {
+                    form.invoke_validation_error("start-day".into())
+                }
+                _ => ui_message::translated(
+                    &app,
+                    &UiMessage::detail("Could not save event: {}", error),
+                ),
+            });
             return;
         }
         // Where the event went, as the editor showed it.
@@ -4720,6 +4937,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let pending_body_for_events = body_pending.clone();
     let metadata_last_started = Cell::new(None::<std::time::Instant>);
     let metadata_refresh_timer = slint::Timer::default();
+    let open_changed_unseen = Rc::new(ChangedUnseen::default());
+    let product_changed_unseen = Rc::clone(&open_changed_unseen);
     let contacts_loaded_for_core = Rc::clone(&contacts_loaded);
     let contacts_loading_for_core = Rc::clone(&contacts_loading);
     let contact_state_for_core_updates = Rc::clone(&contact_state);
@@ -4793,7 +5012,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             && !mail_work::actions_pending(&mail_update_state.borrow())
             && !mail_work::loading(&mail_update_state.borrow())
         {
-            let (using_core, core, scope, query, start, limit) = {
+            let (using_core, core, scope, query, start, limit, open) = {
                 let state = mail_update_state.borrow();
                 (
                     state.using_core,
@@ -4801,7 +5020,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     state.scope,
                     state.query.clone(),
                     state.window_start,
-                    mail_work::refresh_limit(state.messages.len(), &state.query),
+                    mail_work::refresh_limit(mail_work::loaded_rows(&state), &state.query),
+                    kept_conversation(&state),
                 )
             };
             if using_core && let Some(core) = core {
@@ -4810,7 +5030,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 let view_generation = mail_work::generation(&mail_update_state.borrow());
                 let updates = mail_list_tx_for_core.clone();
                 mail_update_runtime.spawn(async move {
-                    let result = core.load_page(scope, &query, start, limit, false).await;
+                    let result = core.refresh_page(scope, &query, start, limit, open).await;
                     let _ = updates
                         .send(MailListUpdate {
                             view_generation,
@@ -4914,9 +5134,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         if pending.all_mail_changed || !pending.changed_threads.is_empty() {
             reader_window::mail_changed(&pending.changed_threads, pending.all_mail_changed);
         }
-        if !mail_active {
-            return;
-        }
         let selected_thread = {
             let state = mail_update_state.borrow();
             let selected = state.selected_id.and_then(|selected_id| {
@@ -4931,7 +5148,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let selected_thread_changed =
             selected_thread.is_some_and(|thread_id| pending.changed_threads.contains(&thread_id));
         let selected_body_changed = pending.all_mail_changed || selected_thread_changed;
-        if !selected_body_changed {
+        // A change behind another view waits for mail to show.
+        if !open_changed_unseen.read_again(selected_thread, selected_body_changed, mail_active) {
             return;
         }
 
@@ -5388,8 +5606,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     }
 
                     if let Some(settings) = settings.as_ref() {
-                        apply_settings(&app, settings);
-                        sidebar_views::apply(&app, &startup_state, &settings.sidebar_views);
+                        apply_settings(
+                            &app,
+                            &startup_state,
+                            &startup_runtime,
+                            settings,
+                            SettingsChange::Startup,
+                        );
                         // A start in the background, now in the user's
                         // language.
                         #[cfg(feature = "flatpak")]
@@ -5472,6 +5695,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 StartupUpdate::Calendar { generation, month, snapshot: StartupCalendarSnapshot {
                     calendar_connections,
                     carddav_connections,
+                    jmap_contacts,
                     calendar_events,
                     calendar_accounts,
                     calendar_sources,
@@ -5486,21 +5710,32 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         let mut state = startup_state.borrow_mut();
                         state.calendar_connections = calendar_connections;
                         state.carddav_connections = carddav_connections;
+                        state.jmap_contacts = jmap_contacts;
                     }
-                    {
+                    let editor_asked = {
                         let mut calendar = startup_calendar.borrow_mut();
                         calendar.events = calendar_events;
                         calendar.accounts = calendar_accounts;
                         calendar.sources = calendar_sources;
                         apply_calendar(&app, &calendar, Local::now().date_naive());
                         calendar::reveal_asked_event(&app, &mut calendar);
-                    }
+                        calendar.prefill.is_some()
+                    };
                     refresh_connected_accounts(&app, &startup_state);
+                    // An event from a message, which needs the calendars.
+                    if editor_asked {
+                        app.invoke_calendar_open_editor();
+                    }
                 }
-                StartupUpdate::Connections { calendar, contacts } => {
+                StartupUpdate::Connections {
+                    calendar,
+                    contacts,
+                    jmap_contacts,
+                } => {
                     let mut state = startup_state.borrow_mut();
                     state.calendar_connections = calendar;
                     state.carddav_connections = contacts;
+                    state.jmap_contacts = jmap_contacts;
                     drop(state);
                     refresh_connected_accounts(&app, &startup_state);
                 }
@@ -5526,20 +5761,29 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let connections_state = state.clone();
     let connections_runtime = runtime.clone();
     let connections_updates = startup_tx.clone();
+    // The JMAP contacts actions send what Settings shows of them.
+    let contact_connections_tx = startup_tx.clone();
     app.on_reload_calendar_connections(move || {
         let Some(core) = connections_state.borrow().core.clone() else {
             return;
         };
         let updates = connections_updates.clone();
         connections_runtime.spawn(async move {
-            let (calendar, contacts) = tokio::join!(
+            let (calendar, contacts, jmap_contacts) = tokio::join!(
                 core.load_calendar_connections(),
-                core.load_carddav_connections()
+                core.load_carddav_connections(),
+                core.load_jmap_contacts()
             );
             // A failed read keeps what Settings shows.
-            if let (Ok(calendar), Ok(contacts)) = (calendar, contacts) {
+            if let (Ok(calendar), Ok(contacts), Ok(jmap_contacts)) =
+                (calendar, contacts, jmap_contacts)
+            {
                 let _ = updates
-                    .send(StartupUpdate::Connections { calendar, contacts })
+                    .send(StartupUpdate::Connections {
+                        calendar,
+                        contacts,
+                        jmap_contacts,
+                    })
                     .await;
             }
         });
@@ -5559,9 +5803,14 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 // Tabs keep where mail was before its reader goes.
                 app.global::<TabsUi>().invoke_mail_hidden();
                 product_body_generation.set(product_body_generation.get().wrapping_add(1));
-                product_body_pending.set(None);
+                // A read this stops is asked again when mail shows.
+                let read_stopped = product_body_pending.take().is_some();
                 product_body_requests.send_replace(None);
                 let mut state = product_state.borrow_mut();
+                if read_stopped {
+                    product_changed_unseen
+                        .read_stopped(selected_row(&state).and_then(|row| row.thread_id));
+                }
                 state.email_renderer.borrow_mut().clear();
                 release_unselected_bodies(&mut state.messages, None);
                 clear_reader_projection(&ReaderRef::main(&app));
@@ -5572,6 +5821,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             }
             if previous == "calendar" {
                 let mut calendar = product_calendar.borrow_mut();
+                // An event from a message asked for before the calendar
+                // loaded isn't wanted once the user went elsewhere.
+                calendar.prefill = None;
                 calendar.events = Vec::new();
                 calendar.sources = Vec::new();
                 calendar.accounts = Vec::new();
@@ -5622,14 +5874,16 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         if view == "settings" {
             let updates = product_updates.clone();
             product_runtime.spawn(async move {
-                let (calendar, contacts) = tokio::join!(
+                let (calendar, contacts, jmap_contacts) = tokio::join!(
                     core.load_calendar_connections(),
-                    core.load_carddav_connections()
+                    core.load_carddav_connections(),
+                    core.load_jmap_contacts()
                 );
                 let _ = updates
                     .send(StartupUpdate::Connections {
                         calendar: calendar.unwrap_or_default(),
                         contacts: contacts.unwrap_or_default(),
+                        jmap_contacts: jmap_contacts.unwrap_or_default(),
                     })
                     .await;
             });
@@ -5843,6 +6097,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 app.set_account_password("".into());
                 app.set_account_protocol("imap".into());
                 app.set_jmap_url("".into());
+                app.set_ews_url("".into());
                 app.set_incoming_host("".into());
                 app.set_incoming_port("993".into());
                 app.set_smtp_host("".into());
@@ -6862,6 +7117,17 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         else {
             return;
         };
+        // The keys that mark mail read or unread, or star it, give the
+        // checked messages the state any of them lacks.
+        let action = if matches!(action.as_str(), "toggle_read" | "toggle_star") {
+            let state = state_for_bulk_action.borrow();
+            let Some(toggled) = checked_toggle(&state.messages, &state.checked_ids, &action) else {
+                return;
+            };
+            toggled.into()
+        } else {
+            action
+        };
         // The chosen messages, or conversations, go as attachments of a new message.
         if action == "forward_attachment" {
             let targets = {
@@ -7072,19 +7338,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let app_weak = app.as_weak();
     let state_for_label_search = Rc::clone(&state);
     app.on_search_mail_labels(move |query| {
-        let Some(app) = app_weak.upgrade() else {
-            return;
-        };
-        let state = state_for_label_search.borrow();
-        let selected = state
-            .selected_id
-            .and_then(|id| state.messages.iter().find(|message| message.id == id));
-        app.global::<ReaderUi>()
-            .set_mail_label_results(ModelRc::new(VecModel::from(make_label_rows(
-                &state.labels,
-                selected,
-                query.as_str(),
-            ))));
+        if let Some(app) = app_weak.upgrade() {
+            mail_view_model::search_labels(&app, &state_for_label_search, &query);
+        }
     });
 
     let app_weak = app.as_weak();
@@ -7201,6 +7457,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     shared_mailboxes::install(&app, &state, &runtime, &ui_task_tx);
     message_source::install(&app, &state, &runtime, platform.documents.clone());
     folder_visibility::install(&app, &state, &runtime);
+    address_books::install(&app, &state, &runtime);
     translation::install(&app, &state, &runtime);
     plain_text_view::install(&app, &state, &runtime);
     ai_features::install(&app, &state, &runtime);
@@ -7211,7 +7468,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     server_search::install(&app, &state, &runtime);
     mail_rules::install(&app, &state, &runtime, platform.external_urls.clone());
     invitation::install(&app, &state, &calendar_state, &runtime);
+    event_from_message::install(&app, &state, &calendar_state, &runtime);
     event_reminder_choice::install(&app, &state, &runtime);
+    exchange_setup::install(&app);
     #[cfg(target_os = "macos")]
     mailto_links::receive_from_macos(&app);
     notifications::ui::attach(
@@ -7307,7 +7566,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 return;
             };
             // An account without an SMTP server only receives mail (#252).
-            let sends_mail = mail_protocol == MailProtocol::Jmap || app.get_account_sends_mail();
+            // Exchange accounts have none: their web services are all they
+            // connect to.
+            let exchange = mail_protocol == MailProtocol::Exchange;
+            let sends_mail =
+                mail_protocol == MailProtocol::Jmap || (!exchange && app.get_account_sends_mail());
             let port = |value: &str| value.trim().parse::<u16>().ok().filter(|port| *port > 0);
             let (incoming_port, smtp_port, progress) = match mail_protocol {
                 // JMAP discovers its endpoints; the server ports are unused.
@@ -7352,6 +7615,25 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         },
                     )
                 }
+                MailProtocol::Exchange if app.get_ews_url().trim().is_empty() => {
+                    // Autodiscover signs in, which a password left blank to
+                    // keep the saved one can't.
+                    if password.is_empty() {
+                        app.set_sync_status(UiMessage::plain(
+                            "Autodiscover signs in with your password. Enter it to find the Exchange server.",
+                        ));
+                        return;
+                    }
+                    (
+                        0,
+                        0,
+                        UiMessage::detail(
+                            "Looking for the Exchange server of {}…",
+                            exchange_setup::domain(&email),
+                        ),
+                    )
+                }
+                MailProtocol::Exchange => (0, 0, UiMessage::plain("Signing in to Exchange…")),
                 MailProtocol::Gmail | MailProtocol::Local => {
                     unsupported();
                     return;
@@ -7371,7 +7653,16 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 password: password.to_string(),
                 mail_protocol,
                 jmap_url: jmap_url.to_string(),
-                incoming_host: incoming_host.to_string(),
+                ews_url: if exchange {
+                    app.get_ews_url().to_string()
+                } else {
+                    String::new()
+                },
+                incoming_host: if exchange {
+                    String::new()
+                } else {
+                    incoming_host.to_string()
+                },
                 incoming_port,
                 smtp_host: if sends_mail {
                     smtp_host.to_string()
@@ -7393,8 +7684,17 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             };
             app.set_account_setup_in_progress(true);
             let updates = ui_task_tx_for_account.clone();
+            let window = app.as_weak();
             runtime_for_account.spawn(async move {
-                let update = match core.add_password_account(args).await {
+                let mut args = args;
+                let added = match exchange_setup::find_web_services(&window, &mut args).await {
+                    Ok(()) => core
+                        .add_password_account(args)
+                        .await
+                        .map_err(|error| UiMessage::detail("Account setup failed: {}", error)),
+                    Err(message) => Err(message),
+                };
+                let update = match added {
                     Ok(account) => {
                         // The account actor starts its first sync as soon as it
                         // is created. Waiting for that potentially enormous
@@ -7415,8 +7715,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                             finishes_oauth: false,
                         }
                     }
-                    Err(error) => UiTaskUpdate {
-                        message: UiMessage::detail("Account setup failed: {}", error),
+                    Err(message) => UiTaskUpdate {
+                        message,
                         accounts: None,
                         calendar_connections: None,
                         carddav_connections: None,
@@ -7934,6 +8234,74 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     accounts: None,
                     calendar_connections: None,
                     carddav_connections: connections,
+                    calendar_error: None,
+                    account_removal: None,
+                    clear_account_form: false,
+                    finishes_account_setup: false,
+                    finishes_oauth: false,
+                })
+                .await;
+        });
+    });
+
+    let state_for_jmap_contacts_toggle = Rc::clone(&state);
+    let runtime_for_jmap_contacts_toggle = runtime.clone();
+    let updates_for_jmap_contacts_toggle = ui_task_tx.clone();
+    let connections_for_jmap_contacts_toggle = contact_connections_tx.clone();
+    app.on_set_account_jmap_contacts_enabled(move |account_id, enabled| {
+        let Some(core) = state_for_jmap_contacts_toggle.borrow().core.clone() else {
+            return;
+        };
+        let updates = updates_for_jmap_contacts_toggle.clone();
+        let connections = connections_for_jmap_contacts_toggle.clone();
+        runtime_for_jmap_contacts_toggle.spawn(async move {
+            let message = match core
+                .set_jmap_contacts_enabled(i64::from(account_id), enabled)
+                .await
+            {
+                Ok(()) if enabled => UiMessage::plain("JMAP contacts sync enabled."),
+                Ok(()) => UiMessage::plain("JMAP contacts sync paused."),
+                Err(error) => UiMessage::detail("Could not update JMAP contacts sync: {}", error),
+            };
+            send_contact_connections(&core, &connections).await;
+            let _ = updates
+                .send(UiTaskUpdate {
+                    message,
+                    accounts: None,
+                    calendar_connections: None,
+                    carddav_connections: None,
+                    calendar_error: None,
+                    account_removal: None,
+                    clear_account_form: false,
+                    finishes_account_setup: false,
+                    finishes_oauth: false,
+                })
+                .await;
+        });
+    });
+
+    let state_for_jmap_contacts_move = Rc::clone(&state);
+    let runtime_for_jmap_contacts_move = runtime.clone();
+    let updates_for_jmap_contacts_move = ui_task_tx.clone();
+    let connections_for_jmap_contacts_move = contact_connections_tx;
+    app.on_use_jmap_contacts(move |account_id| {
+        let Some(core) = state_for_jmap_contacts_move.borrow().core.clone() else {
+            return;
+        };
+        let updates = updates_for_jmap_contacts_move.clone();
+        let connections = connections_for_jmap_contacts_move.clone();
+        runtime_for_jmap_contacts_move.spawn(async move {
+            let message = match core.use_jmap_contacts(i64::from(account_id)).await {
+                Ok(()) => UiMessage::plain("Contacts now sync over JMAP."),
+                Err(error) => UiMessage::detail("Could not switch contacts to JMAP: {}", error),
+            };
+            send_contact_connections(&core, &connections).await;
+            let _ = updates
+                .send(UiTaskUpdate {
+                    message,
+                    accounts: None,
+                    calendar_connections: None,
+                    carddav_connections: None,
                     calendar_error: None,
                     account_removal: None,
                     clear_account_form: false,
@@ -8751,6 +9119,25 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     Ok(())
 }
 
+/// Sends what Settings shows of the accounts' calendar and contacts
+/// servers, read again. A failed read keeps what it shows.
+async fn send_contact_connections(core: &CoreMailSource, updates: &UiSender<StartupUpdate>) {
+    let (calendar, contacts, jmap_contacts) = tokio::join!(
+        core.load_calendar_connections(),
+        core.load_carddav_connections(),
+        core.load_jmap_contacts()
+    );
+    if let (Ok(calendar), Ok(contacts), Ok(jmap_contacts)) = (calendar, contacts, jmap_contacts) {
+        let _ = updates
+            .send(StartupUpdate::Connections {
+                calendar,
+                contacts,
+                jmap_contacts,
+            })
+            .await;
+    }
+}
+
 /// Put the bundled outline emoji face in Parley's dedicated emoji slot.
 ///
 /// Slint's software renderer does not reliably rasterize the color emoji fonts
@@ -8773,6 +9160,21 @@ fn configure_emoji_font_fallback() -> Result<(), Box<dyn std::error::Error>> {
         .ok_or_else(|| std::io::Error::other("bundled Noto Emoji font is invalid"))?;
     fonts.set_generic_families(GenericFamily::Emoji, std::iter::once(noto_emoji));
     Ok(())
+}
+
+/// Failed loads leave the editor closed and use a persistent main-window
+/// notice, not the synchronization status hidden away in Settings.
+fn calendar_editor_details_or_warn<T>(app: &AppWindow, result: Result<T, String>) -> Option<T> {
+    match result {
+        Ok(details) => Some(details),
+        Err(error) => {
+            undo::warn(
+                app,
+                UiMessage::detail("Could not load event details: {}", error),
+            );
+            None
+        }
+    }
 }
 
 #[cfg(test)]
@@ -8822,6 +9224,77 @@ mod calendar_tests {
         let state = LocalCalendarState::new(today);
         assert!(state.events.is_empty());
         assert_eq!(state.selected_date, today);
+    }
+
+    #[test]
+    fn failed_editor_loads_show_a_persistent_notice_and_never_open_empty_fields() {
+        use slint::platform::{
+            Platform, WindowAdapter,
+            software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+        };
+        struct Headless {
+            window: Rc<MinimalSoftwareWindow>,
+            elapsed: Rc<Cell<Duration>>,
+        }
+        impl Platform for Headless {
+            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+                Ok(self.window.clone())
+            }
+            fn duration_since_start(&self) -> Duration {
+                self.elapsed.get()
+            }
+        }
+        let elapsed = Rc::new(Cell::new(Duration::ZERO));
+        slint::platform::set_platform(Box::new(Headless {
+            window: MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer),
+            elapsed: elapsed.clone(),
+        }))
+        .unwrap();
+        let app = AppWindow::new().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (favicons, _) = bounded_ui_channel();
+        let (avatars, _) = bounded_ui_channel();
+        let state = Rc::new(RefCell::new(InboxState::empty(
+            None,
+            UiSender::new(favicons, UiWake::new(app.as_weak(), |_| {})),
+            None,
+            UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
+            false,
+            false,
+            WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+        )));
+        undo::install(&app, &state, runtime.handle());
+        let core = runtime
+            .block_on(flectar_mail_core::Core::start_mail_ui(
+                flectar_mail_core::config::Paths::for_tests(dir.path()),
+            ))
+            .unwrap();
+        let missing = runtime
+            .block_on(core.event_editor_details(i64::MAX, None))
+            .map_err(|error| error.to_string());
+        assert!(calendar_editor_details_or_warn(&app, missing).is_none());
+        let notice = app.global::<Notice>();
+        assert!(notice.get_shown());
+        assert_eq!(notice.get_message().key, "Could not load event details: {}");
+        assert!(notice.get_message().argument.contains("event"));
+        assert!(!app.get_calendar_editor_open());
+        elapsed.set(Duration::from_secs(60));
+        slint::platform::update_timers_and_animations();
+        assert!(
+            notice.get_shown(),
+            "the load failure is not an expiring sync-status line"
+        );
+        notice.invoke_dismiss();
+        assert!(!notice.get_shown());
+        assert_eq!(calendar_editor_details_or_warn(&app, Ok(42)), Some(42));
+        assert!(
+            !notice.get_shown(),
+            "successful loading creates no error notice"
+        );
     }
 }
 
@@ -8962,6 +9435,48 @@ mod tests {
         assert_eq!(
             mail_operation_ids(&messages, &checked, messages[0].id),
             [messages[0].id, messages[2].id]
+        );
+    }
+
+    #[test]
+    fn toggle_keys_give_checked_messages_the_state_any_lacks() {
+        let mut messages = fixture_messages();
+        for message in &mut messages {
+            message.unread = false;
+            message.starred = true;
+        }
+        messages[3].unread = true;
+        messages[3].starred = false;
+        // One checked message without the state is enough, wherever it is.
+        for checked in [
+            HashSet::from([messages[2].id, messages[3].id]),
+            HashSet::from([messages[3].id, messages[4].id]),
+        ] {
+            assert_eq!(
+                checked_toggle(&messages, &checked, "toggle_read"),
+                Some("mark_read")
+            );
+            assert_eq!(
+                checked_toggle(&messages, &checked, "toggle_star"),
+                Some("star")
+            );
+        }
+
+        // When all have it, all lose it.
+        let checked = HashSet::from([messages[2].id, messages[4].id]);
+        assert_eq!(
+            checked_toggle(&messages, &checked, "toggle_read"),
+            Some("mark_unread")
+        );
+        assert_eq!(
+            checked_toggle(&messages, &checked, "toggle_star"),
+            Some("unstar")
+        );
+
+        assert_eq!(checked_toggle(&messages, &checked, "archive"), None);
+        assert_eq!(
+            checked_toggle(&messages, &HashSet::new(), "toggle_read"),
+            None
         );
     }
 

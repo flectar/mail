@@ -10,6 +10,9 @@ struct PageRequest {
     limit: i64,
     /// Where the rows start: the list's start, after a cursor, or at a row.
     from: PageStart,
+    /// The conversation the reader shows, which a refresh looks for when
+    /// its rows leave it out.
+    open: Option<i32>,
 }
 
 #[derive(Clone, Copy)]
@@ -34,6 +37,12 @@ pub(super) fn refresh_limit(loaded: usize, query: &str) -> i64 {
         MAX_SEARCH_REFRESH_ROWS
     };
     i64::try_from(loaded.clamp(PAGE_SIZE, most)).unwrap_or(PAGE_SIZE as i64)
+}
+
+/// The rows a refresh reads again: every loaded row but one listed on its
+/// own, which the refresh looks for by itself.
+pub(super) fn loaded_rows(state: &InboxState) -> usize {
+    state.messages.len() - usize::from(state.messages.last().is_some_and(|row| row.detached))
 }
 
 pub(super) struct MailWork {
@@ -90,7 +99,7 @@ impl Operation {
     }
 
     /// Whether it marks mail read or unread by hand.
-    fn sets_read_state(&self) -> bool {
+    pub(crate) fn sets_read_state(&self) -> bool {
         matches!(self, Self::Action(action) if action == "mark_read" || action == "mark_unread")
     }
 
@@ -316,7 +325,13 @@ pub(super) fn register(
                 PageStart::Cursor(start) => {
                     request
                         .core
-                        .load_page(request.scope, &request.query, start, request.limit, false)
+                        .refresh_page(
+                            request.scope,
+                            &request.query,
+                            start,
+                            request.limit,
+                            request.open,
+                        )
                         .await
                 }
                 PageStart::Row(row) => {
@@ -843,8 +858,9 @@ fn load_from(
             core: state.core.clone().ok_or("mail core is unavailable")?,
             scope: state.scope,
             query: state.query.clone(),
-            limit: refresh_limit(rows.unwrap_or(state.messages.len()), &state.query),
+            limit: refresh_limit(rows.unwrap_or(loaded_rows(&state)), &state.query),
             from,
+            open: kept_conversation(&state).filter(|_| preserve),
         };
         let selection_waits = state.pending_selection.is_some();
         let work = state
@@ -1464,6 +1480,7 @@ mod tests {
                         username: "later",
                         jmap_url: "",
                         jmap_account_id: None,
+                        ews_url: "",
                         incoming_host: "127.0.0.1",
                         incoming_port: dead_port,
                         smtp_host: "127.0.0.1",

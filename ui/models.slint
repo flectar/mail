@@ -421,6 +421,8 @@ export struct AccountRow {
     has_account_color: bool,
     username: string,
     jmap_url: string,
+    // An Exchange account's Exchange Web Services address.
+    ews_url: string,
     incoming_security: string,
     smtp_security: string,
     trusted_certificate_pem: string,
@@ -470,6 +472,11 @@ export struct AccountRow {
     carddav_status: string,
     carddav_url: string,
     carddav_username: string,
+    // The account's JMAP server offers contacts (RFC 9610). They sync over
+    // JMAP unless CardDAV syncs them, or the switch is off on this device.
+    jmap_contacts: bool,
+    jmap_contacts_enabled: bool,
+    jmap_contacts_status: string,
     // A Microsoft 365 shared mailbox: the address of the Outlook account it
     // was added from, whose sign-in opens it. Empty for other accounts.
     opened_with: string,
@@ -486,7 +493,10 @@ export struct EmailLink {
     width: float,
     height: float,
     url: string,
-    name: string
+    name: string,
+    // What the link shows, which `name` can differ from, as a label only
+    // screen readers say.
+    text: string,
 }
 
 // The composer uses the same bounded-tile strategy as the message renderer,
@@ -526,6 +536,9 @@ export struct CalendarEventRow {
     join_url: string,
     // The event's web page, when it has one.
     url: string,
+    // The email the event was made from, as a mid: address (RFC 2392),
+    // when it links to one. Its url is empty then.
+    message_link: string,
     rsvp_status: string,
     recurrence: string,
     status: string,
@@ -735,11 +748,13 @@ export struct ContactSidebarRow {
 export struct ReaderItem { name: string, url: string, kind: string, y: float, section: int, open: bool }
 export struct ReaderImage { x: float, y: float, width: float, height: float, alt: string, state: string }
 export struct ReaderCaret { x: float, y: float, height: float, valid: bool }
+export struct ReaderRect { x: float, y: float, width: float, height: float }
 export global EmailReader {
     in-out property <bool> available: false;
     in-out property <bool> body-pending: false;
     in-out property <ReaderCaret> selection-start;
     in-out property <ReaderCaret> selection-end;
+    in-out property <[ReaderRect]> selection-rects;
     in-out property <[ReaderImage]> images;
     in-out property <int> revision: -1;
     in-out property <int> message-id: -1;
@@ -747,6 +762,15 @@ export global EmailReader {
     callback retry-images();
     in-out property <int> failed-images;
     pure callback link-at(float, float) -> string;
+    // What the link at a point shows.
+    pure callback link-text-at(float, float) -> string;
+    // A link's address as its tooltip and menus show it, which is how to
+    // read it: its site last whole, a site's name that could pass for
+    // another in ASCII, and no user name or password (#257).
+    pure callback shown-address(string) -> string;
+    // Opens a link of the message, asking first when it may not lead where
+    // its text says (#257). `text` is what the link shows.
+    callback open-link(url: string, text: string);
     // The attachment the image at a point shows, as its id, or "" when no
     // image of the message's own is there.
     pure callback image-at(float, float) -> string;
@@ -759,12 +783,16 @@ export global EmailReader {
     callback find-closed();
     // Opens or closes the section that a "section" row of `items` stands for.
     callback toggle-section(int);
+    // Native touch selection magnifier (Android API 28+), in window logical pixels.
+    callback show-magnifier(float, float);
+    callback dismiss-magnifier();
     in-out property <bool> auto-fit: true;
     in-out property <float> zoom: 1;
     in-out property <int> zoom-revision: 0;
     in-out property <float> width-ratio: 1;
     in-out property <string> destination;
     in-out property <string> context-link;
+    in-out property <string> context-link-text;
     // The attachment the image under the body's menu shows.
     in-out property <string> context-image;
     in-out property <string> query;
@@ -797,6 +825,8 @@ export struct MailAttachment {
     kind: string,
     thumbnail: image,
     has_thumbnail: bool,
+    // A winmail.dat whose files show in its place once it's opened (#257).
+    holds_files: bool,
 }
 export global MailAttachments {
     callback deliver();

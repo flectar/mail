@@ -1,4 +1,7 @@
 export { AccountMailPreferences, SignatureChoice } from "components/account-mail-preferences.slint";
+export { CalendarEditorForm } from "components/calendar-editor-extras.slint";
+import { CalendarEditorForm } from "components/calendar-editor-extras.slint";
+export { CalendarDescription } from "components/calendar-description.slint";
 export { CalendarEditorCalendars, CalendarEditorProblem, CalendarEditorTarget, CalendarEditorTimes } from "dialogs/calendar-event-dialog.slint";
 export { DateGridDay, DateStep, DateTimeFields } from "components/date-time-fields.slint";
 import { OpenPgpReader } from "components/account-mail-preferences.slint";
@@ -15,6 +18,7 @@ export { SharedMailboxes } from "shared-mailboxes.slint";
 import { SharedMailboxes } from "shared-mailboxes.slint";
 export { MessageSource } from "message-source.slint";
 export { FolderVisibility, FolderShownRow } from "folder-visibility.slint";
+export { AddressBooksUi, AddressBookRow } from "address-books.slint";
 export { Translation, TranslationLanguage } from "translation.slint";
 export { Ai, AiPromptRow } from "ai.slint";
 export { AiSummary } from "ai-summary.slint";
@@ -27,6 +31,7 @@ export { AndroidSigning } from "android-signing.slint";
 export { DefaultEmailApp } from "default-email-app.slint";
 export { SystemNotifications } from "system-notifications.slint";
 export { Updates } from "updates.slint";
+export { Shortcuts } from "shortcuts.slint";
 export { AgentAccess, AgentAccount, AgentActivityEntry, AgentFolder } from "agent-access.slint";
 export { Notice } from "notice.slint";
 export { Unsubscribe } from "unsubscribe.slint";
@@ -36,7 +41,11 @@ export { ContactImport } from "contact-import.slint";
 export { MailRules, RuleActionRow, RuleConditionRow, RuleRow } from "rules.slint";
 import { MailRules } from "rules.slint";
 export { Invitation } from "invitation.slint";
+export { MessageEvent } from "message-event.slint";
 export { InvitationSettings } from "invitation-settings.slint";
+export { LinkTracking } from "link-tracking.slint";
+export { LinkWarning } from "link-warning.slint";
+import { LinkWarning } from "link-warning.slint";
 export { EventReminderChoice, EventReminders } from "event-reminders.slint";
 import { AppIcon, AppIconVariant } from "app-icon.slint";
 import { AgentAccess } from "agent-access.slint";
@@ -53,6 +62,7 @@ import { ActionTooltip, ActionTooltipLayer, TooltipBubble } from "components/too
 export { ActionTooltip }
 export { AppTheme, LayoutMetrics, MotionSettings, ThemeUtilities } from "design-system.slint";
 export { InterfaceText } from "typography.slint";
+export { InstalledFonts } from "components/font-picker.slint";
 import { AppTheme, LayoutMetrics, MotionSettings } from "design-system.slint";
 import { PopupMenuSpace } from "components/popup-menu.slint";
 import { Button } from "components/button.slint";
@@ -75,6 +85,7 @@ import { ComposeDialog } from "dialogs/compose-dialog.slint";
 import { NoticeToast } from "components/notice-toast.slint";
 import { Notice } from "notice.slint";
 import { UnsubscribeDialog } from "dialogs/unsubscribe-dialog.slint";
+import { LinkWarningDialog } from "dialogs/link-warning-dialog.slint";
 import { Unsubscribe } from "unsubscribe.slint";
 import { BlockSenderDialog } from "dialogs/block-sender-dialog.slint";
 import { ContactImportDialog } from "dialogs/contact-import-dialog.slint";
@@ -109,6 +120,8 @@ import { JoinDeviceDialog, SyncUi } from "device-sync.slint";
 export { AccountImport, ImportAccountRow, ImportFailureRow, ImportFindingRow, ImportMailRow, ImportProfileRow } from "dialogs/import-dialog.slint";
 export { AutoReplies } from "auto-replies.slint";
 import { AutoReplies } from "auto-replies.slint";
+export { ExchangeSetup } from "exchange-setup.slint";
+import { ExchangeSetup } from "exchange-setup.slint";
 export { ThemeDraft } from "components/theme-editor.slint";
 import { ThemeDraft } from "components/theme-editor.slint";
 import { MailView } from "views/mail-view.slint";
@@ -395,6 +408,8 @@ export global I18n {
         if (key == "Notification preferences are active for this session.") { return @tr("Notification preferences are active for this session."); }
         if (key == "Notification preferences saved.") { return @tr("Notification preferences saved."); }
         if (key == "Update preference saved.") { return @tr("Update preference saved."); }
+        if (key == "Link preference saved.") { return @tr("Link preference saved."); }
+        if (key == "Shortcut preference saved.") { return @tr("Shortcut preference saved."); }
         if (key == "AI agents can be set up once an account is added.") { return @tr("AI agents can be set up once an account is added."); }
         if (key == "No folders") { return @tr("No folders"); }
         if (key == "All folders") { return @tr("All folders"); }
@@ -448,6 +463,8 @@ export global I18n {
         if (key == "New message preference saved.") { return @tr("New message preference saved."); }
         if (key == "Could not save notifications: {}") { return @tr("Could not save notifications: {}", argument); }
         if (key == "Could not save the update preference: {}") { return @tr("Could not save the update preference: {}", argument); }
+        if (key == "Could not save the link preference: {}") { return @tr("Could not save the link preference: {}", argument); }
+        if (key == "Could not save the shortcut preference: {}") { return @tr("Could not save the shortcut preference: {}", argument); }
         if (key == "Could not save the undo send preference: {}") { return @tr("Could not save the undo send preference: {}", argument); }
         if (key == "Could not save the text style preference: {}") { return @tr("Could not save the text style preference: {}", argument); }
         if (key == "Could not save the writing window preference: {}") { return @tr("Could not save the writing window preference: {}", argument); }
@@ -641,6 +658,19 @@ export global I18n {
         if (key == "Could not update CardDAV sync: {}") { return @tr("Could not update CardDAV sync: {}", argument); }
         if (key == "CardDAV disconnected.") { return @tr("CardDAV disconnected."); }
         if (key == "Could not disconnect CardDAV: {}") { return @tr("Could not disconnect CardDAV: {}", argument); }
+        if (key == "JMAP contacts sync enabled.") { return @tr("JMAP contacts sync enabled."); }
+        if (key == "JMAP contacts sync paused.") { return @tr("JMAP contacts sync paused."); }
+        if (key == "Could not update JMAP contacts sync: {}") { return @tr("Could not update JMAP contacts sync: {}", argument); }
+        if (key == "Contacts now sync over JMAP.") { return @tr("Contacts now sync over JMAP."); }
+        if (key == "Could not switch contacts to JMAP: {}") { return @tr("Could not switch contacts to JMAP: {}", argument); }
+        if (key == "Could not read the address books: {}") { return @tr("Could not read the address books: {}", argument); }
+        if (key == "Could not create the address book: {}") { return @tr("Could not create the address book: {}", argument); }
+        if (key == "Could not rename the address book: {}") { return @tr("Could not rename the address book: {}", argument); }
+        if (key == "Could not delete the address book: {}") { return @tr("Could not delete the address book: {}", argument); }
+        if (key == "Could not sync the address book: {}") { return @tr("Could not sync the address book: {}", argument); }
+        if (key == "Could not stop syncing the address book: {}") { return @tr("Could not stop syncing the address book: {}", argument); }
+        if (key == "Could not make the address book the default: {}") { return @tr("Could not make the address book the default: {}", argument); }
+        if (key == "The server kept its default address book.") { return @tr("The server kept its default address book."); }
         // What an account downloads ahead of time (#253).
         if (key == "Updating download settings…") { return @tr("Updating download settings…"); }
         if (key == "Download settings updated.") { return @tr("Download settings updated."); }
@@ -718,6 +748,9 @@ export global I18n {
         if (key == "Local calendar") { return @tr("Local calendar"); }
         if (key == "Calendar") { return @tr("Calendar"); }
         if (key == "Choose a calendar before saving.") { return @tr("Choose a calendar before saving."); }
+        if (key == "“{}” is not an email address.") { return @tr("“{}” is not an email address.", argument); }
+        if (key == "Save or close the event you're editing first.") { return @tr("Save or close the event you're editing first."); }
+        if (key == "The email isn't on this device. It may have been deleted.") { return @tr("The email isn't on this device. It may have been deleted."); }
         if (key == "Could not load calendar: {}") { return @tr("Could not load calendar: {}", argument); }
         if (key == "Calendar shown and syncing.") { return @tr("Calendar shown and syncing."); }
         if (key == "Calendar hidden and sync paused.") { return @tr("Calendar hidden and sync paused."); }
@@ -762,6 +795,7 @@ export global I18n {
         if (key == "Add an event title.") { return @tr("Add an event title."); }
         if (key == "This event changed since you opened it. Open it again to edit it.") { return @tr("This event changed since you opened it. Open it again to edit it."); }
         if (key == "Could not save event: {}") { return @tr("Could not save event: {}", argument); }
+        if (key == "Could not load event details: {}") { return @tr("Could not load event details: {}", argument); }
         if (key == "Event saved, but refresh failed: {}") { return @tr("Event saved, but refresh failed: {}", argument); }
         if (key == "Event saved on this device only. It will not sync to a calendar server.") { return @tr("Event saved on this device only. It will not sync to a calendar server."); }
         if (key == "Event saved. Changes are queued for its calendar server.") { return @tr("Event saved. Changes are queued for its calendar server."); }
@@ -1022,6 +1056,10 @@ export global I18n {
         if (key == "SMTP port must be between 1 and 65535.") { return @tr("SMTP port must be between 1 and 65535."); }
         if (key == "Local mail data is unavailable. Retry startup.") { return @tr("Local mail data is unavailable. Retry startup."); }
         if (key == "Discovering JMAP and checking capabilities…") { return @tr("Discovering JMAP and checking capabilities…"); }
+        if (key == "Looking for the Exchange server of {}…") { return @tr("Looking for the Exchange server of {}…", argument); }
+        if (key == "Signing in to Exchange…") { return @tr("Signing in to Exchange…"); }
+        if (key == "No Exchange server was found for {}. Enter its server address.") { return @tr("No Exchange server was found for {}. Enter its server address.", argument); }
+        if (key == "Autodiscover signs in with your password. Enter it to find the Exchange server.") { return @tr("Autodiscover signs in with your password. Enter it to find the Exchange server."); }
         if (key == "Certificate imported. Connect to verify the server.") { return @tr("Certificate imported. Connect to verify the server."); }
         if (key == "Could not load account preferences: {}") { return @tr("Could not load account preferences: {}", argument); }
         if (key == "Your edited signature was preserved. Choose No signature to keep it as message text before inserting another.") { return @tr("Your edited signature was preserved. Choose No signature to keep it as message text before inserting another."); }
@@ -1327,6 +1365,8 @@ export component AppWindow inherits Window {
     callback connect_google_contacts(int);
     callback set_account_carddav_enabled(int, bool);
     callback disconnect_carddav(int);
+    callback set_account_jmap_contacts_enabled(int, bool);
+    callback use_jmap_contacts(int);
     callback export_account_backup();
     callback import_accounts();
     callback export_database_snapshot();
@@ -1512,6 +1552,7 @@ export component AppWindow inherits Window {
     in-out property <bool> calendar_sidebar_collapsed: false;
     in-out property <string> calendar_view_mode: "week";
     in-out property <bool> calendar_editor_open: false;
+    changed calendar_editor_open => { if !root.calendar_editor_open { CalendarEditorForm.closed(); } }
     // The event editor belongs to the calendar. Another screen, shown from a
     // tab, keeps the editor open for when the calendar shows again.
     out property <bool> calendar_editor_shown: root.calendar_editor_open && root.active_view == "calendar";
@@ -1564,9 +1605,26 @@ export component AppWindow inherits Window {
     // The Rust renderer reads these bindings during Slint's WGPU rendering
     // callback and reflows Blitz at the current logical viewport size.
     private property <bool> settings-open: root.active_view == "settings";
+    // Mail opens on the rows kept from the last run. The other screens load
+    // from the store as they appear and an empty one says nothing is in it,
+    // so a screen kept from the last run holds its place until the store is
+    // open.
+    private property <bool> settings-pages-shown: root.settings-open && root.startup_ready;
+    // Set once a start has taken long enough for the held screen to say what
+    // it is waiting for.
+    private property <bool> startup-slow;
     // The join dialog was opened from the welcome screen, which has no
     // Settings to show it in.
     private property <bool> welcome-join;
+    // The dialog stays until it's closed, also once the accounts that arrive
+    // replace the welcome screen. Settings shows its own copy, and exists
+    // only once there is mail.
+    private property <bool> welcome-join-shown: root.welcome-join && SyncUi.dialog == "join" && !(root.has-mail && root.settings-open);
+    function close-welcome-join() {
+        root.welcome-join = false;
+        SyncUi.dialog = "";
+        SyncUi.cancel-pairing();
+    }
     changed settings-open => {
         // Leaving Settings destroys the dialog before its own change handlers
         // run, so an unsaved palette and open forms are discarded here. The
@@ -1627,6 +1685,8 @@ export component AppWindow inherits Window {
         TabsUi.navigated();
     }
     in-out property <string> settings_tab: "General";
+    // The tab of Settings' General page, kept while Settings is closed.
+    in-out property <int> settings-general-tab: 0;
     // Set by the host when first-use consent can be withdrawn from About.
     in property <bool> privacy_consent_withdrawable: false;
     // An account the sidebar asked to sign in again, until Settings shows it.
@@ -1651,9 +1711,9 @@ export component AppWindow inherits Window {
     // close, so its own change handlers cannot reliably cancel a running scan.
     // Settings → AI agents lists the accounts, folders and activity as
     // they are when it's shown.
-    private property <bool> agents-page-open: root.settings-open && root.settings_tab == "Agents";
+    private property <bool> agents-page-open: root.settings-pages-shown && root.settings_tab == "Agents";
     changed agents-page-open => { AgentAccess.page-shown(root.agents-page-open); }
-    private property <bool> storage-page-open: root.settings-open && root.settings_tab == "Data";
+    private property <bool> storage-page-open: root.settings-pages-shown && root.settings_tab == "Data";
     changed storage-page-open => {
         if root.storage-page-open { root.load_storage_usage(); }
         else { root.cancel_storage_usage(); }
@@ -1749,6 +1809,9 @@ export component AppWindow inherits Window {
     in-out property <string> account_password: "";
     in-out property <string> account_protocol: "imap";
     in-out property <string> jmap_url: "";
+    // An Exchange account's Exchange Web Services address, or empty to find
+    // it with Autodiscover.
+    in-out property <string> ews_url: "";
     in-out property <bool> connect_calendar_on_add: true;
     in-out property <int> caldav_account_id: -1;
     in-out property <int> caldav_connection_id: -1;
@@ -1883,12 +1946,13 @@ export component AppWindow inherits Window {
         || root.mark-all-read-open
         || MailRules.run-open
         || AutoReplies.question-open
+        || ExchangeSetup.question-open
         || AccountImport.open
         || MovePickerUi.open
         || WhenUi.open
         || SavedSearchUi.stage != ""
         || root.folder-dialog-open
-        || (root.welcome-join && SyncUi.dialog == "join" && !(root.has-mail && root.settings-open))
+        || root.welcome-join-shown
         || (!root.compact-layout && (ComposerUi.modal || root.calendar-editor-shown || MailAttachments.open));
     // The views report where their own dialogs open. Only the view on screen
     // counts, since a view that goes away can't take its report back.
@@ -2086,7 +2150,14 @@ export component AppWindow inherits Window {
         if root.folder-dialog-open { return "folder-dialog"; }
         if root.trash-delete-open { return "trash-delete"; }
         if root.send-trash-open { return "send-trash"; }
+        if root.welcome-join-shown { return "welcome-join"; }
+        // Sign-in settings over the welcome screen. Settings shows a copy of
+        // its own.
+        if !root.has-mail && root.oauth_setup_open { return "oauth-setup"; }
         if !root.compact-layout && !navigating { return ""; }
+        // The welcome screen, shown until there is mail, opens its account
+        // form over the welcome page.
+        if !root.has-mail && root.account_form_open { return "account-form"; }
         if TabsUi.overview-open { return "tab-overview"; }
         if root.compact-layout && ComposerUi.open { return "composer"; }
         if root.compact-layout && root.calendar-editor-shown { return "calendar-editor"; }
@@ -2126,12 +2197,21 @@ export component AppWindow inherits Window {
         } else if step == "send-trash" {
             root.send-trash-open = false;
             root.send_trash_cancelled();
+        } else if step == "welcome-join" {
+            root.close-welcome-join();
+        } else if step == "oauth-setup" {
+            // As Escape in the dialog, which waits while the keys save.
+            if !root.oauth_settings_saving { root.oauth_setup_open = false; }
+        } else if step == "account-form" {
+            // As the form's own Back button, which waits while the account
+            // connects.
+            if !root.account_setup_in_progress { root.account_form_open = false; }
         } else if step == "tab-overview" {
             TabsUi.overview-open = false;
         } else if step == "composer" {
             root.compose-back-request += 1;
         } else if step == "calendar-editor" {
-            root.calendar_editor_open = false;
+            CalendarEditorForm.back-presses += 1;
         } else if step == "settings" {
             root.close-settings();
         } else if step == "mail-folders" {
@@ -2320,6 +2400,7 @@ export component AppWindow inherits Window {
                 ReaderUi.email-viewport-width = self.email-viewport-width;
                 ReaderUi.email-viewport-height = self.email-viewport-height;
                 ReaderUi.email-scroll-document-height = self.email-scroll-document-height;
+                ReaderUi.email-banner-height = self.email-banner-height;
                 root.mail-dialog = self.dialog-area;
                 root.view-bars-hidden("mail", self.list-bars-hidden);
             }
@@ -2330,6 +2411,7 @@ export component AppWindow inherits Window {
             changed email-viewport-width => { ReaderUi.email-viewport-width = self.email-viewport-width; }
             changed email-viewport-height => { ReaderUi.email-viewport-height = self.email-viewport-height; }
             changed email-scroll-document-height => { ReaderUi.email-scroll-document-height = self.email-scroll-document-height; }
+            changed email-banner-height => { ReaderUi.email-banner-height = self.email-banner-height; }
             compact-page <=> root.mail-compact-page;
             folders-open <=> root.mail-folders-open;
             loading: !root.startup_hydrated || root.mail_page_loading;
@@ -2466,7 +2548,6 @@ export component AppWindow inherits Window {
             print_message => { root.print_message(); }
             open_message_in_browser => { root.open_message_in_browser(); }
             open_compose => { root.open_compose(""); }
-            open_email_link(url) => { root.open_email_link(url); }
             report_rendering_issue => { root.report_rendering_issue(); }
             load-remote-images-for-message => { root.load-remote-images-for-message(); }
         }
@@ -2474,7 +2555,7 @@ export component AppWindow inherits Window {
 
         // The phone's navigation goes over the calendar, contacts and files
         // too, which keep clear of it and slide it away with their bars.
-        if root.active_view == "calendar" : WorkspaceFrame {
+        if root.active_view == "calendar" && root.startup_ready : WorkspaceFrame {
             compact: root.compact-layout;
             available-width: parent.width;
             available-height: parent.height;
@@ -2552,7 +2633,7 @@ export component AppWindow inherits Window {
         }
         }
 
-        if root.active_view == "contacts" : WorkspaceFrame {
+        if root.active_view == "contacts" && root.startup_ready : WorkspaceFrame {
             compact: root.compact-layout;
             available-width: parent.width;
             available-height: parent.height;
@@ -2663,7 +2744,7 @@ export component AppWindow inherits Window {
         }
         }
 
-        if root.active_view == "files" : WorkspaceFrame {
+        if root.active_view == "files" && root.startup_ready : WorkspaceFrame {
             compact: root.compact-layout;
             available-width: parent.width;
             available-height: parent.height;
@@ -2693,7 +2774,35 @@ export component AppWindow inherits Window {
             }
         }
 
-        if root.settings-open : WorkspaceFrame {
+        if root.startup-slow && !root.startup_ready && root.active_view != "mail" : Rectangle {
+            x: root.compact-layout ? 0px : LayoutMetrics.product-rail-width;
+            width: parent.width - self.x;
+            height: parent.height;
+            accessible-role: groupbox;
+            accessible-label: I18n.loading-local-data();
+
+            VerticalLayout {
+                width: max(240px, self.preferred-width).min(parent.width - 32px);
+                height: self.preferred-height;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                spacing: 12px;
+                Text {
+                    text: I18n.loading-local-data();
+                    color: root.muted-text;
+                    font-size: TypeScale.body;
+                    horizontal-alignment: center;
+                }
+                LoadingSkeletonBlock {
+                    height: 4px;
+                    radius: self.height / 2;
+                    base-color: root.border;
+                    highlight-color: root.accent;
+                }
+            }
+        }
+
+        if root.settings-pages-shown : WorkspaceFrame {
             compact: root.compact-layout;
             reserve-compact-navigation: root.compact-primary-nav-visible;
             available-width: parent.width;
@@ -2751,6 +2860,7 @@ export component AppWindow inherits Window {
             title-color: root.title-color;
             close-requested => { root.close-settings(); }
             settings_tab <=> root.settings_tab;
+            general-tab <=> root.settings-general-tab;
             sign-in-account <=> root.settings-sign-in-account;
             open-account <=> root.settings-open-account;
             add-shared-account <=> root.settings-add-shared-account;
@@ -2809,6 +2919,7 @@ export component AppWindow inherits Window {
             account_password <=> root.account_password;
             account_protocol <=> root.account_protocol;
             jmap_url <=> root.jmap_url;
+            ews_url <=> root.ews_url;
             connect_calendar_on_add <=> root.connect_calendar_on_add;
             caldav_account_id <=> root.caldav_account_id;
             caldav_url <=> root.caldav_url;
@@ -2965,6 +3076,8 @@ export component AppWindow inherits Window {
             connect_google_contacts(account-id) => { root.connect_google_contacts(account-id); }
             set_account_carddav_enabled(account-id, enabled) => { root.set_account_carddav_enabled(account-id, enabled); }
             disconnect_carddav(account-id) => { root.disconnect_carddav(account-id); }
+            set_account_jmap_contacts_enabled(account-id, enabled) => { root.set_account_jmap_contacts_enabled(account-id, enabled); }
+            use_jmap_contacts(account-id) => { root.use_jmap_contacts(account-id); }
             export_account_backup => { root.export_account_backup(); }
             import_accounts => { root.import_accounts(); }
             export_database_snapshot => { root.export_database_snapshot(); }
@@ -3128,6 +3241,14 @@ export component AppWindow inherits Window {
         z: 16000;
     }
 
+    if LinkWarning.open : LinkWarningDialog {
+        x: root.content-x;
+        y: root.content-y;
+        width: root.content-width;
+        height: root.content-height;
+        z: 16000;
+    }
+
     if BlockSender.stage != "" : BlockSenderDialog {
         x: root.content-x;
         y: root.content-y;
@@ -3279,6 +3400,32 @@ export component AppWindow inherits Window {
         cancelled => { AutoReplies.answer(false); }
     }
 
+    // MS-OXDISCO 3.1.5.4: a redirect outside the address's domain gets the
+    // password only once the person allows it.
+    if ExchangeSetup.question-open : ConfirmationDialog {
+        x: root.content-x;
+        y: root.content-y;
+        width: root.content-width;
+        height: root.content-height;
+        z: 16000;
+        open <=> ExchangeSetup.question-open;
+        title: @tr("Send your password to another site?");
+        subject: ExchangeSetup.question-site;
+        description: @tr("Looking for the Exchange server of {} led to this site, which isn't part of that domain.", ExchangeSetup.question-domain);
+        detail: @tr("Send it only if your organization runs its Exchange Server there.");
+        confirm-label: @tr("Send password");
+        cancel-label: @tr("Don't send");
+        destructive: false;
+        icon: @image-url("icons/lucide/outline/key.svg");
+        surface: root.surface;
+        dialog-border-color: root.border;
+        title-color: root.title-color;
+        body-color: root.body-text;
+        muted-color: root.muted-text;
+        confirmed => { ExchangeSetup.answer(true); }
+        cancelled => { ExchangeSetup.answer(false); }
+    }
+
     if AccountImport.open : ImportDialog {
         x: root.content-x;
         y: root.content-y;
@@ -3406,10 +3553,14 @@ export component AppWindow inherits Window {
         body-text: root.body-text;
         muted-text: root.muted-text;
         ui-border: root.border;
+        // Shared with Settings' account form, like the fields: a connected
+        // account closes it, and Back steps out of it.
+        account-form-open <=> root.account_form_open;
         account-email <=> root.account_email;
         account-password <=> root.account_password;
         account-protocol <=> root.account_protocol;
         jmap-url <=> root.jmap_url;
+        ews-url <=> root.ews_url;
         incoming-security <=> root.incoming_security;
         smtp-security <=> root.smtp_security;
         trusted-certificate-pem <=> root.trusted_certificate_pem;
@@ -3452,10 +3603,8 @@ export component AppWindow inherits Window {
         privacy-policy-url: root.privacy-policy-url;
         open-link(url) => { root.open_email_link(url); }
     }
-    // Joining from the welcome screen: the dialog stays until it's closed,
-    // also once the accounts that arrive replace the welcome screen. Settings
-    // shows its own copy, and exists only once there is mail.
-    if root.welcome-join && SyncUi.dialog == "join" && !(root.has-mail && root.settings-open) : JoinDeviceDialog {
+    // Joining from the welcome screen.
+    if root.welcome-join-shown : JoinDeviceDialog {
         x: root.content-x;
         y: root.content-y;
         width: root.content-width;
@@ -3467,11 +3616,13 @@ export component AppWindow inherits Window {
         body-text: root.body-text;
         secondary-text: root.secondary-text;
         fill: root.page-bg;
-        closed => {
-            root.welcome-join = false;
-            SyncUi.dialog = "";
-            SyncUi.cancel-pairing();
-        }
+        closed => { root.close-welcome-join(); }
+    }
+
+    Timer {
+        interval: 1s;
+        running: !root.startup_ready && !root.startup-slow;
+        triggered => { root.startup-slow = true; }
     }
 
     // Keep the progressively painted shell inert until its callbacks have a

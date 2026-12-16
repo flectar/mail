@@ -20,8 +20,8 @@ use flectar_mail_core::{
     config::Paths,
     events::{CoreEvent, TransferReport},
     models::{
-        Account, AccountConfig, CalendarConnection, CardDavConnection, ListOrder, MailGrouping,
-        MessageCursor, Settings, ThreadCursor, normalized_workspace_list_pane_width,
+        Account, AccountConfig, CalendarConnection, CardDavConnection, JmapContacts, ListOrder,
+        MailGrouping, MessageCursor, Settings, ThreadCursor, normalized_workspace_list_pane_width,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -168,6 +168,7 @@ impl From<WarmStartMessage> for mail::MailMessage {
             account_uses_labels: message.account_uses_labels,
             first_attachment: None,
             attachment_total: 0,
+            detached: false,
         }
     }
 }
@@ -359,10 +360,12 @@ impl WarmStartSnapshot {
                 .cloned()
                 .collect(),
             profile_accounts: projection.profile_accounts.map(<[i64]>::to_vec),
+            // A row listed for the reader alone has rows before it that
+            // were not loaded, so it is no part of the page a launch shows.
             messages: projection
                 .messages
                 .iter()
-                .filter(|message| connected(message.account_id))
+                .filter(|message| connected(message.account_id) && !message.detached)
                 .take(MAX_WARM_START_MESSAGES)
                 .map(WarmStartMessage::from)
                 .collect(),
@@ -602,6 +605,7 @@ pub(crate) struct StartupSnapshot {
 pub(crate) struct StartupCalendarSnapshot {
     pub(crate) calendar_connections: Vec<CalendarConnection>,
     pub(crate) carddav_connections: Vec<CardDavConnection>,
+    pub(crate) jmap_contacts: Vec<JmapContacts>,
     pub(crate) calendar_events: Vec<LocalCalendarEvent>,
     pub(crate) calendar_accounts: Vec<LocalCalendarAccount>,
     pub(crate) calendar_sources: Vec<LocalCalendarSource>,
@@ -622,6 +626,7 @@ pub(crate) enum StartupUpdate {
     Connections {
         calendar: Vec<CalendarConnection>,
         contacts: Vec<CardDavConnection>,
+        jmap_contacts: Vec<JmapContacts>,
     },
 }
 
@@ -763,9 +768,10 @@ pub(crate) async fn load_startup_calendar_snapshot(
     visible_month: chrono::NaiveDate,
 ) -> StartupCalendarSnapshot {
     let calendar_range = calendar_range_millis(visible_month);
-    let (connections, carddav_connections, events, calendars) = tokio::join!(
+    let (connections, carddav_connections, jmap_contacts, events, calendars) = tokio::join!(
         core.load_calendar_connections(),
         core.load_carddav_connections(),
+        core.load_jmap_contacts(),
         async {
             match calendar_range {
                 Ok((start_ms, end_ms)) => core.load_events(start_ms, end_ms).await,
@@ -778,6 +784,7 @@ pub(crate) async fn load_startup_calendar_snapshot(
     StartupCalendarSnapshot {
         calendar_connections: connections.unwrap_or_default(),
         carddav_connections: carddav_connections.unwrap_or_default(),
+        jmap_contacts: jmap_contacts.unwrap_or_default(),
         calendar_events: events
             .unwrap_or_default()
             .into_iter()
@@ -1036,26 +1043,111 @@ pub(crate) fn show_app_signing(app: &AppWindow) {
     global.set_microsoft_hash(signing.microsoft_hash.as_str().into());
 }
 
-/// How messages show when they open, and how plain text looks (#544).
-pub(crate) fn apply_reading(app: &AppWindow, settings: &Settings) {
+/// What brings saved settings to the window, which decides which of them
+/// `apply_settings` shows (#794).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SettingsChange {
+    /// The app starts. The language applies even when it matches the
+    /// window's default, as it may not have applied yet.
+    Startup,
+    /// A backup restore or a data reset replaced the saved choices.
+    Replaced,
+    /// Another device changed the choices that sync
+    /// (`device_sync::SYNCED_PREFERENCES` in the core). Those that stay on
+    /// each device, such as its window, notification and accessibility
+    /// choices, stay as they are.
+    Synced,
+}
+
+impl SettingsChange {
+    /// Whether this device's own choices apply too.
+    fn includes_device_choices(self) -> bool {
+        self != Self::Synced
+    }
+}
+
+/// How messages show when they open, and how plain text looks (#544). The
+/// fixed width for plain text stays on each device.
+fn apply_reading(app: &AppWindow, settings: &Settings, change: SettingsChange) {
+    let fixed_width = if change.includes_device_choices() {
+        settings.plain_text_fixed_width
+    } else {
+        app.get_plain_text_fixed_width()
+    };
     app.set_message_view(settings.message_view.as_str().into());
-    app.set_plain_text_fixed_width(settings.plain_text_fixed_width);
-    crate::plain_text_view::apply_settings(settings.message_view, settings.plain_text_fixed_width);
+    app.set_plain_text_fixed_width(fixed_width);
+    crate::plain_text_view::apply_settings(settings.message_view, fixed_width);
 }
 
 /// The saved tray choices, which the tray icon follows.
-pub(crate) fn apply_tray(app: &AppWindow, settings: &Settings) {
+fn apply_tray(app: &AppWindow, settings: &Settings) {
     crate::window_controller::TrayPreferences::saved(settings).show(app);
     app.set_integrations_available(!cfg!(mobile));
 }
 
-pub(crate) fn apply_settings(app: &AppWindow, settings: &Settings) {
+/// The settings the window shows mail with: its look, language and date
+/// formats, the mail list's rows, tabs and layout. Startup applies the saved
+/// ones before the window is first shown, so its first frame doesn't change
+/// once the database opens, and again with the rest of the settings.
+pub(crate) fn apply_presentation(app: &AppWindow, settings: &Settings, change: SettingsChange) {
     app.global::<MessageColors>()
         .set_preference(settings.message_appearance.as_str().into());
-    app.global::<crate::MotionSettings>()
-        .set_preference(settings.reduce_motion.as_str().into());
-    crate::text_size::apply(app, settings.interface_text_size);
-    apply_reading(app, settings);
+    if change.includes_device_choices() {
+        app.global::<crate::MotionSettings>()
+            .set_preference(settings.reduce_motion.as_str().into());
+        crate::text_size::apply(app, settings.interface_text_size);
+    }
+    let formats_changed = app.get_time_format().as_str() != settings.time_format.as_str()
+        || app.get_first_weekday().as_str() != settings.first_weekday.as_str();
+    app.set_time_format(settings.time_format.as_str().into());
+    app.set_first_weekday(settings.first_weekday.as_str().into());
+    // Switching the language lays out every text again and reloads the date
+    // formats, so only a new one switches.
+    if change == SettingsChange::Startup
+        || app.get_language_mode().as_str()
+            != crate::ui_language::normalized_language_preference(&settings.language)
+    {
+        crate::apply_language(app, &settings.language);
+    } else if formats_changed {
+        crate::date_format::reload(app);
+    }
+    app.set_monochrome_sidebar_icons(settings.monochrome_sidebar_icons);
+    crate::corners::apply(app, settings.corners);
+    app.set_show_avatars(settings.show_avatars);
+    crate::apply_list_rows(app, settings);
+    app.set_group_mail_by_date(settings.group_mail_by_date);
+    app.set_show_tabs(settings.show_tabs);
+    app.set_conversation_view(settings.conversation_view);
+    app.set_show_account_markers(settings.show_account_badges);
+    app.set_workspace_layout(
+        match settings.workspace_layout.as_str() {
+            "minimal" => "minimal",
+            _ => "default",
+        }
+        .into(),
+    );
+    apply_theme(app, settings);
+}
+
+/// Shows saved settings: at startup once the mail store opens, after a
+/// backup restore or a data reset, and after another device changed the
+/// synced ones. Every saved choice the window shows applies here, the way
+/// its own setting applies it, so none of the four misses one (#794).
+pub(crate) fn apply_settings(
+    app: &AppWindow,
+    state: &Rc<RefCell<InboxState>>,
+    runtime: &tokio::runtime::Handle,
+    settings: &Settings,
+    change: SettingsChange,
+) {
+    // Choices whose change does more than set the window's property.
+    let regroup_by_date = app.get_group_mail_by_date() != settings.group_mail_by_date;
+    let closes_kept_messages = app.get_keep_messages_open() && !settings.keep_messages_open;
+    let remote_images = settings.load_remote_images && cfg!(feature = "remote-content");
+    let remote_images_changed = app.get_remote_images_enabled() != remote_images;
+
+    apply_presentation(app, settings, change);
+    apply_reading(app, settings, change);
     app.global::<SyncUi>()
         .set_sync_sign_ins(settings.sync_sign_ins);
     crate::mail_rules::apply_cleanup(
@@ -1065,11 +1157,57 @@ pub(crate) fn apply_settings(app: &AppWindow, settings: &Settings) {
     );
     app.global::<InvitationSettings>()
         .set_add(settings.add_invitations.as_str().into());
+    app.set_undo_send_seconds(i32::try_from(settings.undo_send_seconds.clamp(0, 30)).unwrap_or(10));
+    app.set_compose_font(settings.compose_font.as_str().into());
+    app.set_compose_in_window(settings.compose_in_window);
+    app.set_compose_text_size(settings.compose_text_size.as_str().into());
+    app.set_mark_read(settings.mark_read.as_str().into());
+    app.global::<crate::ReadReceipts>()
+        .set_policy(settings.read_receipts.as_str().into());
+    crate::settings_controller::apply_link_tracking(app, settings.remove_link_tracking);
+    app.set_collect_outgoing_contacts(settings.collect_outgoing_contacts);
+    app.set_collect_incoming_contacts(settings.collect_incoming_contacts);
+    app.set_contact_suggest_all_accounts(settings.contact_suggest_all_accounts);
+    app.set_suggest_learned_contacts(settings.suggest_learned_contacts);
+    app.set_keep_messages_open(settings.keep_messages_open);
+    if change.includes_device_choices() {
+        apply_device_settings(app, settings);
+    }
+
+    crate::sidebar_views::apply(app, state, &settings.sidebar_views);
+    state.borrow_mut().mark_read = settings.mark_read;
+    if regroup_by_date {
+        state.borrow_mut().mail_groups.clear();
+        refresh_rows_only(app, state, runtime);
+    }
+    if crate::apply_mail_grouping(app, state, runtime, settings.mail_grouping()) {
+        // The app icon's count counts in the grouping.
+        crate::notifications::recount();
+    }
+    if state.borrow().account_presentation != AccountPresentationSettings::from_settings(settings) {
+        crate::settings_controller::apply_account_presentation_settings(
+            app, state, runtime, settings,
+        );
+    }
+    // Turned off, only the active message stays open.
+    if closes_kept_messages
+        && let Err(error) = crate::mail_view_model::render_current(app, state, runtime)
+    {
+        tracing::warn!(%error, "closing the messages kept open failed");
+    }
+    // Startup sets up remote images with the mail store, before the first
+    // message shows.
+    if remote_images_changed && change != SettingsChange::Startup {
+        // Through the toggle's own handler: it also starts or stops loading.
+        app.invoke_set_remote_images(remote_images);
+    }
+}
+
+/// The choices that stay on each device: its window and tray, notifications,
+/// updates, spelling, single-key shortcuts and the app keys for signing in.
+fn apply_device_settings(app: &AppWindow, settings: &Settings) {
     crate::settings_controller::apply_event_reminders(app, settings);
     refresh_oauth_availability(app);
-    app.set_time_format(settings.time_format.as_str().into());
-    app.set_first_weekday(settings.first_weekday.as_str().into());
-    crate::apply_language(app, &settings.language);
     app.set_custom_oauth_configured(custom_oauth_configured(
         &settings.google_client_id,
         &settings.ms_client_id,
@@ -1084,6 +1222,7 @@ pub(crate) fn apply_settings(app: &AppWindow, settings: &Settings) {
     app.set_notifications_enabled(settings.notifications_enabled);
     app.set_notification_sound_enabled(settings.sound_enabled);
     app.set_unread_badge_enabled(settings.unread_badge_enabled);
+    crate::settings_controller::apply_single_keys(app, settings.single_key_shortcuts);
     app.global::<Updates>()
         .set_enabled(settings.check_for_updates);
     crate::updates::set_enabled(settings.check_for_updates);
@@ -1092,53 +1231,25 @@ pub(crate) fn apply_settings(app: &AppWindow, settings: &Settings) {
         1 | 5 | 15 => settings.sync_interval_minutes as i32,
         _ => 5,
     });
-    app.set_undo_send_seconds(i32::try_from(settings.undo_send_seconds.clamp(0, 30)).unwrap_or(10));
-    app.set_compose_font(settings.compose_font.as_str().into());
-    app.set_compose_in_window(settings.compose_in_window);
     crate::account_controller::apply_new_mail_account(app, settings.new_mail_account);
-    app.set_compose_text_size(settings.compose_text_size.as_str().into());
-    app.set_mark_read(settings.mark_read.as_str().into());
-    app.global::<crate::ReadReceipts>()
-        .set_policy(settings.read_receipts.as_str().into());
-    app.set_collect_outgoing_contacts(settings.collect_outgoing_contacts);
-    app.set_collect_incoming_contacts(settings.collect_incoming_contacts);
-    app.set_contact_suggest_all_accounts(settings.contact_suggest_all_accounts);
     crate::spelling::apply_settings(
         settings.spelling_enabled,
         settings.spelling_languages.clone(),
     );
     crate::spelling::apply_to_window(app);
-    app.set_suggest_learned_contacts(settings.suggest_learned_contacts);
     apply_tray(app, settings);
     crate::window_chrome::apply_preference(
         app,
         crate::window_chrome::WindowFrame::parse(&settings.window_frame),
     );
-    app.set_monochrome_sidebar_icons(settings.monochrome_sidebar_icons);
-    crate::corners::apply(app, settings.corners);
     crate::app_icon::apply(app, settings.app_icon);
-    app.set_show_avatars(settings.show_avatars);
-    crate::apply_list_rows(app, settings);
-    app.set_group_mail_by_date(settings.group_mail_by_date);
-    app.set_show_tabs(settings.show_tabs);
-    app.set_conversation_view(settings.conversation_view);
-    app.set_keep_messages_open(settings.keep_messages_open);
-    app.set_show_account_markers(settings.show_account_badges);
-    app.set_workspace_layout(
-        match settings.workspace_layout.as_str() {
-            "minimal" => "minimal",
-            _ => "default",
-        }
-        .into(),
-    );
     app.set_workspace_list_pane_width(normalized_workspace_list_pane_width(
         settings.workspace_list_pane_width,
     ) as f32);
-    apply_theme(app, settings);
 }
 
 /// The light or dark mode, palette and custom colors.
-pub(crate) fn apply_theme(app: &AppWindow, settings: &Settings) {
+fn apply_theme(app: &AppWindow, settings: &Settings) {
     app.set_theme_mode(
         match settings.theme.as_str() {
             "carbon" | "dark" => "dark",
@@ -1243,6 +1354,16 @@ mod warm_start_tests {
                 state: Rc::new(RefCell::new(state)),
                 _cache: cache,
             }
+        }
+
+        fn apply(&self, settings: &Settings, change: SettingsChange) {
+            apply_settings(
+                &self.app,
+                &self.state,
+                self.runtime.handle(),
+                settings,
+                change,
+            );
         }
 
         fn apply_single_account_snapshot(&self) {
@@ -1552,8 +1673,10 @@ mod warm_start_tests {
                 size: Some(42),
                 is_inline: false,
                 in_body: false,
+                holds_files: false,
             }),
             attachment_total: 1,
+            detached: false,
         }
     }
 
@@ -1690,27 +1813,33 @@ mod warm_start_tests {
 
     #[test]
     fn benchmark_warm_cache_fixture_matches_the_current_format() {
-        let snapshot: WarmStartSnapshot = serde_json::from_str(include_str!(
-            "../resources/benchmarks/warm-cache/warm-start-mailbox-v8.json"
-        ))
-        .unwrap();
+        // CI's startup benchmark copies this folder into the cache directory
+        // of every run, so the file has to carry the name startup reads.
+        let fixture = Paths::new(
+            PathBuf::new(),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/benchmarks/warm-cache"),
+        )
+        .warm_start_file();
+        let snapshot: WarmStartSnapshot =
+            serde_json::from_slice(&std::fs::read(fixture).unwrap()).unwrap();
 
         assert!(snapshot.is_valid());
         assert_eq!(snapshot.messages.len(), 3);
         // Caches written before profiles filtered mail show every account.
         assert_eq!(snapshot.profile_accounts, None);
         assert_eq!(snapshot.grouping, MailGrouping::Conversations);
+        assert!(snapshot.messages.iter().all(|message| {
+            snapshot
+                .accounts
+                .iter()
+                .any(|account| account.id == message.account_id)
+        }));
     }
 
     #[test]
     fn startup_applies_the_saved_reduce_motion_choice() {
-        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-        slint::platform::set_platform(Box::new(Headless(
-            window,
-            Rc::new(Cell::new(Duration::ZERO)),
-        )))
-        .unwrap();
-        let app = AppWindow::new().unwrap();
+        let harness = Harness::new();
+        let app = &harness.app;
         assert_eq!(
             app.global::<crate::MotionSettings>().get_preference(),
             "system"
@@ -1720,7 +1849,7 @@ mod warm_start_tests {
             ..Settings::default()
         };
 
-        apply_settings(&app, &settings);
+        harness.apply(&settings, SettingsChange::Startup);
 
         assert_eq!(app.global::<crate::MotionSettings>().get_preference(), "on");
     }
@@ -1728,13 +1857,8 @@ mod warm_start_tests {
     #[test]
     fn startup_applies_the_saved_interface_text_size() {
         use flectar_mail_core::models::InterfaceTextSize;
-        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-        slint::platform::set_platform(Box::new(Headless(
-            window,
-            Rc::new(Cell::new(Duration::ZERO)),
-        )))
-        .unwrap();
-        let app = AppWindow::new().unwrap();
+        let harness = Harness::new();
+        let app = &harness.app;
         assert_eq!(app.global::<crate::InterfaceText>().get_size(), "default");
         let system = app.get_base_text_size();
         let settings = Settings {
@@ -1742,7 +1866,7 @@ mod warm_start_tests {
             ..Settings::default()
         };
 
-        apply_settings(&app, &settings);
+        harness.apply(&settings, SettingsChange::Startup);
 
         assert_eq!(app.global::<crate::InterfaceText>().get_size(), "large");
         assert_eq!(
@@ -1753,21 +1877,237 @@ mod warm_start_tests {
 
     #[test]
     fn startup_applies_the_saved_read_receipts_choice() {
-        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-        slint::platform::set_platform(Box::new(Headless(
-            window,
-            Rc::new(Cell::new(Duration::ZERO)),
-        )))
-        .unwrap();
-        let app = AppWindow::new().unwrap();
+        let harness = Harness::new();
+        let app = &harness.app;
         assert_eq!(app.global::<crate::ReadReceipts>().get_policy(), "never");
         let settings = Settings {
             read_receipts: flectar_mail_core::models::ReadReceiptPolicy::Ask,
             ..Settings::default()
         };
 
-        apply_settings(&app, &settings);
+        harness.apply(&settings, SettingsChange::Startup);
 
         assert_eq!(app.global::<crate::ReadReceipts>().get_policy(), "ask");
+    }
+
+    /// A backup restore shows every saved choice, and a data reset every
+    /// default, not only the choices each used to list (#794).
+    #[test]
+    fn a_restore_and_a_reset_show_every_saved_choice() {
+        use flectar_mail_core::models::{AddInvitations, CustomTheme, ReduceMotion};
+        let harness = Harness::new();
+        let app = &harness.app;
+        harness.apply(&Settings::default(), SettingsChange::Startup);
+        let restored = Settings {
+            theme_preset: "custom".into(),
+            custom_theme: CustomTheme {
+                dark_surface: "#202020".into(),
+                ..CustomTheme::default()
+            },
+            keep_messages_open: true,
+            undo_send_seconds: 30,
+            group_mail_by_date: false,
+            add_invitations: AddInvitations::Answered,
+            remove_link_tracking: false,
+            sync_sign_ins: false,
+            reduce_motion: ReduceMotion::On,
+            notifications_enabled: false,
+            single_key_shortcuts: false,
+            sync_interval_minutes: 15,
+            ..Settings::default()
+        };
+
+        harness.apply(&restored, SettingsChange::Replaced);
+
+        let theme = app.global::<AppTheme>();
+        assert_eq!(theme.get_preset(), "custom");
+        assert_eq!(
+            theme.get_custom_dark_surface(),
+            slint::Color::from_rgb_u8(0x20, 0x20, 0x20)
+        );
+        assert!(app.get_keep_messages_open());
+        assert_eq!(app.get_undo_send_seconds(), 30);
+        assert!(!app.get_group_mail_by_date());
+        assert_eq!(app.global::<InvitationSettings>().get_add(), "answered");
+        assert!(!app.global::<crate::LinkTracking>().get_remove());
+        assert!(!app.global::<SyncUi>().get_sync_sign_ins());
+        assert_eq!(app.global::<crate::MotionSettings>().get_preference(), "on");
+        assert!(!app.get_notifications_enabled());
+        assert!(!app.global::<crate::Shortcuts>().get_single_keys());
+        assert_eq!(app.get_sync_interval_minutes(), 15);
+
+        // A data reset deletes the saved settings.
+        harness.apply(&Settings::default(), SettingsChange::Replaced);
+
+        assert_eq!(theme.get_preset(), "default");
+        assert_eq!(
+            theme.get_custom_dark_surface(),
+            slint::Color::from_rgb_u8(0x18, 0x19, 0x1A)
+        );
+        assert!(!app.get_keep_messages_open());
+        assert_eq!(app.get_undo_send_seconds(), 10);
+        assert!(app.get_group_mail_by_date());
+        assert_eq!(app.global::<InvitationSettings>().get_add(), "known");
+        assert!(app.global::<crate::LinkTracking>().get_remove());
+        assert!(app.global::<SyncUi>().get_sync_sign_ins());
+        assert_eq!(
+            app.global::<crate::MotionSettings>().get_preference(),
+            "system"
+        );
+        assert!(app.get_notifications_enabled());
+        assert!(app.global::<crate::Shortcuts>().get_single_keys());
+        assert_eq!(app.get_sync_interval_minutes(), 5);
+    }
+
+    /// Another device's change shows the choices that sync and leaves those
+    /// that stay on each device as they are (#794).
+    #[test]
+    fn a_synced_change_leaves_this_devices_own_choices() {
+        use flectar_mail_core::models::{InterfaceTextSize, ReduceMotion};
+        let harness = Harness::new();
+        let app = &harness.app;
+        let here = Settings {
+            reduce_motion: ReduceMotion::On,
+            interface_text_size: InterfaceTextSize::Large,
+            notifications_enabled: false,
+            single_key_shortcuts: false,
+            plain_text_fixed_width: !Settings::default().plain_text_fixed_width,
+            workspace_list_pane_width: 500,
+            ..Settings::default()
+        };
+        harness.apply(&here, SettingsChange::Startup);
+        let elsewhere = Settings {
+            theme_preset: "purple".into(),
+            keep_messages_open: true,
+            undo_send_seconds: 0,
+            remove_link_tracking: false,
+            ..Settings::default()
+        };
+
+        harness.apply(&elsewhere, SettingsChange::Synced);
+
+        assert_eq!(app.global::<AppTheme>().get_preset(), "purple");
+        assert!(app.get_keep_messages_open());
+        assert_eq!(app.get_undo_send_seconds(), 0);
+        assert!(!app.global::<crate::LinkTracking>().get_remove());
+        assert_eq!(app.global::<crate::MotionSettings>().get_preference(), "on");
+        assert_eq!(app.global::<crate::InterfaceText>().get_size(), "large");
+        assert!(!app.get_notifications_enabled());
+        assert!(!app.global::<crate::Shortcuts>().get_single_keys());
+        assert_eq!(
+            app.get_plain_text_fixed_width(),
+            here.plain_text_fixed_width
+        );
+        assert_eq!(app.get_workspace_list_pane_width(), 500.0);
+    }
+
+    /// Remote images turned off by a restore, a reset or another device stop
+    /// loading, through their switch's own handler. Startup sets them up
+    /// with the mail store instead.
+    #[test]
+    fn remote_images_turned_off_go_through_their_switch() {
+        let harness = Harness::new();
+        let app = &harness.app;
+        let switched = Rc::new(RefCell::new(Vec::new()));
+        let calls = Rc::clone(&switched);
+        app.on_set_remote_images(move |enabled| calls.borrow_mut().push(enabled));
+        app.set_remote_images_enabled(true);
+
+        harness.apply(&Settings::default(), SettingsChange::Startup);
+        assert!(switched.borrow().is_empty());
+
+        harness.apply(&Settings::default(), SettingsChange::Replaced);
+        assert_eq!(*switched.borrow(), [false]);
+
+        harness.apply(&Settings::default(), SettingsChange::Synced);
+        assert_eq!(*switched.borrow(), [false, false]);
+    }
+
+    #[test]
+    fn the_first_frame_shows_the_saved_presentation() {
+        use flectar_mail_core::models::{
+            Corners, FirstWeekday, InterfaceTextSize, ListDensity, MessageAppearance, ReduceMotion,
+            TimeFormat,
+        };
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        let clock = Rc::new(Cell::new(Duration::ZERO));
+        slint::platform::set_platform(Box::new(Headless(window.clone(), clock.clone()))).unwrap();
+        let app = AppWindow::new().unwrap();
+        let (width, height) = (1320, 800);
+        app.window()
+            .set_size(slint::PhysicalSize::new(width, height));
+        let system_text_size = app.get_base_text_size();
+        let settings = Settings {
+            theme: "dark".into(),
+            theme_preset: "teal".into(),
+            message_appearance: MessageAppearance::Light,
+            reduce_motion: ReduceMotion::On,
+            interface_text_size: InterfaceTextSize::Large,
+            corners: Corners::Square,
+            time_format: TimeFormat::TwelveHour,
+            first_weekday: FirstWeekday::Sunday,
+            monochrome_sidebar_icons: true,
+            show_avatars: false,
+            list_density: ListDensity::Compact,
+            preview_lines: 2,
+            group_mail_by_date: false,
+            show_tabs: false,
+            conversation_view: false,
+            show_account_badges: true,
+            workspace_layout: "minimal".into(),
+            ..Settings::default()
+        };
+
+        // As startup does, before the window is first shown.
+        apply_presentation(&app, &settings, SettingsChange::Startup);
+        app.show().unwrap();
+
+        assert_eq!(app.get_theme_mode(), "dark");
+        assert_eq!(app.global::<AppTheme>().get_preset(), "teal");
+        assert_eq!(app.global::<MessageColors>().get_preference(), "light");
+        assert_eq!(app.global::<crate::MotionSettings>().get_preference(), "on");
+        assert_eq!(app.global::<crate::InterfaceText>().get_size(), "large");
+        assert_eq!(
+            app.get_interface_text_size(),
+            system_text_size * InterfaceTextSize::Large.factor()
+        );
+        assert_eq!(app.global::<crate::LayoutMetrics>().get_corners(), "square");
+        assert_eq!(app.get_time_format(), "12h");
+        assert_eq!(app.get_first_weekday(), "sunday");
+        assert!(app.get_monochrome_sidebar_icons());
+        assert!(!app.get_show_avatars());
+        assert!(app.get_mail_compact_rows());
+        assert_eq!(app.get_mail_preview_lines(), 2);
+        assert!(!app.get_group_mail_by_date());
+        assert!(!app.get_show_tabs());
+        assert!(!app.get_conversation_view());
+        assert!(app.get_show_account_markers());
+        assert_eq!(app.get_workspace_layout(), "minimal");
+
+        // The color scheme follows the theme in a changed handler. The event
+        // loop runs those before it draws, as here before the first frame.
+        let brightness = || {
+            slint::platform::update_timers_and_animations();
+            app.window().request_redraw();
+            let mut pixels = vec![Rgb8Pixel::default(); (width * height) as usize];
+            window.draw_if_needed(|renderer| {
+                renderer.render(&mut pixels, width as usize);
+            });
+            pixels
+                .iter()
+                .map(|pixel| u64::from(pixel.r) + u64::from(pixel.g) + u64::from(pixel.b))
+                .sum::<u64>()
+        };
+        let first_frame = brightness();
+        assert!(app.global::<AppTheme>().get_dark());
+        app.set_theme_mode("light".into());
+        brightness();
+        // Some controls fade to their new colors.
+        clock.set(clock.get() + Duration::from_secs(1));
+        let light_frame = brightness();
+        assert!(
+            first_frame * 2 < light_frame,
+            "the first frame is not dark: {first_frame} against {light_frame}"
+        );
     }
 }

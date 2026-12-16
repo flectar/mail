@@ -60,6 +60,9 @@ pub enum MailProtocol {
     /// only on this device. There is at most one such account, and it has no
     /// address, sign-in, or settings, so it never sends.
     Local,
+    /// Exchange Web Services, for the Exchange Servers organizations run
+    /// themselves (#809). Its mail doesn't sync yet.
+    Exchange,
 }
 
 impl MailProtocol {
@@ -70,6 +73,7 @@ impl MailProtocol {
             Self::Jmap => "jmap",
             Self::Pop3 => "pop3",
             Self::Local => "local",
+            Self::Exchange => "exchange",
         }
     }
 
@@ -80,6 +84,7 @@ impl MailProtocol {
             "jmap" => Some(Self::Jmap),
             "pop3" => Some(Self::Pop3),
             "local" => Some(Self::Local),
+            "exchange" => Some(Self::Exchange),
             _ => None,
         }
     }
@@ -90,7 +95,7 @@ impl MailProtocol {
     pub const fn has_multi_mailbox_messages(self) -> bool {
         match self {
             Self::Gmail | Self::Jmap => true,
-            Self::Imap | Self::Pop3 | Self::Local => false,
+            Self::Imap | Self::Pop3 | Self::Local | Self::Exchange => false,
         }
     }
 }
@@ -835,6 +840,7 @@ mod account_settings_tests {
             username: "sales@contoso.test".into(),
             jmap_url: String::new(),
             jmap_account_id: None,
+            ews_url: String::new(),
             incoming_host: "outlook.office365.com".into(),
             incoming_port: 993,
             smtp_host: "smtp.office365.com".into(),
@@ -1177,6 +1183,9 @@ pub struct AccountConfig {
     pub jmap_url: String,
     /// Selected JMAP Mail account id advertised by the Session resource.
     pub jmap_account_id: Option<String>,
+    /// The address of an Exchange account's web services, empty for other
+    /// protocols.
+    pub ews_url: String,
     /// Incoming mail server (IMAP). Unused by API protocols.
     pub incoming_host: String,
     pub incoming_port: u16,
@@ -1270,7 +1279,8 @@ impl AccountConfig {
         match self.mail_protocol {
             MailProtocol::Imap | MailProtocol::Pop3 => !self.smtp_host.is_empty(),
             MailProtocol::Gmail | MailProtocol::Jmap => true,
-            MailProtocol::Local => false,
+            // Exchange accounts don't send yet (#809).
+            MailProtocol::Local | MailProtocol::Exchange => false,
         }
     }
 
@@ -1301,6 +1311,8 @@ pub struct PortableAccountConfig {
     pub username: String,
     #[serde(default)]
     pub jmap_url: String,
+    #[serde(default)]
+    pub ews_url: String,
     pub incoming_host: String,
     pub incoming_port: u16,
     pub smtp_host: String,
@@ -1319,6 +1331,7 @@ impl From<&AccountConfig> for PortableAccountConfig {
             mail_protocol: config.mail_protocol,
             username: config.username.clone(),
             jmap_url: config.jmap_url.clone(),
+            ews_url: config.ews_url.clone(),
             incoming_host: config.incoming_host.clone(),
             incoming_port: config.incoming_port,
             smtp_host: config.smtp_host.clone(),
@@ -1701,6 +1714,76 @@ pub struct CardDavConnection {
     pub last_error: Option<String>,
 }
 
+/// The contacts a JMAP account's server offers (RFC 9610), as this device
+/// syncs them.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct JmapContacts {
+    pub account_id: i64,
+    /// Whether they sync on this device.
+    pub enabled: bool,
+    /// Why their last sync failed.
+    pub last_error: Option<String>,
+}
+
+/// The address books of a JMAP account's contacts as its server has them
+/// (RFC 9610 section 2), for the user to manage.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct JmapAddressBooks {
+    /// Whether the user may create address books there.
+    pub may_create: bool,
+    /// Whether the server has a default address book, which the user can
+    /// choose. One that predates `isDefault` lists none.
+    pub has_default: bool,
+    /// By their `sortOrder`, then by name.
+    pub books: Vec<JmapAddressBook>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct JmapAddressBook {
+    /// The server's id of it.
+    pub id: String,
+    pub name: String,
+    /// Where new contacts go.
+    pub is_default: bool,
+    /// Its contacts show on this device. Those only in address books the
+    /// user doesn't subscribe to stay on the server.
+    pub is_subscribed: bool,
+    /// The user may add, change and remove its contacts.
+    pub may_write: bool,
+    /// The user may delete it.
+    pub may_delete: bool,
+    /// Others have access to it (RFC 9670).
+    pub shared: bool,
+}
+
+/// A change to a JMAP account's address books on its server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AddressBookChange {
+    Create {
+        name: String,
+    },
+    Rename {
+        id: String,
+        name: String,
+    },
+    /// Its contacts show on this device, or stay on the server.
+    Subscribe {
+        id: String,
+        subscribed: bool,
+    },
+    /// New contacts go to it.
+    MakeDefault {
+        id: String,
+    },
+    /// Deletes it, with its contacts that are in no other address book.
+    Delete {
+        id: String,
+    },
+}
+
 /// Why a contacts file can't be imported at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1930,6 +2013,9 @@ pub struct AttachmentMeta {
     /// exactly; until the body is here, the part's headers do
     /// ([`crate::mime::is_file_part`]).
     pub in_body: bool,
+    /// A winmail.dat not read yet (#257): once it's downloaded, the files
+    /// inside it show in its place ([`crate::Core::get_attachment`]).
+    pub holds_files: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -2579,6 +2665,9 @@ pub struct AddPasswordAccountArgs {
     pub mail_protocol: MailProtocol,
     #[serde(default)]
     pub jmap_url: String,
+    /// The address of an Exchange account's web services.
+    #[serde(default)]
+    pub ews_url: String,
     pub incoming_host: String,
     pub incoming_port: u16,
     /// Empty, with port 0, for an account that only receives mail.
@@ -4092,6 +4181,15 @@ pub struct Settings {
     /// the taskbar, a Linux dock or a phone's home screen.
     #[serde(default = "default_true")]
     pub unread_badge_enabled: bool,
+    /// Show, copy and open links in mail without the query parameters
+    /// senders add to track clicks (`message_links::without_tracking`).
+    #[serde(default = "default_true")]
+    pub remove_link_tracking: bool,
+    /// Act on mail with keys that type a character, such as A to archive.
+    /// People who press them by accident turn them off, as WCAG 2.1.4 asks
+    /// of shortcuts that are a single character.
+    #[serde(default = "default_true")]
+    pub single_key_shortcuts: bool,
     /// Ask GitHub once a day whether a newer release is out. Only builds made
     /// for direct download ask; app stores and package managers update the
     /// app themselves.
@@ -4363,7 +4461,7 @@ pub fn normalized_window_frame(frame: &str) -> &'static str {
 }
 
 /// Presentation preferences read before the main window is first shown.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone)]
 pub struct StartupPresentation {
     pub workspace_list_pane_width: Option<i64>,
     pub window_frame: Option<String>,
@@ -4380,6 +4478,9 @@ pub struct StartupPresentation {
     /// Where the first sidebar, and the cached one shown before it, shows
     /// each built-in mailbox (#665).
     pub sidebar_views: SidebarViews,
+    /// All the saved settings, when they read as a whole, so the first frame
+    /// already shows the chosen look (#793). Normal startup loads them again.
+    pub settings: Option<Settings>,
 }
 fn default_theme_preset() -> String {
     "default".into()
@@ -4473,6 +4574,8 @@ impl Default for Settings {
             spelling_enabled: true,
             spelling_languages: None,
             unread_badge_enabled: true,
+            remove_link_tracking: true,
+            single_key_shortcuts: true,
             check_for_updates: true,
             notification_scope: default_notification_scope(),
             notification_tabs: Vec::new(),
@@ -4698,6 +4801,43 @@ pub struct CreateEventArgs {
     /// else by mail (ICS METHOD:REQUEST).
     #[serde(default)]
     pub attendees: Vec<Address>,
+    /// A link the event keeps (RFC 5545 URL): a web address, or the `mid:`
+    /// address of the message it was made from (see [`crate::mid_url`]).
+    #[serde(default)]
+    pub url: Option<String>,
+}
+
+/// What an event made from a message starts with (#260), for the user to
+/// change before saving it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventFromMessage {
+    /// The message's account, whose calendar the event goes to first.
+    pub account_id: i64,
+    /// Its subject without reply and forward markers or tags.
+    pub title: String,
+    /// Its sender and recipients to invite, without the user's own
+    /// addresses. Never its Bcc, and nobody for mail a mailing list or a
+    /// program sent, which goes to many or comes from no one to invite.
+    pub people: Vec<Address>,
+    /// What its sender wrote, without quotes and the signature, cut short
+    /// at a line once it's long.
+    pub notes: String,
+    /// When it was sent, in ms since the epoch: the day words in it such as
+    /// "tomorrow" count from.
+    pub sent_at: i64,
+    /// Its `mid:` address (RFC 2392), which the event keeps to lead back to
+    /// it. None for a message without a Message-ID.
+    pub link: Option<String>,
+}
+
+/// The stored message a `mid:` link names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkedMessage {
+    pub account_id: i64,
+    pub thread_id: i64,
+    pub message_id: i64,
 }
 
 /// What a message's calendar does with its event.
@@ -4752,6 +4892,11 @@ pub struct InvitationCard {
     pub organized: bool,
     /// The calendar has a newer version of the event than this message.
     pub out_of_date: bool,
+    /// The message would change or cancel an event the calendar has, From
+    /// its organizer, but that From wasn't confirmed (the message has no
+    /// sender verification). The calendar keeps its version until the user
+    /// trusts the message (`Core::trust_invitation`).
+    pub unconfirmed: bool,
     /// The event is cancelled.
     pub cancelled: bool,
     /// For an answer: who answered, and how.
@@ -4761,6 +4906,9 @@ pub struct InvitationCard {
     pub kept_out: bool,
     /// The titles of the user's other events at the same time.
     pub conflicts: Vec<String>,
+    /// How many other events the message's calendar holds, such as the other
+    /// tickets of an order. Adding the event adds them too.
+    pub more_events: usize,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -4930,6 +5078,7 @@ mod tests {
             MailProtocol::Jmap,
             MailProtocol::Pop3,
             MailProtocol::Local,
+            MailProtocol::Exchange,
         ] {
             assert_eq!(MailProtocol::parse(protocol.as_str()), Some(protocol));
         }

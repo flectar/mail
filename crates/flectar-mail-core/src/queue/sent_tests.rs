@@ -50,6 +50,15 @@ enum Reply {
     Disconnect,
     Reject,
 }
+/// How the server answers a search by header.
+#[derive(Clone, Copy)]
+enum Searches {
+    Answered,
+    /// Every one is turned down.
+    Refused,
+    /// The one by Message-ID is turned down.
+    RefusedByMessageId,
+}
 struct Server {
     port: u16,
     appends: Arc<AtomicUsize>,
@@ -68,6 +77,24 @@ impl Server {
         existing: bool,
         marker_preserved: bool,
         keywords: bool,
+    ) -> Self {
+        Self::start_searching(
+            reply,
+            existing,
+            marker_preserved,
+            keywords,
+            Searches::Answered,
+        )
+        .await
+    }
+
+    /// A server that answers searches by header as `searches` says.
+    async fn start_searching(
+        reply: Reply,
+        existing: bool,
+        marker_preserved: bool,
+        keywords: bool,
+        searches: Searches,
     ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -114,13 +141,22 @@ impl Server {
                             "* FLAGS (\\Seen)\r\n* 1 EXISTS\r\n{kept}* OK [UIDVALIDITY 7] valid\r\n* OK [UIDNEXT 40] next\r\n{tag} OK selected\r\n"
                         )
                     } else if command.starts_with("UID SEARCH HEADER ") {
+                        let refused = match searches {
+                            Searches::Answered => false,
+                            Searches::Refused => true,
+                            Searches::RefusedByMessageId => command.contains(" Message-ID "),
+                        };
                         let found = stored
                             && marker_preserved
                             && command.contains("X-Flectar-Submission-ID");
-                        format!(
-                            "* SEARCH{}\r\n{tag} OK searched\r\n",
-                            if found { " 99" } else { "" }
-                        )
+                        if refused {
+                            format!("{tag} NO [SERVERBUG] Internal error occurred\r\n")
+                        } else {
+                            format!(
+                                "* SEARCH{}\r\n{tag} OK searched\r\n",
+                                if found { " 99" } else { "" }
+                            )
+                        }
                     } else if command.starts_with("UID FETCH ") {
                         assert!(command.contains("X-FLECTAR-SUBMISSION-ID"));
                         let header = "Message-ID: <rewritten@server>\r\nX-Flectar-Submission-ID: submission@test.dev\r\nSubject: Status\r\n\r\n";
@@ -163,6 +199,14 @@ impl Server {
                             Reply::NoUidPlus => format!("{tag} OK appended\r\n"),
                             Reply::Reject => unreachable!(),
                         }
+                    } else if command == "LOGOUT" {
+                        stream
+                            .write_all(
+                                format!("* BYE closing\r\n{tag} OK logged out\r\n").as_bytes(),
+                            )
+                            .await
+                            .unwrap();
+                        break;
                     } else {
                         panic!("unexpected command: {command}");
                     };
@@ -294,6 +338,113 @@ async fn sent_append_reuses_rewritten_existing_copy() {
     assert_eq!(server.appends.load(Ordering::SeqCst), 0);
 }
 
+/// A server that won't search its Sent folder can't show a copy is there,
+/// so the first copy goes up all the same (#939).
+#[tokio::test]
+async fn a_sent_copy_goes_up_where_the_server_refuses_to_search() {
+    let (_temp, core, config, action) = local_outgoing().await;
+    let server =
+        Server::start_searching(Reply::Receipt, false, false, false, Searches::Refused).await;
+    append_sent_action(
+        &core.sync_ctx(),
+        &config,
+        &mut server.connect().await,
+        &action,
+    )
+    .await
+    .unwrap();
+    assert_eq!(server.appends.load(Ordering::SeqCst), 1);
+}
+
+/// After an APPEND that may have gone through, a refused search leaves the
+/// copy unconfirmed, and no second one goes up.
+#[tokio::test]
+async fn an_interrupted_sent_copy_stays_held_back_where_the_server_refuses_to_search() {
+    let (_temp, core, config, mut action) = local_outgoing().await;
+    action.payload["sentAppendStarted"] = true.into();
+    let server =
+        Server::start_searching(Reply::Receipt, true, true, false, Searches::Refused).await;
+    let error = append_sent_action(
+        &core.sync_ctx(),
+        &config,
+        &mut server.connect().await,
+        &action,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(&error, CoreError::Other(message) if message.contains("could not be confirmed")),
+        "{error:?}"
+    );
+    assert_eq!(server.appends.load(Ordering::SeqCst), 0);
+}
+
+/// A copy one search finds is the copy, though the server turned the other
+/// search down.
+#[tokio::test]
+async fn a_sent_copy_one_search_finds_counts_though_the_other_is_refused() {
+    let (_temp, core, config, action) = local_outgoing().await;
+    let server = Server::start_searching(
+        Reply::Receipt,
+        true,
+        true,
+        false,
+        Searches::RefusedByMessageId,
+    )
+    .await;
+    append_sent_action(
+        &core.sync_ctx(),
+        &config,
+        &mut server.connect().await,
+        &action,
+    )
+    .await
+    .unwrap();
+    assert_eq!(server.appends.load(Ordering::SeqCst), 0);
+    let id = action.message_id.unwrap();
+    let row = core
+        .db
+        .read(move |c| repo::messages::get_row(c, id))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.uid, Some(99));
+}
+
+/// A send that checks first can't tell whether another device sent it when
+/// the server won't search its Sent folder. Taking the refusal for a Sent
+/// folder without the copy said it never went out, so it went again (#939).
+#[tokio::test]
+async fn a_send_cant_tell_it_went_out_where_the_server_refuses_to_search() {
+    let (_temp, core, mut config, _) = local_outgoing().await;
+    let server =
+        Server::start_searching(Reply::Receipt, true, true, false, Searches::Refused).await;
+    // The server files what goes out through it, so a Sent folder without
+    // the copy would say it didn't go out.
+    config.settings.sent_copy_policy = SentCopyPolicy::Server;
+    config.incoming_host = "127.0.0.1".into();
+    config.incoming_port = server.port;
+    config.settings.connection = MailConnectionSettings {
+        trusted_certificate_pem: CERT.into(),
+        ..MailConnectionSettings::new(ConnectionSecurity::Tls, ConnectionSecurity::Tls)
+    };
+    let ctx = core.sync_ctx();
+    crate::accounts::credentials::store_async(
+        ctx.credentials.clone(),
+        config.id,
+        crate::accounts::credentials::Slot::Password,
+        "password".into(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        went_out(&ctx, &config, "submission@test.dev")
+            .await
+            .unwrap(),
+        None
+    );
+}
+
 #[tokio::test]
 async fn sent_append_rejection_does_not_send_literal() {
     let (_temp, core, config, action) = local_outgoing().await;
@@ -416,4 +567,166 @@ async fn a_copy_that_asks_for_a_receipt_is_kept_as_answered_where_the_folder_can
         };
         assert_eq!(flags, expected, "keywords kept: {keywords}");
     }
+}
+
+#[tokio::test]
+async fn sent_message_keeps_its_attachments_and_paperclip_flag() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let smtp_port = listener.local_addr().unwrap().port();
+    let smtp_task = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut stream = BufReader::new(tcp);
+        stream.write_all(b"220 test.local ESMTP\r\n").await.unwrap();
+        let mut in_data = false;
+        loop {
+            let mut line = String::new();
+            if stream.read_line(&mut line).await.unwrap() == 0 {
+                break;
+            }
+            if in_data {
+                if line == ".\r\n" {
+                    in_data = false;
+                    stream.write_all(b"250 2.0.0 OK queued\r\n").await.unwrap();
+                }
+                continue;
+            }
+            let upper = line.to_ascii_uppercase();
+            if upper.starts_with("EHLO ") || upper.starts_with("HELO ") {
+                stream
+                    .write_all(b"250-test.local\r\n250 8BITMIME\r\n")
+                    .await
+                    .unwrap();
+            } else if upper.starts_with("MAIL FROM:") || upper.starts_with("RCPT TO:") {
+                stream.write_all(b"250 2.1.0 OK\r\n").await.unwrap();
+            } else if upper.starts_with("DATA") {
+                in_data = true;
+                stream
+                    .write_all(b"354 End data with <CR><LF>.<CR><LF>\r\n")
+                    .await
+                    .unwrap();
+            } else if upper.starts_with("QUIT") {
+                stream.write_all(b"221 Bye\r\n").await.unwrap();
+                break;
+            } else {
+                stream.write_all(b"250 OK\r\n").await.unwrap();
+            }
+        }
+    });
+
+    let temp = tempfile::tempdir().unwrap();
+    let credentials = Arc::new(DevelopmentFileCredentialStore::new(
+        temp.path().join("credentials.json"),
+    ));
+    let core = Core::start_mail_ui_with_credentials(Paths::for_tests(temp.path()), credentials)
+        .await
+        .unwrap();
+    let staging_dir = core.paths.draft_attachments_dir();
+    tokio::fs::create_dir_all(&staging_dir).await.unwrap();
+    let attachment_bytes = b"%PDF-1.7\nhello sent attachment\n".to_vec();
+    let staged_file = staging_dir.join("report.pdf");
+    tokio::fs::write(&staged_file, &attachment_bytes)
+        .await
+        .unwrap();
+
+    let (config, action, thread_id, draft_id) = core
+        .db
+        .write(move |conn| {
+            testutil::seed_account(conn);
+            conn.execute(
+                "UPDATE accounts SET smtp_host = '127.0.0.1', smtp_port = ?1 WHERE id = 1",
+                [smtp_port],
+            )?;
+            let mut settings = repo::accounts::get_config(conn, 1)?.unwrap().settings;
+            settings.connection.smtp_security = ConnectionSecurity::None;
+            settings.connection.smtp_login = LoginMethod::None;
+            repo::accounts::set_settings(conn, 1, &settings)?;
+            conn.execute("UPDATE folders SET role = 'sent', path = 'Sent'", [])?;
+            let config = repo::accounts::get_config(conn, 1)?.unwrap();
+            repo::sender_identities::ensure_primary(conn, &config)?;
+            let (thread_id, draft_id) =
+                testutil::seed_message(conn, &config.email, "Quarterly report", false);
+            conn.execute(
+                "UPDATE messages SET is_draft = 1, has_attachments = 0,
+                        to_json = '[{\"email\":\"alice@test.dev\"}]'
+                 WHERE id = ?1",
+                [draft_id],
+            )?;
+            conn.execute(
+                "INSERT INTO draft_attachments (draft_id, file_path, filename, mime_type)
+                 VALUES (?1, ?2, 'report.pdf', 'application/pdf')",
+                rusqlite::params![draft_id, staged_file.to_str().unwrap()],
+            )?;
+            repo::actions::enqueue(
+                conn,
+                1,
+                "send",
+                Some(draft_id),
+                Some(thread_id),
+                &serde_json::json!({ "draftId": draft_id }),
+                None,
+            )?;
+            let config = repo::accounts::get_config(conn, 1)?.unwrap();
+            let action = repo::actions::due(conn, 1, now_ms(), 10)?.remove(0);
+            Ok((config, action, thread_id, draft_id))
+        })
+        .await
+        .unwrap();
+
+    send_action(&core.sync_ctx(), &config, &action)
+        .await
+        .unwrap();
+    smtp_task.await.unwrap();
+
+    let (has_attachments, thread_attachment_count, raw_path, attachments) = core
+        .db
+        .read(move |conn| {
+            let has_attachments: i64 = conn.query_row(
+                "SELECT has_attachments FROM messages WHERE id = ?1",
+                [draft_id],
+                |row| row.get(0),
+            )?;
+            let thread_attachment_count: i64 = conn.query_row(
+                "SELECT attachment_count FROM threads WHERE id = ?1",
+                [thread_id],
+                |row| row.get(0),
+            )?;
+            let raw_path: Option<String> = conn.query_row(
+                "SELECT raw_path FROM messages WHERE id = ?1",
+                [draft_id],
+                |row| row.get(0),
+            )?;
+            let mut stmt = conn.prepare(
+                "SELECT filename, mime_type, size, part_id, is_inline
+                 FROM attachments WHERE message_id = ?1",
+            )?;
+            let rows = stmt
+                .query_map([draft_id], |row| {
+                    Ok((
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, Option<i64>>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                        row.get::<_, i64>(4)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok((has_attachments, thread_attachment_count, raw_path, rows))
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(has_attachments, 1);
+    assert_eq!(thread_attachment_count, 1);
+    assert_eq!(attachments.len(), 1);
+    assert_eq!(attachments[0].0.as_deref(), Some("report.pdf"));
+    assert_eq!(attachments[0].1.as_deref(), Some("application/pdf"));
+    assert_eq!(attachments[0].2, Some(attachment_bytes.len() as i64));
+    assert_eq!(attachments[0].4, 0);
+    let part_id = attachments[0].3.as_deref().expect("part_id recorded");
+    let raw = tokio::fs::read(raw_path.expect("raw_path recorded"))
+        .await
+        .unwrap();
+    let (extracted, name) = crate::mime::extract_attachment(&raw, part_id).unwrap();
+    assert_eq!(name.as_deref(), Some("report.pdf"));
+    assert_eq!(extracted, attachment_bytes);
 }

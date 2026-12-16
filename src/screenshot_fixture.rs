@@ -262,6 +262,7 @@ fixture_row!(AccountRow {
     has_account_color,
     username,
     jmap_url,
+    ews_url,
     incoming_security,
     smtp_security,
     trusted_certificate_pem,
@@ -285,7 +286,10 @@ fixture_row!(AccountRow {
     carddav_enabled,
     carddav_status,
     carddav_url,
-    carddav_username
+    carddav_username,
+    jmap_contacts,
+    jmap_contacts_enabled,
+    jmap_contacts_status
 });
 fixture_row!(CalendarConnectionRow {
     id,

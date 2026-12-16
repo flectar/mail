@@ -1003,7 +1003,6 @@ fn dispatch_through(
                         tokio::time::sleep(WITHDRAW_SETTLE).await;
                         drain_changes(&mut events);
                         withdraw(&core, host.as_deref(), Withdraw::Stale).await;
-                        refresh_previews(&core, host.as_deref(), &window).await;
                     }
                     Event::Closed => return,
                 },
@@ -1218,42 +1217,6 @@ async fn sleep(wait: Option<Duration>) {
     match wait {
         Some(wait) => tokio::time::sleep(wait).await,
         None => std::future::pending().await,
-    }
-}
-
-/// Raise delivered notifications again once their message body has produced
-/// the preview line. The host replaces the alert under the same id, and the
-/// update never sounds again.
-async fn refresh_previews(core: &Core, host: Option<&dyn NotificationHost>, window: &impl Window) {
-    let Some(host) = host else {
-        return;
-    };
-    let updates = match core.preview_updates().await {
-        Ok(updates) => updates,
-        Err(error) => {
-            tracing::warn!(%error, "notifications: could not read preview updates");
-            return;
-        }
-    };
-    if updates.is_empty() {
-        return;
-    }
-    let Some(words) = window.words(Vec::new()).await else {
-        return;
-    };
-    let mut alerts = Vec::with_capacity(updates.len());
-    for mail in &updates {
-        let mut alert = message_alert(mail, &words.fixed);
-        alert.sound = false;
-        alerts.push(alert);
-    }
-    let results = host.show(alerts).await;
-    for (mail, result) in updates.iter().zip(results) {
-        if result.is_ok()
-            && let Err(error) = core.mark_preview_delivered(mail.message_id).await
-        {
-            tracing::warn!(%error, "notifications: could not record preview update");
-        }
     }
 }
 

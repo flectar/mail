@@ -3,13 +3,17 @@
 use serde::Serialize;
 use tokio::sync::broadcast;
 
-use crate::models::SyncStatus;
-
-/// Opt-in receive diagnostics. Callers supply fixed stages/error codes only;
-/// addresses, server responses, credentials and message content stay out.
-pub(crate) fn sync_diagnostic(stage: &'static str, account_id: Option<i64>, outcome: &str) {
+/// Whether `FLECTAR_SYNC_DIAGNOSTICS=1` asks for [`sync_diagnostic`]'s lines.
+pub(crate) fn diagnostics_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !ENABLED.get_or_init(|| std::env::var("FLECTAR_SYNC_DIAGNOSTICS").as_deref() == Ok("1")) {
+    *ENABLED.get_or_init(|| std::env::var("FLECTAR_SYNC_DIAGNOSTICS").as_deref() == Ok("1"))
+}
+
+/// Opt-in receive diagnostics. Callers supply fixed stages/error codes only,
+/// or a slow statement's text without its values; addresses, server
+/// responses, credentials and message content stay out.
+pub(crate) fn sync_diagnostic(stage: &'static str, account_id: Option<i64>, outcome: &str) {
+    if !diagnostics_enabled() {
         return;
     }
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
@@ -27,7 +31,7 @@ pub(crate) fn sync_diagnostic(stage: &'static str, account_id: Option<i64>, outc
 pub struct SyncProgress {
     pub account_id: i64,
     pub folder: String,
-    pub phase: String, // folders|headers|bodies|history|idle
+    pub phase: String, // folders|headers|history
     pub done: u64,
     pub total: u64,
 }
@@ -57,7 +61,6 @@ pub struct TransferReport {
 #[derive(Debug, Clone)]
 pub enum CoreEvent {
     SyncProgress(SyncProgress),
-    SyncStatus(Box<SyncStatus>),
     MailNew {
         account_id: i64,
         thread_ids: Vec<i64>,

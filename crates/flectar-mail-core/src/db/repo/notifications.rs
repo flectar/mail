@@ -1,5 +1,5 @@
 use crate::error::{CoreError, Result};
-use crate::models::{Settings, now_ms, roles};
+use crate::models::{DownloadPolicy, Settings, now_ms, roles};
 use crate::sync::ingest::CHIME_RECENT_MS;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::collections::BTreeMap;
@@ -244,13 +244,25 @@ pub struct PreviewWait {
     pub body_state: String,
 }
 
+/// The part of an account's settings this query needs.
+#[derive(serde::Deserialize)]
+struct DownloadSetting {
+    #[serde(default)]
+    download: DownloadPolicy,
+}
+
 /// Pending notifications whose message has no snippet yet, so the body could
-/// still add the first line. Runs before [`list_due`]: the caller fetches the
-/// missing bodies, then postpones these rows by [`PREVIEW_WAIT_MS`].
+/// still add the first line. Only accounts that download message bodies ahead
+/// of time take part: a headers-only account fetches a body when it is opened,
+/// and the wait must not start that download earlier. Runs before [`list_due`]:
+/// the caller fetches the missing bodies, then postpones these rows by
+/// [`PREVIEW_WAIT_MS`].
 pub fn due_preview_waits(conn: &Connection, now: i64, limit: i64) -> Result<Vec<PreviewWait>> {
     let mut stmt = conn.prepare(
-        "SELECT o.id, o.account_id, o.notified_message_id, m.body_state
-         FROM notification_outbox o JOIN messages m ON m.id = o.notified_message_id
+        "SELECT o.id, o.account_id, o.notified_message_id, m.body_state, a.settings_json
+         FROM notification_outbox o
+         JOIN messages m ON m.id = o.notified_message_id
+         JOIN accounts a ON a.id = o.account_id
          WHERE o.state = 'pending'
            AND (o.not_before IS NULL OR o.not_before <= ?1)
            AND o.preview_waited = 0
@@ -260,15 +272,31 @@ pub fn due_preview_waits(conn: &Connection, now: i64, limit: i64) -> Result<Vec<
     )?;
     let rows = stmt
         .query_map(params![now, limit], |row| {
-            Ok(PreviewWait {
-                outbox_id: row.get(0)?,
-                account_id: row.get(1)?,
-                message_id: row.get(2)?,
-                body_state: row.get(3)?,
-            })
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+            ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(rows)
+    let mut waits = Vec::new();
+    for (outbox_id, account_id, message_id, body_state, settings_json) in rows {
+        let download = serde_json::from_str::<DownloadSetting>(&settings_json)
+            .map(|settings| settings.download)
+            .unwrap_or_default();
+        if download == DownloadPolicy::Headers {
+            continue;
+        }
+        waits.push(PreviewWait {
+            outbox_id,
+            account_id,
+            message_id,
+            body_state,
+        });
+    }
+    Ok(waits)
 }
 
 /// Mark that a notification gave its body a moment to arrive, and postpone it
@@ -280,50 +308,6 @@ pub fn mark_preview_waited(conn: &Connection, id: i64, not_before: i64) -> Resul
          WHERE id = ?1 AND state = 'pending'",
         params![id, not_before],
     )? > 0)
-}
-
-/// Delivered individual notifications whose message body has produced a
-/// snippet since they were shown. The host raises them again with the preview;
-/// [`mark_preview_delivered`] records that the update was sent.
-pub fn preview_updates(
-    conn: &Connection,
-    settings: &Settings,
-    limit: i64,
-) -> Result<Vec<NewMailNotification>> {
-    let mut stmt = conn.prepare(&format!(
-        "SELECT {COLUMNS} FROM notification_outbox o
-         WHERE o.state = 'delivered' AND o.in_summary = 0
-           AND o.preview_delivered = 0
-           AND EXISTS (SELECT 1 FROM messages m
-                       WHERE m.id = o.notified_message_id
-                         AND TRIM(COALESCE(m.snippet, '')) <> '')
-         ORDER BY o.created_at, o.id LIMIT ?1"
-    ))?;
-    let items = stmt
-        .query_map(params![limit], from_row)?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut updates = Vec::new();
-    for item in items {
-        let Some(thread_id) = item.thread_id else {
-            continue;
-        };
-        match notification(conn, settings, &item, thread_id) {
-            Ok(mail) if mail.preview.is_some() => updates.push(mail),
-            Ok(_) => {}
-            Err(CoreError::NotFound(_)) => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(updates)
-}
-
-/// The notification for this message was raised again with its preview.
-pub fn mark_preview_delivered(conn: &Connection, message_id: i64) -> Result<usize> {
-    Ok(conn.execute(
-        "UPDATE notification_outbox SET preview_delivered = 1
-         WHERE notified_message_id = ?1 AND state = 'delivered'",
-        params![message_id],
-    )?)
 }
 
 /// Claim a due row immediately before calling the native notification API.
@@ -882,7 +866,7 @@ mod tests {
     }
 
     #[test]
-    fn preview_waits_only_once_and_only_for_messages_without_snippet() {
+    fn preview_waits_only_once_and_only_for_bodies_that_download_ahead() {
         let c = testutil::conn();
         testutil::seed_account(&c);
         let (_, message_id) = testutil::seed_message(&c, "alice@test.dev", "Body", false);
@@ -899,14 +883,14 @@ mod tests {
         assert!(due_preview_waits(&c, 19, 10).unwrap().is_empty());
         assert!(due_preview_waits(&c, 20, 10).unwrap().is_empty());
 
-        // A body that already produced a snippet needs no wait.
-        let (_, cached) = testutil::seed_message(&c, "bob@test.dev", "Cached", false);
+        // Headers-only accounts fetch a body when it is opened: no wait.
+        let (_, headers_message) = testutil::seed_message(&c, "bob@test.dev", "Headers", false);
         c.execute(
-            "UPDATE messages SET body_state = 'cached', snippet = 'Hello' WHERE id = ?1",
-            params![cached],
+            "UPDATE accounts SET settings_json = '{\"download\":\"headers\"}' WHERE id = 1",
+            [],
         )
         .unwrap();
-        enqueue_at(&c, cached, false, 30).unwrap();
+        enqueue_at(&c, headers_message, false, 30).unwrap();
         assert!(due_preview_waits(&c, 30, 10).unwrap().is_empty());
     }
 

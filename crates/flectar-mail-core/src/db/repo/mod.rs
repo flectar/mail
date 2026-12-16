@@ -17,6 +17,7 @@ pub mod embeddings;
 pub mod event_reminders;
 pub mod folders;
 pub mod gmail;
+pub mod jmap_contacts;
 pub mod labels;
 pub mod list_orders;
 pub mod local;
@@ -43,11 +44,11 @@ use rusqlite::ToSql;
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSqlOutput, Type, ValueRef};
 use serde::de::DeserializeOwned;
 
-/// SQL that holds for an attachment row `$a` that counts as a file where no
-/// body is drawn: every part but an inline image with a Content-ID, which an
-/// HTML body shows through a `cid:` link. [`crate::mime::is_file_part`] is
-/// the same rule in Rust.
-macro_rules! is_a_file {
+/// SQL that holds for an attachment row `$a` whose part is a file of its
+/// own: every part but an inline image with a Content-ID, which an HTML body
+/// shows through a `cid:` link. [`crate::mime::is_file_part`] is the same
+/// rule in Rust.
+macro_rules! is_a_file_part {
     ($a:literal) => {
         concat!(
             "NOT (",
@@ -57,6 +58,22 @@ macro_rules! is_a_file {
             ".content_id, '') <> '' AND COALESCE(",
             $a,
             ".mime_type, '') LIKE 'image/%')"
+        )
+    };
+}
+pub(crate) use is_a_file_part;
+
+/// SQL that holds for an attachment row `$a` that counts as a file where no
+/// body is drawn: a file part ([`is_a_file_part!`]) but an attachment whose
+/// files show in its place, as a winmail.dat's do once it's read (#257).
+macro_rules! is_a_file {
+    ($a:literal) => {
+        concat!(
+            "(",
+            $crate::db::repo::is_a_file_part!($a),
+            " AND COALESCE(",
+            $a,
+            ".unpacked, 0) = 0)"
         )
     };
 }

@@ -1089,7 +1089,17 @@ async fn append_sent_action(
         .ok_or_else(|| CoreError::NotFound("outgoing Message-ID".into()))?;
     let sent_uid = match existing_uid {
         Some(uid) => Some(uid),
-        None => find_sent_uid(session, rfc_message_id).await?,
+        None => match find_sent_uid(session, rfc_message_id).await {
+            Ok(uid) => uid,
+            // A server that won't search its Sent folder can't show a copy is
+            // there: a first APPEND goes ahead, and one interrupted before
+            // stays held back below.
+            Err(CoreError::ImapRefused(reply)) => {
+                tracing::warn!(account_id = config.id, "Sent copy search refused: {reply}");
+                None
+            }
+            Err(error) => return Err(error),
+        },
     };
     if let Some(uid) = sent_uid {
         return finish_sent_filing(ctx, action, sent.id, selected.uid_validity, Some(uid)).await;
@@ -1158,15 +1168,25 @@ async fn find_sent_uid(session: &mut Session, message_id: &str) -> Result<Option
 
 /// The copies of a submission in the selected mailbox, by its Message-ID or
 /// by the submission id that stays when a provider replaces the Message-ID.
+/// A copy either search finds is one. A search the server turned down may
+/// have missed one, so with none found, that refusal is the answer.
 async fn sent_uids(session: &mut Session, message_id: &str) -> Result<Vec<u32>> {
     let bare = message_id.trim_matches(['<', '>']);
     if bare.is_empty() {
         return Err(CoreError::NotFound("outgoing Message-ID".into()));
     }
-    let mut candidates =
-        imap::uid_search_header(session, "Message-ID", &format!("<{bare}>")).await?;
-    candidates
-        .extend(imap::uid_search_header(session, crate::mime::SUBMISSION_ID_HEADER, bare).await?);
+    let mut candidates = Vec::new();
+    let mut refused = None;
+    for (header, value) in [
+        ("Message-ID", format!("<{bare}>")),
+        (crate::mime::SUBMISSION_ID_HEADER, bare.to_owned()),
+    ] {
+        match imap::uid_search_header(session, header, &value).await {
+            Ok(uids) => candidates.extend(uids),
+            Err(CoreError::ImapRefused(reply)) => refused = Some(reply),
+            Err(error) => return Err(error),
+        }
+    }
     candidates.sort_unstable();
     candidates.dedup();
     let mut found = Vec::new();
@@ -1187,7 +1207,10 @@ async fn sent_uids(session: &mut Session, message_id: &str) -> Result<Vec<u32>> 
             }
         }
     }
-    Ok(found)
+    match refused {
+        Some(reply) if found.is_empty() => Err(CoreError::ImapRefused(reply)),
+        _ => Ok(found),
+    }
 }
 
 /// Whether the account's mail server shows a message went out, or `None`
@@ -1211,8 +1234,18 @@ async fn went_out(ctx: &SyncCtx, config: &AccountConfig, message_id: &str) -> Re
     imap::select(&mut session, &sent.path).await?;
     let copies = sent_uids(&mut session, message_id).await;
     let _ = session.logout().await;
+    let copies = match copies {
+        Ok(copies) => copies,
+        // A server that won't search its Sent folder can't show whether it
+        // went out.
+        Err(CoreError::ImapRefused(reply)) => {
+            tracing::warn!(account_id, "Sent search refused: {reply}");
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    };
     let files_sent_mail = !config.appends_sent_copies();
-    Ok(match copies?.is_empty() {
+    Ok(match copies.is_empty() {
         false => Some(true),
         true if files_sent_mail => Some(false),
         true => None,
@@ -1528,9 +1561,14 @@ async fn send_action(
     // Message-ID and lets Sent filing run independently after delivery without
     // retaining composer attachments or rebuilding encrypted content.
     let msg_id_bare = msg_id.trim_matches(['<', '>']).to_string();
-    let mail_dir = ctx.paths.mail_dir(config.id);
-    let raw_path = mail_dir.join(format!("{draft_id}.outgoing.eml"));
-    crate::file_io::write_atomic(&raw_path, &raw, "outgoing MIME snapshot").await?;
+    let raw_path = crate::mail_files::write(
+        &ctx.paths,
+        config.id,
+        &format!("{draft_id}.outgoing.eml"),
+        &raw,
+        "outgoing MIME snapshot",
+    )
+    .await?;
     let raw_path_string = raw_path.to_string_lossy().into_owned();
     let stable_id = msg_id_bare.clone();
     let snapshot_path = raw_path_string.clone();
@@ -1703,6 +1741,23 @@ async fn send_action(
     // so the Sent-folder sync dedupes against this row instead of duplicating.
     let sent_at = now_ms();
     let send_action_id = action.id;
+    let sent_attachments = match crate::mime::attachments_of(&raw) {
+        Ok(attachments) => attachments,
+        Err(error) => {
+            tracing::warn!(
+                account_id,
+                draft_id,
+                %error,
+                "smtp send: could not parse sent MIME attachments"
+            );
+            Vec::new()
+        }
+    };
+    // The rule the list paperclip follows everywhere else (store_body, the
+    // BODYSTRUCTURE plan), so the server's copy can't light it differently.
+    let has_attachments = sent_attachments
+        .iter()
+        .any(crate::mime::ParsedAttachment::is_file);
     let (thread_id, staged_paths) = ctx
         .db
         .write(move |conn| {
@@ -1718,23 +1773,38 @@ async fn send_action(
                 // Mail kept on this device is never sent.
                 MailProtocol::Local => false,
                 // These submit through their own APIs, which file sent mail.
-                MailProtocol::Gmail | MailProtocol::Jmap => false,
+                MailProtocol::Gmail | MailProtocol::Jmap | MailProtocol::Exchange => false,
             };
 
             tx.execute(
                 "UPDATE messages SET is_draft = 0, is_outgoing = 1, is_read = 1,
                         message_id = ?2, raw_path = ?3,
                         folder_id = COALESCE(?4, folder_id),
-                        uid = CASE WHEN folder_id = ?4 THEN uid ELSE NULL END, date = ?5
+                        uid = CASE WHEN folder_id = ?4 THEN uid ELSE NULL END,
+                        date = ?5, has_attachments = ?6
                  WHERE id = ?1",
                 rusqlite::params![
                     draft_id,
                     msg_id_bare,
                     raw_path_string,
                     sent_folder_id,
-                    sent_at
+                    sent_at,
+                    has_attachments as i64
                 ],
             )?;
+            let attachments: Vec<_> = sent_attachments
+                .iter()
+                .map(|attachment| repo::messages::NewAttachment {
+                    message_id: draft_id,
+                    part_id: Some(&attachment.part_id),
+                    filename: attachment.filename.as_deref(),
+                    mime_type: attachment.mime_type.as_deref(),
+                    size: Some(attachment.size),
+                    content_id: attachment.content_id.as_deref(),
+                    is_inline: attachment.is_inline,
+                })
+                .collect();
+            repo::messages::replace_attachments(&tx, draft_id, &attachments)?;
             tx.execute(
                 "DELETE FROM drafts_meta WHERE message_id = ?1",
                 rusqlite::params![draft_id],

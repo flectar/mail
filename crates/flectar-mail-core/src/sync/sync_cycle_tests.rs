@@ -20,6 +20,39 @@ async fn read_line<S: tokio::io::AsyncRead + Unpin>(stream: &mut BufReader<S>) -
     line
 }
 
+/// The client's next command with its literals read in. A line that ends in
+/// `{N}` gets the go-ahead before its N bytes come; one that ends in `{N+}`
+/// doesn't (RFC 7888).
+async fn read_command<S>(stream: &mut BufReader<S>) -> String
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    use tokio::io::AsyncReadExt;
+    let mut command = read_line(stream).await;
+    loop {
+        let Some((_, size)) = command
+            .strip_suffix("}\r\n")
+            .and_then(|line| line.rsplit_once('{'))
+        else {
+            return command;
+        };
+        let (size, waits) = match size.strip_suffix('+') {
+            Some(size) => (size, false),
+            None => (size, true),
+        };
+        let Ok(size) = size.parse::<usize>() else {
+            return command;
+        };
+        if waits {
+            stream.write_all(b"+ go ahead\r\n").await.unwrap();
+        }
+        let mut literal = vec![0; size];
+        stream.read_exact(&mut literal).await.unwrap();
+        command.push_str(std::str::from_utf8(&literal).unwrap());
+        command.push_str(&read_line(stream).await);
+    }
+}
+
 fn tls_acceptor() -> tokio_rustls::TlsAcceptor {
     let config = rustls::ServerConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
@@ -216,6 +249,7 @@ async fn courier_cycle_applies_move_and_downloads_sparse_new_uid_without_uidnext
                     username: "reader@example.test",
                     jmap_url: "",
                     jmap_account_id: None,
+                    ews_url: "",
                     incoming_host: "127.0.0.1",
                     incoming_port: port,
                     smtp_host: "127.0.0.1",
@@ -548,6 +582,7 @@ async fn deleted_mail_context(port: u16) -> (tempfile::TempDir, SyncCtx, Account
                     username: "reader@example.test",
                     jmap_url: "",
                     jmap_account_id: None,
+                    ews_url: "",
                     incoming_host: "127.0.0.1",
                     incoming_port: port,
                     smtp_host: "127.0.0.1",
@@ -597,6 +632,120 @@ fn deletion_header(uid: u32, deleted: bool) -> FetchedHeader {
         has_attachments: false,
         mime_plan: None,
     }
+}
+
+#[tokio::test]
+async fn server_copy_of_a_sent_message_lights_its_paperclip() {
+    let (_dir, ctx, config, _) = deleted_mail_context(1).await;
+    let account_id = config.id;
+    // A message sent from here, stored before the server's copy arrives and
+    // without the paperclip.
+    let (sent, thread_id, message_id) = ctx
+        .db
+        .write(move |conn| {
+            let id = repo::folders::upsert(conn, account_id, "Sent", Some("/"), Some(roles::SENT))?;
+            let thread_id = repo::threads::create(conn, account_id, None, "report")?;
+            let message_id = repo::messages::insert(
+                conn,
+                &NewMessage {
+                    account_id,
+                    folder_id: id,
+                    uid: None,
+                    message_id: Some("sent-report@example.test".into()),
+                    gm_msgid: None,
+                    gm_thrid: None,
+                    subject: "Report".into(),
+                    from: Some(Address {
+                        name: None,
+                        email: "reader@example.test".into(),
+                    }),
+                    to: vec![Address {
+                        name: None,
+                        email: "colleague@example.test".into(),
+                    }],
+                    cc: Vec::new(),
+                    bcc: Vec::new(),
+                    date: 1,
+                    internal_date: None,
+                    is_read: true,
+                    is_starred: false,
+                    is_draft: false,
+                    is_outgoing: true,
+                    is_automated: false,
+                    has_attachments: false,
+                    size: None,
+                    snippet: String::new(),
+                    references: Vec::new(),
+                    list_unsubscribe: None,
+                    list_unsubscribe_post: None,
+                    list_id: None,
+                    sender_addr: None,
+                    sender_verification: SenderVerification::None,
+                    receipt_to: Vec::new(),
+                    receipt_confirm: false,
+                    receipt_handled: false,
+                    importance: Default::default(),
+                },
+                thread_id,
+            )?;
+            repo::threads::recompute(conn, thread_id)?;
+            Ok((
+                repo::folders::get(conn, id)?.unwrap(),
+                thread_id,
+                message_id,
+            ))
+        })
+        .await
+        .unwrap();
+    let plan = crate::mime::MimePlan {
+        attachments: vec![crate::mime::PlannedAttachment {
+            section: "2".into(),
+            filename: Some("report.pdf".into()),
+            mime_type: "application/pdf".into(),
+            size: 1024,
+            content_id: None,
+            is_inline: false,
+            transfer_encoding: "base64".into(),
+            message: None,
+            whole_body: false,
+        }],
+        ..Default::default()
+    };
+    let header = FetchedHeader {
+        uid: 7,
+        flags: imap::FetchedFlags { seen: true, ..Default::default() },
+        internal_date_ms: Some(now_ms()),
+        size: None,
+        header_bytes: b"Message-ID: <sent-report@example.test>\r\nFrom: reader@example.test\r\nTo: colleague@example.test\r\nSubject: Report\r\n\r\n".to_vec(),
+        has_attachments: true,
+        mime_plan: Some(plan),
+    };
+    let (updated, fresh) =
+        store_headers(&ctx, &config, &sent, vec![header], None, NewHeaders::Insert)
+            .await
+            .unwrap();
+    // The list refreshes the thread, and nothing notifies for mail sent here.
+    assert_eq!(updated, vec![thread_id]);
+    assert!(fresh.is_empty());
+    ctx.db
+        .read(move |conn| {
+            let (has_attachments, uid): (bool, Option<i64>) = conn.query_row(
+                "SELECT has_attachments, uid FROM messages WHERE id = ?1",
+                [message_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            assert!(has_attachments);
+            assert_eq!(uid, Some(7));
+            let attachment_count: i64 = conn.query_row(
+                "SELECT attachment_count FROM threads WHERE id = ?1",
+                [thread_id],
+                |row| row.get(0),
+            )?;
+            assert_eq!(attachment_count, 1);
+            Ok(())
+        })
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -1210,6 +1359,154 @@ async fn reload_removes_deleted_messages_even_outside_flag_window() {
     server.await.unwrap();
 }
 
+/// A server that turns every search down, as one whose search index broke
+/// does, and opens INBOX with three messages up to UID 44.
+async fn refusing_search_server() -> (u16, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut stream = BufReader::new(tls_acceptor().accept(tcp).await.unwrap());
+        stream.write_all(b"* OK fixture ready\r\n").await.unwrap();
+        loop {
+            let command = read_line(&mut stream).await;
+            let fields: Vec<_> = command.split_whitespace().collect();
+            let tag = fields[0];
+            let response = match fields[1] {
+                "LOGIN" => format!("{tag} OK logged in\r\n"),
+                "CAPABILITY" => format!("* CAPABILITY IMAP4rev1\r\n{tag} OK capability\r\n"),
+                "SELECT" => format!(
+                    "* 3 EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\n* OK [UIDNEXT 45] next\r\n{tag} OK selected\r\n"
+                ),
+                "UID" if fields[2] == "SEARCH" => {
+                    format!("{tag} NO [SERVERBUG] Internal error occurred\r\n")
+                }
+                "LOGOUT" => {
+                    stream
+                        .write_all(format!("* BYE closing\r\n{tag} OK logout\r\n").as_bytes())
+                        .await
+                        .unwrap();
+                    break;
+                }
+                other => panic!("unexpected command {other}: {command}"),
+            };
+            stream.write_all(response.as_bytes()).await.unwrap();
+        }
+    });
+    (port, server)
+}
+
+/// A search the server turns down says nothing of what the folder holds, so
+/// the mail kept here stays, and every search the sync runs reports the
+/// refusal (#939).
+#[tokio::test]
+async fn a_refused_search_removes_no_mail() {
+    let (port, server) = refusing_search_server().await;
+    let (_dir, ctx, config, folder) = deleted_mail_context(port).await;
+    store_headers(
+        &ctx,
+        &config,
+        &folder,
+        vec![
+            deletion_header(42, false),
+            deletion_header(43, false),
+            deletion_header(44, false),
+        ],
+        None,
+        NewHeaders::Insert,
+    )
+    .await
+    .unwrap();
+    let mut session = connect(&ctx, &config).await.unwrap();
+    imap::select(&mut session, "INBOX").await.unwrap();
+
+    let reconciled = reconcile_mailbox(&ctx, &config, &mut session, &folder).await;
+    let folder_id = folder.id;
+    let kept = ctx
+        .db
+        .read(move |conn| repo::messages::uids_in_folder(conn, folder_id))
+        .await
+        .unwrap();
+    assert_eq!(kept.len(), 3, "a refused search must not remove mail");
+    assert!(
+        matches!(reconciled, Err(CoreError::ImapRefused(_))),
+        "{reconciled:?}"
+    );
+    let since = chrono::NaiveDate::from_ymd_opt(2026, 10, 1).unwrap();
+    for result in [
+        imap::uid_search_all(&mut session).await,
+        imap::uid_search_undeleted(&mut session).await,
+        imap::uid_search_after(&mut session, 42).await,
+        imap::uid_search_since(&mut session, since).await,
+        imap::uid_search_header(&mut session, "Message-ID", "<deletion-42@example.test>").await,
+    ] {
+        assert!(
+            matches!(result, Err(CoreError::ImapRefused(_))),
+            "{result:?}"
+        );
+    }
+    imap::logout(session).await;
+    server.await.unwrap();
+}
+
+/// New mail the server won't search for isn't passed over: the UIDs past
+/// the last one seen wait for a search that answers. Taking the refusal for
+/// "nothing new" skipped them for good (#939).
+#[tokio::test]
+async fn a_refused_search_for_new_mail_skips_none() {
+    let (port, server) = refusing_search_server().await;
+    let (_dir, ctx, config, folder) = deleted_mail_context(port).await;
+    store_headers(
+        &ctx,
+        &config,
+        &folder,
+        vec![deletion_header(41, false), deletion_header(42, false)],
+        None,
+        NewHeaders::Insert,
+    )
+    .await
+    .unwrap();
+    let folder_id = folder.id;
+    let folder = ctx
+        .db
+        .write(move |conn| {
+            repo::folders::set_last_seen_uid(conn, folder_id, 42)?;
+            Ok(repo::folders::get(conn, folder_id)?.unwrap())
+        })
+        .await
+        .unwrap();
+    let mut session = connect(&ctx, &config).await.unwrap();
+    let (hist_tx, _hist_rx) = mpsc::channel(1);
+
+    let synced = sync_folder(
+        &ctx,
+        &config,
+        &mut session,
+        &folder,
+        FolderCheck {
+            flags: false,
+            removals: false,
+            reported: None,
+            known: None,
+        },
+        &hist_tx,
+        &mut None,
+    )
+    .await;
+    let last_seen = ctx
+        .db
+        .read(move |conn| Ok(repo::folders::get(conn, folder_id)?.unwrap().last_seen_uid))
+        .await
+        .unwrap();
+    assert_eq!(last_seen, 42, "UIDs no search returned must stay unseen");
+    assert!(
+        matches!(synced, Err(CoreError::ImapRefused(_))),
+        "{synced:?}"
+    );
+    imap::logout(session).await;
+    server.await.unwrap();
+}
+
 /// A message of the account that waits to be matched with its copy on the
 /// server, as a server change or a recreated mailbox leaves it.
 fn seed_waiting(
@@ -1746,7 +2043,7 @@ fn serve(
         let mut stream = BufReader::new(tls_acceptor().accept(tcp).await.unwrap());
         stream.write_all(b"* OK fixture ready\r\n").await.unwrap();
         loop {
-            let command = read_line(&mut stream).await;
+            let command = read_command(&mut stream).await;
             if command.is_empty() {
                 break;
             }
@@ -2178,6 +2475,134 @@ async fn history_backfill_goes_on_past_a_refused_folder() {
         .filter(|command| command.contains(" LOGIN "))
         .count();
     assert_eq!(sign_ins, 1, "{commands:?}");
+}
+
+/// Text outside ASCII goes to the server as a literal, as quoted strings
+/// hold ASCII only (RFC 3501 section 4.3, #768). A server without LITERAL+
+/// asks for each literal, and one with it takes them without asking. Only a
+/// search with a literal asks the server what it takes.
+#[tokio::test]
+async fn a_server_search_sends_text_outside_ascii_as_literals() {
+    for (offered, sent) in [
+        (
+            "IMAP4rev1 IDLE",
+            "UID SEARCH CHARSET UTF-8 (TEXT {6}\r\n仕事 FROM \"ana\")\r\n",
+        ),
+        (
+            "IMAP4rev1 IDLE LITERAL+",
+            "UID SEARCH CHARSET UTF-8 (TEXT {6+}\r\n仕事 FROM \"ana\")\r\n",
+        ),
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let commands = Arc::new(Mutex::new(Vec::<String>::new()));
+        let server = serve(listener, commands.clone(), move |command, fields| {
+            let tag = fields[0];
+            match fields[1] {
+                "LOGIN" => format!("{tag} OK logged in\r\n"),
+                "CAPABILITY" => format!("* CAPABILITY {offered}\r\n{tag} OK capability\r\n"),
+                "SELECT" => format!(
+                    "* 1 EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\n{tag} OK [READ-WRITE] selected\r\n"
+                ),
+                "UID" if fields[2] == "SEARCH" => format!("* SEARCH\r\n{tag} OK searched\r\n"),
+                other => panic!("unexpected command {other}: {command:?}"),
+            }
+        });
+        let (_dir, ctx, config, _) = deleted_mail_context(port).await;
+        let mut session = connect(&ctx, &config).await.unwrap();
+        let asked = |commands: &[String]| {
+            commands
+                .iter()
+                .filter(|command| command.split_whitespace().nth(1) == Some("CAPABILITY"))
+                .count()
+        };
+        let before = asked(&commands.lock().unwrap());
+        for query in ["仕事 from:ana", "invoice"] {
+            let tree = crate::search::parse(query).tree.unwrap();
+            let hits = search_server(
+                &ctx,
+                &config,
+                &mut session,
+                &tree,
+                &ServerSearchCursor::default(),
+                3,
+            )
+            .await
+            .unwrap();
+            assert!(hits.message_ids.is_empty());
+        }
+        imap::logout(session).await;
+        server.await.unwrap();
+
+        let commands = commands.lock().unwrap().clone();
+        let searches = commands
+            .iter()
+            .filter_map(|command| command.split_once(' '))
+            .filter(|(_, command)| command.starts_with("UID SEARCH"))
+            .map(|(_, command)| command)
+            .collect::<Vec<_>>();
+        assert_eq!(searches, [sent, "UID SEARCH TEXT \"invoice\"\r\n"]);
+        assert_eq!(asked(&commands), before + 1, "{commands:?}");
+    }
+}
+
+/// A server that can't search in UTF-8 says so with BADCHARSET (RFC 3501
+/// section 6.4.4). The account's search stops there with the server's
+/// reply. Searching again without the charset, or for the text cut down to
+/// ASCII, would find mail the query doesn't match.
+#[tokio::test]
+async fn a_server_search_stops_where_the_server_cant_search_in_utf8() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let commands = Arc::new(Mutex::new(Vec::<String>::new()));
+    let server = serve(listener, commands.clone(), move |command, fields| {
+        let tag = fields[0];
+        match fields[1] {
+            "LOGIN" => format!("{tag} OK logged in\r\n"),
+            "CAPABILITY" => format!("* CAPABILITY IMAP4rev1 LITERAL+\r\n{tag} OK capability\r\n"),
+            "SELECT" => format!(
+                "* 1 EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\n{tag} OK [READ-WRITE] selected\r\n"
+            ),
+            "UID" if fields[2] == "SEARCH" => {
+                format!("{tag} NO [BADCHARSET (US-ASCII)] Unknown charset\r\n")
+            }
+            other => panic!("unexpected command {other}: {command:?}"),
+        }
+    });
+    let (_dir, ctx, config, _) = deleted_mail_context(port).await;
+    let account_id = config.id;
+    ctx.db
+        .write(move |conn| {
+            repo::folders::upsert(conn, account_id, "Archive", Some("/"), Some(roles::ARCHIVE))?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let mut session = connect(&ctx, &config).await.unwrap();
+    let tree = crate::search::parse("仕事").tree.unwrap();
+    let error = search_server(
+        &ctx,
+        &config,
+        &mut session,
+        &tree,
+        &ServerSearchCursor::default(),
+        3,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(&error, CoreError::ImapRefused(reply) if reply.contains("[BADCHARSET]")),
+        "{error:?}"
+    );
+    imap::logout(session).await;
+    server.await.unwrap();
+
+    let commands = commands.lock().unwrap().clone();
+    let searches = commands
+        .iter()
+        .filter(|command| command.split_whitespace().nth(2) == Some("SEARCH"))
+        .count();
+    assert_eq!(searches, 1, "{commands:?}");
 }
 
 /// A server search brings a page of mail not kept here at a time, newest

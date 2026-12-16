@@ -45,6 +45,8 @@ pub struct NewMessage {
     pub has_attachments: bool,
     pub size: Option<i64>,
     pub snippet: String,
+    /// The Message-IDs the message refers to, in the order a reply passes
+    /// them on (see `ParsedHeaders::reference_chain`).
     pub references: Vec<String>,
     pub list_unsubscribe: Option<String>,
     pub list_unsubscribe_post: Option<String>,
@@ -210,24 +212,35 @@ pub fn draft_reply_headers(
         .optional()?
         .unwrap_or_default();
     if let Some(parent_id) = parent_id {
-        let mut stmt =
-            conn.prepare("SELECT ref_message_id FROM message_refs WHERE message_id = ?1")?;
-        let mut references = stmt
-            .query_map(params![parent_id], |row| row.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut in_reply_to = None;
-        if let Some(parent) = get_row(conn, parent_id)?
-            && let Some(message_id) = parent.message_id
-        {
-            references.push(message_id.clone());
-            in_reply_to = Some(message_id);
-        }
-        return Ok((references, in_reply_to));
+        return reply_headers(conn, parent_id);
     }
     Ok(match header.filter(|header| !header.is_empty()) {
         Some(header) => (vec![header.clone()], Some(header)),
         None => (Vec::new(), None),
     })
+}
+
+/// The References and In-Reply-To of a reply to stored message `parent_id`:
+/// what the parent references, in its order, then its Message-ID (RFC 5322
+/// section 3.6.4). Mail stored before that order was kept lists its
+/// references by their text.
+pub fn reply_headers(conn: &Connection, parent_id: i64) -> Result<(Vec<String>, Option<String>)> {
+    let mut stmt = conn.prepare(
+        "SELECT ref_message_id FROM message_refs WHERE message_id = ?1
+         ORDER BY position, ref_message_id",
+    )?;
+    let mut references = stmt
+        .query_map(params![parent_id], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut in_reply_to = None;
+    if let Some(parent) = get_row(conn, parent_id)?
+        && let Some(message_id) = parent.message_id
+    {
+        references.retain(|reference| *reference != message_id);
+        references.push(message_id.clone());
+        in_reply_to = Some(message_id);
+    }
+    Ok((references, in_reply_to))
 }
 
 /// Find an existing message row for this account by RFC Message-ID (used to
@@ -645,13 +658,21 @@ pub fn insert(conn: &Connection, m: &NewMessage, thread_id: i64) -> Result<i64> 
         ],
     )?;
     let id = conn.last_insert_rowid();
-    for r in &m.references {
-        conn.execute(
-            "INSERT OR IGNORE INTO message_refs (message_id, ref_message_id) VALUES (?1, ?2)",
-            params![id, r],
-        )?;
-    }
+    insert_references(conn, id, &m.references)?;
     Ok(id)
+}
+
+/// Store the Message-IDs message `id` refers to, in the order a reply
+/// passes them on.
+pub fn insert_references(conn: &Connection, id: i64, references: &[String]) -> Result<()> {
+    let mut statement = conn.prepare_cached(
+        "INSERT OR IGNORE INTO message_refs (message_id, ref_message_id, position)
+         VALUES (?1, ?2, ?3)",
+    )?;
+    for (position, reference) in references.iter().enumerate() {
+        statement.execute(params![id, reference, position as i64])?;
+    }
+    Ok(())
 }
 
 /// Record that the message's read receipt was sent or declined. Returns
@@ -967,19 +988,31 @@ pub fn content_progress_since(
     .map_err(Into::into)
 }
 
-/// Compatibility tuple used by the existing body worker.
-pub fn body_progress(conn: &Connection, account_id: i64) -> Result<(u64, u64)> {
-    let progress = content_progress(conn, account_id)?;
-    Ok((progress.done, progress.total))
-}
-
-pub fn body_progress_since(
+/// Whether mail of `account_id` since `cutoff_ms` waits for its text to be
+/// downloaded in the background: mail [`content_progress_since`] counts as
+/// unfinished, short of what is being fetched right now. It is asked after
+/// every sync cycle, so it reads the index of waiting mail one folder of the
+/// account after another, in the order written, and costs the same whatever
+/// the account holds and whatever waits in another one.
+pub fn text_waits_since(
     conn: &Connection,
     account_id: i64,
     cutoff_ms: Option<i64>,
-) -> Result<(u64, u64)> {
-    let progress = content_progress_since(conn, account_id, cutoff_ms)?;
-    Ok((progress.done, progress.total))
+) -> Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (
+           SELECT 1 FROM accounts a
+           CROSS JOIN folders f ON f.account_id = a.id
+           CROSS JOIN messages m INDEXED BY idx_messages_pending_body_page
+             ON m.folder_id = f.id
+           WHERE a.id = ?1 AND a.provider <> 'gmail'
+             AND COALESCE(f.role, '') <> 'all'
+             AND m.uid IS NOT NULL AND m.body_state = 'none'
+             AND (?2 IS NULL OR COALESCE(m.internal_date, m.date) >= ?2))",
+        params![account_id, cutoff_ms],
+        |row| row.get(0),
+    )
+    .map_err(Into::into)
 }
 
 pub fn set_body_state(conn: &Connection, id: i64, state: &str) -> Result<()> {
@@ -1058,6 +1091,83 @@ pub fn set_has_attachments_from_rows(conn: &Connection, message_id: i64) -> Resu
         "UPDATE messages SET has_attachments = ?2 WHERE id = ?1 AND has_attachments IS NOT ?2",
         params![message_id, carries],
     )? > 0)
+}
+
+/// A file inside a winmail.dat (#257).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileInside {
+    pub name: Option<String>,
+    pub mime_type: String,
+    pub content_id: Option<String>,
+    pub size: i64,
+}
+
+/// Records, once, what winmail.dat `container_id` holds (#257): `files`,
+/// which then list in its place, each by its place among them, or None when
+/// it couldn't be read or holds none, so it lists as itself. Gives the
+/// thread of its message when this changed what lists.
+pub fn set_files_inside(
+    conn: &mut Connection,
+    container_id: i64,
+    files: Option<&[FileInside]>,
+) -> Result<Option<i64>> {
+    let files = files.filter(|files| !files.is_empty());
+    let tx = conn.transaction()?;
+    if tx.execute(
+        "UPDATE attachments SET unpacked = ?2
+         WHERE id = ?1 AND unpacked IS NULL AND parent_id IS NULL",
+        params![container_id, files.is_some()],
+    )? == 0
+    {
+        return Ok(None);
+    }
+    let message_id: i64 = tx.query_row(
+        "SELECT message_id FROM attachments WHERE id = ?1",
+        [container_id],
+        |row| row.get(0),
+    )?;
+    if let Some(files) = files {
+        let mut insert = tx.prepare_cached(
+            "INSERT INTO attachments (
+               message_id, parent_id, part_id, filename, mime_type, size, content_id, is_inline
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0)",
+        )?;
+        for (index, file) in files.iter().enumerate() {
+            insert.execute(params![
+                message_id,
+                container_id,
+                index.to_string(),
+                file.name,
+                file.mime_type,
+                file.size,
+                file.content_id,
+            ])?;
+        }
+    }
+    set_has_attachments_from_rows(&tx, message_id)?;
+    let thread_id = get_row(&tx, message_id)?.and_then(|row| row.thread_id);
+    if let Some(thread_id) = thread_id {
+        super::threads::recompute(&tx, thread_id)?;
+    }
+    tx.commit()?;
+    Ok(thread_id)
+}
+
+/// What attachment `id` lists as: the files inside it once it's read and
+/// holds some (#257), else itself.
+pub fn listed_as(conn: &Connection, id: i64) -> Result<Vec<AttachmentMeta>> {
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT {ATTACHMENT_META_COLUMNS} FROM attachments a
+         WHERE a.parent_id = ?1
+           AND EXISTS (SELECT 1 FROM attachments p WHERE p.id = ?1 AND p.unpacked = 1)
+         UNION ALL
+         SELECT {ATTACHMENT_META_COLUMNS} FROM attachments a
+         WHERE a.id = ?1 AND {LISTED_ATTACHMENTS}
+         ORDER BY 1"
+    ))?;
+    Ok(stmt
+        .query_map([id], |row| attachment_meta_from_row(row, 0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
 pub fn store_body(
@@ -1180,43 +1290,44 @@ pub fn foreground_busy(conn: &Connection) -> Result<bool> {
     )?)
 }
 
+/// The newest message of each conversation in `?1`, a JSON array of ids,
+/// when it is received mail from `?2` on, its body is unread, no code was
+/// found in its subject and preview, and no retry of its body waits past
+/// `?3`. Each conversation's newest message is looked up first, by its key.
+/// The rest then reads those messages or the mail since `?2`, whichever the
+/// planner picks, and never a table once for each row of another.
+const PENDING_CODE_BODIES_SQL: &str = "
+    SELECT m.id, m.account_id, m.subject, m.snippet
+    FROM messages m
+    LEFT JOIN sync_failures sf ON sf.stage = 'content' AND sf.message_id = m.id
+    WHERE m.id IN (
+            SELECT (SELECT id FROM messages
+                    WHERE thread_id = c.value ORDER BY date DESC LIMIT 1)
+            FROM json_each(?1) c)
+      AND m.body_state = 'none' AND m.verification_code IS NULL
+      AND m.is_outgoing = 0 AND m.is_draft = 0 AND m.date >= ?2
+      AND (sf.id IS NULL OR sf.next_retry_at IS NULL OR sf.next_retry_at <= ?3)
+    ORDER BY m.date DESC";
+
 /// The newest message of each of `thread_ids` when it is received mail from
 /// `since` on, its body is unread, no code was found in its subject and
 /// preview, and reading its body has not failed recently:
-/// (message, account, subject, snippet).
+/// (message, account, subject, snippet), newest first.
 pub fn pending_code_bodies(
     conn: &Connection,
     thread_ids: &[i64],
     since: i64,
 ) -> Result<Vec<(i64, i64, String, String)>> {
-    let mut found: Vec<(i64, i64, String, String)> = Vec::new();
-    // Plain `prepare`: the placeholder count varies per call.
-    for chunk in thread_ids.chunks(500) {
-        let placeholders = vec!["?"; chunk.len()].join(",");
-        let mut stmt = conn.prepare(&format!(
-            "SELECT m.id, m.account_id, m.subject, m.snippet
-             FROM threads t
-             JOIN messages m ON m.id = (
-               SELECT id FROM messages WHERE thread_id = t.id ORDER BY date DESC LIMIT 1)
-             LEFT JOIN sync_failures sf ON sf.stage = 'content' AND sf.message_id = m.id
-             WHERE t.id IN ({placeholders})
-               AND m.body_state = 'none' AND m.verification_code IS NULL
-               AND m.is_outgoing = 0 AND m.is_draft = 0 AND m.date >= ?
-               AND (sf.id IS NULL OR sf.next_retry_at IS NULL OR sf.next_retry_at <= ?)
-             ORDER BY m.date DESC"
-        ))?;
-        let values = chunk
-            .iter()
-            .copied()
-            .chain([since, now_ms()])
-            .collect::<Vec<_>>();
-        found.extend(
-            stmt.query_map(rusqlite::params_from_iter(values), |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?,
-        );
+    if thread_ids.is_empty() {
+        return Ok(Vec::new());
     }
+    let ids = serde_json::to_string(thread_ids)?;
+    let mut stmt = conn.prepare_cached(PENDING_CODE_BODIES_SQL)?;
+    let found = stmt
+        .query_map(params![ids, since, now_ms()], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(found)
 }
 
@@ -1445,7 +1556,7 @@ pub fn replace_attachments(
         let mut stmt = conn.prepare(
             "SELECT id, part_id, filename, mime_type, size, content_id,
                     file_path IS NOT NULL, imap_section IS NOT NULL
-             FROM attachments WHERE message_id = ?1 ORDER BY id",
+             FROM attachments WHERE message_id = ?1 AND parent_id IS NULL ORDER BY id",
         )?;
         let rows = stmt.query_map(params![message_id], |row| {
             Ok(Existing {
@@ -1601,7 +1712,7 @@ pub fn upsert_planned_attachments(
                 .query_row(
                     "SELECT id FROM attachments
                      WHERE message_id = ?1 AND imap_section IS NULL
-                       AND content_id = ?2
+                       AND parent_id IS NULL AND content_id = ?2
                      ORDER BY (file_path IS NOT NULL) DESC, id
                      LIMIT 1",
                     params![message_id, attachment.content_id],
@@ -1616,7 +1727,7 @@ pub fn upsert_planned_attachments(
                 .query_row(
                     "SELECT id FROM attachments
                      WHERE message_id = ?1 AND imap_section IS NULL
-                       AND filename = ?2
+                       AND parent_id IS NULL AND filename = ?2
                        AND (mime_type = ?3 OR mime_type IS NULL)
                      ORDER BY (file_path IS NOT NULL) DESC, id
                      LIMIT 1",
@@ -1856,22 +1967,33 @@ const DETAIL_MESSAGE_COLS: &str = "
     EXISTS (SELECT 1 FROM blocked_senders b WHERE b.address = LOWER(m.from_addr))
         AS sender_blocked";
 
-/// An attachment from its id, filename, mime_type, size, is_inline and
-/// content_id, in that order from `first_col`.
+/// The columns [`attachment_meta_from_row`] reads, of the attachments
+/// table as `a`, and what the reader leaves out and in which order it lists
+/// the rest: an attachment whose files show in its place isn't listed, and
+/// those files are listed where it would be.
+const ATTACHMENT_META_COLUMNS: &str = "a.id, a.filename, a.mime_type, a.size, a.is_inline,
+     a.content_id, a.unpacked IS NULL AND a.parent_id IS NULL";
+const LISTED_ATTACHMENTS: &str = "COALESCE(a.unpacked, 0) = 0";
+const ATTACHMENT_ORDER: &str = "COALESCE(a.parent_id, a.id), a.id";
+
+/// An attachment from its columns ([`ATTACHMENT_META_COLUMNS`]), from
+/// `first_col`.
 fn attachment_meta_from_row(
     row: &rusqlite::Row,
     first_col: usize,
 ) -> rusqlite::Result<AttachmentMeta> {
+    let filename: Option<String> = row.get(first_col + 1)?;
     let mime_type: Option<String> = row.get(first_col + 2)?;
     let is_inline = row.get::<_, i64>(first_col + 4)? != 0;
     let content_id: Option<String> = row.get(first_col + 5)?;
+    let unread = row.get::<_, i64>(first_col + 6)? != 0;
     Ok(AttachmentMeta {
         id: row.get(first_col)?,
+        holds_files: unread
+            && crate::mime::tnef::is_tnef(mime_type.as_deref(), filename.as_deref()),
         // Cleaned at read time, so rows stored by older versions show the
         // same name as new ones.
-        filename: row
-            .get::<_, Option<String>>(first_col + 1)?
-            .map(|name| crate::mime::shown_attachment_name(&name)),
+        filename: filename.map(|name| crate::mime::shown_attachment_name(&name)),
         in_body: !crate::mime::is_file_part(is_inline, content_id.as_deref(), mime_type.as_deref()),
         mime_type,
         size: row.get(first_col + 3)?,
@@ -1923,10 +2045,11 @@ pub fn detail(conn: &Connection, id: i64) -> Result<MessageDetail> {
         .optional()?
         .ok_or_else(|| CoreError::NotFound(format!("message {id}")))?;
 
-    let mut astmt = conn.prepare(
-        "SELECT id, filename, mime_type, size, is_inline, content_id
-         FROM attachments WHERE message_id = ?1",
-    )?;
+    let mut astmt = conn.prepare(&format!(
+        "SELECT {ATTACHMENT_META_COLUMNS} FROM attachments a
+         WHERE a.message_id = ?1 AND {LISTED_ATTACHMENTS}
+         ORDER BY {ATTACHMENT_ORDER}"
+    ))?;
     let atts = astmt.query_map(params![id], |row| attachment_meta_from_row(row, 0))?;
     for a in atts {
         detail.attachments.push(a?);
@@ -2005,11 +2128,12 @@ pub fn list_for_thread(conn: &Connection, thread_id: i64) -> Result<Vec<MessageD
         return Ok(out);
     }
 
-    let mut astmt = conn.prepare(
-        "SELECT a.message_id, a.id, a.filename, a.mime_type, a.size, a.is_inline, a.content_id
+    let mut astmt = conn.prepare(&format!(
+        "SELECT a.message_id, {ATTACHMENT_META_COLUMNS}
          FROM attachments a JOIN messages m ON m.id = a.message_id
-         WHERE m.thread_id = ?1",
-    )?;
+         WHERE m.thread_id = ?1 AND {LISTED_ATTACHMENTS}
+         ORDER BY {ATTACHMENT_ORDER}"
+    ))?;
     let mut by_message: std::collections::HashMap<i64, Vec<AttachmentMeta>> =
         std::collections::HashMap::new();
     let atts = astmt.query_map(params![thread_id], |row| {
@@ -2240,6 +2364,74 @@ fn missing_bodies_at(
 mod tests {
     use super::*;
     use crate::db::{repo::sync_failures, testutil};
+
+    #[test]
+    fn a_reply_passes_on_its_parents_references_in_their_order() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        // References out of the order of their text, the parent's own ID
+        // among them, and an In-Reply-To they lack.
+        let raw = b"From: alice@example.com\r\n\
+            To: me@test.dev\r\n\
+            Subject: Re: Plans\r\n\
+            Message-ID: <parent@mail.test>\r\n\
+            In-Reply-To: <other@mail.test>\r\n\
+            References: <root@mail.test> <parent@mail.test> <alpha@mail.test>\r\n\
+            Date: 01 Sep 2026 12:00:00 +0000\r\n\
+            \r\n\
+            body\r\n";
+        let parsed = crate::mime::parse_message(raw).unwrap();
+        let parent = crate::sync::ingest::Importer::new(&conn, 1)
+            .unwrap()
+            .insert(
+                &conn,
+                &parsed.headers,
+                &crate::sync::ingest::Delivery {
+                    folder_id: 1,
+                    folder_role: Some("inbox"),
+                    uid: Some(1),
+                    received_ms: None,
+                    seen: false,
+                    flagged: false,
+                    draft: false,
+                    has_attachments: false,
+                    size: None,
+                    receipt_handled: false,
+                },
+            )
+            .unwrap()
+            .message_id;
+        let ids = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            reply_headers(&conn, parent).unwrap(),
+            (
+                ids(&[
+                    "root@mail.test",
+                    "alpha@mail.test",
+                    "other@mail.test",
+                    "parent@mail.test"
+                ]),
+                Some("parent@mail.test".into())
+            )
+        );
+
+        // References kept before their order was have none, and go by their
+        // text.
+        conn.execute(
+            "UPDATE message_refs SET position = NULL WHERE message_id = ?1",
+            [parent],
+        )
+        .unwrap();
+        assert_eq!(
+            reply_headers(&conn, parent).unwrap().0,
+            ids(&[
+                "alpha@mail.test",
+                "other@mail.test",
+                "root@mail.test",
+                "parent@mail.test"
+            ])
+        );
+    }
 
     #[test]
     fn a_server_vouches_for_senders_once_it_stamps_its_mail() {
@@ -2780,7 +2972,17 @@ mod tests {
         let (sent, _) = seed(now, "is_outgoing = 1");
         let (coded, _) = seed(now, "verification_code = '482913'");
         let (read, _) = seed(now, "body_state = 'cached'");
-        let threads = [fresh, old, sent, coded, read];
+        // The newest message of a conversation decides, here the answer sent
+        // to a message that would otherwise be read.
+        let (answered, _) = seed(now - 1, "");
+        conn.execute(
+            "INSERT INTO messages (thread_id, account_id, folder_id, uid, message_id, subject,
+                                   date, is_outgoing)
+             VALUES (?1, 1, 1, 9000, 'answer', 'Re: Verify your device', ?2, 1)",
+            params![answered, now],
+        )
+        .unwrap();
+        let threads = [fresh, old, sent, coded, read, answered];
         let wanted = pending_code_bodies(&conn, &threads, since).unwrap();
         assert_eq!(
             wanted
@@ -2797,6 +2999,79 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    /// `count` conversations of one received message each, with ids from
+    /// `first` on and dates a millisecond apart from `date` on. A message
+    /// has its conversation's id.
+    fn seed_conversations(conn: &Connection, first: i64, count: i64, date: i64) {
+        conn.execute(
+            "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < ?2 - 1)
+             INSERT INTO threads (id, account_id, subject_norm, unread_count, last_message_at)
+             SELECT ?1 + i, 1, 'verify your device', 1, ?3 + i FROM n",
+            params![first, count, date],
+        )
+        .unwrap();
+        conn.execute(
+            "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < ?2 - 1)
+             INSERT INTO messages (id, thread_id, account_id, folder_id, uid, message_id,
+                                   subject, from_addr, date)
+             SELECT ?1 + i, ?1 + i, 1, 1, ?1 + i, 'mid-' || (?1 + i), 'Verify your device',
+                    'noreply@acme.test', ?3 + i FROM n",
+            params![first, count, date],
+        )
+        .unwrap();
+    }
+
+    /// The lookup runs on every mail change. With statistics from before a
+    /// batch of new mail, an earlier form of it read every conversation once
+    /// for each recent message, which kept the reader busy for seconds.
+    #[test]
+    fn code_bodies_are_found_in_steps_that_follow_the_mail_asked_about() {
+        use rusqlite::StatementStatus;
+        const NEW_MAIL: i64 = 3_000;
+        let now = now_ms();
+        let since = now - 24 * 60 * 60 * 1000;
+        for (statistics, before, after) in [
+            ("no statistics", false, false),
+            ("statistics from before the new mail", true, false),
+            ("current statistics", false, true),
+        ] {
+            let conn = testutil::conn();
+            testutil::seed_account(&conn);
+            seed_conversations(&conn, 1, 200, since - 30 * 24 * 60 * 60 * 1000);
+            if before {
+                conn.execute_batch("ANALYZE").unwrap();
+            }
+            seed_conversations(&conn, 10_001, NEW_MAIL, now - 60_000);
+            if after {
+                conn.execute_batch("ANALYZE").unwrap();
+            }
+            for asked in [1, 200, 500] {
+                // The newest conversations, newest first.
+                let newest = (0..asked)
+                    .map(|back| 10_000 + NEW_MAIL - back)
+                    .collect::<Vec<_>>();
+                let found = pending_code_bodies(&conn, &newest, since).unwrap();
+                assert_eq!(
+                    found
+                        .iter()
+                        .map(|(message, ..)| *message)
+                        .collect::<Vec<_>>(),
+                    newest,
+                    "{statistics}"
+                );
+                // The statement the lookup ran counts the steps it took.
+                // Reading a row takes about twenty of them.
+                let lookup = conn.prepare_cached(PENDING_CODE_BODIES_SQL).unwrap();
+                assert_eq!(lookup.reset_status(StatementStatus::Run), 1);
+                let steps = i64::from(lookup.reset_status(StatementStatus::VmStep));
+                assert!(
+                    steps <= 100 * (asked + NEW_MAIL),
+                    "{steps} steps for {asked} conversations with {statistics}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -3078,7 +3353,7 @@ mod tests {
                 failed: 1,
             }
         );
-        assert_eq!(body_progress(&c, 1).unwrap(), (1, 2));
+        assert!(text_waits_since(&c, 1, None).unwrap());
 
         c.execute(
             "UPDATE messages SET date = CASE id WHEN ?1 THEN 100 ELSE 200 END
@@ -3094,6 +3369,32 @@ mod tests {
                 failed: 1,
             }
         );
+        // The downloads are woken for mail the count takes as unfinished,
+        // and for no other: not for mail from before the account's history,
+        // not for another account's, and not for what is being fetched.
+        assert!(text_waits_since(&c, 1, Some(150)).unwrap());
+        assert!(!text_waits_since(&c, 1, Some(250)).unwrap());
+        assert!(!text_waits_since(&c, 2, None).unwrap());
+        c.execute(
+            "UPDATE messages SET body_state = 'fetching' WHERE id = ?1",
+            params![missing_id],
+        )
+        .unwrap();
+        assert!(!text_waits_since(&c, 1, None).unwrap());
+        c.execute(
+            "UPDATE messages SET body_state = 'none' WHERE id = ?1",
+            params![missing_id],
+        )
+        .unwrap();
+        // Gmail's mail counts as finished however it is kept.
+        c.execute_batch(
+            "UPDATE accounts SET provider = 'gmail', mail_protocol = 'gmail';
+             UPDATE messages SET gm_msgid = 'g' || id WHERE uid IS NOT NULL",
+        )
+        .unwrap();
+        let progress = content_progress(&c, 1).unwrap();
+        assert_eq!((progress.done, progress.total), (3, 3));
+        assert!(!text_waits_since(&c, 1, None).unwrap());
     }
 
     #[test]
@@ -3511,5 +3812,155 @@ mod tests {
             .unwrap();
         assert_eq!(folders, [1, 2, 3, 6]);
         assert_eq!(oldest_relink_pending(&conn, 1).unwrap(), None);
+    }
+
+    /// A winmail.dat on its own, as a full parse of message `message_id`
+    /// stores it (#257).
+    fn parse_winmail(conn: &Connection, message_id: i64) {
+        replace_attachments(
+            conn,
+            message_id,
+            &[NewAttachment {
+                message_id,
+                part_id: Some("0"),
+                filename: Some("winmail.dat"),
+                mime_type: Some("application/ms-tnef"),
+                size: Some(900),
+                content_id: None,
+                is_inline: false,
+            }],
+        )
+        .unwrap();
+    }
+
+    fn listed(conn: &Connection, message_id: i64) -> Vec<(Option<String>, bool)> {
+        detail(conn, message_id)
+            .unwrap()
+            .attachments
+            .into_iter()
+            .map(|file| (file.filename, file.holds_files))
+            .collect()
+    }
+
+    /// A winmail.dat read once lists the files inside it in its place, by
+    /// their places in it. A full parse of its message leaves them, and they
+    /// go with it (#257).
+    #[test]
+    fn a_winmail_dat_lists_the_files_inside_it_in_its_place() {
+        let mut c = testutil::conn();
+        testutil::seed_account(&c);
+        let (thread_id, message_id) =
+            testutil::seed_message(&c, "sender@example.com", "Report", false);
+        parse_winmail(&c, message_id);
+        let container: i64 = c
+            .query_row(
+                "SELECT id FROM attachments WHERE message_id = ?1",
+                [message_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(listed(&c, message_id), [(Some("winmail.dat".into()), true)]);
+        let first = |c: &Connection| {
+            crate::db::repo::threads::get_summary(c, thread_id)
+                .unwrap()
+                .unwrap()
+                .first_attachment
+                .unwrap()
+        };
+        assert!(first(&c).holds_files);
+
+        let files = [
+            FileInside {
+                name: Some("report.pdf".into()),
+                mime_type: "application/pdf".into(),
+                content_id: None,
+                size: 15,
+            },
+            FileInside {
+                name: None,
+                mime_type: "application/octet-stream".into(),
+                content_id: Some("image001.png@01DB4F2A".into()),
+                size: 3,
+            },
+        ];
+        assert_eq!(
+            set_files_inside(&mut c, container, Some(&files)).unwrap(),
+            Some(thread_id)
+        );
+        // It's read once.
+        assert_eq!(set_files_inside(&mut c, container, None).unwrap(), None);
+        assert_eq!(
+            listed(&c, message_id),
+            [(Some("report.pdf".into()), false), (None, false)]
+        );
+        let places = c
+            .prepare("SELECT part_id, size FROM attachments WHERE parent_id = ?1 ORDER BY id")
+            .unwrap()
+            .query_map([container], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(places, [("0".into(), 15), ("1".into(), 3)]);
+        assert_eq!(
+            listed_as(&c, container)
+                .unwrap()
+                .into_iter()
+                .map(|file| file.filename)
+                .collect::<Vec<_>>(),
+            [Some("report.pdf".into()), None]
+        );
+        let shown = first(&c);
+        assert_eq!(shown.filename.as_deref(), Some("report.pdf"));
+        assert!(!shown.holds_files);
+        assert!(carries_files(&c, message_id).unwrap());
+
+        // A full parse again keeps them.
+        parse_winmail(&c, message_id);
+        assert_eq!(listed(&c, message_id).len(), 2);
+        // Without the winmail.dat, they're gone.
+        c.execute("DELETE FROM attachments WHERE id = ?1", [container])
+            .unwrap();
+        assert!(listed(&c, message_id).is_empty());
+        assert!(!carries_files(&c, message_id).unwrap());
+    }
+
+    /// A winmail.dat that can't be read, or holds no files, lists as itself,
+    /// as any other file (#257).
+    #[test]
+    fn a_winmail_dat_without_files_lists_as_itself() {
+        for files in [None, Some(Vec::new())] {
+            let mut c = testutil::conn();
+            testutil::seed_account(&c);
+            let (thread_id, message_id) =
+                testutil::seed_message(&c, "sender@example.com", "Rich text", false);
+            parse_winmail(&c, message_id);
+            set_has_attachments_from_rows(&c, message_id).unwrap();
+            let container: i64 = c
+                .query_row(
+                    "SELECT id FROM attachments WHERE message_id = ?1",
+                    [message_id],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(
+                set_files_inside(&mut c, container, files.as_deref()).unwrap(),
+                Some(thread_id)
+            );
+            assert_eq!(
+                listed(&c, message_id),
+                [(Some("winmail.dat".into()), false)]
+            );
+            assert_eq!(
+                listed_as(&c, container)
+                    .unwrap()
+                    .into_iter()
+                    .map(|file| file.id)
+                    .collect::<Vec<_>>(),
+                [container]
+            );
+            assert!(carries_files(&c, message_id).unwrap());
+        }
     }
 }

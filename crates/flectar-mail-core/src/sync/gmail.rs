@@ -8,8 +8,7 @@
 
 use super::engine::{
     PauseEnd, PriorityFetchCmd, SERVER_SEARCH_PAGES, ServerHits, SyncCmd, SyncCtx, caught_up,
-    check_interval, emit_sync_status, note_limit, set_state, set_state_error, wait_for_turn,
-    wait_out_pause,
+    check_interval, note_limit, set_state, set_state_error, wait_for_turn, wait_out_pause,
 };
 use super::{drop_agent_save, pacing};
 use crate::db::repo::{self, messages::NewMessage};
@@ -58,6 +57,12 @@ const MAX_GMAIL_HEADERS_BYTES: usize = 256 * 1024;
 const MAX_GMAIL_MIME_PARTS: usize = 2_000;
 const MAX_HISTORY_THREADS_PER_PAGE: usize = 10_000;
 const HISTORY_THREAD_BATCH: usize = 4;
+/// What reading a batch of the history's conversations costs of the quota.
+const HISTORY_BATCH_COST: u32 = HISTORY_THREAD_BATCH as u32 * cost::THREADS_GET;
+/// Pages of history a check reads on with at once. Past them it goes on a
+/// page at each [`BACKFILL_INTERVAL`], so a history that never ends can't
+/// keep the account asking.
+const HISTORY_PAGES_AT_ONCE: usize = 100;
 const MAX_HISTORY_MESSAGES_PER_BATCH: usize = 10_000;
 const MAX_MESSAGES_PER_THREAD: usize = 10_000;
 const MAX_DRAFT_PAGES: usize = 100;
@@ -112,6 +117,11 @@ pub(crate) mod cost {
     /// opening mail, sync and the app on the user's other devices keep the
     /// rest.
     pub(crate) const BACKGROUND_MINUTE: u32 = USER_MINUTE / 3;
+    /// What reading the changes since the last check may spend in a minute,
+    /// together with everything else the account sent in it. A tenth of the
+    /// user's quota stays for opening mail and for what the user does here,
+    /// about what a full sync leaves at its interval.
+    pub(super) const CHANGES_MINUTE: u32 = USER_MINUTE / 10 * 9;
     pub(super) const GET_PROFILE: u32 = 1;
     pub(super) const HISTORY_LIST: u32 = 2;
     pub(super) const LABELS_LIST: u32 = 1;
@@ -241,6 +251,14 @@ impl GmailApi {
     /// which work in the background leaves room for (see [`cost`]).
     fn spend(&self, units: u32) {
         self.ctx.pace.account(self.account.id).spend(units);
+    }
+
+    /// When `units` more keep what the account spent in the last minute
+    /// within [`cost::CHANGES_MINUTE`], if that isn't now.
+    fn short_of_room(&self, units: u32) -> Option<tokio::time::Instant> {
+        let pace = self.ctx.pace.account(self.account.id);
+        let room = pace.room_at(units, cost::CHANGES_MINUTE);
+        (room > tokio::time::Instant::now()).then_some(room)
     }
 
     async fn token(&self) -> Result<String> {
@@ -2426,7 +2444,12 @@ struct LabelMapping {
 enum Arrivals {
     #[default]
     None,
-    /// The messages the history added.
+    /// The messages a page of the history added, and what else the account
+    /// received since it was last complete: since a sync caught up or,
+    /// before any did, since the first one began. A conversation the page
+    /// names is read as it is by then, with the mail that came in after the
+    /// page's last record. The page that lists that mail finds it stored,
+    /// and only mail stored in the same step is sorted.
     Added(HashSet<String>),
     /// Mail received since the account last caught up, when it ever did: a
     /// full sync after the history expired finds what came in meanwhile, and
@@ -2512,13 +2535,21 @@ async fn store_resources(
                 Arrivals::None => None,
                 _ => Some(crate::rules::Sorter::load(&tx, account_id)?),
             };
-            let caught_up_at = match arrivals {
+            let new_since = match arrivals {
+                Arrivals::None => None,
+                Arrivals::Added(_) => tx.query_row(
+                    "SELECT COALESCE(a.caught_up_at, s.full_started_at)
+                     FROM accounts a
+                     LEFT JOIN gmail_sync_state s ON s.account_id = a.id
+                     WHERE a.id = ?1",
+                    params![account_id],
+                    |row| row.get::<_, Option<i64>>(0),
+                )?,
                 Arrivals::SinceCaughtUp => tx.query_row(
                     "SELECT caught_up_at FROM accounts WHERE id = ?1",
                     params![account_id],
                     |row| row.get::<_, Option<i64>>(0),
                 )?,
-                _ => None,
             };
             let mut outcome = StoreOutcome::default();
             let mut complete_by_thread = HashMap::<String, HashSet<String>>::new();
@@ -2552,7 +2583,7 @@ async fn store_resources(
                             &tx,
                             account_id,
                             Some(&resource.thread_id),
-                            &crate::mime::normalize_subject(&resource.headers.subject),
+                            &crate::mime::base_subject(&resource.headers.subject),
                         )?,
                     };
 
@@ -2709,7 +2740,7 @@ async fn store_resources(
                         has_attachments: resource.has_attachments,
                         size: resource.size,
                         snippet: resource.snippet.clone(),
-                        references: resource.headers.references.clone(),
+                        references: resource.headers.reference_chain.clone(),
                         list_unsubscribe: resource.headers.list_unsubscribe.clone(),
                         list_unsubscribe_post: resource.headers.list_unsubscribe_post.clone(),
                         list_id: resource.headers.list_id.clone(),
@@ -2744,12 +2775,11 @@ async fn store_resources(
                 let turned_away = inserted && crate::turn_away(&tx, local_message_id)?;
                 // Then rules sort new mail. What they file away or mark read
                 // stays silent.
+                let came_since = new_since.is_some_and(|at| resource.internal_date >= at);
                 let arrived = match &arrivals {
                     Arrivals::None => false,
-                    Arrivals::Added(ids) => ids.contains(&resource.provider_id),
-                    Arrivals::SinceCaughtUp => {
-                        caught_up_at.is_some_and(|at| resource.internal_date >= at)
-                    }
+                    Arrivals::Added(ids) => ids.contains(&resource.provider_id) || came_since,
+                    Arrivals::SinceCaughtUp => came_since,
                 };
                 let sorted = match &sorter {
                     Some(sorter) if inserted && !turned_away && arrived => sorter.arrived(
@@ -3013,17 +3043,21 @@ struct PartSpec {
     provider_attachment_id: Option<String>,
     encoded_data: Option<String>,
     size: i64,
+    /// The part is inside a message this one carries, as an attached
+    /// message's parts come from Gmail.
+    in_message: bool,
 }
 
 fn collect_part_specs(part: &Value, output: &mut Vec<PartSpec>) -> Result<()> {
     let mut visited = 0_usize;
-    collect_part_specs_inner(part, output, &mut visited)
+    collect_part_specs_inner(part, output, &mut visited, false)
 }
 
 fn collect_part_specs_inner(
     part: &Value,
     output: &mut Vec<PartSpec>,
     visited: &mut usize,
+    in_message: bool,
 ) -> Result<()> {
     *visited += 1;
     if *visited > MAX_GMAIL_MIME_PARTS {
@@ -3064,6 +3098,7 @@ fn collect_part_specs_inner(
     let body = part.get("body").unwrap_or(&Value::Null);
     let has_body = body.get("data").and_then(Value::as_str).is_some()
         || body.get("attachmentId").and_then(Value::as_str).is_some();
+    let children_in_message = in_message || crate::mime::is_message_type(&mime_type);
     if has_body {
         let is_attachment = filename.is_some() || disposition.starts_with("attachment");
         output.push(PartSpec {
@@ -3085,6 +3120,7 @@ fn collect_part_specs_inner(
                 .map(str::to_owned),
             encoded_data: body.get("data").and_then(Value::as_str).map(str::to_owned),
             size: body.get("size").and_then(Value::as_i64).unwrap_or(0),
+            in_message,
         });
     }
     for child in part
@@ -3093,7 +3129,7 @@ fn collect_part_specs_inner(
         .into_iter()
         .flatten()
     {
-        collect_part_specs_inner(child, output, visited)?;
+        collect_part_specs_inner(child, output, visited, children_in_message)?;
     }
     Ok(())
 }
@@ -3155,14 +3191,18 @@ async fn hydrate_at(
         .unwrap_or_default();
     let raw = api.raw_message_at(base, provider_message_id, size).await?;
     let parsed = crate::sync::ingest::parse_or_text(&raw);
-    let dir = ctx.paths.mail_dir(config.id);
-    tokio::fs::create_dir_all(&dir).await?;
     let name: String = provider_message_id
         .chars()
         .filter(char::is_ascii_alphanumeric)
         .collect();
-    let path = dir.join(format!("gmail-{name}.eml"));
-    crate::file_io::write_atomic(&path, &raw, "Gmail message cache").await?;
+    let path = crate::mail_files::write(
+        &ctx.paths,
+        config.id,
+        &format!("gmail-{name}.eml"),
+        &raw,
+        "Gmail message cache",
+    )
+    .await?;
     Ok(HydratedBody {
         text: parsed.text,
         html: parsed.html,
@@ -3218,28 +3258,38 @@ async fn hydrate_parts(api: &GmailApi, base: &str, resource: &Value) -> Result<H
     let mut specs = Vec::new();
     collect_part_specs(resource.get("payload").unwrap_or(&Value::Null), &mut specs)?;
     let mut hydrated = HydratedBody::default();
+    let mut calendars = crate::mime::Calendars::default();
     for spec in specs {
         let is_text_body = !spec.is_attachment && is_text_body_type(&spec.mime_type);
         let is_report = hydrated.disposition_report.is_none()
             && crate::mime::is_disposition_report_part(&spec.mime_type);
+        // A calendar inside a message this one carries is that message's,
+        // not an invitation to the user.
+        let calendar = crate::mime::calendar_part(&spec.mime_type, spec.filename.as_deref())
+            .filter(|calendar| {
+                !spec.in_message && calendar.reads(u64::try_from(spec.size).unwrap_or(0))
+            });
         // Gmail hands text over inline converted to UTF-8, while a part too
         // large to come inline downloads on its own as the sender wrote it.
-        // Files download when they're opened, so only the text and a read
-        // receipt's report do here.
+        // Files download when they're opened, so only the text, calendars
+        // and a read receipt's report do here.
         let (bytes, inline) = match (&spec.encoded_data, &spec.provider_attachment_id) {
             (Some(data), _) => (decode_gmail_data(data)?, true),
-            (None, Some(attachment_id)) if is_text_body || is_report => (
+            (None, Some(attachment_id)) if is_text_body || is_report || calendar.is_some() => (
                 api.attachment_at(base, message_id, attachment_id).await?,
                 false,
             ),
             (None, _) => (Vec::new(), true),
         };
-        if is_text_body {
-            let decoded = if inline {
+        let text = || {
+            if inline {
                 decode_inline_text(&bytes, spec.charset.as_deref())
             } else {
                 decode_text_part(&bytes, spec.charset.as_deref())
-            };
+            }
+        };
+        if is_text_body {
+            let decoded = text();
             match spec.mime_type.as_str() {
                 "text/plain" if hydrated.text.is_none() => {
                     hydrated.text = Some(spec.format.read(&decoded).into_owned())
@@ -3247,10 +3297,15 @@ async fn hydrate_parts(api: &GmailApi, base: &str, resource: &Value) -> Result<H
                 "text/html" if hydrated.html.is_none() => {
                     hydrated.html = Some(crate::mime::sanitize_html(&decoded))
                 }
-                "text/calendar" => hydrated.calendar_parts.push(decoded),
                 _ => {}
             }
+            if let Some(calendar) = calendar {
+                calendars.add(calendar, decoded);
+            }
             continue;
+        }
+        if let Some(calendar) = calendar {
+            calendars.add(calendar, text());
         }
         if is_report {
             hydrated.disposition_report = returned_receipt(resource, &bytes);
@@ -3273,6 +3328,7 @@ async fn hydrate_parts(api: &GmailApi, base: &str, resource: &Value) -> Result<H
             inline_bytes: (!has_provider_attachment).then_some(bytes),
         });
     }
+    hydrated.calendar_parts = calendars.into_vec();
     if hydrated.text.is_none() {
         // Mail without a plain part reads as every other provider's HTML
         // does, leaving out the text of its style sheets and scripts.
@@ -3432,7 +3488,7 @@ async fn store_hydrated_body(
                         tx.query_row(
                             "SELECT id FROM attachments
                          WHERE message_id = ?1 AND part_id = ?2
-                           AND provider_attachment_id IS NULL",
+                           AND provider_attachment_id IS NULL AND parent_id IS NULL",
                             params![local_message_id, attachment.part_id],
                             |row| row.get(0),
                         )
@@ -3492,7 +3548,8 @@ async fn store_hydrated_body(
             let stale = {
                 let mut stmt = tx.prepare(
                     "SELECT id FROM attachments
-                     WHERE message_id = ?1 AND imap_section IS NULL",
+                     WHERE message_id = ?1 AND imap_section IS NULL
+                       AND parent_id IS NULL",
                 )?;
                 stmt.query_map(params![local_message_id], |row| row.get::<_, i64>(0))?
                     .collect::<rusqlite::Result<Vec<_>>>()?
@@ -3644,6 +3701,18 @@ async fn hydrate_thread(
     Ok(touched)
 }
 
+/// Where a pass of [`sync_once`] left the account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reached {
+    /// The end of what Gmail has to tell: the next pass is the next check.
+    End,
+    /// Older mail is still to download, a page at each [`BACKFILL_INTERVAL`].
+    OlderMail,
+    /// More changed since the last check than a page of Gmail's history
+    /// holds: the next pass reads on at once.
+    MoreChanges,
+}
+
 /// `live_since` is the receipt time from which new mail counts as arriving
 /// live (see [`crate::sync::ingest::live_since`]); only that notifies.
 async fn sync_once(
@@ -3653,7 +3722,7 @@ async fn sync_once(
     refresh_labels: bool,
     mail_history: MailHistory,
     live_since: i64,
-) -> Result<bool> {
+) -> Result<Reached> {
     let account_id = config.id;
     let started = now_ms();
     let mut state = ctx
@@ -3760,18 +3829,16 @@ async fn sync_once(
             .await?;
         if next_cursor.is_none() {
             sync_draft_map(ctx, config, api).await?;
-            emit_sync_status(ctx, account_id).await;
-            return Ok(true);
+            return Ok(Reached::End);
         }
-        emit_sync_status(ctx, account_id).await;
-        return Ok(false);
+        return Ok(Reached::OlderMail);
     }
 
     let Some(history_id) = state.history_id.as_deref() else {
         ctx.db
             .write(move |conn| repo::gmail::expire_history(conn, account_id))
             .await?;
-        return Ok(false);
+        return Ok(Reached::OlderMail);
     };
     let page = match api
         .history(history_id, state.history_page_token.as_deref())
@@ -3786,7 +3853,7 @@ async fn sync_once(
             ctx.db
                 .write(move |conn| repo::gmail::expire_history(conn, account_id))
                 .await?;
-            return Ok(false);
+            return Ok(Reached::OlderMail);
         }
         Err(error) => return Err(error),
     };
@@ -3797,10 +3864,24 @@ async fn sync_once(
     }
 
     let affected_ids = page.affected_threads.iter().cloned().collect::<Vec<_>>();
-    let mut touched = Vec::new();
+    let mut touched = Vec::<i64>::new();
     let mut fresh_threads = Vec::new();
     let mut removed = Vec::new();
     for batch in affected_ids.chunks(HISTORY_THREAD_BATCH) {
+        // A page can name more conversations than a minute's quota reads.
+        // While the next ones wait for room, the ones stored show, and what
+        // the user did here meanwhile goes out.
+        while let Some(room) = api.short_of_room(HISTORY_BATCH_COST) {
+            touched.sort_unstable();
+            touched.dedup();
+            if !touched.is_empty() {
+                ctx.bus.emit(CoreEvent::MailUpdated {
+                    thread_ids: std::mem::take(&mut touched),
+                });
+            }
+            tokio::time::sleep_until(room).await;
+            execute_actions(ctx, config, api).await?;
+        }
         let api_for_fetch = api.clone();
         let results = stream::iter(batch.iter().cloned().map(|thread_id| {
             let api = api_for_fetch.clone();
@@ -3893,14 +3974,16 @@ async fn sync_once(
             }
         })
         .await?;
-    if page.next_page_token.is_none() && !page.affected_threads.is_empty() {
+    if page.next_page_token.is_some() {
+        return Ok(Reached::MoreChanges);
+    }
+    // Drafts change on this page or on the ones the check read before it.
+    if !page.affected_threads.is_empty() || state.history_page_token.is_some() {
         sync_draft_map(ctx, config, api).await?;
     }
-    if page.next_page_token.is_none() {
-        // The history ran out: everything up to this pass is stored.
-        caught_up(ctx, account_id, started).await;
-    }
-    Ok(true)
+    // The history ran out: everything up to this pass is stored.
+    caught_up(ctx, account_id, started).await;
+    Ok(Reached::End)
 }
 
 /// Reads the Inbox's unread count from Gmail when `inbox_count_due` says
@@ -5286,6 +5369,8 @@ async fn run_actor(
     let mut backoff = pacing::Backoff::default();
     // Mail that came in before this worker started is caught up on silently.
     let live_since = crate::sync::ingest::live_since(now_ms());
+    // Pages of history read on with at once, since the last wait.
+    let mut pages_read_on = 0;
 
     // Accounts that start together take turns.
     if !wait_for_turn(&ctx, account_id, &mut rx, &mut waiters).await {
@@ -5337,8 +5422,7 @@ async fn run_actor(
                     .read(move |conn| crate::rules::header_names(conn, account_id))
                     .await?,
             );
-            let backfill_done =
-                sync_once(&ctx, &config, &api, false, mail_history, live_since).await?;
+            let reached = sync_once(&ctx, &config, &api, false, mail_history, live_since).await?;
             super::engine::settle_waiting_rules(&ctx, account_id).await;
             // Rules and blocked senders file away mail that just arrived.
             // Change it on Gmail in this pass, not after the next wait.
@@ -5349,7 +5433,7 @@ async fn run_actor(
             if let Err(error) = sync_inbox_count(&ctx, account_id, &api).await {
                 tracing::warn!(account_id, %error, "Gmail Inbox count failed");
             }
-            Ok::<_, CoreError>((actions_remaining, backfill_done))
+            Ok::<_, CoreError>((actions_remaining, reached))
         }
         .await;
         // Sender identities and automatic replies refresh on the first pass
@@ -5364,38 +5448,32 @@ async fn run_actor(
         }
 
         let (delay, rerun) = match result {
-            Ok((actions_remaining, backfill_done)) => {
+            Ok((actions_remaining, reached)) => {
                 backoff.reset();
                 ctx.pace.account(account_id).reached();
+                if reached == Reached::MoreChanges && pages_read_on < HISTORY_PAGES_AT_ONCE {
+                    // The check reached Gmail, which answers whoever waits
+                    // for it. It reads on at once: the rest of what changed
+                    // isn't left for the next check.
+                    pages_read_on += 1;
+                    ctx.bus.emit(CoreEvent::NetworkState { online: true });
+                    for waiter in waiters.drain(..) {
+                        let _ = waiter.send(Ok(()));
+                    }
+                    continue;
+                }
+                pages_read_on = 0;
                 set_state(&ctx, account_id, "idle").await;
                 // New mail's bodies follow it in.
                 let _ = prefetch.try_send(());
                 ctx.bus.emit(CoreEvent::NetworkState { online: true });
-                let (done, total) = ctx
-                    .db
-                    .read(move |conn| {
-                        repo::messages::body_progress_since(
-                            conn,
-                            account_id,
-                            mail_history.cutoff_ms_at(now_ms()),
-                        )
-                    })
-                    .await
-                    .unwrap_or((0, 0));
-                ctx.bus.emit(CoreEvent::SyncProgress(SyncProgress {
-                    account_id,
-                    folder: "Gmail".into(),
-                    phase: "idle".into(),
-                    done,
-                    total,
-                }));
                 for waiter in waiters.drain(..) {
                     let _ = waiter.send(Ok(()));
                 }
                 // Older mail keeps downloading at its own pace; then the
                 // account checks as its settings say, varied a little so
                 // accounts don't check together.
-                let delay = if backfill_done {
+                let delay = if reached == Reached::End {
                     check_interval(&ctx.db, &settings).await.map(pacing::varied)
                 } else {
                     Some(BACKFILL_INTERVAL)
@@ -5808,6 +5886,78 @@ mod tests {
         let body = hydrate_parts(&api, GMAIL_API, &resource).await.unwrap();
         assert_eq!(body.text.as_deref(), Some("Atualizações"));
         assert!(body.html.unwrap().contains("Спасибо"));
+    }
+
+    #[tokio::test]
+    async fn calendar_files_are_read_and_a_forwarded_invitation_is_not() {
+        let (_dir, ctx, config) = gmail_account().await;
+        let data = |text: &str| URL_SAFE_NO_PAD.encode(text);
+        let calendar = |uid: &str| {
+            format!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:{uid}\r\n\
+                 DTSTART:20270115T190000Z\r\nSUMMARY:{uid}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            )
+        };
+        let (invitation, ticket, forwarded) = (
+            calendar("invite@example.com"),
+            calendar("ticket@example.com"),
+            calendar("forwarded@example.com"),
+        );
+        let attachment = json!([{"name": "Content-Disposition", "value": "attachment"}]);
+        let resource = json!({
+            "id": "order", "threadId": "t-order",
+            "payload": {
+                "mimeType": "multipart/mixed",
+                "headers": [],
+                "parts": [
+                    {
+                        "partId": "0", "mimeType": "text/plain", "filename": "",
+                        "body": {"size": 11, "data": data("Your order.")},
+                    },
+                    {
+                        "partId": "1", "mimeType": "text/calendar", "filename": "invite.ics",
+                        "headers": attachment.clone(),
+                        "body": {"size": invitation.len(), "data": data(&invitation)},
+                    },
+                    {
+                        "partId": "2", "mimeType": "application/octet-stream",
+                        "filename": "Ticket.ics", "headers": attachment.clone(),
+                        "body": {"size": ticket.len(), "data": data(&ticket)},
+                    },
+                    {
+                        "partId": "3", "mimeType": "message/rfc822", "filename": "fwd.eml",
+                        "headers": attachment.clone(),
+                        "body": {"size": 900, "attachmentId": "fwd"},
+                        "parts": [{
+                            "partId": "3.0", "mimeType": "multipart/alternative",
+                            "filename": "", "body": {"size": 0},
+                            "parts": [
+                                {
+                                    "partId": "3.0.0", "mimeType": "text/plain",
+                                    "filename": "", "body": {"size": 4, "data": data("Fwd.")},
+                                },
+                                {
+                                    "partId": "3.0.1", "mimeType": "text/calendar",
+                                    "filename": "",
+                                    "body": {"size": forwarded.len(), "data": data(&forwarded)},
+                                },
+                            ],
+                        }],
+                    },
+                ],
+            },
+        });
+        let api = GmailApi::new(ctx, config).unwrap();
+        let body = hydrate_parts(&api, GMAIL_API, &resource).await.unwrap();
+        assert_eq!(body.calendar_parts, [invitation, ticket]);
+        assert_eq!(body.text.as_deref(), Some("Your order."));
+        assert_eq!(
+            body.attachments
+                .iter()
+                .map(|file| file.filename.as_deref().unwrap_or_default())
+                .collect::<Vec<_>>(),
+            ["invite.ics", "Ticket.ics", "fwd.eml"]
+        );
     }
 
     #[tokio::test]
@@ -6579,6 +6729,109 @@ mod tests {
             .unwrap();
     }
 
+    /// A page of the history names a conversation, which is read as it is by
+    /// then: with a reply that came in after the page's records, which a
+    /// later page lists. Rules sort the reply when it is stored, and once.
+    #[tokio::test]
+    async fn rules_sort_mail_a_conversation_holds_before_the_history_lists_it() {
+        use crate::models::{MailRule, RuleAction, RuleCondition, RuleField, RuleOp};
+        let (_dir, ctx, config) = gmail_account().await;
+        let now = now_ms();
+        let hour = 60 * 60 * 1000;
+        ctx.db
+            .write(move |conn| {
+                repo::rules::save(
+                    conn,
+                    &MailRule {
+                        id: 0,
+                        account_id: None,
+                        name: "Shop".into(),
+                        enabled: true,
+                        match_all: true,
+                        conditions: vec![RuleCondition {
+                            field: RuleField::From,
+                            header: String::new(),
+                            op: RuleOp::EndsWith,
+                            value: "@shop.test".into(),
+                            negate: false,
+                        }],
+                        actions: vec![RuleAction::MarkRead, RuleAction::Archive],
+                        stop: false,
+                    },
+                    0,
+                )?;
+                repo::accounts::set_caught_up(conn, 1, now - hour)
+            })
+            .await
+            .unwrap();
+        let resource = |id: &str, received: i64| {
+            json!({
+                "id": id, "threadId": "thread",
+                "labelIds": ["INBOX", "UNREAD"], "internalDate": received.to_string(),
+                "sizeEstimate": 100, "snippet": "Hello",
+                "payload": {"headers": [
+                    {"name": "From", "value": "Shop <ads@shop.test>"},
+                    {"name": "Subject", "value": "Sale"},
+                    {"name": "Message-ID", "value": format!("<{id}@shop.test>")},
+                ]}
+            })
+        };
+        // The page lists "first". The conversation also holds a message from
+        // before the account caught up, which wasn't stored, and the reply.
+        let resources = [
+            resource("before", now - 2 * hour),
+            resource("first", now - 60_000),
+            resource("reply", now),
+        ];
+        let store = |added: &str| {
+            store_resources(
+                &ctx,
+                &config,
+                &resources,
+                None,
+                true,
+                true,
+                None,
+                Arrivals::Added([added.to_owned()].into()),
+            )
+        };
+        let queued = || async {
+            ctx.db
+                .read(|conn| {
+                    let kinds: Vec<String> = conn
+                        .prepare("SELECT kind FROM pending_actions ORDER BY id")?
+                        .query_map([], |row| row.get(0))?
+                        .collect::<rusqlite::Result<_>>()?;
+                    Ok(kinds)
+                })
+                .await
+                .unwrap()
+        };
+        store("first").await.unwrap();
+        ctx.db
+            .read(|conn| {
+                let state = |gm_msgid: &str| -> rusqlite::Result<(i64, bool)> {
+                    conn.query_row(
+                        "SELECT folder_id, is_read FROM messages WHERE gm_msgid = ?1",
+                        [gm_msgid],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                };
+                assert_eq!(state("before")?, (1, false));
+                assert_eq!(state("first")?, (3, true));
+                assert_eq!(state("reply")?, (3, true));
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let sorted_twice = ["mark_read", "archive", "mark_read", "archive"];
+        assert_eq!(queued().await, sorted_twice);
+
+        // The page that lists the reply finds it stored.
+        store("reply").await.unwrap();
+        assert_eq!(queued().await, sorted_twice);
+    }
+
     #[tokio::test]
     async fn rules_on_the_body_wait_for_the_whole_message() {
         use crate::models::{MailRule, RuleAction, RuleCondition, RuleField, RuleOp};
@@ -6851,6 +7104,25 @@ mod tests {
             assert!(BATCH_SIZE < 11);
             assert!(HISTORY_FETCH_CONCURRENCY < 3);
         }
+    }
+
+    /// A page of history can name more conversations than a minute's quota
+    /// reads. A batch of them waits for room, which everything the account
+    /// sends takes up.
+    #[tokio::test]
+    async fn the_historys_conversations_wait_for_room_in_the_minutes_quota() {
+        let (_dir, ctx, config) = gmail_account().await;
+        let api = GmailApi::new(ctx, config).unwrap();
+        tokio::time::pause();
+        let start = tokio::time::Instant::now();
+        api.spend(cost::CHANGES_MINUTE - HISTORY_BATCH_COST);
+        assert_eq!(api.short_of_room(HISTORY_BATCH_COST), None);
+        // A message the user opens meanwhile.
+        api.spend(cost::MESSAGES_GET_CONTENT);
+        let minute = Duration::from_secs(60);
+        assert_eq!(api.short_of_room(HISTORY_BATCH_COST), Some(start + minute));
+        tokio::time::advance(minute).await;
+        assert_eq!(api.short_of_room(HISTORY_BATCH_COST), None);
     }
 
     #[test]

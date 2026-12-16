@@ -28,6 +28,8 @@ thiserror.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
 chrono.workspace = true
+jiff = { version = "1.1", default-features = false, features = ["std", "tzdb-bundle-always"] }
+iana-time-zone = "0.1"
 
 # email protocols
 async-imap = { version = "0.12", default-features = false, features = ["runtime-tokio"] }
@@ -49,7 +51,7 @@ webpki-roots = "1"
 futures = "0.3"
 
 # storage
-rusqlite = { version = "0.41", features = ["backup", "bundled", "functions"] }
+rusqlite = { version = "0.41", features = ["backup", "bundled", "functions", "trace"] }
 
 # Local embeddings use Candle's CPU backend only: no MKL, CUDA, Metal, or
 # Accelerate runtime. Match Candle's tokenizer version so the opt-in feature
@@ -67,6 +69,15 @@ sha2 = "0.10"
 unicode-width = "0.2"
 url = "2"
 percent-encoding = "2"
+
+# Exchange Web Services: hyper's own HTTP/1.1 connections, which NTLM signs
+# in one at a time, and NTLM's hashes. reqwest already links hyper.
+hyper = { version = "1", default-features = false, features = ["client", "http1"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+http-body-util = "0.1"
+md4 = "0.11"
+md-5 = "0.11"
+hmac = "0.13"
 
 # CalDAV (HTTP + multistatus XML); rustls keeps the no-native-TLS property
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2", "form", "json", "socks", "stream", "gzip"] }
@@ -98,6 +109,13 @@ zip = { version = "9.0.4", default-features = false, features = ["deflate-flate2
 # The registrable domain of a mail server, for autoconfig's MX step: the
 # Public Suffix List keeps it from looking under a suffix such as co.uk.
 psl = "2"
+# Site names in links as people should read them, and whether one could
+# pass for another (#257): url's IDNA crate, which Firefox's IDN display
+# uses too, and Unicode's security mechanisms (UTS #39), which rustc uses.
+idna = "1.1"
+unicode-normalization = "0.1"
+unicode-script = "0.5"
+unicode-security = "0.1.3"
 
 # Used only by build.rs, which cargo-machete does not scan.
 [package.metadata.cargo-machete]

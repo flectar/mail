@@ -39,6 +39,9 @@ struct Run {
     imap: HashMap<i64, ImapSource>,
     jmap: HashMap<i64, jmap::client::ConnectedClient>,
     gmail: HashMap<i64, sync::gmail::Uploader>,
+    /// The originals written to the accounts that keep their mail on this
+    /// device, ahead of the transactions that refer to them.
+    originals: HashMap<i64, crate::mail_files::Originals>,
     report: TransferReport,
 }
 
@@ -258,11 +261,15 @@ impl crate::Core {
         let Run {
             uploads,
             imap,
+            originals,
             report,
             ..
         } = run;
         for source in imap.into_values() {
             imap::logout(source.session).await;
+        }
+        for originals in originals.into_values() {
+            originals.settle().await;
         }
         if let Err(error) = self.finish_uploads(uploads).await {
             tracing::warn!(%error, "finishing the uploads of mail transfers failed");
@@ -382,6 +389,7 @@ impl crate::Core {
                 MailProtocol::Pop3 | MailProtocol::Local => {
                     return Err(CoreError::NotFound("the message's original".into()));
                 }
+                MailProtocol::Exchange => return Err(crate::exchange::mail_not_synced()),
             },
         };
         if raw.len() > crate::MAX_CACHED_MESSAGE_BYTES {
@@ -411,6 +419,9 @@ impl crate::Core {
     }
 
     async fn fetch_from_imap(&self, run: &mut Run, source: &Source) -> Result<Vec<u8>> {
+        if source.size.is_some_and(imap::too_large_to_fetch) {
+            return Err(CoreError::Other("the message is too large".into()));
+        }
         let folder_id = source
             .folder_id
             .ok_or_else(|| CoreError::NotFound("the message's folder".into()))?;
@@ -535,8 +546,10 @@ impl crate::Core {
                     transfer.seen,
                     transfer.flagged,
                     transfer.received_at,
+                    &mut run.originals,
                 )
                 .await?),
+            MailProtocol::Exchange => Err(crate::exchange::mail_not_synced()),
             MailProtocol::Imap | MailProtocol::Jmap | MailProtocol::Gmail => {
                 match self
                     .upload_to_folder(
@@ -654,6 +667,7 @@ impl crate::Core {
             MailProtocol::Pop3 | MailProtocol::Local => {
                 sync::finish_permanent_delete(&self.sync_ctx(), Some(message_id)).await
             }
+            MailProtocol::Exchange => Err(crate::exchange::mail_not_synced()),
         }
     }
 

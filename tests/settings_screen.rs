@@ -3,8 +3,8 @@
 //! closing Settings shows that screen again.
 
 use flectar_mail::{
-    AccountRow, AppWindow, EmailRow, MailListEntry, MailListNavigation, MailNavigationTarget,
-    MotionSettings, TabRow, TabsUi,
+    AccountRow, AppWindow, EmailRow, InstalledFonts, MailListEntry, MailListNavigation,
+    MailNavigationTarget, MotionSettings, SearchChoice, TabRow, TabsUi,
 };
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::ItemRc;
@@ -87,6 +87,23 @@ fn rail(app: &AppWindow, label: &str) -> ItemRc {
             }
         })
         .unwrap_or_else(|| panic!("no rail button {label:?}"))
+}
+
+/// The select showing `value`, if one does.
+fn select_showing(app: &AppWindow, value: &str) -> Option<ItemRc> {
+    let inner = WindowInner::from_pub(app.window());
+    ItemRc::new_root(inner.component()).visit_descendants(|item| {
+        if item.accessible_role() == AccessibleRole::Combobox
+            && item
+                .accessible_string_property(AccessibleStringProperty::Value)
+                .as_deref()
+                == Some(value)
+        {
+            ControlFlow::Break(item.clone())
+        } else {
+            ControlFlow::Continue(())
+        }
+    })
 }
 
 fn checked(item: &ItemRc) -> bool {
@@ -367,5 +384,281 @@ fn phone_back_steps_out_of_settings_then_lets_the_app_go() {
     assert!(app.invoke_navigate_back());
     assert_eq!(app.get_active_view(), "mail");
     assert!(!app.invoke_navigate_back());
+    app.hide().unwrap();
+}
+
+/// On a desktop, Composing's Font offers the fonts installed there: its Installed
+/// font shows a row that lists them ahead of the picker it opens, which finds
+/// one by its name.
+#[test]
+fn composing_offers_the_installed_fonts() {
+    let (app, window) = window(1320, 800);
+    let fonts = app.global::<InstalledFonts>();
+    fonts.set_offered(true);
+    let asked = Rc::new(Cell::new(0));
+    let count = asked.clone();
+    let weak = app.as_weak();
+    fonts.on_wanted(move || {
+        count.set(count.get() + 1);
+        weak.unwrap()
+            .global::<InstalledFonts>()
+            .set_families(ModelRc::new(VecModel::from(vec![
+                "Arial".into(),
+                "Comic Sans MS".into(),
+            ])));
+    });
+    let searches = Rc::new(RefCell::new(Vec::<String>::new()));
+    let log = searches.clone();
+    let weak = app.as_weak();
+    fonts.on_search(move |query| {
+        log.borrow_mut().push(query.to_string());
+        let app = weak.unwrap();
+        let fonts = app.global::<InstalledFonts>();
+        let names = ["Arial", "Comic Sans MS"];
+        // Before a search, the picker starts on the font in use.
+        let in_use = fonts.get_current();
+        let current = names
+            .iter()
+            .position(|name| query.is_empty() && in_use == *name);
+        fonts.set_current_row(current.map_or(-1, |row| row as i32));
+        let rows = names.iter().zip(0..).map(|(name, index)| SearchChoice {
+            index,
+            label: (*name).into(),
+        });
+        fonts.set_matches(ModelRc::new(VecModel::from_iter(rows)));
+    });
+    let saved = Rc::new(RefCell::new(Vec::<String>::new()));
+    let log = saved.clone();
+    app.on_save_compose_text_style(move |font, _| log.borrow_mut().push(font.to_string()));
+    let draw = show(&window, &app);
+    app.invoke_open_settings();
+    app.set_settings_general_tab(2);
+    draw();
+
+    // The built-in fonts need no picker.
+    assert!(select_showing(&app, "Choose a font").is_none());
+    assert_eq!(asked.get(), 0);
+
+    // A font installed here shows by name in the row that opens the picker.
+    app.set_compose_font("Comic Sans MS".into());
+    draw();
+    assert!(select_showing(&app, "Installed font").is_some());
+    let row = select_showing(&app, "Comic Sans MS").expect("the installed font's row");
+    assert_eq!(asked.get(), 1);
+
+    // The picker lists every font and opens on the one in use, which Return
+    // chooses.
+    let picker_open = || with_role(&app, AccessibleRole::Groupbox, "Installed fonts");
+    click(&app, centre(&row));
+    draw();
+    assert_eq!(searches.borrow().as_slice(), [""]);
+    assert_eq!(fonts.get_current(), "Comic Sans MS");
+    assert!(picker_open());
+    key(&app, Key::Return);
+    draw();
+    assert_eq!(saved.borrow().as_slice(), ["Comic Sans MS"]);
+    assert!(!picker_open());
+
+    // Choosing another font saves it.
+    click(&app, centre(&row));
+    draw();
+    assert!(picker_open());
+    click(&app, centre(&labelled(&app, "Arial")));
+    draw();
+    assert_eq!(saved.borrow().as_slice(), ["Comic Sans MS", "Arial"]);
+    assert!(!picker_open());
+    assert!(select_showing(&app, "Arial").is_some());
+
+    // Choosing a built-in font again takes the row away.
+    app.set_compose_font("serif".into());
+    draw();
+    assert!(select_showing(&app, "Serif").is_some());
+    assert!(select_showing(&app, "Arial").is_none());
+    assert_eq!(saved.borrow().len(), 2);
+    app.hide().unwrap();
+}
+
+/// Phones list no fonts, so there a font chosen on another device is one of
+/// Font's choices, by its name, with no row to find another.
+#[test]
+fn without_a_font_list_a_font_chosen_elsewhere_is_a_choice() {
+    let (app, window) = window(1320, 800);
+    let draw = show(&window, &app);
+    app.set_compose_font("Comic Sans MS".into());
+    app.invoke_open_settings();
+    app.set_settings_general_tab(2);
+    draw();
+    assert!(select_showing(&app, "Comic Sans MS").is_some());
+    assert!(!shown(&app, "Installed font"));
+    assert!(select_showing(&app, "Choose a font").is_none());
+    app.hide().unwrap();
+}
+
+/// Types `query` into Settings' search, in place of what it held.
+fn search_settings(app: &AppWindow, query: &str) {
+    let inner = WindowInner::from_pub(app.window());
+    ItemRc::new_root(inner.component())
+        .visit_descendants(|item| {
+            let label = item.accessible_string_property(AccessibleStringProperty::Label);
+            let is_input = item
+                .accessible_string_property(AccessibleStringProperty::Value)
+                .is_some();
+            if is_input && label.as_deref() == Some("Search settings") {
+                ControlFlow::Break(item.clone())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .expect("no settings search field")
+        .accessible_action(&AccessibilityAction::SetValue(query.into()));
+}
+
+/// Whether the tab named `label` is the one showing, or `None` without
+/// such a tab.
+fn tab_chosen(app: &AppWindow, label: &str) -> Option<bool> {
+    let inner = WindowInner::from_pub(app.window());
+    ItemRc::new_root(inner.component()).visit_descendants(|item| {
+        if item.accessible_role() == AccessibleRole::Tab
+            && item
+                .accessible_string_property(AccessibleStringProperty::Label)
+                .as_deref()
+                == Some(label)
+        {
+            ControlFlow::Break(
+                item.accessible_string_property(AccessibleStringProperty::ItemSelected)
+                    .as_deref()
+                    == Some("true"),
+            )
+        } else {
+            ControlFlow::Continue(())
+        }
+    })
+}
+
+/// Whether an element labelled exactly `label` is in the window.
+fn shown(app: &AppWindow, label: &str) -> bool {
+    let inner = WindowInner::from_pub(app.window());
+    ItemRc::new_root(inner.component())
+        .visit_descendants(|item| {
+            if item
+                .accessible_string_property(AccessibleStringProperty::Label)
+                .as_deref()
+                == Some(label)
+            {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .is_some()
+}
+
+/// Whether an element with `role`, labelled exactly `label`, is in the
+/// window.
+fn with_role(app: &AppWindow, role: AccessibleRole, label: &str) -> bool {
+    let inner = WindowInner::from_pub(app.window());
+    ItemRc::new_root(inner.component())
+        .visit_descendants(|item| {
+            if item.accessible_role() == role
+                && item
+                    .accessible_string_property(AccessibleStringProperty::Label)
+                    .as_deref()
+                    == Some(label)
+            {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .is_some()
+}
+
+/// Settings opens on the tab of the General page last seen.
+#[test]
+fn settings_reopens_on_the_general_tab_last_seen() {
+    let (app, window) = window(1320, 800);
+    let draw = show(&window, &app);
+    app.set_settings_tab("General".into());
+    app.invoke_open_settings();
+    draw();
+    assert_eq!(tab_chosen(&app, "Appearance"), Some(true));
+    // Assistive technology finds the tabs by the page's name, and the
+    // settings shown as the chosen tab's panel.
+    assert!(with_role(&app, AccessibleRole::TabList, "General"));
+    assert!(with_role(&app, AccessibleRole::TabPanel, "Appearance"));
+    assert!(!with_role(&app, AccessibleRole::TabPanel, "Composing"));
+    assert!(shown(&app, "Message appearance"));
+    assert!(!shown(&app, "Undo send"));
+
+    labelled(&app, "Composing").accessible_action(&AccessibilityAction::Default);
+    draw();
+    assert_eq!(tab_chosen(&app, "Composing"), Some(true));
+    assert!(shown(&app, "Undo send"));
+    assert!(!shown(&app, "Message appearance"));
+
+    app.invoke_close_settings();
+    draw();
+    app.invoke_open_settings();
+    draw();
+    assert_eq!(tab_chosen(&app, "Composing"), Some(true));
+    assert!(shown(&app, "Undo send"));
+    app.hide().unwrap();
+}
+
+/// A search on the General page lists the cards it found on all the tabs,
+/// without the tabs. One that found only the page lists all of it.
+#[test]
+fn a_search_lists_what_it_found_on_every_general_tab() {
+    let (app, window) = window(1320, 800);
+    // The app's matcher.
+    app.on_settings_search_matches(|haystack, query| {
+        let query = query.to_string().trim().to_lowercase();
+        query.is_empty() || haystack.to_string().to_lowercase().contains(&query)
+    });
+    let draw = show(&window, &app);
+    app.set_settings_tab("General".into());
+    app.invoke_open_settings();
+    draw();
+    assert_eq!(tab_chosen(&app, "Appearance"), Some(true));
+
+    // Reading and Composing both have a font.
+    search_settings(&app, "font");
+    draw();
+    assert_eq!(app.get_settings_tab(), "General");
+    assert_eq!(tab_chosen(&app, "Appearance"), None);
+    assert!(shown(&app, "Plain text in a fixed-width font"));
+    assert!(shown(&app, "Font"));
+    // The Composing tab's first card is headed with the tab's name.
+    assert!(shown(&app, "Composing"));
+    assert!(!shown(&app, "Message appearance"));
+    assert!(!shown(&app, "Undo send"));
+
+    search_settings(&app, "undo send");
+    draw();
+    assert!(shown(&app, "Undo send"));
+    assert!(!shown(&app, "Font"));
+    assert!(!shown(&app, "Plain text in a fixed-width font"));
+
+    // A tab's name finds all its cards.
+    search_settings(&app, "reading");
+    draw();
+    assert!(shown(&app, "Inbox behavior"));
+    assert!(shown(&app, "Remote images"));
+    assert!(!shown(&app, "Undo send"));
+
+    // Only the page's own words have "privacy".
+    search_settings(&app, "privacy");
+    draw();
+    assert_eq!(app.get_settings_tab(), "General");
+    assert_eq!(tab_chosen(&app, "Appearance"), None);
+    assert!(shown(&app, "Message appearance"));
+    assert!(shown(&app, "Remote images"));
+    assert!(shown(&app, "Undo send"));
+
+    // Without a search, the tab chosen before shows again.
+    search_settings(&app, "");
+    draw();
+    assert_eq!(tab_chosen(&app, "Appearance"), Some(true));
+    assert!(!shown(&app, "Undo send"));
     app.hide().unwrap();
 }

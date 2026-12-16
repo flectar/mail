@@ -98,6 +98,8 @@ const IDLE_MAX: std::time::Duration = std::time::Duration::from_secs(25 * 60);
 const FLAG_WINDOW: i64 = 1000; // most recent N UIDs get flag reconciliation
 const SYNC_COMMAND_QUEUE_CAPACITY: usize = 64;
 const PRIORITY_FETCH_QUEUE_CAPACITY: usize = 128;
+/// One sync answers every request waiting, so a few are plenty.
+const CONTACT_REQUEST_QUEUE_CAPACITY: usize = 8;
 
 #[derive(Debug, Clone, Copy)]
 struct InboxBaseline {
@@ -187,6 +189,9 @@ pub struct AccountHandle {
     /// IMAP and JMAP accounts: folders opened that the account's sync leaves
     /// out, which its next pass checks (#253).
     folder_checks: Option<FolderChecks>,
+    /// JMAP accounts, whose worker syncs their contacts: requests to sync
+    /// them now.
+    contacts_tx: Option<mpsc::Sender<oneshot::Sender<()>>>,
     tasks: Vec<tokio::task::AbortHandle>,
 }
 
@@ -308,6 +313,16 @@ impl AccountHandle {
         rx
     }
 
+    /// Sync the account's contacts now, when its worker syncs them. The
+    /// answer comes once a sync that started after this call finished, or
+    /// couldn't. `None` when there is nothing to wait for.
+    pub fn sync_contacts(&self) -> Option<oneshot::Receiver<()>> {
+        let (tx, rx) = oneshot::channel();
+        // A full queue holds requests that a sync still to come answers.
+        self.contacts_tx.as_ref()?.try_send(tx).ok()?;
+        Some(rx)
+    }
+
     pub fn update_settings(&self, settings: crate::models::AccountSettings) {
         if let Some(settings_tx) = &self.settings_tx {
             settings_tx.send_replace(settings);
@@ -401,6 +416,7 @@ impl AccountHandle {
             settings_tx: None,
             server_timeout: crate::net::timeouts::STANDARD,
             folder_checks: None,
+            contacts_tx: None,
             tasks: Vec::new(),
         }
     }
@@ -425,6 +441,7 @@ mod account_handle_tests {
             settings_tx: Some(settings_tx),
             server_timeout: crate::net::timeouts::STANDARD,
             folder_checks: None,
+            contacts_tx: None,
             tasks: Vec::new(),
         };
 
@@ -452,7 +469,12 @@ pub struct SyncCtx {
 
 pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
     let account_id = config.id;
-    if config.mail_protocol != MailProtocol::Local {
+    // Neither mail on this device nor, until it syncs, an Exchange account
+    // connects.
+    if !matches!(
+        config.mail_protocol,
+        MailProtocol::Local | MailProtocol::Exchange
+    ) {
         ctx.pace.starting(account_id);
     }
     let (tx, rx) = mpsc::channel(SYNC_COMMAND_QUEUE_CAPACITY);
@@ -466,6 +488,9 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
         MailProtocol::Imap | MailProtocol::Jmap
     )
     .then(FolderChecks::default);
+    // A JMAP account's worker syncs its contacts too.
+    let (contacts_tx, contacts_rx) = mpsc::channel(CONTACT_REQUEST_QUEUE_CAPACITY);
+    let contacts_tx = (config.mail_protocol == MailProtocol::Jmap).then_some(contacts_tx);
     // API protocols own their submission queues. SMTP-based protocols get a
     // dedicated submission worker that never waits behind mailbox sync.
     let (joins, send_tx, restore_tx) =
@@ -488,6 +513,7 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
                     body_rx,
                     settings_rx,
                     folder_checks.clone().unwrap_or_default(),
+                    contacts_rx,
                 ),
                 None,
                 None,
@@ -578,6 +604,11 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
                 None,
                 None,
             ),
+            MailProtocol::Exchange => (
+                vec![tokio::spawn(crate::sync::exchange::run(rx, body_rx))],
+                None,
+                None,
+            ),
         });
     AccountHandle {
         account_id,
@@ -588,6 +619,7 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
         settings_tx: Some(settings_tx),
         server_timeout,
         folder_checks,
+        contacts_tx,
         tasks: joins
             .iter()
             .map(tokio::task::JoinHandle::abort_handle)
@@ -609,6 +641,7 @@ pub fn spawn_local(ctx: SyncCtx, account_id: i64) -> AccountHandle {
         settings_tx: None,
         server_timeout: crate::net::timeouts::STANDARD,
         folder_checks: None,
+        contacts_tx: None,
         tasks: vec![join.abort_handle()],
     }
 }
@@ -1402,16 +1435,16 @@ async fn run_actor(
                 // Historical content is explicitly background work. It may
                 // continue for hours without keeping the foreground account
                 // state (and the top-bar spinner) stuck on syncing.
-                let (done, total) = ctx
+                let text_waits = ctx
                     .db
                     .read(move |conn| {
                         let cutoff = repo::accounts::get_config(conn, account_id)?
                             .and_then(|config| config.settings.mail_history.cutoff_ms_at(now_ms()));
-                        repo::messages::body_progress_since(conn, account_id, cutoff)
+                        repo::messages::text_waits_since(conn, account_id, cutoff)
                     })
                     .await
-                    .unwrap_or((0, 0));
-                if done < total {
+                    .unwrap_or(false);
+                if text_waits {
                     let _ = pool_tx.try_send(());
                 }
                 if work_remaining {
@@ -1420,13 +1453,6 @@ async fn run_actor(
                     rerun_immediately = true;
                 } else {
                     set_state(&ctx, account_id, "idle").await;
-                    ctx.bus.emit(CoreEvent::SyncProgress(SyncProgress {
-                        account_id,
-                        folder: String::new(),
-                        phase: "idle".into(),
-                        done,
-                        total,
-                    }));
                 }
                 for waiter in sync_waiters.drain(..) {
                     let _ = waiter.send(Ok(()));
@@ -1880,19 +1906,34 @@ async fn set_state_inner(
         sync_error: event_error,
         sync_retry_at: retry_at,
     });
-    emit_sync_status(ctx, account_id).await;
 }
 
-/// Build the authoritative per-account foreground/background snapshot used by
-/// both the event stream and `get_sync_status`. Historical work is deliberately
-/// separate from the account's foreground readiness state.
+/// Build the authoritative per-account foreground/background snapshot for
+/// `get_sync_status`. Historical work is deliberately separate from the
+/// account's foreground readiness state. Its counts read all the account's
+/// mail, so it is built when asked for and not as mail comes in.
 pub async fn status_for_account(db: &Db, account_id: i64) -> Result<SyncStatus> {
     db.read(move |conn| {
         let account = repo::accounts::get(conn, account_id)?
             .ok_or_else(|| CoreError::NotFound(format!("account {account_id}")))?;
         let cutoff = repo::accounts::get_config(conn, account_id)?
             .and_then(|config| config.settings.mail_history.cutoff_ms_at(now_ms()));
-        let content = repo::messages::content_progress_since(conn, account_id, cutoff)?;
+        // Mail waits for its text under an IMAP UID or a Gmail id, so only
+        // those accounts hold any. For the others the count read all their
+        // mail to find none, whenever SQLite did not expect that.
+        let content = match account.mail_protocol {
+            MailProtocol::Gmail | MailProtocol::Imap => {
+                repo::messages::content_progress_since(conn, account_id, cutoff)?
+            }
+            MailProtocol::Jmap
+            | MailProtocol::Pop3
+            | MailProtocol::Exchange
+            | MailProtocol::Local => repo::messages::ContentProgress {
+                done: 0,
+                total: 0,
+                failed: 0,
+            },
+        };
         let gmail = account.mail_protocol == MailProtocol::Gmail;
         let (header_done, header_total): (i64, i64) = match account.mail_protocol {
             MailProtocol::Gmail => conn.query_row(
@@ -1915,9 +1956,10 @@ pub async fn status_for_account(db: &Db, account_id: i64) -> Result<SyncStatus> 
                 rusqlite::params![account_id, account.mail_protocol == MailProtocol::Jmap],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )?,
-            // POP3 downloads whole messages in its foreground sync, and
-            // imported mail has nothing to download.
-            MailProtocol::Pop3 | MailProtocol::Local => (0, 0),
+            // POP3 downloads whole messages in its foreground sync, imported
+            // mail has nothing to download, and Exchange mail doesn't sync
+            // yet.
+            MailProtocol::Pop3 | MailProtocol::Local | MailProtocol::Exchange => (0, 0),
         };
         let header_failed: i64 = conn.query_row(
             "SELECT COUNT(*)
@@ -1983,12 +2025,6 @@ pub async fn status_for_account(db: &Db, account_id: i64) -> Result<SyncStatus> 
         })
     })
     .await
-}
-
-pub(super) async fn emit_sync_status(ctx: &SyncCtx, account_id: i64) {
-    if let Ok(status) = status_for_account(&ctx.db, account_id).await {
-        ctx.bus.emit(CoreEvent::SyncStatus(Box::new(status)));
-    }
 }
 
 pub(crate) async fn connect(ctx: &SyncCtx, config: &AccountConfig) -> Result<Session> {
@@ -3394,7 +3430,6 @@ async fn bounded_history_backfill(
         done: already_present.saturating_add(fetched).min(total),
         total,
     }));
-    emit_sync_status(ctx, account_id).await;
     Ok(())
 }
 
@@ -3449,7 +3484,6 @@ async fn extend_history(
         done: 0,
         total: 0,
     }));
-    emit_sync_status(ctx, config.id).await;
     Ok(())
 }
 
@@ -3503,9 +3537,36 @@ enum NewHeaders {
     Skip,
 }
 
+/// Store a header's MIME plan on a message already in the database, and
+/// light its paperclip when the plan shows a file, as for a message sent from
+/// here whose copy was stored without one. Returns the thread to refresh
+/// when the paperclip changed.
+fn store_known_plan(
+    conn: &rusqlite::Connection,
+    message_id: i64,
+    thread_id: Option<i64>,
+    plan: &crate::mime::MimePlan,
+) -> Result<Option<i64>> {
+    repo::messages::set_mime_plan(conn, message_id, Some(plan))?;
+    repo::messages::upsert_planned_attachments(conn, message_id, &plan.attachments)?;
+    if !plan.has_file_attachments() {
+        return Ok(None);
+    }
+    let updated = conn.execute(
+        "UPDATE messages SET has_attachments = 1 WHERE id = ?1 AND has_attachments = 0",
+        rusqlite::params![message_id],
+    )?;
+    let Some(thread_id) = thread_id.filter(|_| updated > 0) else {
+        return Ok(None);
+    };
+    repo::threads::recompute(conn, thread_id)?;
+    Ok(Some(thread_id))
+}
+
 /// Insert fetched headers. Returns `(all, fresh)` thread ids: `all` for list
-/// refreshes, of the newly inserted messages and of those that moved to the
-/// folder of their server copy, `fresh` only for threads that queued a
+/// refreshes, of the newly inserted messages, of those that moved to the
+/// folder of their server copy and of those whose server copy showed a file
+/// they were stored without, `fresh` only for threads that queued a
 /// notification for an unread, incoming, recent message.
 ///
 /// `notify_min_uid` is set for the Inbox's forward scan, whose new mail is
@@ -3554,12 +3615,12 @@ async fn store_headers(
                     repo::messages::by_folder_uid(&tx, folder_id, fh.uid as i64)?
                 {
                     if let Some(plan) = fh.mime_plan.as_ref() {
-                        repo::messages::set_mime_plan(&tx, existing.id, Some(plan))?;
-                        repo::messages::upsert_planned_attachments(
+                        moved_threads.extend(store_known_plan(
                             &tx,
                             existing.id,
-                            &plan.attachments,
-                        )?;
+                            existing.thread_id,
+                            plan,
+                        )?);
                     }
                     let _ = repo::sync_failures::clear_header(&tx, folder_id, fh.uid as i64);
                     continue;
@@ -3629,12 +3690,12 @@ async fn store_headers(
                         }
                     }
                     if let Some(plan) = fh.mime_plan.as_ref() {
-                        repo::messages::set_mime_plan(&tx, existing.id, Some(plan))?;
-                        repo::messages::upsert_planned_attachments(
+                        moved_threads.extend(store_known_plan(
                             &tx,
                             existing.id,
-                            &plan.attachments,
-                        )?;
+                            existing.thread_id,
+                            plan,
+                        )?);
                     }
                     let _ = repo::sync_failures::clear_header(&tx, folder_id, fh.uid as i64);
                     continue;
@@ -3893,8 +3954,16 @@ async fn search_server(
                 next: None,
             });
         }
+        // Spelled as RFC 3501 writes it: some servers refuse `utf-8`.
         ImapSearch::Criteria { criteria, utf8 } if utf8 => format!("CHARSET UTF-8 {criteria}"),
         ImapSearch::Criteria { criteria, .. } => criteria,
+    };
+    // Literals hold the only line breaks in the criteria. They go without
+    // waiting where the server takes them so.
+    let literals = if criteria.contains('\n') {
+        imap::capabilities(session).await?.literals
+    } else {
+        imap::Literals::default()
     };
     let scope = server::imap_folders(tree);
     let account_id = config.id;
@@ -3936,7 +4005,7 @@ async fn search_server(
             }
             Err(error) => return Err(error),
         }
-        let mut uids = imap::uid_search_matching(session, &criteria).await?;
+        let mut uids = imap::uid_search_matching(session, &criteria, literals).await?;
         uids.retain(|uid| below.is_none_or(|below| *uid < below));
         let folder_id = folder.id;
         let wanted = uids.clone();
@@ -4163,6 +4232,15 @@ fn fetch_receipt_whole(plan: &crate::mime::MimePlan) -> bool {
     plan.carries_disposition_report() && plan.encoded_size() <= WHOLE_RECEIPT_LIMIT
 }
 
+/// A message larger than this app keeps, which it neither fetches whole nor
+/// caches.
+fn too_large_error() -> CoreError {
+    CoreError::Imap(format!(
+        "message exceeds the {} MiB local safety limit",
+        crate::MAX_CACHED_MESSAGE_BYTES / (1024 * 1024)
+    ))
+}
+
 fn can_persist_selective_content(
     row: &CurrentBodyRow,
     guard: SelectivePersistGuard,
@@ -4339,6 +4417,55 @@ mod content_batch_tests {
     }
 
     #[test]
+    fn a_ticket_attached_as_a_file_is_read_and_a_broken_one_skipped() {
+        use base64::Engine;
+        let ticket = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:ticket-1@example.com\r\n\
+                      DTSTART:20270115T190000Z\r\nSUMMARY:Concert\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let plan = planned(
+            b"* 1 FETCH (UID 7 BODYSTRUCTURE (\
+              (\"text\" \"plain\" (\"charset\" \"utf-8\") NIL NIL \"7bit\" 11 1 NIL NIL NIL NIL)\
+              (\"application\" \"octet-stream\" (\"name\" \"Ticket.ics\") NIL NIL \"base64\" 300 \
+               NIL (\"attachment\" (\"filename\" \"Ticket.ics\")) NIL NIL)\
+              (\"application\" \"ics\" (\"name\" \"seat.ics\") NIL NIL \"base64\" 16 \
+               NIL (\"attachment\" (\"filename\" \"seat.ics\")) NIL NIL) \
+              \"mixed\" (\"boundary\" \"b\") NIL NIL NIL))\r\n",
+        );
+        assert_eq!(plan.text_parts().len(), 3);
+        let section = |section: &str, mime_header: &str, body: &[u8]| imap::FetchedSection {
+            section: section.into(),
+            mime_header: mime_header.as_bytes().to_vec(),
+            body: body.to_vec(),
+        };
+        let file =
+            "Content-Type: application/octet-stream\r\nContent-Transfer-Encoding: base64\r\n\r\n";
+        let content = decode_selective_content(
+            PlannedBodyFetch {
+                message_id: 1,
+                uid: 7,
+                plan,
+            },
+            vec![
+                section(
+                    "1",
+                    "Content-Type: text/plain; charset=utf-8\r\n\r\n",
+                    b"Your order.",
+                ),
+                section(
+                    "2",
+                    file,
+                    base64::engine::general_purpose::STANDARD
+                        .encode(ticket)
+                        .as_bytes(),
+                ),
+                section("3", file, b"!! not Base64 !!"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(content.text_body.as_deref(), Some("Your order."));
+        assert_eq!(content.calendar_parts, [ticket]);
+    }
+
+    #[test]
     fn content_retries_escalate_at_exact_boundaries_and_reset_when_cleared() {
         let mut conn = testutil::conn();
         testutil::seed_account(&conn);
@@ -4441,6 +4568,49 @@ mod content_batch_tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[tokio::test]
+    async fn mail_waits_for_its_text_only_under_a_protocol_that_fetches_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("mail.db")).unwrap();
+        db.write(|conn| {
+            testutil::seed_account(conn);
+            testutil::seed_message(conn, "sender@test.dev", "Waiting", false);
+            // Inside the account's mail history, where the count ends.
+            conn.execute("UPDATE messages SET date = ?1", [now_ms()])?;
+            conn.execute("UPDATE folders SET backfill_done = 1", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let waiting = |status: SyncStatus| {
+            status
+                .background
+                .map(|progress| (progress.phase, progress.done, progress.total))
+        };
+        assert_eq!(
+            waiting(status_for_account(&db, 1).await.unwrap()),
+            Some(("content".to_string(), 0, 1))
+        );
+
+        // The account moves to JMAP: its mail loses the UIDs and waits to be
+        // matched with the server's copies, not for its text. The count the
+        // status leaves out for such an account finds nothing.
+        let left_out = db
+            .write(|conn| {
+                conn.execute(
+                    "UPDATE accounts SET mail_protocol = 'jmap' WHERE id = 1",
+                    [],
+                )?;
+                conn.execute("UPDATE folders SET jmap_id = 'mailbox-a'", [])?;
+                repo::messages::await_relink(conn, 1, None)?;
+                repo::messages::content_progress_since(conn, 1, None)
+            })
+            .await
+            .unwrap();
+        assert_eq!((left_out.done, left_out.total, left_out.failed), (0, 0, 0));
+        assert_eq!(waiting(status_for_account(&db, 1).await.unwrap()), None);
     }
 
     #[tokio::test]
@@ -4890,23 +5060,6 @@ async fn body_worker(
                         "body backfill: selective batch cached"
                     );
                 }
-                // Live "Sync x/total": one COUNT per chunk, not per message.
-                let progress_cutoff = settings_rx.borrow().mail_history.cutoff_ms_at(now_ms());
-                let (done, total) = ctx
-                    .db
-                    .read(move |conn| {
-                        repo::messages::body_progress_since(conn, account_id, progress_cutoff)
-                    })
-                    .await
-                    .unwrap_or((0, 0));
-                ctx.bus.emit(CoreEvent::SyncProgress(SyncProgress {
-                    account_id,
-                    folder: chunk.folder_name.clone(),
-                    phase: "bodies".into(),
-                    done,
-                    total,
-                }));
-                emit_sync_status(&ctx, account_id).await;
             }
             Err(BodyChunkError::Reconnect(error @ CoreError::RateLimited { .. })) => {
                 // The chunk waits with the account; asking again now would
@@ -5430,7 +5583,7 @@ fn decode_selective_content(
         .collect();
     let mut plain = Vec::new();
     let mut html = Vec::new();
-    let mut calendar_parts = Vec::new();
+    let mut calendars = crate::mime::Calendars::default();
     // The text of each message the body shows (#455), as `plain` and `html`
     // are the message's own.
     let mut shown = vec![(Vec::new(), Vec::new()); item.plan.messages.len()];
@@ -5441,8 +5594,29 @@ fn decode_selective_content(
                 planned.section
             ))
         })?;
-        let decoded =
-            crate::mime::decode_planned_text_section(planned, &section.mime_header, &section.body)?;
+        // A calendar of another type than text/calendar is a file.
+        let calendar = (planned.kind == crate::mime::TextSectionKind::Calendar).then(|| {
+            crate::mime::calendar_part(&planned.mime_type, None)
+                .unwrap_or(crate::mime::CalendarPart::File)
+        });
+        let decoded = match crate::mime::decode_planned_text_section(
+            planned,
+            &section.mime_header,
+            &section.body,
+        ) {
+            Ok(decoded) => decoded,
+            // A file that can't be decoded is no calendar, and leaves the
+            // message readable.
+            Err(error) if calendar == Some(crate::mime::CalendarPart::File) => {
+                tracing::debug!(section = %planned.section, %error, "calendar file not decoded");
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        if let Some(calendar) = calendar {
+            calendars.add(calendar, decoded.content);
+            continue;
+        }
         let (texts, htmls) = match planned
             .message
             .and_then(|index| shown.get_mut(usize::from(index)))
@@ -5453,9 +5627,10 @@ fn decode_selective_content(
         match decoded.kind {
             crate::mime::TextSectionKind::Plain => texts.push(decoded.content),
             crate::mime::TextSectionKind::Html => htmls.push(decoded.content),
-            crate::mime::TextSectionKind::Calendar => calendar_parts.push(decoded.content),
+            crate::mime::TextSectionKind::Calendar => {}
         }
     }
+    let calendar_parts = calendars.into_vec();
 
     let html_body = (!html.is_empty()).then(|| html.join("\n"));
     // Mail without a plain part reads as its HTML, as a whole message does.
@@ -5684,6 +5859,13 @@ async fn fetch_full_open_fallback(
             "message remote location changed before full content fetch".into(),
         ));
     }
+    let size = ctx
+        .db
+        .read(move |conn| Ok(repo::messages::get_row(conn, message_id)?.and_then(|row| row.size)))
+        .await?;
+    if size.is_some_and(imap::too_large_to_fetch) {
+        return Err(too_large_error());
+    }
     let Some(raw) = imap::fetch_full(session, uid).await? else {
         return Err(CoreError::NotFound(format!("remote message UID {uid}")));
     };
@@ -5798,16 +5980,24 @@ async fn persist_body(
     uid: u32,
     raw: &[u8],
 ) -> Result<bool> {
+    // A server can send more than the size it gave for the message.
+    if raw.len() > crate::MAX_CACHED_MESSAGE_BYTES {
+        return Err(too_large_error());
+    }
     let folder_id = guard.folder_id();
     if !remote_location_is_current(ctx, message_id, folder_id, i64::from(uid)).await? {
         return Ok(false);
     }
-    let dir = ctx.paths.mail_dir(config.id);
-    tokio::fs::create_dir_all(&dir).await?;
     // Include the guarded remote identity so a stale in-flight read can never
     // overwrite a newer location's raw cache file for the same local row.
-    let path = dir.join(format!("{message_id}.{folder_id}.{uid}.eml"));
-    crate::file_io::write_atomic(&path, raw, "IMAP message cache").await?;
+    let path = crate::mail_files::write(
+        &ctx.paths,
+        config.id,
+        &format!("{message_id}.{folder_id}.{uid}.eml"),
+        raw,
+        "IMAP message cache",
+    )
+    .await?;
     let path_str = path.to_string_lossy().to_string();
 
     let parsed = crate::mime::parse_message(raw)?;

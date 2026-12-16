@@ -297,6 +297,7 @@ async fn fixture(behavior: Behavior) -> (Fixture, Option<Session>) {
                     username: "reader@example.test",
                     jmap_url: "",
                     jmap_account_id: None,
+                    ews_url: "",
                     incoming_host: "127.0.0.1",
                     incoming_port: port,
                     smtp_host: "127.0.0.1",
@@ -623,6 +624,74 @@ async fn changed_uidvalidity_prevents_full_message_fetch() {
             .iter()
             .any(|(_, line)| line.contains("BODY.PEEK[]"))
     );
+}
+
+/// A message the server says is larger than this app keeps isn't fetched
+/// whole when it opens, as its bytes would all be in memory first.
+#[tokio::test]
+async fn opening_a_message_too_large_to_keep_fetches_none_of_it() {
+    let (f, mut session) = fixture(Behavior::Broken).await;
+    let id = f.ids[1];
+    let size = i64::try_from(crate::MAX_CACHED_MESSAGE_BYTES).unwrap() + 1;
+    f.ctx
+        .db
+        .write(move |conn| {
+            conn.execute(
+                "UPDATE messages SET size = ?2 WHERE id = ?1",
+                rusqlite::params![id, size],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let error = open_second(&f, &mut session).await.unwrap_err();
+    assert!(error.to_string().contains("local safety limit"), "{error}");
+    let row = f
+        .ctx
+        .db
+        .read(move |conn| repo::messages::get_row(conn, id))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(row.raw_path.is_none());
+    assert!(
+        !f.commands
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(_, line)| line.contains("BODY.PEEK[]"))
+    );
+}
+
+/// Nor is a message cached when the server sends more than it said.
+#[tokio::test]
+async fn a_body_larger_than_this_app_keeps_is_not_cached() {
+    let (f, session) = fixture(Behavior::Broken).await;
+    drop(session);
+    let id = f.ids[1];
+    let uid = f
+        .ctx
+        .db
+        .write(move |conn| {
+            conn.execute(
+                "UPDATE messages SET body_state = 'fetching' WHERE id = ?1",
+                [id],
+            )?;
+            Ok(repo::messages::get_row(conn, id)?.unwrap().uid.unwrap())
+        })
+        .await
+        .unwrap();
+    let guard = SelectivePersistGuard::Priority {
+        folder_id: f.folder.id,
+    };
+    let raw = vec![0; crate::MAX_CACHED_MESSAGE_BYTES + 1];
+    let uid = u32::try_from(uid).unwrap();
+    let result = persist_body(&f.ctx, &f.config, id, guard, uid, &raw).await;
+    let error = result.unwrap_err();
+    assert!(error.to_string().contains("local safety limit"), "{error}");
+    let cached =
+        std::fs::read_dir(f.ctx.paths.mail_dir(f.config.id)).map_or(0, |files| files.count());
+    assert_eq!(cached, 0);
 }
 
 // Both legal message/global representations must remain readable even when

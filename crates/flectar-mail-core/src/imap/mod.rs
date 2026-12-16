@@ -1737,6 +1737,14 @@ pub async fn fetch_internal_dates(
     .await
 }
 
+/// Whether a message the server says is `size` bytes, its RFC822.SIZE at
+/// header sync, is larger than this app keeps (`MAX_CACHED_MESSAGE_BYTES`).
+/// [`fetch_full`] has the whole message in memory before its length can be
+/// checked, so such a message isn't fetched.
+pub(crate) fn too_large_to_fetch(size: i64) -> bool {
+    usize::try_from(size).map_or(true, |size| size > crate::MAX_CACHED_MESSAGE_BYTES)
+}
+
 /// Full raw RFC 5322 bytes of one message.
 pub async fn fetch_full(session: &mut Session, uid: u32) -> Result<Option<Vec<u8>>> {
     with_deadline(
@@ -1807,19 +1815,20 @@ pub async fn uid_search_all(session: &mut Session) -> Result<Vec<u32>> {
 }
 
 async fn uid_search_all_inner(session: &mut Session) -> Result<Vec<u32>> {
-    let set = session.uid_search("ALL").await.map_err(command_error)?;
-    let mut v: Vec<u32> = set.into_iter().collect();
-    v.sort_unstable();
-    Ok(v)
+    uid_search_checked(session, "ALL").await
 }
 
 /// UIDs of the selected folder's messages that `criteria` match, newest
 /// first. The criteria come from a search's translation, with any
-/// `CHARSET` in front.
-pub async fn uid_search_matching(session: &mut Session, criteria: &str) -> Result<Vec<u32>> {
+/// `CHARSET` in front. Their literals go as `literals` says the server
+/// takes them.
+pub async fn uid_search_matching(
+    session: &mut Session,
+    criteria: &str,
+    literals: Literals,
+) -> Result<Vec<u32>> {
     with_deadline("UID SEARCH", METADATA_TIMEOUT, async {
-        let set = session.uid_search(criteria).await.map_err(command_error)?;
-        let mut uids: Vec<u32> = set.into_iter().collect();
+        let mut uids = uid_search_with_literals(session, criteria, literals).await?;
         uids.sort_unstable_by(|a, b| b.cmp(a));
         uids.dedup();
         Ok(uids)
@@ -1827,17 +1836,198 @@ pub async fn uid_search_matching(session: &mut Session, criteria: &str) -> Resul
     .await
 }
 
+/// How a server takes the literals a client sends (RFC 7888): each only
+/// once the server asks for it, or some or all without waiting.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Literals {
+    /// Each literal waits for the server's continuation request.
+    #[default]
+    Synchronizing,
+    /// LITERAL-, or IMAP4rev2: literals of up to 4096 bytes don't wait.
+    UpTo4096,
+    /// LITERAL+: no literal waits.
+    Any,
+}
+
+impl Literals {
+    fn offered(caps: &async_imap::types::Capabilities) -> Self {
+        // IMAP4rev2 takes LITERAL-'s literals (RFC 9051, section 4.3), but
+        // a server that also speaks IMAP4rev1 speaks only that until ENABLE
+        // IMAP4rev2, so it must name the extension.
+        if caps.has_str("LITERAL+") {
+            Literals::Any
+        } else if caps.has_str("LITERAL-")
+            || (caps.has_str("IMAP4rev2") && !caps.has_str("IMAP4rev1"))
+        {
+            Literals::UpTo4096
+        } else {
+            Literals::Synchronizing
+        }
+    }
+
+    fn waits(self, size: usize) -> bool {
+        match self {
+            Literals::Synchronizing => true,
+            Literals::UpTo4096 => size > 4096,
+            Literals::Any => false,
+        }
+    }
+}
+
+/// The pieces `command` goes in, each followed by a CRLF, and whether a
+/// literal goes without waiting. A literal waits for the server's
+/// continuation request before its bytes go (RFC 3501, section 4.3), so a
+/// piece ends with its `{N}`. One the server takes without waiting, as
+/// `literals` says, is marked `{N+}` instead and its piece goes on (RFC
+/// 7888). `None` if a line break in `command` doesn't end a literal's `{N}`.
+fn literal_pieces(command: &str, literals: Literals) -> Option<(Vec<String>, bool)> {
+    let mut pieces = Vec::new();
+    let mut piece = String::new();
+    let mut unwaited = false;
+    let mut rest = command;
+    while let Some((line, after)) = rest.split_once("\r\n") {
+        let (head, size) = line.strip_suffix('}')?.rsplit_once('{')?;
+        if line.contains(['\r', '\n'])
+            || size.is_empty()
+            || !size.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return None;
+        }
+        let length = size.parse::<usize>().ok()?;
+        if !after.is_char_boundary(length) {
+            return None;
+        }
+        let (bytes, tail) = after.split_at(length);
+        if literals.waits(length) {
+            piece.push_str(line);
+            pieces.push(std::mem::take(&mut piece));
+        } else {
+            piece.push_str(&format!("{head}{{{size}+}}\r\n"));
+            unwaited = true;
+        }
+        piece.push_str(bytes);
+        rest = tail;
+    }
+    if rest.contains(['\r', '\n']) {
+        return None;
+    }
+    piece.push_str(rest);
+    pieces.push(piece);
+    Some((pieces, unwaited))
+}
+
+/// The UIDs `UID SEARCH {criteria}` finds, in order and each once.
+/// async-imap's `uid_search` stops at the tagged reply without reading its
+/// status, so a server that turned a search down looked like one that found
+/// nothing, and a sync took the folder for emptied on the server (#939).
+/// Here a NO or BAD is an error.
+async fn uid_search_checked<T>(
+    session: &mut async_imap::Session<T>,
+    criteria: &str,
+) -> Result<Vec<u32>>
+where
+    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
+{
+    let mut uids = uid_search_with_literals(session, criteria, Literals::Synchronizing).await?;
+    uids.sort_unstable();
+    uids.dedup();
+    Ok(uids)
+}
+
+/// The UIDs `UID SEARCH {criteria}` finds, its literals sent as `literals`
+/// says. Read here rather than through async-imap's `uid_search`, which
+/// sends a command as one line and so can't wait for a continuation, and
+/// reads a refusal as a search that found nothing.
+async fn uid_search_with_literals<T>(
+    session: &mut async_imap::Session<T>,
+    criteria: &str,
+    literals: Literals,
+) -> Result<Vec<u32>>
+where
+    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
+{
+    use async_imap::imap_proto::{MailboxDatum, Response, Status};
+    use tokio::io::AsyncWriteExt;
+
+    let lost =
+        |error: std::io::Error| CoreError::Imap(format!("UID SEARCH connection failed: {error}"));
+    let (pieces, unwaited) = literal_pieces(&format!("UID SEARCH {criteria}"), literals)
+        .ok_or_else(|| CoreError::Imap("invalid search criteria".into()))?;
+    let mut pieces = pieces.into_iter();
+    let first = pieces.next().unwrap_or_default();
+    let tag = session.run_command(first).await.map_err(command_error)?;
+    let mut uids = Vec::new();
+    loop {
+        let response = session
+            .read_response()
+            .await
+            .map_err(lost)?
+            .ok_or_else(|| CoreError::Imap("connection closed during UID SEARCH".into()))?;
+        match response.parsed() {
+            Response::Continue(_) => {
+                let Some(piece) = pieces.next() else {
+                    return Err(CoreError::Imap(
+                        "unexpected UID SEARCH continuation; connection must close".into(),
+                    ));
+                };
+                let stream = session.as_mut();
+                stream.write_all(piece.as_bytes()).await.map_err(lost)?;
+                stream.write_all(b"\r\n").await.map_err(lost)?;
+                stream.flush().await.map_err(lost)?;
+            }
+            Response::Done {
+                tag: done,
+                status,
+                outcome,
+            } if *done == tag => {
+                // A refusal ends the command where it is: the pieces left
+                // must not go, or the server would read them as commands.
+                if *status != Status::Ok {
+                    let reply = ServerReply::from_outcome(*status == Status::Bad, outcome);
+                    // A BAD means the server couldn't parse the command,
+                    // and one that stops short of a literal sent without
+                    // waiting reads that literal as a command of its own,
+                    // out of step from there on. A NO means it understood
+                    // the command.
+                    if reply.bad && unwaited {
+                        return Err(CoreError::Imap(format!(
+                            "UID SEARCH refused ({reply}); connection must close"
+                        )));
+                    }
+                    return Err(refusal(reply));
+                }
+                if pieces.next().is_some() {
+                    return Err(CoreError::Imap(
+                        "UID SEARCH completed before its literals were sent".into(),
+                    ));
+                }
+                return Ok(uids);
+            }
+            Response::MailboxData(MailboxDatum::Search(found)) => uids.extend_from_slice(found),
+            Response::Done { .. } => {
+                return Err(CoreError::Imap(
+                    "unexpected UID SEARCH response; connection must close".into(),
+                ));
+            }
+            Response::Data {
+                status: Status::Bye,
+                ..
+            } => {
+                return Err(CoreError::Imap("server closed UID SEARCH session".into()));
+            }
+            // Flags and expunges are reconciled by the sync actor.
+            _ => {}
+        }
+    }
+}
+
 /// UIDs visible in the selected folder, excluding messages awaiting expunge.
 pub async fn uid_search_undeleted(session: &mut Session) -> Result<Vec<u32>> {
-    with_deadline("UID SEARCH UNDELETED", METADATA_TIMEOUT, async {
-        let set = session
-            .uid_search("UNDELETED")
-            .await
-            .map_err(command_error)?;
-        let mut uids: Vec<u32> = set.into_iter().collect();
-        uids.sort_unstable();
-        Ok(uids)
-    })
+    with_deadline(
+        "UID SEARCH UNDELETED",
+        METADATA_TIMEOUT,
+        uid_search_checked(session, "UNDELETED"),
+    )
     .await
 }
 
@@ -1860,11 +2050,7 @@ pub async fn uid_search_header(
     let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
     let query = format!("HEADER {header} \"{escaped}\"");
     with_deadline("UID SEARCH header", METADATA_TIMEOUT, async move {
-        let set = session.uid_search(&query).await.map_err(command_error)?;
-        let mut uids: Vec<u32> = set.into_iter().collect();
-        uids.sort_unstable();
-        uids.dedup();
-        Ok(uids)
+        uid_search_checked(session, &query).await
     })
     .await
 }
@@ -1891,10 +2077,8 @@ pub async fn uid_search_after(session: &mut Session, last_seen: u32) -> Result<V
 
 async fn uid_search_after_inner(session: &mut Session, last_seen: u32) -> Result<Vec<u32>> {
     let query = format!("UID {}:* UNDELETED", last_seen + 1);
-    let set = session.uid_search(&query).await.map_err(command_error)?;
-    let mut uids: Vec<u32> = set.into_iter().filter(|uid| *uid > last_seen).collect();
-    uids.sort_unstable();
-    uids.dedup();
+    let mut uids = uid_search_checked(session, &query).await?;
+    uids.retain(|uid| *uid > last_seen);
     Ok(uids)
 }
 
@@ -1913,10 +2097,7 @@ async fn uid_search_since_inner(
 ) -> Result<Vec<u32>> {
     // IMAP date format: 1-Jan-2024
     let q = format!("SINCE {} UNDELETED", date.format("%-d-%b-%Y"));
-    let set = session.uid_search(&q).await.map_err(command_error)?;
-    let mut v: Vec<u32> = set.into_iter().collect();
-    v.sort_unstable();
-    Ok(v)
+    uid_search_checked(session, &q).await
 }
 
 pub async fn store_flag(session: &mut Session, uid: u32, flag: &str, add: bool) -> Result<()> {
@@ -2316,6 +2497,8 @@ pub struct ServerCapabilities {
     /// The STATUS return option of LIST (RFC 5819): one command reports the
     /// STATUS of every mailbox.
     pub list_status: bool,
+    /// Which literals the server takes without waiting (RFC 7888).
+    pub literals: Literals,
 }
 
 pub async fn capabilities(session: &mut Session) -> Result<ServerCapabilities> {
@@ -2331,6 +2514,7 @@ async fn capabilities_inner(session: &mut Session) -> Result<ServerCapabilities>
         // (RFC 9051, section 6.1.1), so it must name the extension.
         list_status: caps.has_str("LIST-STATUS")
             || (caps.has_str("IMAP4rev2") && !caps.has_str("IMAP4rev1")),
+        literals: Literals::offered(&caps),
     })
 }
 
@@ -3618,5 +3802,253 @@ mod tests {
             .flat_map(|command| command.trim_matches(['(', ')']).split("\" \""))
             .count();
         assert_eq!(asked, names.len());
+    }
+
+    #[test]
+    fn a_literal_waits_unless_the_server_takes_it_without() {
+        use super::{Literals, literal_pieces};
+        let command = "UID SEARCH CHARSET UTF-8 OR SUBJECT {6}\r\n仕事 FROM {6}\r\nDéjà";
+        let pieces = |command: &str, literals| literal_pieces(command, literals).unwrap();
+        assert_eq!(
+            pieces(command, Literals::Synchronizing),
+            (
+                vec![
+                    "UID SEARCH CHARSET UTF-8 OR SUBJECT {6}".to_owned(),
+                    "仕事 FROM {6}".to_owned(),
+                    "Déjà".to_owned()
+                ],
+                false
+            )
+        );
+        assert_eq!(
+            pieces(command, Literals::Any),
+            (
+                vec![
+                    "UID SEARCH CHARSET UTF-8 OR SUBJECT {6+}\r\n仕事 FROM {6+}\r\nDéjà".to_owned()
+                ],
+                true
+            )
+        );
+        // LITERAL- takes up to 4096 bytes without waiting.
+        let long = "é".repeat(2049);
+        let command =
+            format!("UID SEARCH CHARSET UTF-8 TEXT {{6}}\r\n仕事 BODY {{4098}}\r\n{long}");
+        assert_eq!(
+            pieces(&command, Literals::UpTo4096),
+            (
+                vec![
+                    "UID SEARCH CHARSET UTF-8 TEXT {6+}\r\n仕事 BODY {4098}".to_owned(),
+                    long
+                ],
+                true
+            )
+        );
+        assert_eq!(
+            pieces("UID SEARCH TEXT \"a\"", Literals::Any),
+            (vec!["UID SEARCH TEXT \"a\"".to_owned()], false)
+        );
+        // A literal's bytes are counted, never read as text.
+        assert_eq!(
+            pieces("UID SEARCH TEXT {7}\r\n{3}\r\nab", Literals::Synchronizing),
+            (
+                vec!["UID SEARCH TEXT {7}".to_owned(), "{3}\r\nab".to_owned()],
+                false
+            )
+        );
+        // A line break anywhere else would end the command early.
+        for broken in [
+            "UID SEARCH TEXT \"a\r\nb\"",
+            "UID SEARCH TEXT \"a\nb\"",
+            "UID SEARCH TEXT \"a\n\" {2}\r\nab",
+            "UID SEARCH TEXT {9}\r\nshort",
+            "UID SEARCH TEXT {+2}\r\nab",
+            "UID SEARCH TEXT {1}\r\né",
+        ] {
+            assert_eq!(literal_pieces(broken, Literals::Any), None, "{broken:?}");
+        }
+    }
+
+    /// A session signed in to a scripted server.
+    async fn scripted_session() -> (async_imap::Session<tokio::io::DuplexStream>, ScriptedServer) {
+        let (client, mut server) = ScriptedServer::start();
+        let script = tokio::spawn(async move {
+            let tag = server.expect("LOGIN").await;
+            server.send(&format!("{tag} OK signed in")).await;
+            server
+        });
+        let Ok(session) = async_imap::Client::new(client)
+            .login("user", "password")
+            .await
+        else {
+            panic!("the server refused the sign-in");
+        };
+        (session, script.await.unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_search_sends_each_literal_when_the_server_asks_for_it() {
+        use super::{Literals, uid_search_with_literals};
+        let (mut session, mut server) = scripted_session().await;
+        let script = tokio::spawn(async move {
+            let tag = server
+                .expect("UID SEARCH CHARSET UTF-8 OR SUBJECT {6}\r\n")
+                .await;
+            server.send("+ go ahead").await;
+            assert_eq!(server.next_line().await.unwrap(), "仕事 FROM {6}\r\n");
+            server.send("+ go ahead").await;
+            assert_eq!(server.next_line().await.unwrap(), "Déjà\r\n");
+            server.send("* 4 EXISTS").await;
+            server.send("* SEARCH 3 7").await;
+            server.send(&format!("{tag} OK done")).await;
+        });
+        let uids = uid_search_with_literals(
+            &mut session,
+            "CHARSET UTF-8 OR SUBJECT {6}\r\n仕事 FROM {6}\r\nDéjà",
+            Literals::Synchronizing,
+        )
+        .await
+        .unwrap();
+        assert_eq!(uids, [3, 7]);
+        script.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_search_sends_literals_at_once_where_the_server_takes_them() {
+        use super::{Literals, uid_search_with_literals};
+        let (mut session, mut server) = scripted_session().await;
+        let script = tokio::spawn(async move {
+            let tag = server
+                .expect("UID SEARCH CHARSET UTF-8 TEXT {6+}\r\n")
+                .await;
+            assert_eq!(server.next_line().await.unwrap(), "仕事\r\n");
+            server.send("* SEARCH 2").await;
+            server.send(&format!("{tag} OK done")).await;
+        });
+        let uids = uid_search_with_literals(
+            &mut session,
+            "CHARSET UTF-8 TEXT {6}\r\n仕事",
+            Literals::Any,
+        )
+        .await
+        .unwrap();
+        assert_eq!(uids, [2]);
+        script.await.unwrap();
+    }
+
+    /// A refusal instead of the go-ahead ends the search there: its literal
+    /// never goes, so the server doesn't read it as the next command.
+    #[tokio::test]
+    async fn a_search_refused_before_its_literal_sends_no_more_of_it() {
+        use super::{Literals, uid_search_with_literals};
+        let (mut session, mut server) = scripted_session().await;
+        let script = tokio::spawn(async move {
+            let tag = server.expect("UID SEARCH CHARSET UTF-8 TEXT {6}\r\n").await;
+            server
+                .send(&format!("{tag} NO [BADCHARSET (US-ASCII)] Unknown charset"))
+                .await;
+            let tag = server.expect("NOOP").await;
+            server.send(&format!("{tag} OK")).await;
+        });
+        let error = uid_search_with_literals(
+            &mut session,
+            "CHARSET UTF-8 TEXT {6}\r\n仕事",
+            Literals::Synchronizing,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(&error, CoreError::ImapRefused(reply) if reply.contains("[BADCHARSET]")),
+            "{error:?}"
+        );
+        session.noop().await.unwrap();
+        script.await.unwrap();
+    }
+
+    /// A BAD to a search whose literal went without waiting may leave the
+    /// server reading that literal as a command, so the connection goes.
+    #[tokio::test]
+    async fn a_search_refused_after_its_literal_went_closes_the_connection() {
+        use super::{Literals, uid_search_with_literals};
+        let (mut session, mut server) = scripted_session().await;
+        let script = tokio::spawn(async move {
+            let tag = server
+                .expect("UID SEARCH CHARSET utf-8 TEXT {6+}\r\n")
+                .await;
+            server
+                .send(&format!("{tag} BAD [CLIENTBUG] Unknown charset"))
+                .await;
+        });
+        let error = uid_search_with_literals(
+            &mut session,
+            "CHARSET utf-8 TEXT {6}\r\n仕事",
+            Literals::Any,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(&error, CoreError::Imap(message)
+                if message.contains("BAD [CLIENTBUG] Unknown charset")
+                    && message.ends_with("connection must close")),
+            "{error:?}"
+        );
+        script.await.unwrap();
+    }
+
+    /// A NO or BAD to a search is the server turning it down, which says
+    /// nothing of what the folder holds (#939). The connection stays in step.
+    #[tokio::test]
+    async fn a_refused_search_is_not_an_empty_folder() {
+        use super::uid_search_checked;
+        let (mut session, mut server) = scripted_session().await;
+        let script = tokio::spawn(async move {
+            let tag = server.expect("UID SEARCH UNDELETED\r\n").await;
+            server.send("* 3 EXISTS").await;
+            server
+                .send(&format!("{tag} NO [SERVERBUG] Internal error occurred"))
+                .await;
+            let tag = server.expect("UID SEARCH UID 9:* UNDELETED\r\n").await;
+            server
+                .send(&format!("{tag} BAD Command Argument Error. 11"))
+                .await;
+            let tag = server.expect("NOOP").await;
+            server.send(&format!("{tag} OK")).await;
+        });
+        let error = uid_search_checked(&mut session, "UNDELETED")
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&error, CoreError::ImapRefused(reply)
+                if reply == "NO [SERVERBUG] Internal error occurred"),
+            "{error:?}"
+        );
+        let error = uid_search_checked(&mut session, "UID 9:* UNDELETED")
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&error, CoreError::ImapRefused(reply)
+                if reply == "BAD Command Argument Error. 11"),
+            "{error:?}"
+        );
+        session.noop().await.unwrap();
+        script.await.unwrap();
+    }
+
+    /// A search gives each UID once and in order, however the server spreads
+    /// them over its replies and whatever mailbox news comes between.
+    #[tokio::test]
+    async fn a_search_gives_each_uid_once_in_order() {
+        use super::uid_search_checked;
+        let (mut session, mut server) = scripted_session().await;
+        let script = tokio::spawn(async move {
+            let tag = server.expect("UID SEARCH ALL\r\n").await;
+            server.send("* SEARCH 9 3").await;
+            server.send("* 4 EXISTS").await;
+            server.send("* 2 FETCH (FLAGS (\\Seen))").await;
+            server.send("* SEARCH 7 3").await;
+            server.send(&format!("{tag} OK done")).await;
+        });
+        let uids = uid_search_checked(&mut session, "ALL").await.unwrap();
+        assert_eq!(uids, [3, 7, 9]);
+        script.await.unwrap();
     }
 }

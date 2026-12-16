@@ -68,6 +68,8 @@ pub(super) fn attach(reader: &ReaderRef) {
     let host = reader.host();
     ui.on_add(move || with_controller(|controller| controller.add(&host)));
     let host = reader.host();
+    ui.on_trust(move || with_controller(|controller| controller.trust(&host)));
+    let host = reader.host();
     ui.on_show_in_calendar(move || {
         with_controller(|controller| controller.show_in_calendar(&host));
     });
@@ -176,6 +178,35 @@ impl Controller {
                     crate::undo::tell(
                         reader.app(),
                         UiMessage::detail("Could not add the event: {}", error),
+                    );
+                }
+                with_controller(|controller| controller.reload(&reader.host()));
+            },
+        );
+    }
+
+    /// Change the calendar's event as the message says, although its sender
+    /// couldn't be confirmed.
+    fn trust(&self, host: &ReaderHost) {
+        let (Some(reader), Some((message_id, _)), Some(core)) =
+            (host.upgrade(), shown(host.key()), self.core())
+        else {
+            return;
+        };
+        let ui = reader.global::<Invitation>();
+        if !ui.get_unconfirmed() || ui.get_working() {
+            return;
+        }
+        ui.set_working(true);
+        self.spawn(
+            host,
+            async move { core.trust_invitation(message_id).await },
+            |reader, result| {
+                if let Err(error) = result {
+                    reader.global::<Invitation>().set_working(false);
+                    crate::undo::tell(
+                        reader.app(),
+                        UiMessage::detail("Could not save event: {}", error),
                     );
                 }
                 with_controller(|controller| controller.reload(&reader.host()));
@@ -386,9 +417,12 @@ fn named(name: Option<&str>, email: &str) -> String {
         .to_owned()
 }
 
-/// A meeting link the card opens: a web address.
+/// A meeting link the card opens: a web address, and not one that hides its
+/// site (see [`crate::renderer::hides_its_site`]).
 fn web_link(url: &str) -> bool {
-    url::Url::parse(url).is_ok_and(|url| matches!(url.scheme(), "https" | "http"))
+    url::Url::parse(url).is_ok_and(|url| {
+        matches!(url.scheme(), "https" | "http") && !crate::renderer::hides_its_site(&url)
+    })
 }
 
 fn apply(reader: &ReaderRef, card: &InvitationCard) {
@@ -495,22 +529,27 @@ fn apply(reader: &ReaderRef, card: &InvitationCard) {
     });
     ui.set_conflict(card.conflicts.first().cloned().unwrap_or_default().into());
     ui.set_more_conflicts(i32::try_from(card.conflicts.len().saturating_sub(1)).unwrap_or(0));
+    ui.set_more_events(i32::try_from(card.more_events).unwrap_or(i32::MAX));
     ui.set_my_answer(card.my_answer.clone().unwrap_or_default().into());
     ui.set_organized(card.organized);
     ui.set_invited(card.invited_as.is_some());
     ui.set_out_of_date(card.out_of_date);
+    ui.set_unconfirmed(card.unconfirmed);
     ui.set_cancelled(card.cancelled);
     ui.set_kept_out(card.kept_out);
     ui.set_in_calendar(card.event_id.is_some());
     ui.set_repeats(card.repeats);
     ui.set_occurrence(card.occurrence);
     // Local mail has no account to answer from. An invitation that isn't
-    // in the calendar yet joins it when answered.
+    // in the calendar yet joins it when answered. An update whose sender
+    // couldn't be confirmed isn't answered from its card, since the
+    // calendar still has the version before it.
     let local_mail = reader.global::<LocalMailUi>().get_selected();
     let answerable = card.kind == InvitationKind::Request
         && !card.organized
         && !card.cancelled
         && !card.out_of_date
+        && !card.unconfirmed
         && !card.kept_out
         && !local_mail;
     ui.set_answerable(answerable);
@@ -524,7 +563,11 @@ fn apply(reader: &ReaderRef, card: &InvitationCard) {
     );
     // Taking a cancelled occurrence out would take the whole series.
     ui.set_removable(
-        card.cancelled && card.event_id.is_some() && !card.organized && !card.occurrence,
+        card.cancelled
+            && card.event_id.is_some()
+            && !card.organized
+            && !card.occurrence
+            && !card.unconfirmed,
     );
     ui.set_working(false);
     ui.set_available(true);
@@ -541,6 +584,8 @@ mod tests {
         assert!(!web_link("javascript:alert(1)"));
         assert!(!web_link("file:///etc/passwd"));
         assert!(!web_link("Room 4"));
+        assert!(!web_link("https://meet.example.com@phish.example/abc"));
+        assert!(!web_link("https://user:secret@meet.example.com/abc"));
     }
 
     #[test]
