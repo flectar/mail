@@ -415,7 +415,7 @@ impl AccountHandle {
             restore_tx: None,
             settings_tx: None,
             server_timeout: crate::net::timeouts::STANDARD,
-            folder_checks: None,
+            folder_checks: Some(FolderChecks::default()),
             contacts_tx: None,
             tasks: Vec::new(),
         }
@@ -2241,6 +2241,12 @@ async fn run_cycle(
 
     let mut left_inbox = false;
     let mut refused = Vec::new();
+    // The folders the server turned down before, which show what it said
+    // until a sync of them goes through (#979).
+    let mut refusals = ctx
+        .db
+        .read(move |conn| repo::folders::sync_refusals(conn, Some(account_id)))
+        .await?;
     for folder in ordered {
         if folder.role.as_deref() == Some(roles::INBOX) {
             continue;
@@ -2268,13 +2274,16 @@ async fn run_cycle(
         {
             Ok(_) => {
                 listing.refused_but_listed.remove(&folder.id);
+                if refusals.remove(&folder.id).is_some() {
+                    note_refusal(ctx, account_id, folder.id, None).await?;
+                }
             }
             // The server turned down this folder alone, such as one renamed
             // or deleted since the folder list was read. The connection still
             // serves the others (RFC 9051 7.1).
             Err(CoreError::ImapRefused(reply)) => {
                 tracing::warn!(account_id, folder = %folder.path, "folder sync refused: {reply}");
-                refused.push(folder.id);
+                refused.push((folder.id, reply));
             }
             Err(e) => {
                 tracing::warn!(folder = %folder.path, "folder sync failed: {e}");
@@ -2294,7 +2303,11 @@ async fn run_cycle(
     // folders the server no longer has. One the list still had after its
     // first refusal waits for the list's next due read.
     let mut listed_new = false;
-    if listing.recheck(&refused) {
+    let refused_ids = refused
+        .iter()
+        .map(|(folder_id, _)| *folder_id)
+        .collect::<Vec<_>>();
+    if listing.recheck(&refused_ids) {
         if !listed_now {
             discover_folders(ctx, config, session, listing.subscribed_only).await?;
             listing.listed_at = Some(tokio::time::Instant::now());
@@ -2316,8 +2329,15 @@ async fn run_cycle(
             listed
                 .iter()
                 .map(|folder| folder.id)
-                .filter(|folder_id| refused.contains(folder_id)),
+                .filter(|folder_id| refused_ids.contains(folder_id)),
         );
+    }
+    // A folder the server turns down while the folder list still has it
+    // shows what the server said, until a sync of it goes through (#979).
+    for (folder_id, reply) in refused {
+        if listing.refused_but_listed.contains(&folder_id) {
+            note_refusal(ctx, account_id, folder_id, Some(reply)).await?;
+        }
     }
 
     // GC old finished actions (keep 7 days).
@@ -2327,6 +2347,26 @@ async fn run_cycle(
         .await;
 
     Ok(listed_new)
+}
+
+/// Notes on a folder what the server said when it turned down its sync, or
+/// with `None` that a sync of it went through, and tells the app when that
+/// changes what the folder shows (#979).
+async fn note_refusal(
+    ctx: &SyncCtx,
+    account_id: i64,
+    folder_id: i64,
+    reply: Option<String>,
+) -> Result<()> {
+    let changed = ctx
+        .db
+        .write(move |conn| repo::folders::set_sync_refused(conn, folder_id, reply.as_deref()))
+        .await?;
+    if changed {
+        ctx.bus
+            .emit(CoreEvent::FolderRefusalsChanged { account_id });
+    }
+    Ok(())
 }
 
 /// Without LIST-STATUS nothing reports the Inbox's counts: STATUS should not

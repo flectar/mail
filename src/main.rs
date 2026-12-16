@@ -779,6 +779,9 @@ struct InboxState {
     non_empty_views: sidebar_views::NonEmptyViews,
     /// Unread mail only on the server of the scope it was counted for.
     server_only: Option<(Scope, u32)>,
+    /// What the server said of each folder whose sync it turns down, by
+    /// folder id (#979).
+    folder_refusals: HashMap<i64, String>,
     /// The searches the sidebar keeps, with their unread mail.
     saved_searches: Vec<mail::SavedSearchEntry>,
     /// The search of the servers for the list's search.
@@ -1434,6 +1437,7 @@ impl InboxState {
             sidebar_views: Default::default(),
             non_empty_views: Default::default(),
             server_only: None,
+            folder_refusals: HashMap::new(),
             saved_searches: Vec::new(),
             server_search: Default::default(),
             mail_work: None,
@@ -1569,6 +1573,7 @@ impl InboxState {
         self.saved_searches = metadata.saved_searches;
         self.inbox_count = metadata.inbox_count;
         self.server_only = Some((metadata.scope, metadata.server_only_unread));
+        self.folder_refusals = metadata.folder_refusals;
         self.server_only_note() != note
     }
 
@@ -4987,8 +4992,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             mail_list_refresh_requested_for_core.set(true);
         }
         // The end of the list says how much older unread mail is only on
-        // the server; the badge refresh brings it.
-        if pending.server_only_changed {
+        // the server, and the sidebar which folders the server turns down;
+        // the badge refresh brings both.
+        if pending.server_only_changed || pending.folder_refusals_changed {
             mail_metadata_refresh_requested_for_core.set(true);
         }
         let mail_active = mail_update_app
@@ -7100,6 +7106,22 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         app.on_sync_account(move |account_id| start_sync(Some(vec![i64::from(account_id)])));
     }
     {
+        // A folder the server turned down is tried again at once (#979).
+        let state = Rc::clone(&state);
+        let runtime = runtime.clone();
+        app.global::<FolderRefusals>().on_check(move |folder_id| {
+            let Some(core) = state.borrow().core.clone() else {
+                return;
+            };
+            let folder_id = i64::from(folder_id);
+            runtime.spawn(async move {
+                if let Err(error) = core.check_folder(folder_id).await {
+                    tracing::debug!(folder_id, %error, "a refused folder couldn't be checked");
+                }
+            });
+        });
+    }
+    {
         let state = Rc::clone(&state);
         app.on_check_mail_in_view(move || {
             let accounts = state.borrow().accounts_in_view();
@@ -8662,7 +8684,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         mail_pagination_in_progress_for_scope.set(false);
         app.set_mail_loading_more(false);
         let scope = scope.parse().unwrap_or(Scope::UNIFIED_INBOX);
-        // A folder this device doesn't sync is checked as it's opened (#253).
+        // A folder this device doesn't sync, or one whose sync the server
+        // turned down, is checked as it's opened (#253, #979).
         if let Scope::Folder(folder_id) = scope
             && let Some(core) = state_for_scope.borrow().core.clone()
         {

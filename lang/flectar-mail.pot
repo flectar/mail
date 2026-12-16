@@ -244,6 +244,7 @@ msgstr ""
 #: ui/ai-summary.slint
 #: ui/components/account-status.slint
 #: ui/dialogs/settings-dialog.slint
+#: ui/folder-refusals.slint
 #: ui/translation.slint
 #: ui/views/mail-list-pane.slint
 msgid "Try again"
@@ -7747,6 +7748,11 @@ msgstr ""
 #. When the sidebar shows the mailbox, in every account (#665).
 #: ui/components/sidebar-controls.slint
 msgid "Show in sidebar"
+msgstr ""
+
+#: ui/components/sidebar-controls.slint
+#: ui/folder-refusals.slint
+msgid "Couldn't check this folder"
 msgstr ""
 
 #: ui/components/sidebar-controls.slint

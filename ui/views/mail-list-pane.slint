@@ -28,6 +28,7 @@ import { HideOnScroll, ListScrollbar, SlidingBars } from "../components/hide-on-
 import { SearchTips } from "../components/search-tips.slint";
 import { ImportActivity } from "../dialogs/import-dialog.slint";
 import { AutoReplyActivity } from "../auto-replies.slint";
+import { FolderRefusalActivity, FolderRefusals } from "../folder-refusals.slint";
 import { MovePickerUi } from "../dialogs/move-dialog.slint";
 import { SnoozeUi } from "../dialogs/when-dialog.slint";
 import { PopupMenu } from "../components/popup-menu.slint";
@@ -1215,6 +1216,11 @@ export component MailListPane inherits FocusScope {
                     }
                     AutoReplyActivity {
                         compact: root.compact;
+                        keyboard-entered => { bars-scroll.show(); }
+                    }
+                    if FolderRefusals.reply != "" : FolderRefusalActivity {
+                        compact: root.compact;
+                        can-check-mail: !root.sync_in_progress;
                         keyboard-entered => { bars-scroll.show(); }
                     }
                 }
