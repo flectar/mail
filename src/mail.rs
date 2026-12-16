@@ -292,6 +292,9 @@ pub struct ComposeSource {
     pub html_body: Option<String>,
     /// The message's files, for a forward or an edited copy to carry along.
     pub attachments: Vec<flectar_mail_core::models::AttachmentMeta>,
+    /// The reader shows messages it carries below what was written, which a
+    /// reply, a forward and an edited copy take without them (#257).
+    pub shows_messages: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -523,6 +526,15 @@ pub fn preview_document(preview: &str) -> String {
 /// waits for an Inbox. Changes that come later still show.
 const REFRESH_LIMIT: std::time::Duration = std::time::Duration::from_secs(45);
 
+/// Why the core did not start.
+#[derive(Debug)]
+pub struct StartFailure {
+    /// The core's words for it, which the diagnostics hold.
+    pub message: String,
+    /// The store SQLite called damaged, when that stopped the start (#869).
+    pub damaged: Option<flectar_mail_core::db::StoreKind>,
+}
+
 /// Thin native host adapter over the existing offline-first mail core.
 /// Authentication, synchronization, persistence, folder discovery, draft
 /// saving, and sending remain owned by flectar-mail-core rather than being
@@ -721,10 +733,13 @@ impl CoreMailSource {
         paths: Paths,
         credentials: flectar_mail_core::accounts::credentials::CredentialStoreHandle,
         oauth_redirects: flectar_mail_core::oauth::redirect::OAuthRedirectBrokerHandle,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, StartFailure> {
         let core = Core::start_mail_ui_with_platform(paths, credentials, oauth_redirects)
             .await
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| StartFailure {
+                damaged: error.damaged_store(),
+                message: error.to_string(),
+            })?;
         // A list whose saved order can't be read is newest first, as before
         // it was turned around.
         let oldest_first =
@@ -1647,22 +1662,39 @@ impl CoreMailSource {
             self.answering_account(message).await?;
         // The original's own images come inline, fetched now if they weren't
         // yet: the thread leaves those still downloading as cid: links, which
-        // a reply or forward could not carry. Its files are those the HTML
-        // it carries doesn't show, whatever their disposition says.
-        let (html_body, attachments) = match tokio::time::timeout(
+        // a reply or forward could not carry. Its body is as it was written,
+        // without the messages the reader shows below it (#257). Should that
+        // take too long, it's what the reader shows.
+        let (text_body, html_body, attachments, shows_messages) = match tokio::time::timeout(
             COMPOSE_IMAGES_WAIT,
             self.core.get_body_for_compose(message.id),
         )
         .await
         {
-            Ok(Ok(detail)) if detail.html_body.is_some() => (detail.html_body, detail.attachments),
-            _ => (message.html_body.clone(), message.attachments.clone()),
+            Ok(Ok(detail))
+                if detail.body_state == "cached"
+                    || detail.html_body.is_some()
+                    || detail.text_body.is_some() =>
+            {
+                // The text written differs from the reader's when the
+                // reader shows messages below it.
+                let shows_messages = detail.text_body != message.text_body;
+                (
+                    detail.text_body,
+                    detail.html_body,
+                    detail.attachments,
+                    shows_messages,
+                )
+            }
+            _ => (
+                message.text_body.clone(),
+                message.html_body.clone(),
+                message.attachments.clone(),
+                false,
+            ),
         };
         let html_body = html_body.filter(|html| !html.trim().is_empty());
-        let attachments = attachments
-            .into_iter()
-            .filter(|attachment| html_body.is_none() || !attachment.in_body)
-            .collect();
+        let attachments = files_to_carry(attachments, html_body.is_some());
 
         Ok(ComposeSource {
             message_id: message.id,
@@ -1675,13 +1707,15 @@ impl CoreMailSource {
             cc: message.cc.clone(),
             subject: message.subject.clone(),
             date: message.date,
-            text_body: message
-                .text_body
-                .clone()
+            // A message not read yet is answered with its preview, but not
+            // one whose text is all the messages it carries.
+            text_body: text_body
                 .filter(|body| !body.trim().is_empty())
-                .unwrap_or_else(|| message.snippet.clone()),
+                .or_else(|| (!shows_messages).then(|| message.snippet.clone()))
+                .unwrap_or_default(),
             html_body,
             attachments,
+            shows_messages,
         })
     }
 
@@ -5355,6 +5389,19 @@ fn markdown_options() -> Options {
     Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_SMART_PUNCTUATION
 }
 
+/// The files of a message that a forward, or a copy edited as new, carries:
+/// those the HTML it carries doesn't show, whatever their disposition says,
+/// and none inside a message among them, which that message carries (#257).
+fn files_to_carry(
+    attachments: Vec<flectar_mail_core::models::AttachmentMeta>,
+    carries_html: bool,
+) -> Vec<flectar_mail_core::models::AttachmentMeta> {
+    attachments
+        .into_iter()
+        .filter(|attachment| !(carries_html && attachment.in_body) && !attachment.inside_message)
+        .collect()
+}
+
 /// Render the compose document to safe email HTML. CommonMark is the native
 /// editor format; sanitizing the generated fragment keeps manually typed HTML
 /// inert while retaining email-safe links, underline tags, and formatting.
@@ -5457,9 +5504,9 @@ pub fn fixtures() -> Vec<EmailFixture> {
 mod tests {
     use super::{
         ComposeMessage, MailTarget, SidebarBadges, compose_args, display_thread_subject,
-        mailbox_entries, mailbox_entries_with_counts, markdown_to_html, markdown_to_plain_text,
-        message_summary_to_message, readable_message_html, recipients_line, resolve_scope,
-        server_only_folders, shown_times, sidebar_badges, summary_to_message,
+        files_to_carry, mailbox_entries, mailbox_entries_with_counts, markdown_to_html,
+        markdown_to_plain_text, message_summary_to_message, readable_message_html, recipients_line,
+        resolve_scope, server_only_folders, shown_times, sidebar_badges, summary_to_message,
         unified_mailbox_entries, validated_startup_scope, with_local_mail,
     };
     use crate::mail_scope::{LabelKind, Scope, StandardMailbox};
@@ -6011,6 +6058,7 @@ mod tests {
                 is_inline: false,
                 in_body: false,
                 holds_files: false,
+                inside_message: false,
             }),
             attachment_total: 2,
         };
@@ -6087,6 +6135,38 @@ mod tests {
         assert!(!html.contains("<script"));
         assert!(!html.contains("alert('no')"));
         assert!(html.contains("Safe"));
+    }
+
+    /// A forward carries a message among the files whole, and not the files
+    /// listed after it as that message's again (#257). An image the HTML it
+    /// carries shows goes with that HTML.
+    #[test]
+    fn a_forward_carries_the_files_of_a_message_inside_it_once() {
+        let file = |id, in_body, inside_message| flectar_mail_core::models::AttachmentMeta {
+            id,
+            filename: None,
+            mime_type: None,
+            size: None,
+            is_inline: in_body,
+            in_body,
+            holds_files: false,
+            inside_message,
+        };
+        let files = || {
+            vec![
+                file(1, false, false),
+                file(2, true, false),
+                file(3, false, false),
+                // The files of the message that file 3 is.
+                file(4, true, true),
+                file(5, false, true),
+            ]
+        };
+        let ids = |files: Vec<flectar_mail_core::models::AttachmentMeta>| {
+            files.iter().map(|file| file.id).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(files_to_carry(files(), true)), [1, 3]);
+        assert_eq!(ids(files_to_carry(files(), false)), [1, 2, 3]);
     }
 
     #[test]

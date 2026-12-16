@@ -105,7 +105,7 @@
 | [التقويم وجهات الاتصال والملفات](../features.md#calendar-contacts-and-files) | مزامنة CalDAV وCardDAV، وملفات JMAP وWebDAV، والبحث في المرفقات، والاحتفاظ بالملفات دون اتصال ومعاينتها. |
 | [التوقيعات وOpenPGP](../features.md#signatures-and-openpgp) | توقيعات مسماة، وتوقيع OpenPGP/MIME وتشفيره على سطح المكتب عبر GnuPG. |
 | [التخزين والنسخ الاحتياطية](../features.md#storage-and-backups) | المساحة المستخدمة حسب النوع، ولقطات قواعد البيانات، والنسخ الاحتياطية للحسابات، وقواعد إزالة البريد من خادم POP3. |
-| [استيراد الحسابات والبريد](../features.md#importing-accounts-and-mail) | من Thunderbird وK-9 Mail وmbox و‎`.eml` وmaildir وApple Mail وأرشيفات ZIP. |
+| [استيراد الحسابات والبريد](../features.md#importing-accounts-and-mail) | من Thunderbird وK-9 Mail وmbox و‎`.eml` و‎`.msg` من Outlook وmaildir وApple Mail وأرشيفات ZIP. |
 | [عرض HTML](../features.md#html-rendering) | عرض شيفرة HTML في الرسائل بلغة Rust عبر Blitz، باستخدام CPU أو GPU. |
 
 </div>

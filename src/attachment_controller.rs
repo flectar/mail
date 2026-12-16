@@ -250,7 +250,15 @@ fn file_kind(name: &str, media: &str) -> &'static str {
     };
     if is(&["application/pdf"], &["pdf"], &[]) {
         "pdf"
-    } else if is(&["message/rfc822", "message/global"], &["eml"], &[]) {
+    } else if is(
+        &[
+            "message/rfc822",
+            "message/global",
+            "application/vnd.ms-outlook",
+        ],
+        &["eml", "msg"],
+        &[],
+    ) {
         "message"
     } else if is(
         &[],
@@ -762,8 +770,10 @@ pub(crate) fn register(
                             .await
                             .map(|page| Some(Preview::Pdf(data, page)));
                     }
-                    // A winmail.dat opens as the files inside it, which then
-                    // list in its place (#257). One holding none is a file.
+                    // A winmail.dat opens as the files inside it, and an
+                    // Outlook message file as the message it holds, which
+                    // then list in its place (#257). One holding none is a
+                    // file.
                     if selected.holds_files
                         && core
                             .files_inside(selected.id)
@@ -862,6 +872,7 @@ mod tests {
                 // The body shows the first.
                 in_body: id == 0,
                 holds_files: false,
+                inside_message: false,
             })
             .collect::<Vec<_>>();
         let mut rows = attachment_rows(&files, true);
@@ -895,6 +906,12 @@ mod tests {
             ("Original message.eml", "message/rfc822", "message"),
             ("thread.EML", "application/octet-stream", "message"),
             ("Forwarded message.eml", "message/global", "message"),
+            (
+                "Quarterly numbers.msg",
+                "application/vnd.ms-outlook",
+                "message",
+            ),
+            ("note.MSG", "application/octet-stream", "message"),
             ("clip.mov", "video/quicktime", "video"),
             ("memo.m4a", "", "audio"),
             ("config.json", "application/json", "code"),
@@ -926,6 +943,7 @@ mod tests {
             is_inline: false,
             in_body: false,
             holds_files: false,
+            inside_message: false,
         });
         assert_eq!(chip.id, "7");
         assert_eq!(chip.stem, "portfolio");
@@ -946,6 +964,7 @@ mod tests {
                 is_inline: false,
                 in_body: false,
                 holds_files: false,
+                inside_message: false,
             },
             AttachmentMeta {
                 id: 2,
@@ -955,6 +974,7 @@ mod tests {
                 is_inline: false,
                 in_body: false,
                 holds_files: false,
+                inside_message: false,
             },
             AttachmentMeta {
                 id: 3,
@@ -964,6 +984,7 @@ mod tests {
                 is_inline: true,
                 in_body: true,
                 holds_files: false,
+                inside_message: false,
             },
             AttachmentMeta {
                 id: 4,
@@ -973,6 +994,7 @@ mod tests {
                 is_inline: false,
                 in_body: false,
                 holds_files: false,
+                inside_message: false,
             },
         ];
         let rows = attachment_rows(&files, true);
@@ -1001,6 +1023,7 @@ mod tests {
             is_inline: true,
             in_body: false,
             holds_files: false,
+            inside_message: false,
         };
         set_unnamed_message("Mensaje reenviado");
         let rows = attachment_rows(
@@ -1036,6 +1059,7 @@ mod tests {
                 is_inline,
                 in_body,
                 holds_files: false,
+                inside_message: false,
             };
         let files = [
             file(1, Some("image001.png"), "image/png", true, true),
