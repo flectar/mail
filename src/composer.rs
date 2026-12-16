@@ -1120,11 +1120,14 @@ impl Composers {
             });
         // What the reader shows of the message, which a reply quotes. Plain
         // text shows its quotes as bars without their quote marks, so a reply
-        // quotes the text as it was written instead, marks and all (#544).
+        // quotes the text as it was written instead, marks and all (#544),
+        // as it does when the reader shows messages it carries below that
+        // (#257).
         let shown_text = reader
             .host(&self.app)
             .and_then(|host| host.upgrade())
             .filter(|host| !(host.email().get_plain_text() && !source.text_body.trim().is_empty()))
+            .filter(|_| !source.shows_messages)
             .map(|host| host.ui().get_selected_plain_text())
             .unwrap_or_default();
         let prepared =
@@ -3936,7 +3939,8 @@ impl ComposeSession {
         let request: documents::DocumentFuture<FetchedFiles> = Box::pin(async move {
             let mut fetched = Vec::with_capacity(attachments.len());
             for attachment in attachments {
-                // A winmail.dat goes as the files inside it (#257).
+                // A winmail.dat goes as the files inside it, and an Outlook
+                // message file as the message it holds (#257).
                 let files = if attachment.holds_files {
                     match core.files_inside(attachment.id).await {
                         Ok(files) => files,

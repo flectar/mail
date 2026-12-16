@@ -28,6 +28,11 @@ pub fn index_message(conn: &Connection, message_id: i64) -> Result<()> {
                   THEN COALESCE(m.snippet, '')
                   ELSE b.text_body
                 END
+                -- The messages inside its Outlook message files (#257).
+                || COALESCE((SELECT char(10) || group_concat(am.text, char(10))
+                             FROM attachments a
+                             JOIN attachment_messages am ON am.attachment_id = a.id
+                             WHERE a.message_id = m.id AND a.unpacked = 1), '')
          FROM messages m LEFT JOIN message_bodies b ON b.message_id = m.id
          WHERE m.id = ?1",
         params![message_id],

@@ -102,7 +102,7 @@ sistema. Consulta [cómo lo medimos y cómo comprobarlo por tu cuenta](../perfor
 | [Calendario, contactos y archivos](../features.md#calendar-contacts-and-files) | Sincronización CalDAV y CardDAV, archivos JMAP y WebDAV, búsqueda de adjuntos, archivos sin conexión y vistas previas. |
 | [Firmas y OpenPGP](../features.md#signatures-and-openpgp) | Firmas con nombre, además de firma y cifrado OpenPGP/MIME en el escritorio mediante GnuPG. |
 | [Almacenamiento y copias de seguridad](../features.md#storage-and-backups) | Espacio ocupado por tipo, instantáneas de las bases de datos, copias de seguridad de cuentas y reglas para eliminar del servidor el correo POP3. |
-| [Importación de cuentas y correo](../features.md#importing-accounts-and-mail) | Thunderbird, K-9 Mail, mbox, `.eml`, maildir, Apple Mail y archivos ZIP. |
+| [Importación de cuentas y correo](../features.md#importing-accounts-and-mail) | Thunderbird, K-9 Mail, mbox, `.eml`, `.msg` de Outlook, maildir, Apple Mail y archivos ZIP. |
 | [Renderizado HTML](../features.md#html-rendering) | El HTML del correo se renderiza en Rust con Blitz, por CPU o por GPU. |
 
 ### Vistas completa y minimalista

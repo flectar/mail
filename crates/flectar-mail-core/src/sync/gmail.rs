@@ -3143,6 +3143,8 @@ struct HydratedAttachment {
     size: i64,
     content_id: Option<String>,
     is_inline: bool,
+    /// See [`crate::mime::ParsedAttachment::inside_message`].
+    inside_message: bool,
     inline_bytes: Option<Vec<u8>>,
 }
 
@@ -3150,6 +3152,8 @@ struct HydratedAttachment {
 struct HydratedBody {
     text: Option<String>,
     html: Option<String>,
+    /// See [`crate::mime::ParsedBody::written`].
+    written: Option<crate::mime::WrittenBody>,
     calendar_parts: Vec<String>,
     attachments: Vec<HydratedAttachment>,
     /// The message is a read receipt that came back.
@@ -3206,6 +3210,7 @@ async fn hydrate_at(
     Ok(HydratedBody {
         text: parsed.text,
         html: parsed.html,
+        written: parsed.written,
         calendar_parts: parsed.calendar_parts,
         attachments: parsed
             .attachments
@@ -3220,6 +3225,7 @@ async fn hydrate_at(
                 size: attachment.size,
                 content_id: attachment.content_id,
                 is_inline: attachment.is_inline,
+                inside_message: attachment.inside_message,
                 inline_bytes: None,
             })
             .collect(),
@@ -3228,23 +3234,14 @@ async fn hydrate_at(
     })
 }
 
-/// Whether `part`, or a part inside it, is a message the body shows.
+/// Whether `part`, or a part inside it, is a message the body shows: any
+/// message, sent as an attachment or not (#257).
 fn shows_messages(part: &Value) -> bool {
     let media_type = part
         .get("mimeType")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let disposition = part_headers(part)
-        .remove("content-disposition")
-        .map(|value| {
-            value
-                .split(';')
-                .next()
-                .unwrap_or_default()
-                .trim()
-                .to_owned()
-        });
-    crate::mime::shows_in_body(media_type, disposition.as_deref())
+    crate::mime::is_message_type(media_type)
         || part
             .get("parts")
             .and_then(Value::as_array)
@@ -3323,6 +3320,7 @@ async fn hydrate_parts(api: &GmailApi, base: &str, resource: &Value) -> Result<H
             },
             content_id: spec.content_id,
             is_inline: spec.is_inline,
+            inside_message: spec.in_message,
             // Attachment endpoints can always be fetched again. Preserve bytes
             // only when Gmail embedded them directly and supplied no opaque id.
             inline_bytes: (!has_provider_attachment).then_some(bytes),
@@ -3406,6 +3404,7 @@ async fn store_hydrated_body(
     let account_id = config.id;
     let text = body.text.clone();
     let html = body.html.clone();
+    let written = body.written;
     let snippet = crate::mime::make_body_snippet(text.as_deref(), html.as_deref());
     let has_files = body.attachments.iter().any(|attachment| {
         crate::mime::is_file_part(
@@ -3453,6 +3452,9 @@ async fn store_hydrated_body(
                 has_files,
                 Some(&snippet),
             )?;
+            if let Some(written) = &written {
+                repo::messages::store_written_body(&tx, local_message_id, written)?;
+            }
 
             let mut seen_ids = Vec::<i64>::new();
             let mut cached_inline = Vec::<(i64, Vec<u8>)>::new();
@@ -3500,7 +3502,7 @@ async fn store_hydrated_body(
                             "UPDATE attachments SET
                                  part_id = ?2, provider_attachment_id = ?3,
                                  filename = ?4, mime_type = ?5, size = ?6,
-                                 content_id = ?7, is_inline = ?8
+                                 content_id = ?7, is_inline = ?8, inside_message = ?9
                              WHERE id = ?1",
                             params![
                                 id,
@@ -3511,6 +3513,7 @@ async fn store_hydrated_body(
                                 attachment.size,
                                 attachment.content_id,
                                 attachment.is_inline as i64,
+                                attachment.inside_message,
                             ],
                         )?;
                         id
@@ -3519,8 +3522,9 @@ async fn store_hydrated_body(
                         tx.execute(
                             "INSERT INTO attachments (
                                  message_id, part_id, provider_attachment_id,
-                                 filename, mime_type, size, content_id, is_inline
-                             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                                 filename, mime_type, size, content_id, is_inline,
+                                 inside_message
+                             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                             params![
                                 local_message_id,
                                 attachment.part_id,
@@ -3530,6 +3534,7 @@ async fn store_hydrated_body(
                                 attachment.size,
                                 attachment.content_id,
                                 attachment.is_inline as i64,
+                                attachment.inside_message,
                             ],
                         )?;
                         tx.last_insert_rowid()
@@ -4672,6 +4677,7 @@ async fn finalize_sent_draft(
                 "DELETE FROM drafts_meta WHERE message_id = ?1",
                 params![draft_id],
             )?;
+            repo::messages::read_sent_draft_again(&tx, draft_id)?;
             let staged_paths = repo::messages::take_draft_attachment_paths(&tx, draft_id)?;
             let thread_id = repo::messages::get_row(&tx, draft_id)?.and_then(|row| row.thread_id);
             if let Some(thread_id) = thread_id {
@@ -7824,10 +7830,10 @@ mod forwarded_message_tests {
     }
 
     #[test]
-    fn only_a_message_shown_in_the_body_is_read_from_its_original() {
+    fn issue_257_a_message_carrying_any_message_is_read_from_its_original() {
         assert!(shows_messages(&resource("inline")["payload"]));
         assert!(shows_messages(&resource("INLINE; foo=bar")["payload"]));
-        assert!(!shows_messages(&resource("attachment")["payload"]));
+        assert!(shows_messages(&resource("attachment")["payload"]));
         assert!(!shows_messages(
             &json!({"mimeType": "text/plain", "headers": []})
         ));
@@ -7885,7 +7891,7 @@ mod forwarded_message_tests {
             .await
             .unwrap();
 
-        let (text, stored_path, files) = ctx
+        let (text, written, stored_path, files) = ctx
             .db
             .read(|conn| {
                 let (id, raw_path): (i64, Option<String>) = conn.query_row(
@@ -7899,13 +7905,19 @@ mod forwarded_message_tests {
                     .iter()
                     .map(|file| (file.filename.clone(), file.mime_type.clone()))
                     .collect();
-                Ok((detail.text_body, raw_path, files))
+                let written = repo::messages::written_body(conn, id)?;
+                Ok((detail.text_body, written, raw_path, files))
             })
             .await
             .unwrap();
         let text = text.unwrap();
         assert!(text.starts_with("Outer body.\n\n---------- Forwarded message"));
         assert!(text.ends_with("Subject: Original message\n\nForwarded body."));
+        // A reply quotes what was written (#257).
+        assert_eq!(
+            written.and_then(|written| written.text).as_deref(),
+            Some("Outer body.")
+        );
         assert_eq!(stored_path.as_deref(), Some(raw_path.as_str()));
         assert_eq!(
             files,

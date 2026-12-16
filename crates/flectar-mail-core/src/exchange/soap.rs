@@ -1,6 +1,7 @@
 //! SOAP envelopes of Exchange Web Services, and what an answer says went
 //! wrong.
 
+use super::xml::MAX_DEPTH;
 use crate::error::{CoreError, LimitKind};
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
@@ -11,8 +12,9 @@ use std::time::Duration;
 /// Exchange Server takes it.
 const SERVER_VERSION: &str = "Exchange2013_SP1";
 
-/// The deepest nesting read before an answer counts as malformed.
-const MAX_DEPTH: usize = 64;
+/// The code of a [`Problem`] with an answer that doesn't hold what it
+/// should, which no EWS response code names.
+pub(crate) const MALFORMED: &str = "Malformed";
 
 /// A GetFolder request for the inbox's id: the lightest request that needs
 /// a signed-in user with a mailbox.
@@ -41,8 +43,8 @@ pub(super) fn envelope(operation: &str) -> String {
 
 /// What went wrong with a request, as a SOAP fault or a response message
 /// says.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub(super) struct Problem {
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct Problem {
     /// The EWS response code, such as `ErrorServerBusy`.
     pub(super) code: Option<String>,
     /// The server's words.
@@ -57,6 +59,24 @@ pub(super) struct Problem {
 }
 
 impl Problem {
+    /// An answer that doesn't hold what it should: `what` names the gap.
+    pub(super) fn malformed(what: &str) -> Self {
+        Self {
+            code: Some(MALFORMED.to_owned()),
+            text: Some(format!("the answer has {what}")),
+            ..Self::default()
+        }
+    }
+
+    /// The EWS response code, such as `ErrorItemNotFound`: the one behind
+    /// an internal server error, when it names one.
+    pub(crate) fn code(&self) -> &str {
+        self.inner_code
+            .as_deref()
+            .or(self.code.as_deref())
+            .unwrap_or_default()
+    }
+
     /// The error for the app. A busy server, and a user over the number
     /// of requests at once their throttling policy allows, ask to wait.
     /// The problem behind an internal server error counts in its place, as

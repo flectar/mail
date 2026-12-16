@@ -1,0 +1,123 @@
+import { ConfirmationDialog } from "../components/confirmation-dialog.slint";
+import { AppTheme } from "../design-system.slint";
+import { StoreDamage } from "../store-damage.slint";
+import { WindowChrome } from "../window-chrome.slint";
+
+// Tells once that one of the app's databases is damaged (#869). Nothing in
+// the app repairs one, so it says what the damage leaves alone and hands
+// over the diagnostics. Close is the default, as for every question here.
+export component StoreDamageDialog inherits Rectangle {
+    // The app opens this dialog by itself, so it can come up under a key or
+    // a click meant for what was on screen: a space typed into a search would
+    // close it unread. It takes neither until half a second has gone by
+    // without one, as browsers guard the dialogs they open by themselves.
+    // The wait counts turns of a timer, and a turn comes once however long
+    // the app was busy, so what was typed during a stall arrives after that
+    // turn and starts the wait again. Slint tells a timer nothing of input
+    // that still waits, so keys typed blind through several stalls in a row
+    // can outlast the count.
+    private property <int> quiet-turns;
+    private property <bool> settled: root.quiet-turns >= 10;
+    // The wait runs while the window is the active one, and starts again
+    // when the window was left: the click or the key that comes back to it
+    // was aimed at what the window showed before. Input that reaches a
+    // window the system does not call active runs the wait as well, so the
+    // dialog closes there too.
+    private property <bool> window-active: WindowChrome.active;
+    private property <bool> roused;
+    changed window-active => {
+        root.quiet-turns = 0;
+        root.roused = false;
+    }
+    // Android's back and a mouse's back button close the dialog as Escape
+    // does, and wait as a key does.
+    private property <int> back-presses: StoreDamage.back-presses;
+    changed back-presses => {
+        if root.settled {
+            StoreDamage.open = false;
+            StoreDamage.closed();
+        } else {
+            root.came-early();
+        }
+    }
+    // The diagnostics went to the clipboard, and the button says so: a
+    // notice has no place to show without an account or over a phone's
+    // composer.
+    private property <bool> copied;
+
+    // A key, a press or a back the dialog did not take: the wait starts
+    // again from it.
+    function came-early() {
+        root.quiet-turns = 0;
+        root.roused = true;
+    }
+
+    Timer {
+        interval: 50ms;
+        running: !root.settled && (root.window-active || root.roused);
+        triggered => { root.quiet-turns += 1; }
+    }
+
+    FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        capture-key-pressed(event) => {
+            if root.settled {
+                return reject;
+            }
+            root.came-early();
+            accept
+        }
+
+        ConfirmationDialog {
+            open <=> StoreDamage.open;
+            title: StoreDamage.store == "calendar" ? @tr("The calendar database is damaged")
+                : StoreDamage.store == "files" ? @tr("The files database is damaged")
+                : @tr("The mail database is damaged");
+            description: StoreDamage.store == "calendar"
+                ? @tr("Flectar Mail found damage in its calendar database on this device. Some events may not show or save until it is repaired.")
+                : StoreDamage.store == "files"
+                ? @tr("Flectar Mail found damage in its files database on this device. Offline files and transfers may not show or save until it is repaired.")
+                : @tr("Flectar Mail found damage in its mail database on this device. Some mail may not show or save until it is repaired.");
+            detail: StoreDamage.store == "calendar"
+                ? @tr("Calendars on your servers are not affected. Copy the diagnostics for support.")
+                : StoreDamage.store == "files"
+                ? @tr("Files on your servers are not affected. Copy the diagnostics for support.")
+                : @tr("Mail on your mail servers is not affected. Copy the diagnostics for support.");
+            cancel-label: @tr("Close");
+            confirm-label: root.copied ? @tr("Copied") : @tr("Copy diagnostics");
+            destructive: false;
+            icon: @image-url("../icons/lucide/outline/alert.svg");
+            surface: AppTheme.surface;
+            dialog-border-color: AppTheme.border;
+            title-color: AppTheme.title;
+            body-color: AppTheme.body;
+            muted-color: AppTheme.muted;
+            confirmed => {
+                diagnostic-copy.text = StoreDamage.diagnostics;
+                diagnostic-copy.select-all();
+                diagnostic-copy.copy();
+                root.copied = true;
+                // Copying leaves the dialog open. Close closes it.
+                StoreDamage.open = true;
+            }
+            cancelled => { StoreDamage.closed(); }
+        }
+    }
+
+    TouchArea {
+        enabled: !root.settled;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                root.came-early();
+            }
+        }
+    }
+
+    // Slint's native text input is the cross-platform clipboard bridge.
+    diagnostic-copy := TextInput {
+        x: -10000px; y: -10000px; width: 1px; height: 1px;
+        visible: false; enabled: false; read-only: true;
+        accessible-role: none;
+    }
+}

@@ -3619,14 +3619,14 @@ export component SettingsDialog inherits Rectangle {
                                 private property <bool> has-push: account.mail_protocol == "imap" || account.mail_protocol == "jmap";
                                 // IMAP and JMAP accounts download messages ahead of time
                                 // in the background, which this turns down or up (#253).
-                                private property <bool> has-download: account.mail_protocol == "imap" || account.mail_protocol == "jmap" || account.mail_protocol == "gmail";
+                                private property <bool> has-download: account.mail_protocol == "imap" || account.mail_protocol == "jmap" || account.mail_protocol == "gmail" || account.mail_protocol == "exchange";
                                 // Which folders show (#253): Gmail's labels are its own.
-                                private property <bool> has-shown-folders: account.mail_protocol == "imap" || account.mail_protocol == "jmap" || account.mail_protocol == "pop3";
+                                private property <bool> has-shown-folders: account.mail_protocol == "imap" || account.mail_protocol == "jmap" || account.mail_protocol == "pop3" || account.mail_protocol == "exchange";
                                 // Work and school Outlook accounts add the shared mailboxes
                                 // they have Full Access to.
                                 private property <bool> has-shared-mailboxes: account.opens_shared_mailboxes;
                                 // Gmail's servers keep the standard wait.
-                                private property <bool> has-timeout: account.mail_protocol == "imap" || account.mail_protocol == "pop3" || account.mail_protocol == "jmap";
+                                private property <bool> has-timeout: account.mail_protocol == "imap" || account.mail_protocol == "pop3" || account.mail_protocol == "jmap" || account.mail_protocol == "exchange";
                                 private property <bool> unencrypted: account.incoming_security == "none" || (!account.receive_only && account.smtp_security == "none");
                                 // A card shows the account's settings while it's the open one,
                                 // and always when it's the only account.
@@ -4117,7 +4117,7 @@ export component SettingsDialog inherits Rectangle {
                                                 shown-description := Text {
                                                     x: 0px; y: shown-label.y + shown-label.height + 1px;
                                                     width: shown-label.width; height: max(18px, self.preferred-height);
-                                                    text: account.mail_protocol == "imap" || account.mail_protocol == "jmap" ? @tr("Which folders show in the sidebar and sync") : @tr("Which folders show in the sidebar");
+                                                    text: account.mail_protocol == "imap" || account.mail_protocol == "jmap" || account.mail_protocol == "exchange" ? @tr("Which folders show in the sidebar and sync") : @tr("Which folders show in the sidebar");
                                                     color: root.faint-text;
                                                     font-size: TypeScale.caption;
                                                     wrap: word-wrap;
@@ -6065,6 +6065,7 @@ export component SettingsDialog inherits Rectangle {
         }
 
         ConfirmationDialog {
+            z: 1000;
             width: parent.width;
             height: parent.height;
             open <=> root.delete_data_confirmation;
@@ -6091,6 +6092,7 @@ export component SettingsDialog inherits Rectangle {
         }
 
         ConfirmationDialog {
+            z: 1000;
             width: parent.width;
             height: parent.height;
             open <=> root.withdraw_privacy_confirmation;
@@ -6109,6 +6111,7 @@ export component SettingsDialog inherits Rectangle {
         }
 
         ConfirmationDialog {
+            z: 1000;
             width: parent.width;
             height: parent.height;
             open <=> root.delete_local_mail_confirmation;
@@ -6132,6 +6135,7 @@ export component SettingsDialog inherits Rectangle {
         }
 
         ConfirmationDialog {
+            z: 1000;
             width: parent.width;
             height: parent.height;
             open <=> root.delete_account_confirmation;
@@ -6159,6 +6163,7 @@ export component SettingsDialog inherits Rectangle {
         }
 
         ConfirmationDialog {
+            z: 1000;
             width: parent.width;
             height: parent.height;
             open <=> root.delete-profile-confirmation;
@@ -6178,6 +6183,7 @@ export component SettingsDialog inherits Rectangle {
         }
 
         ConfirmationDialog {
+            z: 1000;
             width: parent.width;
             height: parent.height;
             open <=> root.remove-calendar-confirmation;
@@ -6263,6 +6269,7 @@ export component SettingsDialog inherits Rectangle {
         }
 
         ConfirmationDialog {
+            z: 1000;
             width: parent.width;
             height: parent.height;
             open <=> root.sync-delete-confirmation;
@@ -6282,6 +6289,7 @@ export component SettingsDialog inherits Rectangle {
 
         // Built only while it asks, like the Sync dialogs above.
         if root.sync-remove-confirmation : ConfirmationDialog {
+            z: 1000;
             width: parent.width;
             height: parent.height;
             open <=> root.sync-remove-confirmation;

@@ -158,6 +158,7 @@ mod sidebar_views;
 mod single_instance;
 mod startup;
 mod startup_metrics;
+mod store_damage;
 mod sync_controller;
 mod tabs;
 #[cfg(test)]
@@ -778,6 +779,9 @@ struct InboxState {
     non_empty_views: sidebar_views::NonEmptyViews,
     /// Unread mail only on the server of the scope it was counted for.
     server_only: Option<(Scope, u32)>,
+    /// What the server said of each folder whose sync it turns down, by
+    /// folder id (#979).
+    folder_refusals: HashMap<i64, String>,
     /// The searches the sidebar keeps, with their unread mail.
     saved_searches: Vec<mail::SavedSearchEntry>,
     /// The search of the servers for the list's search.
@@ -1433,6 +1437,7 @@ impl InboxState {
             sidebar_views: Default::default(),
             non_empty_views: Default::default(),
             server_only: None,
+            folder_refusals: HashMap::new(),
             saved_searches: Vec::new(),
             server_search: Default::default(),
             mail_work: None,
@@ -1568,6 +1573,7 @@ impl InboxState {
         self.saved_searches = metadata.saved_searches;
         self.inbox_count = metadata.inbox_count;
         self.server_only = Some((metadata.scope, metadata.server_only_unread));
+        self.folder_refusals = metadata.folder_refusals;
         self.server_only_note() != note
     }
 
@@ -1888,8 +1894,15 @@ fn startup_diagnostic_id(error: &str) -> String {
     )
 }
 
-fn startup_diagnostics(paths: &Paths, diagnostic_id: &str, error: &str) -> String {
-    format!(
+/// What Copy diagnostics copies on the launch failure screen. `damaged` is
+/// the database SQLite called damaged, when that stopped the launch (#869).
+fn startup_diagnostics(
+    paths: &Paths,
+    diagnostic_id: &str,
+    error: &str,
+    damaged: Option<flectar_mail_core::db::StoreKind>,
+) -> String {
+    let mut text = format!(
         "Flectar Mail {}\nplatform={}\nabi={}\ndiagnostic_id={}\nmail_db={}\ncalendar_db={}\nmail_db_exists={}\ncalendar_db_exists={}\nstartup_error={}\n",
         env!("CARGO_PKG_VERSION"),
         std::env::consts::OS,
@@ -1900,7 +1913,11 @@ fn startup_diagnostics(paths: &Paths, diagnostic_id: &str, error: &str) -> Strin
         paths.db_file().is_file(),
         paths.calendar_db_file().is_file(),
         error,
-    )
+    );
+    if let Some(store) = damaged {
+        text.push_str(&store_damage::database_lines(paths, store));
+    }
+    text
 }
 
 fn spawn_startup_load(
@@ -4944,6 +4961,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let contact_state_for_core_updates = Rc::clone(&contact_state);
     let device_sync_for_core_updates = Rc::clone(&device_sync);
     let ui_task_tx_for_device_sync = ui_task_tx.clone();
+    let store_damage = store_damage::StoreDamageNotice::new(&app, &platform.paths);
     app.on_drain_core_updates(move || {
         let pending = {
             let mut pending = pending_core_updates_for_ui
@@ -4961,8 +4979,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             mail_list_refresh_requested_for_core.set(true);
         }
         // The end of the list says how much older unread mail is only on
-        // the server; the badge refresh brings it.
-        if pending.server_only_changed {
+        // the server, and the sidebar which folders the server turns down;
+        // the badge refresh brings both.
+        if pending.server_only_changed || pending.folder_refusals_changed {
             mail_metadata_refresh_requested_for_core.set(true);
         }
         let mail_active = mail_update_app
@@ -5080,6 +5099,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             } else {
                 undo::tell(&app, message);
             }
+        }
+        // A database SQLite called damaged is told of once (#869).
+        if !pending.damaged_stores.is_empty()
+            && let Some(app) = mail_update_app.upgrade()
+        {
+            store_damage.tell(&app, pending.damaged_stores);
         }
         if pending.calendar_changed
             && let Some(app) = mail_update_app.upgrade()
@@ -5490,18 +5515,30 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 StartupUpdate::Ready(result) => {
                     let snapshot = match result {
                         Ok(snapshot) => *snapshot,
-                        Err(error) => {
+                        Err(failure) => {
+                            let error = failure.message;
                             let diagnostic_id = startup_diagnostic_id(&error);
                             tracing::error!(%diagnostic_id, error = %error, "mail core startup failed");
                             app.set_startup_diagnostic_id(diagnostic_id.clone().into());
-                            app.set_startup_error(UiMessage::plain(
-                                "Your local mailbox could not be opened. No account operation was started. Retry, or copy the diagnostics for support.",
-                            ));
+                            // The damaged mail database is named: no
+                            // retry opens it. A launch goes on without the
+                            // calendar and the files database.
+                            let damaged =
+                                failure.damaged == Some(flectar_mail_core::db::StoreKind::Mail);
+                            app.set_startup_damaged(damaged);
+                            app.set_startup_error(if damaged {
+                                store_damage::launch_message()
+                            } else {
+                                UiMessage::plain(
+                                    "Your local mailbox could not be opened. No account operation was started. Retry, or copy the diagnostics for support.",
+                                )
+                            });
                             app.set_diagnostics_text(
                                 startup_diagnostics(
                                     &startup_paths_for_ui,
                                     &diagnostic_id,
                                     &error,
+                                    failure.damaged,
                                 )
                                 .into(),
                             );
@@ -6989,6 +7026,22 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     {
         let start_sync = Rc::clone(&start_sync);
         app.on_sync_account(move |account_id| start_sync(Some(vec![i64::from(account_id)])));
+    }
+    {
+        // A folder the server turned down is tried again at once (#979).
+        let state = Rc::clone(&state);
+        let runtime = runtime.clone();
+        app.global::<FolderRefusals>().on_check(move |folder_id| {
+            let Some(core) = state.borrow().core.clone() else {
+                return;
+            };
+            let folder_id = i64::from(folder_id);
+            runtime.spawn(async move {
+                if let Err(error) = core.check_folder(folder_id).await {
+                    tracing::debug!(folder_id, %error, "a refused folder couldn't be checked");
+                }
+            });
+        });
     }
     {
         let state = Rc::clone(&state);
@@ -8553,7 +8606,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         mail_pagination_in_progress_for_scope.set(false);
         app.set_mail_loading_more(false);
         let scope = scope.parse().unwrap_or(Scope::UNIFIED_INBOX);
-        // A folder this device doesn't sync is checked as it's opened (#253).
+        // A folder this device doesn't sync, or one whose sync the server
+        // turned down, is checked as it's opened (#253, #979).
         if let Scope::Folder(folder_id) = scope
             && let Some(core) = state_for_scope.borrow().core.clone()
         {
