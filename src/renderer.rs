@@ -2244,6 +2244,7 @@ fn create_email_font_ctx_with_han_fallback(system_fonts: bool) -> EmailFontCtx {
 
 /// Render a complete message the way the reader paints it, using only the
 /// bundled fonts so committed screenshots do not depend on the host's fonts.
+/// It shows the pictures the message holds itself, and loads nothing.
 #[cfg(test)]
 pub(crate) fn render_screenshot_email(
     html: &str,
@@ -2253,13 +2254,15 @@ pub(crate) fn render_screenshot_email(
 ) -> Result<RenderedEmail, String> {
     let mut email = prepare_email_html_at_with_font_ctx(
         html,
-        None,
+        Some(Arc::new(layout_block::EmbeddedPictures)),
         (logical_width as f32 * scale_factor).ceil() as u32,
         (INITIAL_HEIGHT as f32 * scale_factor).ceil() as u32,
         scale_factor,
         create_email_font_ctx_with_system_fonts(false),
         appearance,
     )?;
+    // Its pictures came in as it was read.
+    email.document.drain_pending_updates();
     render_prepared_cpu(&mut email, logical_width, INITIAL_HEIGHT, scale_factor)
 }
 

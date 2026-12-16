@@ -79,6 +79,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="workspace-sidebars-") as directory:
         directory = Path(directory)
         shutil.copytree(REPO / "ui", directory / "ui")
+        shutil.copy(REPO / "slint-project.json", directory)
         (directory / "resources").symlink_to(REPO / "resources")
         controls = directory / "ui/components/sidebar-controls.slint"
         source = controls.read_text()
@@ -102,7 +103,8 @@ def main():
                     (directory / "data.json").write_text(json.dumps(data))
                     screenshot = OUTPUT / f"{workspace}-{count}-{state}.png"
                     result = subprocess.run([
-                        "slint-viewer", "--edition", "1.19", "--style", "fluent", "--load-data", str(directory / "data.json"),
+                        "slint-viewer", "--edition", "1.19", "--project-root", str(directory), "--style", "fluent",
+                        "--load-data", str(directory / "data.json"),
                         "--screenshot", str(screenshot), str(directory / "main.slint"),
                     ], capture_output=True, text=True, check=True)
                     delegates = (result.stdout + result.stderr).count(MARKER)

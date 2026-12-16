@@ -3,6 +3,7 @@ import { SenderPicker } from "search-picker.slint";
 import { FontPicker, InstalledFonts } from "font-picker.slint";
 import { ScrollView } from "std-widgets.slint";
 import { AccountRow, ComposeAttachment, ComposeLink, ComposeContact, ComposeEditorTile, EmailTemplateRow } from "../models.slint";
+import { ComposerContactMenu } from "composer-contact-menu.slint";
 import { ComposerFromRow, ComposerHeader, ComposerRecipients, ComposerSubject } from "composer-fields.slint";
 import { ComposerAttachments, ComposerFooter, ComposerNotice, ComposerPhotos, ComposerToolbar, DiscardConfirmation, ImageAltEditor, ImageBar, ImageResizeFrame, LayoutBar, LayoutHtmlEditor, LinkEditor, TranslateEditor } from "composer-actions.slint";
 import { EmailTemplates } from "email-templates.slint";
@@ -11,6 +12,7 @@ import { ConfirmationDialog } from "confirmation-dialog.slint";
 import { IconButton } from "controls.slint";
 import { LayoutMetrics } from "../design-system.slint";
 import { PopupMenu, PopupMenuEntry } from "popup-menu.slint";
+import { Icons } from "../look.slint";
 
 
 // cosmic-text owns visible layout, selection, hit-testing, and caret geometry.
@@ -295,6 +297,13 @@ export component EmailComposer inherits Rectangle {
         }
     }
 
+    private property <bool> contact-menu-open: false;
+    private property <int> contact-highlighted: 0;
+    private property <bool> contact-suggestions-dismissed: false;
+    private property <int> contact-accept-revision: 0;
+    private property <length> contact-menu-y: 0px;
+    private property <length> contact-suggestion-pitch: 46px;
+
     // Copies or cuts the selection with its formatting, or as plain text where the clipboard
     // takes only that.
     function copy-formatted(cut: bool) {
@@ -488,7 +497,7 @@ export component EmailComposer inherits Rectangle {
                     y: (parent.height - self.height) / 2;
                     width: 18px;
                     height: 18px;
-                    source: @image-url("../icons/lucide/filled/bot.svg");
+                    source: Icons.bot-filled;
                     colorize: root.accent-color;
                 }
                 Text {
@@ -550,6 +559,9 @@ export component EmailComposer inherits Rectangle {
             cc <=> root.cc;
             bcc <=> root.bcc;
             contacts: root.contact-suggestions;
+            highlighted-contact <=> root.contact-highlighted;
+            suggestions-dismissed <=> root.contact-suggestions-dismissed;
+            accept-revision: root.contact-accept-revision;
             accent-background: root.accent-background;
             accent-color: root.accent-color;
             background-color: root.background-color;
@@ -559,8 +571,23 @@ export component EmailComposer inherits Rectangle {
             raised-color: root.raised-color;
             subtle-border-color: root.subtle-border-color;
             title-color: root.title-color;
+            // The menu is drawn outside this `if` from copies of these. A new
+            // row starts the copy of its open state, and the menu reads its
+            // place and row height again whenever it opens, since suggestions
+            // found for a new From account can open it without a search from To.
+            init => { root.contact-menu-open = self.contact-menu-open; }
+            changed contact-menu-open => {
+                root.contact-menu-open = self.contact-menu-open;
+                root.contact-menu-y = self.menu-y;
+                root.contact-suggestion-pitch = self.suggestion-pitch;
+            }
+            changed menu-y => { root.contact-menu-y = self.menu-y; }
+            changed suggestion-pitch => { root.contact-suggestion-pitch = self.suggestion-pitch; }
             search-contacts(value) => {
                 root.search-contacts(value, root.selected-account-id);
+                root.contact-menu-open = self.contact-menu-open;
+                root.contact-menu-y = self.menu-y;
+                root.contact-suggestion-pitch = self.suggestion-pitch;
             }
             contact-selected(index) => {
                 root.to = root.select-contact(index, root.to);
@@ -1012,8 +1039,8 @@ export component EmailComposer inherits Rectangle {
                         width: 16px;
                         height: 16px;
                         source: root.quote-expanded
-                            ? @image-url("../icons/lucide/outline/chevron-down.svg")
-                            : @image-url("../icons/lucide/outline/chevron-right.svg");
+                            ? Icons.chevron-down
+                            : Icons.chevron-right;
                         colorize: root.secondary-color;
                     }
 
@@ -1035,7 +1062,7 @@ export component EmailComposer inherits Rectangle {
                         x: parent.width - 72px;
                         width: LayoutMetrics.small-control-height;
                         height: LayoutMetrics.small-control-height;
-                        icon: @image-url("../icons/lucide/outline/pencil.svg");
+                        icon: Icons.pencil;
                         icon-color: root.secondary-color;
                         hover-background: root.control-hover-color;
                         tooltip-text: @tr("Edit the quoted message as text");
@@ -1046,7 +1073,7 @@ export component EmailComposer inherits Rectangle {
                         x: parent.width - 36px;
                         width: LayoutMetrics.small-control-height;
                         height: LayoutMetrics.small-control-height;
-                        icon: @image-url("../icons/lucide/outline/x.svg");
+                        icon: Icons.x;
                         icon-color: root.secondary-color;
                         hover-background: root.control-hover-color;
                         tooltip-text: root.quote == "forward" ? @tr("Remove the forwarded message") : @tr("Remove the quoted message");
@@ -1072,7 +1099,7 @@ export component EmailComposer inherits Rectangle {
                         y: (parent.height - 16px) / 2;
                         width: 16px;
                         height: 16px;
-                        source: @image-url("../icons/lucide/outline/undo.svg");
+                        source: Icons.undo;
                         colorize: restore-touch.has-hover ? root.body-color : root.secondary-color;
                     }
 
@@ -1281,8 +1308,8 @@ export component EmailComposer inherits Rectangle {
         action-label: root.send-check == "attachment" ? @tr("Attach files…") : "";
         destructive: false;
         icon: root.send-check == "subject"
-            ? @image-url("../icons/lucide/outline/alert-circle.svg")
-            : @image-url("../icons/lucide/outline/paperclip.svg");
+            ? Icons.alert-circle
+            : Icons.paperclip;
         surface: root.background-color;
         dialog-border-color: root.frame-border-color;
         title-color: root.title-color;
@@ -1380,7 +1407,7 @@ export component EmailComposer inherits Rectangle {
 
             Image {
                 height: 32px;
-                source: @image-url("../icons/lucide/outline/paperclip.svg");
+                source: Icons.paperclip;
                 colorize: root.accent-color;
                 image-fit: contain;
                 accessible-role: none;
@@ -1428,6 +1455,32 @@ export component EmailComposer inherits Rectangle {
             root.layout-html = "";
             body-input.set-selection-offsets(root.selection-start, root.selection-end);
             body-input.focus();
+        }
+    }
+
+    // Drawn as an inline overlay instead of a PopupWindow so showing or
+    // updating contact suggestions never steals focus from the To field or
+    // dismisses the virtual keyboard on Android.
+    if !root.signature-mode && root.contact-menu-open && root.contact-suggestions.length > 0 : ComposerContactMenu {
+        x: 44px;
+        y: root.contact-menu-y;
+        width: min(430px, parent.width - 56px);
+        height: min(6, root.contact-suggestions.length) * root.contact-suggestion-pitch + 8px;
+        row-pitch: root.contact-suggestion-pitch;
+        contacts: root.contact-suggestions;
+        highlighted-contact: root.contact-highlighted;
+        accent-background: root.accent-background;
+        accent-color: root.accent-color;
+        background-color: root.background-color;
+        frame-border-color: root.subtle-border-color;
+        hover-color: root.raised-color;
+        muted-color: root.muted-color;
+        title-color: root.title-color;
+        selected(index) => {
+            root.to = root.select-contact(index, root.to);
+            root.contact-suggestions-dismissed = true;
+            root.contact-menu-open = false;
+            root.contact-accept-revision += 1;
         }
     }
 

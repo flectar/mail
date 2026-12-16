@@ -16,6 +16,7 @@ use std::{
 
 slint::slint! {
     #[edition = "1.19"]
+    #[library_path(look) = "ui/looks/flectar"]
     import { EmailRow, ListAttachment, MailLabelRow, MailListEntry } from "../ui/models.slint";
     export { MailAttachments, MailListNavigation, MailNavigationTarget } from "../ui/models.slint";
     import { MailListPane } from "../ui/views/mail-list-pane.slint";

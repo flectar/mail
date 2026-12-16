@@ -22,7 +22,8 @@ use flectar_mail_core::{
     events::{CoreEvent, TransferReport},
     models::{
         Account, AccountConfig, CalendarConnection, CardDavConnection, JmapContacts, ListOrder,
-        MailGrouping, MessageCursor, Settings, ThreadCursor, normalized_workspace_list_pane_width,
+        Look, MailGrouping, MessageCursor, Settings, ThreadCursor,
+        normalized_workspace_list_pane_width,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -663,6 +664,9 @@ pub(crate) struct PendingCoreUpdates {
     pub(crate) transfers: Option<TransferReport>,
     /// A sync counted older unread mail only on the server again.
     pub(crate) server_only_changed: bool,
+    /// A sync changed which folders the server turns down, or what it said
+    /// of one (#979).
+    pub(crate) folder_refusals_changed: bool,
     pub(crate) calendar_changed: bool,
     pub(crate) contacts_changed: bool,
     pub(crate) device_sync: DeviceSyncUpdates,
@@ -961,6 +965,13 @@ pub(crate) fn spawn_core_event_listener(
                         .server_only_changed = true;
                     true
                 }
+                Ok(CoreEvent::FolderRefusalsChanged { .. }) => {
+                    pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .folder_refusals_changed = true;
+                    true
+                }
                 Ok(CoreEvent::DeviceSync(status)) => {
                     pending
                         .lock()
@@ -1147,8 +1158,6 @@ pub(crate) fn apply_presentation(app: &AppWindow, settings: &Settings, change: S
     } else if formats_changed {
         crate::date_format::reload(app);
     }
-    app.set_monochrome_sidebar_icons(settings.monochrome_sidebar_icons);
-    crate::corners::apply(app, settings.corners);
     app.set_show_avatars(settings.show_avatars);
     crate::apply_list_rows(app, settings);
     app.set_group_mail_by_date(settings.group_mail_by_date);
@@ -1162,7 +1171,23 @@ pub(crate) fn apply_presentation(app: &AppWindow, settings: &Settings, change: S
         }
         .into(),
     );
+    // The look stays on each device, where another device's choices show
+    // under the one in use.
+    let look = if change.includes_device_choices() {
+        settings.look
+    } else {
+        crate::look::shown(app)
+    };
+    apply_look(app, settings, look);
+}
+
+/// The saved theme, corners and sidebar icons, and `look` over them, which
+/// sets its own where it follows the system (src/look.rs).
+pub(crate) fn apply_look(app: &AppWindow, settings: &Settings, look: Look) {
+    app.set_monochrome_sidebar_icons(settings.monochrome_sidebar_icons);
+    crate::corners::apply(app, settings.corners);
     apply_theme(app, settings);
+    crate::look::apply(app, look);
 }
 
 /// Shows saved settings: at startup once the mail store opens, after a
@@ -1710,6 +1735,7 @@ mod warm_start_tests {
                 is_inline: false,
                 in_body: false,
                 holds_files: false,
+                inside_message: false,
             }),
             attachment_total: 1,
             detached: false,

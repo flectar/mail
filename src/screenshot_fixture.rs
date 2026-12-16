@@ -356,6 +356,8 @@ impl FixtureValue for SidebarRowKind {
             "important" => Self::Important,
             "other" => Self::Other,
             "category" => Self::Category,
+            "snoozed" => Self::Snoozed,
+            "scheduled" => Self::Scheduled,
             "global-labels-section" => Self::GlobalLabelsSection,
             "global-label" => Self::GlobalLabel,
             "accounts-heading" => Self::AccountsHeading,

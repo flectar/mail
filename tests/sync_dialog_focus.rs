@@ -10,6 +10,7 @@ use std::{cell::RefCell, rc::Rc};
 
 slint::slint! {
     #[edition = "1.19"]
+    #[library_path(look) = "ui/looks/flectar"]
     import { Button } from "../ui/components/button.slint";
     import { InviteDeviceDialog, JoinDeviceDialog, SyncUi } from "../ui/device-sync.slint";
     export { SyncUi } from "../ui/device-sync.slint";

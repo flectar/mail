@@ -244,6 +244,7 @@ msgstr ""
 #: ui/ai-summary.slint
 #: ui/components/account-status.slint
 #: ui/dialogs/settings-dialog.slint
+#: ui/folder-refusals.slint
 #: ui/translation.slint
 #: ui/views/mail-list-pane.slint
 msgid "Try again"
@@ -432,6 +433,7 @@ msgstr ""
 #: ui/ai.slint
 #: ui/components/account-mail-preferences.slint
 #: ui/components/composer-actions.slint
+#: ui/components/composer-controls.slint
 #: ui/device-sync.slint
 #: ui/dialogs/settings-dialog.slint
 #: ui/link-services.slint
@@ -441,6 +443,7 @@ msgid "Remove"
 msgstr ""
 
 #: ui/ai.slint
+#: ui/components/composer-controls.slint
 #: ui/translation.slint
 msgid "Remove {}"
 msgstr ""
@@ -1085,8 +1088,10 @@ msgstr ""
 
 #: ui/app.slint
 #: ui/components/profile-switcher.slint
+#: ui/components/sidebar.slint
 #: ui/dialogs/move-dialog.slint
 #: ui/dialogs/settings-dialog.slint
+#: ui/views/contacts-view.slint
 #: ui/views/files-view.slint
 msgid "All accounts"
 msgstr ""
@@ -1228,6 +1233,10 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Read a message"
+msgstr ""
+
+#: ui/app.slint
+msgid "Saved an attachment"
 msgstr ""
 
 #: ui/app.slint
@@ -1554,6 +1563,10 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Could not save the corners: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not save the look: {}"
 msgstr ""
 
 #: ui/app.slint
@@ -2472,6 +2485,7 @@ msgid "Choose a calendar before saving."
 msgstr ""
 
 #: ui/app.slint
+#: ui/components/composer-controls.slint
 msgid "“{}” is not an email address."
 msgstr ""
 
@@ -2685,18 +2699,6 @@ msgstr ""
 msgid ""
 "The mail database on this device is damaged. Mail on your mail servers is "
 "not affected. Copy the diagnostics for support."
-msgstr ""
-
-#: ui/app.slint
-msgid ""
-"The calendar database on this device is damaged. Calendars on your servers "
-"are not affected. Copy the diagnostics for support."
-msgstr ""
-
-#: ui/app.slint
-msgid ""
-"The files database on this device is damaged. Files on your servers are not "
-"affected. Copy the diagnostics for support."
 msgstr ""
 
 #: ui/app.slint
@@ -3972,6 +3974,39 @@ msgid "Global Labels (local only)"
 msgstr ""
 
 #: ui/app.slint
+#: ui/components/tab-overview.slint
+#: ui/components/workspace-navigation.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "Mail"
+msgstr ""
+
+#: ui/app.slint
+#: ui/components/tab-overview.slint
+#: ui/components/workspace-navigation.slint
+#: ui/dialogs/settings-dialog.slint
+#: ui/views/files-view.slint
+msgid "Files"
+msgstr ""
+
+#: ui/app.slint
+#: ui/components/tab-overview.slint
+#: ui/components/workspace-navigation.slint
+#: ui/dialogs/settings-dialog.slint
+#: ui/views/contacts-view.slint
+msgid "Contacts"
+msgstr ""
+
+#: ui/app.slint
+#: ui/auto-replies.slint
+#: ui/components/sidebar-controls.slint
+#: ui/components/tab-overview.slint
+#: ui/components/workspace-navigation.slint
+#: ui/dialogs/settings-dialog.slint
+#: ui/translation.slint
+msgid "Settings"
+msgstr ""
+
+#: ui/app.slint
 msgid "Drop to start a new message"
 msgstr ""
 
@@ -4199,14 +4234,6 @@ msgstr ""
 msgid "Turn off"
 msgstr ""
 
-#: ui/auto-replies.slint
-#: ui/components/sidebar-controls.slint
-#: ui/components/tab-overview.slint
-#: ui/components/workspace-navigation.slint
-#: ui/translation.slint
-msgid "Settings"
-msgstr ""
-
 #: ui/components/account-calendars.slint
 msgid "Reconnect calendar"
 msgstr ""
@@ -4275,6 +4302,7 @@ msgid "Connect Outlook calendar"
 msgstr ""
 
 #: ui/components/account-calendars.slint
+#: ui/components/calendar.slint
 msgid "Calendars"
 msgstr ""
 
@@ -4913,6 +4941,28 @@ msgstr ""
 msgid ""
 "Agents can save drafts in Drafts for you to check and send. They can't send "
 "anything themselves."
+msgstr ""
+
+#: ui/components/agent-access-page.slint
+#: ui/components/composer-actions.slint
+msgid "Attach files"
+msgstr ""
+
+#: ui/components/agent-access-page.slint
+msgid ""
+"Agents can attach files from your computer to their drafts. Links, hidden "
+"files and folders, and the files of Flectar Mail stay closed to them."
+msgstr ""
+
+#: ui/components/agent-access-page.slint
+msgid "Save attachments"
+msgstr ""
+
+#: ui/components/agent-access-page.slint
+msgid ""
+"Agents can save the files attached to messages as new files on your "
+"computer. They never replace a file, and never save in hidden folders or in "
+"folders that start programs."
 msgstr ""
 
 #: ui/components/agent-access-page.slint
@@ -5999,10 +6049,6 @@ msgid "Schedule send"
 msgstr ""
 
 #: ui/components/composer-actions.slint
-msgid "Attach files"
-msgstr ""
-
-#: ui/components/composer-actions.slint
 msgid "Save draft"
 msgstr ""
 
@@ -6164,6 +6210,10 @@ msgstr ""
 msgid "Keep"
 msgstr ""
 
+#: ui/components/composer-controls.slint
+msgid "Edit address"
+msgstr ""
+
 #: ui/components/composer-fields.slint
 #: ui/dialogs/settings-dialog.slint
 #: ui/views/mail-reading-pane.slint
@@ -6242,7 +6292,9 @@ msgid "To"
 msgstr ""
 
 #: ui/components/composer-fields.slint
-msgid "name@example.com · separate with commas"
+#: ui/dialogs/settings-dialog.slint
+#: ui/shared-mailboxes.slint
+msgid "name@example.com"
 msgstr ""
 
 #: ui/components/composer-fields.slint
@@ -7719,6 +7771,11 @@ msgid "Show in sidebar"
 msgstr ""
 
 #: ui/components/sidebar-controls.slint
+#: ui/folder-refusals.slint
+msgid "Couldn't check this folder"
+msgstr ""
+
+#: ui/components/sidebar-controls.slint
 msgid "Collapse label"
 msgstr ""
 
@@ -7818,6 +7875,14 @@ msgid "ACCOUNTS"
 msgstr ""
 
 #: ui/components/sidebar.slint
+#: ui/dialogs/settings-dialog.slint
+#: ui/network.slint
+#: ui/views/contacts-view.slint
+#: ui/views/files-view.slint
+msgid "Accounts"
+msgstr ""
+
+#: ui/components/sidebar.slint
 #: ui/views/contacts-view.slint
 #: ui/views/files-view.slint
 msgid "Add account"
@@ -7867,26 +7932,6 @@ msgid "{n} tab open"
 msgid_plural "{n} tabs open"
 msgstr[0] ""
 msgstr[1] ""
-
-#: ui/components/tab-overview.slint
-#: ui/components/workspace-navigation.slint
-#: ui/dialogs/settings-dialog.slint
-#: ui/views/files-view.slint
-msgid "Files"
-msgstr ""
-
-#: ui/components/tab-overview.slint
-#: ui/components/workspace-navigation.slint
-#: ui/dialogs/settings-dialog.slint
-#: ui/views/contacts-view.slint
-msgid "Contacts"
-msgstr ""
-
-#: ui/components/tab-overview.slint
-#: ui/components/workspace-navigation.slint
-#: ui/dialogs/settings-dialog.slint
-msgid "Mail"
-msgstr ""
 
 #: ui/components/tab-overview.slint
 #: ui/components/workspace-navigation.slint
@@ -9448,7 +9493,7 @@ msgstr ""
 msgid ""
 "This is not a supported settings export or mail file. Choose a .k9s file, a "
 "Thunderbird profile export or prefs.js, a Flectar Mail backup, or mail saved "
-"as .mbox or .eml files."
+"as .mbox, .eml or .msg files."
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint
@@ -9631,15 +9676,15 @@ msgstr ""
 msgid ""
 "Supported: Thunderbird for Android and K-9 Mail settings (.k9s), Thunderbird "
 "profile exports (.zip), profile folders and prefs.js, Flectar Mail backups "
-"(.json), and mail saved as .mbox or .eml files, in maildir folders, or in "
-"ZIP archives of them."
+"(.json), and mail saved as .mbox, .eml or .msg files, in maildir folders, or "
+"in ZIP archives of them."
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
 "Supported: Thunderbird for Android and K-9 Mail settings (.k9s), Thunderbird "
 "profile exports (.zip) and prefs.js, Flectar Mail backups (.json), and mail "
-"saved as .mbox or .eml files or in ZIP archives of them."
+"saved as .mbox, .eml or .msg files or in ZIP archives of them."
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint
@@ -10558,6 +10603,11 @@ msgstr ""
 msgid "Message appearance"
 msgstr ""
 
+#. A setting's name: the design the app is drawn in.
+#: ui/dialogs/settings-dialog.slint
+msgid "Look"
+msgstr ""
+
 #: ui/dialogs/settings-dialog.slint
 msgid "Interface"
 msgstr ""
@@ -10917,11 +10967,6 @@ msgid "General"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-#: ui/network.slint
-msgid "Accounts"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Rules"
 msgstr ""
 
@@ -10963,6 +11008,12 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Manage appearance, privacy, and synchronization."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"Omarchy shows the colors of the system's theme, with square corners and "
+"sidebar icons of one color."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -12469,11 +12520,6 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Uses separate IMAP and SMTP servers for mail sync and sending."
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-#: ui/shared-mailboxes.slint
-msgid "name@example.com"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -14429,6 +14475,14 @@ msgid "Earlier"
 msgstr ""
 
 #: ui/views/mail-list-pane.slint
+msgid "Unread"
+msgstr ""
+
+#: ui/views/mail-list-pane.slint
+msgid "Has attachments"
+msgstr ""
+
+#: ui/views/mail-list-pane.slint
 msgid "Show folders"
 msgstr ""
 
@@ -14438,14 +14492,6 @@ msgstr ""
 
 #: ui/views/mail-list-pane.slint
 msgid "An account can't check mail"
-msgstr ""
-
-#: ui/views/mail-list-pane.slint
-msgid "Unread"
-msgstr ""
-
-#: ui/views/mail-list-pane.slint
-msgid "Has attachments"
 msgstr ""
 
 #: ui/views/mail-list-pane.slint
@@ -14889,6 +14935,11 @@ msgstr ""
 
 #: ui/views/mail-reading-pane.slint
 msgid "Link: {}"
+msgstr ""
+
+#. Under an Outlook message file, which opens as the message it holds.
+#: ui/views/mail-reading-pane.slint
+msgid "Open to see the message inside."
 msgstr ""
 
 #. Under a winmail.dat attachment, which opens as the files inside it.

@@ -6,12 +6,13 @@ like they belong together wherever they meet. The values follow
 [shadcn/ui](https://ui.shadcn.com) (its `new-york-v4` components), drawn with
 the app's own theme colors, so every preset and custom theme keeps working.
 
-The values live in `ui/design-system.slint`, the controls in `ui/components/`.
-Views pick a control and a variant, never their own colors, corners or heights.
+The values live in `ui/design-system.slint`, the controls in `ui/components/`,
+and how each control is drawn in `ui/looks/` (see Looks). Views pick a control
+and a variant, never their own colors, corners or heights.
 [`design-system/gallery.slint`](design-system/gallery.slint) shows every control
 from the real components. Open it with
-`slint-viewer docs/design-system/gallery.slint`, and set its `dark` property to
-see the dark theme.
+`slint-viewer --project-root . docs/design-system/gallery.slint`, and set its
+`dark` property to see the dark theme.
 
 ## Values
 
@@ -106,8 +107,19 @@ in `controls.slint`) take typed text. A text area is at least 80 px tall.
 **Address field** (`AddressField` in `controls.slint`) takes email addresses
 separated by commas, such as an event's attendees. It looks like a text field
 and wraps the addresses onto more lines as they grow, up to five, then scrolls
-to the caret, as the composer's recipient rows do. Return doesn't start a new
-line.
+to the caret. Return doesn't start a new line.
+
+**Recipient row** (`RecipientRow` in `composer-controls.slint`) is the
+composer's To, Cc and Bcc. Each address is a chip that shows the person's name
+when it has one, and a chip that isn't an email address takes the destructive
+color. What's typed after the chips becomes one at a comma, a semicolon, a line
+break or Return, or when the row loses the focus, so a list pasted one address
+per line makes a chip of each. Clicking a chip opens a menu with its whole
+address, Edit address and Remove, and its × removes it in one click. With
+nothing typed, Left and Right move through the chips, Backspace chooses the
+last one and removes a chosen one, as Delete does, Return edits it and Escape
+lets it go. The lines grow with the text size, and the row shows five of them
+before it scrolls. A long address scrolls sideways to keep the caret in view.
 
 **Date field** (`DateField` in `date-field.slint`) takes a date. It shows the
 date with its weekday in the UI language's words, and reads it back typed the
@@ -241,6 +253,236 @@ measures in `SidebarStyle`. Every sidebar has the same background.
 - Each workspace's create action, such as New email, is the floating button in
   the bottom corner.
 
+## Looks
+
+A control is in two parts. The control, in `ui/components/`, is what views use:
+its properties, its size, its keys and pointer, its focus and its place in the
+accessibility tree. Its face, in the look's folder, is how it looks in each
+state: the fill, the edge, the shadow, the text and the icon. The control hands
+the face its content and its state and leaves the drawing to it, so how a
+control behaves is written once, whatever it looks like.
+
+A look is a folder in `ui/looks`, and `ui/looks/flectar` is Flectar Mail's
+own. It holds what differs from one look to the next:
+
+| In the look's folder | What it gives | The app takes it from |
+| --- | --- | --- |
+| `tokens.slint` | `LayoutMetrics`, `AppTheme` and `TypeScale`: the sizes, the colors and the sizes of text. Then the measures of each area of the app, such as `SidebarMetrics` and `MailListMetrics`, and `ControlMetrics` for what holds for every control | `ui/design-system.slint` and `ui/typography.slint` |
+| `font.slint` | `Typeface`, the font every window is set in | `ui/typeface.slint`, which only a window imports |
+| A file for each face | The faces below | `ui/look.slint` |
+| A file for each part | The parts below | `ui/look-parts.slint` |
+| `icons.slint` | `Icons`, the icons by role | `ui/look.slint` |
+
+Those five files of `ui/` hand the look on. Controls and views import from
+them, never from a look's folder.
+
+### One look in a build
+
+The app reaches its look as the Slint library `look`, and a build has exactly
+one. `slint-project.json`, beside `Cargo.toml`, names Flectar Mail's own, and
+`build.rs` compiles that project.
+
+A build with two looks to switch between was measured and turned down. A
+second face that waits behind a condition costs every button about 650 bytes
+and 14 allocations in the default look, and more once sizes depend on the look
+too. With one look in a build, the code Slint generates for the default look
+is the same, byte for byte, as if no other look existed.
+`scripts/compare-generated-ui.py` shows that for a change.
+
+The tools need to be told the look as well:
+
+- `slint-viewer .` and `slint-compiler .` read the project file. Given a
+  single file, they read it with `--project-root .`. An editor's Slint
+  extension finds it by itself, for any file of the repository.
+- A `slint!` test reads no project file, so one that draws the app's UI names
+  the look under its edition: `#[library_path(look) = "ui/looks/flectar"]`.
+
+What differs between looks in a view is said in one of five ways, each free
+for the default look:
+
+- A value in the look's `tokens.slint`. The measures of one area of the app
+  are a global of their own there, `SidebarMetrics` or `MailListMetrics`, and
+  a view reads `SidebarMetrics.row-height` where it had a number. Slint folds
+  such a global away, so the build holds the number as before.
+- A choice between two values by such a value,
+  `SidebarMetrics.group-labels-in-capitals ? @tr("ACCOUNTS") : @tr("Accounts")`,
+  or such a value joined to the condition an element already has. Slint keeps
+  the side this look takes, and the other look's text never reaches the build
+  or its translations.
+- A face or a surface that stands where an element stood.
+- A part, which stands where a control stood (see below).
+- A slot, which stands around what a view already has (see below).
+
+A value for a view goes in its area's global, never in `LayoutMetrics` or
+`AppTheme`. The Rust code reads those two, so Slint keeps each of their
+members in every build.
+
+A view never gains an element behind a look's condition, since Slint keeps
+part of it in every build. Nor does it place a component of the look that has
+nothing in it and only draws: Slint keeps that one too, as a component of its
+own. Where one look leaves out an element that has no condition of its own, it
+gives it no height and no text. Where one look adds something of its own, a
+title over a list or a button beside it, the view puts a slot around what it
+has and the look draws the rest.
+
+| | From `ui/look.slint` |
+| --- | --- |
+| `Button` | `ButtonFace` |
+| `IconButton` and the buttons built on it | `IconButtonFace` |
+| `LineEdit`, `TextEdit`, `AddressField`, and through them the date and time fields | `FieldFace` |
+| `Select` | `SelectFace`, and `SelectOptionFace` for a value in its list |
+| `Tabs` | `TabTrackFace` for the track and `TabFace` for each tab |
+| `Switch`, `CheckBox`, `SelectionCheckBox`, `RadioButton` | `SwitchFace`, `CheckBoxFace`, `SelectionCheckBoxFace`, `RadioButtonFace` |
+| `TextLink`, `Badge` | `TextLinkFace`, `BadgeFace` |
+| A sidebar row | `SidebarRowFace` |
+| Keyboard focus | `FocusRing` |
+| A menu, a select's list, the date and time pickers | `PopoverSurface` |
+| A card of settings | `CardSurface` |
+| A row of the message list | `ListRowSurface` |
+| A workspace's sidebar | `SidebarSurface` |
+| What a workspace stands on | `PageSurface` |
+| The bar at the window's top, with the tabs or without | `TabStripSurface` |
+| Icons | `Icons` |
+
+A face takes its control's content, such as `text` and `icon`, and its state:
+`enabled`, `hovered`, `pressed`, `focus-visible`, and `checked`, `selected`,
+`current` or `open` where the control has them. It takes every state its
+control has, even one it draws nothing for, since Slint drops an input that
+nothing reads. It tells the control how much room its content needs, as
+`content-width` and `content-height`, and the control sizes itself from that.
+A size or an inset that is the look's to choose, such as a switch's
+`natural-width` or a field's `text-inset`, is an `out` property of the face
+with a plain value, which Slint folds into the control.
+A face only draws: it has no touch area, no focus and nothing for the
+accessibility tree.
+
+A control places `FocusRing` around itself for keyboard focus. A look whose
+faces draw the focus in their own shape, a pill or a circle, says so with
+`ControlMetrics.faces-draw-focus`, and `Button`, `IconButton` and `Select`
+then leave the ring out.
+
+Where each use of a control can bring its own colors, such as an icon button's
+hover fill or a sidebar's selected row, the control works out the color for the
+state it's in and hands the face that one `fill`.
+
+A part is what a look puts together in its own way out of the app's controls.
+A view names the part where it would name the control, and the look says what
+stands there. In the default look each part is the control itself under the
+part's name, `export { IconButton as RailButton }`, which Slint builds exactly
+as it builds the control. Another look may wrap the control or draw something
+else that takes the same properties.
+
+| | From `ui/look-parts.slint` | In the default look |
+| --- | --- | --- |
+| A destination in the desktop rail | `RailButton` | `IconButton` |
+| A sidebar row's unread count | `SidebarCount` | `Badge` |
+| The switch at the end of a Settings row | `SettingsSwitch` | `Switch` |
+| The mail sidebar's main action | `SidebarAction` | `Button` |
+| The active tab of the tab strip | `ActiveTab` | `ActiveTabShape`, the strip's own shape in `ui/components/tab-shape.slint` |
+
+A surface is a face that takes contents. Use `CardSurface` for a card and
+`PopoverSurface` for what floats over the window, in place of a `Rectangle`
+with an edge and corners of its own. A row of the message list stands on
+`ListRowSurface`, where a look that rules its lists draws the line between two
+rows.
+
+Three surfaces carry the window's panes: a workspace's sidebar stands on
+`SidebarSurface`, the workspace on `PageSurface` and the bar at the window's
+top on `TabStripSurface`. Each is the base of a shared component's root, as in
+`WorkspaceFrame inherits PageSurface`, which Slint builds as it built the
+`Rectangle` that was there. A look draws on them how its panes meet.
+
+A slot is where a look may add to a view. The view puts the slot around what
+it already shows there, and hands it what the look might show and do: a
+title, a count, a callback for a button. In the default look a slot is an
+empty `Rectangle` with `@children`, which Slint removes from the build with
+everything handed to it, so the view is built as if the slot weren't there.
+Another look's slot is a real element: it gives the view's content a box of
+its own and draws around it, above it or over it. These keep a slot free:
+
+- It inherits `Rectangle` and sets none of its properties in the default
+  look.
+- It is never placed straight into a layout, and the view gives it no `x`,
+  `y` or `z`. It goes around the layout as a whole, or around a child of a
+  plain element. Slint keeps a `Rectangle` it would otherwise remove when a
+  layout places it.
+- A `PopupWindow` stays beside it, not inside.
+- A text it shows comes from the view, so every look shares the translations.
+
+Adding a slot changes the default look's generated code in one way only: the
+running numbers in the names of that view's elements move up by one, and
+`scripts/compare-generated-ui.py` finds nothing that a component keeps to
+differ.
+
+| | From `ui/look-parts.slint` | Goes around |
+| --- | --- | --- |
+| The head of a list | `ListHeadSlot` | The message list's toolbar |
+| The destinations | `SwitcherSlot` | The workspaces, in `ui/app.slint` |
+
+A button in a slot is one of the app's own. A look's file sets nothing for the
+accessibility tree, so the view hands the slot each button's name and state,
+and the slot gives them to `SlotToolbarButton` or `SlotDestinationButton`
+(`ui/components/controls.slint`), which say them as every button does.
+
+Views name an icon by its role, `Icons.archive` or `Icons.archive-filled`, and
+the look says which drawing that is. The default look's list,
+`ui/looks/flectar/icons.slint`, comes from the files in `ui/icons/lucide`.
+
+Another look's list comes from its own set of drawings under the same file
+names. Where that set has no filled drawing for a role, the role shows its
+outline.
+
+`scripts/check-looks.py` fails the build when a file names an icon's file or
+imports from a look instead of from the five files that hand it on, when a
+face handles input, when another look lacks a file, a face, a value, an input
+or an icon that the default one has, and when a `slint!` test draws the app's
+UI without naming the look. Its `--fix` writes each look's list of icons and
+turns each icon named by file into its role.
+
+### Choosing a look
+
+A look with faces of its own is built in, one to a build (see One look in a
+build). A look that keeps the build's faces and changes only values they
+already read while the app runs, the theme, the corners and the sidebar icons,
+costs nothing to switch to, so it can be chosen in the app.
+
+**Look** in Settings picks such a look where the system offers one, and each
+device keeps its choice. `LookSettings.name` in `ui/design-system.slint` is the
+one that shows.
+
+Omarchy's is the first. `src/look.rs` reads the colors of the theme Omarchy
+shows and sets them as the custom palette of the theme's mode, with square
+corners and sidebar icons of one color, and sets them again when Omarchy
+changes its theme. The saved theme, corners and icon style stay as they are,
+so they show again with the default look and on the user's other devices.
+While such a look shows, `LookSettings.follows-system-theme` is true and
+Settings leaves those three out.
+
+### Keeping a face free
+
+Slint builds a face into its control, so the code it generates for a control
+and its face is the same as for a control that draws itself. These rules keep
+it so. Each came from comparing the generated code, which
+`scripts/compare-generated-ui.py` does for a change.
+
+- A face's root carries the shadow, the opacity and the animated colors that a
+  control's root can't (see Don't). One of those on its root is also what makes
+  Slint build a face into its control. A face without any fills its control by
+  percentage, `width: 100%` and `height: 100%`, which does the same, as
+  `BadgeFace` and `RadioButtonFace` do.
+- The control binds each input plainly, `enabled: root.enabled`. A two-way
+  binding keeps a property in every control that would otherwise fold away.
+  The exception is a text that the accessibility tree also reads,
+  `text <=> root.text` in `Button`.
+- A face writes a color as conditions on one input at a time,
+  `root.flat ? … : root.outlined ? … : …`, which fold away in a control whose
+  variant is fixed.
+- A control that is only its drawn surface and a touch area inherits the face
+  instead of holding it, as a tab does. A surface replaces the `Rectangle` it
+  stands for and takes that one's children.
+- Whether a size is best told as a property or as a function differs by
+  control. Compare the generated code after adding one.
+
 ## Don't
 
 - Don't use the `ComboBox`, `TextEdit`, `CheckBox`, `DatePickerPopup` or
@@ -256,5 +498,8 @@ measures in `SidebarStyle`. Every sidebar has the same background.
 - Don't put a shadow, an opacity, `visible` or an animated color on the root
   of a control. Slint then copies the whole control into each place it's used,
   which grew the generated UI by a quarter and ran the release build out of
-  memory. Draw the control on an inner face instead, as `Button`, `LineEdit` and
-  the others do, so Slint builds it once.
+  memory. The control's face carries them instead (see Looks), as for `Button`,
+  `LineEdit` and the others, so Slint builds the control once.
+- Don't draw a control in its own file, name an icon by its file, or draw a
+  card or a menu's box by hand. The look has a face, a role or a surface for
+  each (see Looks).

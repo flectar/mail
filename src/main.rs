@@ -70,6 +70,7 @@ mod latest_load;
 mod link_cleaning;
 mod link_services;
 mod link_warning;
+mod look;
 mod mail;
 #[cfg(test)]
 mod mail_drop_tests;
@@ -127,6 +128,8 @@ mod reader_validation;
 mod reader_window;
 #[cfg(all(test, desktop))]
 mod reader_window_tests;
+mod recipient_chips;
+mod recipient_field;
 #[cfg(test)]
 mod screenshot_email;
 #[cfg(test)]
@@ -779,6 +782,9 @@ struct InboxState {
     non_empty_views: sidebar_views::NonEmptyViews,
     /// Unread mail only on the server of the scope it was counted for.
     server_only: Option<(Scope, u32)>,
+    /// What the server said of each folder whose sync it turns down, by
+    /// folder id (#979).
+    folder_refusals: HashMap<i64, String>,
     /// The searches the sidebar keeps, with their unread mail.
     saved_searches: Vec<mail::SavedSearchEntry>,
     /// The search of the servers for the list's search.
@@ -1434,6 +1440,7 @@ impl InboxState {
             sidebar_views: Default::default(),
             non_empty_views: Default::default(),
             server_only: None,
+            folder_refusals: HashMap::new(),
             saved_searches: Vec::new(),
             server_search: Default::default(),
             mail_work: None,
@@ -1569,6 +1576,7 @@ impl InboxState {
         self.saved_searches = metadata.saved_searches;
         self.inbox_count = metadata.inbox_count;
         self.server_only = Some((metadata.scope, metadata.server_only_unread));
+        self.folder_refusals = metadata.folder_refusals;
         self.server_only_note() != note
     }
 
@@ -2164,6 +2172,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // reports only once the event loop runs.
     let _system_text_size = text_size::follow_system(&app);
     installed_fonts::connect(&app);
+    // The saved look may be one only this system offers.
+    look::offer(&app, &runtime);
     // The first frame shows the saved look, language and mail list. Slint
     // runs the changed handlers this sets off, such as the color scheme's,
     // before it draws.
@@ -4974,8 +4984,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             mail_list_refresh_requested_for_core.set(true);
         }
         // The end of the list says how much older unread mail is only on
-        // the server; the badge refresh brings it.
-        if pending.server_only_changed {
+        // the server, and the sidebar which folders the server turns down;
+        // the badge refresh brings both.
+        if pending.server_only_changed || pending.folder_refusals_changed {
             mail_metadata_refresh_requested_for_core.set(true);
         }
         let mail_active = mail_update_app
@@ -5514,16 +5525,19 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                             let diagnostic_id = startup_diagnostic_id(&error);
                             tracing::error!(%diagnostic_id, error = %error, "mail core startup failed");
                             app.set_startup_diagnostic_id(diagnostic_id.clone().into());
-                            // A damaged database is named: no retry opens it.
-                            app.set_startup_damaged(failure.damaged.is_some());
-                            app.set_startup_error(failure.damaged.map_or_else(
-                                || {
-                                    UiMessage::plain(
-                                        "Your local mailbox could not be opened. No account operation was started. Retry, or copy the diagnostics for support.",
-                                    )
-                                },
-                                store_damage::launch_message,
-                            ));
+                            // The damaged mail database is named: no
+                            // retry opens it. A launch goes on without the
+                            // calendar and the files database.
+                            let damaged =
+                                failure.damaged == Some(flectar_mail_core::db::StoreKind::Mail);
+                            app.set_startup_damaged(damaged);
+                            app.set_startup_error(if damaged {
+                                store_damage::launch_message()
+                            } else {
+                                UiMessage::plain(
+                                    "Your local mailbox could not be opened. No account operation was started. Retry, or copy the diagnostics for support.",
+                                )
+                            });
                             app.set_diagnostics_text(
                                 startup_diagnostics(
                                     &startup_paths_for_ui,
@@ -7017,6 +7031,22 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     {
         let start_sync = Rc::clone(&start_sync);
         app.on_sync_account(move |account_id| start_sync(Some(vec![i64::from(account_id)])));
+    }
+    {
+        // A folder the server turned down is tried again at once (#979).
+        let state = Rc::clone(&state);
+        let runtime = runtime.clone();
+        app.global::<FolderRefusals>().on_check(move |folder_id| {
+            let Some(core) = state.borrow().core.clone() else {
+                return;
+            };
+            let folder_id = i64::from(folder_id);
+            runtime.spawn(async move {
+                if let Err(error) = core.check_folder(folder_id).await {
+                    tracing::debug!(folder_id, %error, "a refused folder couldn't be checked");
+                }
+            });
+        });
     }
     {
         let state = Rc::clone(&state);
@@ -8581,7 +8611,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         mail_pagination_in_progress_for_scope.set(false);
         app.set_mail_loading_more(false);
         let scope = scope.parse().unwrap_or(Scope::UNIFIED_INBOX);
-        // A folder this device doesn't sync is checked as it's opened (#253).
+        // A folder this device doesn't sync, or one whose sync the server
+        // turned down, is checked as it's opened (#253, #979).
         if let Scope::Folder(folder_id) = scope
             && let Some(core) = state_for_scope.borrow().core.clone()
         {

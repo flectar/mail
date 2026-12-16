@@ -436,7 +436,7 @@ impl Transport for Wire<'_> {
     async fn post(&self, url: &Url, body: &str) -> Result<Reply> {
         let client = self.client(url)?;
         let answer = client
-            .post(&Bytes::from(body.to_owned()), MAX_ANSWER_BYTES)
+            .post(&Bytes::from(body.to_owned()), MAX_ANSWER_BYTES, None)
             .await?;
         if answer.status.is_success() {
             return Ok(String::from_utf8(answer.body).map_or(Reply::Other, Reply::Answer));

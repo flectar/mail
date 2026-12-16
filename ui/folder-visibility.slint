@@ -3,6 +3,7 @@ import { AccountRow } from "models.slint";
 import { AppTheme, LayoutMetrics } from "design-system.slint";
 import { TypeScale } from "typography.slint";
 import { IconButton, LineEdit, Switch } from "components/controls.slint";
+import { Icons } from "look.slint";
 
 // One of an account's folders the Folders dialog lists (#253).
 export struct FolderShownRow {
@@ -130,7 +131,7 @@ export component FoldersDialog inherits Rectangle {
                 IconButton {
                     width: LayoutMetrics.desktop-icon-button-size;
                     height: LayoutMetrics.desktop-icon-button-size;
-                    icon: @image-url("icons/lucide/outline/x.svg");
+                    icon: Icons.x;
                     icon-color: AppTheme.secondary;
                     ghost: true;
                     hover-background: AppTheme.accent-soft;
@@ -160,7 +161,7 @@ export component FoldersDialog inherits Rectangle {
                 placeholder-text: @tr("Search folders");
                 input-label: @tr("Search folders");
                 show-leading-icon: true;
-                leading-icon: @image-url("icons/lucide/outline/search.svg");
+                leading-icon: Icons.search;
                 leading-icon-color: AppTheme.muted;
                 edited(value) => { FolderVisibility.search(value); }
             }
