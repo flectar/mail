@@ -167,8 +167,10 @@ fn mark_shown_attachments(detail: &mut MessageDetail, shown: &HashSet<i64>) {
         attachment.in_body = shown.contains(&attachment.id);
     }
 }
-const MAX_DRAFT_ATTACHMENTS: usize = 32;
-const MAX_DRAFT_ATTACHMENT_BYTES: usize = 25 * 1024 * 1024;
+/// The most files one draft carries.
+pub const MAX_DRAFT_ATTACHMENTS: usize = 32;
+/// The most a draft's files and images take in all.
+pub const MAX_DRAFT_ATTACHMENT_BYTES: usize = 25 * 1024 * 1024;
 const MAX_DRAFT_BODY_BYTES: usize = 8 * 1024 * 1024;
 const MAX_CACHED_MESSAGE_BYTES: usize = 128 * 1024 * 1024;
 /// The most bytes of winmail.dat files opening mail fetches to list the
@@ -8047,6 +8049,7 @@ impl Core {
             .iter()
             .map(|attachment| attachment.file_path.clone())
             .collect();
+        let by_agent = agent.is_some();
         let save_result = self
             .db
             .write(move |conn| {
@@ -8248,6 +8251,16 @@ impl Core {
                         rusqlite::params![draft_id, att.file_path, att.filename, att.mime_type],
                     )?;
                 }
+                // `get_draft` gave the parts that sync stored for the draft to
+                // the composer: the images that the HTML shows go in it as
+                // embedded data, and each other part is a file. Thus the saved
+                // HTML and files replace all of them. A part that stays is
+                // shown by no `cid:` link after the save, so it comes back as
+                // a file, also in a draft that has no files.
+                tx.execute(
+                    "DELETE FROM attachments WHERE message_id = ?1",
+                    rusqlite::params![draft_id],
+                )?;
                 tx.execute(
                     "UPDATE messages SET has_attachments = ?2 WHERE id = ?1",
                     rusqlite::params![draft_id, (!staged.is_empty()) as i64],
@@ -8313,9 +8326,15 @@ impl Core {
                 return Err(error);
             }
         };
-        for path in old_paths {
-            if !retained_paths.contains(&path) {
-                remove_staged_attachment(&staging_root, &path).await;
+        // An agent saves while the draft can be open in a composer, or in
+        // another call of the agent, that still uses the old files. Thus an
+        // agent's save keeps them, and the cleanup at the next start removes
+        // the files that no draft uses.
+        if !by_agent {
+            for path in old_paths {
+                if !retained_paths.contains(&path) {
+                    remove_staged_attachment(&staging_root, &path).await;
+                }
             }
         }
         let thread_ids: Vec<i64> = thread_id.into_iter().chain(left_thread).collect();
@@ -8447,8 +8466,9 @@ impl Core {
             let file_path = self.get_attachment(attachment_id).await?;
             draft.attachments.push(crate::models::DraftAttachmentIn {
                 file_path,
-                filename: if filename.is_empty() {
-                    format!("attachment-{attachment_id}")
+                // `stored_message` gives agents the same names.
+                filename: if crate::mime::shown_attachment_name(&filename).is_empty() {
+                    crate::mime::unnamed_attachment_name(attachment_id)
                 } else {
                     crate::mime::decode_encoded_words(&filename)
                 },
@@ -9216,7 +9236,7 @@ impl Core {
         let mut safe_name = safe_filename(
             &name
                 .map(|name| crate::mime::shown_attachment_name(&name))
-                .unwrap_or_else(|| format!("attachment-{attachment_id}")),
+                .unwrap_or_else(|| crate::mime::unnamed_attachment_name(attachment_id)),
         );
         // Invites and other body parts often carry no filename; give the temp
         // file an extension from its MIME type so opening it hands off to the
@@ -18151,6 +18171,64 @@ mod draft_staging_tests {
     }
 
     #[tokio::test]
+    async fn a_file_removed_from_a_synced_draft_does_not_come_back() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        core.db
+            .write(|conn| {
+                db::testutil::seed_account(conn);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let source = temp.path().join("note.txt");
+        tokio::fs::write(&source, b"note").await.unwrap();
+        let without_files = SaveDraftArgs {
+            attachments: Vec::new(),
+            ..draft_args(None, &source, "note.txt")
+        };
+        let id = core.save_draft(without_files.clone()).await.unwrap();
+        // Sync stores the parts of the draft, as for a draft from another
+        // client: a file, and an inline image that no `cid:` link shows.
+        core.db
+            .write(move |conn| {
+                conn.execute(
+                    "INSERT INTO attachments (message_id, filename, mime_type, size, is_inline)
+                     VALUES (?1, 'old.pdf', 'application/pdf', 5, 0),
+                            (?1, 'logo.png', 'image/png', 3, 1)",
+                    [id],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        // The user removes the file and saves the draft.
+        core.save_draft(SaveDraftArgs {
+            draft_id: Some(id),
+            ..without_files
+        })
+        .await
+        .unwrap();
+        assert!(core.get_draft(id).await.unwrap().attachments.is_empty());
+        let parts = core
+            .db
+            .read(move |conn| {
+                let mut statement = conn.prepare(
+                    "SELECT filename FROM attachments WHERE message_id = ?1 ORDER BY id",
+                )?;
+                Ok(statement
+                    .query_map([id], |row| row.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?)
+            })
+            .await
+            .unwrap();
+        assert!(parts.is_empty(), "{parts:?}");
+    }
+
+    #[tokio::test]
     async fn replies_join_threads_of_their_own_account_only() {
         let temp = tempfile::tempdir().unwrap();
         let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
@@ -18438,6 +18516,49 @@ mod draft_staging_tests {
             .await
             .unwrap();
         assert_ne!(first_staged, second_staged);
+        assert!(!std::path::Path::new(&first_staged).exists());
+        assert_eq!(std::fs::read(second_staged).unwrap(), b"second");
+    }
+
+    /// An agent's save keeps the files that it replaces, because a composer
+    /// can still use them. The cleanup at the next start removes them.
+    #[tokio::test]
+    async fn the_cleanup_removes_the_files_that_an_agent_replaced() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        core.db
+            .write(|conn| {
+                db::testutil::seed_account(conn);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let first_source = temp.path().join("first.txt");
+        let second_source = temp.path().join("second.txt");
+        tokio::fs::write(&first_source, b"first").await.unwrap();
+        tokio::fs::write(&second_source, b"second").await.unwrap();
+
+        let draft_id = core
+            .save_agent_draft(
+                draft_args(None, &first_source, "first.txt"),
+                "Test agent".into(),
+            )
+            .await
+            .unwrap();
+        let first_staged = staged_path(&core, draft_id).await;
+        core.save_agent_draft(
+            draft_args(Some(draft_id), &second_source, "second.txt"),
+            "Test agent".into(),
+        )
+        .await
+        .unwrap();
+        let second_staged = staged_path(&core, draft_id).await;
+        assert_ne!(first_staged, second_staged);
+        assert_eq!(std::fs::read(&first_staged).unwrap(), b"first");
+
+        assert_eq!(core.cleanup_orphaned_draft_files().await.unwrap(), 1);
         assert!(!std::path::Path::new(&first_staged).exists());
         assert_eq!(std::fs::read(second_staged).unwrap(), b"second");
     }
@@ -23389,6 +23510,88 @@ mod body_image_tests {
             .iter()
             .map(|file| file.filename.as_str())
             .collect::<Vec<_>>();
+        assert_eq!(files, ["chart.png", "notes.pdf"]);
+    }
+
+    /// An agent saves a synced draft whose HTML shows an image by Content-ID.
+    /// The image stays in the HTML, so the draft that goes back to the server
+    /// still shows it. The parts that the HTML does not show stay files, and
+    /// no synced part stays to come back as a file.
+    #[tokio::test]
+    async fn an_agent_save_keeps_the_images_of_a_synced_draft() {
+        use mail_parser::MimeHeaders;
+
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let (id, _) = seeded(&core, temp.path(), true).await;
+        // An agent changes only the drafts that an agent wrote.
+        core.db
+            .write(move |conn| repo::agent_drafts::record(conn, id, "Claude"))
+            .await
+            .unwrap();
+
+        let draft = core.get_draft(id).await.unwrap();
+        core.save_agent_draft(
+            SaveDraftArgs {
+                draft_id: Some(id),
+                subject: "Logo, again".into(),
+                // The seeded message came from someone else.
+                from: None,
+                ..draft
+            },
+            "Claude".into(),
+        )
+        .await
+        .unwrap();
+        let parts = core
+            .db
+            .read(move |conn| {
+                Ok(conn.query_row(
+                    "SELECT COUNT(*) FROM attachments WHERE message_id = ?1",
+                    [id],
+                    |row| row.get::<_, i64>(0),
+                )?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(parts, 0);
+
+        let draft = core.get_draft(id).await.unwrap();
+        let html = draft.body_html.unwrap();
+        assert!(html.contains("data:image/png;base64,AQID"), "{html}");
+        let files = draft
+            .attachments
+            .iter()
+            .map(|file| file.filename.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(files, ["chart.png", "notes.pdf"]);
+
+        // The message shows the logo through a part of its own.
+        let raw = core.draft_message(id).await.unwrap();
+        let message = mail_parser::MessageParser::default().parse(&raw).unwrap();
+        let html = message.body_html(0).unwrap();
+        let cid = crate::mime::referenced_cids(&html)
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| panic!("no cid link in {html}"));
+        let is_logo = |part: &mail_parser::MessagePart<'_>| {
+            part.content_id().map(crate::mime::normalize_cid).as_ref() == Some(&cid)
+        };
+        assert!(
+            message
+                .parts
+                .iter()
+                .any(|part| is_logo(part) && part.contents() == [1, 2, 3]),
+            "no part for {cid}"
+        );
+        let mut files = message
+            .attachments()
+            .filter(|part| !is_logo(part))
+            .filter_map(|part| part.attachment_name())
+            .collect::<Vec<_>>();
+        files.sort();
         assert_eq!(files, ["chart.png", "notes.pdf"]);
     }
 }

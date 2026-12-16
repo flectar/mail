@@ -24,8 +24,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// The time that the app keeps free to write the file and to answer.
-const TIME_TO_SAVE: Duration = Duration::from_secs(10);
+/// The time that the app keeps free to write the file and to answer. A draft
+/// with new files gets the same time to save.
+pub(super) const TIME_TO_SAVE: Duration = Duration::from_secs(10);
 
 pub(super) async fn save_attachment(
     core: &Core,
@@ -106,7 +107,7 @@ fn already_there(path: &str) -> Failure {
 
 /// `path`, when it is the absolute path of a place on this computer. On
 /// Windows, only a drive path: see `is_drive_path`.
-fn path_on_this_computer(path: &str) -> Result<&Path, Failure> {
+pub(super) fn path_on_this_computer(path: &str) -> Result<&Path, Failure> {
     let given = Path::new(path);
     if !given.is_absolute() || (cfg!(windows) && !is_drive_path(path)) {
         let example = if cfg!(windows) {
@@ -224,7 +225,8 @@ async fn new_file(core: &Core, path: &str) -> Result<Destination, Failure> {
     ) else {
         return Err(names_folder());
     };
-    let (name, changes) = saved_name(typed_name, cfg!(windows))?;
+    let pathext = cfg!(windows).then(|| std::env::var("PATHEXT").unwrap_or_default());
+    let (name, changes) = saved_name(typed_name, pathext.as_deref())?;
     let path = if name != typed_name {
         folder.join(&name).to_string_lossy().into_owned()
     } else {
@@ -417,9 +419,10 @@ fn share_hint(flatpak_id: Option<&str>, kind: ErrorKind, folder: &Path) -> Strin
 /// change the direction of text go, so that a name such as
 /// `invoice\u{202E}fdp.exe` doesn't read as a PDF. On Windows, a shell file,
 /// such as a `.lnk` or a `.library-ms`, gets `.download` added: see
-/// `without_shell_type`. A name that no file can have is refused, as the agent
-/// can give another.
-fn saved_name(typed: &OsStr, windows: bool) -> Result<(OsString, String), Failure> {
+/// `without_shell_type`. So does a program, unlike in the files that the user
+/// saves: see `runs_by_name`. `windows` holds `PATHEXT` on Windows. A name
+/// that no file can have is refused, as the agent can give another.
+fn saved_name(typed: &OsStr, windows: Option<&str>) -> Result<(OsString, String), Failure> {
     let typed = typed.to_string_lossy();
     let name = without_bidi_controls(&typed);
     if validate_name(&name).is_err() {
@@ -435,18 +438,41 @@ fn saved_name(typed: &OsStr, windows: bool) -> Result<(OsString, String), Failur
              name shows what the file is.",
         );
     }
-    let saved = if windows {
-        without_shell_type(&name)
-    } else {
-        name.to_string()
-    };
-    if saved != name {
-        changes.push_str(
-            " Flectar Mail added .download to the name, because Windows reads files of this type \
-             when it shows their folder.",
-        );
+    let mut saved = name.to_string();
+    if let Some(pathext) = windows {
+        saved = without_shell_type(&name);
+        if saved != name {
+            changes.push_str(
+                " Flectar Mail added .download to the name, because Windows reads files of this \
+                 type when it shows their folder.",
+            );
+        } else if runs_by_name(&name, pathext) {
+            saved = format!("{}.download", name.trim_end_matches(['.', ' ']));
+            changes.push_str(
+                " Flectar Mail added .download to the name, because Windows runs files of this \
+                 type as programs.",
+            );
+        }
     }
     Ok((saved.into(), changes))
+}
+
+/// Tells if Windows runs a file named `name` as a program. cmd.exe runs a
+/// file of a type in `pathext` from the folder where the user types its name,
+/// before the folders on PATH. On other systems, the files of an agent have
+/// no execute bit. The types of the default PATHEXT count too, so a short
+/// PATHEXT doesn't let a program through.
+fn runs_by_name(name: &str, pathext: &str) -> bool {
+    const DEFAULT: &str = ".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC";
+    // Windows drops the dots and spaces at the end of a name.
+    let Some((_, extension)) = name.trim_end_matches(['.', ' ']).rsplit_once('.') else {
+        return false;
+    };
+    DEFAULT
+        .split(';')
+        .chain(pathext.split(';'))
+        .filter_map(|known| known.trim().strip_prefix('.'))
+        .any(|known| !known.is_empty() && known.eq_ignore_ascii_case(extension))
 }
 
 /// Tells if `file`, in a resolved folder, is hidden or in a folder where apps
@@ -458,7 +484,7 @@ fn holds_settings(file: &Path) -> bool {
 /// Tells if a folder of `file` has the hidden attribute of Windows. The check
 /// reads each folder by its path again. Thus a folder that changes to a
 /// junction after the caller resolved `file` can pass it.
-fn in_hidden_folder(file: &Path) -> bool {
+pub(super) fn in_hidden_folder(file: &Path) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -483,7 +509,7 @@ fn in_hidden_folder(file: &Path) -> bool {
 
 /// Tells if a name in `path` is hidden, or is a folder where apps keep their
 /// settings. The check reads only the text of `path`.
-fn has_settings_name(path: &Path) -> bool {
+pub(super) fn has_settings_name(path: &Path) -> bool {
     let mut names = path
         .components()
         .filter_map(|component| match component {
@@ -717,26 +743,60 @@ mod tests {
     /// (CVE-2025-24054). Thus an agent saves one as an ordinary file there.
     #[test]
     fn shell_files_save_as_ordinary_files_on_windows() {
-        let saved = |typed: &str, windows| match saved_name(OsStr::new(typed), windows) {
-            Ok(saved) => saved,
-            Err(_) => panic!("{typed} was refused"),
-        };
+        let saved =
+            |typed: &str, windows: Option<&str>| match saved_name(OsStr::new(typed), windows) {
+                Ok(saved) => saved,
+                Err(_) => panic!("{typed} was refused"),
+            };
         for (typed, renamed) in [
             ("Q4 report.library-ms", "Q4 report.library-ms.download"),
             ("Shortcut.LNK", "Shortcut.LNK.download"),
             ("Invoice.url. .", "Invoice.url.download"),
         ] {
-            let (name, changes) = saved(typed, true);
+            let (name, changes) = saved(typed, Some(""));
             assert_eq!(name, renamed);
-            assert!(changes.contains("added .download"), "{changes}");
+            assert!(changes.contains("when it shows their folder"), "{changes}");
         }
         assert_eq!(
-            saved("invoice.pdf", true),
+            saved("invoice.pdf", Some("")),
             ("invoice.pdf".into(), String::new())
         );
         assert_eq!(
-            saved("Shortcut.lnk", false),
+            saved("Shortcut.lnk", None),
             ("Shortcut.lnk".into(), String::new())
+        );
+    }
+
+    /// cmd.exe runs a program from the folder where the user types its name.
+    /// Thus a program that an agent saves on Windows gets `.download`.
+    #[test]
+    fn programs_save_as_ordinary_files_on_windows() {
+        let saved =
+            |typed: &str, windows: Option<&str>| match saved_name(OsStr::new(typed), windows) {
+                Ok(saved) => saved,
+                Err(_) => panic!("{typed} was refused"),
+            };
+        for (typed, renamed) in [
+            ("setup.exe", "setup.exe.download"),
+            ("git.BAT", "git.BAT.download"),
+            ("build.cmd. ", "build.cmd.download"),
+            ("report.js", "report.js.download"),
+        ] {
+            let (name, changes) = saved(typed, Some(""));
+            assert_eq!(name, renamed);
+            assert!(changes.contains("runs files of this type"), "{changes}");
+        }
+        // The types that the user's PATHEXT adds, and those of the default.
+        assert_eq!(
+            saved("tool.py", Some(".COM;.EXE;.PY")).0,
+            "tool.py.download"
+        );
+        assert_eq!(saved("setup.exe", Some(".PY")).0, "setup.exe.download");
+        assert_eq!(saved("notes.txt", Some(".COM;.EXE")).0, "notes.txt");
+        assert_eq!(saved("exe", Some("")).0, "exe");
+        assert_eq!(
+            saved("setup.exe", None),
+            ("setup.exe".into(), String::new())
         );
     }
 
@@ -744,14 +804,14 @@ mod tests {
     /// what the file is, and a name that no file can have is refused.
     #[test]
     fn names_read_as_what_the_file_is() {
-        let Ok((name, changes)) = saved_name(OsStr::new("invoice\u{202E}fdp.exe"), false) else {
+        let Ok((name, changes)) = saved_name(OsStr::new("invoice\u{202E}fdp.exe"), None) else {
             panic!("the name was refused");
         };
         assert_eq!(name, "invoicefdp.exe");
         assert!(changes.contains("direction of text"), "{changes}");
         // The controls go before the check of the type, so the name that is
         // saved gets .download when it names a shell file.
-        let Ok((name, _)) = saved_name(OsStr::new("Shortcut.l\u{200E}nk"), true) else {
+        let Ok((name, _)) = saved_name(OsStr::new("Shortcut.l\u{200E}nk"), Some("")) else {
             panic!("the name was refused");
         };
         assert_eq!(name, "Shortcut.lnk.download");
@@ -763,15 +823,15 @@ mod tests {
         ] {
             assert!(
                 matches!(
-                    saved_name(OsStr::new(typed), false),
+                    saved_name(OsStr::new(typed), None),
                     Err(Failure::Failed(error)) if error.contains("can't be the name of a file")
                 ),
                 "{typed:?}"
             );
         }
         let long = "a".repeat(252) + ".pdf";
-        assert!(saved_name(OsStr::new(&long), false).is_err());
-        assert!(saved_name(OsStr::new(&long[1..]), false).is_ok());
+        assert!(saved_name(OsStr::new(&long), None).is_err());
+        assert!(saved_name(OsStr::new(&long[1..]), None).is_ok());
     }
 
     #[test]
