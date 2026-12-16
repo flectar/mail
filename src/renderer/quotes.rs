@@ -74,32 +74,32 @@ fn find_in_subtree(
             continue;
         }
 
-        // Case 1: Outlook / Microsoft 365 / Exchange start-of-quote markers.
-        // Everything from this marker to the end of its parent is quoted.
-        if starts_quote(child) {
+        // Case 1: Outlook / Microsoft 365 / Exchange / Zoho start-of-quote
+        // markers, dashed `--- Original Message ---` dividers, and Outlook
+        // Desktop `From:`/`Sent:`/`To:`/`Subject:` reply header blocks.
+        // Everything from this marker through the end of `<body>` (including
+        // subsequent quoted blocks sitting in outer wrappers, as CRM/Exchange
+        // threads produce) is part of the quoted history.
+        if starts_quote(child)
+            || is_original_message_divider(document, child_id)
+            || is_reply_header_block(document, child_id)
+        {
             let start_idx = include_preceding_hr(document, &children, idx);
-            let nodes = children[start_idx..].to_vec();
-            let last = *nodes.last()?;
-            if !has_content_after(document, body_id, last) {
-                return Some(QuoteRange {
-                    first: nodes[0],
-                    nodes,
-                });
-            }
-            continue;
+            let mut nodes = children[start_idx..].to_vec();
+            let first = nodes[0];
+            nodes.extend(trailing_ancestor_siblings(document, body_id, node_id));
+            return Some(QuoteRange { first, nodes });
         }
 
-        // Case 2: Explicit mail-client quote container (Gmail, Yahoo, Proton).
+        // Case 2: Explicit mail-client quote container (Gmail, Yahoo, Proton,
+        // Flectar). These classes unambiguously wrap quoted history; also pull
+        // in any immediately following quoted blocks in outer wrappers.
         if is_quote_container(child) {
-            if !has_content_after(document, body_id, child_id) {
-                let start_idx = include_preceding_attribution(document, &children, idx);
-                let nodes = children[start_idx..=idx].to_vec();
-                return Some(QuoteRange {
-                    first: nodes[0],
-                    nodes,
-                });
-            }
-            continue;
+            let start_idx = include_preceding_attribution(document, &children, idx);
+            let mut nodes = children[start_idx..=idx].to_vec();
+            let first = nodes[0];
+            nodes.extend(trailing_ancestor_siblings(document, body_id, node_id));
+            return Some(QuoteRange { first, nodes });
         }
 
         // Case 3: Thunderbird `.moz-cite-prefix` followed by a trailing `<blockquote>`.
@@ -154,26 +154,119 @@ fn has_class(node: &Node, target: &str) -> bool {
 }
 
 fn is_quote_container(node: &Node) -> bool {
-    [
-        "gmail_quote",
-        "gmail_quote_container",
-        "yahoo_quoted",
-        "protonmail_quote",
-    ]
-    .into_iter()
-    .any(|class| has_class(node, class))
+    node.data.attr(local_name!("class")).is_some_and(|classes| {
+        classes.split_ascii_whitespace().any(|class| {
+            let lower = class.to_ascii_lowercase();
+            let stripped = lower.strip_prefix("x_").unwrap_or(&lower);
+            matches!(
+                stripped,
+                "gmail_quote"
+                    | "gmail_quote_container"
+                    | "yahoo_quoted"
+                    | "protonmail_quote"
+                    | "flectar-quote"
+            )
+        })
+    })
 }
 
 fn starts_quote(node: &Node) -> bool {
     node.data.attr(local_name!("id")).is_some_and(|id| {
+        let lower = id.to_ascii_lowercase();
+        let stripped = lower.strip_prefix("x_").unwrap_or(&lower);
         matches!(
-            id,
-            "divRplyFwdMsg"
+            stripped,
+            "divrplyfwdmsg"
+                | "replyfwdmessage"
                 | "appendonsend"
-                | "OLK_SRC_BODY_SECTION"
+                | "olk_src_body_section"
                 | "mail-editor-reference-message-container"
         )
     })
+}
+
+fn is_original_message_divider(document: &BaseDocument, node_id: NodeId) -> bool {
+    let Some(node) = document.get_node(node_id) else {
+        return false;
+    };
+    if node.element_data().is_none() {
+        return false;
+    }
+    let mut text = String::new();
+    collect_text(document, node_id, &mut text, 200);
+    let Some(first_line) = text.lines().map(str::trim).find(|line| !line.is_empty()) else {
+        return false;
+    };
+    if first_line.len() > 120 || !first_line.starts_with("---") || !first_line.ends_with("---") {
+        return false;
+    }
+    let lower = first_line.to_ascii_lowercase();
+    [
+        "original message",
+        "mensagem original",
+        "message d'origine",
+        "ursprüngliche nachricht",
+        "mensaje original",
+        "messaggio originale",
+    ]
+    .into_iter()
+    .any(|phrase| lower.contains(phrase))
+}
+
+/// Detects Outlook Desktop / Word HTML reply header blocks that carry no `id`
+/// (e.g. `<div style="border-top:solid ..."><p><b>From:</b> ... <b>Sent:</b> ...
+/// <b>To:</b> ... <b>Subject:</b> ...</p></div>` in English, Portuguese, etc.).
+/// Requires the element's very first non-empty line to begin with a `From:`
+/// label so an outer wrapper containing the new reply above it never matches.
+fn is_reply_header_block(document: &BaseDocument, node_id: NodeId) -> bool {
+    let Some(node) = document.get_node(node_id) else {
+        return false;
+    };
+    if !(node.data.is_element_with_tag_name(&local_name!("div"))
+        || node.data.is_element_with_tag_name(&local_name!("p")))
+    {
+        return false;
+    }
+    let mut text = String::new();
+    collect_text(document, node_id, &mut text, 900);
+    let Some(first_line) = text.lines().map(str::trim).find(|line| !line.is_empty()) else {
+        return false;
+    };
+    let first_lower = first_line.to_ascii_lowercase();
+    let starts_with_from = ["from:", "de:", "von:", "da:", "van:", "od:"]
+        .into_iter()
+        .any(|prefix| first_lower.starts_with(prefix));
+    if !starts_with_from {
+        return false;
+    }
+    let lower = text.to_ascii_lowercase();
+    let has_sent = [
+        "sent:",
+        "enviado:",
+        "enviada:",
+        "date:",
+        "data:",
+        "gesendet:",
+        "envoyé",
+        "inviato:",
+        "verzonden:",
+        "wysłano:",
+    ]
+    .into_iter()
+    .any(|label| lower.contains(label));
+    let has_to_or_subject = [
+        "to:",
+        "para:",
+        "subject:",
+        "assunto:",
+        "asunto:",
+        "betreff:",
+        "objet:",
+        "oggetto:",
+    ]
+    .into_iter()
+    .any(|label| lower.contains(label));
+    has_sent && has_to_or_subject
 }
 
 fn prev_non_empty_sibling(document: &BaseDocument, siblings: &[NodeId], idx: usize) -> Option<usize> {
@@ -342,6 +435,30 @@ fn has_content_before(document: &BaseDocument, body_id: NodeId, target: NodeId) 
     walk(document, body_id, target, &mut found_target)
 }
 
+/// Collect all following siblings of `container` and its ancestors up to
+/// `body_id`, in document order. Used when a quoted reply block sits inside a
+/// wrapper `<div>` and older quoted blocks follow outside that wrapper.
+fn trailing_ancestor_siblings(
+    document: &BaseDocument,
+    body_id: NodeId,
+    mut current: NodeId,
+) -> Vec<NodeId> {
+    let mut trailing = Vec::new();
+    while current != body_id {
+        let Some(parent_id) = document.get_node(current).and_then(|node| node.parent) else {
+            break;
+        };
+        let Some(parent) = document.get_node(parent_id) else {
+            break;
+        };
+        if let Some(pos) = parent.children.iter().position(|&id| id == current) {
+            trailing.extend(parent.children[pos + 1..].iter().copied());
+        }
+        current = parent_id;
+    }
+    trailing
+}
+
 /// Returns true if there is any visible content in `body_id` strictly after
 /// `target` (outside `target`'s own subtree) in document order.
 fn has_content_after(document: &BaseDocument, body_id: NodeId, target: NodeId) -> bool {
@@ -480,5 +597,114 @@ mod tests {
             renderer.content_height > collapsed_height + 180.0,
             "finding text inside a collapsed quote should expand it"
         );
+    }
+
+    #[test]
+    fn collapses_prefixed_reply_id_and_original_message_divider() {
+        let prefixed = r#"<body>
+            <p>Thanks for sending that over.</p>
+            <div dir="ltr" id="x_replyfwdmessage">
+                <p>------------------- Original Message -------------------<br>
+                <b>From:</b> Alice</p>
+                <p style="height:220px">Older customer message</p>
+            </div>
+        </body>"#;
+        let mut r1 = render(prefixed);
+        let h1 = r1.content_height;
+        assert!(r1.toggle_section(0));
+        assert!(r1.content_height > h1 + 180.0);
+
+        let divider = r#"<body>
+            <div>
+                <p>Received, will check today.</p>
+                <div dir="ltr" id="replyfwdmessage">
+                    <p>------------------- Original Message -------------------<br>
+                    <b>From:</b> Bob</p>
+                    <p style="height:220px">Previous text</p>
+                </div>
+            </div>
+            <div class="disclaimer"><p>Confidentiality notice appended by mail gateway.</p></div>
+        </body>"#;
+        let mut r2 = render(divider);
+        let h2 = r2.content_height;
+        assert!(r2.toggle_section(0));
+        assert!(r2.content_height > h2 + 180.0);
+    }
+
+    #[test]
+    fn collapses_entire_chain_from_first_outlook_desktop_header() {
+        let html = r#"<body>
+            <p>Segue a minha resposta mais recente.</p>
+            <div style="border:none;border-top:solid #E1E1E1 1.0pt;padding:3.0pt 0cm 0cm 0cm">
+                <p><b>De:</b> Cliente &lt;cliente@example.pt&gt;<br>
+                <b>Enviado:</b> 15 de dezembro de 2026 10:00<br>
+                <b>Para:</b> Marco &lt;marco@example.pt&gt;<br>
+                <b>Assunto:</b> RE: Cotação</p>
+            </div>
+            <p style="height:180px">Primeira mensagem anterior</p>
+            <div class="gmail_quote">
+                <p style="height:180px">Segunda mensagem ainda mais antiga</p>
+            </div>
+        </body>"#;
+        let mut renderer = render(html);
+        let collapsed_height = renderer.content_height;
+
+        // Expanding section 0 must reveal BOTH older messages at once.
+        assert!(renderer.toggle_section(0));
+        assert!(
+            renderer.content_height > collapsed_height + 320.0,
+            "first Outlook Desktop header should collapse the entire nested chain (collapsed={collapsed_height}, expanded={})",
+            renderer.content_height
+        );
+        // There should be only one collapsed section for the whole chain.
+        assert!(!renderer.toggle_section(1));
+    }
+
+    #[test]
+    fn collapses_flectar_quote_and_exchange_prefixed_classes() {
+        let html = r#"<body>
+            <div>Boa tarde Paulo,</div>
+            <div>Atenciosamente, Marco</div>
+            <div class="flectar-quote">
+                <div>On Tue, Dec 15, 2026 at 10:31 AM, Alice wrote:<br></div>
+                <blockquote>
+                    <p style="height:200px">Mercadorias desalfandegadas.</p>
+                    <div id="replyfwdmessage"><p style="height:200px">Older quote</p></div>
+                </blockquote>
+            </div>
+        </body>"#;
+        let mut renderer = render(html);
+        let collapsed = renderer.content_height;
+        assert!(renderer.toggle_section(0));
+        assert!(renderer.content_height > collapsed + 350.0);
+        assert!(!renderer.toggle_section(1));
+    }
+
+    #[test]
+    fn collapses_sibling_replyfwdmessage_blocks_outside_inner_wrapper() {
+        let html = r#"<body>
+            <div class="ck-content">
+                <div>
+                    <p>Mercadorias desalfandegadas.</p>
+                    <div id="replyfwdmessage">
+                        <p>------------------- Original Message -------------------</p>
+                        <p style="height:200px">First quoted reply</p>
+                    </div>
+                </div>
+            </div>
+            <div id="replyfwdmessage">
+                <p>------------------- Original Message -------------------</p>
+                <p style="height:200px">Second quoted reply outside wrapper</p>
+            </div>
+        </body>"#;
+        let mut renderer = render(html);
+        let collapsed = renderer.content_height;
+        assert!(renderer.toggle_section(0));
+        assert!(
+            renderer.content_height > collapsed + 360.0,
+            "both inner and outer replyfwdmessage blocks should collapse together (collapsed={collapsed}, expanded={})",
+            renderer.content_height
+        );
+        assert!(!renderer.toggle_section(1));
     }
 }

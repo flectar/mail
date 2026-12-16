@@ -862,16 +862,19 @@ impl GpuEmailRenderer {
         let mut priorities = std::collections::HashSet::new();
         // Only image elements are inspected; the shared scheduler holds no DOM
         // or image buffers and reorders requests that have not started yet.
-        email.document.visit(|_, node| {
+        for id in layout_nodes(&email.document) {
+            let Some(node) = email.document.get_node(id) else {
+                continue;
+            };
             let Some(element) = node.element_data() else {
-                return;
+                continue;
             };
             if element.name.local.as_str() != "img" && element.background_images.is_empty() {
-                return;
+                continue;
             }
             let y = node.absolute_position(0.0, 0.0).y;
             if y > bottom || y + node.final_layout().size.height < top {
-                return;
+                continue;
             }
             if let Some(src) = node.attr(local_name!("src"))
                 && let Ok(url) = email.document.base_url().join(src)
@@ -887,7 +890,7 @@ impl GpuEmailRenderer {
                     image.url.as_str(),
                 ));
             }
-        });
+        }
         let mut current = self
             .resource_priorities
             .lock()
@@ -1841,7 +1844,12 @@ fn drain_email_updates(
         // Fall back to repainting cached tiles, while still retaining layout.
         let mut ancestor = Some(id);
         let mut bounded = true;
+        let mut hidden = false;
         while let Some(id) = ancestor {
+            if details::hidden_by_closed_section(&email.document, id) {
+                hidden = true;
+                break;
+            }
             let Some(node) = email.document.get_node(id) else {
                 break;
             };
@@ -1859,6 +1867,9 @@ fn drain_email_updates(
                 break;
             }
             ancestor = node.parent;
+        }
+        if hidden {
+            continue;
         }
         if !bounded {
             tiles.clear();
