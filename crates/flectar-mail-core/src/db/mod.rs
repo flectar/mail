@@ -104,6 +104,8 @@ impl std::fmt::Display for StoreKind {
 struct Damage {
     kind: StoreKind,
     state: std::sync::Mutex<DamageState>,
+    /// How far a rebuild of the store's file has got ([`Db::rebuild`]).
+    rebuilding: repair::Progress,
 }
 
 #[derive(Default)]
@@ -118,6 +120,7 @@ impl Damage {
         std::sync::Arc::new(Self {
             kind,
             state: std::sync::Mutex::default(),
+            rebuilding: repair::Progress::default(),
         })
     }
 
@@ -909,7 +912,7 @@ impl Db {
     pub async fn rebuild(&self) -> Result<repair::Rebuild> {
         let (path, damage) = (self.path.clone(), self.damage.clone());
         let work = move || {
-            let outcome = repair::rebuild(&path, damage.kind);
+            let outcome = repair::rebuild(&path, damage.kind, &damage.rebuilding);
             if matches!(outcome, Ok(repair::Rebuild::Whole(_))) {
                 // A store that is whole again tells of new damage as it
                 // told of its first.
@@ -932,10 +935,9 @@ impl Db {
         }
     }
 
-    /// How far [`Db::rebuild`] has got, from 0 to 1. `None` when it fills no
-    /// new file.
+    /// How far [`Db::rebuild`] has got, from 0 to 1. `None` while none runs.
     pub fn rebuild_progress(&self) -> Option<f32> {
-        repair::progress(&self.path)
+        self.damage.rebuilding.so_far()
     }
 
     /// Do `work` while none of this opened store's threads has a connection.

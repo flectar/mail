@@ -27,6 +27,8 @@ use crate::error::{CoreError, Result};
 use rusqlite::config::DbConfig;
 use rusqlite::{Connection, ErrorCode};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 /// How many days the damaged file stays beside a rebuilt store. Its rows
@@ -50,6 +52,17 @@ const SQLITE_COMPANIONS: [&str; 3] = ["-journal", "-wal", "-shm"];
 /// How many messages go into the search index in one transaction. The new
 /// file's log stays short that way, however many messages there are.
 const MESSAGES_AT_ONCE: i64 = if cfg!(test) { 100 } else { 500 };
+
+/// How much of the new file waits for the disk at most while its rows are
+/// copied ([`Pace`]).
+const SYNCED_EVERY: u64 = if cfg!(test) {
+    256 * 1024
+} else {
+    8 * 1024 * 1024
+};
+/// How many of its steps SQLite takes between two looks at the new file's
+/// size.
+const STEPS_BETWEEN_LOOKS: std::ffi::c_int = 1_000;
 
 /// What the file library's search holds of each attachment, as the triggers
 /// of migration 002 keep it.
@@ -93,6 +106,130 @@ pub struct Rebuilt {
     /// The text taken from attachment files could not be read. It is in no
     /// table, and is taken from the files again.
     pub attachment_text_lost: bool,
+}
+
+/// How far a rebuild has got, for whoever shows it while it runs. The
+/// rebuild and its watcher share one.
+#[derive(Debug, Clone, Default)]
+pub struct Progress(Arc<AtomicU32>);
+
+impl Progress {
+    /// From 0 to 1, at an even pace as far as a rebuild can tell
+    /// ([`Shares`]). `None` while no rebuild runs.
+    pub fn so_far(&self) -> Option<f32> {
+        match self.0.load(Ordering::Relaxed) {
+            0 => None,
+            thousandths => Some((thousandths - 1) as f32 / 1000.0),
+        }
+    }
+
+    fn set(&self, so_far: f32) {
+        let thousandths = (so_far.clamp(0.0, 1.0) * 1000.0).round() as u32;
+        self.0.store(thousandths + 1, Ordering::Relaxed);
+    }
+
+    /// A rebuild runs from here until what this returns is dropped.
+    fn begin(&self) -> Running<'_> {
+        self.set(0.0);
+        Running(self)
+    }
+}
+
+/// A rebuild that runs, as its watcher sees it.
+struct Running<'a>(&'a Progress);
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        self.0.0.store(0, Ordering::Relaxed);
+    }
+}
+
+/// How a rebuild's time is shared out between its parts, so that its watcher
+/// sees it get on at an even pace. Its rows and indexes go into the new file
+/// and onto the disk first, the mail store's search index is filled from
+/// them next, and the rest is the check of the new file, which says nothing
+/// of how far it has got. The first part is as slow as the disk and the
+/// other two as slow as the processor, so no shares fit everywhere: a mail
+/// store of 194 MB with 35,260 messages took 75%, 12% and 13% of its rebuild
+/// for the three on a disk that wrote 26 MB a second, and 39%, 30% and 31%
+/// on one that never made it wait. These lie between the two.
+#[derive(Clone, Copy)]
+struct Shares {
+    copying: f32,
+    searching: f32,
+}
+
+impl Shares {
+    fn of(kind: StoreKind) -> Self {
+        match kind {
+            StoreKind::Mail => Self {
+                copying: 0.55,
+                searching: 0.2,
+            },
+            // Their search tables are filled in a moment, or they have none.
+            StoreKind::Calendar | StoreKind::Files => Self {
+                copying: 0.75,
+                searching: 0.0,
+            },
+        }
+    }
+}
+
+/// Sends the new file to the disk as it grows, and tells the watcher how
+/// much of the damaged file's size it has reached. Rows are copied many
+/// times faster than a disk takes them: synced once at its end, the new file
+/// would have its full size while most of the wait was still ahead, and all
+/// of it would wait in memory for the disk until then.
+struct Pace {
+    building: PathBuf,
+    file: Option<std::fs::File>,
+    synced: u64,
+    /// The damaged file's size, which the new one reaches but for the
+    /// damaged file's free pages.
+    full: u64,
+    progress: Progress,
+    share: f32,
+    failed: Arc<Mutex<Option<std::io::Error>>>,
+}
+
+impl Pace {
+    /// Called between SQLite's steps. `true` stops the statement: the disk
+    /// did not take the file.
+    fn keep(&mut self) -> bool {
+        let Ok(built) = std::fs::metadata(&self.building).map(|file| file.len()) else {
+            // Nothing is written yet.
+            return false;
+        };
+        let reached = (built as f32 / self.full as f32).min(1.0);
+        self.progress.set(self.share * reached);
+        if built < self.synced + SYNCED_EVERY {
+            return false;
+        }
+        match self.sync() {
+            Ok(()) => {
+                self.synced = built;
+                false
+            }
+            Err(error) => {
+                if let Ok(mut failed) = self.failed.lock() {
+                    *failed = Some(error);
+                }
+                true
+            }
+        }
+    }
+
+    fn sync(&mut self) -> std::io::Result<()> {
+        let file = match self.file.take() {
+            Some(file) => file,
+            None => std::fs::OpenOptions::new()
+                .write(true)
+                .open(&self.building)?,
+        };
+        let synced = file.sync_data();
+        self.file = Some(file);
+        synced
+    }
 }
 
 /// Why filling the new file stopped short.
@@ -261,19 +398,11 @@ pub(crate) fn forget_damaged(path: &Path) -> std::io::Result<()> {
     remove_database(&beside(path, DAMAGED))
 }
 
-/// How far a rebuild of the store at `path` has got, from 0 to 1: the size
-/// of the new file against the damaged one's, which it reaches but for the
-/// damaged file's free pages. `None` when no rebuild fills a file.
-pub(crate) fn progress(path: &Path) -> Option<f32> {
-    let built = std::fs::metadata(beside(path, BUILDING)).ok()?.len();
-    let damaged = std::fs::metadata(path).ok()?.len().max(1);
-    Some((built as f32 / damaged as f32).min(1.0))
-}
-
 /// Rebuild the store at `path` if every row of it can be read, and say how
 /// that went. The store is the rebuilt one or exactly the one it was when
-/// this returns, whatever it returns.
-pub(crate) fn rebuild(path: &Path, kind: StoreKind) -> Result<Rebuild> {
+/// this returns, whatever it returns. `progress` says how far it has got
+/// meanwhile.
+pub(crate) fn rebuild(path: &Path, kind: StoreKind, progress: &Progress) -> Result<Rebuild> {
     rebuild_as(
         path,
         kind,
@@ -282,14 +411,21 @@ pub(crate) fn rebuild(path: &Path, kind: StoreKind) -> Result<Rebuild> {
             StoreKind::Calendar => calendar_migrations::run,
             StoreKind::Files => files_migrations::run,
         },
+        progress,
     )
 }
 
 /// [`rebuild`], with what brings a store of `kind` to this app's schema.
-fn rebuild_as(path: &Path, kind: StoreKind, migrate: Migrate) -> Result<Rebuild> {
+fn rebuild_as(
+    path: &Path,
+    kind: StoreKind,
+    migrate: Migrate,
+    progress: &Progress,
+) -> Result<Rebuild> {
+    let _running = progress.begin();
     tidy(path)?;
     let building = beside(path, BUILDING);
-    let outcome = match build(path, &building, kind, migrate) {
+    let outcome = match build(path, &building, kind, migrate, progress) {
         Ok(built) => swap(path, &building).map(|damaged_file| {
             Rebuild::Whole(Rebuilt {
                 tables: built.tables,
@@ -345,6 +481,7 @@ fn build(
     building: &Path,
     kind: StoreKind,
     migrate: Migrate,
+    progress: &Progress,
 ) -> std::result::Result<Built, Stop> {
     let Some(file) = damaged.to_str() else {
         return Err(CoreError::Other("the store's path is not UTF-8".into()).into());
@@ -353,17 +490,38 @@ fn build(
     if !damaged.try_exists()? {
         return Err(CoreError::Other("the store has no file".into()).into());
     }
-    let conn = Connection::open(building)?;
+    let shares = Shares::of(kind);
+    let mut conn = Connection::open(building)?;
     conn.busy_timeout(WAITS_FOR_OTHERS)?;
     // The damaged file's schema is data here as everywhere (see
     // `open_connection`).
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
     reading(None, conn.execute("ATTACH DATABASE ?1 AS damaged", [file]))?;
-    let built = fill(&conn, kind)?;
+    let failed = Arc::new(Mutex::new(None));
+    let mut pace = Pace {
+        building: building.to_owned(),
+        file: None,
+        synced: 0,
+        full: std::fs::metadata(damaged)?.len().max(1),
+        progress: progress.clone(),
+        share: shares.copying,
+        failed: Arc::clone(&failed),
+    };
+    conn.progress_handler(STEPS_BETWEEN_LOOKS, Some(move || pace.keep()))?;
+    let filled = fill(&conn, kind);
+    // The pace's handle on the new file closes here, where no transaction
+    // has the file: closing a handle lets go of every lock the process
+    // holds on its file.
+    conn.progress_handler(0, None::<fn() -> bool>)?;
+    // A statement the pace stopped says only that it was stopped.
+    if let Some(error) = failed.lock().ok().and_then(|mut failed| failed.take()) {
+        return Err(Stop::Failed(error.into()));
+    }
+    let built = filled?;
     // This connection keeps the damaged file to itself until the new one is
     // whole, and does nothing more with the new one.
-    finish(building, kind, migrate)?;
+    finish(building, kind, migrate, progress, shares)?;
     // Closing its last connection, SQLite folds the damaged file's log into
     // it and removes the log.
     conn.execute_batch("DETACH DATABASE damaged")?;
@@ -378,8 +536,9 @@ fn build(
     }
     #[cfg(unix)]
     std::fs::set_permissions(building, std::fs::metadata(damaged)?.permissions())?;
-    // Nothing of the new file was synced while it was filled: it could be
-    // made again. From here on it is the store.
+    // SQLite did not wait for the disk while it filled the new file, which
+    // could be made again, and the pace sent only most of it on. From here
+    // on it is the store.
     std::fs::OpenOptions::new()
         .write(true)
         .open(building)?
@@ -431,10 +590,11 @@ fn fill(conn: &Connection, kind: StoreKind) -> std::result::Result<Built, Stop> 
     let auto_vacuum = setting("auto_vacuum")?;
     let user_version = setting("user_version")?;
     let application_id = setting("application_id")?;
-    // The new file can be made again until it is whole, so it is written
-    // without a journal on disk and without waiting for the disk. Each
-    // statement is a transaction of its own: after SQLite's word of damage
-    // inside one, a connection writes nothing more until that one ends.
+    // The new file can be made again until it is whole, so SQLite writes it
+    // without a journal on disk and without waiting for the disk, which
+    // takes it at its own pace ([`Pace`]). Each statement is a transaction
+    // of its own: after SQLite's word of damage inside one, a connection
+    // writes nothing more until that one ends.
     conn.execute_batch(&format!(
         "PRAGMA main.page_size = {page_size};
          PRAGMA main.auto_vacuum = {auto_vacuum};
@@ -623,9 +783,17 @@ fn keep_attachment_text(conn: &Connection) -> std::result::Result<bool, Stop> {
 /// opening would have brought the damaged one, fill the search tables that
 /// are made from its tables, and check it. The statements that fill them are
 /// this app's, and fit no older schema.
-fn finish(building: &Path, kind: StoreKind, migrate: Migrate) -> std::result::Result<(), Stop> {
+fn finish(
+    building: &Path,
+    kind: StoreKind,
+    migrate: Migrate,
+    progress: &Progress,
+    shares: Shares,
+) -> std::result::Result<(), Stop> {
+    progress.set(shares.copying);
     let mut conn = open_connection(building, kind)?;
-    // The file is synced once, when it is whole.
+    // Nor does this connection wait for the disk: the file is synced when
+    // it is whole.
     conn.pragma_update(None, "synchronous", "OFF")?;
     migrate(&mut conn)?;
     let searched: Vec<String> = conn
@@ -634,9 +802,12 @@ fn finish(building: &Path, kind: StoreKind, migrate: Migrate) -> std::result::Re
         .collect::<rusqlite::Result<_>>()?;
     for name in &searched {
         if held_by(kind, name)? == Held::FromTables {
-            fill_search_table(&conn, name)?;
+            fill_search_table(&conn, name, &|filled| {
+                progress.set(shares.copying + shares.searching * filled);
+            })?;
         }
     }
+    progress.set(shares.copying + shares.searching);
     let said: String = conn.query_row("PRAGMA integrity_check(1)", [], |row| row.get(0))?;
     if said != "ok" {
         return Err(CoreError::Other(format!(
@@ -658,14 +829,21 @@ fn finish(building: &Path, kind: StoreKind, migrate: Migrate) -> std::result::Re
 }
 
 /// Fill the search table `name` from the tables it is made from, whatever a
-/// migration left in it.
-fn fill_search_table(conn: &Connection, name: &str) -> std::result::Result<(), Stop> {
+/// migration left in it. `filled` is told how much of the one that takes
+/// long is filled, from 0 to 1.
+fn fill_search_table(
+    conn: &Connection,
+    name: &str,
+    filled: &dyn Fn(f32),
+) -> std::result::Result<(), Stop> {
     match name {
         "messages_fts" => {
             conn.execute(
                 "INSERT INTO messages_fts(messages_fts) VALUES('delete-all')",
                 [],
             )?;
+            let messages: i64 =
+                conn.query_row("SELECT count(*) FROM messages", [], |row| row.get(0))?;
             let mut upto = conn.prepare(
                 "SELECT max(id) FROM (SELECT id FROM messages WHERE id > ?1 ORDER BY id LIMIT ?2)",
             )?;
@@ -676,11 +854,10 @@ fn fill_search_table(conn: &Connection, name: &str) -> std::result::Result<(), S
             })? {
                 indexed += index.execute([after, last])?;
                 after = last;
+                filled(indexed as f32 / messages.max(1) as f32);
             }
             // Message numbers start above the lowest there is, and each
             // message has one text at most: the index holds every message.
-            let messages: i64 =
-                conn.query_row("SELECT count(*) FROM messages", [], |row| row.get(0))?;
             if indexed as i64 != messages {
                 return Err(CoreError::Other(format!(
                     "the search index took {indexed} of {messages} messages"
@@ -833,6 +1010,11 @@ mod tests {
     use rusqlite::params;
 
     const PAGE: u64 = 4096;
+
+    /// [`super::rebuild`] that nobody watches.
+    fn rebuild(path: &Path, kind: StoreKind) -> Result<Rebuild> {
+        super::rebuild(path, kind, &Progress::default())
+    }
 
     /// A mail store at the newest schema with rows in every kind of tree:
     /// tables that reach over many pages, rows too long for one page, a
@@ -1636,7 +1818,15 @@ mod tests {
         }
         let fixture = fixture();
         lose(&fixture.store, root(&fixture.store, "messages_fts_data"));
-        whole(rebuild_as(&fixture.store, StoreKind::Mail, migrate).unwrap());
+        whole(
+            rebuild_as(
+                &fixture.store,
+                StoreKind::Mail,
+                migrate,
+                &Progress::default(),
+            )
+            .unwrap(),
+        );
         let store = &fixture.store;
         assert_eq!(found(store, "messages_fts", "renamed"), 1);
         assert_eq!(found(store, "messages_fts", "leftover"), 0);
@@ -1668,7 +1858,13 @@ mod tests {
         let fixture = fixture();
         lose(&fixture.store, root(&fixture.store, "idx_messages_thread"));
         let before = std::fs::read(&fixture.store).unwrap();
-        let error = rebuild_as(&fixture.store, StoreKind::Mail, migrate).unwrap_err();
+        let error = rebuild_as(
+            &fixture.store,
+            StoreKind::Mail,
+            migrate,
+            &Progress::default(),
+        )
+        .unwrap_err();
         assert_eq!(error.to_string(), "needs a newer app");
         assert_eq!(std::fs::read(&fixture.store).unwrap(), before);
         assert_eq!(files_beside(&fixture.store), ["flectar-mail.db"]);
@@ -1718,17 +1914,81 @@ mod tests {
         assert_eq!(found(&store, "nodes_fts", "draft5"), 0);
     }
 
+    thread_local! {
+        /// What the rebuild on this thread tells its watcher, and what it
+        /// had told when the new file's schema was brought up.
+        static WATCHED: std::cell::RefCell<(Progress, Option<f32>)> = Default::default();
+    }
+
     #[test]
-    fn progress_is_the_new_file_against_the_damaged_one() {
+    fn a_watcher_is_told_how_far_a_rebuild_has_got() {
+        fn migrate(conn: &mut Connection) -> Result<()> {
+            WATCHED.with_borrow_mut(|(progress, told)| *told = progress.so_far());
+            migrations::run(conn)
+        }
+        let fixture = fixture();
+        lose(&fixture.store, root(&fixture.store, "idx_messages_thread"));
+        let progress = Progress::default();
+        WATCHED.with_borrow_mut(|watched| watched.0 = progress.clone());
+        assert_eq!(progress.so_far(), None);
+        whole(rebuild_as(&fixture.store, StoreKind::Mail, migrate, &progress).unwrap());
+        // The rows are in the new file by then, and its search index and
+        // its check are still ahead.
+        assert_eq!(WATCHED.with_borrow(|(_, told)| *told), Some(0.55));
+        assert_eq!(progress.so_far(), None);
+
+        // A rebuild that changes nothing is over for its watcher too.
+        lose(&fixture.store, root(&fixture.store, "messages"));
+        let outcome = rebuild_as(&fixture.store, StoreKind::Mail, migrate, &progress).unwrap();
+        assert!(matches!(outcome, Rebuild::Unreadable { .. }), "{outcome:?}");
+        assert_eq!(progress.so_far(), None);
+    }
+
+    #[test]
+    fn the_new_file_goes_to_the_disk_as_it_grows() {
         let directory = tempfile::tempdir().unwrap();
-        let store = directory.path().join("store.db");
-        assert_eq!(progress(&store), None);
-        std::fs::write(&store, [0; 4000]).unwrap();
-        assert_eq!(progress(&store), None);
-        std::fs::write(beside(&store, BUILDING), [0; 1000]).unwrap();
-        assert_eq!(progress(&store), Some(0.25));
-        std::fs::write(beside(&store, BUILDING), [0; 5000]).unwrap();
-        assert_eq!(progress(&store), Some(1.0));
+        let building = directory.path().join("store.db.rebuilding");
+        let progress = Progress::default();
+        let mut pace = Pace {
+            building: building.clone(),
+            file: None,
+            synced: 0,
+            full: 2 * SYNCED_EVERY,
+            progress: progress.clone(),
+            share: 0.5,
+            failed: Arc::default(),
+        };
+        // Nothing is written yet.
+        assert!(!pace.keep());
+        assert_eq!(progress.so_far(), None);
+        let grow = |to: u64| {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(&building)
+                .unwrap()
+                .set_len(to)
+                .unwrap();
+        };
+        grow(SYNCED_EVERY / 2);
+        assert!(!pace.keep());
+        assert_eq!((pace.synced, progress.so_far()), (0, Some(0.125)));
+        grow(SYNCED_EVERY);
+        assert!(!pace.keep());
+        assert_eq!((pace.synced, progress.so_far()), (SYNCED_EVERY, Some(0.25)));
+        // Not again before it has grown as much once more.
+        grow(SYNCED_EVERY + 1);
+        assert!(!pace.keep());
+        assert_eq!(pace.synced, SYNCED_EVERY);
+        // A new file larger than the damaged one is as far as its share.
+        grow(3 * SYNCED_EVERY);
+        assert!(!pace.keep());
+        assert_eq!(
+            (pace.synced, progress.so_far()),
+            (3 * SYNCED_EVERY, Some(0.5))
+        );
+        assert!(pace.failed.lock().unwrap().is_none());
     }
 
     /// Each store at its newest schema, empty.

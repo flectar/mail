@@ -1301,16 +1301,14 @@ const SERVER_FOUND_SEARCHES: usize = 8;
 
 /// Rebuild the mail store's file for a launch its damage stopped
 /// ([`db::repair`]), before a core has it open. It blocks until the rebuild
-/// ends. When the text of attachment files was lost, the core that starts
-/// next takes it again with [`Core::take_attachment_text_again`].
-pub fn repair_mail_store(paths: &Paths) -> Result<db::repair::Rebuild> {
-    db::repair::rebuild(&paths.db_file(), db::StoreKind::Mail)
-}
-
-/// How far [`repair_mail_store`] has got, from 0 to 1. `None` when it fills
-/// no new file.
-pub fn mail_store_repair_progress(paths: &Paths) -> Option<f32> {
-    db::repair::progress(&paths.db_file())
+/// ends, and `progress` says how far it has got meanwhile. When the text of
+/// attachment files was lost, the core that starts next takes it again with
+/// [`Core::take_attachment_text_again`].
+pub fn repair_mail_store(
+    paths: &Paths,
+    progress: &db::repair::Progress,
+) -> Result<db::repair::Rebuild> {
+    db::repair::rebuild(&paths.db_file(), db::StoreKind::Mail, progress)
 }
 
 /// A launch goes on without a calendar or a files database that SQLite calls
@@ -4304,7 +4302,7 @@ impl Core {
     }
 
     /// How far [`Core::repair_store`] has got with `store`, from 0 to 1.
-    /// `None` when it fills no new file.
+    /// `None` while none runs.
     pub fn repair_progress(&self, store: db::StoreKind) -> Option<f32> {
         self.store(store).rebuild_progress()
     }
