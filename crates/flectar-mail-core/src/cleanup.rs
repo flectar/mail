@@ -28,8 +28,7 @@ const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// Up to `limit` messages that have sat in a folder with role `role` since
 /// before `before` (milliseconds since the epoch), unstarred and not on
-/// their way out already, with their thread. An Exchange account's stay, as
-/// changes to its mail don't reach its server yet (#809).
+/// their way out already, with their thread.
 pub(crate) fn old_mail(
     conn: &Connection,
     role: &str,
@@ -47,8 +46,6 @@ pub(crate) fn old_mail(
            AND NOT EXISTS (SELECT 1 FROM pending_actions a
                            WHERE a.message_id = m.id AND a.kind = 'delete_permanently'
                              AND a.state IN ('pending', 'inflight'))
-           AND NOT EXISTS (SELECT 1 FROM accounts a
-                           WHERE a.id = m.account_id AND a.mail_protocol = 'exchange')
          ORDER BY m.id
          LIMIT ?3",
     )?;

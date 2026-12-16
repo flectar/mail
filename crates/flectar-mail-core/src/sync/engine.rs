@@ -176,8 +176,9 @@ pub struct AccountHandle {
     /// Separate channel + connection for on-demand body reads so opening a
     /// message never waits behind a long bulk-sync cycle on the main actor.
     body_tx: mpsc::Sender<PriorityFetchCmd>,
-    /// Coalesced wake-up for the dedicated SMTP submission worker. Gmail and
-    /// JMAP own their native send queues and therefore leave this unset.
+    /// Coalesced wake-up for the dedicated submission worker of SMTP and
+    /// Exchange accounts. Gmail and JMAP own their native send queues and
+    /// therefore leave this unset.
     send_tx: Option<mpsc::Sender<()>>,
     /// Set for accounts whose mail exists only on this device (POP3), where a
     /// message's original file can only be downloaded again from the server.
@@ -488,8 +489,9 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
     // A JMAP account's worker syncs its contacts too.
     let (contacts_tx, contacts_rx) = mpsc::channel(CONTACT_REQUEST_QUEUE_CAPACITY);
     let contacts_tx = (config.mail_protocol == MailProtocol::Jmap).then_some(contacts_tx);
-    // API protocols own their submission queues. SMTP-based protocols get a
-    // dedicated submission worker that never waits behind mailbox sync.
+    // Gmail and JMAP own their submission queues. SMTP-based protocols and
+    // Exchange get a dedicated submission worker that never waits behind
+    // mailbox sync.
     let (joins, send_tx, restore_tx) =
         crate::net::timeouts::sync_scope(server_timeout, || match config.mail_protocol {
             MailProtocol::Gmail => {
@@ -601,18 +603,26 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
                 None,
                 None,
             ),
-            MailProtocol::Exchange => (
-                crate::sync::exchange::spawn(
+            // Its sends go out through a submission worker of their own, as
+            // SMTP ones do, so they never wait behind the mailbox's sync.
+            MailProtocol::Exchange => {
+                let (send_tx, send_rx) = mpsc::channel(1);
+                let mut joins = vec![crate::net::timeouts::spawn(run_send_dispatcher(
+                    ctx.clone(),
+                    config.clone(),
+                    send_rx,
+                    tx.clone(),
+                ))];
+                joins.extend(crate::sync::exchange::spawn(
                     ctx,
                     config,
                     rx,
                     body_rx,
                     settings_rx,
                     folder_checks.clone().unwrap_or_default(),
-                ),
-                None,
-                None,
-            ),
+                ));
+                (joins, Some(send_tx), None)
+            }
         });
     AccountHandle {
         account_id,

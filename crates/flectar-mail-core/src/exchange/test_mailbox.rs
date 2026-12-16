@@ -4,6 +4,11 @@
 //! items' properties and MIME content. Sync states name how far the log of
 //! changes was read, so a test changes the mailbox and the next sync reads
 //! those changes.
+//!
+//! It takes the changes the app makes too: items marked read or flagged,
+//! moved, deleted, found, sent and saved, read receipts taken back, and
+//! folders made, renamed and deleted. A test can have it turn a request
+//! down or hang up on one.
 
 use super::test_server::{Answer, Reply};
 use super::xml::{self, Element};
@@ -48,6 +53,16 @@ pub(crate) struct Item {
     pub(crate) flagged: bool,
     pub(crate) message_id: String,
     pub(crate) mime: String,
+    /// Renewed by each change, as the server's change key is.
+    pub(crate) version: u32,
+    /// Its PidTagMessageFlags, which come when asked for when set.
+    pub(crate) message_flags: Option<u32>,
+    /// The value of its PidTagFlagStatus, which a flag set by its property
+    /// has.
+    pub(crate) flag_status: Option<String>,
+    /// Whether it came through transport, so that the header block it came
+    /// with is kept with it.
+    pub(crate) delivered: bool,
 }
 
 impl Item {
@@ -71,11 +86,26 @@ impl Item {
                  Content-Type: text/plain; charset=utf-8\r\n\r\nAbout {subject}.\r\n"
             ),
             message_id,
+            version: 1,
+            message_flags: None,
+            flag_status: None,
+            delivered: false,
         }
     }
 
     pub(crate) fn size(&self) -> usize {
         self.mime.len()
+    }
+
+    /// Its change key.
+    pub(crate) fn key(&self) -> String {
+        format!("k{}", self.version)
+    }
+
+    /// Whether its sender asked for a read receipt that wasn't answered.
+    pub(crate) fn receipt_pending(&self) -> bool {
+        self.message_flags
+            .is_some_and(|flags| flags & NOTIFY_READ != 0)
     }
 
     /// The element its changes come as.
@@ -92,6 +122,23 @@ enum Change {
     Read(String, bool),
 }
 
+/// mfNotifyRead of PidTagMessageFlags.
+pub(crate) const NOTIFY_READ: u32 = 0x0100;
+/// mfSubmitted.
+pub(crate) const SUBMITTED: u32 = 0x0004;
+
+/// A message the mailbox sent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Sent {
+    pub(crate) mime: String,
+    /// The addresses given beside the message, as Bcc.
+    pub(crate) bcc: Vec<String>,
+    /// The message class the request named, as a read receipt's.
+    pub(crate) class: Option<String>,
+    /// Whether a copy went to Sent Items.
+    pub(crate) saved: bool,
+}
+
 #[derive(Debug, Default)]
 struct State {
     folders: Vec<Folder>,
@@ -105,8 +152,25 @@ struct State {
     epoch: u32,
     /// The most changes a page of item changes holds.
     page: usize,
-    /// Each request's operation, as `SyncFolderItems`.
-    operations: Vec<String>,
+    /// Each request's operation, as `SyncFolderItems`, and its body.
+    requests: Vec<(String, String)>,
+    /// Updates must name items' current change keys.
+    keys_required: bool,
+    /// Saving a message with when it was received is turned down.
+    delivery_time_refused: bool,
+    /// Requests to turn down, by operation, with the response code.
+    refusals: Vec<(String, String)>,
+    /// Requests to hang up on, by operation, once read.
+    hang_ups: Vec<String>,
+    sent: Vec<Sent>,
+    /// The read receipts the server sent itself, by item.
+    receipts: Vec<String>,
+    /// The items whose read receipts were taken back.
+    suppressed: Vec<String>,
+    /// The items and folders deleted, with how.
+    deletions: Vec<(String, String)>,
+    /// The ids given out so far.
+    made: u32,
 }
 
 /// A mailbox the fake server answers from, shared with the test.
@@ -215,6 +279,7 @@ impl Mailbox {
         let mut state = self.state();
         let item = state.items.iter_mut().find(|item| item.id == id).unwrap();
         change(item);
+        item.version += 1;
         let folder = item.folder.clone();
         state
             .item_logs
@@ -228,6 +293,7 @@ impl Mailbox {
         let mut state = self.state();
         let item = state.items.iter_mut().find(|item| item.id == id).unwrap();
         item.is_read = read;
+        item.version += 1;
         let folder = item.folder.clone();
         state
             .item_logs
@@ -291,7 +357,101 @@ impl Mailbox {
 
     /// The operations asked for so far, as `GetItem`.
     pub(crate) fn operations(&self) -> Vec<String> {
-        self.state().operations.clone()
+        self.state()
+            .requests
+            .iter()
+            .map(|(operation, _)| operation.clone())
+            .collect()
+    }
+
+    /// The bodies of the requests for `operation` so far.
+    pub(crate) fn requests(&self, operation: &str) -> Vec<String> {
+        self.state()
+            .requests
+            .iter()
+            .filter(|(name, _)| name == operation)
+            .map(|(_, body)| body.clone())
+            .collect()
+    }
+
+    /// The item `id`, as the mailbox has it now.
+    pub(crate) fn item(&self, id: &str) -> Option<Item> {
+        self.state()
+            .items
+            .iter()
+            .find(|item| item.id == id)
+            .cloned()
+    }
+
+    /// The items of the folder `folder`.
+    pub(crate) fn items_in(&self, folder: &str) -> Vec<Item> {
+        self.state()
+            .items
+            .iter()
+            .filter(|item| item.folder == folder)
+            .cloned()
+            .collect()
+    }
+
+    /// The folder `id`, as the mailbox has it now.
+    pub(crate) fn folder(&self, id: &str) -> Option<Folder> {
+        self.state()
+            .folders
+            .iter()
+            .find(|folder| folder.id == id)
+            .cloned()
+    }
+
+    /// The folders named `name`.
+    pub(crate) fn folders_named(&self, name: &str) -> Vec<Folder> {
+        self.state()
+            .folders
+            .iter()
+            .filter(|folder| folder.name == name)
+            .cloned()
+            .collect()
+    }
+
+    /// Updates must name the items' current change keys, as some servers
+    /// want.
+    pub(crate) fn require_change_keys(&self) {
+        self.state().keys_required = true;
+    }
+
+    /// Saving a message with when it was received is turned down, as by a
+    /// server that won't let a client set it.
+    pub(crate) fn refuse_delivery_times(&self) {
+        self.state().delivery_time_refused = true;
+    }
+
+    /// Turns down the next request for `operation` with `code`.
+    pub(crate) fn refuse(&self, operation: &str, code: &str) {
+        self.state().refusals.push((operation.into(), code.into()));
+    }
+
+    /// Hangs up on the next request for `operation` once it's read.
+    pub(crate) fn hang_up_on(&self, operation: &str) {
+        self.state().hang_ups.push(operation.into());
+    }
+
+    /// What the mailbox sent.
+    pub(crate) fn sent(&self) -> Vec<Sent> {
+        self.state().sent.clone()
+    }
+
+    /// The items whose read receipts the server sent by itself.
+    pub(crate) fn receipts_sent(&self) -> Vec<String> {
+        self.state().receipts.clone()
+    }
+
+    /// The items whose read receipts were taken back.
+    pub(crate) fn suppressed(&self) -> Vec<String> {
+        self.state().suppressed.clone()
+    }
+
+    /// The items and folders deleted, with how.
+    pub(crate) fn deletions(&self) -> Vec<(String, String)> {
+        self.state().deletions.clone()
     }
 
     /// The fake server's answer to a request.
@@ -308,19 +468,615 @@ impl Mailbox {
             .expect("an operation")
             .clone();
         let mut state = self.state();
-        state.operations.push(operation.name.clone());
+        state
+            .requests
+            .push((operation.name.clone(), body.to_owned()));
+        if let Some(index) = state
+            .hang_ups
+            .iter()
+            .position(|name| *name == operation.name)
+        {
+            state.hang_ups.remove(index);
+            return Reply::hang_up();
+        }
+        if let Some(index) = state
+            .refusals
+            .iter()
+            .position(|(name, _)| *name == operation.name)
+        {
+            let (_, code) = state.refusals.remove(index);
+            let messages = (0..requests_in(&operation))
+                .map(|_| refused(&operation.name, &code))
+                .collect::<String>();
+            return Reply::new(200, &envelope_of(&operation.name, &messages));
+        }
         let messages = match operation.name.as_str() {
             "GetFolder" => state.get_folder(&operation),
             "SyncFolderHierarchy" => vec![state.sync_hierarchy(&operation)],
             "SyncFolderItems" => vec![state.sync_items(&operation)],
             "GetItem" => state.get_item(&operation),
+            "UpdateItem" => state.update_items(&operation),
+            "MoveItem" => state.move_items(&operation),
+            "DeleteItem" => state.delete_items(&operation),
+            "EmptyFolder" => vec![state.empty_folder(&operation)],
+            "FindItem" => vec![state.find_items(&operation)],
+            "CreateItem" => state.create_items(&operation),
+            "CreateFolder" => vec![state.create_folder(&operation)],
+            "UpdateFolder" => vec![state.update_folder(&operation)],
+            "DeleteFolder" => vec![state.delete_folder(&operation)],
             other => panic!("the fake mailbox doesn't answer {other}"),
         };
         Reply::new(200, &envelope_of(&operation.name, &messages.concat()))
     }
 }
 
+/// How many response messages a request gets: one for each thing it names.
+fn requests_in(operation: &Element) -> usize {
+    let count = |container: &str| operation.child(container).map(|items| items.children.len());
+    match operation.name.as_str() {
+        "UpdateItem" => count("ItemChanges"),
+        "MoveItem" | "DeleteItem" | "GetItem" => count("ItemIds"),
+        "GetFolder" | "DeleteFolder" | "EmptyFolder" => count("FolderIds"),
+        "CreateItem" => count("Items"),
+        _ => None,
+    }
+    .unwrap_or(1)
+}
+
+/// A header field of `mime`.
+fn header_of(mime: &str, name: &str) -> Option<String> {
+    mime.lines()
+        .map(|line| line.trim_end_matches('\r'))
+        .take_while(|line| !line.is_empty())
+        .find_map(|line| {
+            let (field, value) = line.split_once(':')?;
+            field
+                .eq_ignore_ascii_case(name)
+                .then(|| value.trim().to_owned())
+        })
+}
+
+/// Whether `item` meets the FindItem restriction `restriction`.
+fn meets(item: &Item, restriction: &Element) -> bool {
+    let compared = || {
+        let field = restriction
+            .child("FieldURI")
+            .and_then(|uri| uri.attribute("FieldURI"))
+            .expect("a field");
+        let value = restriction
+            .grandchild("FieldURIOrConstant", "Constant")
+            .and_then(|constant| constant.attribute("Value"))
+            .expect("a constant")
+            .to_owned();
+        let actual = match field {
+            "message:IsRead" => item.is_read.to_string(),
+            "message:InternetMessageId" => item.message_id.clone(),
+            "item:DateTimeReceived" => item.received.clone(),
+            other => panic!("the fake mailbox doesn't find by {other}"),
+        };
+        (actual, value)
+    };
+    match restriction.name.as_str() {
+        "And" => restriction
+            .children
+            .iter()
+            .all(|restriction| meets(item, restriction)),
+        "IsEqualTo" => {
+            let (actual, value) = compared();
+            actual == value
+        }
+        // Times as EWS writes them compare as text.
+        "IsLessThan" => {
+            let (actual, value) = compared();
+            actual < value
+        }
+        other => panic!("the fake mailbox doesn't find with {other}"),
+    }
+}
+
 impl State {
+    /// A new id, starting with `prefix`.
+    fn new_id(&mut self, prefix: &str) -> String {
+        self.made += 1;
+        format!("{prefix}-{}", self.made)
+    }
+
+    /// The folder the first child of `container` names, by id or as a
+    /// well-known one, when the mailbox has it.
+    fn folder_named(&self, container: Option<&Element>) -> Option<String> {
+        let reference = container?.children.first()?;
+        let id = reference.attribute("Id")?;
+        let id = match reference.name.as_str() {
+            "DistinguishedFolderId" => self.distinguished.get(id)?.clone(),
+            _ => id.to_owned(),
+        };
+        (id == ROOT || self.folders.iter().any(|folder| folder.id == id)).then_some(id)
+    }
+
+    fn log(&mut self, folder: &str, change: Change) {
+        self.item_logs
+            .entry(folder.to_owned())
+            .or_default()
+            .push(change);
+    }
+
+    fn update_items(&mut self, operation: &Element) -> Vec<String> {
+        let suppress = operation.attribute("SuppressReadReceipts") == Some("true");
+        operation
+            .child("ItemChanges")
+            .expect("item changes")
+            .children_named("ItemChange")
+            .map(|change| self.update_item(change, suppress))
+            .collect()
+    }
+
+    fn update_item(&mut self, change: &Element, suppress: bool) -> String {
+        let reference = change.child("ItemId").expect("an item id");
+        let id = reference.attribute("Id").unwrap().to_owned();
+        let Some(index) = self.items.iter().position(|item| item.id == id) else {
+            return error("UpdateItem", "ErrorItemNotFound", "Items");
+        };
+        if self.keys_required {
+            match reference.attribute("ChangeKey") {
+                None => {
+                    return error(
+                        "UpdateItem",
+                        "ErrorChangeKeyRequiredForWriteOperations",
+                        "Items",
+                    );
+                }
+                Some(key) if key != self.items[index].key() => {
+                    return error("UpdateItem", "ErrorStaleObject", "Items");
+                }
+                Some(_) => {}
+            }
+        }
+        let (mut read, mut flagged) = (None, None);
+        let mut flag_status = self.items[index].flag_status.clone();
+        for update in &change.child("Updates").expect("updates").children {
+            let field = update
+                .child("FieldURI")
+                .and_then(|uri| uri.attribute("FieldURI"));
+            let tag = update
+                .child("ExtendedFieldURI")
+                .and_then(|uri| uri.attribute("PropertyTag"));
+            let message = update.child("Message");
+            match (update.name.as_str(), field, tag) {
+                ("SetItemField", Some("message:IsRead"), _) => {
+                    read =
+                        Some(message.and_then(|message| message.text_of("IsRead")) == Some("true"));
+                }
+                ("SetItemField", Some("item:Flag"), _) => {
+                    let status = message
+                        .and_then(|message| message.grandchild("Flag", "FlagStatus"))
+                        .map(Element::text);
+                    flagged = Some(status == Some("Flagged"));
+                }
+                ("SetItemField", None, Some("0x1090")) => {
+                    flag_status = message
+                        .and_then(|message| message.grandchild("ExtendedProperty", "Value"))
+                        .map(|value| value.text().to_owned());
+                }
+                ("DeleteItemField", None, Some("0x1090")) => flag_status = None,
+                other => panic!("the fake mailbox doesn't make the update {other:?}"),
+            }
+        }
+        let item = &mut self.items[index];
+        item.flag_status = flag_status;
+        if let Some(flagged) = flagged {
+            item.flagged = flagged;
+        }
+        // Marking read sends the receipt its sender asked for, unless
+        // asked not to.
+        let mut receipt = false;
+        if let Some(read) = read {
+            item.is_read = read;
+            if read && !suppress && item.receipt_pending() {
+                item.message_flags = item.message_flags.map(|flags| flags & !NOTIFY_READ);
+                receipt = true;
+            }
+        }
+        item.version += 1;
+        let (folder, key) = (item.folder.clone(), item.key());
+        if receipt {
+            self.receipts.push(id.clone());
+        }
+        let change = match (read, flagged) {
+            (Some(read), None) => Change::Read(id.clone(), read),
+            _ => Change::Updated(id.clone()),
+        };
+        self.log(&folder, change);
+        success(
+            "UpdateItem",
+            &format!(
+                r#"<m:Items><t:Message><t:ItemId Id="{}" ChangeKey="{key}"/></t:Message></m:Items>"#,
+                xml::escape(&id)
+            ),
+        )
+    }
+
+    fn move_items(&mut self, operation: &Element) -> Vec<String> {
+        let to = self.folder_named(operation.child("ToFolderId"));
+        let new_ids = operation.text_of("ReturnNewItemIds") == Some("true");
+        operation
+            .child("ItemIds")
+            .expect("item ids")
+            .children_named("ItemId")
+            .map(|reference| {
+                let id = reference.attribute("Id").unwrap();
+                let Some(to) = to.clone() else {
+                    return error("MoveItem", "ErrorToFolderNotFound", "Items");
+                };
+                let Some(index) = self.items.iter().position(|item| item.id == id) else {
+                    return error("MoveItem", "ErrorItemNotFound", "Items");
+                };
+                let mut item = self.items.remove(index);
+                self.log(&item.folder.clone(), Change::Deleted(id.to_owned()));
+                item.id = self.new_id("n");
+                item.folder = to.clone();
+                item.version += 1;
+                let (new_id, key) = (item.id.clone(), item.key());
+                self.items.push(item);
+                self.log(&to, Change::Created(new_id.clone()));
+                let items = if new_ids {
+                    format!(
+                        r#"<m:Items><t:Message><t:ItemId Id="{new_id}" ChangeKey="{key}"/></t:Message></m:Items>"#
+                    )
+                } else {
+                    "<m:Items/>".to_owned()
+                };
+                success("MoveItem", &items)
+            })
+            .collect()
+    }
+
+    fn delete_items(&mut self, operation: &Element) -> Vec<String> {
+        let how = operation.attribute("DeleteType").expect("a delete type");
+        let suppress = operation.attribute("SuppressReadReceipts") == Some("true");
+        operation
+            .child("ItemIds")
+            .expect("item ids")
+            .children_named("ItemId")
+            .map(|reference| {
+                let id = reference.attribute("Id").unwrap();
+                let Some(index) = self.items.iter().position(|item| item.id == id) else {
+                    return error("DeleteItem", "ErrorItemNotFound", "Items");
+                };
+                let item = self.items.remove(index);
+                // Unread mail deleted tells the sender who asked, unless
+                // asked not to.
+                if !item.is_read && item.receipt_pending() && !suppress {
+                    self.receipts.push(id.to_owned());
+                }
+                self.log(&item.folder, Change::Deleted(id.to_owned()));
+                self.deletions.push((id.to_owned(), how.to_owned()));
+                success("DeleteItem", "")
+            })
+            .collect()
+    }
+
+    fn empty_folder(&mut self, operation: &Element) -> String {
+        let how = operation.attribute("DeleteType").expect("a delete type");
+        let Some(folder) = self.folder_named(operation.child("FolderIds")) else {
+            return error("EmptyFolder", "ErrorFolderNotFound", "Folders");
+        };
+        let ids = self
+            .items
+            .iter()
+            .filter(|item| item.folder == folder)
+            .map(|item| item.id.clone())
+            .collect::<Vec<_>>();
+        self.items.retain(|item| item.folder != folder);
+        for id in ids {
+            self.log(&folder, Change::Deleted(id.clone()));
+            self.deletions.push((id, how.to_owned()));
+        }
+        success("EmptyFolder", "")
+    }
+
+    fn find_items(&self, operation: &Element) -> String {
+        let Some(folder) = self.folder_named(operation.child("ParentFolderIds")) else {
+            return error("FindItem", "ErrorFolderNotFound", "RootFolder");
+        };
+        let limit = operation
+            .child("IndexedPageItemView")
+            .and_then(|view| view.attribute("MaxEntriesReturned"))
+            .and_then(|limit| limit.parse().ok())
+            .unwrap_or(usize::MAX);
+        let restriction = operation
+            .child("Restriction")
+            .and_then(|restriction| restriction.children.first());
+        let found = self
+            .items
+            .iter()
+            .filter(|item| item.folder == folder)
+            .filter(|item| restriction.is_none_or(|restriction| meets(item, restriction)))
+            .collect::<Vec<_>>();
+        let page = &found[..found.len().min(limit)];
+        let items = page
+            .iter()
+            .map(|item| {
+                format!(
+                    r#"<t:{element}><t:ItemId Id="{id}" ChangeKey="{key}"/></t:{element}>"#,
+                    element = item.element,
+                    id = xml::escape(&item.id),
+                    key = item.key()
+                )
+            })
+            .collect::<String>();
+        success(
+            "FindItem",
+            &format!(
+                concat!(
+                    r#"<m:RootFolder IndexedPagingOffset="{shown}" TotalItemsInView="{total}" "#,
+                    r#"IncludesLastItemInRange="{last}"><t:Items>{items}</t:Items></m:RootFolder>"#,
+                ),
+                shown = page.len(),
+                total = found.len(),
+                last = page.len() == found.len(),
+                items = items
+            ),
+        )
+    }
+
+    fn create_items(&mut self, operation: &Element) -> Vec<String> {
+        let disposition = operation.attribute("MessageDisposition");
+        let folder = operation.child("SavedItemFolderId");
+        let saved_in = self.folder_named(folder);
+        if folder.is_some() && saved_in.is_none() {
+            return vec![error("CreateItem", "ErrorFolderNotFound", "Items")];
+        }
+        operation
+            .child("Items")
+            .expect("items")
+            .children
+            .iter()
+            .map(|item| match item.name.as_str() {
+                "SuppressReadReceipt" => self.suppress(item, disposition),
+                "Message" => self.create_message(item, disposition, saved_in.clone()),
+                other => panic!("the fake mailbox doesn't make a {other}"),
+            })
+            .collect()
+    }
+
+    fn suppress(&mut self, request: &Element, disposition: Option<&str>) -> String {
+        assert_eq!(
+            disposition, None,
+            "a SuppressReadReceipt names no disposition"
+        );
+        let reference = request.child("ReferenceItemId").expect("a reference");
+        let id = reference.attribute("Id").unwrap().to_owned();
+        let junk = self.distinguished.get("junkemail").cloned();
+        let Some(item) = self.items.iter_mut().find(|item| item.id == id) else {
+            return error("CreateItem", "ErrorItemNotFound", "Items");
+        };
+        if reference.attribute("ChangeKey") != Some(item.key().as_str()) {
+            return error("CreateItem", "ErrorStaleObject", "Items");
+        }
+        if !item.receipt_pending() || junk.as_ref() == Some(&item.folder) {
+            return error("CreateItem", "ErrorReadReceiptNotPending", "Items");
+        }
+        item.message_flags = item.message_flags.map(|flags| flags & !NOTIFY_READ);
+        item.version += 1;
+        let folder = item.folder.clone();
+        self.suppressed.push(id.clone());
+        self.log(&folder, Change::Updated(id));
+        success("CreateItem", "<m:Items/>")
+    }
+
+    fn create_message(
+        &mut self,
+        request: &Element,
+        disposition: Option<&str>,
+        saved_in: Option<String>,
+    ) -> String {
+        let mime = request
+            .text_of("MimeContent")
+            .map(|mime| String::from_utf8(BASE64.decode(mime).unwrap()).unwrap())
+            .expect("MIME content");
+        let extended = |tag: &str| {
+            request
+                .children_named("ExtendedProperty")
+                .find(|property| {
+                    property
+                        .child("ExtendedFieldURI")
+                        .and_then(|uri| uri.attribute("PropertyTag"))
+                        == Some(tag)
+                })
+                .and_then(|property| property.text_of("Value"))
+                .map(str::to_owned)
+        };
+        let subject = header_of(&mime, "Subject").unwrap_or_default();
+        let message_id = header_of(&mime, "Message-ID").unwrap_or_default();
+        let mut item = Item {
+            id: String::new(),
+            folder: String::new(),
+            element: "Message",
+            listed_as: None,
+            subject,
+            // The address alone, as the server gives it.
+            from: header_of(&mime, "From")
+                .map(|from| match (from.find('<'), from.rfind('>')) {
+                    (Some(start), Some(end)) if start < end => from[start + 1..end].to_owned(),
+                    _ => from,
+                })
+                .unwrap_or_default(),
+            received: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            is_read: true,
+            is_draft: false,
+            flagged: false,
+            message_id,
+            mime: mime.clone(),
+            version: 1,
+            message_flags: None,
+            flag_status: None,
+            delivered: false,
+        };
+        match disposition {
+            Some(how @ ("SendAndSaveCopy" | "SendOnly")) => {
+                let saved = how == "SendAndSaveCopy";
+                let bcc = request
+                    .child("BccRecipients")
+                    .map(|recipients| {
+                        recipients
+                            .children_named("Mailbox")
+                            .filter_map(|mailbox| mailbox.text_of("EmailAddress"))
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                self.sent.push(Sent {
+                    mime,
+                    bcc,
+                    class: request.text_of("ItemClass").map(str::to_owned),
+                    saved,
+                });
+                if saved {
+                    item.folder =
+                        saved_in.unwrap_or_else(|| self.distinguished["sentitems"].clone());
+                    self.add(item);
+                }
+                // A message sent gives no id back.
+                success("CreateItem", "<m:Items/>")
+            }
+            Some("SaveOnly") => {
+                if self.delivery_time_refused && extended("0x0E06").is_some() {
+                    return error("CreateItem", "ErrorInvalidPropertySet", "Items");
+                }
+                // Without its flags, a message saved is a draft.
+                let flags = extended("0x0E07").and_then(|flags| flags.parse::<u32>().ok());
+                item.is_read = flags.is_some_and(|flags| flags & 1 != 0);
+                item.is_draft = flags.is_none();
+                item.message_flags = flags;
+                if let Some(received) = extended("0x0E06") {
+                    item.received = received;
+                }
+                item.flagged =
+                    request.grandchild("Flag", "FlagStatus").map(Element::text) == Some("Flagged");
+                item.folder = saved_in.unwrap_or_else(|| self.distinguished["drafts"].clone());
+                let (id, key) = self.add(item);
+                success(
+                    "CreateItem",
+                    &format!(
+                        r#"<m:Items><t:Message><t:ItemId Id="{id}" ChangeKey="{key}"/></t:Message></m:Items>"#
+                    ),
+                )
+            }
+            _ => error("CreateItem", "ErrorMessageDispositionRequired", "Items"),
+        }
+    }
+
+    /// Adds `item` under a new id, and returns the id and change key.
+    fn add(&mut self, mut item: Item) -> (String, String) {
+        item.id = self.new_id("n");
+        let (id, key, folder) = (item.id.clone(), item.key(), item.folder.clone());
+        self.items.push(item);
+        self.log(&folder, Change::Created(id.clone()));
+        (id, key)
+    }
+
+    fn create_folder(&mut self, operation: &Element) -> String {
+        let Some(parent) = self.folder_named(operation.child("ParentFolderId")) else {
+            return error("CreateFolder", "ErrorParentFolderNotFound", "Folders");
+        };
+        let folder = operation.grandchild("Folders", "Folder").expect("a folder");
+        assert_eq!(folder.text_of("FolderClass"), Some("IPF.Note"));
+        let name = folder.text_of("DisplayName").expect("a name").to_owned();
+        if self
+            .folders
+            .iter()
+            .any(|folder| folder.parent == parent && folder.name.eq_ignore_ascii_case(&name))
+        {
+            return error("CreateFolder", "ErrorFolderExists", "Folders");
+        }
+        let id = self.new_id("f-n");
+        self.folders.push(Folder {
+            id: id.clone(),
+            parent,
+            name,
+            element: "Folder",
+            class: "IPF.Note",
+            hidden: false,
+        });
+        self.folder_log.push(Change::Created(id.clone()));
+        success(
+            "CreateFolder",
+            &format!(
+                r#"<m:Folders><t:Folder><t:FolderId Id="{id}" ChangeKey="c"/></t:Folder></m:Folders>"#
+            ),
+        )
+    }
+
+    fn update_folder(&mut self, operation: &Element) -> String {
+        let change = operation
+            .grandchild("FolderChanges", "FolderChange")
+            .expect("a folder change");
+        let reference = change.child("FolderId").expect("a folder id");
+        let id = reference.attribute("Id").unwrap().to_owned();
+        if reference.attribute("ChangeKey").is_none() {
+            return error(
+                "UpdateFolder",
+                "ErrorChangeKeyRequiredForWriteOperations",
+                "Folders",
+            );
+        }
+        let name = change
+            .grandchild("Updates", "SetFolderField")
+            .and_then(|update| update.grandchild("Folder", "DisplayName"))
+            .map(|name| name.text().to_owned())
+            .expect("a new name");
+        let Some(index) = self.folders.iter().position(|folder| folder.id == id) else {
+            return error("UpdateFolder", "ErrorFolderNotFound", "Folders");
+        };
+        let parent = self.folders[index].parent.clone();
+        if self.folders.iter().any(|folder| {
+            folder.id != id && folder.parent == parent && folder.name.eq_ignore_ascii_case(&name)
+        }) {
+            return error("UpdateFolder", "ErrorFolderExists", "Folders");
+        }
+        self.folders[index].name = name;
+        self.folder_log.push(Change::Updated(id.clone()));
+        success(
+            "UpdateFolder",
+            &format!(
+                r#"<m:Folders><t:Folder><t:FolderId Id="{id}" ChangeKey="c"/></t:Folder></m:Folders>"#
+            ),
+        )
+    }
+
+    fn delete_folder(&mut self, operation: &Element) -> String {
+        let how = operation.attribute("DeleteType").expect("a delete type");
+        let id = operation
+            .grandchild("FolderIds", "FolderId")
+            .and_then(|id| id.attribute("Id"))
+            .expect("a folder id")
+            .to_owned();
+        if !self.folders.iter().any(|folder| folder.id == id) {
+            return error("DeleteFolder", "ErrorFolderNotFound", "Folders");
+        }
+        // The folder goes with the folders in it.
+        let mut gone = vec![id];
+        let mut index = 0;
+        while index < gone.len() {
+            let parent = gone[index].clone();
+            gone.extend(
+                self.folders
+                    .iter()
+                    .filter(|folder| folder.parent == parent)
+                    .map(|folder| folder.id.clone()),
+            );
+            index += 1;
+        }
+        self.folders.retain(|folder| !gone.contains(&folder.id));
+        self.items.retain(|item| !gone.contains(&item.folder));
+        for id in gone {
+            self.item_logs.remove(&id);
+            self.folder_log.push(Change::Deleted(id.clone()));
+            self.deletions.push((id, how.to_owned()));
+        }
+        success("DeleteFolder", "")
+    }
+
     fn get_folder(&self, operation: &Element) -> Vec<String> {
         let ids = operation.child("FolderIds").expect("folder ids");
         let counts = operation
@@ -600,8 +1356,12 @@ impl State {
         let asked = shape
             .child("AdditionalProperties")
             .into_iter()
-            .flat_map(|properties| properties.children_named("FieldURI"))
-            .filter_map(|uri| uri.attribute("FieldURI"))
+            .flat_map(|properties| &properties.children)
+            .filter_map(|uri| match uri.name.as_str() {
+                "FieldURI" => uri.attribute("FieldURI"),
+                "ExtendedFieldURI" => uri.attribute("PropertyTag"),
+                _ => None,
+            })
             .map(str::to_owned)
             .collect::<Vec<_>>();
         operation
@@ -647,7 +1407,7 @@ fn item_properties(item: &Item, asked: &[String]) -> String {
     let wants = |property: &str| asked.iter().any(|asked| asked == property);
     let mut properties = format!(
         concat!(
-            r#"<t:ItemId Id="{id}" ChangeKey="c"/><t:ParentFolderId Id="{folder}" ChangeKey="c"/>"#,
+            r#"<t:ItemId Id="{id}" ChangeKey="{key}"/><t:ParentFolderId Id="{folder}" ChangeKey="c"/>"#,
             "<t:ItemClass>{class}</t:ItemClass><t:Subject>{subject}</t:Subject>",
             "<t:DateTimeReceived>{received}</t:DateTimeReceived>",
             "<t:DateTimeSent>{received}</t:DateTimeSent><t:Size>{size}</t:Size>",
@@ -656,6 +1416,7 @@ fn item_properties(item: &Item, asked: &[String]) -> String {
             "<t:Flag><t:FlagStatus>{flag}</t:FlagStatus></t:Flag>",
         ),
         id = xml::escape(&item.id),
+        key = item.key(),
         folder = xml::escape(&item.folder),
         class = match item.element {
             "PostItem" => "IPM.Post",
@@ -691,6 +1452,28 @@ fn item_properties(item: &Item, asked: &[String]) -> String {
             "<t:RoutingType>SMTP</t:RoutingType></t:Mailbox></t:ToRecipients>",
         ));
     }
+    // Answers give tags in hexadecimal, as servers do.
+    if item.delivered && wants("0x007D") {
+        let block = item.mime.split("\r\n\r\n").next().unwrap_or_default();
+        properties.push_str(&format!(
+            concat!(
+                "<t:ExtendedProperty>",
+                r#"<t:ExtendedFieldURI PropertyTag="0x7d" PropertyType="String"/>"#,
+                "<t:Value>{block}\r\n</t:Value></t:ExtendedProperty>",
+            ),
+            block = xml::escape(block)
+        ));
+    }
+    if let Some(flags) = item.message_flags.filter(|_| wants("0x0E07")) {
+        properties.push_str(&format!(
+            concat!(
+                "<t:ExtendedProperty>",
+                r#"<t:ExtendedFieldURI PropertyTag="0xe07" PropertyType="Integer"/>"#,
+                "<t:Value>{flags}</t:Value></t:ExtendedProperty>",
+            ),
+            flags = flags
+        ));
+    }
     properties
 }
 
@@ -711,6 +1494,21 @@ fn success(operation: &str, content: &str) -> String {
         ),
         operation = operation,
         content = content,
+    )
+}
+
+/// A response message turning a request down with `code`, which says no
+/// more.
+fn refused(operation: &str, code: &str) -> String {
+    format!(
+        concat!(
+            r#"<m:{operation}ResponseMessage ResponseClass="Error">"#,
+            "<m:MessageText>{code}</m:MessageText><m:ResponseCode>{code}</m:ResponseCode>",
+            "<m:DescriptiveLinkKey>0</m:DescriptiveLinkKey>",
+            "</m:{operation}ResponseMessage>",
+        ),
+        operation = operation,
+        code = code,
     )
 }
 

@@ -71,14 +71,11 @@ pub fn list(conn: &Connection) -> Result<Vec<BlockedSender>> {
 }
 
 /// The mail from `address` in an inbox now that blocking it moves to Spam,
-/// newest first. An Exchange account's stays, as changes to its mail don't
-/// reach its server yet (#809).
+/// newest first.
 pub fn inbox_messages(conn: &Connection, address: &str) -> Result<Vec<i64>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT m.id FROM messages m
          WHERE LOWER(m.from_addr) = ?1 AND {MOVABLE_INBOX_MAIL}
-           AND NOT EXISTS (SELECT 1 FROM accounts a
-                           WHERE a.id = m.account_id AND a.mail_protocol = 'exchange')
          ORDER BY m.date DESC, m.id DESC
          LIMIT 10000"
     ))?;

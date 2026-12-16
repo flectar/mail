@@ -6245,7 +6245,52 @@ impl Core {
                     })
                     .await?
             }
-            MailProtocol::Exchange => return Err(exchange::mail_not_changed()),
+            MailProtocol::Exchange => {
+                let config = self.folder_account_config(account_id).await?;
+                if name.contains(repo::ews::DELIMITER) {
+                    return Err(CoreError::Other(format!(
+                        "folder names cannot contain the hierarchy separator {:?}",
+                        repo::ews::DELIMITER
+                    )));
+                }
+                let parent_local_id = parent.as_ref().map(|folder| folder.id);
+                let parent_remote = match parent_local_id {
+                    Some(folder_id) => Some(
+                        self.db
+                            .read(move |conn| repo::ews::folder_ews_id(conn, account_id, folder_id))
+                            .await?
+                            .ok_or_else(|| {
+                                CoreError::NotFound(format!("remote folder {folder_id}"))
+                            })?,
+                    ),
+                    None => None,
+                };
+                let created = sync::exchange_actions::create_folder(
+                    &self.sync_ctx(),
+                    &config,
+                    parent_remote.as_deref(),
+                    &name,
+                )
+                .await?;
+                let path = parent
+                    .as_ref()
+                    .map(|parent| format!("{}{}{name}", parent.path, repo::ews::DELIMITER))
+                    .unwrap_or(name);
+                self.db
+                    .write(move |conn| {
+                        let tx = conn.transaction()?;
+                        let folder_id = repo::ews::add_folder(
+                            &tx,
+                            account_id,
+                            &created,
+                            parent_local_id,
+                            &path,
+                        )?;
+                        tx.commit()?;
+                        Ok(folder_id)
+                    })
+                    .await?
+            }
             MailProtocol::Pop3 | MailProtocol::Local => {
                 self.db
                     .write(move |conn| {
@@ -6417,7 +6462,30 @@ impl Core {
                     })
                     .await?;
             }
-            MailProtocol::Exchange => return Err(exchange::mail_not_changed()),
+            MailProtocol::Exchange => {
+                let config = self.folder_account_config(account_id).await?;
+                let remote_id = self
+                    .db
+                    .read(move |conn| repo::ews::folder_ews_id(conn, account_id, folder_id))
+                    .await?
+                    .ok_or_else(|| CoreError::NotFound(format!("remote folder {folder_id}")))?;
+                sync::exchange_actions::rename_folder(&self.sync_ctx(), &config, &remote_id, &name)
+                    .await?;
+                let new_name = parent_prefix
+                    .map(|parent| format!("{parent}{delimiter}{name}"))
+                    .unwrap_or_else(|| name.clone());
+                self.db
+                    .write(move |conn| {
+                        let tx = conn.transaction()?;
+                        repo::ews::rename_in_tree(&tx, account_id, &remote_id, &name)?;
+                        repo::folders::rename_tree(
+                            &tx, account_id, &old_name, &new_name, &delimiter,
+                        )?;
+                        tx.commit()?;
+                        Ok(())
+                    })
+                    .await?;
+            }
             MailProtocol::Pop3 | MailProtocol::Local => {
                 let new_name = parent_prefix
                     .map(|parent| format!("{parent}{delimiter}{name}"))
@@ -6522,7 +6590,40 @@ impl Core {
                 sync::delete_folder_tree(&self.sync_ctx(), account_id, folder.path, delimiter)
                     .await?;
             }
-            MailProtocol::Exchange => return Err(exchange::mail_not_changed()),
+            MailProtocol::Exchange => {
+                let config = self.folder_account_config(account_id).await?;
+                let remote_ids = self
+                    .db
+                    .read({
+                        let ids = tree
+                            .iter()
+                            .map(|candidate| candidate.id)
+                            .collect::<Vec<_>>();
+                        move |conn| {
+                            let mut remote_ids = Vec::new();
+                            for id in ids {
+                                remote_ids.extend(repo::ews::folder_ews_id(conn, account_id, id)?);
+                            }
+                            Ok(remote_ids)
+                        }
+                    })
+                    .await?;
+                // The folder goes with those in it, so it alone is named.
+                let remote_id = self
+                    .db
+                    .read(move |conn| repo::ews::folder_ews_id(conn, account_id, folder_id))
+                    .await?
+                    .ok_or_else(|| CoreError::NotFound(format!("remote folder {folder_id}")))?;
+                sync::exchange_actions::delete_folder(&self.sync_ctx(), &config, &remote_id)
+                    .await?;
+                self.db
+                    .write(move |conn| {
+                        repo::ews::change_tree(conn, account_id, &[], &remote_ids, false)
+                    })
+                    .await?;
+                sync::delete_folder_tree(&self.sync_ctx(), account_id, folder.path, delimiter)
+                    .await?;
+            }
             // The folders and their mail exist only here.
             MailProtocol::Pop3 | MailProtocol::Local => {
                 sync::delete_folder_tree(&self.sync_ctx(), account_id, folder.path, delimiter)
@@ -6691,18 +6792,6 @@ impl Core {
             }
         };
         let thread_ids = scopes.iter().map(|(id, _)| *id).collect::<Vec<_>>();
-        // An action that would change an Exchange account's mail on its
-        // server changes nothing, as each conversation changes on its own.
-        let kind = args.kind;
-        let params = args.params.clone();
-        let threads = thread_ids.clone();
-        if self
-            .db
-            .read(move |conn| exchange_refuses(conn, &threads, kind, params.as_ref()))
-            .await?
-        {
-            return Err(exchange::mail_not_changed());
-        }
         // Mail that waits to be sent stays where it is as the rest moves, and
         // its send files it. Nor is it deleted for good, as its send needs
         // it. A move or deletion of nothing else is refused before anything
@@ -6922,11 +7011,6 @@ impl Core {
                     return Err(CoreError::NotFound(
                         "Trash folder is not available yet".into(),
                     ));
-                }
-                for (account_id, _) in &folders {
-                    if repo::accounts::protocol(&tx, *account_id)? == Some(MailProtocol::Exchange) {
-                        return Err(exchange::mail_not_changed());
-                    }
                 }
                 let waiting = repo::actions::waiting_sends_in_trash(&tx, account_id)?;
                 if !waiting.is_empty() {
@@ -8217,10 +8301,6 @@ impl Core {
                 if !row.4 {
                     return Err(CoreError::NotFound("draft".into()));
                 }
-                // A draft on an Exchange server stays there (#809).
-                if row.10 {
-                    return Err(exchange::mail_not_changed());
-                }
 
                 // Or its mail server took it, and only filing it is left.
                 let send_inflight = conn.query_row(
@@ -8318,10 +8398,13 @@ impl Core {
                         staged_paths = repo::messages::take_draft_attachment_paths(conn, draft_id)?;
                         repo::messages::delete(conn, draft_id)?;
                     }
-                    MailProtocol::Imap if row.3.is_some() && row.5 != roles::TRASH => {
-                        // This draft exists on IMAP. Move it optimistically and
-                        // queue the matching remote move so the next sync cannot
-                        // resurrect the local row in Drafts.
+                    MailProtocol::Imap | MailProtocol::Exchange
+                        if (row.3.is_some() || row.10) && row.5 != roles::TRASH =>
+                    {
+                        // This draft exists on the IMAP or Exchange server.
+                        // Move it optimistically and queue the matching remote
+                        // move so the next sync cannot resurrect the local row
+                        // in Drafts.
                         let trash = repo::folders::by_role(conn, row.0, roles::TRASH)?
                             .ok_or_else(|| CoreError::NotFound("no trash folder".into()))?;
                         let payload = serde_json::json!({
@@ -15828,51 +15911,6 @@ pub(crate) fn turn_away(tx: &rusqlite::Transaction, message_id: i64) -> Result<b
     Ok(true)
 }
 
-/// Whether `kind` with `params` changes only this device, as a snooze or a
-/// label of its own does: all Flectar Mail does to an Exchange account's
-/// mail until changes reach its server (#809).
-fn changes_only_here(
-    conn: &rusqlite::Connection,
-    kind: ActionKind,
-    params: Option<&ActionParams>,
-) -> Result<bool> {
-    Ok(match kind {
-        ActionKind::Snooze | ActionKind::Unsnooze => true,
-        ActionKind::AddLabel | ActionKind::RemoveLabel => {
-            match params.and_then(|params| params.label_id) {
-                Some(label_id) => repo::labels::get(conn, label_id)?
-                    .is_none_or(|label| label.is_auto || label.owner_account_id.is_none()),
-                // Refused for want of a label anyway.
-                None => true,
-            }
-        }
-        _ => false,
-    })
-}
-
-/// Whether `kind` would change mail of an Exchange account in the
-/// conversations `thread_ids` on its server, which it doesn't take yet.
-fn exchange_refuses(
-    conn: &rusqlite::Connection,
-    thread_ids: &[i64],
-    kind: ActionKind,
-    params: Option<&ActionParams>,
-) -> Result<bool> {
-    if changes_only_here(conn, kind, params)? {
-        return Ok(false);
-    }
-    let mut stmt = conn.prepare_cached(
-        "SELECT EXISTS (SELECT 1 FROM threads t JOIN accounts a ON a.id = t.account_id
-                        WHERE t.id = ?1 AND a.mail_protocol = 'exchange')",
-    )?;
-    for thread_id in thread_ids {
-        if stmt.query_row(rusqlite::params![thread_id], |row| row.get::<_, bool>(0))? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
 /// Optimistic local mutation + enqueue, in one transaction.
 /// Returns (action_id, account_id) pairs.
 ///
@@ -15934,9 +15972,6 @@ fn apply_thread_action_keeping(
         rusqlite::params![thread_id],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    if mail_protocol == MailProtocol::Exchange && !changes_only_here(tx, kind, params)? {
-        return Err(exchange::mail_not_changed());
-    }
     let multi_mailbox = mail_protocol.has_multi_mailbox_messages();
 
     // Most thread actions intentionally ignore drafts. Archive and Trash are

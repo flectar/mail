@@ -42,14 +42,6 @@ pub(crate) fn apply(conn: &mut Connection, args: &ListArgs, now: i64) -> Result<
     let Some(mailboxes) = whole_mailboxes(&tx, args)? else {
         return Ok(Outcome::Part(repo::threads::unread_message_ids(&tx, args)?));
     };
-    // Changes to an Exchange account's mail don't reach its server yet
-    // (#809), so a list with some changes nothing.
-    if mailboxes
-        .iter()
-        .any(|mailbox| mailbox.protocol == "exchange")
-    {
-        return Err(crate::exchange::mail_not_changed());
-    }
     let mut threads = Vec::new();
     let mut accounts = Vec::new();
     let mut action_ids = Vec::new();
@@ -279,7 +271,9 @@ fn server_payload(
                 })
             }))
         }
-        "jmap" => Ok(mailbox
+        // Mail the server received before now; what comes after stays
+        // unread.
+        "jmap" | "exchange" => Ok(mailbox
             .folder_id
             .map(|folder_id| serde_json::json!({ "folderId": folder_id, "before": now }))),
         "gmail" => Ok(mailbox.gmail_label.as_ref().map(|(label, _)| {

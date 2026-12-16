@@ -5,10 +5,11 @@ use crate::accounts::credentials::{CredentialStoreHandle, DevelopmentFileCredent
 use crate::config::Paths;
 use crate::db::Db;
 use crate::events::EventBus;
-use crate::exchange::test_mailbox::{Item as Mail, Mailbox, ROOT, ago};
+use crate::exchange::test_mailbox::{Item as Mail, Mailbox, NOTIFY_READ, ROOT, SUBMITTED, ago};
 use crate::exchange::test_server::{CERT, FakeExchange, Setup};
 use crate::models::{
-    AccountSettings, AuthKind, ConnectionSecurity, MailConnectionSettings, MailHistory, Provider,
+    AccountSettings, ActionKind, ActionParams, AuthKind, ConnectionSecurity,
+    MailConnectionSettings, MailHistory, Provider,
 };
 use crate::oauth::tokens::TokenProvider;
 use std::sync::Arc;
@@ -246,6 +247,80 @@ impl Fixture {
                     [message_id],
                     |row| row.get(0),
                 )?)
+            })
+            .await
+            .unwrap()
+    }
+
+    /// Takes `kind` on the message `message_id` as the user does: here at
+    /// once, and queued for the server.
+    async fn act(&self, message_id: i64, kind: ActionKind, folder: Option<i64>) {
+        let thread_id = self.thread_of(message_id).await;
+        self.ctx
+            .db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                let params = ActionParams {
+                    wake_at: None,
+                    target_folder_id: folder,
+                    label_id: None,
+                };
+                crate::apply_thread_action_in(
+                    &tx,
+                    thread_id,
+                    Some(&[message_id]),
+                    kind,
+                    folder.is_some().then_some(&params),
+                )?;
+                tx.commit()?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+
+    /// Carries out the queued work, as the worker does around each pass.
+    async fn actions(&self) {
+        run_actions(&self.ctx, &self.config, &self.session.client)
+            .await
+            .unwrap();
+    }
+
+    /// The queued work not done, as (kind, state, error).
+    async fn unfinished(&self) -> Vec<(String, String, Option<String>)> {
+        let account_id = self.config.id;
+        self.ctx
+            .db
+            .read(move |conn| {
+                let mut statement = conn.prepare(
+                    "SELECT kind, state, last_error FROM pending_actions
+                     WHERE account_id = ?1 AND state <> 'done' ORDER BY id",
+                )?;
+                Ok(statement
+                    .query_map([account_id], |row| {
+                        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?)
+            })
+            .await
+            .unwrap()
+    }
+
+    /// The subjects of the messages whose read receipts wait for the
+    /// user's answer.
+    async fn receipts_waiting(&self) -> Vec<String> {
+        let account_id = self.config.id;
+        self.ctx
+            .db
+            .read(move |conn| {
+                let mut statement = conn.prepare(
+                    "SELECT subject FROM messages
+                     WHERE account_id = ?1 AND receipt_to IS NOT NULL AND receipt_handled = 0
+                     ORDER BY subject",
+                )?;
+                Ok(statement
+                    .query_map([account_id], |row| row.get(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?)
             })
             .await
             .unwrap()
@@ -688,47 +763,206 @@ async fn bodies_download_ahead_and_attachments_come_from_them() {
     assert!(std::path::Path::new(&path).exists());
 }
 
+/// A message whose sender asked for a read receipt, delivered with the
+/// header that asks.
+fn asking(id: &str, subject: &str) -> Mail {
+    let mut mail = Mail {
+        message_flags: Some(NOTIFY_READ),
+        delivered: true,
+        ..Mail::message(id, "f-inbox", subject, &ago(1))
+    };
+    mail.mime = mail.mime.replace(
+        "Subject:",
+        "Disposition-Notification-To: Ana <ana@example.test>\r\nSubject:",
+    );
+    mail
+}
+
 #[tokio::test]
-async fn work_queued_on_the_mail_finishes_where_it_needs_no_server() {
+async fn changes_queued_here_reach_the_server_and_moves_keep_the_new_ids() {
     let mailbox = Mailbox::new();
-    let fixture = fixture(&mailbox).await;
-    let account_id = fixture.config.id;
-    let (snooze, archive) = fixture
+    mailbox.add_folder("f-archive", ROOT, "Archive");
+    mailbox.add_item(Mail::message("m-1", "f-inbox", "Plan", &ago(2)));
+    mailbox.add_item(Mail::message("m-2", "f-inbox", "Offer", &ago(1)));
+    let mut fixture = fixture(&mailbox).await;
+    fixture.pass().await;
+    let plan = fixture.message_id("m-1").await.unwrap();
+    let offer = fixture.message_id("m-2").await.unwrap();
+    // The folder Outlook's Archive button files mail in is known by its
+    // name, and stays the user's to rename.
+    let archive = fixture.folder_id("Archive").await;
+    assert!(
+        fixture
+            .folders()
+            .await
+            .contains(&("Archive".into(), Some(roles::ARCHIVE.into())))
+    );
+    let can_rename = fixture
+        .ctx
+        .db
+        .read(move |conn| Ok(repo::folders::get(conn, archive)?.unwrap().can_rename))
+        .await
+        .unwrap();
+    assert!(can_rename);
+    fixture.act(plan, ActionKind::MarkRead, None).await;
+    fixture.act(plan, ActionKind::Star, None).await;
+    fixture.act(offer, ActionKind::Archive, None).await;
+
+    fixture.actions().await;
+    let flagged = mailbox.item("m-1").unwrap();
+    assert!(flagged.is_read && flagged.flagged);
+    let [moved] = <[Mail; 1]>::try_from(mailbox.items_in("f-archive")).unwrap();
+    assert_eq!(moved.subject, "Offer");
+    assert_eq!(fixture.message_id(&moved.id).await, Some(offer));
+    assert!(fixture.unfinished().await.is_empty());
+    // The next pass reads what the changes made, and brings nothing twice.
+    fixture.pass().await;
+    assert_eq!(
+        fixture.messages().await,
+        vec![
+            kept("Archive", "Offer", false, false),
+            kept("Inbox", "Plan", true, true)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_change_to_mail_gone_from_the_server_forgets_it() {
+    let mailbox = Mailbox::new();
+    mailbox.add_item(Mail::message("m-1", "f-inbox", "Plan", &ago(2)));
+    let mut fixture = fixture(&mailbox).await;
+    fixture.pass().await;
+    let plan = fixture.message_id("m-1").await.unwrap();
+    // Deleted on another device before this one heard of it.
+    mailbox.delete_item("m-1");
+    fixture.act(plan, ActionKind::MarkRead, None).await;
+
+    fixture.actions().await;
+    assert!(fixture.messages().await.is_empty());
+    assert!(fixture.unfinished().await.is_empty());
+}
+
+#[tokio::test]
+async fn marking_a_folder_read_leaves_the_mail_that_came_since() {
+    let mailbox = Mailbox::new();
+    mailbox.add_item(Mail::message("m-1", "f-inbox", "Old", &ago(3)));
+    mailbox.add_item(Mail::message("m-2", "f-inbox", "New", &ago(0)));
+    let mut fixture = fixture(&mailbox).await;
+    fixture.pass().await;
+    let (account_id, inbox) = (fixture.config.id, fixture.folder_id("Inbox").await);
+    let before = now_ms() - 24 * 60 * 60 * 1000;
+    fixture
         .ctx
         .db
         .write(move |conn| {
-            let payload = serde_json::json!({});
-            Ok((
-                repo::actions::enqueue(conn, account_id, "snooze", None, None, &payload, None)?,
-                repo::actions::enqueue(conn, account_id, "archive", None, None, &payload, None)?,
-            ))
+            let payload = serde_json::json!({ "folderId": inbox, "before": before });
+            repo::actions::enqueue(
+                conn,
+                account_id,
+                "mark_folder_read",
+                None,
+                None,
+                &payload,
+                None,
+            )
         })
         .await
         .unwrap();
-    finish_actions(&fixture.ctx, account_id).await.unwrap();
-    let states = fixture
+
+    fixture.actions().await;
+    assert!(mailbox.item("m-1").unwrap().is_read);
+    assert!(!mailbox.item("m-2").unwrap().is_read);
+    assert!(fixture.unfinished().await.is_empty());
+}
+
+#[tokio::test]
+async fn rules_that_wait_for_a_body_get_it_in_the_same_pass() {
+    let mailbox = Mailbox::new();
+    let mut fixture = fixture(&mailbox).await;
+    fixture.pass().await;
+    let account_id = fixture.config.id;
+    fixture
         .ctx
         .db
-        .read(move |conn| {
-            let state = |id: i64| {
-                conn.query_row(
-                    "SELECT state, last_error FROM pending_actions WHERE id = ?1",
-                    [id],
-                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
-                )
+        .write(move |conn| {
+            let rule = crate::models::MailRule {
+                id: 0,
+                account_id: Some(account_id),
+                name: "Invoices".into(),
+                enabled: true,
+                match_all: true,
+                conditions: vec![crate::models::RuleCondition {
+                    field: crate::models::RuleField::Body,
+                    header: String::new(),
+                    op: crate::models::RuleOp::Contains,
+                    value: "invoice".into(),
+                    negate: false,
+                }],
+                actions: vec![crate::models::RuleAction::MarkRead],
+                stop: false,
             };
-            Ok((state(snooze)?, state(archive)?))
+            repo::rules::save(conn, &rule, now_ms()).map(drop)
         })
         .await
         .unwrap();
-    assert_eq!(states.0, ("done".to_owned(), None));
+    // Its body says "About Your invoice."
+    mailbox.add_item(Mail::message("m-1", "f-inbox", "Your invoice", &ago(0)));
+    mailbox.add_item(Mail::message("m-2", "f-inbox", "Lunch", &ago(0)));
+
+    fixture.pass().await;
     assert_eq!(
-        states.1,
-        (
-            "failed".to_owned(),
-            Some("Flectar Mail doesn't change Exchange mail yet".to_owned())
-        )
+        fixture.messages().await,
+        vec![
+            kept("Inbox", "Lunch", false, false),
+            kept("Inbox", "Your invoice", true, false)
+        ]
     );
+    assert_eq!(fixture.body("m-1").await.0, "cached");
+    fixture.actions().await;
+    assert!(mailbox.item("m-1").unwrap().is_read);
+    assert!(!mailbox.item("m-2").unwrap().is_read);
+}
+
+#[tokio::test]
+async fn mail_on_its_way_out_waits_until_the_server_files_it() {
+    let mailbox = Mailbox::new();
+    mailbox.add_item(Mail {
+        is_draft: true,
+        message_flags: Some(SUBMITTED),
+        ..Mail::message("o-1", "f-drafts", "Leaving", &ago(0))
+    });
+    mailbox.add_item(Mail {
+        is_draft: true,
+        ..Mail::message("d-1", "f-drafts", "Notes", &ago(1))
+    });
+    let mut fixture = fixture(&mailbox).await;
+    fixture.pass().await;
+    assert_eq!(
+        fixture.messages().await,
+        vec![kept("Drafts", "Notes", false, false)]
+    );
+    // A draft that another device sends leaves Drafts.
+    mailbox.change_item("d-1", |item| item.message_flags = Some(SUBMITTED));
+    fixture.pass().await;
+    assert!(fixture.messages().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_receipt_answered_on_another_device_is_not_asked_about_here() {
+    let mailbox = Mailbox::new();
+    mailbox.add_item(asking("m-1", "Plan"));
+    mailbox.add_item(asking("m-2", "Offer"));
+    mailbox.add_item(asking("m-3", "Notes"));
+    let mut fixture = fixture(&mailbox).await;
+    fixture.pass().await;
+    assert_eq!(fixture.receipts_waiting().await, ["Notes", "Offer", "Plan"]);
+
+    // Answered elsewhere without reading it here, read elsewhere, and left
+    // as it was.
+    mailbox.change_item("m-1", |item| item.message_flags = Some(0));
+    mailbox.set_read("m-2", true);
+    fixture.pass().await;
+    assert_eq!(fixture.receipts_waiting().await, ["Notes"]);
 }
 
 #[tokio::test]
