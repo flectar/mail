@@ -430,15 +430,11 @@ impl PlannedAttachment {
     }
 }
 
-/// Build the selective-fetch plan directly from an IMAP BODYSTRUCTURE tree.
-/// Only readable body parts (plain text, HTML, and calendars) enter
-/// `text_sections`; PDFs, images, and other files are descriptors only.
-pub fn plan_bodystructure(bs: &async_imap::imap_proto::BodyStructure<'_>) -> MimePlan {
-    use async_imap::imap_proto::{
-        BodyContentCommon, BodyContentSinglePart, BodyStructure, ContentEncoding,
-    };
-
-    fn param<'a>(params: &'a async_imap::imap_proto::BodyParams<'_>, key: &str) -> Option<&'a str> {
+mod parameters {
+    pub(super) fn param<'a>(
+        params: &'a async_imap::imap_proto::BodyParams<'_>,
+        key: &str,
+    ) -> Option<&'a str> {
         params.as_ref().and_then(|items| {
             items
                 .iter()
@@ -461,7 +457,7 @@ pub fn plan_bodystructure(bs: &async_imap::imap_proto::BodyStructure<'_>) -> Mim
     /// are decoded, so a character split between two segments reads whole. A
     /// value that doesn't decode in its charset is dropped, which leaves the
     /// plain parameter to name the part.
-    fn extended_param(
+    pub(super) fn extended_param(
         params: &async_imap::imap_proto::BodyParams<'_>,
         key: &str,
     ) -> Option<String> {
@@ -478,6 +474,10 @@ pub fn plan_bodystructure(bs: &async_imap::imap_proto::BodyStructure<'_>) -> Mim
             })
             .collect();
         segments.sort_by_key(|(index, ..)| *index);
+        decode_segments(segments)
+    }
+
+    fn decode_segments(segments: Vec<(u32, bool, &str)>) -> Option<String> {
         let mut charset = None;
         let mut text = String::new();
         let mut bytes = Vec::new();
@@ -555,7 +555,10 @@ pub fn plan_bodystructure(bs: &async_imap::imap_proto::BodyStructure<'_>) -> Mim
     /// star of `key*` dropped, so a value with a charset the decoder knows in
     /// front and percent escapes after it is decoded. Any other value is the
     /// name as it stands.
-    fn plain_param(params: &async_imap::imap_proto::BodyParams<'_>, key: &str) -> Option<String> {
+    pub(super) fn plain_param(
+        params: &async_imap::imap_proto::BodyParams<'_>,
+        key: &str,
+    ) -> Option<String> {
         let value = param(params, key)?;
         let decoded = charset_prefix(value)
             .filter(|(label, rest)| {
@@ -586,6 +589,143 @@ pub fn plan_bodystructure(bs: &async_imap::imap_proto::BodyStructure<'_>) -> Mim
             }
         }
     }
+
+    /// mail-parser 0.11 decodes each RFC 2231 segment separately. Only revisit
+    /// names with a replacement character, and only the field it selected.
+    pub(super) fn attachment_name(
+        message: &mail_parser::Message<'_>,
+        part: &mail_parser::MessagePart<'_>,
+    ) -> Option<String> {
+        use mail_parser::MimeHeaders;
+
+        let name = part.attachment_name()?;
+        if name.contains(char::REPLACEMENT_CHARACTER)
+            && let Some(recovered) = recover_name(message, part)
+        {
+            return Some(recovered);
+        }
+        Some(name.to_owned())
+    }
+
+    fn recover_name(
+        message: &mail_parser::Message<'_>,
+        part: &mail_parser::MessagePart<'_>,
+    ) -> Option<String> {
+        use mail_parser::MimeHeaders;
+
+        let (field, key) = if part
+            .content_disposition()
+            .is_some_and(|d| d.has_attribute("filename"))
+        {
+            ("Content-Disposition", "filename")
+        } else {
+            ("Content-Type", "name")
+        };
+        let header = part
+            .headers()
+            .iter()
+            .find(|h| h.name().eq_ignore_ascii_case(field))?;
+        let range = header.offset_start() as usize..header.offset_end() as usize;
+        continued_name(
+            std::str::from_utf8(message.raw_message.get(range)?).ok()?,
+            key,
+        )
+    }
+
+    /// Recover numbered continuations only. Leave ambiguous or malformed
+    /// fields to the original parser rather than returning a partial name.
+    fn continued_name(raw: &str, key: &str) -> Option<String> {
+        let mut segments = Vec::new();
+        let mut quoted = false;
+        let mut escaped = false;
+        let fields = raw.split(|c| {
+            if escaped {
+                escaped = false;
+            } else if quoted && c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                quoted = !quoted;
+            }
+            !quoted && c == ';'
+        });
+        for field in fields.skip(1) {
+            if field.trim().is_empty() {
+                continue;
+            }
+            let (name, value) = field.split_once('=')?;
+            let name = name.trim();
+            if !name
+                .get(..key.len())
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(key))
+            {
+                continue;
+            }
+            let suffix = &name[key.len()..];
+            if suffix.is_empty() || suffix == "*" {
+                continue;
+            }
+            let (index, encoded) = rest_2231(suffix)?;
+            let value = value.trim();
+            let value = if let Some(rest) = value.strip_prefix('"') {
+                rest.strip_suffix('"')?
+            } else {
+                value
+            };
+            if value.contains(['"', '\\', '\r', '\n', '\0']) {
+                return None;
+            }
+            if encoded {
+                let bytes = if index == 0 {
+                    charset_prefix(value)?.1
+                } else {
+                    value
+                };
+                if !is_percent_encoded(bytes) {
+                    return None;
+                }
+            }
+            segments.push((index, encoded, value));
+        }
+        if quoted || segments.len() < 2 {
+            return None;
+        }
+        segments.sort_by_key(|(index, ..)| *index);
+        if segments
+            .iter()
+            .zip(0..)
+            .any(|((index, ..), expected)| *index != expected)
+        {
+            return None;
+        }
+        decode_segments(segments).filter(|name| {
+            !name.contains(char::REPLACEMENT_CHARACTER) && !name.chars().any(char::is_control)
+        })
+    }
+
+    #[test]
+    fn does_not_recover_partial_or_ambiguous_names() {
+        for field in [
+            "attachment; filename*0*=UTF-8''first; filename*2*=last",
+            "attachment; filename*0*=UTF-8''first; filename*0*=again",
+            "attachment; filename*0*=UTF-8''%E8; filename*1*=%GG",
+            "attachment; filename*0*=UTF-8''%E8; filename*1*=%AB%8B%00.pdf",
+            "attachment; filename*0*=UTF-8''%E8; filename*1*=%AB",
+            "attachment; other=\"x; filename*0*=UTF-8''a; filename*1*=b; y\"",
+        ] {
+            assert_eq!(continued_name(field, "filename"), None);
+        }
+    }
+}
+
+/// Build the selective-fetch plan directly from an IMAP BODYSTRUCTURE tree.
+/// Only readable body parts (plain text, HTML, and calendars) enter
+/// `text_sections`; PDFs, images, and other files are descriptors only.
+pub fn plan_bodystructure(bs: &async_imap::imap_proto::BodyStructure<'_>) -> MimePlan {
+    use async_imap::imap_proto::{
+        BodyContentCommon, BodyContentSinglePart, BodyStructure, ContentEncoding,
+    };
+
+    use parameters::{extended_param, param, plain_param};
 
     fn encoding(value: &ContentEncoding<'_>) -> String {
         match value {
@@ -4423,8 +4563,9 @@ fn collect_attachments(
     for (i, part) in message.attachments().enumerate() {
         let part_id = format!("{prefix}{i}");
         let media_type = embedded::part_media_type(part);
+        let filename = parameters::attachment_name(message, part);
         if let Some(calendars) = calendars.as_deref_mut()
-            && let Some(calendar) = calendar_part(&media_type, part.attachment_name())
+            && let Some(calendar) = calendar_part(&media_type, filename.as_deref())
             && calendar.reads(part.contents().len() as u64)
         {
             calendars.add(
@@ -4437,7 +4578,7 @@ fn collect_attachments(
         let is_inline = part_is_inline(embedded::disposition(part), content_id.is_some());
         let inner = part.message();
         // A message without a name of its own is named by its subject.
-        let filename = part.attachment_name().map(|s| s.to_string()).or_else(|| {
+        let filename = filename.or_else(|| {
             inner.and_then(|inner| message_file_name(inner.subject().unwrap_or_default()))
         });
         let shown = inner.filter(|_| {
@@ -4552,7 +4693,7 @@ pub fn extract_attachment(raw: &[u8], part_id: &str) -> Result<(Vec<u8>, Option<
         if indexes.peek().is_none() {
             return Ok((
                 part.contents().to_vec(),
-                part.attachment_name().map(|s| s.to_string()),
+                parameters::attachment_name(message, part),
             ));
         }
         message = part
@@ -6094,6 +6235,43 @@ mod tests {
             "alice@example.com"
         );
         assert!(parsed.text.unwrap().contains("Hello Bob"));
+    }
+
+    #[test]
+    fn whole_message_joins_rfc2231_bytes_before_decoding() {
+        for (headers, expected) in [
+            (
+                "Content-Type: application/pdf; name*0*=UTF-8''%E8%AB;\r\n name*1*=%8B.pdf\r\n\
+                 Content-Disposition: attachment",
+                "請.pdf",
+            ),
+            (
+                "Content-Type: application/pdf; name*0*=UTF-8''%E8%AB; name*1*=%8B.pdf",
+                "請.pdf",
+            ),
+            (
+                "Content-Type: application/pdf; name=fallback.pdf\r\n\
+                 Content-Disposition: attachment; FILENAME*0*=UTF-8''%E8;\r\n filename*1*=%AB%8B; filename*2=.pdf",
+                "請.pdf",
+            ),
+            (
+                "Content-Type: application/pdf; name*0*=UTF-8''%E8%AB; name*1*=%8B.pdf\r\n\
+                 Content-Disposition: attachment; filename=\"selected;name.pdf\"",
+                "selected;name.pdf",
+            ),
+        ] {
+            let raw = format!(
+                "Content-Type: multipart/mixed; boundary=b\r\n\r\n\
+                 --b\r\nContent-Type: text/plain\r\n\r\nHello\r\n\
+                 --b\r\n{headers}\r\n\r\nPDF\r\n--b--\r\n"
+            );
+            let parsed = parse_message(raw.as_bytes()).unwrap();
+            let file = &parsed.attachments[0];
+            assert_eq!(file.filename.as_deref(), Some(expected));
+            let (bytes, name) = extract_attachment(raw.as_bytes(), &file.part_id).unwrap();
+            assert_eq!(name.as_deref(), Some(expected));
+            assert_eq!(bytes, b"PDF");
+        }
     }
 
     #[test]
