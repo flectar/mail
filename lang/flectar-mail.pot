@@ -107,6 +107,105 @@ msgstr ""
 msgid "I checked this server and trust it"
 msgstr ""
 
+#: ui/address-books.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "Address books"
+msgstr ""
+
+#: ui/address-books.slint
+#: ui/components/account-mail-preferences.slint
+#: ui/components/calendar.slint
+#: ui/components/composer-fields.slint
+#: ui/components/email-templates.slint
+#: ui/components/notice-toast.slint
+#: ui/components/profile-controls.slint
+#: ui/components/rule-editor.slint
+#: ui/components/search-picker.slint
+#: ui/device-sync.slint
+#: ui/dialogs/attachment-preview-dialog.slint
+#: ui/dialogs/calendar-details-dialog.slint
+#: ui/dialogs/compose-dialog.slint
+#: ui/dialogs/import-dialog.slint
+#: ui/dialogs/move-dialog.slint
+#: ui/dialogs/rendering-info-dialog.slint
+#: ui/dialogs/settings-dialog.slint
+#: ui/dialogs/store-damage-dialog.slint
+#: ui/dialogs/unsubscribe-dialog.slint
+#: ui/dialogs/when-dialog.slint
+#: ui/folder-roles.slint
+#: ui/folder-visibility.slint
+#: ui/shared-mailboxes.slint
+#: ui/views/files-view.slint
+#: ui/window-chrome.slint
+msgid "Close"
+msgstr ""
+
+#: ui/address-books.slint
+msgid ""
+"The address books on this account's server. New contacts go to the default "
+"one, and contacts only in address books that don't sync stay on the server."
+msgstr ""
+
+#: ui/address-books.slint
+msgid "Reading the address books…"
+msgstr ""
+
+#: ui/address-books.slint
+#: ui/device-sync.slint
+#: ui/dialogs/settings-dialog.slint
+#: ui/folder-visibility.slint
+msgid "Sync"
+msgstr ""
+
+#: ui/address-books.slint
+msgctxt "address book"
+msgid "Default"
+msgstr ""
+
+#: ui/address-books.slint
+msgid "Shared"
+msgstr ""
+
+#: ui/address-books.slint
+#: ui/views/contacts-view.slint
+msgid "Read-only"
+msgstr ""
+
+#: ui/address-books.slint
+#: ui/components/account-calendars.slint
+#: ui/folder-visibility.slint
+msgid "Sync {}"
+msgstr ""
+
+#: ui/address-books.slint
+msgid "Actions for {}"
+msgstr ""
+
+#: ui/address-books.slint
+msgid "No address books"
+msgstr ""
+
+#: ui/address-books.slint
+#: ui/dialogs/folder-dialog.slint
+msgid "New address book"
+msgstr ""
+
+#: ui/address-books.slint
+msgid "Rename…"
+msgstr ""
+
+#: ui/address-books.slint
+msgctxt "address book"
+msgid "Make default"
+msgstr ""
+
+#: ui/address-books.slint
+#: ui/device-sync.slint
+#: ui/dialogs/settings-dialog.slint
+#: ui/views/files-view.slint
+msgid "Delete…"
+msgstr ""
+
 #: ui/ai-summary.slint
 msgid "Answer by AI"
 msgstr ""
@@ -145,6 +244,7 @@ msgstr ""
 #: ui/ai-summary.slint
 #: ui/components/account-status.slint
 #: ui/dialogs/settings-dialog.slint
+#: ui/folder-refusals.slint
 #: ui/translation.slint
 #: ui/views/mail-list-pane.slint
 msgid "Try again"
@@ -1134,6 +1234,10 @@ msgid "Read a message"
 msgstr ""
 
 #: ui/app.slint
+msgid "Saved an attachment"
+msgstr ""
+
+#: ui/app.slint
 msgid "Read a conversation"
 msgstr ""
 
@@ -2082,6 +2186,58 @@ msgid "Could not disconnect CardDAV: {}"
 msgstr ""
 
 #: ui/app.slint
+msgid "JMAP contacts sync enabled."
+msgstr ""
+
+#: ui/app.slint
+msgid "JMAP contacts sync paused."
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not update JMAP contacts sync: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Contacts now sync over JMAP."
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not switch contacts to JMAP: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not read the address books: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not create the address book: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not rename the address book: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not delete the address book: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not sync the address book: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not stop syncing the address book: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not make the address book the default: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "The server kept its default address book."
+msgstr ""
+
+#: ui/app.slint
 msgid "Updating download settings…"
 msgstr ""
 
@@ -2530,6 +2686,12 @@ msgstr ""
 msgid ""
 "Your local mailbox could not be opened. No account operation was started. "
 "Retry, or copy the diagnostics for support."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"The mail database on this device is damaged. Mail on your mail servers is "
+"not affected. Copy the diagnostics for support."
 msgstr ""
 
 #: ui/app.slint
@@ -3552,6 +3714,24 @@ msgid "Discovering JMAP and checking capabilities…"
 msgstr ""
 
 #: ui/app.slint
+msgid "Looking for the Exchange server of {}…"
+msgstr ""
+
+#: ui/app.slint
+msgid "Signing in to Exchange…"
+msgstr ""
+
+#: ui/app.slint
+msgid "No Exchange server was found for {}. Enter its server address."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"Autodiscover signs in with your password. Enter it to find the Exchange "
+"server."
+msgstr ""
+
+#: ui/app.slint
 msgid "Certificate imported. Connect to verify the server."
 msgstr ""
 
@@ -3952,6 +4132,28 @@ msgid "Run both"
 msgstr ""
 
 #: ui/app.slint
+msgid "Send your password to another site?"
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"Looking for the Exchange server of {} led to this site, which isn't part of "
+"that domain."
+msgstr ""
+
+#: ui/app.slint
+msgid "Send it only if your organization runs its Exchange Server there."
+msgstr ""
+
+#: ui/app.slint
+msgid "Send password"
+msgstr ""
+
+#: ui/app.slint
+msgid "Don't send"
+msgstr ""
+
+#: ui/app.slint
 msgid "Mailbox startup failed"
 msgstr ""
 
@@ -3972,7 +4174,14 @@ msgid "Retry"
 msgstr ""
 
 #: ui/app.slint
+#: ui/device-sync.slint
+#: ui/dialogs/store-damage-dialog.slint
+msgid "Copied"
+msgstr ""
+
+#: ui/app.slint
 #: ui/components/copyable-diagnostic.slint
+#: ui/dialogs/store-damage-dialog.slint
 msgid "Copy diagnostics"
 msgstr ""
 
@@ -4046,11 +4255,6 @@ msgstr ""
 
 #: ui/components/account-calendars.slint
 msgid "Calendar sync error: {}"
-msgstr ""
-
-#: ui/components/account-calendars.slint
-#: ui/folder-visibility.slint
-msgid "Sync {}"
 msgstr ""
 
 #: ui/components/account-calendars.slint
@@ -4195,7 +4399,7 @@ msgid "Showing {} of {} addresses. Search to find the others."
 msgstr ""
 
 #: ui/components/account-mail-preferences.slint
-#: ui/components/sender-picker.slint
+#: ui/components/search-picker.slint
 msgid "No matching addresses"
 msgstr ""
 
@@ -4594,32 +4798,6 @@ msgstr ""
 msgid "Export decrypted message"
 msgstr ""
 
-#: ui/components/account-mail-preferences.slint
-#: ui/components/calendar.slint
-#: ui/components/composer-fields.slint
-#: ui/components/email-templates.slint
-#: ui/components/notice-toast.slint
-#: ui/components/profile-controls.slint
-#: ui/components/rule-editor.slint
-#: ui/components/sender-picker.slint
-#: ui/device-sync.slint
-#: ui/dialogs/attachment-preview-dialog.slint
-#: ui/dialogs/calendar-details-dialog.slint
-#: ui/dialogs/compose-dialog.slint
-#: ui/dialogs/import-dialog.slint
-#: ui/dialogs/move-dialog.slint
-#: ui/dialogs/rendering-info-dialog.slint
-#: ui/dialogs/settings-dialog.slint
-#: ui/dialogs/unsubscribe-dialog.slint
-#: ui/dialogs/when-dialog.slint
-#: ui/folder-roles.slint
-#: ui/folder-visibility.slint
-#: ui/shared-mailboxes.slint
-#: ui/views/files-view.slint
-#: ui/window-chrome.slint
-msgid "Close"
-msgstr ""
-
 #: ui/components/account-status.slint
 msgid "Couldn't check mail"
 msgstr ""
@@ -4730,6 +4908,28 @@ msgstr ""
 msgid ""
 "Agents can save drafts in Drafts for you to check and send. They can't send "
 "anything themselves."
+msgstr ""
+
+#: ui/components/agent-access-page.slint
+#: ui/components/composer-actions.slint
+msgid "Attach files"
+msgstr ""
+
+#: ui/components/agent-access-page.slint
+msgid ""
+"Agents can attach files from your computer to their drafts. Links, hidden "
+"files and folders, and the files of Flectar Mail stay closed to them."
+msgstr ""
+
+#: ui/components/agent-access-page.slint
+msgid "Save attachments"
+msgstr ""
+
+#: ui/components/agent-access-page.slint
+msgid ""
+"Agents can save the files attached to messages as new files on your "
+"computer. They never replace a file, and never save in hidden folders or in "
+"folders that start programs."
 msgstr ""
 
 #: ui/components/agent-access-page.slint
@@ -5616,6 +5816,10 @@ msgid "Fixed width"
 msgstr ""
 
 #: ui/components/composer-actions.slint
+msgid "Installed fonts…"
+msgstr ""
+
+#: ui/components/composer-actions.slint
 #: ui/dialogs/settings-dialog.slint
 msgid "Text size"
 msgstr ""
@@ -5809,10 +6013,6 @@ msgstr ""
 #: ui/components/composer-actions.slint
 #: ui/dialogs/when-dialog.slint
 msgid "Schedule send"
-msgstr ""
-
-#: ui/components/composer-actions.slint
-msgid "Attach files"
 msgstr ""
 
 #: ui/components/composer-actions.slint
@@ -6452,6 +6652,18 @@ msgstr ""
 msgid "Play a sound with reminders."
 msgstr ""
 
+#: ui/components/font-picker.slint
+msgid "Installed fonts"
+msgstr ""
+
+#: ui/components/font-picker.slint
+msgid "Search fonts"
+msgstr ""
+
+#: ui/components/font-picker.slint
+msgid "No matching fonts"
+msgstr ""
+
 #: ui/components/invitation-card.slint
 msgid "You sent this invitation"
 msgstr ""
@@ -6733,6 +6945,30 @@ msgid "Space"
 msgstr ""
 
 #: ui/components/mail-security-fields.slint
+msgid "Manage trusted certificate"
+msgstr ""
+
+#: ui/components/mail-security-fields.slint
+msgid "Custom server certificate…"
+msgstr ""
+
+#: ui/components/mail-security-fields.slint
+msgid "Import certificate file"
+msgstr ""
+
+#: ui/components/mail-security-fields.slint
+msgid "PEM certificate only. Do not paste a private key."
+msgstr ""
+
+#: ui/components/mail-security-fields.slint
+msgid "Remove certificate"
+msgstr ""
+
+#: ui/components/mail-security-fields.slint
+msgid "Custom certificate added for this account."
+msgstr ""
+
+#: ui/components/mail-security-fields.slint
 msgid "Connection security"
 msgstr ""
 
@@ -6759,34 +6995,10 @@ msgid ""
 msgstr ""
 
 #: ui/components/mail-security-fields.slint
-msgid "Manage trusted certificate"
-msgstr ""
-
-#: ui/components/mail-security-fields.slint
-msgid "Custom server certificate…"
-msgstr ""
-
-#: ui/components/mail-security-fields.slint
 msgid ""
 "For Proton Bridge, export its certificate from Bridge settings and import it "
 "here. Only trust certificates from your server administrator. Server names "
 "and expiry dates are still checked."
-msgstr ""
-
-#: ui/components/mail-security-fields.slint
-msgid "Import certificate file"
-msgstr ""
-
-#: ui/components/mail-security-fields.slint
-msgid "PEM certificate only. Do not paste a private key."
-msgstr ""
-
-#: ui/components/mail-security-fields.slint
-msgid "Remove certificate"
-msgstr ""
-
-#: ui/components/mail-security-fields.slint
-msgid "Custom certificate added for this account."
 msgstr ""
 
 #: ui/components/mail-security-fields.slint
@@ -7362,6 +7574,14 @@ msgstr ""
 msgid "Save rule"
 msgstr ""
 
+#: ui/components/search-picker.slint
+msgid "Search by name or address"
+msgstr ""
+
+#: ui/components/search-picker.slint
+msgid "Showing {} of {} addresses. Type more to narrow them down."
+msgstr ""
+
 #: ui/components/search-tips.slint
 msgid "From or to a name or address"
 msgstr ""
@@ -7415,14 +7635,6 @@ msgstr ""
 msgid ""
 "Search on server, at the end of the results, finds mail that isn't on this "
 "device."
-msgstr ""
-
-#: ui/components/sender-picker.slint
-msgid "Search by name or address"
-msgstr ""
-
-#: ui/components/sender-picker.slint
-msgid "Showing {} of {} addresses. Type more to narrow them down."
 msgstr ""
 
 #: ui/components/settings-components.slint
@@ -7523,6 +7735,11 @@ msgstr ""
 #. When the sidebar shows the mailbox, in every account (#665).
 #: ui/components/sidebar-controls.slint
 msgid "Show in sidebar"
+msgstr ""
+
+#: ui/components/sidebar-controls.slint
+#: ui/folder-refusals.slint
+msgid "Couldn't check this folder"
 msgstr ""
 
 #: ui/components/sidebar-controls.slint
@@ -8032,12 +8249,6 @@ msgid "{} a year"
 msgstr ""
 
 #: ui/device-sync.slint
-#: ui/dialogs/settings-dialog.slint
-#: ui/folder-visibility.slint
-msgid "Sync"
-msgstr ""
-
-#: ui/device-sync.slint
 msgid ""
 "Keep your accounts, preferences, templates, snoozes and reply reminders the "
 "same on all your devices, and let any of them send your scheduled emails. "
@@ -8384,12 +8595,6 @@ msgid ""
 msgstr ""
 
 #: ui/device-sync.slint
-#: ui/dialogs/settings-dialog.slint
-#: ui/views/files-view.slint
-msgid "Delete…"
-msgstr ""
-
-#: ui/device-sync.slint
 msgid ""
 "Turn on camera access for Flectar Mail in your phone's settings to scan a QR "
 "code."
@@ -8478,10 +8683,6 @@ msgid ""
 "who has them can read your synced setup, so write them down or save them "
 "somewhere only you can reach, such as a password manager. Flectar Mail "
 "cannot show them again."
-msgstr ""
-
-#: ui/device-sync.slint
-msgid "Copied"
 msgstr ""
 
 #: ui/device-sync.slint
@@ -9002,7 +9203,15 @@ msgid "Rename label"
 msgstr ""
 
 #: ui/dialogs/folder-dialog.slint
+msgid "Rename address book"
+msgstr ""
+
+#: ui/dialogs/folder-dialog.slint
 msgid "Delete label?"
+msgstr ""
+
+#: ui/dialogs/folder-dialog.slint
+msgid "Delete address book?"
 msgstr ""
 
 #: ui/dialogs/folder-dialog.slint
@@ -9020,6 +9229,19 @@ msgid "Delete “{}” from “{}”? Messages will not be deleted."
 msgstr ""
 
 #: ui/dialogs/folder-dialog.slint
+msgid ""
+"Delete “{}” and its contacts from the server, for everyone it's shared "
+"with too? Contacts also in another address book stay there. This can't be "
+"undone."
+msgstr ""
+
+#: ui/dialogs/folder-dialog.slint
+msgid ""
+"Delete “{}” and its contacts from the server? Contacts also in another "
+"address book stay there. This can't be undone."
+msgstr ""
+
+#: ui/dialogs/folder-dialog.slint
 msgid "Delete “{}” and its contents from this device? This can't be undone."
 msgstr ""
 
@@ -9032,11 +9254,19 @@ msgid "Rename this label in “{}”."
 msgstr ""
 
 #: ui/dialogs/folder-dialog.slint
+msgid "Enter a new name for this address book."
+msgstr ""
+
+#: ui/dialogs/folder-dialog.slint
 msgid "Enter a new name for this folder."
 msgstr ""
 
 #: ui/dialogs/folder-dialog.slint
 msgid "Create a label in “{}”."
+msgstr ""
+
+#: ui/dialogs/folder-dialog.slint
+msgid "Create an address book in “{}”."
 msgstr ""
 
 #: ui/dialogs/folder-dialog.slint
@@ -9054,6 +9284,10 @@ msgstr ""
 #: ui/dialogs/folder-dialog.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Create label"
+msgstr ""
+
+#: ui/dialogs/folder-dialog.slint
+msgid "Create address book"
 msgstr ""
 
 #: ui/dialogs/folder-dialog.slint
@@ -9238,7 +9472,7 @@ msgstr ""
 msgid ""
 "This is not a supported settings export or mail file. Choose a .k9s file, a "
 "Thunderbird profile export or prefs.js, a Flectar Mail backup, or mail saved "
-"as .mbox or .eml files."
+"as .mbox, .eml or .msg files."
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint
@@ -9421,15 +9655,15 @@ msgstr ""
 msgid ""
 "Supported: Thunderbird for Android and K-9 Mail settings (.k9s), Thunderbird "
 "profile exports (.zip), profile folders and prefs.js, Flectar Mail backups "
-"(.json), and mail saved as .mbox or .eml files, in maildir folders, or in "
-"ZIP archives of them."
+"(.json), and mail saved as .mbox, .eml or .msg files, in maildir folders, or "
+"in ZIP archives of them."
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
 "Supported: Thunderbird for Android and K-9 Mail settings (.k9s), Thunderbird "
 "profile exports (.zip) and prefs.js, Flectar Mail backups (.json), and mail "
-"saved as .mbox or .eml files or in ZIP archives of them."
+"saved as .mbox, .eml or .msg files or in ZIP archives of them."
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint
@@ -10159,6 +10393,11 @@ msgid "30 seconds"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgctxt "font"
+msgid "Installed font"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Important mail"
 msgstr ""
 
@@ -10461,6 +10700,10 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Send new messages from"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Installed font"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -10915,6 +11158,16 @@ msgstr ""
 msgid ""
 "New messages, replies and forwards start in this font. Default names none, "
 "so each reader sees their own."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"Any font on this device. Readers who don't have it see a similar one of "
+"their own."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Choose a font"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -11445,6 +11698,10 @@ msgid "Connected · JMAP"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Connected · Exchange"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Connected without encryption · POP3"
 msgstr ""
 
@@ -11686,6 +11943,10 @@ msgid "Sync contacts with your Google account."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "From this account's JMAP server"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Sync contacts with a standards-compliant CardDAV server."
 msgstr ""
 
@@ -11707,6 +11968,10 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Fix CardDAV"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Switch to JMAP"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -12219,6 +12484,10 @@ msgid "Uses JMAP for mail sync and sending, with automatic discovery."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Uses Exchange Web Services on your organization's Exchange Server."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Downloads mail from a POP3 server to this device and sends through SMTP."
 msgstr ""
 
@@ -12228,7 +12497,18 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 #: ui/views/onboarding-view.slint
+msgid "Email address or DOMAIN\\name"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
 msgid "Password, app password, or API token"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+#: ui/network.slint
+#: ui/views/onboarding-view.slint
+msgid "Password"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -12251,12 +12531,26 @@ msgstr ""
 msgid "JMAP"
 msgstr ""
 
+#. The longest label, kept whole in one row.
+#: ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
+msgid "Exchange"
+msgstr ""
+
 #: ui/dialogs/settings-dialog.slint
 msgid "Server address · Optional"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Discovered from your email domain"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
+msgid ""
+"If your organization signs its servers' certificates itself, import its "
+"certificate here. Only trust certificates from your server administrator. "
+"Server names and expiry dates are still checked."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -12352,6 +12646,10 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Special folders of {}"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Address books of {}"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -12548,6 +12846,51 @@ msgstr ""
 msgid ""
 "Gmail can’t sign in with Google in this copy of the app. To use this "
 "account here, remove it and add it again with a Google app password."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "The calendar database is damaged"
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "The files database is damaged"
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "The mail database is damaged"
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Flectar Mail found damage in its calendar database on this device. Some "
+"events may not show or save until it is repaired."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Flectar Mail found damage in its files database on this device. Offline "
+"files and transfers may not show or save until it is repaired."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Flectar Mail found damage in its mail database on this device. Some mail may "
+"not show or save until it is repaired."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Calendars on your servers are not affected. Copy the diagnostics for support."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Files on your servers are not affected. Copy the diagnostics for support."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Mail on your mail servers is not affected. Copy the diagnostics for support."
 msgstr ""
 
 #: ui/dialogs/unsubscribe-dialog.slint
@@ -12965,10 +13308,6 @@ msgstr ""
 
 #: ui/network.slint
 msgid "Remove password"
-msgstr ""
-
-#: ui/network.slint
-msgid "Password"
 msgstr ""
 
 #: ui/network.slint
@@ -13501,10 +13840,6 @@ msgstr ""
 
 #: ui/views/contacts-view.slint
 msgid "Learned from mail. Save this person to add them to your address book."
-msgstr ""
-
-#: ui/views/contacts-view.slint
-msgid "Read-only"
 msgstr ""
 
 #: ui/views/contacts-view.slint
@@ -14575,6 +14910,16 @@ msgstr ""
 msgid "Link: {}"
 msgstr ""
 
+#. Under an Outlook message file, which opens as the message it holds.
+#: ui/views/mail-reading-pane.slint
+msgid "Open to see the message inside."
+msgstr ""
+
+#. Under a winmail.dat attachment, which opens as the files inside it.
+#: ui/views/mail-reading-pane.slint
+msgid "Open to see the files inside."
+msgstr ""
+
 #: ui/views/mail-reading-pane.slint
 msgid "Heading: {}"
 msgstr ""
@@ -14677,6 +15022,11 @@ msgstr ""
 
 #: ui/views/onboarding-view.slint
 msgid ""
+"Connect to your organization's Exchange Server through Exchange Web Services."
+msgstr ""
+
+#: ui/views/onboarding-view.slint
+msgid ""
 "Connect using POP3 and SMTP. Mail is downloaded to this device and kept here."
 msgstr ""
 
@@ -14694,6 +15044,10 @@ msgstr ""
 
 #: ui/views/onboarding-view.slint
 msgid "Leave blank to discover /.well-known/jmap from your email domain."
+msgstr ""
+
+#: ui/views/onboarding-view.slint
+msgid "Leave blank to find it with Autodiscover from your email domain."
 msgstr ""
 
 #: ui/window-chrome.slint

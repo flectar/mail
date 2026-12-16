@@ -1165,6 +1165,19 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
+        "url": "https://static.crates.io/crates/cfb/cfb-0.17.0.crate",
+        "sha256": "e248fafff4fe4ec504973c4f6789f29f1b5d5131f2999949abba8e661275d197",
+        "dest": "cargo/vendor/cfb-0.17.0"
+    },
+    {
+        "type": "inline",
+        "contents": "{\"package\": \"e248fafff4fe4ec504973c4f6789f29f1b5d5131f2999949abba8e661275d197\", \"files\": {}}",
+        "dest": "cargo/vendor/cfb-0.17.0",
+        "dest-filename": ".cargo-checksum.json"
+    },
+    {
+        "type": "archive",
+        "archive-type": "tar-gzip",
         "url": "https://static.crates.io/crates/cfg-if/cfg-if-0.1.10.crate",
         "sha256": "4785bdd1c96b2a846b2bd7cc02e86b6b3dbf14e7e53446c4f54c92a361040822",
         "dest": "cargo/vendor/cfg-if-0.1.10"
@@ -3073,6 +3086,19 @@
         "type": "inline",
         "contents": "{\"package\": \"e64eb721ca85a34323425f4041adc5d82704d3782d5f8f03793bc012419dce23\", \"files\": {}}",
         "dest": "cargo/vendor/font-types-0.12.4",
+        "dest-filename": ".cargo-checksum.json"
+    },
+    {
+        "type": "archive",
+        "archive-type": "tar-gzip",
+        "url": "https://static.crates.io/crates/fontconfig-parser/fontconfig-parser-0.5.9.crate",
+        "sha256": "371ed091fc542446597d799cc6fe2839f763edd49b89208b4cad2973674452dd",
+        "dest": "cargo/vendor/fontconfig-parser-0.5.9"
+    },
+    {
+        "type": "inline",
+        "contents": "{\"package\": \"371ed091fc542446597d799cc6fe2839f763edd49b89208b4cad2973674452dd\", \"files\": {}}",
+        "dest": "cargo/vendor/fontconfig-parser-0.5.9",
         "dest-filename": ".cargo-checksum.json"
     },
     {
@@ -11731,19 +11757,6 @@
         "type": "inline",
         "contents": "{\"package\": \"d6bbff5f0aada427a1e5a6da5f1f98158182f26556f345ac9e04d36d0ebed650\", \"files\": {}}",
         "dest": "cargo/vendor/windows_x86_64_msvc-0.53.1",
-        "dest-filename": ".cargo-checksum.json"
-    },
-    {
-        "type": "archive",
-        "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/winit/winit-0.30.13.crate",
-        "sha256": "a6755fa58a9f8350bd1e472d4c3fcc25f824ec358933bba33306d0b63df5978d",
-        "dest": "cargo/vendor/winit-0.30.13"
-    },
-    {
-        "type": "inline",
-        "contents": "{\"package\": \"a6755fa58a9f8350bd1e472d4c3fcc25f824ec358933bba33306d0b63df5978d\", \"files\": {}}",
-        "dest": "cargo/vendor/winit-0.30.13",
         "dest-filename": ".cargo-checksum.json"
     },
     {

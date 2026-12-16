@@ -17,7 +17,8 @@ documented in [`patches/slint-winit/README.md`](patches/slint-winit/README.md).
 The locally patched `i-slint-backend-android-activity` 1.19.1 crate likewise
 retains its upstream license texts in
 [`crates/i-slint-backend-android-activity/LICENSES`](crates/i-slint-backend-android-activity/LICENSES),
-and its patch, Back as a close request, is documented in
+and its patches, Back as a close request and the text menu of read-only text,
+are documented in
 [`patches/slint-android-activity/README.md`](patches/slint-android-activity/README.md).
 The locally patched `i-slint-renderer-software` 1.19.1 crate retains its
 upstream license texts in
@@ -40,6 +41,16 @@ source is <https://github.com/linebender/vello>. Its bitmap strike fix, source
 checksum, and removal condition are documented in
 [`patches/vello/README.md`](patches/vello/README.md).
 
+## winit
+
+Slint's winit backend opens and drives windows through the locally patched
+`winit` 0.30.13 crate, copyright © the winit contributors and used under the
+Apache-2.0 license, whose text it retains in
+[`crates/winit/LICENSE`](crates/winit/LICENSE). The upstream source is
+<https://github.com/rust-windowing/winit>. Its macOS accent menu fix, source
+checksum, and removal condition are documented in
+[`patches/winit/README.md`](patches/winit/README.md).
+
 ## smithay-clipboard
 
 Slint's winit backend uses the locally patched `smithay-clipboard` 0.7.2 crate
@@ -59,8 +70,8 @@ retains its license texts in
 [`crates/jmap-client/LICENSE-MIT`](crates/jmap-client/LICENSE-MIT) and
 [`crates/jmap-client/LICENSE-APACHE`](crates/jmap-client/LICENSE-APACHE). The
 upstream source is <https://github.com/stalwartlabs/jmap-client>. Its proxy,
-TLS, compression, null removal and crypto library patches, source checksum,
-and removal condition are documented in
+TLS, compression, null removal, crypto library and capability patches, source
+checksum, and removal condition are documented in
 [`patches/jmap-client/README.md`](patches/jmap-client/README.md).
 
 ## web_atoms

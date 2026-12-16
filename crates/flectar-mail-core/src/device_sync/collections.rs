@@ -1044,6 +1044,7 @@ fn apply_account(
             let settings_json = merged_account_settings(&current.settings, &config.settings);
             let reconnect = current.username != config.username
                 || current.jmap_url != config.jmap_url
+                || current.ews_url != config.ews_url
                 || current.incoming_host != config.incoming_host
                 || current.incoming_port != config.incoming_port
                 || current.smtp_host != config.smtp_host
@@ -1051,13 +1052,14 @@ fn apply_account(
                 || current.settings.connection != config.settings.connection;
             conn.execute(
                 "UPDATE accounts SET display_name = ?1, username = ?2, jmap_url = ?3,
-                        incoming_host = ?4, incoming_port = ?5, smtp_host = ?6, smtp_port = ?7,
-                        settings_json = ?8, name = ?9
-                 WHERE id = ?10",
+                        ews_url = ?4, incoming_host = ?5, incoming_port = ?6, smtp_host = ?7,
+                        smtp_port = ?8, settings_json = ?9, name = ?10
+                 WHERE id = ?11",
                 params![
                     config.display_name,
                     config.username.trim(),
                     config.jmap_url.trim(),
+                    config.ews_url.trim(),
                     config.incoming_host.trim(),
                     config.incoming_port,
                     config.smtp_host.trim(),
@@ -1103,6 +1105,7 @@ fn apply_account(
                     username: config.username.trim(),
                     jmap_url: config.jmap_url.trim(),
                     jmap_account_id: None,
+                    ews_url: config.ews_url.trim(),
                     incoming_host: config.incoming_host.trim(),
                     incoming_port: config.incoming_port,
                     smtp_host: config.smtp_host.trim(),
@@ -1730,6 +1733,7 @@ mod tests {
                 username: email,
                 jmap_url: "",
                 jmap_account_id: None,
+                ews_url: "",
                 incoming_host: "imap.example.com",
                 incoming_port: 993,
                 smtp_host: "smtp.example.com",

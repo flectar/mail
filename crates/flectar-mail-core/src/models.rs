@@ -60,6 +60,9 @@ pub enum MailProtocol {
     /// only on this device. There is at most one such account, and it has no
     /// address, sign-in, or settings, so it never sends.
     Local,
+    /// Exchange Web Services, for the Exchange Servers organizations run
+    /// themselves (#809).
+    Exchange,
 }
 
 impl MailProtocol {
@@ -70,6 +73,7 @@ impl MailProtocol {
             Self::Jmap => "jmap",
             Self::Pop3 => "pop3",
             Self::Local => "local",
+            Self::Exchange => "exchange",
         }
     }
 
@@ -80,6 +84,7 @@ impl MailProtocol {
             "jmap" => Some(Self::Jmap),
             "pop3" => Some(Self::Pop3),
             "local" => Some(Self::Local),
+            "exchange" => Some(Self::Exchange),
             _ => None,
         }
     }
@@ -90,7 +95,7 @@ impl MailProtocol {
     pub const fn has_multi_mailbox_messages(self) -> bool {
         match self {
             Self::Gmail | Self::Jmap => true,
-            Self::Imap | Self::Pop3 | Self::Local => false,
+            Self::Imap | Self::Pop3 | Self::Local | Self::Exchange => false,
         }
     }
 }
@@ -835,6 +840,7 @@ mod account_settings_tests {
             username: "sales@contoso.test".into(),
             jmap_url: String::new(),
             jmap_account_id: None,
+            ews_url: String::new(),
             incoming_host: "outlook.office365.com".into(),
             incoming_port: 993,
             smtp_host: "smtp.office365.com".into(),
@@ -1177,6 +1183,9 @@ pub struct AccountConfig {
     pub jmap_url: String,
     /// Selected JMAP Mail account id advertised by the Session resource.
     pub jmap_account_id: Option<String>,
+    /// The address of an Exchange account's web services, empty for other
+    /// protocols.
+    pub ews_url: String,
     /// Incoming mail server (IMAP). Unused by API protocols.
     pub incoming_host: String,
     pub incoming_port: u16,
@@ -1269,7 +1278,7 @@ impl AccountConfig {
     pub fn sends_mail(&self) -> bool {
         match self.mail_protocol {
             MailProtocol::Imap | MailProtocol::Pop3 => !self.smtp_host.is_empty(),
-            MailProtocol::Gmail | MailProtocol::Jmap => true,
+            MailProtocol::Gmail | MailProtocol::Jmap | MailProtocol::Exchange => true,
             MailProtocol::Local => false,
         }
     }
@@ -1301,6 +1310,8 @@ pub struct PortableAccountConfig {
     pub username: String,
     #[serde(default)]
     pub jmap_url: String,
+    #[serde(default)]
+    pub ews_url: String,
     pub incoming_host: String,
     pub incoming_port: u16,
     pub smtp_host: String,
@@ -1319,6 +1330,7 @@ impl From<&AccountConfig> for PortableAccountConfig {
             mail_protocol: config.mail_protocol,
             username: config.username.clone(),
             jmap_url: config.jmap_url.clone(),
+            ews_url: config.ews_url.clone(),
             incoming_host: config.incoming_host.clone(),
             incoming_port: config.incoming_port,
             smtp_host: config.smtp_host.clone(),
@@ -1701,6 +1713,76 @@ pub struct CardDavConnection {
     pub last_error: Option<String>,
 }
 
+/// The contacts a JMAP account's server offers (RFC 9610), as this device
+/// syncs them.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct JmapContacts {
+    pub account_id: i64,
+    /// Whether they sync on this device.
+    pub enabled: bool,
+    /// Why their last sync failed.
+    pub last_error: Option<String>,
+}
+
+/// The address books of a JMAP account's contacts as its server has them
+/// (RFC 9610 section 2), for the user to manage.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct JmapAddressBooks {
+    /// Whether the user may create address books there.
+    pub may_create: bool,
+    /// Whether the server has a default address book, which the user can
+    /// choose. One that predates `isDefault` lists none.
+    pub has_default: bool,
+    /// By their `sortOrder`, then by name.
+    pub books: Vec<JmapAddressBook>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct JmapAddressBook {
+    /// The server's id of it.
+    pub id: String,
+    pub name: String,
+    /// Where new contacts go.
+    pub is_default: bool,
+    /// Its contacts show on this device. Those only in address books the
+    /// user doesn't subscribe to stay on the server.
+    pub is_subscribed: bool,
+    /// The user may add, change and remove its contacts.
+    pub may_write: bool,
+    /// The user may delete it.
+    pub may_delete: bool,
+    /// Others have access to it (RFC 9670).
+    pub shared: bool,
+}
+
+/// A change to a JMAP account's address books on its server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AddressBookChange {
+    Create {
+        name: String,
+    },
+    Rename {
+        id: String,
+        name: String,
+    },
+    /// Its contacts show on this device, or stay on the server.
+    Subscribe {
+        id: String,
+        subscribed: bool,
+    },
+    /// New contacts go to it.
+    MakeDefault {
+        id: String,
+    },
+    /// Deletes it, with its contacts that are in no other address book.
+    Delete {
+        id: String,
+    },
+}
+
 /// Why a contacts file can't be imported at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1930,6 +2012,14 @@ pub struct AttachmentMeta {
     /// exactly; until the body is here, the part's headers do
     /// ([`crate::mime::is_file_part`]).
     pub in_body: bool,
+    /// A winmail.dat or an Outlook message file not read yet (#257): once
+    /// it's downloaded, what it holds shows in its place
+    /// ([`crate::Core::get_attachment`]).
+    pub holds_files: bool,
+    /// A file of a message that is one of the files, listed with them: it
+    /// goes where that message goes, so a forward carries it only inside
+    /// that message (#257).
+    pub inside_message: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -2579,6 +2669,9 @@ pub struct AddPasswordAccountArgs {
     pub mail_protocol: MailProtocol,
     #[serde(default)]
     pub jmap_url: String,
+    /// The address of an Exchange account's web services.
+    #[serde(default)]
+    pub ews_url: String,
     pub incoming_host: String,
     pub incoming_port: u16,
     /// Empty, with port 0, for an account that only receives mail.
@@ -4255,6 +4348,11 @@ pub struct AgentAccess {
     pub shown_folders: Vec<i64>,
     /// Write drafts for the user to review and send. Agents never send them.
     pub can_write_drafts: bool,
+    /// Attach files from the user's computer to the drafts that agents
+    /// write. Settings saved before this switch existed read it as off.
+    pub can_attach_files: bool,
+    /// Save the attachments of messages as new files on this computer.
+    pub can_save_attachments: bool,
     /// Mark messages read or unread, flagged or not.
     pub can_mark: bool,
     /// Move messages between folders, to the archive or to the trash.
@@ -4989,6 +5087,7 @@ mod tests {
             MailProtocol::Jmap,
             MailProtocol::Pop3,
             MailProtocol::Local,
+            MailProtocol::Exchange,
         ] {
             assert_eq!(MailProtocol::parse(protocol.as_str()), Some(protocol));
         }
@@ -5260,5 +5359,21 @@ mod tests {
             serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
         assert_eq!(saved.start_minimized, Some(false));
         assert!(!saved.starts_minimized());
+    }
+
+    /// Settings saved before agents could save attachments keep them off.
+    #[test]
+    fn saving_attachments_is_off_until_the_user_turns_it_on() {
+        assert!(!AgentAccess::default().can_save_attachments);
+        let saved: AgentAccess =
+            serde_json::from_str(r#"{"enabled":true,"canWriteDrafts":true}"#).unwrap();
+        assert!(saved.enabled && saved.can_write_drafts);
+        assert!(!saved.can_save_attachments);
+        let on = AgentAccess {
+            can_save_attachments: true,
+            ..AgentAccess::default()
+        };
+        let text = serde_json::to_string(&on).unwrap();
+        assert!(text.contains(r#""canSaveAttachments":true"#), "{text}");
     }
 }

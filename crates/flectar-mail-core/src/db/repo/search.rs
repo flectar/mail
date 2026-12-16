@@ -28,6 +28,11 @@ pub fn index_message(conn: &Connection, message_id: i64) -> Result<()> {
                   THEN COALESCE(m.snippet, '')
                   ELSE b.text_body
                 END
+                -- The messages inside its Outlook message files (#257).
+                || COALESCE((SELECT char(10) || group_concat(am.text, char(10))
+                             FROM attachments a
+                             JOIN attachment_messages am ON am.attachment_id = a.id
+                             WHERE a.message_id = m.id AND a.unpacked = 1), '')
          FROM messages m LEFT JOIN message_bodies b ON b.message_id = m.id
          WHERE m.id = ?1",
         params![message_id],
@@ -899,6 +904,71 @@ fn chronological_message_page_for_query(
     })
 }
 
+/// The conversation `thread_id` as [`chronological_page`] lists it, however
+/// far down, or None when no message of it matches `q`. `relaxed` is what
+/// the list's cursors say: its rows match any of the query's words.
+pub fn chronological_thread(
+    conn: &Connection,
+    q: &ParsedQuery,
+    thread_id: i64,
+    relaxed: bool,
+) -> Result<Option<ThreadSummary>> {
+    if !chronological_lists(conn, q, "m.thread_id", thread_id, relaxed)? {
+        return Ok(None);
+    }
+    Ok(hydrate(conn, &[thread_id])?.pop())
+}
+
+/// The message `message_id` as [`chronological_message_page`] lists it, or
+/// None when it does not match `q`. `relaxed` as the list's cursors say.
+pub fn chronological_message(
+    conn: &Connection,
+    q: &ParsedQuery,
+    message_id: i64,
+    relaxed: bool,
+) -> Result<Option<MessageSummary>> {
+    if !chronological_lists(conn, q, "m.id", message_id, relaxed)? {
+        return Ok(None);
+    }
+    Ok(super::threads::get_message_summaries(conn, &[message_id])?.pop())
+}
+
+/// Whether a chronological search of `q` lists the row whose `column` is
+/// `id`: a conversation by any of its messages, or a message itself.
+fn chronological_lists(
+    conn: &Connection,
+    q: &ParsedQuery,
+    column: &str,
+    id: i64,
+    relaxed: bool,
+) -> Result<bool> {
+    let mut query = q.clone();
+    if relaxed {
+        query.fts = query.fts_or.clone();
+    }
+    let mut bind: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
+    let (fts_join, matching) = chronological_matching(&query, &mut bind);
+    let Some(matches) = match_clause(&query, matching, &mut bind) else {
+        return Ok(false);
+    };
+    bind.push(Box::new(id));
+    let mut where_clauses = vec![
+        "m.thread_id IS NOT NULL".to_owned(),
+        format!("{column} = ?{}", bind.len()),
+        matches,
+    ];
+    append_account_clauses(&query, &mut where_clauses, &mut bind);
+    let sql = format!(
+        "SELECT EXISTS(SELECT 1 FROM messages m {fts_join} WHERE {})",
+        where_clauses.join(" AND ")
+    );
+    let params_ref: Vec<&dyn rusqlite::types::ToSql> =
+        bind.iter().map(|value| value.as_ref()).collect();
+    Ok(conn
+        .prepare_cached(&sql)?
+        .query_row(params_ref.as_slice(), |row| row.get(0))?)
+}
+
 /// One page of the messages in `q`'s scope that meet its operators, newest
 /// first, as an AI agent lists a folder. Unlike a search, a query with
 /// nothing to match lists every message in scope.
@@ -1580,5 +1650,76 @@ mod tests {
             [first]
         );
         assert!(rest.next_cursor.is_none());
+    }
+
+    /// A mail list's search says whether it lists one conversation or
+    /// message, without reading the list down to it.
+    #[test]
+    fn a_search_tells_whether_it_lists_a_row() {
+        let c = testutil::conn();
+        testutil::seed_account(&c);
+        let (plan, first) = testutil::seed_message(&c, "a@b.dev", "rosterplan draft", false);
+        let (own_thread, reply) = testutil::seed_message(&c, "a@b.dev", "thanks", false);
+        c.execute(
+            "UPDATE messages SET thread_id = ?1, uid = 10000 + id WHERE id = ?2",
+            params![plan, reply],
+        )
+        .unwrap();
+        c.execute("DELETE FROM threads WHERE id = ?1", [own_thread])
+            .unwrap();
+        let (lunch, unrelated) = testutil::seed_message(&c, "a@b.dev", "lunch", false);
+        for id in [first, reply, unrelated] {
+            index_message(&c, id).unwrap();
+        }
+        let thread = |query: &ParsedQuery, id, relaxed| {
+            chronological_thread(&c, query, id, relaxed)
+                .unwrap()
+                .map(|thread| thread.id)
+        };
+        let message = |query: &ParsedQuery, id, relaxed| {
+            chronological_message(&c, query, id, relaxed)
+                .unwrap()
+                .map(|message| message.id)
+        };
+
+        // A conversation is listed by any message of it that matches, and a
+        // message by itself.
+        let query = crate::search::parse("rosterplan");
+        assert_eq!(thread(&query, plan, false), Some(plan));
+        assert_eq!(message(&query, first, false), Some(first));
+        assert_eq!(message(&query, reply, false), None);
+        assert_eq!(thread(&query, lunch, false), None);
+        assert_eq!(message(&query, unrelated, false), None);
+        assert_eq!(thread(&query, 9999, false), None);
+        assert_eq!(message(&query, 9999, false), None);
+
+        // The search of another account does not list it.
+        let mut elsewhere = query.clone();
+        elsewhere.account_id = Some(2);
+        assert_eq!(thread(&elsewhere, plan, false), None);
+        elsewhere.account_id = None;
+        elsewhere.account_ids = Some(vec![2, 3]);
+        assert_eq!(message(&elsewhere, first, false), None);
+        elsewhere.account_ids = Some(vec![1, 2]);
+        assert_eq!(message(&elsewhere, first, false), Some(first));
+
+        // A list whose rows match any of the words lists what has one.
+        let query = crate::search::parse("rosterplan lunch");
+        assert_eq!(thread(&query, plan, false), None);
+        assert_eq!(thread(&query, plan, true), Some(plan));
+        assert_eq!(message(&query, unrelated, false), None);
+        assert_eq!(message(&query, unrelated, true), Some(unrelated));
+        assert_eq!(message(&query, reply, true), None);
+
+        // Once it stops matching, it is no longer listed.
+        c.execute(
+            "UPDATE messages SET subject = 'notes' WHERE id = ?1",
+            [first],
+        )
+        .unwrap();
+        index_message(&c, first).unwrap();
+        let query = crate::search::parse("rosterplan");
+        assert_eq!(thread(&query, plan, false), None);
+        assert_eq!(message(&query, first, false), None);
     }
 }

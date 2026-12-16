@@ -246,6 +246,7 @@ fn transport(
         username: String::new(),
         jmap_url: String::new(),
         jmap_account_id: None,
+        ews_url: String::new(),
         incoming_host: incoming.host.clone(),
         incoming_port: incoming.port,
         smtp_host: smtp.map(|server| server.host.clone()).unwrap_or_default(),
