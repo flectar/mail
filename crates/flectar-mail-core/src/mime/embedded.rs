@@ -6,7 +6,8 @@
 //! its subject, and so is each file it carries.
 
 use super::{
-    collect_addrs, media_type, raw_header, sanitize_html, sanitized_end_tag, sanitized_section,
+    addr_from, collect_addrs, display_name, media_type, raw_header, sanitize_html,
+    sanitized_end_tag, sanitized_section,
 };
 use crate::models::Address;
 use serde::{Deserialize, Serialize};
@@ -38,15 +39,34 @@ pub struct EmbeddedHeaders {
     pub date_iso: Option<String>,
 }
 
-/// A message inside another that the body shows.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// A message inside another that the body shows. One an Outlook message
+/// file holds is kept as JSON until the reader shows it (#257).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmbeddedMessage {
+    #[serde(default)]
     pub headers: EmbeddedHeaders,
+    #[serde(default)]
     pub text: Option<String>,
     /// Sanitized.
+    #[serde(default)]
     pub html: Option<String>,
     /// The messages it shows in turn.
+    #[serde(default)]
     pub messages: Vec<EmbeddedMessage>,
+}
+
+impl EmbeddedMessage {
+    /// What the body of a message shows of `message`, which it carries
+    /// `depth` messages deep: its header lines, its text, and the messages
+    /// it shows in turn.
+    pub(crate) fn of(message: &mail_parser::Message, depth: usize) -> Self {
+        Self {
+            headers: EmbeddedHeaders::of(message),
+            text: super::first_body_text(message),
+            html: message.body_html(0).map(|html| sanitize_html(&html)),
+            messages: shown_in(message, depth + 1),
+        }
+    }
 }
 
 /// Whether `media_type` is a whole message, as message/rfc822 and
@@ -98,9 +118,9 @@ impl EmbeddedHeaders {
         // A date that isn't one keeps the words it was written in.
         let date = message.date().filter(|date| date.is_valid());
         Self {
-            from: collect_addrs(message.from()),
-            to: collect_addrs(message.to()),
-            cc: collect_addrs(message.cc()),
+            from: shown_addresses(message.from()),
+            to: shown_addresses(message.to()),
+            cc: shown_addresses(message.cc()),
             subject: message.subject().unwrap_or_default().trim().to_owned(),
             date: date
                 .map(mail_parser::DateTime::to_rfc822)
@@ -160,9 +180,36 @@ impl Field {
     }
 }
 
+/// The people in a header, as the lines show them: those in a group without
+/// any, such as `undisclosed-recipients:;`, by the group's name, and so
+/// someone an Outlook message file names without an address (RFC 6854).
+fn shown_addresses(value: Option<&mail_parser::Address>) -> Vec<Address> {
+    let Some(mail_parser::Address::Group(groups)) = value else {
+        return collect_addrs(value);
+    };
+    let mut shown = Vec::new();
+    for group in groups {
+        if group.addresses.is_empty() {
+            shown.extend(named(group.name.as_deref()));
+        } else {
+            shown.extend(group.addresses.iter().filter_map(addr_from));
+        }
+    }
+    shown
+}
+
+/// Someone shown by `name` alone, without an address.
+pub(crate) fn named(name: Option<&str>) -> Option<Address> {
+    name.and_then(display_name).map(|name| Address {
+        name: Some(name),
+        email: String::new(),
+    })
+}
+
 fn addresses(list: &[Address]) -> String {
     list.iter()
         .map(|address| match address.name.as_deref().map(str::trim) {
+            Some(name) if address.email.is_empty() => name.to_owned(),
             Some(name) if !name.is_empty() && !name.eq_ignore_ascii_case(&address.email) => {
                 format!("{name} <{}>", address.email)
             }
@@ -182,12 +229,7 @@ pub(crate) fn shown_in(message: &mail_parser::Message, depth: usize) -> Vec<Embe
         .attachments()
         .filter(|part| shows_in_body(&part_media_type(part), disposition(part)))
         .filter_map(|part| part.message())
-        .map(|inner| EmbeddedMessage {
-            headers: EmbeddedHeaders::of(inner),
-            text: super::first_body_text(inner),
-            html: inner.body_html(0).map(|html| sanitize_html(&html)),
-            messages: shown_in(inner, depth + 1),
-        })
+        .map(|inner| EmbeddedMessage::of(inner, depth))
         .collect()
 }
 
@@ -266,6 +308,14 @@ pub(crate) fn with_messages(
         None => format!("<html><head>{head}</head><body>{blocks}</body></html>"),
     };
     (Some(plain), Some(html))
+}
+
+/// What the plain text of a body says of `message` below its own text, as
+/// [`with_messages`] writes it, which search reads.
+pub(crate) fn message_text(message: &EmbeddedMessage) -> String {
+    let mut text = String::new();
+    append_text(&mut text, message);
+    text
 }
 
 /// Plain text as HTML, as the body of a plain message is.
@@ -698,6 +748,54 @@ mod tests {
             html.starts_with("<html><head></head><body><div class=\"flectar-embedded-message\"")
         );
         assert!(html.contains("Only the original."));
+    }
+
+    /// Someone named without an address, as an Outlook message file may name
+    /// its sender, and a group without members show by name, whether the
+    /// message is read whole or from its IMAP envelope (RFC 6854).
+    #[test]
+    fn people_named_without_an_address_show_by_name() {
+        let raw = forward(
+            "",
+            "From: \"Maya Patel\":;\r\n\
+             To: undisclosed-recipients:;\r\n\
+             Cc: Team: sam@example.com;\r\n\
+             Subject: Plan\r\n\r\nThe plan.",
+        );
+        let text = parse_message(raw.as_bytes()).unwrap().text.unwrap();
+        assert!(
+            text.contains(
+                "From: Maya Patel\n\
+                 Subject: Plan\n\
+                 To: undisclosed-recipients\n\
+                 Cc: sam@example.com\n"
+            ),
+            "{text}"
+        );
+
+        let plan = plan_of(
+            b"* 1 FETCH (UID 7 BODYSTRUCTURE ((\"text\" \"plain\" NIL NIL NIL \"7bit\" 10 1 NIL NIL NIL NIL)\
+            (\"message\" \"rfc822\" NIL NIL NIL \"7bit\" 300 (NIL \"Plan\" ((NIL NIL \"Maya Patel\" NIL)(NIL NIL NIL NIL)) \
+            NIL NIL ((NIL NIL \"undisclosed-recipients\" NIL)(NIL NIL NIL NIL)) \
+            ((NIL NIL \"Team\" NIL)(NIL NIL \"sam\" \"example.com\")(NIL NIL NIL NIL)) NIL NIL NIL) \
+            (\"text\" \"plain\" NIL NIL NIL \"7bit\" 9 1 NIL NIL NIL NIL) 6 NIL NIL NIL NIL) \"mixed\" (\"boundary\" \"b\") NIL NIL NIL))\r\n",
+        );
+        let [message] = plan.messages.as_slice() else {
+            panic!("{:?}", plan.messages);
+        };
+        let named = |name: &str| Address {
+            name: Some(name.into()),
+            email: String::new(),
+        };
+        assert_eq!(message.headers.from, [named("Maya Patel")]);
+        assert_eq!(message.headers.to, [named("undisclosed-recipients")]);
+        assert_eq!(
+            message.headers.cc,
+            [Address {
+                name: None,
+                email: "sam@example.com".into(),
+            }]
+        );
     }
 
     #[test]

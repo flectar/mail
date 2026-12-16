@@ -822,6 +822,15 @@ preview, forward and show in the Files view like any other. A larger one says
 **Open to see the files inside** until you open it, and one with no files
 inside, such as one that only carries formatting, stays a file.
 
+An Outlook message saved as a `.msg` file and attached to mail opens as the
+message it is. Opening the mail reads it, within the same 16 MB, and shows the
+message below the text, under the sender, date, subject and recipients it had,
+with its formatting and pictures. It's listed as an `.eml` file, followed by
+the files it carries. The `.eml` file opens and downloads as any message file
+does, and a forward sends it with those files inside it. A reply quotes only
+the mail's own text. Search finds the message's text. One that isn't an
+Outlook message stays a file.
+
 [Contacts, CardDAV and JMAP](carddav-contacts.md) describes how contacts are
 stored and synced. To sync an account's contacts with a CardDAV server, open its
 card in Settings → Accounts and choose **Connect** under Contacts. A Gmail
@@ -1674,15 +1683,16 @@ modified, and passwords are never imported.
 
 Saved mail comes over the same way: Thunderbird's Local Folders and the mail
 its POP3 accounts downloaded, mbox files such as a Google Takeout export or
-Flectar Mail's own, `.eml` messages, maildir folders, Apple Mail mailboxes, and
-ZIP archives of them. You pick the files, several at once if you like, then the
-folders, with Trash and Junk left out unless you check them, and the folder
-structure and read and starred states come along. Mail that's already there is
-skipped, so a stopped import can simply run again, and a long one can carry on
-in the background. Mail that belongs to no account goes to **On this device**:
-folders kept only here, which Settings → Storage can export or delete. It can
-also go into a POP3 account's folders, or up to the server of an IMAP, JMAP or
-Gmail account, into a folder of its own there.
+Flectar Mail's own, `.eml` messages, messages Outlook saved as `.msg` files,
+maildir folders, Apple Mail mailboxes, and ZIP archives of them. You pick the
+files, several at once if you like, then the folders, with Trash and Junk left
+out unless you check them, and the folder structure and read and starred states
+come along. Mail that's already there is skipped, so a stopped import can
+simply run again, and a long one can carry on in the background. Mail that
+belongs to no account goes to **On this device**: folders kept only here, which
+Settings → Storage can export or delete. It can also go into a POP3 account's
+folders, or up to the server of an IMAP, JMAP or Gmail account, into a folder
+of its own there.
 
 ## HTML rendering
 

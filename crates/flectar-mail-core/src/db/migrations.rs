@@ -123,6 +123,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!("migrations/098_kept_contact_revisions.sql")),
     Migration::Plain(include_str!("migrations/099_folder_refusals.sql")),
     Migration::Plain(include_str!("migrations/100_exchange_mail.sql")),
+    Migration::Plain(include_str!("migrations/101_messages_inside_files.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -645,6 +646,7 @@ mod tests {
             "app_settings",
             "auto_replies",
             "attachment_files_fts",
+            "attachment_messages",
             "attachment_text_fts",
             "attachments",
             "blocked_senders",

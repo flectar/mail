@@ -1093,23 +1093,30 @@ pub fn set_has_attachments_from_rows(conn: &Connection, message_id: i64) -> Resu
     )? > 0)
 }
 
-/// A file inside a winmail.dat (#257).
+/// A file inside a winmail.dat, or an Outlook message file (#257).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileInside {
+    /// Where it is in what holds it, which finds it there again: its index
+    /// among a winmail.dat's files; `0` for the message an Outlook message
+    /// file holds, and `0.` and its part id there for that message's files.
+    pub part_id: String,
     pub name: Option<String>,
     pub mime_type: String,
     pub content_id: Option<String>,
     pub size: i64,
+    pub is_inline: bool,
 }
 
-/// Records, once, what winmail.dat `container_id` holds (#257): `files`,
-/// which then list in its place, each by its place among them, or None when
-/// it couldn't be read or holds none, so it lists as itself. Gives the
-/// thread of its message when this changed what lists.
+/// Records, once, what attachment `container_id` holds (#257): `files`,
+/// which then list in its place, or None when it couldn't be read or holds
+/// none, so it lists as itself. The `message` an Outlook message file holds
+/// shows below the text of its mail ([`show_messages_inside`]) and is found
+/// by search. Gives the thread of its message when this changed what lists.
 pub fn set_files_inside(
     conn: &mut Connection,
     container_id: i64,
     files: Option<&[FileInside]>,
+    message: Option<&crate::mime::EmbeddedMessage>,
 ) -> Result<Option<i64>> {
     let files = files.filter(|files| !files.is_empty());
     let tx = conn.transaction()?;
@@ -1130,18 +1137,30 @@ pub fn set_files_inside(
         let mut insert = tx.prepare_cached(
             "INSERT INTO attachments (
                message_id, parent_id, part_id, filename, mime_type, size, content_id, is_inline
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0)",
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         )?;
-        for (index, file) in files.iter().enumerate() {
+        for file in files {
             insert.execute(params![
                 message_id,
                 container_id,
-                index.to_string(),
+                file.part_id,
                 file.name,
                 file.mime_type,
                 file.size,
                 file.content_id,
+                file.is_inline,
             ])?;
+        }
+        if let Some(message) = message {
+            tx.execute(
+                "INSERT INTO attachment_messages (attachment_id, message, text) VALUES (?1, ?2, ?3)",
+                params![
+                    container_id,
+                    serde_json::to_string(message)?,
+                    crate::mime::message_text(message),
+                ],
+            )?;
+            super::search::index_message(&tx, message_id)?;
         }
     }
     set_has_attachments_from_rows(&tx, message_id)?;
@@ -1153,12 +1172,14 @@ pub fn set_files_inside(
     Ok(thread_id)
 }
 
-/// What attachment `id` lists as: the files inside it once it's read and
-/// holds some (#257), else itself.
+/// What attachment `id` stands for: the files inside it once it's read and
+/// holds some (#257), else itself. The files of the message an Outlook
+/// message file holds list too, but stay inside that message, as a forward
+/// sends it.
 pub fn listed_as(conn: &Connection, id: i64) -> Result<Vec<AttachmentMeta>> {
     let mut stmt = conn.prepare_cached(&format!(
         "SELECT {ATTACHMENT_META_COLUMNS} FROM attachments a
-         WHERE a.parent_id = ?1
+         WHERE a.parent_id = ?1 AND instr(a.part_id, '.') = 0
            AND EXISTS (SELECT 1 FROM attachments p WHERE p.id = ?1 AND p.unpacked = 1)
          UNION ALL
          SELECT {ATTACHMENT_META_COLUMNS} FROM attachments a
@@ -1168,6 +1189,39 @@ pub fn listed_as(conn: &Connection, id: i64) -> Result<Vec<AttachmentMeta>> {
     Ok(stmt
         .query_map([id], |row| attachment_meta_from_row(row, 0))?
         .collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// Shows each of `details` with the messages inside the Outlook message
+/// files it came with below its text, as its body shows a message forwarded
+/// inside it (#257). Only the reader shows them: a body sent, saved or
+/// quoted from elsewhere is as it was stored. One whose body isn't here yet
+/// waits for it.
+pub fn show_messages_inside(conn: &Connection, details: &mut [MessageDetail]) -> Result<()> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT am.message FROM attachment_messages am
+         JOIN attachments a ON a.id = am.attachment_id
+         WHERE a.message_id = ?1 AND a.unpacked = 1
+         ORDER BY a.id",
+    )?;
+    for detail in details {
+        if detail.text_body.is_none() && detail.html_body.is_none() {
+            continue;
+        }
+        let messages = stmt
+            .query_map([detail.id], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .iter()
+            .filter_map(|json| serde_json::from_str(json).ok())
+            .collect::<Vec<crate::mime::EmbeddedMessage>>();
+        if messages.is_empty() {
+            continue;
+        }
+        let (text, html) =
+            crate::mime::with_messages(detail.text_body.take(), detail.html_body.take(), &messages);
+        detail.text_body = text;
+        detail.html_body = html;
+    }
+    Ok(())
 }
 
 pub fn store_body(
@@ -1972,7 +2026,8 @@ const DETAIL_MESSAGE_COLS: &str = "
 /// the rest: an attachment whose files show in its place isn't listed, and
 /// those files are listed where it would be.
 const ATTACHMENT_META_COLUMNS: &str = "a.id, a.filename, a.mime_type, a.size, a.is_inline,
-     a.content_id, a.unpacked IS NULL AND a.parent_id IS NULL";
+     a.content_id, a.unpacked IS NULL AND a.parent_id IS NULL,
+     a.parent_id IS NOT NULL AND COALESCE(instr(a.part_id, '.'), 0) > 0";
 const LISTED_ATTACHMENTS: &str = "COALESCE(a.unpacked, 0) = 0";
 const ATTACHMENT_ORDER: &str = "COALESCE(a.parent_id, a.id), a.id";
 
@@ -1989,8 +2044,10 @@ fn attachment_meta_from_row(
     let unread = row.get::<_, i64>(first_col + 6)? != 0;
     Ok(AttachmentMeta {
         id: row.get(first_col)?,
-        holds_files: unread
-            && crate::mime::tnef::is_tnef(mime_type.as_deref(), filename.as_deref()),
+        holds_files: unread && crate::mime::holds_files(mime_type.as_deref(), filename.as_deref()),
+        // The files of the message an Outlook message file holds, which
+        // come after that message (`message_file_inside`).
+        inside_message: row.get::<_, i64>(first_col + 7)? != 0,
         // Cleaned at read time, so rows stored by older versions show the
         // same name as new ones.
         filename: filename.map(|name| crate::mime::shown_attachment_name(&name)),
@@ -3899,24 +3956,31 @@ mod tests {
 
         let files = [
             FileInside {
+                part_id: "0".into(),
                 name: Some("report.pdf".into()),
                 mime_type: "application/pdf".into(),
                 content_id: None,
                 size: 15,
+                is_inline: false,
             },
             FileInside {
+                part_id: "1".into(),
                 name: None,
                 mime_type: "application/octet-stream".into(),
                 content_id: Some("image001.png@01DB4F2A".into()),
                 size: 3,
+                is_inline: false,
             },
         ];
         assert_eq!(
-            set_files_inside(&mut c, container, Some(&files)).unwrap(),
+            set_files_inside(&mut c, container, Some(&files), None).unwrap(),
             Some(thread_id)
         );
         // It's read once.
-        assert_eq!(set_files_inside(&mut c, container, None).unwrap(), None);
+        assert_eq!(
+            set_files_inside(&mut c, container, None, None).unwrap(),
+            None
+        );
         assert_eq!(
             listed(&c, message_id),
             [(Some("report.pdf".into()), false), (None, false)]
@@ -3973,7 +4037,7 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(
-                set_files_inside(&mut c, container, files.as_deref()).unwrap(),
+                set_files_inside(&mut c, container, files.as_deref(), None).unwrap(),
                 Some(thread_id)
             );
             assert_eq!(

@@ -11,15 +11,19 @@ mod calendar_files;
 mod embedded;
 pub mod flowed;
 mod html_text;
+pub mod msg;
 mod nesting;
+mod rtf;
 mod seven_bit;
 pub mod tnef;
 
 pub use seven_bit::{seven_bit, seven_bit_for_signing};
 
 pub(crate) use calendar_files::{CalendarPart, Calendars, calendar_part};
-pub use embedded::{EmbeddedHeaders, is_message_type, message_file_name, message_file_stem};
-pub(crate) use embedded::{planned_messages, shows_in_body, with_messages};
+pub use embedded::{
+    EmbeddedHeaders, EmbeddedMessage, is_message_type, message_file_name, message_file_stem,
+};
+pub(crate) use embedded::{message_text, planned_messages, shows_in_body, with_messages};
 pub(crate) use html_text::{html_description, html_to_text};
 
 /// Retains our submission identity when a provider replaces Message-ID.
@@ -809,22 +813,32 @@ fn envelope_headers(envelope: &async_imap::imap_proto::Envelope<'_>) -> Embedded
             .to_owned()
     }
     fn addresses(list: Option<&Vec<async_imap::imap_proto::Address<'_>>>) -> Vec<Address> {
-        list.into_iter()
-            .flatten()
-            // A group's start and end have no host (RFC 3501 section 7.4.2).
-            .filter_map(|address| {
-                let mailbox = address.mailbox.as_deref()?;
-                let host = address.host.as_deref()?;
-                Some(Address {
+        let list = list.map(Vec::as_slice).unwrap_or_default();
+        let mut shown = Vec::new();
+        for (index, address) in list.iter().enumerate() {
+            match (address.mailbox.as_deref(), address.host.as_deref()) {
+                (Some(mailbox), Some(host)) => shown.push(Address {
                     name: display_name(&text(address.name.as_deref())),
                     email: format!(
                         "{}@{}",
                         String::from_utf8_lossy(mailbox),
                         String::from_utf8_lossy(host)
                     ),
-                })
-            })
-            .collect()
+                }),
+                // A group's start and end have no host, and its start names
+                // it (RFC 3501 section 7.4.2). One without members shows by
+                // its name, as when the message is read whole.
+                (Some(group), None)
+                    if list
+                        .get(index + 1)
+                        .is_none_or(|next| next.host.is_none() && next.mailbox.is_none()) =>
+                {
+                    shown.extend(embedded::named(Some(&text(Some(group)))));
+                }
+                _ => {}
+            }
+        }
+        shown
     }
     let written = Some(text(envelope.date.as_deref())).filter(|date| !date.is_empty());
     // A date that isn't one keeps the words it was written in.
@@ -4565,6 +4579,38 @@ pub fn extract_attachment(raw: &[u8], part_id: &str) -> Result<(Vec<u8>, Option<
             .ok_or_else(|| CoreError::NotFound("attachment".into()))?;
     }
     Err(CoreError::Mime("bad part id".into()))
+}
+
+/// Whether an attachment of `media_type` named `filename` holds files that
+/// list in its place once it's read (#257): a winmail.dat, or an Outlook
+/// message, which lists as the message it holds and that message's files.
+pub fn holds_files(media_type: Option<&str>, filename: Option<&str>) -> bool {
+    tnef::is_tnef(media_type, filename) || msg::is_msg(media_type, filename)
+}
+
+/// An Outlook message file read as the message it holds (#257).
+pub(crate) struct MessageFile {
+    /// The Internet message it stands for.
+    pub eml: Vec<u8>,
+    /// What the body of the mail it came with shows of it, below its own
+    /// text, as it shows a message forwarded inside it.
+    pub shown: EmbeddedMessage,
+    /// The message's files, as [`parse_message`] lists those of a message
+    /// the body shows, each by its part id in `eml`.
+    pub files: Vec<ParsedAttachment>,
+}
+
+/// Outlook message file `bytes` read as the message it holds, or None when
+/// it isn't one.
+pub(crate) fn message_file(bytes: &[u8]) -> Option<MessageFile> {
+    let eml = msg::to_eml(bytes)?;
+    let (shown, files) = {
+        let message = mail_parser::MessageParser::default().parse(&eml)?;
+        let mut files = Vec::new();
+        collect_attachments(&message, "", 1, &mut files, None);
+        (EmbeddedMessage::of(&message, 0), files)
+    };
+    Some(MessageFile { eml, shown, files })
 }
 
 pub struct OutgoingAttachment {

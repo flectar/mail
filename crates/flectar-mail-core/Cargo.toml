@@ -106,6 +106,8 @@ tempfile = "3"
 ring = "0.17"
 # Reads settings from Thunderbird profile exports; flate2 is already linked.
 zip = { version = "9.0.4", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+# Reads Outlook's .msg files, which are compound files (#257).
+cfb = "0.17"
 # The registrable domain of a mail server, for autoconfig's MX step: the
 # Public Suffix List keeps it from looking under a suffix such as co.uk.
 psl = "2"
