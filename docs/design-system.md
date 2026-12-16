@@ -272,7 +272,7 @@ own. It holds what differs from one look to the next:
 | A file for each face | The faces below | `ui/look.slint` |
 | A file for each part | The parts below | `ui/look-parts.slint` |
 | `icons.slint` | `Icons`, the icons by role | `ui/look.slint` |
-| `host.slint` | What the Rust code sets in this look while the app runs. Only the Apple-style look gives it anything, its icons | `ui/look-host.slint`, which `ui/app.slint` exports |
+| `host.slint` | What the Rust code sets in this look while the app runs. The Apple-style look gives it its icons, and the Windows-style look the material of its window's ground | `ui/look-host.slint`, which `ui/app.slint` exports |
 
 Those six files of `ui/` hand the look on. Controls and views import from
 them, never from a look's folder.
@@ -441,6 +441,10 @@ differ.
 | The head of a list | `ListHeadSlot` | The message list's toolbar | The list's name and what its filter leaves out, with the sidebar's button and the new email's as round buttons beside them |
 | The destinations | `SwitcherSlot` | The workspaces, in `ui/app.slint` | The rail's destinations as one capsule in the head of the sidebar's panel, and as a column of round buttons at the window's edge while no sidebar shows |
 
+The Windows-style look draws something in the second one too: the layer the
+workspaces are on, under them, and the layer's edge, which lies in the rail's
+last pixels.
+
 A button in a slot is one of the app's own. A look's file sets nothing for the
 accessibility tree, so the view hands the slot each button's name and state,
 and the slot gives them to `SlotToolbarButton` or `SlotDestinationButton`
@@ -535,17 +539,43 @@ corners and the icon style out here too, and keeps the choice of light or
 dark. Its font is Windows' own, which the app can't carry with it: `font.slint`
 names Segoe UI Variable, and a system without it shows its own interface font.
 
-The window's own ground, under the rail and the tab strip, is the solid color
-WinUI shows where it can't draw Mica Alt (`RailMetrics.ground`). The content
-stands on a layer over it, as in a WinUI navigation view: `PageSurface` and
-`TabStripSurface` draw the layer's edge and its rounded corner, so the rail
-and the strip have no line of their own (`RailMetrics.divider`,
+The window's own ground, under the rail and the tab strip, is the material
+Windows draws behind a window that stays open: Mica, and Mica Alt under a tab
+strip, the base Microsoft gives an app with tabs in its title bar. The look's
+`WindowMaterial`, which its `host.slint` hands the Rust code, names the one.
+`src/look/windows.rs` asks Windows for it as the main window is created
+(`src/platform/system_material.rs`) and says while the window shows it, and
+the ground is clear then (`RailMetrics.ground`). Windows draws the material
+where a window's pixels are clear, with the desktop's picture in it while the
+window is the active one. It shows a plain color in its place in the other
+windows, on a device that saves energy and where the user turned transparency
+off, so the app has no setting for any of that. Windows draws the material
+light or dark by the window's dark mode, which is the system's, so a window
+with the material gets the app's own, which `WindowMaterial` names too.
+
+The material takes Windows 11 from its 2022 update on, outside a contrast
+theme, in which Windows draws one dark color in its place whatever the app's
+theme is. It also takes a window that presents its frames with their alpha,
+which a patch gives the software renderer for a window whose ground is clear
+as the window is made (`patches/slint-winit`). So the ground is clear before
+the main window is made wherever Windows will draw the material, and the
+window says afterwards whether it shows it. Where it doesn't, on another
+system too, the ground is the material's own color, Windows is asked for
+nothing behind the window, and the window is presented as in any other build.
+The composer's and a conversation's windows keep that color.
+
+The content stands on a layer over the ground, as in a WinUI navigation view.
+The layer is the window's: `SwitcherSlot` draws it under the workspaces, so
+the page is there before a workspace is and while one arrives. Its edge lies
+around it, on the window: the line along its top in the tab strip's last
+pixels (`TabStripSurface`), and the line down its side with the corner between
+them in the rail's (`SwitcherSlot`). `PageSurface` keeps a workspace to the
+layer's own corner inside that edge, so the ground shows around it. The rail
+and the strip then have no line of their own (`RailMetrics.divider`,
 `TabStripMetrics.border-width`). A message is read on a card of the paper's
 color (`ReaderMetrics.paper-card`), the list of Settings' pages stands on the
 page (`SettingsMetrics.sidebar-on-page`) and a chip's name is of regular
-weight (`MailListMetrics.chip-weight`). Mica itself, which shows the desktop's
-picture through the window, isn't drawn: it needs a window that the system
-composes.
+weight (`MailListMetrics.chip-weight`).
 
 The Material-style look, `ui/looks/material`, is built in with the Cargo
 feature `look-material`. Its measures, colors and states are Material 3's,

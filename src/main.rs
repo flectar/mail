@@ -2156,6 +2156,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let app = renderer_preferences::initialize_step(use_wgpu, AppWindow::new)?;
     #[cfg(system_symbols)]
     look::apple::show(&app);
+    #[cfg(system_material)]
+    look::windows::follow(&app);
     app.global::<MailListNavigation>()
         .on_target(mail_navigation::target);
     app.global::<KeyboardKeys>().on_chord(keyboard_keys::chord);

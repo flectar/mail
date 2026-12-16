@@ -266,6 +266,27 @@ export global SidebarMetrics {
     out property <length> group-action-end: 8px;
 }
 
+// The material Windows draws behind a window, which is this look's ground on
+// Windows 11: Mica, the base Microsoft gives a window that stays open, and
+// Mica Alt under a tab strip, the base it gives an app with tabs in its title
+// bar. The app's Rust code asks Windows for the one `tabbed` names, light or
+// dark as `dark` says. It sets `live` before a window is made where Windows
+// will draw the material, and keeps it while the window shows it
+// (src/look/windows.rs). The ground is clear then and Windows shows the
+// material through it, the desktop's picture in it while the window is the
+// active one, and a plain color in its place in the other windows, on a
+// device that saves energy and where the user turned transparency off.
+// Anywhere else, and in a contrast theme, the ground is a color of this
+// look's own (RailMetrics.ground).
+export global WindowMaterial {
+    in property <bool> live: false;
+    out property <bool> tabbed: AppTheme.top-bar;
+    out property <bool> dark: AppTheme.dark;
+    callback material-changed();
+    changed tabbed => { root.material-changed(); }
+    changed dark => { root.material-changed(); }
+}
+
 // The desktop rail that switches workspaces
 // (ui/components/workspace-navigation.slint), after the compact pane of
 // WinUI's NavigationView: 40 px rows, and the selection as a 3 px accent
@@ -283,11 +304,12 @@ export global RailMetrics {
     out property <bool> quiet-selection: true;
     // The rail stands on the window, beside the layer the content is on.
     out property <bool> on-page: true;
-    // Under a tab strip the window is Mica Alt, the base Microsoft gives an
-    // app with tabs in its title bar, here as the solid color Windows shows
-    // in the material's place (SolidBackgroundFillColorBaseAlt). Without a
-    // strip it is Mica's, the page's color.
-    out property <color> ground: AppTheme.top-bar ? (AppTheme.dark ? #0a0a0a : #dadada) : AppTheme.page-bg;
+    // The window's own ground: the material Windows draws behind it, which
+    // shows through (WindowMaterial), or that material's own color. Under a
+    // tab strip that is Mica Alt's (SolidBackgroundFillColorBaseAlt), and
+    // without a strip Mica's, the page's color.
+    out property <color> ground: WindowMaterial.live ? transparent
+        : WindowMaterial.tabbed ? (AppTheme.dark ? #0a0a0a : #dadada) : AppTheme.page-bg;
     // No line parts the rail from the content: the layer beside it has its
     // own line there (PageSurface).
     out property <bool> divider: false;

@@ -1237,7 +1237,9 @@ export component AppWindow inherits Window {
     preferred-height: 800px;
     min-width: 320px;
     min-height: 320px;
-    background: root.page-bg;
+    // The ground of a look whose rail stands on the window is the window's
+    // own, and may be a material the system draws behind it.
+    background: RailMetrics.on-page ? RailMetrics.ground : root.page-bg;
 
     callback select_email(int);
     callback select_thread_message(int);

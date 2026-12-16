@@ -9,9 +9,10 @@
 //! color (`omarchy`).
 //!
 //! The look a build is drawn with (docs/design-system.md, Looks) is the
-//! interface's own business. The Apple-style one alone asks something of
-//! this code: on Apple's systems its icons are the system's symbols
-//! (`apple`).
+//! interface's own business. Two ask something of this code, each on the
+//! system it is made for: the Apple-style one's icons are the system's
+//! symbols (`apple`), and the Windows-style one's ground is the material
+//! Windows draws behind the window (`windows`).
 
 use crate::{AppWindow, LookSettings};
 use flectar_mail_core::models::Look;
@@ -21,6 +22,8 @@ use slint::ComponentHandle;
 pub(crate) mod apple;
 #[cfg(linux_desktop)]
 mod omarchy;
+#[cfg(system_material)]
+pub(crate) mod windows;
 
 /// Omarchy on this system.
 #[cfg(linux_desktop)]

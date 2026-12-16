@@ -38,6 +38,10 @@ export global Win {
     // OverlayCornerRadius: the corners of what floats, a flyout or a menu,
     // and of the layer an app's content is on.
     out property <length> overlay-radius: 8px;
+    // That layer's own corner, the inner one of its stroke (LayerCorner).
+    // The layer has it under a bar. Without one it begins at the window's own
+    // edge, and its stroke runs straight up to it.
+    out property <length> layer-radius: AppTheme.top-bar ? root.overlay-radius - 1px : 0px;
     // CardStrokeColorDefault: around a card, the selected tab and the layer
     // an app's content is on. It darkens in both themes, so in the dark one
     // the fills alone tell those from the window.
@@ -78,34 +82,19 @@ export global Win {
     out property <color> text-disabled: AppTheme.dark ? #ffffff5d : #0000005c;
 }
 
-// The top left corner of the layer an app's content is on, in a square of
-// the corner's radius: the card's stroke as a ring one pixel wide, on what
-// the window shows around the layer. A layer's stroke lies outside its fill
-// in WinUI, so it darkens the window and not the layer. PageSurface and
-// TabStripSurface each draw their rows of it.
+// The top left corner of the stroke around the layer an app's content is on,
+// in a square of the corner's radius: the card's stroke as a ring one pixel
+// wide. A layer's stroke lies outside its fill in WinUI
+// (BackgroundSizing InnerBorderEdge), so it is on the window, which it
+// darkens, and the layer's own corner is a pixel smaller (PageSurface).
+// TabStripSurface and LayerEdge each draw their rows of it.
 export component LayerCorner inherits Rectangle {
-    // What the window shows around the layer, under the stroke too.
-    in property <brush> outside: transparent;
     private property <float> r: Win.overlay-radius / 1px;
 
     width: Win.overlay-radius;
     height: Win.overlay-radius;
     accessible-role: none;
 
-    Path {
-        width: parent.width;
-        height: parent.height;
-        fit: preserve;
-        fill: root.outside;
-        accessible-role: none;
-
-        MoveTo { x: 0; y: 0; }
-        LineTo { x: root.r; y: 0; }
-        LineTo { x: root.r; y: 1; }
-        ArcTo { x: 1; y: root.r; radius-x: root.r - 1; radius-y: root.r - 1; sweep: false; }
-        LineTo { x: 0; y: root.r; }
-        Close {}
-    }
     Path {
         width: parent.width;
         height: parent.height;
@@ -118,5 +107,40 @@ export component LayerCorner inherits Rectangle {
         LineTo { x: root.r; y: 1; }
         ArcTo { x: 1; y: root.r; radius-x: root.r - 1; radius-y: root.r - 1; sweep: false; }
         Close {}
+    }
+}
+
+// The stroke of the layer an app's content is on, where the layer meets the
+// rail: down the rail's last pixels, and around the layer's corner under a
+// tab strip, whose own last pixels have the line along the layer's top
+// (TabStripSurface). It begins a pixel left of the layer and at the layer's
+// first row, which is the corner's second.
+export component LayerEdge inherits Rectangle {
+    // The layer has its corner here, under a tab strip.
+    in property <bool> cornered;
+
+    width: Win.overlay-radius;
+    accessible-role: none;
+
+    if root.cornered : Rectangle {
+        x: 0px;
+        y: 0px;
+        height: Win.overlay-radius - 1px;
+        clip: true;
+        accessible-role: none;
+
+        // One pixel up: the corner begins in the strip's line.
+        LayerCorner {
+            x: 0px;
+            y: -1px;
+        }
+    }
+    Rectangle {
+        x: 0px;
+        y: root.cornered ? Win.overlay-radius - 1px : 0px;
+        width: 1px;
+        height: parent.height - self.y;
+        background: Win.card-stroke;
+        accessible-role: none;
     }
 }
