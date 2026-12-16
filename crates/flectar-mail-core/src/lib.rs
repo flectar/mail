@@ -2615,7 +2615,7 @@ impl Core {
     /// keeps the mail it has. The Inbox, Sent, Drafts and Scheduled always
     /// sync.
     pub async fn set_folder_synced(&self, folder_id: i64, synced: bool) -> Result<()> {
-        let (account_id, settings) = self
+        let (account_id, settings, unmarked) = self
             .db
             .write(move |conn| {
                 let tx = conn.transaction()?;
@@ -2637,16 +2637,24 @@ impl Core {
                         "the Inbox, Sent, Drafts and Scheduled always sync".into(),
                     ));
                 }
-                if synced {
+                // Leaving a folder out drops what the server said of it, as
+                // the app stops checking it on its own (#979).
+                let unmarked = if synced {
                     config.settings.unsynced_folders.remove(&folder.path);
+                    false
                 } else {
                     config.settings.unsynced_folders.insert(folder.path);
-                }
+                    repo::folders::set_sync_refused(&tx, folder_id, None)?
+                };
                 repo::accounts::set_settings(&tx, folder.account_id, &config.settings)?;
                 tx.commit()?;
-                Ok((folder.account_id, config.settings))
+                Ok((folder.account_id, config.settings, unmarked))
             })
             .await?;
+        if unmarked {
+            self.bus
+                .emit(CoreEvent::FolderRefusalsChanged { account_id });
+        }
         // The worker syncs as the settings now say, catching a folder synced
         // again up at once.
         if let Some(handle) = self.handles.read().await.get(&account_id).cloned() {
@@ -2657,7 +2665,8 @@ impl Core {
     }
 
     /// Check a folder this device leaves out of its sync, as it's opened
-    /// (#253). Other folders sync anyway, so this does nothing for them.
+    /// (#253), or one whose sync the server turned down, at once (#979).
+    /// Other folders sync anyway, so this does nothing for them.
     pub async fn check_folder(&self, folder_id: i64) -> Result<()> {
         let folder = self
             .db
@@ -2675,7 +2684,9 @@ impl Core {
                     .is_some_and(|config| {
                         !repo::folders::syncs(&folder, &config.settings.unsynced_folders)
                     });
-                Ok(unsynced.then_some(folder))
+                let refused = repo::folders::sync_refusals(conn, Some(folder.account_id))?
+                    .contains_key(&folder.id);
+                Ok((unsynced || refused).then_some(folder))
             })
             .await?;
         if let Some(folder) = folder
@@ -6059,6 +6070,14 @@ impl Core {
     pub async fn recent_move_targets(&self, limit: usize) -> Result<Vec<i64>> {
         self.db
             .read(move |conn| repo::folders::recently_moved_to(conn, limit))
+            .await
+    }
+
+    /// What the server said of each folder whose sync it turned down, by
+    /// folder id, until a sync of the folder goes through (#979).
+    pub async fn folder_refusals(&self) -> Result<HashMap<i64, String>> {
+        self.db
+            .read(|conn| repo::folders::sync_refusals(conn, None))
             .await
     }
 
@@ -16590,6 +16609,12 @@ mod notification_dispatch_tests {
             let db = Db::open(&paths.db_file()).unwrap();
             db.write(move |conn| {
                 db::testutil::seed_account(conn);
+                // An earlier start already ran the routing backfill, whose
+                // MailUpdated could otherwise come before the MailNew below.
+                conn.execute(
+                    "INSERT INTO route_cache(sender_domain, route_key) VALUES('__routing_backfill__', '1')",
+                    [],
+                )?;
                 repo::accounts::set_caught_up(conn, 1, now - 60 * minute)?;
                 arrived(conn, "While away", now - 10 * minute)
             })
@@ -20769,6 +20794,55 @@ mod hidden_folder_tests {
         protocol("pop3").await.unwrap();
         assert!(core.set_folder_synced(lists, false).await.is_err());
         assert!(!sync().await.iter().any(|(_, _, _, syncable)| *syncable));
+    }
+
+    /// A folder whose sync the server turned down is checked at once as
+    /// the user asks to try it again (#979). One that syncs anyway waits for
+    /// the account's next check. Leaving it out drops the refusal, as the
+    /// app stops checking it on its own.
+    #[tokio::test]
+    async fn a_refused_folder_is_checked_when_asked() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let lists = core
+            .db
+            .write(|conn| {
+                db::testutil::seed_account(conn);
+                repo::folders::upsert(conn, 1, "Lists", Some("/"), None)
+            })
+            .await
+            .unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        core.handles
+            .write()
+            .await
+            .insert(1, AccountHandle::for_test(1, tx));
+
+        core.check_folder(lists).await.unwrap();
+        assert!(rx.try_recv().is_err());
+
+        core.db
+            .write(move |conn| {
+                repo::folders::set_sync_refused(conn, lists, Some("NO [NOPERM] Permission denied"))
+            })
+            .await
+            .unwrap();
+        core.check_folder(lists).await.unwrap();
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(crate::sync::engine::SyncCmd::SyncNow { complete: None })
+        ));
+
+        let mut events = core.bus.subscribe();
+        core.set_folder_synced(lists, false).await.unwrap();
+        let refusals = core.folder_refusals().await.unwrap();
+        assert!(refusals.is_empty(), "{refusals:?}");
+        assert!(
+            std::iter::from_fn(|| events.try_recv().ok())
+                .any(|event| matches!(event, CoreEvent::FolderRefusalsChanged { account_id: 1 }))
+        );
     }
 }
 
