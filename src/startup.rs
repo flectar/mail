@@ -663,6 +663,9 @@ pub(crate) struct PendingCoreUpdates {
     pub(crate) transfers: Option<TransferReport>,
     /// A sync counted older unread mail only on the server again.
     pub(crate) server_only_changed: bool,
+    /// A sync changed which folders the server turns down, or what it said
+    /// of one (#979).
+    pub(crate) folder_refusals_changed: bool,
     pub(crate) calendar_changed: bool,
     pub(crate) contacts_changed: bool,
     pub(crate) device_sync: DeviceSyncUpdates,
@@ -959,6 +962,13 @@ pub(crate) fn spawn_core_event_listener(
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner())
                         .server_only_changed = true;
+                    true
+                }
+                Ok(CoreEvent::FolderRefusalsChanged { .. }) => {
+                    pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .folder_refusals_changed = true;
                     true
                 }
                 Ok(CoreEvent::DeviceSync(status)) => {
