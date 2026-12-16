@@ -25,6 +25,22 @@ pub(super) const GET_INBOX: &str = concat!(
     "</m:GetFolder>",
 );
 
+/// [`GET_INBOX`] for the inbox of the mailbox at `address`, which only a
+/// sign-in that may open that mailbox gets.
+pub(super) fn get_inbox_of(address: &str) -> String {
+    format!(
+        concat!(
+            "<m:GetFolder>",
+            "<m:FolderShape><t:BaseShape>IdOnly</t:BaseShape></m:FolderShape>",
+            r#"<m:FolderIds><t:DistinguishedFolderId Id="inbox">"#,
+            "<t:Mailbox><t:EmailAddress>{address}</t:EmailAddress></t:Mailbox>",
+            "</t:DistinguishedFolderId></m:FolderIds>",
+            "</m:GetFolder>",
+        ),
+        address = super::xml::escape(address),
+    )
+}
+
 /// The envelope of a request whose SOAP body is `operation`.
 pub(super) fn envelope(operation: &str) -> String {
     format!(
