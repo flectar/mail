@@ -393,7 +393,8 @@ fn show_review(app: &AppWindow, session: &ImportSession) {
 /// one already signed in.
 fn mail_destinations(session: &ImportSession, accounts: &[Account]) -> Vec<Option<MailAccount>> {
     let mut destinations: Vec<Option<MailAccount>> = vec![None];
-    // Mail can't go into an Exchange account until its mail syncs (#809).
+    // Mail can't go into an Exchange account until changes reach its server
+    // (#809).
     let here = accounts
         .iter()
         .filter(|account| account.mail_protocol != MailProtocol::Exchange)

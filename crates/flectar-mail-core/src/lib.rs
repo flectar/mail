@@ -625,7 +625,16 @@ fn lowercase_names(names: &[String]) -> Vec<String> {
 fn hides_folders(protocol: MailProtocol) -> bool {
     matches!(
         protocol,
-        MailProtocol::Imap | MailProtocol::Jmap | MailProtocol::Pop3
+        MailProtocol::Imap | MailProtocol::Jmap | MailProtocol::Pop3 | MailProtocol::Exchange
+    )
+}
+
+/// Whether an account's protocol syncs each folder on its own, so this
+/// device can leave some out (#253).
+fn syncs_per_folder(protocol: MailProtocol) -> bool {
+    matches!(
+        protocol,
+        MailProtocol::Imap | MailProtocol::Jmap | MailProtocol::Exchange
     )
 }
 
@@ -2191,7 +2200,8 @@ impl Core {
                     // The next sync weighs skipped server messages against
                     // the new boundary.
                     MailProtocol::Pop3 => {}
-                    // Its mail doesn't sync yet (#809).
+                    // Its next sync lists the folders again when the history
+                    // reaches further back than their listings did.
                     MailProtocol::Exchange => {}
                     MailProtocol::Local => {
                         return Err(CoreError::Other(
@@ -2216,6 +2226,8 @@ impl Core {
     /// Choose what an account downloads ahead of time within its mail history
     /// (#253). An IMAP or JMAP account's worker downloads messages unless only
     /// their headers are wanted, and attachments as well when everything is.
+    /// Gmail and Exchange accounts download whole messages, attachments
+    /// included, unless only their headers are wanted.
     pub async fn set_account_download(
         &self,
         account_id: i64,
@@ -2229,7 +2241,10 @@ impl Core {
                     .ok_or_else(|| CoreError::NotFound(format!("account {account_id}")))?;
                 if !matches!(
                     config.mail_protocol,
-                    MailProtocol::Imap | MailProtocol::Jmap | MailProtocol::Gmail
+                    MailProtocol::Imap
+                        | MailProtocol::Jmap
+                        | MailProtocol::Gmail
+                        | MailProtocol::Exchange
                 ) {
                     return Err(CoreError::Other(format!(
                         "{} downloads mail as its provider allows",
@@ -2536,11 +2551,8 @@ impl Core {
                     )));
                 }
                 let hidden_ids = repo::folders::hidden_ids(conn, Some(account_id))?;
-                // IMAP and JMAP accounts choose which folders sync.
-                let per_folder = matches!(
-                    config.mail_protocol,
-                    MailProtocol::Imap | MailProtocol::Jmap
-                );
+                // IMAP, JMAP and Exchange accounts choose which folders sync.
+                let per_folder = syncs_per_folder(config.mail_protocol);
                 let mut folders = repo::folders::list_info(conn, Some(account_id))?
                     .into_iter()
                     .map(|folder| {
@@ -2613,8 +2625,8 @@ impl Core {
         Ok(())
     }
 
-    /// Choose whether this device syncs a folder of an IMAP or JMAP account in
-    /// the background (#253). One left out is checked when it's opened, and
+    /// Choose whether this device syncs a folder of an IMAP, JMAP or Exchange
+    /// account in the background (#253). One left out is checked when it's opened, and
     /// keeps the mail it has. The Inbox, Sent, Drafts and Scheduled always
     /// sync.
     pub async fn set_folder_synced(&self, folder_id: i64, synced: bool) -> Result<()> {
@@ -2626,10 +2638,7 @@ impl Core {
                     .ok_or_else(|| CoreError::NotFound(format!("folder {folder_id}")))?;
                 let mut config = repo::accounts::get_config(&tx, folder.account_id)?
                     .ok_or_else(|| CoreError::NotFound(format!("account {}", folder.account_id)))?;
-                if !matches!(
-                    config.mail_protocol,
-                    MailProtocol::Imap | MailProtocol::Jmap
-                ) {
+                if !syncs_per_folder(config.mail_protocol) {
                     return Err(CoreError::Other(format!(
                         "{} syncs all its folders together",
                         config.email
@@ -2678,12 +2687,7 @@ impl Core {
                     return Ok(None);
                 };
                 let unsynced = repo::accounts::get_config(conn, folder.account_id)?
-                    .filter(|config| {
-                        matches!(
-                            config.mail_protocol,
-                            MailProtocol::Imap | MailProtocol::Jmap
-                        )
-                    })
+                    .filter(|config| syncs_per_folder(config.mail_protocol))
                     .is_some_and(|config| {
                         !repo::folders::syncs(&folder, &config.settings.unsynced_folders)
                     });
@@ -6241,7 +6245,7 @@ impl Core {
                     })
                     .await?
             }
-            MailProtocol::Exchange => return Err(exchange::mail_not_synced()),
+            MailProtocol::Exchange => return Err(exchange::mail_not_changed()),
             MailProtocol::Pop3 | MailProtocol::Local => {
                 self.db
                     .write(move |conn| {
@@ -6413,7 +6417,7 @@ impl Core {
                     })
                     .await?;
             }
-            MailProtocol::Exchange => return Err(exchange::mail_not_synced()),
+            MailProtocol::Exchange => return Err(exchange::mail_not_changed()),
             MailProtocol::Pop3 | MailProtocol::Local => {
                 let new_name = parent_prefix
                     .map(|parent| format!("{parent}{delimiter}{name}"))
@@ -6518,7 +6522,7 @@ impl Core {
                 sync::delete_folder_tree(&self.sync_ctx(), account_id, folder.path, delimiter)
                     .await?;
             }
-            MailProtocol::Exchange => return Err(exchange::mail_not_synced()),
+            MailProtocol::Exchange => return Err(exchange::mail_not_changed()),
             // The folders and their mail exist only here.
             MailProtocol::Pop3 | MailProtocol::Local => {
                 sync::delete_folder_tree(&self.sync_ctx(), account_id, folder.path, delimiter)
@@ -6687,6 +6691,18 @@ impl Core {
             }
         };
         let thread_ids = scopes.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+        // An action that would change an Exchange account's mail on its
+        // server changes nothing, as each conversation changes on its own.
+        let kind = args.kind;
+        let params = args.params.clone();
+        let threads = thread_ids.clone();
+        if self
+            .db
+            .read(move |conn| exchange_refuses(conn, &threads, kind, params.as_ref()))
+            .await?
+        {
+            return Err(exchange::mail_not_changed());
+        }
         // Mail that waits to be sent stays where it is as the rest moves, and
         // its send files it. Nor is it deleted for good, as its send needs
         // it. A move or deletion of nothing else is refused before anything
@@ -6906,6 +6922,11 @@ impl Core {
                     return Err(CoreError::NotFound(
                         "Trash folder is not available yet".into(),
                     ));
+                }
+                for (account_id, _) in &folders {
+                    if repo::accounts::protocol(&tx, *account_id)? == Some(MailProtocol::Exchange) {
+                        return Err(exchange::mail_not_changed());
+                    }
                 }
                 let waiting = repo::actions::waiting_sends_in_trash(&tx, account_id)?;
                 if !waiting.is_empty() {
@@ -8170,7 +8191,7 @@ impl Core {
                     .query_row(
                         "SELECT m.account_id, m.thread_id, m.folder_id, m.uid, m.is_draft,
                                 COALESCE(f.role, ''), m.gm_msgid, m.gmail_draft_id,
-                                a.mail_protocol, m.jmap_id
+                                a.mail_protocol, m.jmap_id, m.ews_id IS NOT NULL
                          FROM messages m LEFT JOIN folders f ON f.id = m.folder_id
                          JOIN accounts a ON a.id = m.account_id
                          WHERE m.id = ?1",
@@ -8187,6 +8208,7 @@ impl Core {
                                 row.get::<_, Option<String>>(7)?,
                                 row.get::<_, MailProtocol>(8)?,
                                 row.get::<_, Option<String>>(9)?,
+                                row.get::<_, bool>(10)?,
                             ))
                         },
                     )
@@ -8194,6 +8216,10 @@ impl Core {
                     .ok_or_else(|| CoreError::NotFound("draft".into()))?;
                 if !row.4 {
                     return Err(CoreError::NotFound("draft".into()));
+                }
+                // A draft on an Exchange server stays there (#809).
+                if row.10 {
+                    return Err(exchange::mail_not_changed());
                 }
 
                 // Or its mail server took it, and only filing it is left.
@@ -15802,6 +15828,51 @@ pub(crate) fn turn_away(tx: &rusqlite::Transaction, message_id: i64) -> Result<b
     Ok(true)
 }
 
+/// Whether `kind` with `params` changes only this device, as a snooze or a
+/// label of its own does: all Flectar Mail does to an Exchange account's
+/// mail until changes reach its server (#809).
+fn changes_only_here(
+    conn: &rusqlite::Connection,
+    kind: ActionKind,
+    params: Option<&ActionParams>,
+) -> Result<bool> {
+    Ok(match kind {
+        ActionKind::Snooze | ActionKind::Unsnooze => true,
+        ActionKind::AddLabel | ActionKind::RemoveLabel => {
+            match params.and_then(|params| params.label_id) {
+                Some(label_id) => repo::labels::get(conn, label_id)?
+                    .is_none_or(|label| label.is_auto || label.owner_account_id.is_none()),
+                // Refused for want of a label anyway.
+                None => true,
+            }
+        }
+        _ => false,
+    })
+}
+
+/// Whether `kind` would change mail of an Exchange account in the
+/// conversations `thread_ids` on its server, which it doesn't take yet.
+fn exchange_refuses(
+    conn: &rusqlite::Connection,
+    thread_ids: &[i64],
+    kind: ActionKind,
+    params: Option<&ActionParams>,
+) -> Result<bool> {
+    if changes_only_here(conn, kind, params)? {
+        return Ok(false);
+    }
+    let mut stmt = conn.prepare_cached(
+        "SELECT EXISTS (SELECT 1 FROM threads t JOIN accounts a ON a.id = t.account_id
+                        WHERE t.id = ?1 AND a.mail_protocol = 'exchange')",
+    )?;
+    for thread_id in thread_ids {
+        if stmt.query_row(rusqlite::params![thread_id], |row| row.get::<_, bool>(0))? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Optimistic local mutation + enqueue, in one transaction.
 /// Returns (action_id, account_id) pairs.
 ///
@@ -15863,6 +15934,9 @@ fn apply_thread_action_keeping(
         rusqlite::params![thread_id],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
+    if mail_protocol == MailProtocol::Exchange && !changes_only_here(tx, kind, params)? {
+        return Err(exchange::mail_not_changed());
+    }
     let multi_mailbox = mail_protocol.has_multi_mailbox_messages();
 
     // Most thread actions intentionally ignore drafts. Archive and Trash are
