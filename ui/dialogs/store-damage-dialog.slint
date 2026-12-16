@@ -2,6 +2,7 @@ import { ConfirmationDialog } from "../components/confirmation-dialog.slint";
 import { AppTheme } from "../design-system.slint";
 import { StoreDamage } from "../store-damage.slint";
 import { WindowChrome } from "../window-chrome.slint";
+import { Icons } from "../look.slint";
 
 // Tells once that one of the app's databases is damaged (#869). Nothing in
 // the app repairs one, so it says what the damage leaves alone and hands
@@ -87,7 +88,7 @@ export component StoreDamageDialog inherits Rectangle {
             cancel-label: @tr("Close");
             confirm-label: root.copied ? @tr("Copied") : @tr("Copy diagnostics");
             destructive: false;
-            icon: @image-url("../icons/lucide/outline/alert.svg");
+            icon: Icons.alert;
             surface: AppTheme.surface;
             dialog-border-color: AppTheme.border;
             title-color: AppTheme.title;

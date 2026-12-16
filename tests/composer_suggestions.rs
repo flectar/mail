@@ -14,6 +14,7 @@ use std::rc::Rc;
 
 slint::slint! {
     #[edition = "1.19"]
+    #[library_path(look) = "ui/looks/flectar"]
     import { EmailComposer } from "../ui/components/email-composer.slint";
     import { ComposeContact } from "../ui/models.slint";
     export { MotionSettings } from "../ui/design-system.slint";

@@ -1,11 +1,11 @@
 // The app's controls side by side, as docs/design-system.md describes them.
-// Open it with `slint-viewer docs/design-system/gallery.slint`; set `dark`
-// to see the dark theme. It renders the real components from ui/.
+// Open it with `slint-viewer --project-root . docs/design-system/gallery.slint`;
+// set `dark` to see the dark theme. It renders the real components from ui/.
 
-import "../../resources/fonts/google-sans-flex/GoogleSansFlex-VariableFont_GRAD,ROND,opsz,slnt,wdth,wght.ttf";
 import { Palette } from "std-widgets.slint";
 import { AppTheme, LayoutMetrics } from "../../ui/design-system.slint";
 import { TypeScale } from "../../ui/typography.slint";
+import { Typeface } from "../../ui/typeface.slint";
 import { Button } from "../../ui/components/button.slint";
 import { CheckBox, IconButton, LineEdit, RadioButton, SelectionCheckBox, Switch, TextEdit } from "../../ui/components/controls.slint";
 import { DateField } from "../../ui/components/date-field.slint";
@@ -13,6 +13,7 @@ import { Select } from "../../ui/components/select.slint";
 import { TimeField } from "../../ui/components/time-field.slint";
 import { Tabs } from "../../ui/components/tabs.slint";
 import { SettingsSelectRow, SettingsSwitchRow } from "../../ui/components/settings-components.slint";
+import { Icons } from "../../ui/look.slint";
 
 component Section inherits Rectangle {
     in property <string> title;
@@ -56,7 +57,7 @@ export component Gallery inherits Window {
     // The base of every corner, as the Corners setting will choose it.
     in property <length> corner-base: 10px;
     preferred-width: 1120px;
-    default-font-family: "Google Sans Flex";
+    default-font-family: Typeface.family;
     default-font-size: 12px;
     background: AppTheme.page-bg;
     changed dark => {
@@ -87,7 +88,7 @@ export component Gallery inherits Window {
             HorizontalLayout {
                 spacing: 12px;
                 alignment: start;
-                Button { min-width: max(64px, self.content-width); text: "New email"; primary: true; has-icon: true; icon: @image-url("../../ui/icons/lucide/filled/compose.svg"); }
+                Button { min-width: max(64px, self.content-width); text: "New email"; primary: true; has-icon: true; icon: Icons.compose-filled; }
                 Button { min-width: max(64px, self.content-width); text: "Today"; }
                 Button { min-width: max(64px, self.content-width); text: "Choose…"; }
                 Button { min-width: max(64px, self.content-width); text: "Delete"; destructive: true; }
@@ -113,10 +114,10 @@ export component Gallery inherits Window {
             HorizontalLayout {
                 spacing: 12px;
                 alignment: start;
-                IconButton { icon: @image-url("../../ui/icons/lucide/outline/chevron-left.svg"); icon-color: AppTheme.secondary; hover-background: AppTheme.control-bg; tooltip-text: "Previous"; }
-                IconButton { icon: @image-url("../../ui/icons/lucide/outline/chevron-right.svg"); icon-color: AppTheme.secondary; hover-background: AppTheme.control-bg; tooltip-text: "Next"; }
-                IconButton { icon: @image-url("../../ui/icons/lucide/outline/search.svg"); icon-color: AppTheme.secondary; idle-background: AppTheme.control-bg; tooltip-text: "Search"; }
-                IconButton { icon: @image-url("../../ui/icons/lucide/filled/calendar-add.svg"); primary: true; tooltip-text: "New event"; }
+                IconButton { icon: Icons.chevron-left; icon-color: AppTheme.secondary; hover-background: AppTheme.control-bg; tooltip-text: "Previous"; }
+                IconButton { icon: Icons.chevron-right; icon-color: AppTheme.secondary; hover-background: AppTheme.control-bg; tooltip-text: "Next"; }
+                IconButton { icon: Icons.search; icon-color: AppTheme.secondary; idle-background: AppTheme.control-bg; tooltip-text: "Search"; }
+                IconButton { icon: Icons.calendar-add-filled; primary: true; tooltip-text: "New event"; }
             }
         }
 

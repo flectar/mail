@@ -27,7 +27,7 @@ command -v jq >/dev/null 2>&1 || {
   exit 1
 }
 
-slint-viewer --edition 1.19 --check "$ui"
+slint-viewer --edition 1.19 --project-root "$repo_dir" --check "$ui"
 
 # The PDF preview is an SVG fixture, not a rendered PDF. Derive its dark
 # paper, ink, rules, and accent colors. Real PDF previews retain the
@@ -146,6 +146,7 @@ render() {
   echo "Rendering $output_name.png"
   SLINT_SCALE_FACTOR=2 slint-viewer \
     --edition 1.19 \
+    --project-root "$repo_dir" \
     --style "$style" \
     --size "${width}x${height}" \
     --load-data "$data_file" \

@@ -117,7 +117,11 @@ fn main() {
         println!("cargo:rerun-if-changed={}", dependency.display());
     }
 
-    slint_build::compile_with_config("ui/app.slint", config).expect("failed to compile Slint UI");
+    // The UI reaches the look it is drawn with, a folder in ui/looks, as the
+    // `look` library (docs/design-system.md, Looks). slint-project.json names
+    // the UI's main file and that folder, for this build and for every tool.
+    slint_build::compile_with_config("slint-project.json", config)
+        .expect("failed to compile Slint UI");
 }
 
 /// The words of notifications and of the dates reminders give from every

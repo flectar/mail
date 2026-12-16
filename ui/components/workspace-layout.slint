@@ -1,5 +1,5 @@
 import { HorizontalBox } from "std-widgets.slint";
-import { AppTheme, LayoutMetrics, MotionSettings } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, MotionSettings, RailMetrics, SidebarMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { LineEdit, ToolbarIconButton } from "controls.slint";
 import { PopupMenu, PopupMenuEntry } from "popup-menu.slint";
@@ -7,17 +7,21 @@ import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { WindowChrome, WindowControlsClearance } from "../window-chrome.slint";
 import { TabSwitcherButton } from "tab-overview.slint";
 import { TabsUi } from "tabs-ui.slint";
+import { Icons, PageSurface, SidebarSurface } from "../look.slint";
 
 // All top-level workspaces are placed by this component. This prevents a view
 // from silently adding the product-rail offset or mobile navigation allowance
-// a second time.
-export component WorkspaceFrame inherits Rectangle {
+// a second time. It stands on the look's page surface, which may draw where
+// the page meets the rail and the tab strip.
+export component WorkspaceFrame inherits PageSurface {
     in property <bool> compact: false;
     in property <bool> reserve-compact-navigation: false;
     in property <length> available-width;
     in property <length> available-height;
 
-    private property <length> base-x: root.compact ? 0px : LayoutMetrics.product-rail-width;
+    // A look that shows the destinations itself gives the rail no column.
+    private property <length> base-x: root.compact ? 0px
+        : RailMetrics.in-switcher ? 0px : LayoutMetrics.product-rail-width;
     private property <float> animated-reveal-progress: 0;
     private property <float> reveal-progress: MotionSettings.enabled ? root.animated-reveal-progress : 1;
     private property <bool> reveal-pending: true;
@@ -29,6 +33,7 @@ export component WorkspaceFrame inherits Rectangle {
     background: AppTheme.page-bg;
     clip: true;
     opacity: 0.72 + root.reveal-progress * 0.28;
+    flat: root.compact;
 
     // Each conditionally-instantiated workspace gets a short entrance. This
     // provides a native view-transition feel while its data model hydrates.
@@ -76,7 +81,8 @@ export component PaneDivider inherits Rectangle {
 
 // Feature-specific sidebars share their outer geometry and divider while
 // retaining their own mailboxes, calendars, contacts, or settings controls.
-export component WorkspaceSidebarSurface inherits Rectangle {
+// The look draws the pane they stand on.
+export component WorkspaceSidebarSurface inherits SidebarSurface {
     in property <color> surface-color: AppTheme.sidebar-bg;
     in property <color> divider-color: AppTheme.border;
 
@@ -88,7 +94,8 @@ export component WorkspaceSidebarSurface inherits Rectangle {
     PaneDivider {
         x: parent.width - self.width;
         height: parent.height;
-        divider-color: root.divider-color;
+        // A panel that floats has its own edge.
+        divider-color: SidebarMetrics.floating && !root.flat ? transparent : root.divider-color;
     }
 }
 
@@ -102,6 +109,7 @@ export component CollapsibleWorkspaceSidebar inherits WorkspaceSidebarSurface {
 
     width: root.animated-width;
     clip: true;
+    foldable: true;
 
     animate animated-width { duration: 220ms; easing: spring(0); enabled: MotionSettings.movement; }
 }
@@ -418,7 +426,7 @@ export component WorkspaceSearchToolbar inherits Rectangle {
                 text <=> root.text;
                 placeholder-text: root.placeholder-text;
                 show-leading-icon: true;
-                leading-icon: @image-url("../icons/lucide/outline/search.svg");
+                leading-icon: Icons.search;
                 leading-icon-color: AppTheme.secondary;
                 trailing-content-width: LayoutMetrics.medium-control-height;
                 // Its clear button comes before the filter button.
@@ -434,8 +442,8 @@ export component WorkspaceSearchToolbar inherits Rectangle {
                 width: LayoutMetrics.medium-control-height;
                 height: LayoutMetrics.medium-control-height;
                 icon: root.filter-active
-                    ? @image-url("../icons/lucide/outline/list-filter-plus.svg")
-                    : @image-url("../icons/lucide/outline/list-filter.svg");
+                    ? Icons.list-filter-plus
+                    : Icons.list-filter;
                 icon-color: root.filter-active ? AppTheme.accent : AppTheme.secondary;
                 hover-background: AppTheme.muted-control-bg;
                 active: root.filter-active || filter-menu.is-open;
@@ -505,7 +513,7 @@ export component WorkspaceSearchToolbar inherits Rectangle {
 
         if root.show-refresh : ToolbarIconButton {
             interactive: root.refresh-enabled;
-            icon: @image-url("../icons/lucide/outline/sync.svg");
+            icon: Icons.sync;
             icon-color: AppTheme.secondary;
             hover-background: AppTheme.muted-control-bg;
             tooltip-text: root.refresh-tooltip;

@@ -5,6 +5,7 @@ import { Switch } from "controls.slint";
 import { SettingsSelectRow, SettingsSwitchRow } from "settings-components.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
+import { Icons } from "../look.slint";
 
 // A card on the page, titled like the General page's.
 component Card inherits Rectangle {
@@ -297,7 +298,7 @@ export component AgentAccessPage inherits VerticalLayout {
                     width: max(110px, self.content-width);
                     height: LayoutMetrics.small-control-height;
                     text: @tr("Copy");
-                    icon: @image-url("../icons/lucide/outline/copy.svg");
+                    icon: Icons.copy;
                     has-icon: true;
                     clicked => {
                         setup-text.select-all();
@@ -309,7 +310,7 @@ export component AgentAccessPage inherits VerticalLayout {
                     width: max(150px, self.content-width);
                     height: LayoutMetrics.small-control-height;
                     text: AgentAccess.install-label;
-                    icon: @image-url("../icons/lucide/outline/external-link.svg");
+                    icon: Icons.external-link;
                     has-icon: true;
                     clicked => { AgentAccess.install(); }
                 }
