@@ -639,6 +639,24 @@ both. The files view keeps the line about its list above the capsule and its
 button over that line, so the capsule stands on the content's color there. A
 phone's layout keeps its toolbars and the raised ground under a message.
 
+### A look's pictures
+
+The README shows each look on the system it is made for, since a look's font,
+its icons and the ground of its window may be that system's own.
+`scripts/generate-look-screenshots.sh` takes the pictures of the look a build
+has, from the app's real window and the fixture of the other screenshots
+(`src/screenshot_looks.rs`): Omarchy's and the Material-style look's on Linux,
+the Windows-style look's on Windows 11 and the Apple-style look's on macOS.
+The Look screenshots workflow runs it on a machine of each when asked to, and
+the pictures in its artifacts go in `resources/screenshots/looks`.
+
+The window is drawn offscreen, where nothing is behind it. Windows draws its
+material behind a window on the screen only, so
+`scripts/photograph-window-material.py` photographs the material by itself, in
+an empty window over a desktop picture of its own, and the Windows-style
+look's frame is laid over the photograph the way Windows lays a window's
+frame over the material.
+
 ### Keeping a face free
 
 Slint builds a face into its control, so the code it generates for a control

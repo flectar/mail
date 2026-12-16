@@ -111,6 +111,22 @@ fn offer_omarchy(
     app.global::<LookSettings>().set_omarchy_available(true);
 }
 
+/// Offer the look of an Omarchy that keeps its theme in use in `current`,
+/// for the screenshots of it, which the build in Flectar Mail's own look
+/// takes. False without a theme there.
+#[cfg(all(test, linux_desktop, look_flectar))]
+pub(crate) fn offer_omarchy_in(
+    app: &AppWindow,
+    runtime: &tokio::runtime::Handle,
+    current: &std::path::Path,
+) -> bool {
+    let Some(palette) = omarchy::read(current) else {
+        return false;
+    };
+    offer_omarchy(app, runtime, current.to_path_buf(), palette);
+    true
+}
+
 /// Show the system's theme and follow it from now on. False on a system
 /// without Omarchy.
 #[cfg(linux_desktop)]
