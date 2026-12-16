@@ -2685,6 +2685,18 @@ pub struct AddPasswordAccountArgs {
     pub connection: MailConnectionSettings,
 }
 
+/// An Exchange account that signs in through its organization's sign-in
+/// page (#809).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddExchangeOAuthArgs {
+    pub email: String,
+    pub display_name: Option<String>,
+    /// The address of its web services.
+    pub ews_url: String,
+    pub connection: MailConnectionSettings,
+}
+
 /// What an account's mail export wrote.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]

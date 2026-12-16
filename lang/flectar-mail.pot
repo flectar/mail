@@ -433,6 +433,7 @@ msgstr ""
 #: ui/ai.slint
 #: ui/components/account-mail-preferences.slint
 #: ui/components/composer-actions.slint
+#: ui/components/composer-controls.slint
 #: ui/device-sync.slint
 #: ui/dialogs/settings-dialog.slint
 #: ui/link-services.slint
@@ -442,6 +443,7 @@ msgid "Remove"
 msgstr ""
 
 #: ui/ai.slint
+#: ui/components/composer-controls.slint
 #: ui/translation.slint
 msgid "Remove {}"
 msgstr ""
@@ -2477,6 +2479,7 @@ msgid "Choose a calendar before saving."
 msgstr ""
 
 #: ui/app.slint
+#: ui/components/composer-controls.slint
 msgid "“{}” is not an email address."
 msgstr ""
 
@@ -6175,6 +6178,10 @@ msgstr ""
 msgid "Keep"
 msgstr ""
 
+#: ui/components/composer-controls.slint
+msgid "Edit address"
+msgstr ""
+
 #: ui/components/composer-fields.slint
 #: ui/dialogs/settings-dialog.slint
 #: ui/views/mail-reading-pane.slint
@@ -6253,7 +6260,9 @@ msgid "To"
 msgstr ""
 
 #: ui/components/composer-fields.slint
-msgid "name@example.com · separate with commas"
+#: ui/dialogs/settings-dialog.slint
+#: ui/shared-mailboxes.slint
+msgid "name@example.com"
 msgstr ""
 
 #: ui/components/composer-fields.slint
@@ -12496,11 +12505,6 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Uses separate IMAP and SMTP servers for mail sync and sending."
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-#: ui/shared-mailboxes.slint
-msgid "name@example.com"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
