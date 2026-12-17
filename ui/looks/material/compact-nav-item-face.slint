@@ -1,0 +1,67 @@
+import { AppTheme, LayoutMetrics, MotionSettings } from "../../design-system.slint";
+import { TypeScale } from "../../typography.slint";
+
+// What a destination looks like in the navigation at the bottom of a phone in
+// the Material look (docs/design-system.md, Looks): its icon on a mark that
+// shows while it is the open one or under the pointer, and its name below.
+// The open one's icon and name are the color of the text, on the active
+// indicator (NavigationBarTokens).
+export component CompactNavItemFace inherits Rectangle {
+    // The content.
+    in property <string> label;
+    in property <image> outline-icon;
+    in property <image> filled-icon;
+    // The colors the window gives the bar.
+    in property <color> accent-color;
+    in property <color> active-background;
+    in property <color> muted-color;
+    // The state.
+    in property <bool> active: false;
+    in property <bool> hovered;
+
+    min-width: 64px;
+    height: 64px;
+    background: transparent;
+
+    // The selected destination uses a compact indicator behind the icon.
+    // Keeping the label outside it prevents the active item from looking like
+    // an oversized card at narrow window widths.
+    Rectangle {
+        x: (parent.width - 56px) / 2;
+        y: 6px;
+        width: 56px;
+        height: 32px;
+        border-radius: LayoutMetrics.corner-base * 1.6;
+        background: root.active || root.hovered ? root.active-background : transparent;
+        animate background { duration: 140ms; easing: ease-out; }
+
+        Image {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: root.active ? 24px : 22px;
+            height: root.active ? 24px : 22px;
+            source: root.active ? root.filled-icon : root.outline-icon;
+            colorize: root.active ? AppTheme.title : root.muted-color;
+            animate colorize { duration: 140ms; easing: ease-out; }
+            animate width, height { duration: 180ms; easing: spring(0.12); enabled: MotionSettings.movement; }
+            image-fit: contain;
+            accessible-role: none;
+        }
+    }
+    // The label may use the item's full width and bottom inset as the
+    // platform font grows.
+    Text {
+        x: 0px;
+        y: 40px;
+        width: parent.width;
+        height: min(parent.height - self.y, max(18px, self.preferred-height));
+        text: root.label;
+        color: root.active ? AppTheme.title : root.muted-color;
+        font-size: TypeScale.caption;
+        font-weight: root.active ? 700 : 600;
+        animate color { duration: 140ms; easing: ease-out; }
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}

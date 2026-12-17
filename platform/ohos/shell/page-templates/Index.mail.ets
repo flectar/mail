@@ -56,7 +56,7 @@ interface FlectarBridge {
   pickOpenMany: (requestId: number, limit: number) => void;
   pickSave: (requestId: number, sourcePath: string, suggestedName: string) => void;
   scanQr: (requestId: number) => void;
-  showIme: (password: boolean) => void;
+  showIme: (password: boolean, reason: number) => void;
   imeUpdateCursor: (left: number, top: number, width: number, height: number) => void;
   hideIme: () => void;
   readClipboard: (requestId: number) => void;
@@ -118,6 +118,7 @@ struct Index {
   private imePasteAt: number = 0;
   private imePassword: boolean | undefined = undefined;
   private pendingImePassword: boolean | undefined = undefined;
+  private pendingImeReason: inputMethod.RequestKeyboardReason | undefined = undefined;
   private observedWindow: window.Window | undefined = undefined;
   // Moving the window moves the surface on the screen without a layout pass.
   private windowRectHandler = (_options: window.RectChangeOptions): void => {
@@ -249,6 +250,7 @@ struct Index {
     this.imeFocused = false;
     this.imePassword = undefined;
     this.pendingImePassword = undefined;
+    this.pendingImeReason = undefined;
     this.lastImeCursor = '';
   }
 
@@ -712,8 +714,8 @@ struct Index {
       scanQr: (requestId: number): void => {
         this.scanQr(requestId);
       },
-      showIme: (password: boolean): void => {
-        this.showIme(password);
+      showIme: (password: boolean, reason: number): void => {
+        this.showIme(password, reason as inputMethod.RequestKeyboardReason);
       },
       imeUpdateCursor: (left: number, top: number, width: number, height: number): void => {
         this.imeUpdateCursor(left, top, width, height);
@@ -1147,19 +1149,23 @@ struct Index {
   // controller refuses event subscription until it is attached, so attach
   // first and register the text callbacks once it succeeds. A password field
   // changes the keyboard type, which the controller only reads at attach
-  // time, so a type change detaches and attaches again.
-  private showIme(password: boolean): void {
+  // time, so a type change detaches and attaches again. The focus event's
+  // source (touch, mouse or none) travels with the request; the input method
+  // decides whether to raise the soft keyboard, as it does for ArkUI's own
+  // text fields.
+  private showIme(password: boolean, reason: inputMethod.RequestKeyboardReason): void {
     this.imeFocused = true;
     this.imeRequestedPassword = password;
     this.imeReattachTried = false;
     try {
       if (this.imeAttachPending) {
         this.pendingImePassword = password;
+        this.pendingImeReason = reason;
         return;
       }
       const controller = inputMethod.getController();
       if (this.imeAttached && this.imePassword === password) {
-        controller.showTextInput(inputMethod.RequestKeyboardReason.TOUCH)
+        controller.showTextInput(reason)
           .then((): void => {
             // updateCursor can be rejected with 12800016 until the client is
             // editable; replay the latest caret once the keyboard is shown.
@@ -1173,7 +1179,7 @@ struct Index {
               // left the foreground. Clear the flag and attach again so the
               // keyboard can come up on the next focus.
               this.imeAttached = false;
-              this.showIme(password);
+              this.showIme(password, reason);
             }
           });
         return;
@@ -1186,23 +1192,27 @@ struct Index {
           this.imePassword = undefined;
           this.lastImeCursor = '';
           const pending = this.pendingImePassword;
+          const pendingReason = this.pendingImeReason;
           this.pendingImePassword = undefined;
+          this.pendingImeReason = undefined;
           if (this.imeFocused) {
-            this.showIme(pending ?? password);
+            this.showIme(pending ?? password, pendingReason ?? reason);
           }
         }).catch((error: BusinessError): void => {
           this.imeAttachPending = false;
           const pending = this.pendingImePassword;
+          const pendingReason = this.pendingImeReason;
           this.pendingImePassword = undefined;
+          this.pendingImeReason = undefined;
           if (pending !== undefined) {
-            this.showIme(pending);
+            this.showIme(pending, pendingReason ?? reason);
           }
           hilog.error(0x0000, LOG_TAG, 'IME detach failed: %{public}d %{public}s',
             error.code, error.message);
         });
         return;
       }
-      this.attachIme(password, true);
+      this.attachIme(password, reason, true);
     } catch (error) {
       hilog.error(0x0000, LOG_TAG, 'IME setup failed: %{public}s',
         (error as BusinessError).message);
@@ -1210,10 +1220,12 @@ struct Index {
   }
 
   // Attach the controller for a field of this type and register the text
-  // callbacks once it succeeds. With `showKeyboard`, the touch reason asks the
-  // IME service to raise the soft keyboard even when a physical keyboard is
-  // attached (a 2in1 policy would otherwise suppress it).
-  private attachIme(password: boolean, showKeyboard: boolean): void {
+  // callbacks once it succeeds. `reason` is the focus event's input source;
+  // `showKeyboard` is true for a focus request and false for a silent reattach
+  // after the window regains focus. The input method decides whether a focus
+  // request raises the soft keyboard.
+  private attachIme(
+    password: boolean, reason: inputMethod.RequestKeyboardReason, showKeyboard: boolean): void {
     try {
       const controller = inputMethod.getController();
       const config: inputMethod.TextConfig = {
@@ -1227,9 +1239,7 @@ struct Index {
         },
       };
       this.imeAttachPending = true;
-      const attached: Promise<void> = showKeyboard
-        ? controller.attach(true, config, inputMethod.RequestKeyboardReason.TOUCH)
-        : controller.attach(false, config);
+      const attached: Promise<void> = controller.attach(showKeyboard, config, reason);
       attached.then((): void => {
         this.imeAttached = true;
         this.imeAttachPending = false;
@@ -1266,7 +1276,9 @@ struct Index {
         });
         hilog.info(0x0000, LOG_TAG, 'IME attached');
         const pending = this.pendingImePassword;
+        const pendingReason = this.pendingImeReason;
         this.pendingImePassword = undefined;
+        this.pendingImeReason = undefined;
         if (!this.imeFocused) {
           // The field lost focus while the attach was pending, when hideIme
           // had nothing to hide yet. An attached client takes input, so hide
@@ -1274,11 +1286,12 @@ struct Index {
           this.hideIme();
           return;
         }
-        // A request that came in meanwhile is served now: a new type needs a
-        // new attach, and a tap during a reattach without the keyboard
-        // still raises it.
-        if (pending !== undefined && (pending !== password || !showKeyboard)) {
-          this.showIme(pending);
+        // A request that came in meanwhile is served now: a new type or a new
+        // focus source needs another request, so the input method sees it, and
+        // so does any request during a reattach that asked for no keyboard.
+        if (pending !== undefined &&
+          (pending !== password || pendingReason !== reason || !showKeyboard)) {
+          this.showIme(pending, pendingReason ?? reason);
         }
       }).catch((error: BusinessError): void => {
         // A failed attach leaves the controller without its text listener,
@@ -1286,9 +1299,12 @@ struct Index {
         this.imeAttached = false;
         this.imeAttachPending = false;
         const pending = this.pendingImePassword;
+        const pendingReason = this.pendingImeReason;
         this.pendingImePassword = undefined;
-        if (pending !== undefined && (pending !== password || !showKeyboard)) {
-          this.showIme(pending);
+        this.pendingImeReason = undefined;
+        if (pending !== undefined &&
+          (pending !== password || pendingReason !== reason || !showKeyboard)) {
+          this.showIme(pending, pendingReason ?? reason);
         }
         hilog.error(0x0000, LOG_TAG, 'IME attach failed: %{public}d %{public}s',
           error.code, error.message);
@@ -1309,7 +1325,8 @@ struct Index {
     if (!this.imeFocused || this.imeAttachPending) {
       return;
     }
-    this.attachIme(this.imeRequestedPassword, false);
+    this.attachIme(
+      this.imeRequestedPassword, inputMethod.RequestKeyboardReason.NONE, false);
   }
 
   // Slint reports the caret rectangle while the field is focused. The system
@@ -1405,6 +1422,7 @@ struct Index {
     this.imeFocused = false;
     // A request still waiting on an attach is for a field that has left.
     this.pendingImePassword = undefined;
+    this.pendingImeReason = undefined;
     if (!this.imeAttached) {
       return;
     }

@@ -5,6 +5,7 @@ import { Button } from "button.slint";
 import { LineEdit, TextEdit } from "controls.slint";
 import { SettingsPickerRow, SettingsSelectRow, SettingsSwitchRow } from "settings-components.slint";
 import { SearchChoice } from "search-picker.slint";
+import { Icons } from "../look.slint";
 
 export struct SignatureChoice { id: string, name: string, text: string }
 export struct SenderIdentityChoice { email: string, label: string }
@@ -308,7 +309,7 @@ export component AccountMailSection inherits VerticalLayout {
                     placeholder-text: @tr("Search sender addresses");
                     input-label: @tr("Search sender addresses");
                     show-leading-icon: true;
-                    leading-icon: @image-url("../icons/lucide/outline/search.svg");
+                    leading-icon: Icons.search;
                     leading-icon-color: AppTheme.muted;
                     edited(value) => { AccountMailPreferences.sender-identity-search(value); }
                 }

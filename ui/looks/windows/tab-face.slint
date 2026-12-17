@@ -1,0 +1,78 @@
+import { AppTheme, LayoutMetrics } from "../../design-system.slint";
+import { TypeScale } from "../../typography.slint";
+
+// What one tab of a Tabs looks like in the Windows look
+// (docs/design-system.md, Looks): WinUI's SelectorBar item, its label with
+// the accent's pill under it while it's the chosen tab. Stacked tabs are a
+// NavigationView's rows, with the pill at their start.
+export component TabFace inherits Rectangle {
+    // The content.
+    in property <string> text;
+    // The room the tab leaves each side of the label.
+    in property <length> padding-x;
+    // The state.
+    in property <bool> current;
+    in property <bool> stacked;
+    // The row switches a view. This look draws such a row as any other.
+    in property <bool> view-switch;
+    in property <bool> hovered;
+    in property <bool> pressed;
+    in property <bool> focus-visible;
+
+    // The size of the whole label.
+    out property <length> content-width: label.preferred-width;
+    out property <length> content-height: label.preferred-height;
+
+    border-radius: LayoutMetrics.corner-radius;
+    // A row's fills: stronger on the chosen one and under the pointer,
+    // lighter where both are true and while pressed.
+    background: !root.stacked ? transparent
+        : root.current ? (root.hovered && !root.pressed ? AppTheme.fill-subtle : AppTheme.fill-hover)
+        : root.pressed ? AppTheme.fill-subtle : root.hovered ? AppTheme.fill-hover : transparent;
+    animate background { duration: 83ms; }
+
+    label := Text {
+        x: root.padding-x;
+        width: parent.width - 2 * root.padding-x;
+        text: root.text;
+        // SelectorBarItemForeground: fainter under the pointer, and fainter
+        // still while another tab than the chosen one is pressed. A row's
+        // label only changes while it's pressed.
+        color: root.stacked ? (root.pressed ? AppTheme.secondary : AppTheme.heading)
+            : root.pressed && !root.current ? AppTheme.faint
+            : root.pressed || root.hovered ? AppTheme.secondary : AppTheme.heading;
+        font-size: TypeScale.body;
+        font-weight: 400;
+        horizontal-alignment: root.stacked ? left : center;
+        vertical-alignment: center;
+        wrap: root.stacked ? word-wrap : no-wrap;
+        accessible-role: none;
+        animate color { duration: 83ms; }
+    }
+
+    Rectangle {
+        x: root.stacked ? 0px : (parent.width - self.width) / 2;
+        y: root.stacked ? (parent.height - self.height) / 2 : parent.height - self.height;
+        width: root.stacked ? 3px : 16px;
+        height: root.stacked ? 16px : 3px;
+        border-radius: min(self.width, self.height) / 2;
+        background: root.current ? AppTheme.accent : transparent;
+        accessible-role: none;
+    }
+}
+
+// What the track of a Tabs looks like in the Windows look: nothing. A
+// SelectorBar's items stand on the page itself, as wide as their labels and
+// 12 px each side. Tabs is this track with its tabs put in.
+export component TabTrackFace inherits Rectangle {
+    // The row switches a view. This look draws such a row as any other.
+    in property <bool> view-switch;
+    // The room the track leaves around its tabs, the room each tab leaves
+    // each side of its label, and the weight of the labels, for whoever
+    // measures them.
+    out property <length> inset: 0px;
+    out property <length> padding-x: 12px;
+    out property <int> label-weight: 400;
+
+    @children
+}

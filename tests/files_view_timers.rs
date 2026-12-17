@@ -17,6 +17,7 @@ use std::{
 
 slint::slint! {
     #[edition = "1.19"]
+    #[library_path(look) = "ui/looks/flectar"]
     export { MotionSettings } from "../ui/design-system.slint";
     import { FilesView, FilesUi } from "../ui/views/files-view.slint";
     export { FilesUi }

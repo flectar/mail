@@ -1,0 +1,15 @@
+diff --git a/crates/jmap-client/src/core/session.rs b/crates/jmap-client/src/core/session.rs
+index 7a43d5222..b278f8dff 100644
+--- a/crates/jmap-client/src/core/session.rs
++++ b/crates/jmap-client/src/core/session.rs
+@@ -128,7 +128,10 @@ pub struct SieveCapabilities {
+     ext_lists: Option<Vec<String>>,
+ }
+ 
++/// A capability with no fields. One that has fields this crate doesn't
++/// model comes through as `Capabilities::Other`, with them.
+ #[derive(Debug, Clone, Serialize, Deserialize)]
++#[serde(deny_unknown_fields)]
+ pub struct EmptyCapabilities {}
+ 
+ impl Session {

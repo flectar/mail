@@ -7,10 +7,11 @@ import { ActivitySpinner } from "activity-spinner.slint";
 import { Avatar } from "avatar.slint";
 import { IconButton, LineEdit } from "controls.slint";
 import { WorkspaceMiniHeading } from "workspace-layout.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, SidebarMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { PopupMenu } from "popup-menu.slint";
-import { Badge } from "badge.slint";
+import { SidebarCount } from "../look-parts.slint";
+import { Icons } from "../look.slint";
 
 component SidebarIcon {
     in property <image> icon;
@@ -193,6 +194,9 @@ export component SidebarItem inherits SidebarRowSurface {
     // The built-in mailbox the row is, whose menu chooses when the sidebar
     // shows it (#665). Other rows have none.
     in property <SidebarViewChoice> view;
+    // The server turned down the folder's sync, and no sync of it went
+    // through since (#979). Opening the folder tells what it said.
+    in property <bool> refused: false;
     in property <color> sidebar-background;
     in property <color> selection-background;
     in property <color> accent-color;
@@ -228,17 +232,25 @@ export component SidebarItem inherits SidebarRowSurface {
         y: 0px;
         height: root.row-height;
         icon: root.icon;
-        color: root.icon-color;
+        // In a look with plain icons, an icon takes its label's color, or the
+        // accent in every row.
+        color: SidebarMetrics.icons-in-accent ? root.accent-color
+            : SidebarMetrics.plain-icons ? (root.selected ? root.accent-color : root.body-color) : root.icon-color;
     }
 
+    // Before the icon, or in the middle of the room at the row's end.
     if root.has-children: Image {
-        x: root.left-padding - 18px;
+        x: SidebarMetrics.chevron-at-end
+            ? parent.width - SidebarMetrics.label-end - (SidebarMetrics.chevron-room + self.width) / 2
+            : root.left-padding - 18px;
         y: (root.row-height - self.height) / 2;
         width: 12px;
         height: 12px;
-        source: root.expanded
-            ? @image-url("../icons/lucide/outline/chevron-down.svg")
-            : @image-url("../icons/lucide/outline/chevron-right.svg");
+        source: SidebarMetrics.chevron-at-end
+            ? (root.expanded ? Icons.chevron-up : Icons.chevron-down)
+            : root.expanded
+            ? Icons.chevron-down
+            : Icons.chevron-right;
         colorize: root.muted-color;
         image-fit: contain;
         accessible-role: none;
@@ -247,25 +259,45 @@ export component SidebarItem inherits SidebarRowSurface {
     Text {
         x: root.left-padding + SidebarStyle.label-offset;
         y: 0px;
-        width: max(0px, parent.width - self.x - (root.count == "" ? 6px : count-badge.width + 12px));
+        width: max(0px, parent.width - self.x
+            - (root.count == "" ? SidebarMetrics.label-end : count-badge.width + SidebarMetrics.count-room)
+            - (SidebarMetrics.chevron-at-end && root.has-children ? SidebarMetrics.chevron-room : 0px)
+            - (root.refused ? 22px : 0px));
         height: root.row-height;
         text: root.label;
         color: root.body-color;
         font-size: SidebarStyle.label-size;
-        font-weight: root.selected ? SidebarStyle.selected-weight : SidebarStyle.normal-weight;
+        font-weight: root.selected ? SidebarMetrics.selected-label-weight : SidebarStyle.normal-weight;
         font-family: root.label-has-emoji ? "Noto Emoji" : "";
         vertical-alignment: center;
         overflow: elide;
     }
 
-    // The unread count, in the accent on the selected row.
-    count-badge := Badge {
-        x: parent.width - self.width - 6px;
+    // The unread count, as the look draws it: a Badge, in the accent on the
+    // selected row, in the default look.
+    count-badge := SidebarCount {
+        x: parent.width - self.width - SidebarMetrics.count-end
+            - (SidebarMetrics.chevron-at-end && root.has-children ? SidebarMetrics.chevron-room : 0px);
         y: (root.row-height - self.height) / 2;
         width: min(52px, self.preferred-width);
         visible: root.count != "";
         text: root.count;
         tone: root.selected ? "accent" : "neutral";
+    }
+
+    // Before the count, or where the label ends in a row without one.
+    if root.refused : Image {
+        x: (root.count == ""
+            ? parent.width - SidebarMetrics.label-end
+                - (SidebarMetrics.chevron-at-end && root.has-children ? SidebarMetrics.chevron-room : 0px)
+            : count-badge.x - 6px) - self.width;
+        y: (root.row-height - self.height) / 2;
+        width: 16px;
+        height: 16px;
+        source: Icons.alert-circle;
+        colorize: AppTheme.destructive;
+        image-fit: contain;
+        accessible-role: none;
     }
 
     // Folder and label actions. Rows without any keep the area disabled.
@@ -373,7 +405,7 @@ export component SidebarItem inherits SidebarRowSurface {
             menu-enabled: root.row-menu-enabled;
             accessible-role: button;
             accessible-label: root.accessible-name;
-            accessible-description: root.row-description;
+            accessible-description: root.refused ? @tr("Couldn't check this folder") : root.row-description;
             accessible-checked: root.selected;
             accessible-expandable: root.disclosure;
             accessible-expanded: root.disclosure-open;
@@ -386,9 +418,9 @@ export component SidebarItem inherits SidebarRowSurface {
 
     if root.has-children: TouchArea {
         enabled: root.interactive;
-        x: max(0px, root.left-padding - 22px);
+        x: SidebarMetrics.chevron-at-end ? parent.width - self.width : max(0px, root.left-padding - 22px);
         y: 0px;
-        width: 22px;
+        width: SidebarMetrics.chevron-at-end ? SidebarMetrics.chevron-room + SidebarMetrics.count-end : 22px;
         height: root.row-height;
         accessible-role: button;
         accessible-label: root.label-tree-node
@@ -467,8 +499,9 @@ export component SidebarSectionHeader inherits SidebarRowSurface {
     private property <bool> marked: root.status.marked && root.status.problem != AccountProblem.none;
     private property <length> status-width: !(root.status.checking || root.marked) ? 0px
         : root.touch-mode ? LayoutMetrics.touch-target : 24px;
-    private property <length> status-x: (root.count == "" ? root.width - 4px : count-badge.x - 2px) - root.status-width;
-    private property <length> trailing: (root.count == "" ? 8px : count-badge.width + 12px) + root.status-width;
+    private property <length> status-x: (root.count == "" ? root.width - 4px - SidebarMetrics.chevron-room : count-badge.x - 2px) - root.status-width;
+    private property <length> trailing: (root.count == "" ? 8px + SidebarMetrics.chevron-room
+        : count-badge.width + SidebarMetrics.count-room + SidebarMetrics.chevron-room) + root.status-width;
     private property <string> problem-title: AccountStatusText.problem(root.status.problem);
     private property <bool> status-from-keyboard: false;
     private property <string> last-checked: AccountStatusText.last-checked(root.status.checked_day, root.status.checked_at);
@@ -487,13 +520,17 @@ export component SidebarSectionHeader inherits SidebarRowSurface {
     hovered: header-hit.has-hover || header-drop.opening;
 
     Image {
-        x: root.left-padding;
+        x: SidebarMetrics.chevron-at-end
+            ? parent.width - SidebarMetrics.label-end - (SidebarMetrics.chevron-room + self.width) / 2
+            : root.left-padding;
         y: (parent.height - self.height) / 2;
         width: 12px;
         height: 12px;
-        source: root.open
-            ? @image-url("../icons/lucide/outline/chevron-down.svg")
-            : @image-url("../icons/lucide/outline/chevron-right.svg");
+        source: SidebarMetrics.chevron-at-end
+            ? (root.open ? Icons.chevron-up : Icons.chevron-down)
+            : root.open
+            ? Icons.chevron-down
+            : Icons.chevron-right;
         colorize: root.muted-color;
         image-fit: contain;
         accessible-role: none;
@@ -516,7 +553,8 @@ export component SidebarSectionHeader inherits SidebarRowSurface {
         y: (parent.height - self.height) / 2;
         height: 22px;
         icon: root.icon;
-        color: root.icon-color;
+        color: SidebarMetrics.icons-in-accent ? AppTheme.accent
+            : SidebarMetrics.plain-icons ? root.body-color : root.icon-color;
     }
 
     header-label := Text {
@@ -546,8 +584,8 @@ export component SidebarSectionHeader inherits SidebarRowSurface {
     }
 
 
-    count-badge := Badge {
-        x: parent.width - self.width - 6px;
+    count-badge := SidebarCount {
+        x: parent.width - self.width - SidebarMetrics.count-end - SidebarMetrics.chevron-room;
         y: (parent.height - self.height) / 2;
         width: min(52px, self.preferred-width);
         visible: root.count != "";
@@ -623,8 +661,8 @@ export component SidebarSectionHeader inherits SidebarRowSurface {
         width: root.status-width;
         height: min(root.status-width, parent.height);
         icon: root.waiting
-            ? @image-url("../icons/lucide/outline/history.svg")
-            : @image-url("../icons/lucide/outline/alert-circle.svg");
+            ? Icons.history
+            : Icons.alert-circle;
         icon-size: 16px;
         icon-color: root.waiting ? root.muted-color : AppTheme.destructive;
         hover-background: AppTheme.muted-control-bg;
@@ -689,37 +727,37 @@ export component SidebarSectionHeader inherits SidebarRowSurface {
     }
 }
 
-// A group's label over its rows, in small capitals. A group after
-// another one keeps `SidebarStyle.group-gap` above its label. An action, such
-// as adding an account, sits at its end.
+// A group's label over its rows, in small capitals or as the look writes it
+// (`SidebarMetrics`). A group after another one keeps `SidebarStyle.group-gap`
+// above its label. An action, such as adding an account, sits at its end.
 export component SidebarGroupLabel inherits Rectangle {
     in property <string> label;
     in property <color> label-color: AppTheme.secondary;
     in property <bool> first: false;
     in property <bool> has-action: false;
-    in property <image> action-icon: @image-url("../icons/lucide/outline/plus.svg");
+    in property <image> action-icon: Icons.plus;
     in property <string> action-tooltip;
     callback action();
 
     height: (root.first ? 0px : SidebarStyle.group-gap) + SidebarStyle.group-label-height;
 
     Text {
-        x: 0px;
+        x: SidebarMetrics.group-label-inset;
         y: parent.height - SidebarStyle.group-label-height;
-        width: parent.width - (root.has-action ? 28px : 0px);
+        width: parent.width - SidebarMetrics.group-label-inset - (root.has-action ? 28px + SidebarMetrics.group-action-end : 0px);
         height: SidebarStyle.group-label-height - SidebarStyle.group-label-below;
         text: root.label;
         color: root.label-color;
-        font-size: TypeScale.overline;
+        font-size: SidebarMetrics.group-label-size;
         font-weight: 600;
-        letter-spacing: 0.6px;
+        letter-spacing: SidebarMetrics.group-label-tracking;
         vertical-alignment: center;
         overflow: elide;
         accessible-role: none;
     }
 
     if root.has-action : IconButton {
-        x: parent.width - self.width;
+        x: parent.width - self.width - SidebarMetrics.group-action-end;
         y: parent.height - SidebarStyle.group-label-height + (SidebarStyle.group-label-height - SidebarStyle.group-label-below - self.height) / 2;
         width: 24px;
         height: 24px;
@@ -741,7 +779,7 @@ export component SidebarSearch inherits Rectangle {
     in property <color> hover-background: AppTheme.muted-control-bg;
     callback edited(string);
 
-    height: LayoutMetrics.small-control-height;
+    height: SidebarMetrics.search-height;
 
     LineEdit {
         width: parent.width;
@@ -752,7 +790,7 @@ export component SidebarSearch inherits Rectangle {
         placeholder-text: root.placeholder;
         input-label: root.placeholder;
         show-leading-icon: true;
-        leading-icon: @image-url("../icons/lucide/outline/search.svg");
+        leading-icon: Icons.search;
         leading-icon-color: root.muted-color;
         clearable: true;
         clear-label: root.clear-tooltip;
@@ -841,7 +879,7 @@ export component SidebarColorToggle inherits Rectangle {
             y: (parent.height - self.height) / 2;
             width: 12px;
             height: 12px;
-            source: @image-url("../icons/lucide/outline/check.svg");
+            source: Icons.check;
             colorize: white;
             image-fit: contain;
             accessible-role: none;
@@ -876,7 +914,7 @@ export component DrawerSettingsItem inherits VerticalLayout {
 
     SidebarItem {
         label: @tr("Settings");
-        icon: @image-url("../icons/lucide/filled/gear.svg");
+        icon: SidebarMetrics.plain-icons ? Icons.gear : Icons.gear-filled;
         row-height: LayoutMetrics.touch-target;
         sidebar-background: root.background-color;
         selection-background: root.selection-background;

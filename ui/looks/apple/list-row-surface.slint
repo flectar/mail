@@ -1,0 +1,24 @@
+import { AppTheme } from "../../design-system.slint";
+
+// What a row of a list stands on in the Apple-style look
+// (docs/design-system.md, Looks): the hairline in separatorColor that parts
+// it from the next row, from where the row's text starts, as a Mac's lists
+// are ruled. Whoever uses it puts the row in.
+export component ListRowSurface inherits Rectangle {
+    // A line may part this row from the next one, and where the row's text
+    // starts.
+    in property <bool> parted;
+    in property <length> line-start;
+
+    @children
+
+    // Over the row, which fills its whole room.
+    Rectangle {
+        visible: root.parted;
+        x: root.line-start;
+        y: parent.height - self.height;
+        width: max(0px, parent.width - self.x - 12px);
+        height: 1px;
+        background: AppTheme.border;
+    }
+}
