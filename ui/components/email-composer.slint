@@ -298,6 +298,9 @@ export component EmailComposer inherits Rectangle {
     }
 
     private property <bool> contact-menu-open: false;
+    // Whether the suggestions under To are on screen.
+    private property <bool> contact-menu-shown: !root.signature-mode && root.contact-menu-open
+        && root.contact-suggestions.length > 0;
     private property <int> contact-highlighted: 0;
     private property <bool> contact-suggestions-dismissed: false;
     private property <int> contact-accept-revision: 0;
@@ -370,6 +373,19 @@ export component EmailComposer inherits Rectangle {
     }
 
     back-requested => { root.request-close(); }
+
+    // The app's Back while the composer fills a phone or a narrowed window,
+    // from Android's back, a mouse's back button or the window's close
+    // button. The suggestions under To close first, as Escape closes them,
+    // and then Back asks about the message as closing it does.
+    public function step-back() {
+        if root.contact-menu-shown {
+            root.contact-suggestions-dismissed = true;
+            root.contact-menu-open = false;
+        } else {
+            root.request-close();
+        }
+    }
 
     function reveal-editor-caret() {
         if (root.editor-caret-y * 1px + body-scroll.content-y < 8px) {
@@ -1461,7 +1477,7 @@ export component EmailComposer inherits Rectangle {
     // Drawn as an inline overlay instead of a PopupWindow so showing or
     // updating contact suggestions never steals focus from the To field or
     // dismisses the virtual keyboard on Android.
-    if !root.signature-mode && root.contact-menu-open && root.contact-suggestions.length > 0 : ComposerContactMenu {
+    if root.contact-menu-shown : ComposerContactMenu {
         x: 44px;
         y: root.contact-menu-y;
         width: min(430px, parent.width - 56px);
