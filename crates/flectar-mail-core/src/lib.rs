@@ -14644,6 +14644,20 @@ impl Core {
         self.db.read(|conn| repo::notifications::shown(conn)).await
     }
 
+    /// Whether the notification `account_id` showed for `message_id` is
+    /// still about that message (see
+    /// [`repo::notifications::names_its_message`]). What a notification asks
+    /// for is done only where this holds.
+    pub async fn notification_names_its_message(
+        &self,
+        account_id: i64,
+        message_id: i64,
+    ) -> Result<bool> {
+        self.db
+            .read(move |conn| repo::notifications::names_its_message(conn, account_id, message_id))
+            .await
+    }
+
     /// Record that the host took back the notifications of `withdrawal`.
     pub async fn notifications_withdrawn(&self, withdrawal: &Withdrawal) -> Result<usize> {
         let ids = withdrawal.ids.clone();

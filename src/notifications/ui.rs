@@ -383,10 +383,49 @@ fn respond(app: &AppWindow, response: Response) {
         });
         return;
     }
-    match route.event {
-        Some(event) => show_event(app, event),
-        None => reveal(app, &state, route),
+    match (route.event, route.message_id) {
+        (Some(event), _) => show_event(app, event),
+        (None, Some(message_id)) => reveal_named(app, &state, route, message_id),
+        (None, None) => reveal(app, &state, route),
     }
+}
+
+/// Show the conversation of the message a notification names. It names it
+/// by the number of its row, which is another message's once that row is
+/// gone: where the notification is no longer about the message of that
+/// number, only the account's Inbox is shown.
+fn reveal_named(app: &AppWindow, state: &Rc<RefCell<InboxState>>, route: Route, message_id: i64) {
+    let (Some(source), Some(runtime)) = (
+        state.borrow().core.clone(),
+        WINDOW.with(|window| Some(window.borrow().as_ref()?.runtime.clone())),
+    ) else {
+        return;
+    };
+    let app = app.as_weak();
+    runtime.spawn(async move {
+        let named = source
+            .notification_names_its_message(route.account_id, message_id)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "notifications: the message could not be looked up");
+                false
+            });
+        let _ = app.upgrade_in_event_loop(move |app| {
+            let Some(state) = WINDOW.with(|window| window.borrow().as_ref()?.state.upgrade())
+            else {
+                return;
+            };
+            let route = match named {
+                true => route,
+                false => Route {
+                    thread_id: None,
+                    message_id: None,
+                    ..route
+                },
+            };
+            reveal(&app, &state, route);
+        });
+    });
 }
 
 /// Open the calendar on a reminder's occurrence, with its details, as an
