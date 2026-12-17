@@ -630,7 +630,7 @@ unsafe extern "C" fn check_work_complete(
     let mut value: napi_value = core::ptr::null_mut();
     let rc = unsafe { ffi::napi_get_boolean(env, work.every, &mut value) };
     if rc != ffi::NAPI_OK {
-        value = undefined(env);
+        value = unsafe { undefined(env) };
     }
     unsafe {
         ffi::napi_resolve_deferred(env, work.deferred, value);
