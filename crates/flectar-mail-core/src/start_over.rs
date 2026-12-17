@@ -382,6 +382,8 @@ pub fn mail(paths: &Paths, recovered_folder: &str, progress: &Progress) -> Resul
         kept: MailKept::default(),
         waited_kept: 0,
         unread_files: Vec::new(),
+        earlier: Earlier::default(),
+        filed: HashSet::new(),
     };
     Ok(match start_over(&paths.db_file(), &mut plan, progress)? {
         StartOver::Done(taken) => {
@@ -404,6 +406,10 @@ struct MailPlan<'a> {
     /// by the account whose folder it is in and its name there
     /// ([`Aftermath::unread_files`]).
     unread_files: Vec<(i64, String)>,
+    /// What an earlier start over left to do that no launch has done.
+    earlier: Earlier,
+    /// The files whose messages are filed again, named as those are.
+    filed: HashSet<(i64, String)>,
 }
 
 impl Plan for MailPlan<'_> {
@@ -439,6 +445,7 @@ impl Plan for MailPlan<'_> {
                 |row| row.get(0),
             )?;
         let tx = conn.transaction()?;
+        self.earlier = Earlier::read(&tx, taken)?;
         self.kept.settings_reset = settings_that_load(&tx, taken)?;
         let refused = accounts_that_load(&tx)?;
         let every_account_read = refused.is_empty()
@@ -454,9 +461,20 @@ impl Plan for MailPlan<'_> {
         })?;
         let removing = accounts_being_removed(&tx)?;
         let lost = lost_accounts(&tx, self.paths, taken, &refused, &removing)?;
-        forget_accounts(&tx, &lost)?;
-        if !every_account_read {
-            room_for_accounts_not_seen(&tx, &lost, &removing)?;
+        // The accounts whose sign-ins and folders the launch after removes:
+        // those, and the ones an earlier start over lost that no launch has
+        // seen to. Where nothing says what that one left, every number that
+        // something still names an account by may be such an account's.
+        let mut gone = lost.clone();
+        gone.extend(&self.earlier.left.lost_accounts);
+        if self.earlier.unknown {
+            gone.extend(still_named(&tx, self.paths, taken, &refused)?);
+        }
+        let gone = without_an_account(&tx, gone, &removing)?;
+        let accounts_not_seen = !every_account_read || self.earlier.unknown;
+        forget_accounts(&tx, &gone)?;
+        if accounts_not_seen {
+            room_for_accounts_not_seen(&tx, &gone, &removing)?;
         }
         as_never_read(&tx)?;
         // While every folder and label there is one that came through: a
@@ -486,15 +504,23 @@ impl Plan for MailPlan<'_> {
         pop3_ledger(&tx, taken)?;
         shown_before(&tx)?;
         cancels_asked(&tx, &waiting, &removing, now)?;
+        // The files that did not read then and still wait for the names
+        // they are kept under, unless they read now.
+        let mut unread_files = std::mem::take(&mut self.unread_files);
+        for file in &self.earlier.left.unread_files {
+            if !self.filed.contains(file) && !unread_files.contains(file) {
+                unread_files.push(file.clone());
+            }
+        }
         Aftermath {
             mail_files: true,
-            unread_files: std::mem::take(&mut self.unread_files),
+            unread_files,
             attachment_files: true,
-            lost_accounts: lost.iter().copied().collect(),
+            lost_accounts: gone.iter().copied().collect(),
             mail_links: true,
             device_events: true,
-            calendar_accounts: !every_account_read,
-            files_accounts: !every_account_read,
+            calendar_accounts: accounts_not_seen || self.earlier.left.calendar_accounts,
+            files_accounts: accounts_not_seen || self.earlier.left.files_accounts,
         }
         .leave(&tx)?;
         // Those whose mail is read again: the launch after takes away an
@@ -654,6 +680,18 @@ fn lost_accounts(
     if all_read && refused.is_empty() {
         return Ok(BTreeSet::new());
     }
+    without_an_account(conn, still_named(conn, paths, taken, refused)?, removing)
+}
+
+/// Every number something still names an account by: the rows that did not
+/// load (`refused`), what the store's other rows and what was read aside
+/// say, and the folders beside the store.
+fn still_named(
+    conn: &Connection,
+    paths: &Paths,
+    taken: &Taken,
+    refused: &BTreeSet<i64>,
+) -> Result<BTreeSet<i64>> {
     let mut named = refused.clone();
     if let Some(missing) = taken.missing.get("accounts") {
         named.extend(missing);
@@ -672,6 +710,16 @@ fn lost_accounts(
             named.extend(numbered(root)?);
         }
     }
+    Ok(named)
+}
+
+/// Those of `named` that can be an account's number, that no account has,
+/// and that are not the number of an account that is being removed.
+fn without_an_account(
+    conn: &Connection,
+    named: BTreeSet<i64>,
+    removing: &BTreeSet<i64>,
+) -> Result<BTreeSet<i64>> {
     let there: BTreeSet<i64> = conn
         .prepare("SELECT id FROM accounts")?
         .query_map([], |row| row.get(0))?
@@ -1376,10 +1424,13 @@ impl MailPlan<'_> {
                 // The message as it went out. Its account's server has its
                 // sent mail, unless the account keeps that here, the send
                 // or the filing there was still to be done, or nothing says
-                // that it was not, or what kind of account it was.
+                // that it was not, or what kind of account it was. Nothing
+                // says so either where an earlier start over may have found
+                // that for it, and what that one left does not read.
                 None if keeps_here
                     || waits.is_some()
                     || waiting.unknown
+                    || self.earlier.unknown
                     || (!owner_there && !pop3_known) => {}
                 None => continue,
             }
@@ -1527,6 +1578,9 @@ impl MailPlan<'_> {
                     continue;
                 }
             };
+            if let Some(name) = kept.file.file_name().and_then(|name| name.to_str()) {
+                self.filed.insert((kept.folder_account, name.to_owned()));
+            }
             let path = match kept.in_place {
                 true => kept.file.clone(),
                 false => {
@@ -1842,6 +1896,42 @@ pub(crate) struct Aftermath {
     /// The same for the files store.
     #[serde(default)]
     pub files_accounts: bool,
+}
+
+/// What an earlier start over left for a launch to do and no launch has
+/// done ([`Aftermath`]), as the store that starts over now says it. It is
+/// still to do after this start over: what it names is outside the store.
+#[derive(Default)]
+struct Earlier {
+    left: Aftermath,
+    /// Nothing says what one left, or whether one did: the settings did not
+    /// all read, or what they say of it does not.
+    unknown: bool,
+}
+
+impl Earlier {
+    fn read(conn: &Connection, taken: &Taken) -> Result<Self> {
+        let said = conn
+            .query_row(
+                "SELECT value FROM app_settings WHERE key = ?1",
+                [Aftermath::KEY],
+                |row| row.get::<_, Value>(0),
+            )
+            .optional()?;
+        let left = match said {
+            None => Some(Aftermath::default()),
+            Some(Value::Text(said)) => serde_json::from_str(&said).ok(),
+            Some(_) => None,
+        };
+        let settings_read = taken
+            .tables
+            .get("app_settings")
+            .is_some_and(|took| took.is_whole());
+        Ok(Self {
+            unknown: left.is_none() || !settings_read,
+            left: left.unwrap_or_default(),
+        })
+    }
 }
 
 impl Aftermath {
@@ -3559,6 +3649,120 @@ mod tests {
         )
         .unwrap();
         assert_eq!(MailKept::left(&conn).unwrap(), Some(MailKept::default()));
+    }
+
+    /// A store that an earlier start over made starts over before a launch
+    /// has done what that one left, and before the user was told what it
+    /// kept: all of that is still to do, and to tell.
+    #[test]
+    fn what_an_earlier_start_over_left_is_still_to_do_after_the_next() {
+        let profile = profile();
+        let (first, conn) = started_over(&profile);
+        // It lost an account, whose sign-ins and folders are still there,
+        // and a message it could not read still has the name its row gave
+        // it. Nothing says that message waited to be sent this time.
+        let waits = profile.paths.mail_dir(1).join("31.outgoing.eml");
+        std::fs::write(&waits, b"").unwrap();
+        Aftermath {
+            lost_accounts: vec![7],
+            unread_files: vec![(1, "31.outgoing.eml".to_owned())],
+            calendar_accounts: true,
+            ..Aftermath::left(&conn).unwrap().unwrap()
+        }
+        .leave(&conn)
+        .unwrap();
+        repo::accounts::numbers_taken_up_to(&conn, 7).unwrap();
+        MailKept {
+            accounts_lost: 1,
+            recovered: 1,
+            unsent: 1,
+            unsent_gone: 2,
+            scheduled: 1,
+            unreadable: 1,
+            rules_off: 1,
+            agents_off: true,
+            ..first
+        }
+        .leave(&conn)
+        .unwrap();
+        drop(conn);
+
+        let (kept, conn) = started_over(&profile);
+        let left = Aftermath::left(&conn).unwrap().unwrap();
+        assert_eq!(left.lost_accounts, [7]);
+        assert_eq!(left.unread_files, [(1, "31.outgoing.eml".to_owned())]);
+        assert!(left.calendar_accounts && !left.files_accounts);
+        assert!(waits.exists());
+        // No account takes the number meanwhile.
+        assert_eq!(
+            count(
+                &conn,
+                "SELECT CAST(value AS INTEGER) FROM app_settings
+                 WHERE key = 'accounts.numbers_taken'"
+            ),
+            7
+        );
+        // This one lost no account, turned nothing off and read every file
+        // it looked at. What the first could not keep is told with it.
+        assert_eq!((kept.accounts, kept.messages), (2, 4));
+        assert_eq!(
+            (
+                kept.accounts_lost,
+                kept.unsent,
+                kept.unsent_gone,
+                kept.scheduled,
+                kept.unreadable,
+                kept.rules_off,
+            ),
+            (1, 1, 2, 1, 1, 1)
+        );
+        assert!(kept.recovered >= 1 && kept.recovered <= kept.messages);
+        assert!(kept.sync_off && kept.agents_off && !kept.settings_reset);
+        assert_eq!(
+            MailKept::left(&conn).unwrap(),
+            Some(MailKept {
+                damaged_file: PathBuf::new(),
+                ..kept
+            })
+        );
+    }
+
+    /// The same where the settings did not read whole, so that nothing says
+    /// what the earlier start over left, or whether there was one: the most
+    /// there can be is left to do.
+    #[test]
+    fn where_nothing_says_what_an_earlier_start_over_left_the_most_is_left_to_do() {
+        let profile = profile();
+        let (_, conn) = started_over(&profile);
+        drop(conn);
+        // The folder of an account it lost is still there, and so is a
+        // message as it went out, which no row names.
+        std::fs::create_dir_all(profile.paths.mail_dir(7)).unwrap();
+        std::fs::write(
+            profile.paths.mail_dir(1).join("31.outgoing.eml"),
+            message("iris", "one@example.com"),
+        )
+        .unwrap();
+        let store = profile.paths.db_file();
+        lose(&store, root(&store, "app_settings"));
+
+        let (kept, conn) = started_over(&profile);
+        let left = Aftermath::left(&conn).unwrap().unwrap();
+        assert_eq!(left.lost_accounts, [7]);
+        assert!(left.calendar_accounts && left.files_accounts);
+        assert_eq!(
+            count(
+                &conn,
+                "SELECT CAST(value AS INTEGER) FROM app_settings
+                 WHERE key = 'accounts.numbers_taken'"
+            ),
+            7 + ACCOUNTS_NOT_SEEN
+        );
+        // Every account read this time, so none is told of as lost.
+        assert_eq!((kept.accounts, kept.accounts_lost), (2, 0));
+        // The message may be one that had waited to be sent.
+        assert_eq!(kept.messages, 5);
+        assert_eq!(filed(&conn, "iris").2, RECOVERED);
     }
 
     fn card(uid: &str, name: &str) -> crate::carddav::vcard::Card {
