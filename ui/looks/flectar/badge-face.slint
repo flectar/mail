@@ -1,0 +1,49 @@
+import { AppTheme, LayoutMetrics } from "../../design-system.slint";
+import { TypeScale } from "../../typography.slint";
+
+// What a Badge looks like in the default look (docs/design-system.md, Looks).
+// It follows shadcn's Badge: a filled box with the control corners and 12 px
+// medium text.
+export component BadgeFace inherits Rectangle {
+    // The content.
+    in property <string> text;
+    // `neutral`, `accent`, `solid` or `destructive`.
+    in property <string> tone;
+
+    // The width of the whole text.
+    out property <length> content-width <=> label.preferred-width;
+    // The height of a badge in this look, which is also the least it is wide,
+    // and the room it leaves each side of its text.
+    out property <length> natural-height: 20px;
+    out property <length> padding-x: 8px;
+
+    // The accent tint is see-through, so it still shows on a selected row,
+    // which is tinted the same.
+    private property <color> fill: root.tone == "accent" ? AppTheme.accent.with-alpha(0.18)
+        : root.tone == "solid" ? AppTheme.primary
+        : root.tone == "destructive" ? AppTheme.destructive
+        : AppTheme.fill-pressed;
+    private property <color> ink: root.tone == "accent" ? AppTheme.accent
+        : root.tone == "solid" || root.tone == "destructive" ? white
+        : AppTheme.secondary;
+
+    // Filling the control by percentage is what makes Slint build the face
+    // into its control. Without it this face, whose root has no shadow, would
+    // be a separate part with a few more properties for each badge.
+    width: 100%;
+    height: 100%;
+    border-radius: LayoutMetrics.corner-radius;
+    background: root.fill;
+
+    label := Text {
+        x: (parent.width - self.width) / 2;
+        width: min(self.preferred-width, parent.width - 12px);
+        text: root.text;
+        color: root.ink;
+        font-size: TypeScale.caption;
+        font-weight: 500;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+}

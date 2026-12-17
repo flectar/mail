@@ -39,6 +39,99 @@
 
 Flectar Mail आपके ईमेल, कैलेंडर और संपर्कों के लिए एक हल्का, नेटिव ऐप है। इसे तुरंत खुलने, तेज़ी से प्रतिक्रिया देने और आम वेब-आधारित मेल क्लाइंट की तुलना में बहुत कम मेमोरी इस्तेमाल करने के लिए बनाया गया है।
 
+## 🎨 लुक
+
+Flectar Mail का अपना एक लुक है, जो ऊपर की तस्वीर में और इस पेज की बाकी तस्वीरों में दिखता है। Omarchy पर यह सिस्टम की थीम के साथ चल सकता है, जिसके लिए [रूप-रंग सेटिंग](../features.md#appearance) में **लुक** चुनें। इसे Windows 11, Android या Apple के सिस्टम के डिज़ाइन में भी बनाया जा सकता है, और हर एक में उसी सिस्टम का फ़ॉन्ट, आइकन और विंडो होती है। फ़िलहाल ये तीनों [बिल्ड विकल्प](../design-system.md#looks) हैं और अभी डाउनलोड में शामिल नहीं हैं।
+
+<table>
+  <thead>
+    <tr>
+      <th width="50%">Windows जैसा लुक</th>
+      <th width="50%">Material जैसा लुक</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td width="50%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/windows-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/windows-light.png">
+          <img src="../../resources/screenshots/looks/windows-light.png" alt="Windows जैसे लुक में Flectar Mail, Windows 11 के Mica पर" width="100%">
+        </picture>
+      </td>
+      <td width="50%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/material-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/material-light.png">
+          <img src="../../resources/screenshots/looks/material-light.png" alt="Material जैसे लुक में Flectar Mail" width="100%">
+        </picture>
+      </td>
+    </tr>
+  </tbody>
+</table>
+
+<table>
+  <thead>
+    <tr>
+      <th width="50%">Apple जैसा लुक</th>
+      <th width="50%">Omarchy</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td width="50%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/apple-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/apple-light.png">
+          <img src="../../resources/screenshots/looks/apple-light.png" alt="macOS पर Apple जैसे लुक में Flectar Mail" width="100%">
+        </picture>
+      </td>
+      <td width="50%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/omarchy-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/omarchy-light.png">
+          <img src="../../resources/screenshots/looks/omarchy-light.png" alt="Omarchy थीम के रंगों में Flectar Mail" width="100%">
+        </picture>
+      </td>
+    </tr>
+  </tbody>
+</table>
+
+<table>
+  <thead>
+    <tr>
+      <th width="33.33%">Flectar Mail का अपना लुक, फ़ोन पर</th>
+      <th width="33.33%">Material जैसा लुक, फ़ोन पर</th>
+      <th width="33.33%">Apple जैसा लुक, फ़ोन पर</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td width="33.33%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/mobile-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/mobile-light.png">
+          <img src="../../resources/screenshots/mobile-light.png" alt="फ़ोन पर अपने लुक में Flectar Mail" width="100%">
+        </picture>
+      </td>
+      <td width="33.33%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/material-mobile-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/material-mobile-light.png">
+          <img src="../../resources/screenshots/looks/material-mobile-light.png" alt="फ़ोन पर Material जैसे लुक में Flectar Mail" width="100%">
+        </picture>
+      </td>
+      <td width="33.33%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/apple-mobile-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/apple-mobile-light.png">
+          <img src="../../resources/screenshots/looks/apple-mobile-light.png" alt="फ़ोन पर Apple जैसे लुक में Flectar Mail" width="100%">
+        </picture>
+      </td>
+    </tr>
+  </tbody>
+</table>
+
 ## ❓ Flectar Mail क्यों?
 
 | लाभ | विवरण |

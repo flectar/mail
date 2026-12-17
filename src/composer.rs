@@ -635,6 +635,8 @@ fn new_window(app: &AppWindow) -> Option<Host> {
         }
     };
     copy_appearance(app, &window);
+    #[cfg(system_symbols)]
+    crate::look::apple::show(&window);
     crate::date_fields_ui::install(&window, crate::date_format::current);
     crate::date_fields_ui::set_today(&window, chrono::Local::now().date_naive());
     crate::installed_fonts::connect(&window);

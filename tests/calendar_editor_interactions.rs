@@ -38,6 +38,7 @@ use date_fields::FieldText;
 
 slint::slint! {
     #[edition = "1.19"]
+    #[library_path(look) = "ui/looks/flectar"]
     import { Palette } from "std-widgets.slint";
     import { CalendarEventDialog } from "../ui/dialogs/calendar-event-dialog.slint";
     export { CalendarEditorForm } from "../ui/components/calendar-editor-extras.slint";

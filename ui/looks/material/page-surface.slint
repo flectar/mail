@@ -1,0 +1,9 @@
+// What a workspace stands on in the Material look (docs/design-system.md,
+// Looks): nothing of its own. Its panes fill it, each in its own color.
+export component PageSurface inherits Rectangle {
+    // The page is the whole window, as on a phone: no rail stands beside it
+    // and no tab strip above it, for a look that draws where it meets them.
+    in property <bool> flat;
+
+    @children
+}

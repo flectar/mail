@@ -173,7 +173,8 @@ pub enum CoreEvent {
     /// Flectar Mail Sync.
     BlockedSendersChanged,
     /// SQLite called one of the stores' files damaged. It comes once for a
-    /// store while the app runs, and [`crate::Core::damaged_stores`] lists
+    /// store while the app runs, and once more after each rebuild of it
+    /// ([`crate::Core::repair_store`]). [`crate::Core::damaged_stores`] lists
     /// the stores it came for.
     StoreDamaged {
         store: crate::db::StoreKind,

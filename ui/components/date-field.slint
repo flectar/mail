@@ -2,10 +2,10 @@ import { AppTheme, LayoutMetrics, ThemeUtilities } from "../design-system.slint"
 import { TypeScale } from "../typography.slint";
 import { Button } from "button.slint";
 import { IconButton, LineEdit } from "controls.slint";
-import { FocusRing } from "focus-ring.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { PopupMenuSpace } from "popup-menu.slint";
 import { DateGridDay, DateStep, DateTimeFields } from "date-time-fields.slint";
+import { FocusRing, Icons, PopoverSurface } from "../look.slint";
 
 // A ghost button with a chevron, such as a picker's month heading, which
 // opens the months.
@@ -51,7 +51,7 @@ component PickerHeading inherits Rectangle {
                 y: (parent.height - self.height) / 2;
                 width: 16px;
                 height: 16px;
-                source: @image-url("../icons/lucide/outline/chevron-down.svg");
+                source: Icons.chevron-down;
                 colorize: AppTheme.secondary;
                 image-fit: contain;
                 transform-rotation: root.expanded ? 180deg : 0deg;
@@ -337,7 +337,7 @@ export component DatePickerPanel inherits Rectangle {
         y: root.inset + (root.cell - self.height) / 2;
         width: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
         height: self.width;
-        icon: @image-url("../icons/lucide/outline/chevron-left.svg");
+        icon: Icons.chevron-left;
         icon-size: LayoutMetrics.small-icon-size;
         icon-color: AppTheme.secondary;
         ghost: true;
@@ -353,7 +353,7 @@ export component DatePickerPanel inherits Rectangle {
         y: previous.y;
         width: previous.width;
         height: previous.height;
-        icon: @image-url("../icons/lucide/outline/chevron-right.svg");
+        icon: Icons.chevron-right;
         icon-size: LayoutMetrics.small-icon-size;
         icon-color: AppTheme.secondary;
         ghost: true;
@@ -675,7 +675,7 @@ export component DateField inherits Rectangle {
         x: parent.width - self.width;
         width: parent.height;
         height: parent.height;
-        icon: @image-url("../icons/lucide/outline/calendar.svg");
+        icon: Icons.calendar;
         icon-color: AppTheme.secondary;
         interactive: root.enabled;
         tooltip-text: root.picker-label;
@@ -707,18 +707,12 @@ export component DateField inherits Rectangle {
             TouchArea { clicked => { picker.close(); } }
         }
 
-        card := Rectangle {
+        card := PopoverSurface {
             x: root.modal-picker ? (parent.width - self.width) / 2 : 0px;
             y: root.modal-picker ? (parent.height - self.height) / 2 : 0px;
             width: root.picker-width;
             height: root.picker-height;
             border-radius: root.modal-picker ? LayoutMetrics.container-radius : LayoutMetrics.corner-radius;
-            border-width: 1px;
-            border-color: AppTheme.control-edge;
-            background: AppTheme.popover-bg;
-            drop-shadow-blur: 16px;
-            drop-shadow-offset-y: 6px;
-            drop-shadow-color: AppTheme.popover-shadow;
             // Clicks between the days stay in the picker.
             TouchArea { }
 

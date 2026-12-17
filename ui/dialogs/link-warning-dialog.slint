@@ -1,6 +1,7 @@
 import { ConfirmationDialog } from "../components/confirmation-dialog.slint";
 import { AppTheme } from "../design-system.slint";
 import { LinkWarning } from "../link-warning.slint";
+import { Icons } from "../look.slint";
 
 // Asks before a link of a message opens, when its text names another site
 // than the one it opens or its site's name could pass for another (#257).
@@ -30,7 +31,7 @@ export component LinkWarningDialog inherits Rectangle {
         // {} is the site a link opens.
         confirm-label: @tr("Go to {} anyway", LinkWarning.link-site);
         stacked-buttons: true;
-        icon: @image-url("../icons/lucide/outline/alert.svg");
+        icon: Icons.alert;
         surface: AppTheme.surface;
         dialog-border-color: AppTheme.border;
         title-color: AppTheme.title;

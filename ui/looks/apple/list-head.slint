@@ -1,0 +1,113 @@
+import { AppTheme, LayoutMetrics } from "../../design-system.slint";
+import { TypeScale } from "../../typography.slint";
+import { SlotToolbarButton } from "../../components/controls.slint";
+import { WindowControlsClearance } from "../../window-chrome.slint";
+
+// The slot around a list's toolbar in the Apple-style look
+// (docs/design-system.md, Looks): a pointer layout's list has a head over its
+// search. Its row is as tall as the reader's toolbar beside it, so the glass
+// buttons of both stand on one line: the folders' button, the list's name
+// with a line about it, and the view's main action. The search keeps the
+// room under the row. The buttons are the app's own, told here what the
+// view said of them.
+export component ListHeadSlot inherits Rectangle {
+    // The view's layout is one that gives a head its room, a pointer layout.
+    in property <bool> titled;
+    in property <string> title;
+    in property <string> detail;
+    in property <image> leading-icon;
+    in property <string> leading-tooltip;
+    in property <string> leading-accessible-id;
+    in property <bool> leading-badge;
+    in property <string> leading-badge-description;
+    in property <bool> show-action;
+    in property <image> action-icon;
+    in property <string> action-tooltip;
+    in property <string> action-accessible-id;
+    callback leading-clicked();
+    callback action-clicked();
+
+    private property <length> head-row: LayoutMetrics.desktop-mail-toolbar-height;
+    private property <length> button: LayoutMetrics.desktop-icon-button-size;
+    // A button's glass reaches this far past the button.
+    private property <length> grow: 2px;
+    private property <length> gap: 10px;
+
+    if root.titled : Rectangle {
+        y: 0px;
+        height: root.head-row;
+
+        private property <length> start: max(LayoutMetrics.content-inset, clearance.leading);
+        private property <length> end: max(LayoutMetrics.content-inset, clearance.trailing);
+        private property <length> title-x: self.start + root.button + 2 * root.grow + root.gap;
+        private property <length> action-x: self.width - self.end - root.grow - root.button;
+
+        clearance := WindowControlsClearance { width: parent.width; height: parent.height; }
+
+        SlotToolbarButton {
+            x: parent.start + root.grow;
+            y: (parent.height - self.height) / 2;
+            grouped: true;
+            icon: root.leading-icon;
+            icon-color: AppTheme.secondary;
+            tooltip-text: root.leading-tooltip;
+            id: root.leading-accessible-id;
+            description: root.leading-badge ? root.leading-badge-description : "";
+            clicked => { root.leading-clicked(); }
+
+            if root.leading-badge : Rectangle {
+                x: parent.width - self.width + 1px;
+                y: -1px;
+                width: 10px;
+                height: 10px;
+                border-radius: self.height / 2;
+                border-width: 2px;
+                border-color: AppTheme.surface;
+                background: AppTheme.destructive;
+            }
+        }
+
+        VerticalLayout {
+            x: parent.title-x;
+            width: max(0px, (root.show-action ? parent.action-x - root.grow - root.gap : parent.width - parent.end) - self.x);
+            alignment: center;
+            spacing: 1px;
+
+            Text {
+                text: root.title;
+                color: AppTheme.title;
+                font-size: TypeScale.heading-small;
+                font-weight: 700;
+                overflow: elide;
+            }
+
+            if root.detail != "" : Text {
+                text: root.detail;
+                color: AppTheme.secondary;
+                font-size: TypeScale.caption;
+                font-weight: 500;
+                overflow: elide;
+            }
+        }
+
+        if root.show-action : SlotToolbarButton {
+            x: parent.action-x;
+            y: (parent.height - self.height) / 2;
+            grouped: true;
+            icon: root.action-icon;
+            icon-color: AppTheme.secondary;
+            tooltip-text: root.action-tooltip;
+            id: root.action-accessible-id;
+            clicked => { root.action-clicked(); }
+        }
+    }
+
+    // The toolbar centres itself in the head's whole height. Half a row down,
+    // that is the centre of the room under the row; the search field stands
+    // at the top of that room, since the row's buttons leave the space over it.
+    Rectangle {
+        y: root.titled ? root.head-row / 2 - (root.height - root.head-row - LayoutMetrics.medium-control-height) / 2 : 0px;
+        height: root.height - self.y;
+        @children
+    }
+}

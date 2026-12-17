@@ -2,6 +2,7 @@ import { AppTheme, LayoutMetrics } from "design-system.slint";
 import { TypeScale } from "typography.slint";
 import { Button } from "components/button.slint";
 import { IconButton, LineEdit } from "components/controls.slint";
+import { Icons } from "look.slint";
 
 // Microsoft 365 shared mailboxes (src/shared_mailboxes.rs). A work or school
 // Outlook account adds one it has Full Access to, and it opens with that
@@ -87,7 +88,7 @@ export component SharedMailboxDialog inherits Rectangle {
                     IconButton {
                         width: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.desktop-icon-button-size;
                         height: self.width;
-                        icon: @image-url("icons/lucide/outline/x.svg");
+                        icon: Icons.x;
                         icon-color: AppTheme.secondary;
                         ghost: true;
                         hover-background: AppTheme.accent-soft;

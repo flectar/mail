@@ -7,16 +7,11 @@ use crate::search::{Expr, Filter, ParsedQuery};
 use rusqlite::{Connection, params};
 use std::collections::HashMap;
 
-/// Index (or re-index) a message into the contentless FTS table.
-pub fn index_message(conn: &Connection, message_id: i64) -> Result<()> {
-    // Migration 013 enables contentless-delete mode, so this removes all old
-    // terms without needing to reproduce the values that were indexed before
-    // the message changed.
-    conn.execute(
-        "DELETE FROM messages_fts WHERE rowid = ?1",
-        params![message_id],
-    )?;
-    conn.execute(
+/// What the search index holds of each message: its subject, who it is from
+/// and to, and its text, or its snippet while it has no text, with the text
+/// of the messages inside its files.
+macro_rules! search_rows {
+    () => {
         "INSERT INTO messages_fts (rowid, subject, from_text, to_text, body)
          SELECT m.id,
                 m.subject,
@@ -33,8 +28,26 @@ pub fn index_message(conn: &Connection, message_id: i64) -> Result<()> {
                              FROM attachments a
                              JOIN attachment_messages am ON am.attachment_id = a.id
                              WHERE a.message_id = m.id AND a.unpacked = 1), '')
-         FROM messages m LEFT JOIN message_bodies b ON b.message_id = m.id
-         WHERE m.id = ?1",
+         FROM messages m LEFT JOIN message_bodies b ON b.message_id = m.id"
+    };
+}
+
+/// Indexes the messages numbered above `?1`, up to `?2`. A store that is
+/// rebuilt makes its index anew with this ([`crate::db::repair`]).
+pub(crate) const INDEX_MESSAGES_UP_TO: &str =
+    concat!(search_rows!(), " WHERE m.id > ?1 AND m.id <= ?2");
+
+/// Index (or re-index) a message into the contentless FTS table.
+pub fn index_message(conn: &Connection, message_id: i64) -> Result<()> {
+    // Migration 013 enables contentless-delete mode, so this removes all old
+    // terms without needing to reproduce the values that were indexed before
+    // the message changed.
+    conn.execute(
+        "DELETE FROM messages_fts WHERE rowid = ?1",
+        params![message_id],
+    )?;
+    conn.execute(
+        concat!(search_rows!(), " WHERE m.id = ?1"),
         params![message_id],
     )?;
     Ok(())
