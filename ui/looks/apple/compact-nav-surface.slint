@@ -1,0 +1,51 @@
+import { ControlMetrics, MotionSettings } from "../../design-system.slint";
+import { Apple } from "apple.slint";
+import { Glass } from "glass.slint";
+
+// What the navigation at the bottom of a phone stands on in the Apple-style
+// look (docs/design-system.md, Looks): a capsule of glass that floats over
+// what scrolls under it, as a tab bar does, with the destinations in it. The
+// open view's floating button is a round one of the same glass at the
+// capsule's end, as tall as it and on its line. The capsule stops short of
+// the button, and has the window's width where the view has none there.
+export component CompactNavSurface inherits Rectangle {
+    // The colors the window gives the bar. Glass has its own.
+    in property <color> fill;
+    in property <color> line;
+    // The open view's floating button stands at the capsule's end.
+    in property <bool> action-beside;
+    // The open view keeps a line of its own above the bar, so its list ends
+    // there and the capsule stands on the content's color.
+    in property <bool> grounded;
+
+    // The capsule and the button keep this far from the window's edges, and
+    // from each other. The destinations stand inside the capsule's rim.
+    private property <length> margin: 16px;
+    private property <length> gap: 10px;
+    private property <length> rim: 4px;
+    private property <length> capsule-height: ControlMetrics.floating-button-size;
+    private property <length> capsule-y: root.height - root.margin - root.capsule-height;
+    // The room the button takes at the end.
+    private property <length> end: root.action-beside ? ControlMetrics.floating-button-size + root.gap : 0px;
+    animate end { duration: 220ms; easing: ease-out; enabled: MotionSettings.movement; }
+
+    background: root.grounded ? Apple.content : transparent;
+
+    Glass {
+        x: root.margin;
+        y: root.capsule-y;
+        width: root.width - 2 * root.margin - root.end;
+        height: root.capsule-height;
+        shadow-blur: 16px;
+        shadow-y: 4px;
+    }
+
+    HorizontalLayout {
+        x: root.margin + root.rim;
+        y: root.capsule-y + root.rim;
+        width: root.width - 2 * (root.margin + root.rim) - root.end;
+        height: root.capsule-height - 2 * root.rim;
+
+        @children
+    }
+}

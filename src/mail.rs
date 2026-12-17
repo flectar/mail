@@ -2297,6 +2297,33 @@ impl CoreMailSource {
             .await
     }
 
+    /// Give actions new keys on one operating system: `None` puts an action
+    /// back to its default keys, and an empty list leaves it with none. The
+    /// other actions and systems keep theirs, so a change synced from
+    /// another device meanwhile stays.
+    pub async fn set_keyboard_shortcuts(
+        &self,
+        system: &'static str,
+        changes: Vec<(String, Option<Vec<Vec<String>>>)>,
+    ) -> Result<(), String> {
+        self.update_settings(move |settings| {
+            let keys = settings
+                .keyboard_shortcuts
+                .entry(system.to_owned())
+                .or_default();
+            for (action, change) in changes {
+                match change {
+                    Some(list) => keys.insert(action, list),
+                    None => keys.remove(&action),
+                };
+            }
+            if keys.is_empty() {
+                settings.keyboard_shortcuts.remove(system);
+            }
+        })
+        .await
+    }
+
     pub async fn set_check_for_updates(&self, enabled: bool) -> Result<(), String> {
         self.update_settings(move |settings| settings.check_for_updates = enabled)
             .await
@@ -2537,6 +2564,11 @@ impl CoreMailSource {
         let corners =
             flectar_mail_core::models::Corners::parse(corners).ok_or("Unknown corners")?;
         self.update_settings(move |settings| settings.corners = corners)
+            .await
+    }
+
+    pub async fn set_look(&self, look: flectar_mail_core::models::Look) -> Result<(), String> {
+        self.update_settings(move |settings| settings.look = look)
             .await
     }
 

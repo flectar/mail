@@ -2002,6 +2002,8 @@ impl LabelListVisibility {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AttachmentMeta {
+    /// The `id` of the `attachments` row. A file that the composer attached
+    /// to a draft has the negative `id` of its `draft_attachments` row.
     pub id: i64,
     pub filename: Option<String>,
     pub mime_type: Option<String>,
@@ -3503,6 +3505,36 @@ impl Corners {
     }
 }
 
+/// The look the interface is drawn in: Flectar Mail's own, or one that
+/// follows the system the device runs (src/look.rs in the app). A system
+/// offers only its own, so each device keeps its choice.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Look {
+    #[default]
+    Flectar,
+    /// The colors of the theme Omarchy shows, with square corners and
+    /// sidebar icons of one color.
+    Omarchy,
+}
+
+impl Look {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Flectar => "flectar",
+            Self::Omarchy => "omarchy",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "flectar" => Some(Self::Flectar),
+            "omarchy" => Some(Self::Omarchy),
+            _ => None,
+        }
+    }
+}
+
 /// When the sidebar shows one of its built-in mailboxes (#665). Whatever
 /// the choice, the mailbox that is open keeps its row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -3948,6 +3980,9 @@ pub struct Settings {
     /// How round the interface's corners are.
     #[serde(default)]
     pub corners: Corners,
+    /// The look the interface is drawn in. Each device keeps its own.
+    #[serde(default)]
+    pub look: Look,
     /// On a metered connection, such as a phone's mobile data, accounts
     /// check for mail but download messages only when they're opened
     /// (#253). Each device keeps its own.
@@ -4206,6 +4241,16 @@ pub struct Settings {
     /// of shortcuts that are a single character.
     #[serde(default = "default_true")]
     pub single_key_shortcuts: bool,
+    /// The keys people gave actions in Settings > Keyboard shortcuts, by
+    /// operating system ("linux", "macos", "windows", "android", "ios",
+    /// "ohos") and then by action. Each key is the parts `slint::Keys`
+    /// builds from, such as `["Control", "Shift", "r"]`. An action missing
+    /// here has its default keys; one with an empty list has none. Keys
+    /// differ between systems, so each device reads and changes only its
+    /// own system's entry, and sync carries all of them.
+    #[serde(default)]
+    pub keyboard_shortcuts:
+        std::collections::BTreeMap<String, std::collections::BTreeMap<String, Vec<Vec<String>>>>,
     /// Ask GitHub once a day whether a newer release is out. Only builds made
     /// for direct download ask; app stores and package managers update the
     /// app themselves.
@@ -4527,6 +4572,7 @@ impl Default for Settings {
             reduce_motion: ReduceMotion::default(),
             interface_text_size: InterfaceTextSize::default(),
             corners: Corners::default(),
+            look: Look::default(),
             pause_downloads_when_metered: false,
             read_receipts: ReadReceiptPolicy::default(),
             empty_trash_after_days: 0,
@@ -4597,6 +4643,7 @@ impl Default for Settings {
             unread_badge_enabled: true,
             remove_link_tracking: true,
             single_key_shortcuts: true,
+            keyboard_shortcuts: std::collections::BTreeMap::new(),
             check_for_updates: true,
             notification_scope: default_notification_scope(),
             notification_tabs: Vec::new(),
@@ -5178,6 +5225,12 @@ mod tests {
             Corners::Larger,
         ] {
             assert_eq!(Corners::parse(corners.as_str()), Some(corners));
+        }
+        // Settings saved before looks existed show Flectar Mail's own.
+        assert_eq!(s.look, Look::Flectar);
+        for look in [Look::Flectar, Look::Omarchy] {
+            assert_eq!(Look::parse(look.as_str()), Some(look));
+            assert_eq!(serde_json::to_value(look).unwrap(), look.as_str());
         }
         // Settings saved before the choice existed take the safe default.
         assert_eq!(s.add_invitations, AddInvitations::Known);

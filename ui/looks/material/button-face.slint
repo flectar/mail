@@ -1,0 +1,109 @@
+import { HorizontalBox } from "std-widgets.slint";
+import { LayoutMetrics } from "../../design-system.slint";
+import { TypeScale } from "../../typography.slint";
+import { FocusRing } from "focus-ring.slint";
+import { M3 } from "m3.slint";
+
+// What a Button looks like in the Material look (docs/design-system.md,
+// Looks): Material 3's button, a pill 40 px tall (ButtonSmallTokens). The main
+// action is the filled button, a destructive one the filled button in the
+// error colors, a toggle that's on the tonal button, and every other the
+// outlined button.
+export component ButtonFace inherits Rectangle {
+    // The content.
+    in property <string> text;
+    in property <image> icon;
+    in property <bool> has-icon;
+    in property <bool> colorize-icon;
+    in property <length> icon-size;
+    in property <TextOverflow> label-overflow;
+    in property <bool> wrap-label;
+    // The variant.
+    in property <bool> primary;
+    in property <bool> destructive;
+    // The state.
+    in property <bool> selected;
+    in property <bool> enabled;
+    in property <bool> hovered;
+    in property <bool> pressed;
+    in property <bool> focus-visible;
+    // The width that shows the whole label, and the height the label needs at
+    // the face's width.
+    public pure function content-width() -> length { label-row.preferred-width }
+    public pure function label-height() -> length { label-row.preferred-height }
+
+    private property <bool> filled: root.primary || root.destructive;
+    private property <bool> contained: root.filled || root.selected;
+    // FilledButtonTokens, FilledTonalButtonTokens and OutlinedButtonTokens:
+    // the container, and the label and icon on it.
+    private property <color> container: root.destructive ? M3.error
+        : root.primary ? M3.primary
+        : root.selected ? M3.secondary-container : transparent;
+    private property <color> content: root.destructive ? M3.on-error
+        : root.primary ? M3.on-primary
+        : root.selected ? M3.on-secondary-container : M3.on-surface-variant;
+    private property <bool> held: root.pressed || root.focus-visible;
+
+    // The button hands its own corners to this box, which draws nothing: a
+    // Material button's shape is the pill in it. Filling the control by
+    // percentage is what makes Slint build the face into its control.
+    width: 100%;
+    height: 100%;
+
+    Rectangle {
+        // ContainerShapeRound: CornerFull.
+        border-radius: self.height / 2;
+        background: !root.enabled ? (root.contained ? M3.disabled-container : transparent)
+            : root.contained ? M3.with-layer(root.container, root.content, root.hovered, root.held)
+            : M3.layer(root.content, root.hovered, root.held);
+        // OutlinedOutlineWidth and OutlineColor.
+        border-width: root.contained ? 0px : 1px;
+        border-color: M3.outline-variant;
+        // HoveredContainerElevation: a filled button lifts to level 1 under
+        // the pointer.
+        drop-shadow-blur: 3px;
+        drop-shadow-offset-y: 1px;
+        drop-shadow-color: root.filled && root.enabled && root.hovered && !root.pressed ? M3.shadow-1 : transparent;
+        animate background, drop-shadow-color { duration: 100ms; }
+
+        // The focus indicator follows the pill.
+        if root.focus-visible : FocusRing {
+            radius: parent.border-radius;
+            around-width: parent.width;
+            around-height: parent.height;
+        }
+    }
+
+    label-row := HorizontalBox {
+        // LeadingSpace, TrailingSpace and IconLabelSpace.
+        padding-left: LayoutMetrics.button-padding;
+        padding-right: LayoutMetrics.button-padding;
+        spacing: 8px;
+        alignment: center;
+        cross-axis-alignment: center;
+
+        if root.has-icon : Image {
+            // IconSize: 20 px at the most.
+            width: min(root.icon-size, 20px);
+            height: self.width;
+            source: root.icon;
+            colorize: !root.colorize-icon ? transparent : root.enabled ? root.content : M3.disabled-content;
+            opacity: root.enabled || root.colorize-icon ? 1 : 0.38;
+            image-fit: contain;
+            accessible-role: none;
+        }
+
+        Text {
+            text: root.text;
+            color: root.enabled ? root.content : M3.on-surface-variant.with-alpha(0.38);
+            // LabelText: label large, 14 px medium.
+            font-size: TypeScale.body;
+            font-weight: 500;
+            letter-spacing: 0.1px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: root.label-overflow;
+            wrap: root.wrap-label ? word-wrap : no-wrap;
+        }
+    }
+}

@@ -6,6 +6,7 @@ import { DateField } from "../components/date-field.slint";
 import { DateTimeFields } from "../components/date-time-fields.slint";
 import { TimeField } from "../components/time-field.slint";
 import { DialogBack } from "../dialog-back.slint";
+import { Icons } from "../look.slint";
 
 // One preset time in the time picker.
 export struct WhenChoice {
@@ -242,9 +243,9 @@ export component WhenDialog inherits Rectangle {
     private property <string> confirm: root.sending ? @tr("Schedule")
         : root.reminding ? @tr("Remind me")
         : @tr("Snooze");
-    private property <image> row-icon: root.sending ? @image-url("../icons/lucide/outline/clock.svg")
-        : root.reminding ? @image-url("../icons/lucide/outline/bell.svg")
-        : @image-url("../icons/lucide/outline/alarm-clock.svg");
+    private property <image> row-icon: root.sending ? Icons.clock
+        : root.reminding ? Icons.bell
+        : Icons.alarm-clock;
 
     background: AppTheme.scrim;
     forward-focus: keys;
@@ -327,7 +328,7 @@ export component WhenDialog inherits Rectangle {
                     }
                     ToolbarIconButton {
                         compact: root.compact;
-                        icon: @image-url("../icons/lucide/outline/x.svg");
+                        icon: Icons.x;
                         icon-color: AppTheme.secondary;
                         hover-background: AppTheme.muted-control-bg;
                         tooltip-text: @tr("Close");
@@ -348,7 +349,7 @@ export component WhenDialog inherits Rectangle {
                             spacing: 10px;
                             Image {
                                 width: LayoutMetrics.icon-size;
-                                source: choice.kind == "none" ? @image-url("../icons/lucide/outline/x.svg") : root.row-icon;
+                                source: choice.kind == "none" ? Icons.x : root.row-icon;
                                 colorize: AppTheme.secondary;
                                 image-fit: contain;
                                 accessible-role: none;

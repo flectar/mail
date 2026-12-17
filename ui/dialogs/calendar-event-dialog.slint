@@ -11,6 +11,7 @@ import { TypeScale } from "../typography.slint";
 import { CalendarEditorExtras, CalendarEditorForm } from "../components/calendar-editor-extras.slint";
 import { CalendarDescription, CalendarDescriptionLinkEditor } from "../components/calendar-description.slint";
 import { ComposerContactMenu } from "../components/composer-contact-menu.slint";
+import { Icons } from "../look.slint";
 
 export struct CalendarEditorTarget {
     calendar-id: string,
@@ -532,7 +533,7 @@ export component CalendarEventDialog inherits Rectangle {
             confirm-label: CalendarEditorForm.recurrence-changed() ? @tr("All events") : @tr("This event");
             alternative-label: CalendarEditorForm.recurrence-changed() ? "" : @tr("All events");
             destructive: false;
-            icon: @image-url("../icons/lucide/outline/calendar.svg");
+            icon: Icons.calendar;
             surface: root.surface;
             dialog-border-color: root.border-subtle;
             title-color: root.title-color;
@@ -550,7 +551,7 @@ export component CalendarEventDialog inherits Rectangle {
             detail: "";
             confirm-label: @tr("Discard changes");
             cancel-label: @tr("Keep editing");
-            icon: @image-url("../icons/lucide/outline/calendar.svg");
+            icon: Icons.calendar;
             surface: root.surface;
             dialog-border-color: root.border-subtle;
             title-color: root.title-color;

@@ -1,8 +1,9 @@
 import { ScrollView } from "std-widgets.slint";
 import { TypeScale } from "../typography.slint";
-import { AppTheme, LayoutMetrics, MotionSettings, ThemeUtilities } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, MotionSettings, ProfilePillMetrics, ThemeUtilities } from "../design-system.slint";
 import { MailProfileRow } from "../models.slint";
 import { ProfilePalette } from "profile-controls.slint";
+import { Icons } from "../look.slint";
 
 // A profile's color as a pill fill that keeps white text readable, darkened
 // no more than it needs.
@@ -37,7 +38,7 @@ component ProfileMenuRow inherits Rectangle {
         y: (parent.height - self.height) / 2;
         width: 14px;
         height: 14px;
-        source: @image-url("../icons/lucide/outline/check.svg");
+        source: Icons.check;
         colorize: AppTheme.accent;
         accessible-role: none;
     }
@@ -115,7 +116,13 @@ export component ProfileSwitcher inherits Rectangle {
     callback manage-profiles();
 
     private property <bool> all: root.active.id == "";
-    private property <color> fill: root.all ? AppTheme.title.with-alpha(0.07) : ProfileColors.fill(root.active.color);
+    // A look that writes "All accounts" plainly may still fill it where it
+    // spans a sidebar.
+    private property <color> fill: root.all
+        ? (ProfilePillMetrics.plain-all
+            ? (ProfilePillMetrics.plain-all-in-sidebar || !root.fill-width ? transparent : AppTheme.title.with-alpha(0.07))
+            : AppTheme.title.with-alpha(0.07))
+        : ProfileColors.fill(root.active.color);
     private property <color> foreground: root.all ? AppTheme.title : ThemeUtilities.contrasting-foreground(root.fill);
     private property <bool> menu-open: menu.is-open;
     // Menu lines: "All accounts", each profile, then the two actions. Past
@@ -155,7 +162,7 @@ export component ProfileSwitcher inherits Rectangle {
         : min(root.widest, root.label-x + label-text.preferred-width + 25px);
     height: 28px;
     // Beside the sidebar's buttons it takes their corners.
-    border-radius: root.fill-width ? LayoutMetrics.corner-radius - 2px : 7px;
+    border-radius: root.fill-width ? LayoutMetrics.corner-radius - ProfilePillMetrics.sidebar-corner-inset : ProfilePillMetrics.radius;
     background: root.menu-open || hit.pressed ? root.fill.mix(root.foreground, 0.86)
         : hit.has-hover ? root.fill.mix(root.foreground, 0.92) : root.fill;
     animate background { duration: MotionSettings.enabled ? 120ms : 0ms; easing: ease-out; }
@@ -175,18 +182,18 @@ export component ProfileSwitcher inherits Rectangle {
         height: parent.height;
         text: root.label;
         color: root.foreground;
-        font-size: TypeScale.secondary;
-        font-weight: 600;
+        font-size: ProfilePillMetrics.label-size;
+        font-weight: ProfilePillMetrics.label-weight;
         vertical-alignment: center;
         overflow: elide;
         accessible-role: none;
     }
     Image {
-        x: parent.width - self.width - 5px;
+        x: parent.width - self.width - ProfilePillMetrics.chevron-end;
         y: (parent.height - self.height) / 2 + 1px;
-        width: 16px;
-        height: 16px;
-        source: @image-url("../icons/lucide/outline/chevron-down.svg");
+        width: ProfilePillMetrics.chevron-size;
+        height: ProfilePillMetrics.chevron-size;
+        source: Icons.chevron-down;
         colorize: root.all ? AppTheme.secondary : root.foreground;
         accessible-role: none;
     }
@@ -287,14 +294,14 @@ export component ProfileSwitcher inherits Rectangle {
                     }
                     ProfileMenuRow {
                         title: @tr("New profile…");
-                        icon: @image-url("../icons/lucide/outline/plus.svg");
+                        icon: Icons.plus;
                         highlighted: root.highlighted == root.profiles.length + 1;
                         index: root.profiles.length + 1;
                         activated => { root.activate(root.profiles.length + 1); }
                     }
                     ProfileMenuRow {
                         title: @tr("Edit profiles…");
-                        icon: @image-url("../icons/lucide/outline/pencil.svg");
+                        icon: Icons.pencil;
                         highlighted: root.highlighted == root.profiles.length + 2;
                         index: root.profiles.length + 2;
                         activated => { root.activate(root.profiles.length + 2); }

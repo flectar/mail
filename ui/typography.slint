@@ -1,27 +1,5 @@
-// A compact desktop type ramp based on the font size reported by the OS.
-// Keeping these values relative means platform accessibility text settings
-// scale the application instead of being bypassed by fixed pixel sizes.
-export global TypeScale {
-    // Reserved for short, icon-supported labels such as the desktop product
-    // rail. At the 12px fallback base this resolves to the 10px macOS minimum.
-    out property <relative-font-size> micro: 0.83rem;
-    // Small capitals that label a group, such as a sidebar's ACCOUNTS: 11px
-    // at the 12px fallback base.
-    out property <relative-font-size> overline: 0.92rem;
-    out property <relative-font-size> caption: 1rem;
-    out property <relative-font-size> secondary: 1.08rem;
-    out property <relative-font-size> body: 1.17rem;
-    out property <relative-font-size> body-large: 1.25rem;
-    out property <relative-font-size> subtitle: 1.33rem;
-    out property <relative-font-size> heading-small: 1.42rem;
-    out property <relative-font-size> heading: 1.5rem;
-    out property <relative-font-size> heading-large: 1.58rem;
-    out property <relative-font-size> title-small: 1.66rem;
-    out property <relative-font-size> title: 1.75rem;
-    out property <relative-font-size> title-large: 1.83rem;
-    out property <relative-font-size> display: 2rem;
-    out property <relative-font-size> display-large: 2.08rem;
-}
+// The sizes of text come from the look (docs/design-system.md, Looks).
+export { TypeScale } from "@look/tokens.slint";
 
 // The Interface text size setting (src/text_size.rs): "smaller", "default",
 // "large", "larger" or "largest".

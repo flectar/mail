@@ -96,7 +96,7 @@ cargo fmt --all -- --check
 python3 scripts/check-platform-gates.py
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
-slint-viewer --edition 1.19 --check ui/app.slint
+slint-viewer --check .
 ```
 
 CI runs the tests with [cargo-nextest](https://nexte.st/), which gives each
