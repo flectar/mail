@@ -450,6 +450,24 @@ pub(crate) fn damaged_file(path: &Path) -> PathBuf {
     beside(path, DAMAGED)
 }
 
+/// How many days the damaged file at `kept` still stays, the day that has
+/// begun among them, counted as [`tidy`] counts its time. `None` once the
+/// file is gone: its time was over, or what removes an account or all local
+/// data took it away before that.
+pub fn days_left(kept: &Path) -> Option<u64> {
+    let since = std::fs::metadata(kept)
+        .and_then(|file| file.modified())
+        .ok()?;
+    // A time ahead of the clock is one the file is kept from all the same.
+    let kept_for = since.elapsed().unwrap_or_default();
+    let left = DAMAGED_FILE_KEPT.checked_sub(kept_for)?;
+    (!left.is_zero()).then(|| {
+        left.as_secs()
+            .div_ceil(24 * 60 * 60)
+            .clamp(1, DAMAGED_FILE_KEPT_DAYS)
+    })
+}
+
 /// Remove the damaged file a rebuild keeps beside the store at `path`,
 /// before its time is over.
 pub(crate) fn forget_damaged(path: &Path) -> std::io::Result<()> {
@@ -1657,6 +1675,30 @@ pub(crate) mod tests {
         let fresh = directory.path().join("fresh.db");
         crate::db::open_connection(&fresh, StoreKind::Mail).unwrap();
         assert!(fresh.exists());
+    }
+
+    #[test]
+    fn the_days_a_damaged_file_still_stays_are_counted_as_its_time_is() {
+        let directory = tempfile::tempdir().unwrap();
+        let kept = directory.path().join("store.db.damaged");
+        assert_eq!(days_left(&kept), None);
+        let file = std::fs::File::create(&kept).unwrap();
+        assert_eq!(days_left(&kept), Some(DAMAGED_FILE_KEPT_DAYS));
+        // The day that has begun counts.
+        let day = Duration::from_secs(24 * 60 * 60);
+        file.set_modified(SystemTime::now() - day * 4 - day / 2)
+            .unwrap();
+        assert_eq!(days_left(&kept), Some(DAMAGED_FILE_KEPT_DAYS - 4));
+        file.set_modified(SystemTime::now() - (DAMAGED_FILE_KEPT - day / 2))
+            .unwrap();
+        assert_eq!(days_left(&kept), Some(1));
+        // Its time is over, and the next launch removes it.
+        file.set_modified(SystemTime::now() - (DAMAGED_FILE_KEPT + day))
+            .unwrap();
+        assert_eq!(days_left(&kept), None);
+        // A clock that was ahead leaves it all of its time.
+        file.set_modified(SystemTime::now() + day).unwrap();
+        assert_eq!(days_left(&kept), Some(DAMAGED_FILE_KEPT_DAYS));
     }
 
     #[test]

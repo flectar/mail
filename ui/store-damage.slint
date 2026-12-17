@@ -31,6 +31,9 @@ export struct StartOverKept {
     agents-off: bool,
     // The name of the folder for recovered mail.
     folder: string,
+    // How many days the damaged file still stays on this device. None once
+    // it is gone: removing an account takes it away before its time.
+    damaged-file-days: int,
 }
 
 // Tells that SQLite called one of the app's databases damaged (#869), and

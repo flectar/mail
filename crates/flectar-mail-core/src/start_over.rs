@@ -3609,6 +3609,40 @@ mod tests {
         }
     }
 
+    /// A removal that had begun before the start over is ended by the launch
+    /// after, and the damaged file goes with it: it may hold that account's
+    /// mail. Nothing then says that the file stays.
+    #[tokio::test]
+    async fn the_damaged_file_goes_with_an_account_whose_removal_the_launch_ends() {
+        use crate::db::repair::{DAMAGED_FILE_KEPT_DAYS, days_left};
+        let profile = profile();
+        {
+            let conn = Connection::open(profile.paths.db_file()).unwrap();
+            conn.execute(
+                "INSERT INTO cross_store_operations (kind, account_id, created_at)
+                 VALUES ('remove_account', ?1, 1)",
+                [profile.pop3],
+            )
+            .unwrap();
+        }
+        let (kept, conn) = started_over(&profile);
+        drop(conn);
+        assert_eq!(days_left(&kept.damaged_file), Some(DAMAGED_FILE_KEPT_DAYS));
+
+        let core = crate::Core::start_mail_ui_with_credentials(
+            profile.paths.clone(),
+            std::sync::Arc::new(crate::credentials::DevelopmentFileCredentialStore::new(
+                profile.paths.data_dir.join("test-credentials.json"),
+            )),
+        )
+        .await
+        .unwrap();
+        let told = core.started_over().await.unwrap().unwrap();
+        assert_eq!(told.damaged_file, kept.damaged_file);
+        assert!(!told.damaged_file.exists());
+        assert_eq!(days_left(&told.damaged_file), None);
+    }
+
     /// A file that is the only copy of a message and does not read is told
     /// of, and is there after the launch after, under a name nothing takes
     /// for a file to remove.

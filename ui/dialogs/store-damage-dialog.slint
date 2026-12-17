@@ -408,8 +408,8 @@ export component StoreDamageDialog inherits Rectangle {
                 : StoreDamage.kept.accounts-kept
                 ? @tr("The mail database is new. Flectar Mail is downloading the mail on your mail servers again.")
                 : @tr("The mail database is new.");
-            detail: root.start-over == "done"
-                ? @tr("The damaged file stays on this device for one day." | "The damaged file stays on this device for {n} days." % StoreDamage.kept-days)
+            detail: root.start-over == "done" && StoreDamage.kept.damaged-file-days > 0
+                ? @tr("The damaged file stays on this device for one day." | "The damaged file stays on this device for {n} days." % StoreDamage.kept.damaged-file-days)
                 : "";
             close => {
                 StoreDamage.open = false;

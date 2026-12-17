@@ -161,6 +161,9 @@ fn kept_shown(kept: &MailKept) -> StartOverKept {
         sync_off: kept.sync_off,
         agents_off: kept.agents_off,
         folder: kept.folder.as_str().into(),
+        // An account whose removal the launch ended took the file with it.
+        damaged_file_days: flectar_mail_core::db::repair::days_left(&kept.damaged_file)
+            .map_or(0, count),
     }
 }
 
@@ -878,6 +881,20 @@ mod tests {
         close();
         assert_eq!(dialog.get_start_over(), "");
         assert_eq!(told.get(), 1);
+    }
+
+    #[test]
+    fn the_damaged_file_is_said_to_stay_for_as_long_as_it_does() {
+        let temp = tempfile::tempdir().unwrap();
+        let damaged = temp.path().join("mail.db.damaged");
+        let kept = MailKept {
+            damaged_file: damaged.clone(),
+            ..kept()
+        };
+        // It is gone, as after the removal of an account.
+        assert_eq!(kept_shown(&kept).damaged_file_days, 0);
+        std::fs::write(&damaged, b"").unwrap();
+        assert_eq!(kept_shown(&kept).damaged_file_days, 14);
     }
 
     #[test]
