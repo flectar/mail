@@ -23,7 +23,9 @@ local-embeddings = [
 [dependencies]
 tokio = { workspace = true, features = ["process"] }
 serde.workspace = true
-serde_json = { workspace = true, features = ["raw_value"] }
+# float_roundtrip reads a float back exactly as it was written, so a
+# JSCalendar member keeps its value through a JSPROP.
+serde_json = { workspace = true, features = ["float_roundtrip", "raw_value"] }
 thiserror.workspace = true
 anyhow.workspace = true
 tracing.workspace = true

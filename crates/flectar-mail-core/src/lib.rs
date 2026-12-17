@@ -32,6 +32,7 @@ mod http_body;
 pub mod imap;
 mod invitation_card;
 pub mod jmap;
+pub mod jscalendar;
 pub mod jscontact;
 pub(crate) mod jsconvert;
 pub mod link_safety;
