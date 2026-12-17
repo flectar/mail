@@ -136,6 +136,17 @@ mod screenshot_email;
 mod screenshot_frameless;
 #[cfg(test)]
 mod screenshot_fixture;
+// A look's pictures are taken where its font, icons and material are.
+#[cfg(all(
+    test,
+    any(
+        all(linux_desktop, look_flectar),
+        feature = "look-material",
+        system_material,
+        system_symbols
+    )
+))]
+mod screenshot_looks;
 #[cfg(test)]
 mod screenshot_traffic_lights;
 mod remote;
