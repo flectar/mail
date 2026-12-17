@@ -1009,7 +1009,12 @@ fn dispatch_through(
                 event = next_event(&mut events) => match event {
                     Event::NewMail => {}
                     Event::MailChanged => {
-                        tokio::time::sleep(WITHDRAW_SETTLE).await;
+                        // A body landing while a preview wait is pending makes
+                        // the notification due now; don't hold it for the
+                        // withdraw settle.
+                        if !preview_pending {
+                            tokio::time::sleep(WITHDRAW_SETTLE).await;
+                        }
                         drain_changes(&mut events);
                         withdraw(&core, host.as_deref(), Withdraw::Stale).await;
                     }

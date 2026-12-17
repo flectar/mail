@@ -14238,15 +14238,23 @@ impl Core {
             // IMAP delivers headers before bodies. When the account downloads
             // message bodies ahead of time (and downloads aren't waiting on a
             // metered connection), give the body fetch a short moment so the
-            // notification can carry the first line. Headers-only accounts
-            // fetch a body when it is opened, so the query skips them and no
-            // body is fetched early here. One wait per row: the next dispatch
-            // publishes with whatever is available then.
+            // notification can carry the first line. Only rows `decide` would
+            // publish take part, and at most a few of them, so a catch-up run
+            // doesn't fetch bodies for hidden mail or tie up the reader.
+            // Headers-only accounts fetch a body when it is opened, so the
+            // query skips them and no body is fetched early here. One wait per
+            // row: the next dispatch publishes with whatever is available then.
             if !self.metered.downloads_wait() {
+                let preview_settings = Arc::clone(&settings);
                 let preview_waits = self
                     .db
                     .read(move |conn| {
-                        repo::notifications::due_preview_waits(conn, now, NOTIFICATION_BATCH as i64)
+                        repo::notifications::due_preview_waits(
+                            conn,
+                            &preview_settings,
+                            now,
+                            repo::notifications::PREVIEW_WAIT_LIMIT,
+                        )
                     })
                     .await?;
                 let mut waiting = Vec::new();
@@ -14259,11 +14267,11 @@ impl Core {
                     }
                 }
                 if !waiting.is_empty() {
-                    let not_before = now + repo::notifications::PREVIEW_WAIT_MS;
+                    let deadline = now + repo::notifications::PREVIEW_WAIT_MS;
                     self.db
                         .write(move |conn| {
                             for id in waiting {
-                                repo::notifications::mark_preview_waited(conn, id, not_before)?;
+                                repo::notifications::mark_preview_waited(conn, id, deadline)?;
                             }
                             Ok(())
                         })
