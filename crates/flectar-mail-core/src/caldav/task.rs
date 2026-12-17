@@ -16,7 +16,8 @@ use crate::db::repo;
 use crate::db::repo::caldav::ConnectionConfig;
 use crate::error::{CoreError, Result};
 use crate::events::{CoreEvent, EventBus};
-use crate::models::{CalendarConnectionKind, Provider, now_ms};
+use crate::jmap::client::ConnectedClient;
+use crate::models::{CalendarConnectionKind, MailProtocol, Provider, now_ms};
 use crate::net::proxy::Owner;
 use crate::oauth::tokens::TokenProvider;
 
@@ -380,6 +381,24 @@ impl CalTasks {
     }
 }
 
+#[cfg(test)]
+impl CalTasks {
+    /// Stands in for the account's task, to see the nudges it gets.
+    pub(crate) async fn watch(&self, account_id: i64) -> mpsc::Receiver<()> {
+        let (tx, nudges) = mpsc::channel(1);
+        let (_, cycles) = watch::channel(Cycles::default());
+        self.handles.write().await.insert(
+            account_id,
+            CalTaskHandle {
+                account_id,
+                tx,
+                cycles,
+            },
+        );
+        nudges
+    }
+}
+
 pub fn spawn(
     db: Db,
     mail_db: Db,
@@ -439,10 +458,14 @@ enum Session {
     },
     /// Microsoft Graph.
     Graph { token: String },
+    /// A JMAP session of the account's server, as its mail signs in. Boxed,
+    /// as it is many times the size of the others.
+    Jmap { client: Box<ConnectedClient> },
 }
 
 async fn sign_in(
     db: &Db,
+    mail_db: &Db,
     tokens: &TokenProvider,
     credentials: &CredentialStoreHandle,
     cfg: &ConnectionConfig,
@@ -479,6 +502,28 @@ async fn sign_in(
                 )
                 .await?;
             Ok(Session::Graph { token })
+        }
+        CalendarConnectionKind::Jmap => {
+            let account_id = cfg.account_id;
+            let config = mail_db
+                .read(move |conn| repo::accounts::get_config(conn, account_id))
+                .await?
+                .filter(|config| config.mail_protocol == MailProtocol::Jmap)
+                .ok_or_else(|| {
+                    CoreError::Jmap("the account no longer reads its mail over JMAP".into())
+                })?;
+            let password =
+                credentials::load_async(credentials.clone(), account_id, Slot::Password).await?;
+            // The account's mail asks for the password again.
+            let client = crate::jmap::client::connect(&config, &password)
+                .await
+                .map_err(|error| match error {
+                    CoreError::Auth(_) => CoreError::NeedsReauth,
+                    error => error,
+                })?;
+            Ok(Session::Jmap {
+                client: Box::new(client),
+            })
         }
     }
 }
@@ -642,7 +687,7 @@ impl Cycle<'_> {
         let mut states_changed = false;
         let mut sessions = Vec::new();
         for cfg in connections {
-            match sign_in(self.db, self.tokens, self.credentials, &cfg).await {
+            match sign_in(self.db, self.mail_db, self.tokens, self.credentials, &cfg).await {
                 Ok(session) => sessions.push((cfg, session)),
                 Err(error) => {
                     all_synced = false;
@@ -778,7 +823,7 @@ impl Cycle<'_> {
             .iter()
             .filter_map(|(cfg, session, _)| match session {
                 Session::Graph { token } => Some((cfg.id, token.as_str())),
-                Session::Dav { .. } => None,
+                Session::Dav { .. } | Session::Jmap { .. } => None,
             })
             .collect();
         if !outlook.is_empty() {
@@ -985,6 +1030,12 @@ impl Cycle<'_> {
                 )
                 .await
             }
+            // Answers to the events of JMAP calendars go by mail (see
+            // `AnswerRoute`), so this is one queued before its event moved
+            // there.
+            Session::Jmap { .. } => Err(CoreError::Other(
+                "the event's calendar can only be read".into(),
+            )),
             Session::Dav {
                 transport,
                 google_token: None,
@@ -1079,6 +1130,9 @@ impl Cycle<'_> {
             } => {
                 super::push::put_reminders(self.db, transport, &row, &calendar, &minutes).await?;
             }
+            // JMAP calendars are only read here, so the choice stays on
+            // this device.
+            Session::Jmap { .. } => return Ok(false),
         }
         let outlook = matches!(session, Session::Graph { .. });
         self.db
@@ -1148,7 +1202,8 @@ impl Cycle<'_> {
             Session::Dav {
                 google_token: Some(_),
                 ..
-            } => return Ok(false),
+            }
+            | Session::Jmap { .. } => return Ok(false),
             Session::Dav {
                 transport,
                 google_token: None,
@@ -1242,6 +1297,9 @@ impl Cycle<'_> {
                     )
                     .await
                 }
+                Session::Jmap { .. } => Err(CoreError::Other(
+                    "the occurrence's calendar is read-only".into(),
+                )),
             }
         }
         .await;
@@ -1312,6 +1370,10 @@ impl Cycle<'_> {
             Session::Graph { token } => Ok((
                 crate::graphcal::sync_connection(self.db, token, cfg.account_id, cfg.id, pushes)
                     .await?,
+                false,
+            )),
+            Session::Jmap { client } => Ok((
+                crate::jmap::calendars::sync(self.db, client, cfg.id).await?,
                 false,
             )),
         }

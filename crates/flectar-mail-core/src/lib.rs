@@ -3256,6 +3256,30 @@ impl Core {
                 }
                 return Err(error);
             }
+            // A JMAP server's calendars go with it when the account reads its
+            // mail another way. Those of a new JMAP server or account take
+            // their place once its mail finds them offered.
+            if args.mail_protocol != MailProtocol::Jmap {
+                match self
+                    .calendar_db
+                    .write(move |conn| {
+                        let tx = conn.transaction()?;
+                        let withdrawn = repo::jmap_calendars::withdraw(&tx, id)?;
+                        tx.commit()?;
+                        Ok(withdrawn)
+                    })
+                    .await
+                {
+                    Ok(true) => {
+                        self.refresh_cal_task(id).await;
+                        self.bus.emit(CoreEvent::CalendarUpdated { account_id: id });
+                    }
+                    Ok(false) => {}
+                    Err(error) => {
+                        tracing::warn!(account_id = id, %error, "JMAP calendars stayed after the account left JMAP")
+                    }
+                }
+            }
 
             id
         } else {
@@ -11511,6 +11535,7 @@ impl Core {
                         let tx = conn.transaction()?;
                         repo::caldav::update_connection(&tx, &connection)?;
                         store_discovered_calendars(&tx, &connection, &calendars)?;
+                        jmap::calendars::give_way(&tx, account_id, &connection.base_url)?;
                         tx.commit()?;
                         Ok(())
                     })
@@ -11520,6 +11545,7 @@ impl Core {
             None => {
                 // A new connection waits, paused, until its password is saved.
                 connection.enabled = false;
+                let caldav_url = connection.base_url.clone();
                 let connection_id = self
                     .calendar_db
                     .write(move |conn| {
@@ -11552,7 +11578,11 @@ impl Core {
                 }
                 self.calendar_db
                     .write(move |conn| {
-                        repo::caldav::set_connection_enabled(conn, connection_id, true).map(|_| ())
+                        let tx = conn.transaction()?;
+                        repo::caldav::set_connection_enabled(&tx, connection_id, true)?;
+                        jmap::calendars::give_way(&tx, account_id, &caldav_url)?;
+                        tx.commit()?;
+                        Ok(())
                     })
                     .await?;
                 connection_id
@@ -11881,6 +11911,13 @@ impl Core {
             .read(move |conn| repo::caldav::get_connection(conn, connection_id))
             .await?
             .ok_or_else(|| CoreError::NotFound("calendar connection".into()))?;
+        // A JMAP account's calendars come and go with what its server
+        // offers, and pausing them stops their sync.
+        if connection.kind == CalendarConnectionKind::Jmap {
+            return Err(CoreError::Other(
+                "the calendars of a JMAP account can be paused, not removed".into(),
+            ));
+        }
         let account_id = connection.account_id;
         self.delete_connection_password(&connection).await?;
         self.calendar_db
@@ -11894,6 +11931,16 @@ impl Core {
             .await?;
         self.refresh_cal_task(account_id).await;
         self.bus.emit(CoreEvent::CalendarUpdated { account_id });
+        // A JMAP account's server syncs its calendars again once no CalDAV
+        // server on its site does, which its mail finds out in a pass.
+        let jmap = self
+            .db
+            .read(move |conn| repo::accounts::get_config(conn, account_id))
+            .await?
+            .is_some_and(|config| config.mail_protocol == MailProtocol::Jmap);
+        if connection.kind == CalendarConnectionKind::Generic && jmap {
+            self.nudge(Some(account_id), || SyncCmd::RunActions).await;
+        }
         Ok(())
     }
 
@@ -11935,7 +11982,15 @@ impl Core {
 
     pub async fn set_calendar_enabled(&self, calendar_id: i64, enabled: bool) -> Result<()> {
         self.calendar_db
-            .write(move |conn| repo::caldav::set_calendar_enabled(conn, calendar_id, enabled))
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                repo::caldav::set_calendar_enabled(&tx, calendar_id, enabled)?;
+                // An event in several calendars of a JMAP account shows in
+                // one of them that shows.
+                repo::jmap_calendars::rehome(&tx, calendar_id)?;
+                tx.commit()?;
+                Ok(())
+            })
             .await?;
         let cal = self
             .calendar_db
@@ -16028,6 +16083,9 @@ impl AnswerRoute {
             Some(CalendarConnectionKind::Microsoft | CalendarConnectionKind::Google) => {
                 Self::Server
             }
+            // JMAP calendars are only read here: the answer goes by mail,
+            // and the server's copy stays as it was.
+            Some(CalendarConnectionKind::Jmap) => Self::Mail { store: false },
             Some(CalendarConnectionKind::Generic) => {
                 if !client_schedules
                     && scheduling.is_some_and(|scheduling| scheduling.answers_for(attendee))
@@ -23138,6 +23196,11 @@ mod answer_route_tests {
             route(Some(calendar(Google)), None, false),
             AnswerRoute::Server
         );
+        // A JMAP calendar is read here, so mail answers for it.
+        assert_eq!(
+            route(Some(calendar(Jmap)), None, false),
+            AnswerRoute::Mail { store: false }
+        );
         let scheduled = || Some(scheduling(&["me@example.com"]));
         assert_eq!(
             route(Some(calendar(Generic)), scheduled(), false),
@@ -23183,7 +23246,7 @@ mod answer_route_tests {
             AnswerRoute::Mail { store: false },
             "nothing to keep"
         );
-        for provider in [Google, Microsoft] {
+        for provider in [Google, Microsoft, Jmap] {
             assert_eq!(
                 route(Some(calendar(provider)), "ACCEPTED"),
                 AnswerRoute::Mail { store: false }
