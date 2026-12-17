@@ -2068,12 +2068,17 @@ pub(crate) fn keep_unread_files(paths: &Paths, files: &[(i64, String)]) -> Vec<(
 /// copy of a message stay, named or not, and so do those that did not read:
 /// the ones that have their names for it, and `unread`, which still wait
 /// for theirs.
+///
+/// One that cannot be removed stops the launch, which names it: a message
+/// that gets its number would take it for its own.
 pub(crate) fn forget_unnamed_mail_files(
     paths: &Paths,
     named: &HashSet<std::ffi::OsString>,
     unread: &[(i64, String)],
 ) -> Result<usize> {
     let mut removed = 0;
+    // Those that did not go as their turn came.
+    let mut held: Vec<(PathBuf, std::io::Error)> = Vec::new();
     for account in numbered(&paths.mail_root())? {
         for entry in std::fs::read_dir(paths.mail_dir(account))? {
             let entry = entry?;
@@ -2095,9 +2100,37 @@ pub(crate) fn forget_unnamed_mail_files(
             match std::fs::remove_file(entry.path()) {
                 Ok(()) => removed += 1,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
+                Err(error) => held.push((entry.path(), error)),
             }
         }
+    }
+    // Another program may hold a file for a moment, and lets go of it a
+    // little later. One wait is for all of them, however many there are.
+    let mut tries = 0;
+    while !held.is_empty() {
+        if !crate::db::repair::OTHERS_HOLD_FILES || tries == crate::db::repair::TRIES_FOR_OTHERS {
+            let (file, error) = held.swap_remove(0);
+            return Err(CoreError::Io(std::io::Error::new(
+                error.kind(),
+                format!(
+                    "a mail file of the database that was damaged stays: {}: {error}",
+                    file.display()
+                ),
+            )));
+        }
+        tries += 1;
+        std::thread::sleep(crate::db::repair::BETWEEN_TRIES);
+        held = held
+            .into_iter()
+            .filter_map(|(file, _)| match std::fs::remove_file(&file) {
+                Ok(()) => {
+                    removed += 1;
+                    None
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => Some((file, error)),
+            })
+            .collect();
     }
     Ok(removed)
 }
@@ -3763,6 +3796,37 @@ mod tests {
         // The message may be one that had waited to be sent.
         assert_eq!(kept.messages, 5);
         assert_eq!(filed(&conn, "iris").2, RECOVERED);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_removed_is_named_by_what_stops_the_launch() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = tempfile::tempdir().unwrap();
+        let paths = Paths::for_tests(folder.path());
+        let mail = paths.mail_dir(1);
+        std::fs::create_dir_all(&mail).unwrap();
+        let stale = mail.join("17.eml");
+        std::fs::write(&stale, b"read from a server").unwrap();
+        let nothing_named = HashSet::new();
+
+        std::fs::set_permissions(&mail, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let stopped = forget_unnamed_mail_files(&paths, &nothing_named, &[]);
+        std::fs::set_permissions(&mail, std::fs::Permissions::from_mode(0o755)).unwrap();
+        match stopped {
+            // Whoever may write every folder removes the file all the same.
+            Ok(removed) => assert_eq!(removed, 1),
+            Err(error) => {
+                assert!(error.to_string().contains("17.eml"), "{error}");
+                assert!(stale.exists());
+                // The next launch tries again.
+                assert_eq!(
+                    forget_unnamed_mail_files(&paths, &nothing_named, &[]).unwrap(),
+                    1
+                );
+            }
+        }
+        assert!(!stale.exists());
     }
 
     fn card(uid: &str, name: &str) -> crate::carddav::vcard::Card {

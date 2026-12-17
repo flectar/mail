@@ -1037,16 +1037,23 @@ fn keep_statistics(conn: &Connection) -> std::result::Result<(), Stop> {
     Ok(())
 }
 
+/// Another program can hold a file for a moment, as a virus scanner does
+/// ([`patiently`]). Windows alone has files held that way.
+pub(crate) const OTHERS_HOLD_FILES: bool = cfg!(windows);
+/// How often such a file is tried again, and how long apart.
+pub(crate) const TRIES_FOR_OTHERS: u32 = 10;
+pub(crate) const BETWEEN_TRIES: Duration = Duration::from_millis(100);
+
 /// A file some other program may hold for a moment on Windows, a virus
 /// scanner above all, lets go of it a little later.
 fn patiently<T>(mut what: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
     let mut tries = 0;
     loop {
         match what() {
-            Err(error) if cfg!(windows) && tries < 10 => {
+            Err(error) if OTHERS_HOLD_FILES && tries < TRIES_FOR_OTHERS => {
                 tries += 1;
                 tracing::debug!(%error, "trying a store file again");
-                std::thread::sleep(Duration::from_millis(100));
+                std::thread::sleep(BETWEEN_TRIES);
             }
             result => return result,
         }
