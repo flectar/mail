@@ -535,9 +535,24 @@ impl Plan for MailPlan<'_> {
             |row| row.get(0),
         )?;
         // An account whose row did not read may be one nothing else names.
-        self.kept.accounts_lost = (lost.len() as u32).max(u32::from(!every_account_read));
+        // Where nothing says what an earlier start over left, nothing says
+        // that the user was told of the accounts it lost either, so those
+        // are told of with this one's.
+        let lost = match self.earlier.unknown {
+            true => gone.len(),
+            false => lost.len(),
+        };
+        self.kept.accounts_lost = (lost as u32).max(u32::from(!every_account_read));
         what_a_launch_reads(&tx)?;
         if let Some(untold) = MailKept::left(&tx)? {
+            // A file it could not read that was read and filed now is no
+            // file to tell of any more.
+            let read_since = self.earlier.left.unread_files.iter();
+            let read_since = read_since.filter(|file| self.filed.contains(*file)).count();
+            let untold = MailKept {
+                unreadable: untold.unreadable.saturating_sub(read_since as u64),
+                ..untold
+            };
             self.kept.and_untold(&untold);
         }
         self.kept.leave(&tx)?;
@@ -1377,9 +1392,22 @@ impl MailPlan<'_> {
                 }
             }
         }
-        // What was sent comes first: the name each of those gets may be a
-        // file's already, from a start over that did not get to its end.
-        files.sort_by(|a, b| (is_original(&a.1), a.0, &a.1).cmp(&(is_original(&b.1), b.0, &b.1)));
+        // The name a sent message gets may be a file's already, from a start
+        // over before this one. One that did not get to its end left that
+        // file without a row. One that did gave it the row, and the file as
+        // it went out, which no row names any more, is still there until a
+        // launch has removed it. So a file that a row names comes before
+        // one that none does, and what was sent before the rest: of two
+        // files that hold one message, the one with the row is filed, where
+        // the row had it.
+        files.sort_by_cached_key(|(account, name, _)| {
+            (
+                !rows.contains_key(name),
+                is_original(name),
+                *account,
+                name.clone(),
+            )
+        });
 
         let mut kept: Vec<Kept> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
@@ -2104,35 +2132,56 @@ pub(crate) fn forget_unnamed_mail_files(
             }
         }
     }
-    // Another program may hold a file for a moment, and lets go of it a
-    // little later. One wait is for all of them, however many there are.
-    let mut tries = 0;
-    while !held.is_empty() {
-        if !crate::db::repair::OTHERS_HOLD_FILES || tries == crate::db::repair::TRIES_FOR_OTHERS {
-            let (file, error) = held.swap_remove(0);
-            return Err(CoreError::Io(std::io::Error::new(
-                error.kind(),
-                format!(
-                    "a mail file of the database that was damaged stays: {}: {error}",
-                    file.display()
-                ),
-            )));
-        }
-        tries += 1;
-        std::thread::sleep(crate::db::repair::BETWEEN_TRIES);
-        held = held
-            .into_iter()
-            .filter_map(|(file, _)| match std::fs::remove_file(&file) {
-                Ok(()) => {
-                    removed += 1;
-                    None
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                Err(error) => Some((file, error)),
-            })
-            .collect();
+    let tries = match crate::db::repair::OTHERS_HOLD_FILES {
+        true => crate::db::repair::TRIES_FOR_OTHERS,
+        false => 0,
+    };
+    let between = crate::db::repair::BETWEEN_TRIES;
+    match remove_held(held, tries, between, |file| std::fs::remove_file(file)) {
+        Ok(later) => Ok(removed + later),
+        Err((file, error)) => Err(CoreError::Io(std::io::Error::new(
+            error.kind(),
+            format!(
+                "a mail file of the database that was damaged stays: {}: {error}",
+                file.display()
+            ),
+        ))),
     }
-    Ok(removed)
+}
+
+/// Remove the files that did not go as their turn came, each of `held` with
+/// what stopped it: another program may hold a file for a moment, and lets
+/// go of it a little later. They are tried again up to `tries` times,
+/// `between` apart, and one wait is for all of them, however many there
+/// are. Returns how many went, or one that stays with what stops it.
+fn remove_held(
+    mut held: Vec<(PathBuf, std::io::Error)>,
+    tries: u32,
+    between: std::time::Duration,
+    remove: impl Fn(&Path) -> std::io::Result<()>,
+) -> std::result::Result<usize, (PathBuf, std::io::Error)> {
+    let mut removed = 0;
+    for _ in 0..tries {
+        if held.is_empty() {
+            break;
+        }
+        std::thread::sleep(between);
+        held.retain_mut(|(file, stopped)| match remove(file) {
+            Ok(()) => {
+                removed += 1;
+                false
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => {
+                *stopped = error;
+                true
+            }
+        });
+    }
+    match held.into_iter().next() {
+        Some(stays) => Err(stays),
+        None => Ok(removed),
+    }
 }
 
 /// Remove the mail folder of an account that is gone, all but the files of
@@ -3641,6 +3690,25 @@ mod tests {
         assert_eq!(told.damaged_file, kept.damaged_file);
         assert!(!told.damaged_file.exists());
         assert_eq!(days_left(&told.damaged_file), None);
+
+        // A removal that a launch could not end takes the file with it at a
+        // later one. No file is named meanwhile, so nothing says that one
+        // stays.
+        std::fs::write(&kept.damaged_file, b"kept").unwrap();
+        core.db
+            .write(|conn| {
+                conn.execute(
+                    "INSERT INTO cross_store_operations (kind, account_id, created_at)
+                     VALUES ('remove_account', 1, 1)",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let told = core.started_over().await.unwrap().unwrap();
+        assert_eq!(told.damaged_file, PathBuf::new());
+        assert_eq!(days_left(&told.damaged_file), None);
     }
 
     /// A file that is the only copy of a message and does not read is told
@@ -3727,12 +3795,15 @@ mod tests {
         let (first, conn) = started_over(&profile);
         // It lost an account, whose sign-ins and folders are still there,
         // and a message it could not read still has the name its row gave
-        // it. Nothing says that message waited to be sent this time.
+        // it. Nothing says that message waited to be sent this time. A
+        // second file that it could not read reads now.
         let waits = profile.paths.mail_dir(1).join("31.outgoing.eml");
         std::fs::write(&waits, b"").unwrap();
+        let reads_now = profile.downloaded[0].file_name().unwrap();
+        let reads_now = (profile.pop3, reads_now.to_str().unwrap().to_owned());
         Aftermath {
             lost_accounts: vec![7],
-            unread_files: vec![(1, "31.outgoing.eml".to_owned())],
+            unread_files: vec![(1, "31.outgoing.eml".to_owned()), reads_now],
             calendar_accounts: true,
             ..Aftermath::left(&conn).unwrap().unwrap()
         }
@@ -3745,7 +3816,7 @@ mod tests {
             unsent: 1,
             unsent_gone: 2,
             scheduled: 1,
-            unreadable: 1,
+            unreadable: 2,
             rules_off: 1,
             agents_off: true,
             ..first
@@ -3770,7 +3841,8 @@ mod tests {
             7
         );
         // This one lost no account, turned nothing off and read every file
-        // it looked at. What the first could not keep is told with it.
+        // it looked at. What the first could not keep is told with it, less
+        // the file that was read since.
         assert_eq!((kept.accounts, kept.messages), (2, 4));
         assert_eq!(
             (
@@ -3792,6 +3864,11 @@ mod tests {
                 ..kept
             })
         );
+        // What the account sent is where the first start over filed it. Its
+        // file as it went out is still there, and no row names that one now.
+        assert!(profile.sent.exists());
+        let dahlia = filed(&conn, "dahlia");
+        assert_eq!((dahlia.1, dahlia.2.as_str()), (profile.pop3, "Sent"));
     }
 
     /// The same where the settings did not read whole, so that nothing says
@@ -3825,8 +3902,10 @@ mod tests {
             ),
             7 + ACCOUNTS_NOT_SEEN
         );
-        // Every account read this time, so none is told of as lost.
-        assert_eq!((kept.accounts, kept.accounts_lost), (2, 0));
+        // Every account read this time. The one whose folder is still there
+        // may be one the earlier start over lost and never told of, so it is
+        // told of now.
+        assert_eq!((kept.accounts, kept.accounts_lost), (2, 1));
         // The message may be one that had waited to be sent.
         assert_eq!(kept.messages, 5);
         assert_eq!(filed(&conn, "iris").2, RECOVERED);
@@ -3861,6 +3940,61 @@ mod tests {
             }
         }
         assert!(!stale.exists());
+    }
+
+    #[test]
+    fn a_file_another_program_holds_for_a_moment_is_removed_a_little_later() {
+        use std::io::ErrorKind;
+        let held = |names: &[&str]| -> Vec<(PathBuf, std::io::Error)> {
+            names
+                .iter()
+                .map(|name| (PathBuf::from(name), ErrorKind::PermissionDenied.into()))
+                .collect()
+        };
+        // How often each was tried.
+        let tried: std::cell::RefCell<HashMap<PathBuf, u32>> = Default::default();
+        let remove = |file: &Path| {
+            let mut tried = tried.borrow_mut();
+            let tries = tried.entry(file.to_owned()).or_default();
+            *tries += 1;
+            match file.to_str().unwrap() {
+                "let go of at once" => Ok(()),
+                "let go of later" if *tries == 3 => Ok(()),
+                "removed by the other program" => Err(ErrorKind::NotFound.into()),
+                _ => Err(ErrorKind::ResourceBusy.into()),
+            }
+        };
+        let no_wait = std::time::Duration::ZERO;
+
+        // Each goes once it is let go of, and one that is gone by then is
+        // none to remove.
+        let all = [
+            "let go of at once",
+            "let go of later",
+            "removed by the other program",
+        ];
+        assert_eq!(remove_held(held(&all), 3, no_wait, remove).unwrap(), 2);
+        assert_eq!(
+            all.map(|name| tried.borrow()[Path::new(name)]),
+            [1, 3, 1],
+            "none is tried again once it went"
+        );
+
+        // One that is still held after the last try stays, and is named
+        // with what stopped it then.
+        tried.borrow_mut().clear();
+        let (stays, stopped) = remove_held(held(&all[..2]), 2, no_wait, remove).unwrap_err();
+        assert_eq!(stays, Path::new("let go of later"));
+        assert_eq!(stopped.kind(), ErrorKind::ResourceBusy);
+        assert_eq!(tried.borrow()[Path::new("let go of later")], 2);
+
+        // Where no program holds another's files, none is tried again.
+        tried.borrow_mut().clear();
+        let (stays, stopped) = remove_held(held(&all[1..]), 0, no_wait, remove).unwrap_err();
+        assert_eq!(stays, Path::new("let go of later"));
+        assert_eq!(stopped.kind(), ErrorKind::PermissionDenied);
+        assert!(tried.borrow().is_empty());
+        assert_eq!(remove_held(Vec::new(), 3, no_wait, remove).unwrap(), 0);
     }
 
     fn card(uid: &str, name: &str) -> crate::carddav::vcard::Card {
