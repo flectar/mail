@@ -82,9 +82,11 @@ flatpak = []
 # Slint's documented iOS backend uses Skia. Keep it opt-in so desktop builds
 # retain the smaller software-rendered dependency set.
 ios = ["slint/renderer-skia"]
-# Draws the app in the Windows-style look, ui/looks/windows, in place of
-# Flectar Mail's own (docs/design-system.md, Looks). A build has one look.
+# Draws the app in another look in place of Flectar Mail's own: the
+# Windows-style one, ui/looks/windows, or the Material-style one,
+# ui/looks/material (docs/design-system.md, Looks). A build has one look.
 look-windows = []
+look-material = []
 
 [dependencies]
 pdfium-render = { version = "=0.9.4", default-features = false, features = ["pdfium_7881", "thread_safe"] }

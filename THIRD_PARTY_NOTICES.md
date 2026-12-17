@@ -218,6 +218,15 @@ unchanged from `@fluentui/svg-icons` 1.1.348 and licensed under the MIT
 License. The notice is retained in `ui/icons/fluent/LICENSE`, and
 `ui/icons/fluent/sources.json` records which Fluent file each one is.
 
+## Material Symbols
+
+The icons of the Material-style look in `ui/icons/material` are Google's
+[Material Symbols](https://github.com/google/material-design-icons),
+unchanged from that repository at commit
+`10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7` and licensed under the Apache
+License 2.0. The license is retained in `ui/icons/material/LICENSE`, and
+`ui/icons/material/sources.json` records which Material file each one is.
+
 ## Google Sans Flex
 
 The bundled Google Sans Flex font is distributed under the SIL Open Font

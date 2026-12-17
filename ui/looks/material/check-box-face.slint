@@ -1,0 +1,90 @@
+import { TypeScale } from "../../typography.slint";
+import { FocusRing } from "focus-ring.slint";
+import { Icons } from "icons.slint";
+import { M3 } from "m3.slint";
+
+// What a CheckBox looks like in the Material look (docs/design-system.md,
+// Looks): Material 3's checkbox (CheckboxTokens). An 18 px box with a 2 px
+// outline while clear and the primary color while checked, in a 40 px state
+// layer, and its label beside it. The focus indicator goes around the box.
+export component CheckBoxFace inherits Rectangle {
+    // The content.
+    in property <string> text;
+    // The state.
+    in property <bool> checked;
+    in property <bool> enabled;
+    in property <bool> hovered;
+    in property <bool> pressed;
+    in property <bool> focus-visible;
+
+    // The width that shows the box and its whole label, and the height the
+    // label needs at the face's width.
+    out property <length> content-width: 34px + label.preferred-width;
+    out property <length> content-height: label.preferred-height;
+
+    private property <bool> held: root.pressed || root.focus-visible;
+
+    // StateLayerSize: 40 px around the box.
+    Rectangle {
+        x: box.x + (box.width - self.width) / 2;
+        y: box.y + (box.height - self.height) / 2;
+        width: 40px;
+        height: 40px;
+        border-radius: self.height / 2;
+        background: !root.enabled ? transparent
+            : M3.layer(root.checked ? M3.primary : M3.on-surface, root.hovered, root.held);
+    }
+
+    box := Rectangle {
+        x: 0px;
+        y: (parent.height - self.height) / 2;
+        // ContainerSize, ContainerShape and UnselectedOutlineWidth.
+        width: 18px;
+        height: 18px;
+        border-radius: M3.corner-check-box;
+        border-width: root.checked ? 0px : 2px;
+        // UnselectedOutlineColor, which turns OnSurface under the pointer,
+        // and SelectedContainerColor; OnSurface at 38 % while disabled.
+        border-color: !root.enabled ? M3.disabled-content
+            : root.hovered || root.held ? M3.on-surface : M3.on-surface-variant;
+        background: !root.checked ? transparent : root.enabled ? M3.primary : M3.disabled-content;
+        animate background { duration: 100ms; }
+
+        Image {
+            visible: root.checked;
+            width: parent.width;
+            height: parent.height;
+            source: Icons.check;
+            // SelectedIconColor, and DisabledSelectedIconColor.
+            colorize: root.enabled ? M3.on-primary : M3.surface;
+            image-fit: contain;
+            accessible-role: none;
+        }
+    }
+
+    label := Text {
+        x: 34px;
+        width: parent.width - 34px;
+        text: root.text;
+        color: root.enabled ? M3.on-surface : M3.disabled-content;
+        font-size: TypeScale.body;
+        vertical-alignment: center;
+        wrap: word-wrap;
+        accessible-role: none;
+    }
+
+    // The focus indicator is a circle around the box, inside its state layer.
+    if root.focus-visible : Rectangle {
+        x: box.x + (box.width - self.width) / 2;
+        y: box.y + (box.height - self.height) / 2;
+        width: 30px;
+        height: 30px;
+        accessible-role: none;
+
+        FocusRing {
+            radius: parent.height / 2;
+            around-width: parent.width;
+            around-height: parent.height;
+        }
+    }
+}

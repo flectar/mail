@@ -35,7 +35,7 @@ ENTRY = UI / "look.slint"
 HANDS_ON = {ENTRY, UI / "look-parts.slint", UI / "design-system.slint", UI / "typography.slint",
             UI / "typeface.slint"}
 # Each look's icon set, a folder in ui/icons. The default look's names the roles.
-ICON_SETS = {"flectar": "lucide", "windows": "fluent"}
+ICON_SETS = {"flectar": "lucide", "windows": "fluent", "material": "material"}
 LUCIDE = UI / "icons" / ICON_SETS[DEFAULT.name]
 FAMILIES = {"outline": "", "filled": "-filled"}
 MACRO = re.compile(r"\bslint!\s*\{")
