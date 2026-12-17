@@ -12,10 +12,13 @@ only one. The same went for CSS obliques.
 ## Sources and adaptation
 
 `crates/fontique` is the published 0.12.0 archive, revision
-`6e1143dda817360dd3a2a64f9133c6e5dfabd881`, plus one patch.
+`6e1143dda817360dd3a2a64f9133c6e5dfabd881`, plus two patches.
 `0001-negate-synthesized-slant.patch` backports upstream
 [linebender/parley#922](https://github.com/linebender/parley/pull/922), which
 negates the synthesized `slnt` values. Parley 0.13 contains it.
+`0002-android-han-locale-fallback.patch` maps regional `zh` locales (`zh-CN`,
+`zh-SG`, `zh-HK`, `zh-MO`, `zh-TW`) to Android `fonts.xml` `zh-Hans`/`zh-Hant`
+fallback entries when an exact regional entry is absent.
 
 Slint 1.19, Parley 0.12 and the application share this one crate, so the patch
 covers the message reader and the interface alike. `Cargo.toml.orig` is kept

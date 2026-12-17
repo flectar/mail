@@ -196,12 +196,7 @@ impl SystemFonts {
         let script = key.script();
 
         key.locale()
-            .and_then(|locale| {
-                self.locale_fallback
-                    .iter()
-                    .find(|(other, _)| locale == *other)
-                    .map(|(_, fid)| *fid)
-            })
+            .and_then(|locale| find_locale_fallback(&self.locale_fallback, &locale))
             .or_else(|| {
                 self.script_fallback
                     .iter()
@@ -214,5 +209,118 @@ impl SystemFonts {
                     .first()
                     .copied()
             })
+    }
+}
+
+fn android_script_locale(locale: &Language) -> Option<Language> {
+    if locale.language() != "zh" {
+        return None;
+    }
+    let tag = match locale.script() {
+        Some("Hans") => "zh-Hans",
+        Some("Hant") => "zh-Hant",
+        _ => match locale.region() {
+            Some("HK" | "MO" | "TW") => "zh-Hant",
+            _ => "zh-Hans",
+        },
+    };
+    Language::parse(tag).ok()
+}
+
+fn find_locale_fallback(
+    locale_fallback: &[(Language, FamilyId)],
+    locale: &Language,
+) -> Option<FamilyId> {
+    locale_fallback
+        .iter()
+        .find(|(other, _)| locale == other)
+        .or_else(|| {
+            let script_locale = android_script_locale(locale)?;
+            locale_fallback
+                .iter()
+                .find(|(other, _)| script_locale == *other)
+        })
+        .map(|(_, fid)| *fid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FamilyId, Language, find_locale_fallback};
+
+    fn lang(tag: &str) -> Language {
+        Language::parse(tag).expect("valid language tag")
+    }
+
+    #[test]
+    fn regional_zh_locales_resolve_to_script_fallbacks() {
+        let hans = FamilyId::new();
+        let hant = FamilyId::new();
+        let ja = FamilyId::new();
+        let ko = FamilyId::new();
+        let entries = [
+            (lang("zh-Hans"), hans),
+            (lang("zh-Hant"), hant),
+            (lang("ja"), ja),
+            (lang("ko"), ko),
+        ];
+
+        assert_eq!(
+            find_locale_fallback(&entries, &lang("zh-CN")),
+            Some(hans),
+            "zh-CN should resolve to zh-Hans"
+        );
+        assert_eq!(
+            find_locale_fallback(&entries, &lang("zh-SG")),
+            Some(hans),
+            "zh-SG should resolve to zh-Hans"
+        );
+        assert_eq!(
+            find_locale_fallback(&entries, &lang("zh-HK")),
+            Some(hant),
+            "zh-HK should resolve to zh-Hant"
+        );
+        assert_eq!(
+            find_locale_fallback(&entries, &lang("zh-MO")),
+            Some(hant),
+            "zh-MO should resolve to zh-Hant"
+        );
+        assert_eq!(
+            find_locale_fallback(&entries, &lang("zh-TW")),
+            Some(hant),
+            "zh-TW should resolve to zh-Hant"
+        );
+        assert_eq!(
+            find_locale_fallback(&entries, &lang("ja")),
+            Some(ja),
+            "ja should resolve to ja"
+        );
+        assert_eq!(
+            find_locale_fallback(&entries, &lang("ko")),
+            Some(ko),
+            "ko should resolve to ko"
+        );
+        assert_eq!(
+            find_locale_fallback(&entries, &lang("fr")),
+            None,
+            "unlisted non-zh locale should return None"
+        );
+    }
+
+    #[test]
+    fn exact_regional_zh_locale_takes_precedence() {
+        let hans = FamilyId::new();
+        let hant = FamilyId::new();
+        let hk = FamilyId::new();
+        let entries = [
+            (lang("zh-Hans"), hans),
+            (lang("zh-Hant"), hant),
+            (lang("zh-HK"), hk),
+        ];
+
+        assert_eq!(
+            find_locale_fallback(&entries, &lang("zh-HK")),
+            Some(hk),
+            "exact zh-HK entry should take precedence over zh-Hant"
+        );
     }
 }
