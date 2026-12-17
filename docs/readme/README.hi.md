@@ -6,7 +6,7 @@
   <p>
     <a href="../../README.md">English</a> · <a href="README.es.md">Español</a> · <a href="README.de.md">Deutsch</a> ·
     <a href="README.fr.md">Français</a> · <a href="README.pt_BR.md">Português (Brasil)</a> · <a href="README.ru.md">Русский</a> ·
-    <strong>हिन्दी</strong> · <a href="README.ar.md">العربية</a> · <a href="README.zh_Hans.md">简体中文</a>
+    <strong>हिन्दी</strong> · <a href="README.ar.md">العربية</a> · <a href="README.zh_Hans.md">简体中文</a> · <a href="README.zh_Hant.md">繁體中文</a>
   </p>
   <div align="center">
     <h3>ईमेल फिर से तेज़</h3>
