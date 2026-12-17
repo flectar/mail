@@ -4990,6 +4990,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         Some(Rc::new(|app: &AppWindow| window_controller::quit(app)));
     #[cfg(not(desktop))]
     let quit_to_start_over: Option<store_damage::Quit> = None;
+    let told_state = Rc::clone(&state);
+    let told_runtime = runtime.clone();
     let store_damage = store_damage::StoreDamageNotice::new(
         &app,
         &platform.paths,
@@ -5006,8 +5008,24 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 progress: Box::new(move || core.repair_progress(store)),
             })
         },
+        move || {
+            let Some(core) = told_state
+                .borrow()
+                .core
+                .as_ref()
+                .map(CoreMailSource::file_core)
+            else {
+                return;
+            };
+            told_runtime.spawn(async move {
+                if let Err(error) = core.start_over_told().await {
+                    tracing::warn!(%error, "the next launch says again what a start over kept");
+                }
+            });
+        },
     );
     let started_over = store_damage.clone();
+    let startup_store_damage = store_damage.clone();
     app.on_drain_core_updates(move || {
         let pending = {
             let mut pending = pending_core_updates_for_ui
@@ -5628,7 +5646,23 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         account_configs,
                         local_mail,
                         settings,
+                        started_over,
                     } = snapshot;
+
+                    // What a start over kept is said once this launch is
+                    // over, in the dialog. The database holds it until the
+                    // dialog is closed, so that a launch that ended before
+                    // that leaves it to this one. A dialog that already
+                    // says what stopped the start over this launch ran
+                    // leaves it to the next one the same way.
+                    if let Some(kept) = started_over
+                        && !app.global::<StoreDamage>().get_open()
+                    {
+                        startup_store_damage.started_over(
+                            &app,
+                            &Ok(flectar_mail_core::start_over::MailStartOver::Done(kept)),
+                        );
+                    }
 
                     let allow_remote_images = remote_images_enabled
                         && cfg!(feature = "remote-content")
@@ -6109,10 +6143,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // The mail database starts over before a core has it open (#948): at
     // once where the launch failure screen was asked, and here where the
     // dialog was asked while the app ran. One that went well goes on with
-    // the launch, and the dialog says what it kept. One that something
-    // stopped stays on the launch failure screen, which can ask again. Where
-    // no launch had failed, the app opens with the database as it was, and
-    // the dialog says what stopped it.
+    // the launch, which says what it kept as the new database has it. One
+    // that something stopped stays on the launch failure screen, which can
+    // ask again. Where no launch had failed, the app opens with the database
+    // as it was, and the dialog says what stopped it.
     let start_over_app = app.as_weak();
     let start_over_runtime = runtime.clone();
     let start_over_paths = platform.paths.clone();
@@ -6130,7 +6164,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         // Saved tabs name conversations by the numbers of rows that are
         // other rows' once the database is a new one. They go before it is,
         // from the window and from the disk: a launch after a start over
-        // that was stopped midway then opens none of them.
+        // that was stopped midway then opens none of them. One that
+        // something stops before it changed the database loses them as
+        // well. Kept in the window until it is known how this ends, they
+        // would be written again by a window that closes in between.
         app.global::<TabsUi>().invoke_reset();
         if let Err(error) = std::fs::remove_file(&start_over_tabs)
             && error.kind() != std::io::ErrorKind::NotFound
@@ -6147,10 +6184,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let paths = start_over_paths.clone();
         let progress = flectar_mail_core::db::repair::Progress::default();
         let watched = progress.clone();
-        let named = folder.clone();
         start_over_runtime.spawn_blocking(move || {
             let _ = ended_tx.send(flectar_mail_core::start_over::mail(
-                &paths, &named, &progress,
+                &paths, &folder, &progress,
             ));
         });
         let (progress_app, ended_app) = (start_over_app.clone(), start_over_app.clone());
@@ -6183,7 +6219,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     app.set_startup_start_over(how.into());
                     return;
                 }
-                notice.started_over(&app, &outcome, &folder);
+                // What one that went well kept, the launch says as the new
+                // database has it.
+                if !done {
+                    notice.started_over(&app, &outcome);
+                }
                 app.invoke_retry_startup();
             },
         );

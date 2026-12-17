@@ -11,7 +11,9 @@
 //! still reads (`flectar_mail_core::start_over`), once the user chose that.
 //! It does so before a core has the database open: at once on the launch
 //! failure screen, and as the app opens next when the dialog was asked
-//! while it ran. The dialog then says what was kept.
+//! while it ran. The dialog then says what was kept, as the new database
+//! has it, until it is closed: a launch that ends before that leaves it to
+//! the next one.
 
 use super::*;
 use flectar_mail_core::db::StoreKind;
@@ -141,9 +143,8 @@ pub(crate) fn start_over_outcome(
     }
 }
 
-/// What a start over kept, as the dialog shows it. `folder` is the name the
-/// folder for recovered mail was given.
-fn kept_shown(kept: &MailKept, folder: &str) -> StartOverKept {
+/// What a start over kept, as the dialog shows it.
+fn kept_shown(kept: &MailKept) -> StartOverKept {
     let count = |many: u64| i32::try_from(many).unwrap_or(i32::MAX);
     StartOverKept {
         accounts_kept: kept.accounts > 0,
@@ -159,7 +160,7 @@ fn kept_shown(kept: &MailKept, folder: &str) -> StartOverKept {
         rules_off: count(kept.rules_off.into()),
         sync_off: kept.sync_off,
         agents_off: kept.agents_off,
-        folder: folder.into(),
+        folder: kept.folder.as_str().into(),
     }
 }
 
@@ -180,6 +181,8 @@ pub(crate) struct StoreDamageNotice {
     /// Looks at the repair that runs, once every `repair_look`.
     repair_looks: Rc<Timer>,
     repair_look: Duration,
+    /// The user closed the dialog that says what a start over kept.
+    told_of_start_over: Rc<dyn Fn()>,
 }
 
 /// Ends the app, where it can end itself: a start over the dialog was asked
@@ -197,14 +200,25 @@ struct Told {
 
 impl StoreDamageNotice {
     /// `start_repair` starts the repair of a database the dialog tells of,
-    /// and `quit` ends the app once starting over was chosen.
+    /// `quit` ends the app once starting over was chosen, and
+    /// `told_of_start_over` is called once the user has closed the dialog
+    /// that says what a start over kept.
     pub(crate) fn new(
         app: &AppWindow,
         paths: &Paths,
         quit: Option<Quit>,
         start_repair: impl Fn(StoreKind) -> Option<Repair> + 'static,
+        told_of_start_over: impl Fn() + 'static,
     ) -> Self {
-        Self::with_pause(app, paths, BETWEEN_DIALOGS, REPAIR_LOOK, quit, start_repair)
+        Self::with_pause(
+            app,
+            paths,
+            BETWEEN_DIALOGS,
+            REPAIR_LOOK,
+            quit,
+            start_repair,
+            told_of_start_over,
+        )
     }
 
     fn with_pause(
@@ -214,6 +228,7 @@ impl StoreDamageNotice {
         repair_look: Duration,
         quit: Option<Quit>,
         start_repair: impl Fn(StoreKind) -> Option<Repair> + 'static,
+        told_of_start_over: impl Fn() + 'static,
     ) -> Self {
         let notice = Self {
             paths: paths.clone(),
@@ -222,6 +237,7 @@ impl StoreDamageNotice {
             start_repair: Rc::new(start_repair),
             repair_looks: Rc::default(),
             repair_look,
+            told_of_start_over: Rc::new(told_of_start_over),
         };
         let dialog = app.global::<StoreDamage>();
         dialog.set_kept_days(DAMAGED_FILE_KEPT_DAYS as i32);
@@ -262,6 +278,11 @@ impl StoreDamageNotice {
             // The next dialog is of a database nothing has repaired yet.
             if let Some(app) = window.upgrade() {
                 let dialog = app.global::<StoreDamage>();
+                // What a start over kept has been said, and is not said
+                // again by the next launch.
+                if dialog.get_start_over() == "done" {
+                    (next.told_of_start_over)();
+                }
                 dialog.set_repair("".into());
                 dialog.set_start_over("".into());
             }
@@ -309,21 +330,16 @@ impl StoreDamageNotice {
         dialog.set_open(true);
     }
 
-    /// Say how the start over ended that this launch ran, in the dialog,
-    /// which the window shows once the launch is over: what was kept, or
-    /// what stopped it. `folder` is the name the folder for recovered mail
-    /// was given. A launch has told of no database yet, so the dialog is
-    /// free, and what the core finds later waits behind it.
-    pub(crate) fn started_over(
-        &self,
-        app: &AppWindow,
-        outcome: &Result<MailStartOver, CoreError>,
-        folder: &str,
-    ) {
+    /// Say how a start over ended, in the dialog, which the window shows
+    /// once the launch is over: what it kept, as the new database says
+    /// until that has been told, or what stopped the one this launch ran. A
+    /// launch has told of no database yet, so the dialog is free, and what
+    /// the core finds later waits behind it.
+    pub(crate) fn started_over(&self, app: &AppWindow, outcome: &Result<MailStartOver, CoreError>) {
         let dialog = app.global::<StoreDamage>();
         let (how, lines) = start_over_outcome(outcome);
         if let Ok(MailStartOver::Done(kept)) = outcome {
-            dialog.set_kept(kept_shown(kept, folder));
+            dialog.set_kept(kept_shown(kept));
         }
         dialog.set_store(StoreKind::Mail.to_string().into());
         dialog.set_diagnostics(
@@ -515,6 +531,7 @@ mod tests {
             REPAIR_LOOK,
             None,
             |_| None,
+            || {},
         );
         let dialog = app.global::<StoreDamage>();
         assert!(!dialog.get_open());
@@ -575,6 +592,7 @@ mod tests {
             Duration::from_millis(1),
             None,
             move |store| starts.start(store),
+            || {},
         );
         let dialog = app.global::<StoreDamage>();
         assert_eq!(dialog.get_kept_days(), 14);
@@ -718,6 +736,7 @@ mod tests {
             REPAIR_LOOK,
             None,
             |_| None,
+            || {},
         );
         notice.tell(app, vec![(StoreKind::Mail, "malformed".into())]);
         dialog.invoke_repair_chosen();
@@ -740,6 +759,7 @@ mod tests {
             rules_off: 3,
             sync_off: true,
             agents_off: true,
+            folder: "Recovered mail".into(),
             damaged_file: "kept".into(),
         }
     }
@@ -755,8 +775,15 @@ mod tests {
         // and closing it leaves what was asked for.
         let temp = tempfile::tempdir().unwrap();
         let paths = Paths::for_tests(temp.path());
-        let notice =
-            StoreDamageNotice::with_pause(app, &paths, Duration::ZERO, REPAIR_LOOK, None, |_| None);
+        let notice = StoreDamageNotice::with_pause(
+            app,
+            &paths,
+            Duration::ZERO,
+            REPAIR_LOOK,
+            None,
+            |_| None,
+            || {},
+        );
         assert!(!dialog.get_quits());
         notice.tell(app, vec![(StoreKind::Mail, "malformed".into())]);
         assert_eq!(dialog.get_start_over(), "");
@@ -774,6 +801,8 @@ mod tests {
         let paths = Paths::for_tests(temp.path());
         let quits = Rc::new(Cell::new(0));
         let counted = Rc::clone(&quits);
+        let told = Rc::new(Cell::new(0));
+        let tellings = Rc::clone(&told);
         let notice = StoreDamageNotice::with_pause(
             app,
             &paths,
@@ -781,6 +810,7 @@ mod tests {
             REPAIR_LOOK,
             Some(Rc::new(move |_: &AppWindow| counted.set(counted.get() + 1))),
             |_| None,
+            move || tellings.set(tellings.get() + 1),
         );
         assert!(dialog.get_quits());
         notice.tell(app, vec![(StoreKind::Mail, "malformed".into())]);
@@ -789,10 +819,11 @@ mod tests {
         assert_eq!(quits.get(), 1);
         assert!(flectar_mail_core::start_over::asked(&paths));
         close();
+        assert_eq!(told.get(), 0);
 
-        // The launch that started over says what it kept, and a database
-        // found damaged meanwhile waits behind that.
-        notice.started_over(app, &Ok(MailStartOver::Done(kept())), "Recovered mail");
+        // A launch says what the start over kept, and a database found
+        // damaged meanwhile waits behind that.
+        notice.started_over(app, &Ok(MailStartOver::Done(kept())));
         assert!(dialog.get_open());
         assert_eq!(dialog.get_store(), "mail");
         assert_eq!(dialog.get_start_over(), "done");
@@ -827,20 +858,26 @@ mod tests {
         );
         notice.tell(app, vec![(StoreKind::Calendar, "no database".into())]);
         assert_eq!(dialog.get_store(), "mail");
+        // It is told once it is closed, and no sooner: a launch that ends
+        // before that leaves it to the next one.
+        assert_eq!(told.get(), 0);
         close();
+        assert_eq!(told.get(), 1);
         slint::platform::update_timers_and_animations();
         assert!(dialog.get_open());
         assert_eq!(dialog.get_store(), "calendar");
         assert_eq!(dialog.get_start_over(), "");
         close();
 
-        // One that something stopped says what did.
-        notice.started_over(app, &Ok(MailStartOver::NoRoom), "Recovered mail");
+        // One that something stopped says what did, and kept nothing to
+        // tell of.
+        notice.started_over(app, &Ok(MailStartOver::NoRoom));
         assert!(dialog.get_open());
         assert_eq!(dialog.get_start_over(), "no-room");
         assert!(dialog.get_diagnostics().ends_with("\nstart_over=no-room\n"));
         close();
         assert_eq!(dialog.get_start_over(), "");
+        assert_eq!(told.get(), 1);
     }
 
     #[test]

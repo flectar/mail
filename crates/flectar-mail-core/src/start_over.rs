@@ -240,7 +240,12 @@ fn read_whole(taken: &Taken, name: &str) -> bool {
 }
 
 /// What a start over kept of the mail store, and what it could not keep.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+///
+/// The new store holds it until the user has been told
+/// ([`MailKept::left`]): the app says it once the launch is over, and a
+/// launch can end before that.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct MailKept {
     /// Accounts that are as they were and read their mail again: mail kept
     /// on this device is left out, and so is an account the launch after
@@ -279,8 +284,69 @@ pub struct MailKept {
     /// was hidden from them is gone, and would not be hidden as it comes
     /// back.
     pub agents_off: bool,
+    /// The name of the folder for recovered mail.
+    pub folder: String,
     /// Where the damaged file is kept.
+    #[serde(skip)]
     pub damaged_file: PathBuf,
+}
+
+impl MailKept {
+    const KEY: &'static str = "start_over.kept";
+
+    /// Keep it in the new store until the user has been told.
+    fn leave(&self, conn: &Connection) -> Result<()> {
+        conn.execute(
+            "INSERT INTO app_settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![Self::KEY, serde_json::to_string(self)?],
+        )?;
+        Ok(())
+    }
+
+    /// What a start over kept that the user has not been told of, if one
+    /// did. One that does not read says no more than that the store started
+    /// over.
+    pub(crate) fn left(conn: &Connection) -> Result<Option<Self>> {
+        let left = conn
+            .query_row(
+                "SELECT value FROM app_settings WHERE key = ?1",
+                [Self::KEY],
+                |row| row.get::<_, Value>(0),
+            )
+            .optional()?;
+        Ok(left.map(|left| match left {
+            Value::Text(left) => serde_json::from_str(&left).unwrap_or_default(),
+            _ => Self::default(),
+        }))
+    }
+
+    /// The user has been told.
+    pub(crate) fn told(conn: &Connection) -> Result<()> {
+        conn.execute("DELETE FROM app_settings WHERE key = ?1", [Self::KEY])?;
+        Ok(())
+    }
+
+    /// Take in what an earlier start over kept that the user was never told
+    /// of: the launch after it ended before the app could say so, and this
+    /// start over read the store it made. What that one could not keep is
+    /// still not there, and nothing else says so now. The messages it filed
+    /// are among those filed now, so a count that may hold the same message
+    /// twice takes the higher of the two, and none says more than there is.
+    fn and_untold(&mut self, earlier: &Self) {
+        self.accounts_lost = self.accounts_lost.max(earlier.accounts_lost);
+        self.recovered = self.recovered.max(earlier.recovered).min(self.messages);
+        // What it filed as unsent is mail like any other in the store it
+        // made, and what it could not send, or turned off, is not there.
+        self.unsent = (self.unsent + earlier.unsent).min(self.messages);
+        self.unsent_gone += earlier.unsent_gone;
+        self.scheduled += earlier.scheduled;
+        self.unreadable = self.unreadable.max(earlier.unreadable);
+        self.settings_reset |= earlier.settings_reset;
+        self.rules_off += earlier.rules_off;
+        self.sync_off |= earlier.sync_off;
+        self.agents_off |= earlier.agents_off;
+    }
 }
 
 /// How starting the mail store over ended.
@@ -363,6 +429,7 @@ impl Plan for MailPlan<'_> {
 
     fn settle(&mut self, conn: &mut Connection, taken: &Taken, so_far: &dyn Fn(f32)) -> Result<()> {
         let now = now_ms();
+        self.kept.folder = self.recovered_folder.clone();
         // It is off in a new store. Where the rows that say whether it was
         // on did not all read, nothing says it was not.
         self.kept.sync_off = !read_whole(taken, SYNC_WAS)
@@ -444,6 +511,10 @@ impl Plan for MailPlan<'_> {
         // An account whose row did not read may be one nothing else names.
         self.kept.accounts_lost = (lost.len() as u32).max(u32::from(!every_account_read));
         what_a_launch_reads(&tx)?;
+        if let Some(untold) = MailKept::left(&tx)? {
+            self.kept.and_untold(&untold);
+        }
+        self.kept.leave(&tx)?;
         tx.commit()?;
         so_far(1.0);
         Ok(())
@@ -2370,11 +2441,20 @@ mod tests {
                 accounts: 2,
                 messages: 4,
                 sync_off: true,
+                folder: RECOVERED.to_owned(),
                 damaged_file: kept.damaged_file.clone(),
                 ..MailKept::default()
             }
         );
         assert!(kept.damaged_file.exists());
+        // The store says so until the user has been told.
+        assert_eq!(
+            MailKept::left(&conn).unwrap(),
+            Some(MailKept {
+                damaged_file: PathBuf::new(),
+                ..kept.clone()
+            })
+        );
 
         // Mail a server has is read from it again, as from the first day.
         assert_eq!(
@@ -3394,6 +3474,15 @@ mod tests {
             );
             // Nothing is left for the launch after that one.
             core.recover_cross_store_state().await.unwrap();
+            // What was kept is still to tell, whichever launch gets to it,
+            // and is told once.
+            assert_eq!(
+                core.started_over().await.unwrap().as_ref(),
+                Some(&kept),
+                "{damaged:?}"
+            );
+            core.start_over_told().await.unwrap();
+            assert_eq!(core.started_over().await.unwrap(), None, "{damaged:?}");
         }
     }
 
@@ -3443,6 +3532,33 @@ mod tests {
         }
         // The mail that read is where it was.
         assert!(profile.downloaded[1].is_file() && profile.saved.is_file());
+    }
+
+    #[test]
+    fn what_was_kept_is_told_once() {
+        let profile = profile();
+        let (kept, conn) = started_over(&profile);
+        assert!(MailKept::left(&conn).unwrap().is_some());
+        MailKept::told(&conn).unwrap();
+        assert_eq!(MailKept::left(&conn).unwrap(), None);
+        // A start over of the store it made tells of itself alone.
+        drop(conn);
+        let (again, conn) = started_over(&profile);
+        assert!(!again.sync_off && kept.sync_off);
+        assert_eq!(
+            MailKept::left(&conn).unwrap(),
+            Some(MailKept {
+                damaged_file: PathBuf::new(),
+                ..again
+            })
+        );
+        // What does not read says no more than that the store started over.
+        conn.execute(
+            "UPDATE app_settings SET value = 'not what was kept' WHERE key = 'start_over.kept'",
+            [],
+        )
+        .unwrap();
+        assert_eq!(MailKept::left(&conn).unwrap(), Some(MailKept::default()));
     }
 
     fn card(uid: &str, name: &str) -> crate::carddav::vcard::Card {

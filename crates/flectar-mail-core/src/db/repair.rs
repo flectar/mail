@@ -445,6 +445,11 @@ pub(crate) fn tidy(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Where a swap keeps the damaged file of the store at `path`.
+pub(crate) fn damaged_file(path: &Path) -> PathBuf {
+    beside(path, DAMAGED)
+}
+
 /// Remove the damaged file a rebuild keeps beside the store at `path`,
 /// before its time is over.
 pub(crate) fn forget_damaged(path: &Path) -> std::io::Result<()> {

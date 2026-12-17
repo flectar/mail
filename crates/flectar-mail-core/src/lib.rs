@@ -4923,6 +4923,28 @@ impl Core {
         Ok(outcome)
     }
 
+    /// What the latest start over of the mail store kept
+    /// ([`start_over::mail`]), until the user has been told
+    /// ([`Core::start_over_told`]). The app tells it once a launch is over:
+    /// the one that started over, or the first after it that got that far.
+    pub async fn started_over(&self) -> Result<Option<start_over::MailKept>> {
+        let damaged_file = db::repair::damaged_file(&self.paths.db_file());
+        self.db
+            .read(move |conn| {
+                Ok(start_over::MailKept::left(conn)?.map(|mut kept| {
+                    kept.damaged_file = damaged_file;
+                    kept
+                }))
+            })
+            .await
+    }
+
+    /// The user has been told what a start over kept
+    /// ([`Core::started_over`]).
+    pub async fn start_over_told(&self) -> Result<()> {
+        self.db.write(|conn| start_over::MailKept::told(conn)).await
+    }
+
     /// How far [`Core::repair_store`] has got with `store`, from 0 to 1.
     /// `None` while none runs.
     pub fn repair_progress(&self, store: db::StoreKind) -> Option<f32> {
