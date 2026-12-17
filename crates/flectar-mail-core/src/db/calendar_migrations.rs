@@ -312,9 +312,18 @@ mod tests {
             .unwrap()
             .collect::<rusqlite::Result<_>>()
             .unwrap();
-        for index in ["idx_events_account", "idx_message_calendars_account"] {
+        for index in [
+            "idx_events_account",
+            "idx_message_calendars_account",
+            "idx_events_span",
+            "idx_events_repeating",
+            "idx_events_series_occurrences",
+        ] {
             assert!(indexes.contains(index), "{index} is not in {indexes:?}");
         }
+        // The index of the starts alone would be chosen over the one that
+        // holds both ends.
+        assert!(!indexes.contains("idx_calendar_starts"), "{indexes:?}");
 
         let events: Vec<(i64, i64, Option<i64>)> = conn
             .prepare("SELECT id, starts_at, ends_at FROM calendar_events ORDER BY id")
