@@ -467,6 +467,45 @@ pub struct SyncCtx {
     /// Whether downloading ahead of time waits on a metered connection
     /// (#253).
     pub metered: Arc<crate::net::metered::Metered>,
+    /// The accounts' calendar tasks: a JMAP account's worker starts one for
+    /// the calendars its server offers, and passes their pushes on to it.
+    pub calendars: crate::caldav::task::CalTasks,
+}
+
+#[cfg(test)]
+impl SyncCtx {
+    /// A context over the stores a test made, with no OAuth sign-in waiting
+    /// and a network that isn't metered.
+    pub(crate) fn for_tests(
+        db: Db,
+        calendar_db: Db,
+        paths: Arc<Paths>,
+        credentials: CredentialStoreHandle,
+    ) -> Self {
+        let bus = EventBus::new();
+        let tokens = TokenProvider::new(
+            credentials.clone(),
+            Arc::new(crate::oauth::redirect::LoopbackRedirectBroker::default()),
+        );
+        let calendars = crate::caldav::task::CalTasks::new(
+            calendar_db.clone(),
+            db.clone(),
+            bus.clone(),
+            tokens.clone(),
+            credentials.clone(),
+        );
+        Self {
+            db,
+            calendar_db,
+            bus,
+            paths,
+            tokens,
+            credentials,
+            pace: Default::default(),
+            metered: Default::default(),
+            calendars,
+        }
+    }
 }
 
 pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {

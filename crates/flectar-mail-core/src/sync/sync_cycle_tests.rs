@@ -220,20 +220,7 @@ async fn courier_cycle_applies_move_and_downloads_sparse_new_uid_without_uidnext
     let credentials: CredentialStoreHandle = Arc::new(
         credentials::DevelopmentFileCredentialStore::new(dir.path().join("credentials.json")),
     );
-    let tokens = TokenProvider::new(
-        credentials.clone(),
-        Arc::new(crate::oauth::redirect::LoopbackRedirectBroker::default()),
-    );
-    let ctx = SyncCtx {
-        db,
-        calendar_db,
-        bus: EventBus::new(),
-        paths,
-        tokens,
-        credentials,
-        pace: Default::default(),
-        metered: Default::default(),
-    };
+    let ctx = SyncCtx::for_tests(db, calendar_db, paths, credentials);
     let (mut config, action_id, inbox_id, archived_message_id) = ctx
         .db
         .write(move |conn| {
@@ -554,19 +541,12 @@ async fn deleted_mail_context(port: u16) -> (tempfile::TempDir, SyncCtx, Account
     let credentials: CredentialStoreHandle = Arc::new(
         credentials::DevelopmentFileCredentialStore::new(dir.path().join("credentials.json")),
     );
-    let ctx = SyncCtx {
-        db: Db::open(&dir.path().join("mail.db")).unwrap(),
-        calendar_db: Db::open_calendar(&dir.path().join("calendar.db")).unwrap(),
-        bus: EventBus::new(),
-        paths: Arc::new(Paths::for_tests(dir.path())),
-        tokens: TokenProvider::new(
-            credentials.clone(),
-            Arc::new(crate::oauth::redirect::LoopbackRedirectBroker::default()),
-        ),
+    let ctx = SyncCtx::for_tests(
+        Db::open(&dir.path().join("mail.db")).unwrap(),
+        Db::open_calendar(&dir.path().join("calendar.db")).unwrap(),
+        Arc::new(Paths::for_tests(dir.path())),
         credentials,
-        pace: Default::default(),
-        metered: Default::default(),
-    };
+    );
     let (mut config, folder) = ctx
         .db
         .write(move |conn| {

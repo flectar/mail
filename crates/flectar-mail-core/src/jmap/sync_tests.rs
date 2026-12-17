@@ -2,9 +2,7 @@ use super::*;
 use crate::accounts::credentials::{CredentialStoreHandle, DevelopmentFileCredentialStore};
 use crate::config::Paths;
 use crate::db::Db;
-use crate::events::EventBus;
 use crate::models::{ActionKind, ActionParams, MailHistory};
-use crate::oauth::tokens::TokenProvider;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -30,20 +28,12 @@ async fn fixture() -> (tempfile::TempDir, SyncCtx, AccountConfig) {
     let credentials: CredentialStoreHandle = Arc::new(DevelopmentFileCredentialStore::new(
         dir.path().join("credentials.json"),
     ));
-    let tokens = TokenProvider::new(
-        credentials.clone(),
-        Arc::new(crate::oauth::redirect::LoopbackRedirectBroker::default()),
-    );
-    let ctx = SyncCtx {
+    let ctx = SyncCtx::for_tests(
         db,
-        calendar_db: Db::deferred_calendar(dir.path().join("calendar.db")),
-        bus: EventBus::new(),
-        paths: Arc::new(Paths::for_tests(dir.path())),
-        tokens,
+        Db::deferred_calendar(dir.path().join("calendar.db")),
+        Arc::new(Paths::for_tests(dir.path())),
         credentials,
-        pace: Default::default(),
-        metered: Default::default(),
-    };
+    );
     let mut config = ctx
         .db
         .write(|conn| {

@@ -6,8 +6,9 @@
 //! "sync now", due-check).
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{RwLock, mpsc, watch};
 
 use crate::accounts::credentials::{self, CredentialStoreHandle, Slot};
 use crate::db::Db;
@@ -275,6 +276,107 @@ impl CalTaskHandle {
         let next = cycles.borrow_and_update().started + 1;
         self.nudge();
         let _ = cycles.wait_for(|cycles| cycles.finished >= next).await;
+    }
+}
+
+/// The accounts' calendar tasks, one for each account while a connection
+/// of it syncs. The core, its scheduler and the mail workers share them: a
+/// JMAP account's worker adds the calendars its server offers and passes
+/// on their pushes.
+#[derive(Clone)]
+pub struct CalTasks {
+    handles: Arc<RwLock<HashMap<i64, CalTaskHandle>>>,
+    db: Db,
+    mail_db: Db,
+    bus: EventBus,
+    tokens: TokenProvider,
+    credentials: CredentialStoreHandle,
+}
+
+impl CalTasks {
+    /// `db` is the calendar store, `mail_db` the mail store.
+    pub fn new(
+        db: Db,
+        mail_db: Db,
+        bus: EventBus,
+        tokens: TokenProvider,
+        credentials: CredentialStoreHandle,
+    ) -> Self {
+        Self {
+            handles: Arc::default(),
+            db,
+            mail_db,
+            bus,
+            tokens,
+            credentials,
+        }
+    }
+
+    /// Start the account's task, in place of one running.
+    pub async fn start(&self, account_id: i64) {
+        let handle = spawn(
+            self.db.clone(),
+            self.mail_db.clone(),
+            self.bus.clone(),
+            self.tokens.clone(),
+            self.credentials.clone(),
+            account_id,
+        );
+        self.handles.write().await.insert(account_id, handle);
+    }
+
+    /// Stop the account's task. It finishes the cycle it is in.
+    pub async fn stop(&self, account_id: i64) {
+        self.handles.write().await.remove(&account_id);
+    }
+
+    /// Keep the account's task running exactly while one of its
+    /// connections syncs. Runs after a change was saved, so a failed read
+    /// leaves the task as it is rather than failing that change.
+    pub async fn refresh(&self, account_id: i64) {
+        let syncing = self
+            .db
+            .read(move |conn| {
+                Ok(repo::caldav::account_connections(conn, account_id)?
+                    .iter()
+                    .any(|connection| connection.enabled))
+            })
+            .await;
+        match syncing {
+            Ok(false) => self.stop(account_id).await,
+            Ok(true) => {
+                if !self.handles.read().await.contains_key(&account_id) {
+                    self.start(account_id).await;
+                }
+            }
+            Err(error) => tracing::warn!(account_id, "reading calendar connections: {error}"),
+        }
+    }
+
+    /// Wake the account's task, or every task, for a cycle now.
+    pub async fn nudge(&self, account_id: Option<i64>) {
+        let handles = self.handles.read().await;
+        match account_id {
+            Some(id) => {
+                if let Some(handle) = handles.get(&id) {
+                    handle.nudge();
+                }
+            }
+            None => handles.values().for_each(CalTaskHandle::nudge),
+        }
+    }
+
+    /// The tasks running now.
+    pub async fn handles(&self) -> Vec<CalTaskHandle> {
+        self.handles.read().await.values().cloned().collect()
+    }
+
+    pub async fn is_running(&self, account_id: i64) -> bool {
+        self.handles.read().await.contains_key(&account_id)
+    }
+
+    pub async fn is_empty(&self) -> bool {
+        self.handles.read().await.is_empty()
     }
 }
 
