@@ -312,14 +312,15 @@ fn register_desktop_events(app: &AppWindow) {
                     return EventResult::PreventDefault;
                 }
             }
-            // A mouse's back button steps back through the app's screens, and
-            // forward opens again the message back closed, as in a browser.
+            // A mouse's back button closes an open menu first, as a click
+            // outside it does, and then steps back through the app's screens.
+            // Forward opens again the message back closed, as in a browser.
             winit::event::WindowEvent::MouseInput {
                 state: winit::event::ElementState::Pressed,
                 button: winit::event::MouseButton::Back,
                 ..
             } => {
-                if app.invoke_navigate_back() {
+                if crate::popup_back::close_top_popup(app.window()) || app.invoke_navigate_back() {
                     return EventResult::PreventDefault;
                 }
             }

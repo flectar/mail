@@ -119,6 +119,11 @@ pub(super) fn create_and_register_window_lifecycle(
         let Some(app) = app_for_close.upgrade() else {
             return slint::CloseRequestResponse::HideWindow;
         };
+        // A menu or another popup over the window closes first, as a tap
+        // outside it does (#1055).
+        if crate::popup_back::close_top_popup(app.window()) {
+            return slint::CloseRequestResponse::KeepWindowShown;
+        }
         // On a phone the system's back arrives as a close request: one step
         // back through the app's screens, as a mouse's back button takes.
         #[cfg(mobile)]
