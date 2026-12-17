@@ -9,6 +9,7 @@
 pub mod client;
 pub(crate) mod contacts;
 pub(crate) mod held;
+pub(crate) mod methods;
 pub(crate) mod sieve;
 pub mod sync;
 pub(crate) mod vacation;
