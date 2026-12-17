@@ -22,6 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::oneshot;
 use tokio_rustls::TlsAcceptor;
 
 const CERT: &str = include_str!("../fixtures/tls/gmail.pem");
@@ -63,6 +64,8 @@ pub struct Gmail {
     pub calls: Vec<String>,
     pub discarding: Option<String>,
     pub history_page: Option<usize>,
+    /// Signal when the next draft upload arrives and wait for permission to finish it.
+    pub hold_upload: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
 }
 
 impl Gmail {
@@ -370,6 +373,13 @@ async fn serve(
         return Ok(());
     };
     let target = rest.split(' ').next().unwrap();
+    if target.starts_with("/upload/gmail/v1/users/me/drafts") {
+        let hold = gmail.lock().unwrap().hold_upload.take();
+        if let Some((started, resume)) = hold {
+            let _ = started.send(());
+            let _ = resume.await;
+        }
+    }
     let (status, kind, answer) = if target == "/batch/gmail/v1" {
         let mut parts = String::new();
         for line in body.lines().filter(|line| line.starts_with("GET ")) {

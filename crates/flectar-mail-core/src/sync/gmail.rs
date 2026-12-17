@@ -3753,7 +3753,7 @@ async fn sync_once(
     ctx: &SyncCtx,
     config: &AccountConfig,
     api: &GmailApi,
-    refresh_labels: bool,
+    send_rx: &mut mpsc::Receiver<()>,
     mail_history: MailHistory,
     live_since: i64,
 ) -> Result<Reached> {
@@ -3763,10 +3763,6 @@ async fn sync_once(
         .db
         .read(move |conn| repo::gmail::state(conn, account_id))
         .await?;
-
-    if refresh_labels {
-        sync_labels(ctx, config, api).await?;
-    }
 
     if !state.backfill_done {
         if state.history_id.is_none() || state.generation == 0 {
@@ -3914,7 +3910,7 @@ async fn sync_once(
                 });
             }
             tokio::time::sleep_until(room).await;
-            execute_actions(ctx, config, api).await?;
+            execute_actions(api, send_rx).await?;
         }
         let api_for_fetch = api.clone();
         let results = stream::iter(batch.iter().cloned().map(|thread_id| {
@@ -5231,124 +5227,189 @@ fn conversation_scope(
     provider_thread_id.filter(|_| payload["messageOnly"].as_bool() != Some(true))
 }
 
-async fn execute_actions(ctx: &SyncCtx, config: &AccountConfig, api: &GmailApi) -> Result<bool> {
+async fn execute_actions(api: &GmailApi, send_rx: &mut mpsc::Receiver<()>) -> Result<bool> {
     const LIMIT: i64 = 20;
-    const MAX_ATTEMPTS: i64 = 8;
-    let account_id = config.id;
-    let actions = ctx
-        .db
+    let account_id = api.account.id;
+    let db = &api.ctx.db;
+    let actions = db
         .read(move |conn| repo::actions::due(conn, account_id, now_ms(), LIMIT))
         .await?;
+    // Even the last action in a full batch can be a long upload. Bound
+    // the sends that run alongside the batch separately so sync gets a turn.
+    let mut extra_sends = LIMIT;
     for action in actions {
-        let action_id = action.id;
-        if action.kind == "save_draft" {
-            let draft_id = action.payload["draftId"].as_i64().or(action.message_id);
-            let has_newer = ctx
+        if extra_sends == 0 {
+            break;
+        }
+        let Some(action) = db.write(move |conn| claim_action(conn, action)).await? else {
+            continue;
+        };
+        if matches!(action.kind.as_str(), "save_draft" | "send") {
+            execute_uploads(api, action, send_rx, &mut extra_sends).await?;
+        } else {
+            execute_claimed(api, action).await?;
+        }
+    }
+    db.read(move |conn| repo::actions::has_due(conn, account_id, now_ms()))
+        .await
+}
+
+fn claim_action(
+    conn: &rusqlite::Connection,
+    mut action: repo::actions::PendingAction,
+) -> Result<Option<repo::actions::PendingAction>> {
+    if action.kind == "send" {
+        // An earlier upload may already have run this send. It could also
+        // have been rescheduled while the rest of the batch ran.
+        let Some(current) = repo::actions::get(conn, action.id)? else {
+            return Ok(None);
+        };
+        if current.state != "pending" || current.not_before.is_some_and(|at| at > now_ms()) {
+            return Ok(None);
+        }
+        action = current;
+    }
+    if action.kind == "save_draft"
+        && let Some(draft_id) = action.payload["draftId"].as_i64().or(action.message_id)
+    {
+        let newer = conn.query_row(
+            "SELECT EXISTS(
+                 SELECT 1 FROM pending_actions
+                 WHERE account_id = ?1 AND kind = 'save_draft'
+                   AND state = 'pending' AND id > ?2
+                   AND json_extract(payload, '$.draftId') = ?3
+             )",
+            params![action.account_id, action.id, draft_id],
+            |row| row.get::<_, bool>(0),
+        )?;
+        if newer {
+            repo::actions::set_state(conn, action.id, "done", None)?;
+            return Ok(None);
+        }
+    }
+    Ok(repo::actions::try_claim(conn, action.id)?.then_some(action))
+}
+
+/// A large draft can take longer to upload than a send may wait to start.
+/// Allow one other send at a time. Finish every claimed action, even after
+/// an error, before the account backs off or reads Gmail's history.
+async fn execute_uploads(
+    api: &GmailApi,
+    first: repo::actions::PendingAction,
+    send_rx: &mut mpsc::Receiver<()>,
+    extra_sends: &mut i64,
+) -> Result<()> {
+    let account_id = api.account.id;
+    let mut uploads = stream::FuturesUnordered::new();
+    uploads.push(execute_claimed(api, first));
+    let mut result = Ok(());
+    while !uploads.is_empty() {
+        let mut wait_for_send = false;
+        if uploads.len() == 1 && *extra_sends > 0 && result.is_ok() {
+            // The query covers every notification that came in so far.
+            let _ = send_rx.try_recv();
+            let send = api
+                .ctx
                 .db
-                .read(move |conn| {
-                    Ok(draft_id.is_some_and(|draft_id| {
-                        conn.query_row(
-                            "SELECT EXISTS(
-                                 SELECT 1 FROM pending_actions
-                                 WHERE account_id = ?1 AND kind = 'save_draft'
-                                   AND state = 'pending' AND id > ?2
-                                   AND json_extract(payload, '$.draftId') = ?3
-                             )",
-                            params![account_id, action_id, draft_id],
-                            |row| row.get::<_, bool>(0),
-                        )
-                        .unwrap_or(false)
-                    }))
+                .write(move |conn| {
+                    repo::actions::claim_independent_send(conn, account_id, now_ms())
                 })
-                .await?;
-            if has_newer {
-                ctx.db
-                    .write(move |conn| repo::actions::set_state(conn, action_id, "done", None))
-                    .await?;
-                continue;
+                .await;
+            match send {
+                Ok(Some(action)) => {
+                    *extra_sends -= 1;
+                    uploads.push(execute_claimed(api, action));
+                }
+                Ok(None) => wait_for_send = true,
+                Err(error) => result = Err(error),
             }
         }
-        let claimed = ctx
-            .db
-            .write(move |conn| repo::actions::try_claim(conn, action_id))
-            .await?;
-        if !claimed {
-            continue;
+        tokio::select! {
+            biased;
+            Some(done) = uploads.next() => {
+                if result.is_ok() || matches!(done, Err(CoreError::RateLimited { .. })) {
+                    result = done;
+                }
+            }
+            Some(()) = send_rx.recv(), if wait_for_send => {}
         }
-        match apply_action(ctx, config, api, &action).await {
-            Ok(()) => {
+    }
+    result
+}
+
+async fn execute_claimed(api: &GmailApi, action: repo::actions::PendingAction) -> Result<()> {
+    const MAX_ATTEMPTS: i64 = 8;
+    let ctx = &api.ctx;
+    let action_id = action.id;
+    match apply_action(ctx, &api.account, api, &action).await {
+        Ok(()) => {
+            ctx.db
+                .write(move |conn| repo::actions::set_state(conn, action_id, "done", None))
+                .await?;
+            ctx.bus.emit(CoreEvent::ActionState {
+                action_id,
+                state: "done".into(),
+                error: None,
+            });
+        }
+        Err(error @ (CoreError::NeedsReauth | CoreError::Auth(_))) => {
+            let message = error.to_string();
+            ctx.db
+                .write(move |conn| {
+                    repo::actions::bump_attempt(conn, action_id, now_ms() + 60_000, &message)
+                })
+                .await?;
+            if action.kind == "send" {
+                ctx.bus.emit(CoreEvent::ActionState {
+                    action_id,
+                    state: "paused".into(),
+                    error: Some(error.to_string()),
+                });
+            }
+            return Err(CoreError::NeedsReauth);
+        }
+        Err(error @ CoreError::RateLimited { .. }) => {
+            // The pass stops, so the account waits as a whole.
+            crate::queue::defer_limited(ctx, action_id, &error).await?;
+            return Err(error);
+        }
+        Err(error) => {
+            let message = error.to_string();
+            let attempts = action.attempts + 1;
+            let permanent = matches!(error, CoreError::NotFound(_))
+                || message.contains("400 Bad Request")
+                || message.contains("invalidArgument");
+            if attempts >= MAX_ATTEMPTS || permanent {
+                let saved = message.clone();
                 ctx.db
-                    .write(move |conn| repo::actions::set_state(conn, action_id, "done", None))
+                    .write(move |conn| {
+                        repo::actions::set_state(conn, action_id, "failed", Some(&saved))
+                    })
                     .await?;
                 ctx.bus.emit(CoreEvent::ActionState {
                     action_id,
-                    state: "done".into(),
-                    error: None,
+                    state: "failed".into(),
+                    error: Some(message),
                 });
-            }
-            Err(error @ (CoreError::NeedsReauth | CoreError::Auth(_))) => {
-                let message = error.to_string();
+            } else {
+                let retry_at =
+                    now_ms() + (1_i64 << attempts.min(8)) * 1_000 + action_id.rem_euclid(997);
+                let saved = message.clone();
                 ctx.db
                     .write(move |conn| {
-                        repo::actions::bump_attempt(conn, action_id, now_ms() + 60_000, &message)
+                        repo::actions::bump_attempt(conn, action_id, retry_at, &saved)
                     })
                     .await?;
-                if action.kind == "send" {
-                    ctx.bus.emit(CoreEvent::ActionState {
-                        action_id,
-                        state: "paused".into(),
-                        error: Some(error.to_string()),
-                    });
-                }
-                return Err(CoreError::NeedsReauth);
-            }
-            Err(error @ CoreError::RateLimited { .. }) => {
-                // The pass stops, so the account waits as a whole.
-                crate::queue::defer_limited(ctx, action_id, &error).await?;
-                return Err(error);
-            }
-            Err(error) => {
-                let message = error.to_string();
-                let attempts = action.attempts + 1;
-                let permanent = matches!(error, CoreError::NotFound(_))
-                    || message.contains("400 Bad Request")
-                    || message.contains("invalidArgument");
-                if attempts >= MAX_ATTEMPTS || permanent {
-                    let saved = message.clone();
-                    ctx.db
-                        .write(move |conn| {
-                            repo::actions::set_state(conn, action_id, "failed", Some(&saved))
-                        })
-                        .await?;
-                    ctx.bus.emit(CoreEvent::ActionState {
-                        action_id,
-                        state: "failed".into(),
-                        error: Some(message),
-                    });
-                } else {
-                    let retry_at =
-                        now_ms() + (1_i64 << attempts.min(8)) * 1_000 + action_id.rem_euclid(997);
-                    let saved = message.clone();
-                    ctx.db
-                        .write(move |conn| {
-                            repo::actions::bump_attempt(conn, action_id, retry_at, &saved)
-                        })
-                        .await?;
-                    if matches!(
-                        error,
-                        CoreError::Offline
-                            | CoreError::Network(_)
-                            | CoreError::ResponseTooLarge { .. }
-                    ) {
-                        return Err(error);
-                    }
+                if matches!(
+                    error,
+                    CoreError::Offline | CoreError::Network(_) | CoreError::ResponseTooLarge { .. }
+                ) {
+                    return Err(error);
                 }
             }
         }
     }
-    ctx.db
-        .read(move |conn| repo::actions::has_due(conn, account_id, now_ms()))
-        .await
+    Ok(())
 }
 
 pub(super) fn spawn(
@@ -5357,6 +5418,7 @@ pub(super) fn spawn(
     rx: mpsc::Receiver<SyncCmd>,
     body_rx: mpsc::Receiver<PriorityFetchCmd>,
     settings_rx: watch::Receiver<AccountSettings>,
+    send_rx: mpsc::Receiver<()>,
 ) -> Vec<tokio::task::JoinHandle<()>> {
     let actor_ctx = ctx.clone();
     let actor_config = config.clone();
@@ -5371,7 +5433,15 @@ pub(super) fn spawn(
             prefetch_rx,
         )),
         crate::net::timeouts::spawn(async move {
-            run_actor(actor_ctx, actor_config, rx, settings_rx, prefetch_tx).await
+            run_actor(
+                actor_ctx,
+                actor_config,
+                rx,
+                settings_rx,
+                prefetch_tx,
+                send_rx,
+            )
+            .await
         }),
         crate::net::timeouts::spawn(async move { run_reader(ctx, config, body_rx).await }),
     ]
@@ -5385,6 +5455,7 @@ async fn run_actor(
     mut rx: mpsc::Receiver<SyncCmd>,
     mut settings_rx: watch::Receiver<AccountSettings>,
     prefetch: mpsc::Sender<()>,
+    mut send_rx: mpsc::Receiver<()>,
 ) {
     let account_id = config.id;
     debug_assert_eq!(config.provider, Provider::Gmail);
@@ -5450,19 +5521,20 @@ async fn run_actor(
             // history tells of no change to a label itself, such as a rename
             // or how its label list shows it (#253).
             sync_labels(&ctx, &config, &api).await?;
-            let mut actions_remaining = execute_actions(&ctx, &config, &api).await?;
+            let mut actions_remaining = execute_actions(&api, &mut send_rx).await?;
             // New mail's metadata brings the headers rules test.
             api.set_rule_headers(
                 ctx.db
                     .read(move |conn| crate::rules::header_names(conn, account_id))
                     .await?,
             );
-            let reached = sync_once(&ctx, &config, &api, false, mail_history, live_since).await?;
+            let reached =
+                sync_once(&ctx, &config, &api, &mut send_rx, mail_history, live_since).await?;
             super::engine::settle_waiting_rules(&ctx, account_id).await;
             // Rules and blocked senders file away mail that just arrived.
             // Change it on Gmail in this pass, not after the next wait.
             if !actions_remaining {
-                actions_remaining = execute_actions(&ctx, &config, &api).await?;
+                actions_remaining = execute_actions(&api, &mut send_rx).await?;
             }
             // The count only explains the Inbox's end, so it never fails a sync.
             if let Err(error) = sync_inbox_count(&ctx, account_id, &api).await {
