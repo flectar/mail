@@ -358,37 +358,67 @@ fn sync_directory(path: &Path) {
 /// One thread of the app at a time finishes a swap ([`finish_swap`]).
 static FINISHING: Mutex<()> = Mutex::new(());
 
-/// Give the store at `path` its rebuilt file, if a swap gave the damaged
-/// file the name it is kept under and got no further: the app stopped right
-/// there, or the new file could not take the store's name then. Every
-/// opening of a store comes through here first, so none makes an empty
-/// store where a rebuilt one waits for its name.
+/// Give the store at `path` the file that is its own, if a swap gave the
+/// damaged file the name it is kept under and got no further: the app
+/// stopped right there, or the new file could not take the store's name
+/// then. That file is the rebuilt one, which waits for the name. Where
+/// another program took the rebuilt file away meanwhile, as a virus scanner
+/// can, it is the damaged one again, and the store is as it was. Every
+/// opening of a store comes through here first, so none makes an empty store
+/// where a swap stopped half way.
 pub(crate) fn finish_swap(path: &Path) -> std::io::Result<()> {
+    settle_swap(path).map(drop)
+}
+
+/// [`finish_swap`], which says whether the damaged file is the store again.
+fn settle_swap(path: &Path) -> std::io::Result<bool> {
     let rebuilt = beside(path, REBUILT);
-    if !rebuilt.try_exists()? {
-        return Ok(());
+    let kept = beside(path, DAMAGED);
+    // No swap stopped half way: none left a new file, and the store has its
+    // file or none was kept for it.
+    if !rebuilt.try_exists()? && (!kept.try_exists()? || path.try_exists()?) {
+        return Ok(false);
     }
     // A second thread that came here meanwhile would take the log the new
     // store has by then for the damaged file's.
     let _one = FINISHING
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if !rebuilt.try_exists()? || path.try_exists()? {
-        return Ok(());
+    // The name first: a swap has its new file wait before it frees the
+    // name, so a name seen free with no new file after it has none coming.
+    if path.try_exists()? {
+        return Ok(false);
     }
-    // The store's name is free, so a log or journal beside it is one SQLite
-    // could not take into the damaged file. It goes where that file is kept
-    // before the new file has the name: SQLite would read it into that one.
-    let kept = beside(path, DAMAGED);
+    if rebuilt.try_exists()? {
+        // The store's name is free, so a log or journal beside it is one
+        // SQLite could not take into the damaged file. It goes where that
+        // file is kept before the new file has the name: SQLite would read
+        // it into that one.
+        for companion in SQLITE_COMPANIONS {
+            let from = beside(path, companion);
+            if from.try_exists()? {
+                rename(&from, &beside(&kept, companion))?;
+            }
+        }
+        rename(&rebuilt, path)?;
+        sync_directory(path);
+        return Ok(false);
+    }
+    if !kept.try_exists()? {
+        return Ok(false);
+    }
+    // The new file is gone. The damaged file's log comes back first, where
+    // it went along: the file has it beside it as it gets the name.
     for companion in SQLITE_COMPANIONS {
-        let from = beside(path, companion);
+        let from = beside(&kept, companion);
         if from.try_exists()? {
-            rename(&from, &beside(&kept, companion))?;
+            rename(&from, &beside(path, companion))?;
         }
     }
-    rename(&rebuilt, path)?;
+    rename(&kept, path)?;
     sync_directory(path);
-    Ok(())
+    tracing::warn!("a rebuilt store's new file was gone, and the store is the damaged one again");
+    Ok(true)
 }
 
 /// Clear away what earlier rebuilds of the store at `path` left: a new file
@@ -1030,8 +1060,18 @@ pub(crate) fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
 /// stops short of it, like an app that stops there, leaves the store as it
 /// was. After it the new file is the store. It takes the name here, or as
 /// the store opens next where it cannot yet or the app stops in between
-/// ([`finish_swap`]).
+/// ([`finish_swap`]). A new file that another program takes away before it
+/// has the name leaves the store as it was too: the damaged file has the
+/// name again, here or as the store opens next.
 pub(super) fn swap(path: &Path, building: &Path) -> Result<PathBuf> {
+    let kept = make_way(path, building)?;
+    take_the_name(path)?;
+    Ok(kept)
+}
+
+/// The first half of a [`swap`]: the new file waits for the store's name,
+/// and the damaged file has the name it is kept under, which is returned.
+fn make_way(path: &Path, building: &Path) -> Result<PathBuf> {
     let rebuilt = beside(path, REBUILT);
     let kept = beside(path, DAMAGED);
     rename(building, &rebuilt)?;
@@ -1050,37 +1090,30 @@ pub(super) fn swap(path: &Path, building: &Path) -> Result<PathBuf> {
             Err(_) => return Err(error.into()),
         }
     }
-    if let Err(error) = finish_swap(path) {
-        tracing::warn!(%error, "a rebuilt store waits for its name");
-    }
-    back_without_the_new_file(path, &rebuilt, &kept)?;
     Ok(kept)
 }
 
-/// Give the damaged file kept at `kept` the store's name again if the new
-/// file is gone: neither the store at `path` nor a file that waits for its
-/// name at `rebuilt` is there. Something other than this swap took it away
-/// between the two renames, as a virus scanner can, and an empty store would
-/// be made in its place. The store is as it was instead, and the swap
-/// failed.
-fn back_without_the_new_file(path: &Path, rebuilt: &Path, kept: &Path) -> Result<()> {
-    if path.try_exists()? || rebuilt.try_exists()? {
-        return Ok(());
+/// The second half of a [`swap`]: the new file takes the store's name. One
+/// that cannot take it yet waits for the store's next opening, and the swap
+/// is done all the same. One that is gone leaves the damaged file the store
+/// again, and the swap failed.
+fn take_the_name(path: &Path) -> Result<()> {
+    match settle_swap(path) {
+        Ok(false) => Ok(()),
+        Ok(true) => Err(CoreError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "the new database file was taken away before it had the database's name",
+        ))),
+        Err(error) => match beside(path, REBUILT).try_exists() {
+            Ok(true) => {
+                tracing::warn!(%error, "a rebuilt store waits for its name");
+                Ok(())
+            }
+            // The damaged file waits for the name instead, or nothing says
+            // which of them does. The store's next opening sees to it.
+            _ => Err(error.into()),
+        },
     }
-    // Its log first, where it went along: the file has it beside it as it
-    // gets the name.
-    for companion in SQLITE_COMPANIONS {
-        let from = beside(kept, companion);
-        if from.try_exists()? {
-            rename(&from, &beside(path, companion))?;
-        }
-    }
-    rename(kept, path)?;
-    sync_directory(path);
-    Err(CoreError::Io(std::io::Error::new(
-        std::io::ErrorKind::NotFound,
-        "the new database file was taken away before it had the database's name",
-    )))
 }
 
 /// Give the damaged file at `path` the name it is kept under, in the place
@@ -1544,36 +1577,74 @@ pub(crate) mod tests {
     fn a_new_file_that_is_taken_away_leaves_the_store_as_it_was() {
         let directory = tempfile::tempdir().unwrap();
         let store = directory.path().join("store.db");
+        let building = beside(&store, BUILDING);
         let rebuilt = beside(&store, REBUILT);
-        let kept = beside(&store, DAMAGED);
         std::fs::write(&store, "damaged").unwrap();
         std::fs::write(beside(&store, "-wal"), "its log").unwrap();
-        std::fs::write(&rebuilt, "new").unwrap();
-        keep_damaged(&store, &kept).unwrap();
-        // The new file waits for the name, and nothing is undone.
-        back_without_the_new_file(&store, &rebuilt, &kept).unwrap();
-        assert!(kept.exists() && !store.exists());
+        std::fs::write(&building, "new").unwrap();
+        let as_it_was = held(&[("store.db", "damaged"), ("store.db-wal", "its log")]);
 
-        // Another program takes it away before it has the name.
+        // Another program takes the new file away between the two renames:
+        // the swap failed, and the damaged file is the store again.
+        let kept = make_way(&store, &building).unwrap();
+        assert!(kept.exists() && rebuilt.exists() && !store.exists());
         std::fs::remove_file(&rebuilt).unwrap();
-        finish_swap(&store).unwrap();
-        let failed = back_without_the_new_file(&store, &rebuilt, &kept).unwrap_err();
+        let failed = take_the_name(&store).unwrap_err();
         assert!(matches!(failed, CoreError::Io(_)), "{failed}");
-        assert_eq!(
-            held_beside(&store),
-            held(&[("store.db", "damaged"), ("store.db-wal", "its log")])
-        );
+        assert_eq!(held_beside(&store), as_it_was);
 
-        // So does one that went after the damaged file's log had moved.
-        std::fs::write(&rebuilt, "new").unwrap();
-        keep_damaged(&store, &kept).unwrap();
+        // So does one that went after the damaged file's log had moved to
+        // where that file is kept.
+        std::fs::write(&building, "new").unwrap();
+        let kept = make_way(&store, &building).unwrap();
         std::fs::rename(beside(&store, "-wal"), beside(&kept, "-wal")).unwrap();
         std::fs::remove_file(&rebuilt).unwrap();
-        back_without_the_new_file(&store, &rebuilt, &kept).unwrap_err();
+        take_the_name(&store).unwrap_err();
+        assert_eq!(held_beside(&store), as_it_was);
+
+        // One that waited for the name, and was taken away while it did,
+        // leaves the same to the store's next opening.
+        std::fs::write(&building, "new").unwrap();
+        make_way(&store, &building).unwrap();
+        std::fs::remove_file(&rebuilt).unwrap();
+        tidy(&store).unwrap();
+        assert_eq!(held_beside(&store), as_it_was);
+        // Nothing is left to do then, and a store that has its file keeps
+        // it whatever is kept beside it.
+        std::fs::write(beside(&store, DAMAGED), "earlier").unwrap();
+        assert!(!settle_swap(&store).unwrap());
         assert_eq!(
             held_beside(&store),
-            held(&[("store.db", "damaged"), ("store.db-wal", "its log")])
+            held(&[
+                ("store.db", "damaged"),
+                ("store.db-wal", "its log"),
+                ("store.db.damaged", "earlier"),
+            ])
         );
+    }
+
+    #[test]
+    fn no_opening_makes_an_empty_store_where_the_new_file_is_gone() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = mail_store(directory.path());
+        let building = beside(&store, BUILDING);
+        std::fs::write(&building, "new").unwrap();
+        make_way(&store, &building).unwrap();
+        std::fs::remove_file(beside(&store, REBUILT)).unwrap();
+        assert!(!store.exists());
+
+        // The store that opens is the one that was there, with its rows.
+        let conn = crate::db::open_connection(&store, StoreKind::Mail).unwrap();
+        let messages: i64 = conn
+            .query_row("SELECT count(*) FROM messages", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(messages, 240);
+        assert!(!beside(&store, DAMAGED).exists());
+
+        // A store that was never there is made as before.
+        let fresh = directory.path().join("fresh.db");
+        crate::db::open_connection(&fresh, StoreKind::Mail).unwrap();
+        assert!(fresh.exists());
     }
 
     #[test]

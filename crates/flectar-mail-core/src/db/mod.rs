@@ -489,8 +489,8 @@ fn slow_statement(shape: &str, took: std::time::Duration, scanned: i32) {
 }
 
 fn open_connection(path: &Path, kind: StoreKind) -> Result<Connection> {
-    // Opening a store whose rebuilt file still waits for its name would make
-    // an empty one beside it.
+    // Opening a store whose swap stopped half way would make an empty one in
+    // the place of the file that is its own.
     repair::finish_swap(path)?;
     let mut conn = Connection::open(path)?;
     // Timing every statement costs two clock reads each, so only where
