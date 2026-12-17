@@ -8170,7 +8170,7 @@ impl Core {
         }
         self.forget_reply_reminder(draft_id).await;
         let group = self.group_view().await;
-        let (thread_id, nudge_account, staged_paths, stopped, shared) = self
+        let (thread_id, nudge_account, staged_paths, original, stopped, shared) = self
             .db
             .write(move |conn| {
                 let row = conn
@@ -8246,6 +8246,8 @@ impl Core {
                     }
                 }
 
+                let mut original =
+                    repo::messages::get_row(conn, draft_id)?.and_then(|row| row.raw_path);
                 let mut nudge_account = None;
                 let mut staged_paths = Vec::new();
                 match row.8 {
@@ -8311,6 +8313,8 @@ impl Core {
                             "targetFolderId": trash.id,
                         });
                         repo::messages::set_uid_and_folder(conn, draft_id, trash.id, None)?;
+                        // The draft stays, in Trash, and so does its original.
+                        original = None;
                         repo::actions::enqueue(
                             conn,
                             row.0,
@@ -8334,11 +8338,24 @@ impl Core {
                 if let Some(tid) = row.1 {
                     repo::threads::recompute(conn, tid)?;
                 }
-                Ok((row.1, nudge_account, staged_paths, stopped, shared))
+                Ok((
+                    row.1,
+                    nudge_account,
+                    staged_paths,
+                    original,
+                    stopped,
+                    shared,
+                ))
             })
             .await?;
         for path in staged_paths {
             remove_staged_attachment(&self.paths.draft_attachments_dir(), &path).await;
+        }
+        if let Some(original) = original
+            && let Err(error) = tokio::fs::remove_file(&original).await
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(%error, draft_id, "could not remove the original of a draft");
         }
         if let Some(thread_id) = thread_id {
             self.bus.emit(CoreEvent::MailUpdated {
@@ -18351,6 +18368,21 @@ mod draft_staging_tests {
             .await
             .unwrap();
         let first_staged = staged_path(&core, first).await;
+        // Sync kept the whole message of a draft from another app.
+        let original = core.paths.mail_dir(1).join("gmail-first.eml");
+        std::fs::create_dir_all(original.parent().unwrap()).unwrap();
+        std::fs::write(&original, b"notes").unwrap();
+        let raw_path = original.to_str().unwrap().to_owned();
+        core.db
+            .write(move |conn| {
+                conn.execute(
+                    "UPDATE messages SET raw_path = ?2 WHERE id = ?1",
+                    rusqlite::params![first, raw_path],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
 
         // Reopened, the draft lists its staged copy; From now names account 2.
         let mut moved = draft_args(
@@ -18384,6 +18416,7 @@ mod draft_staging_tests {
         assert_ne!(second_staged, first_staged);
         assert_eq!(std::fs::read(second_staged).unwrap(), b"notes");
         assert!(!std::path::Path::new(&first_staged).exists());
+        assert!(!original.exists());
     }
 
     #[tokio::test]
