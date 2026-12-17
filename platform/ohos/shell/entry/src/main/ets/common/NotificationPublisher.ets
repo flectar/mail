@@ -64,8 +64,17 @@ export function actionToken(context: common.Context): Promise<string> {
   return load;
 }
 
+// GSKV keeps the token safe for the window and the background check, which
+// run in separate processes; XML preferences must not be shared that way.
+function actionTokenOptions(): preferences.Options {
+  return {
+    name: ACTION_TOKEN_STORE,
+    storageType: preferences.StorageType.GSKV,
+  };
+}
+
 async function loadActionToken(context: common.Context): Promise<string> {
-  const store = await preferences.getPreferences(context, ACTION_TOKEN_STORE);
+  const store = await preferences.getPreferences(context, actionTokenOptions());
   let token = (await store.get(ACTION_TOKEN_KEY, '')) as string;
   if (token.length === 0) {
     token = util.generateRandomUUID(true);
@@ -76,7 +85,7 @@ async function loadActionToken(context: common.Context): Promise<string> {
 }
 
 export async function storedActionToken(context: common.Context): Promise<string> {
-  const store = await preferences.getPreferences(context, ACTION_TOKEN_STORE);
+  const store = await preferences.getPreferences(context, actionTokenOptions());
   return (await store.get(ACTION_TOKEN_KEY, '')) as string;
 }
 

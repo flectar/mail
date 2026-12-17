@@ -76,20 +76,7 @@ pub(crate) fn background_refresh() -> super::BackgroundRefresh {
 }
 
 #[cfg(background_checks)]
-static OPEN_APP_SETTINGS: OnceLock<fn()> = OnceLock::new();
-
-/// Supply the host's app-settings opener, before the application starts.
-#[cfg(background_checks)]
-pub fn configure_open_app_settings(open: fn()) {
-    let _ = OPEN_APP_SETTINGS.set(open);
-}
-
-#[cfg(background_checks)]
-pub(crate) fn open_app_settings() {
-    if let Some(open) = OPEN_APP_SETTINGS.get() {
-        open();
-    }
-}
+pub(crate) fn open_app_settings() {}
 
 /// Keep the mail store open for a button's action to reach the server, as
 /// Android does with its background engine.

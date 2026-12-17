@@ -1,5 +1,6 @@
 import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
+import { workScheduler } from '@kit.BackgroundTasksKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { storedActionToken } from '../common/NotificationPublisher';
@@ -89,7 +90,27 @@ export default class EntryAbility extends UIAbility {
       newConfig.colorMode ?? ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET);
   }
 
+  // The window is about to open its own mail store. Stop a background check
+  // that may hold the cross-process store lock first; the native side waits
+  // for that lock before opening the store. `needCancel` false stops only the
+  // current run, leaving the repeating schedule intact.
+  private stopRunningCheck(): void {
+    try {
+      const work: workScheduler.WorkInfo = {
+        workId: 1001,
+        bundleName: this.context.abilityInfo.bundleName,
+        abilityName: 'WorkSchedulerAbility',
+        networkType: workScheduler.NetworkType.NETWORK_TYPE_ANY,
+      };
+      workScheduler.stopWork(work, false);
+    } catch (error) {
+      hilog.info(0x0000, TAG, 'no running background check to stop: %{public}s',
+        (error as BusinessError).message);
+    }
+  }
+
   onWindowStageCreate(windowStage: window.WindowStage): void {
+    this.stopRunningCheck();
     windowStage.loadContent('pages/Index', (err: BusinessError) => {
       if (err.code) {
         hilog.error(0x0000, TAG, 'loadContent failed: %{public}s', JSON.stringify(err));

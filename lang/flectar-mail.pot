@@ -10899,13 +10899,8 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
-"Background checks are off for Flectar Mail, so new mail shows up only while "
-"the app is open."
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-msgid ""
-"Flectar Mail checks for new mail about every 20 minutes in the background."
+"The system decides how often Flectar Mail checks for new mail in the "
+"background, depending on how much you use it."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint

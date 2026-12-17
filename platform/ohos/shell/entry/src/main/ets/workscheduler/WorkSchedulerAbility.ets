@@ -15,7 +15,7 @@ const LOG_TAG = 'FlectarOhos';
 interface FlectarHeadless {
   setBridge?: (bridge: HeadlessBridge) => void;
   setNotificationAvailability?: (state: number) => void;
-  checkForMail?: (workId: number) => boolean;
+  checkForMail?: (workId: number) => Promise<boolean>;
   stopCheck?: (workId: number) => void;
 }
 
@@ -27,7 +27,37 @@ interface HeadlessBridge {
 }
 
 export default class WorkSchedulerAbility extends WorkSchedulerExtensionAbility {
+  private pendingPublishes: Promise<void>[] = [];
+
   onWorkStart(work: workScheduler.WorkInfo): void {
+    this.runCheck(work);
+  }
+
+  // Wait until every notification queued by the check has been handed to
+  // NotificationKit. `checkForMail` resolves on the JS thread after the worker
+  // finishes; a couple of quiet event-loop turns let its queued bridge calls
+  // run and collect their publishes before the extension stops the work.
+  private async waitForPublishes(): Promise<void> {
+    let quiet = 0;
+    while (quiet < 2) {
+      await new Promise<void>((resolve) => {
+        setTimeout(() => resolve(), 0);
+      });
+      if (this.pendingPublishes.length === 0) {
+        quiet++;
+        continue;
+      }
+      quiet = 0;
+      const batch = this.pendingPublishes;
+      this.pendingPublishes = [];
+      await Promise.all(batch);
+    }
+  }
+
+  private async runCheck(work: workScheduler.WorkInfo): Promise<void> {
+    this.pendingPublishes = [];
+    let every = false;
+    let failure: BusinessError | undefined = undefined;
     hilog.info(0x0000, LOG_TAG, 'background check starting: %{public}d', work.workId);
     try {
       const module = flectar as FlectarHeadless;
@@ -36,7 +66,9 @@ export default class WorkSchedulerAbility extends WorkSchedulerExtensionAbility 
       // entry ability is fixed in module.json5.
       const bridge: HeadlessBridge = {
         notify: (json: string): void => {
-          publishNotification(this.context, bundleName, 'EntryAbility', json);
+          this.pendingPublishes.push(
+            publishNotification(this.context, bundleName, 'EntryAbility', json)
+              .catch((): void => {}));
         },
         withdrawNotifications: (ids: string): void => {
           withdrawNotifications(ids);
@@ -50,13 +82,26 @@ export default class WorkSchedulerAbility extends WorkSchedulerExtensionAbility 
       module.setBridge?.(bridge);
       module.setNotificationAvailability?.(
         notificationManager.isNotificationEnabledSync() ? 1 : 2);
-      const every = module.checkForMail?.(work.workId) ?? false;
-      hilog.info(0x0000, LOG_TAG, 'background check finished: every=%{public}d',
-        every ? 1 : 0);
+      const check = module.checkForMail;
+      if (check !== undefined) {
+        every = await check(work.workId);
+      } else {
+        hilog.error(0x0000, LOG_TAG, 'native module has no checkForMail');
+      }
     } catch (error) {
-      hilog.error(0x0000, LOG_TAG, 'background check failed: %{public}s',
-        (error as BusinessError).message);
+      failure = error as BusinessError;
+      hilog.error(0x0000, LOG_TAG, 'background check failed: %{public}s', failure.message);
     } finally {
+      try {
+        await this.waitForPublishes();
+      } catch (error) {
+        hilog.error(0x0000, LOG_TAG, 'background notifications failed: %{public}s',
+          (error as BusinessError).message);
+      }
+      if (failure === undefined) {
+        hilog.info(0x0000, LOG_TAG, 'background check finished: every=%{public}d',
+          every ? 1 : 0);
+      }
       // The system holds the extension open for its two-minute budget unless
       // the run ends here. `needCancel` false stops only this run, so the
       // repeating schedule stays. The WorkInfo from the callback carries

@@ -229,11 +229,15 @@ handled (and asserted) in the script, do not "simplify" them away:
   subtleties (why `Backends::GL` must be requested explicitly) are documented
   in `backend/src/gpu.rs`.
 - **Background checks**: `workScheduler.startWork` accepts a repeat no
-  shorter than 20 minutes, and the system, not the app, chooses when the
-  `WorkSchedulerExtensionAbility` actually runs. Each run has about two
-  minutes to finish; the extension stops the run as soon as its check ends,
-  without cancelling the repeating schedule, so it doesn't sit idle for the
-  rest of that budget.
+  shorter than 20 minutes, but the system, not the app, chooses how often the
+  `WorkSchedulerExtensionAbility` actually runs: at least two hours for most
+  apps, and 30 minutes, or 20 while charging, for apps the system classes as
+  email and keeps in its active group. Each run has about two minutes to
+  finish; the extension stops the run as soon as its check ends, without
+  cancelling the repeating schedule, so it doesn't sit idle for the rest of
+  that budget. The check runs in its own process, so a lock file serializes
+  it with the window's store and the window stops any running check before it
+  opens the store.
 - **Notification actions**: a button starts the app's `EntryAbility` with the
   action payload; OHOS has no public static-subscriber API to run it without
   the window, so the action is performed as the window opens.
