@@ -245,6 +245,14 @@ impl HostRef {
         }
     }
 
+    pub(super) fn recipient_chips(&self) -> RecipientChips<'_> {
+        match self {
+            HostRef::Main(app) => app.global::<RecipientChips>(),
+            #[cfg(desktop)]
+            HostRef::Window(window) => window.global::<RecipientChips>(),
+        }
+    }
+
     fn window(&self) -> &slint::Window {
         match self {
             HostRef::Main(app) => app.window(),
@@ -627,8 +635,11 @@ fn new_window(app: &AppWindow) -> Option<Host> {
         }
     };
     copy_appearance(app, &window);
+    #[cfg(system_symbols)]
+    crate::look::apple::show(&window);
     crate::date_fields_ui::install(&window, crate::date_format::current);
     crate::date_fields_ui::set_today(&window, chrono::Local::now().date_naive());
+    crate::installed_fonts::connect(&window);
     // At the size the last message's window had (#254).
     crate::window_places::restore(crate::window_places::Kind::Composer, &window);
     window.set_attachment_picker_supported(app.get_document_apis_supported());
@@ -1119,11 +1130,14 @@ impl Composers {
             });
         // What the reader shows of the message, which a reply quotes. Plain
         // text shows its quotes as bars without their quote marks, so a reply
-        // quotes the text as it was written instead, marks and all (#544).
+        // quotes the text as it was written instead, marks and all (#544),
+        // as it does when the reader shows messages it carries below that
+        // (#257).
         let shown_text = reader
             .host(&self.app)
             .and_then(|host| host.upgrade())
             .filter(|host| !(host.email().get_plain_text() && !source.text_body.trim().is_empty()))
+            .filter(|_| !source.shows_messages)
             .map(|host| host.ui().get_selected_plain_text())
             .unwrap_or_default();
         let prepared =
@@ -2428,6 +2442,7 @@ impl ComposeSession {
             Some(session) => session.select_contact(index, recipients),
             None => recipients,
         });
+        crate::recipient_chips::install(&host.recipient_chips());
         let weak = self.reference();
         ui.on_refresh_templates(move || {
             if let Some(session) = weak.upgrade() {
@@ -3935,20 +3950,32 @@ impl ComposeSession {
         let request: documents::DocumentFuture<FetchedFiles> = Box::pin(async move {
             let mut fetched = Vec::with_capacity(attachments.len());
             for attachment in attachments {
-                let name = attachment
-                    .filename
-                    .clone()
-                    .unwrap_or_else(|| "attachment".into());
-                fetched.push(match core.attachment_path(attachment.id).await {
-                    Ok(path) => {
-                        let size = tokio::fs::metadata(&path)
-                            .await
-                            .map(|metadata| metadata.len())
-                            .unwrap_or_default();
-                        Ok((PathBuf::from(path), name, size))
+                // A winmail.dat goes as the files inside it, and an Outlook
+                // message file as the message it holds (#257).
+                let files = if attachment.holds_files {
+                    match core.files_inside(attachment.id).await {
+                        Ok(files) => files,
+                        Err(_) => vec![attachment],
                     }
-                    Err(error) => Err(format!("{name}: {error}")),
-                });
+                } else {
+                    vec![attachment]
+                };
+                for attachment in files {
+                    let name = attachment
+                        .filename
+                        .clone()
+                        .unwrap_or_else(|| "attachment".into());
+                    fetched.push(match core.attachment_path(attachment.id).await {
+                        Ok(path) => {
+                            let size = tokio::fs::metadata(&path)
+                                .await
+                                .map(|metadata| metadata.len())
+                                .unwrap_or_default();
+                            Ok((PathBuf::from(path), name, size))
+                        }
+                        Err(error) => Err(format!("{name}: {error}")),
+                    });
+                }
             }
             Ok(fetched)
         });
@@ -4557,8 +4584,8 @@ impl ComposeSession {
         let core = composers.core();
         let account_id = i64::from(ui.get_account_id());
         let to = ui.get_to();
-        let recipient = crate::mail::recipient_entries(&to)
-            .find_map(|item| crate::mail::parse_address(item).ok())
+        let recipient = crate::recipient_field::recipient_entries(&to)
+            .find_map(|item| crate::recipient_field::parse_address(item).ok())
             .map_or_else(placeholders::Person::default, |address| {
                 let name = address.name.clone().or_else(|| {
                     let contacts = composers
@@ -6242,6 +6269,7 @@ mod tests {
             username: "me@example.test".into(),
             jmap_url: String::new(),
             jmap_account_id: None,
+            ews_url: String::new(),
             incoming_host: "imap.example.test".into(),
             incoming_port: 993,
             smtp_host: "smtp.example.test".into(),

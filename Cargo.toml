@@ -1,6 +1,6 @@
 [workspace]
-members = ["crates/flectar-mail-core", "crates/flectar-spell", "crates/renderer-probe"]
-exclude = ["crates/blitz-dom", "crates/blitz-paint", "crates/fontique", "crates/i-slint-backend-android-activity", "crates/i-slint-backend-winit", "crates/i-slint-core", "crates/i-slint-renderer-software", "crates/jmap-client", "crates/smithay-clipboard", "crates/spellbook", "crates/vello"]
+members = ["crates/flectar-mail-core", "crates/flectar-spell", "crates/macos-sandbox", "crates/renderer-probe"]
+exclude = ["crates/blitz-dom", "crates/blitz-paint", "crates/fontique", "crates/i-slint-backend-android-activity", "crates/i-slint-backend-winit", "crates/i-slint-core", "crates/i-slint-renderer-software", "crates/jmap-client", "crates/smithay-clipboard", "crates/spellbook", "crates/vello", "crates/web_atoms", "crates/winit"]
 resolver = "3"
 
 [workspace.dependencies]
@@ -19,6 +19,9 @@ blitz-paint = { path = "crates/blitz-paint" }
 # through the clipboard's data device, as patches/slint-winit/README.md and
 # patches/smithay-clipboard/README.md explain.
 i-slint-backend-winit = { path = "crates/i-slint-backend-winit" }
+# winit 0.30 on macOS keeps the accent menu of a held key closed; see
+# patches/winit/README.md.
+winit = { path = "crates/winit" }
 smithay-clipboard = { path = "crates/smithay-clipboard" }
 # Slint 1.19's software renderer cuts the edges of scaled pictures; see
 # patches/slint-renderer-software/README.md.
@@ -35,6 +38,9 @@ vello = { path = "crates/vello" }
 # jmap-client makes its own HTTP clients, which can't take the app's proxy and
 # TLS settings; see patches/jmap-client/README.md.
 jmap-client = { path = "crates/jmap-client" }
+# html5ever's table of named character references costs 230 KiB of private
+# memory at every start; see patches/web_atoms/README.md.
+web_atoms = { path = "crates/web_atoms" }
 
 [package]
 name = "flectar-mail"
@@ -76,6 +82,48 @@ flatpak = []
 # Slint's documented iOS backend uses Skia. Keep it opt-in so desktop builds
 # retain the smaller software-rendered dependency set.
 ios = ["slint/renderer-skia"]
+# Draws the app in another look in place of Flectar Mail's own: the
+# Windows-style one, ui/looks/windows, the Material-style one,
+# ui/looks/material, or the Apple-style one, ui/looks/apple
+# (docs/design-system.md, Looks). A build has one look.
+look-material = []
+# On Windows 11 the Windows-style look's ground is the material Windows draws
+# behind the window, Mica (src/look/windows.rs). That needs the DWM call that
+# asks for it, with the system's version and its contrast theme
+# (src/platform/system_material.rs), and frames presented with their alpha,
+# which a patch adds to the software renderer of Slint's winit backend
+# (patches/slint-winit). No other build has any of it.
+look-windows = [
+    "dep:i-slint-backend-winit",
+    "i-slint-backend-winit/renderer-software-transparency",
+    "windows-sys/Wdk_System_SystemServices",
+    "windows-sys/Win32_Graphics_Dwm",
+    "windows-sys/Win32_UI_Accessibility",
+]
+# On macOS and iOS the Apple-style look's icons are the system's own symbols
+# (src/look/apple.rs), which the system draws at the size each one takes
+# (src/platform/system_symbols). That needs an image the app draws, which a
+# patch adds to Slint's core (patches/slint-core), and the AppKit, UIKit and
+# CoreGraphics calls that draw a symbol. No other build has any of it.
+look-apple = [
+    "i-slint-core/drawn-images",
+    "dep:objc2-core-graphics",
+    "objc2-core-foundation/CFCGTypes",
+    "objc2-app-kit/objc2-core-graphics",
+    "objc2-app-kit/NSAppearance",
+    "objc2-app-kit/NSFontDescriptor",
+    "objc2-app-kit/NSGraphics",
+    "objc2-app-kit/NSGraphicsContext",
+    "objc2-ui-kit/block2",
+    "objc2-ui-kit/objc2-core-foundation",
+    "objc2-ui-kit/objc2-core-graphics",
+    "objc2-ui-kit/UIGraphics",
+    "objc2-ui-kit/UIImage",
+    "objc2-ui-kit/UIImageConfiguration",
+    "objc2-ui-kit/UIImageSymbolConfiguration",
+    "objc2-ui-kit/UIInterface",
+    "objc2-ui-kit/UITraitCollection",
+]
 
 [dependencies]
 pdfium-render = { version = "=0.9.4", default-features = false, features = ["pdfium_7881", "thread_safe"] }
@@ -127,7 +175,9 @@ flectar-spell = { path = "crates/flectar-spell" }
 # both rendering stacks agree on the native ABI.
 fontique_0_12 = { package = "fontique", version = "=0.12.0", features = ["fontconfig-dlopen"] }
 chrono.workspace = true
-cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash"] }
+# The composer finds fonts in the folders Fontconfig lists, as Slint and Blitz do. In the
+# Flatpak those include the host's, which it shares as /run/host/fonts and the like.
+cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash", "fontconfig"] }
 # The script type of cosmic-text's font fallback lists (src/han_fallback.rs).
 unicode-script = "0.5"
 image = { version = "0.25", default-features = false, features = ["gif", "ico", "jpeg", "png", "webp"] }
@@ -220,6 +270,11 @@ windows-core = { version = "0.62", default-features = false, features = ["std"] 
 # A portable copy registers its toast identity; already in the build through
 # the `windows` crate's dependents.
 windows-registry = "0.6"
+# Slint's winit backend, named here for the feature of it that the
+# Windows-style look turns on, in a build with `look-windows` alone. This is
+# `system_material`; keep it in step with the alias in build.rs. It must stay
+# on the version `slint` uses.
+i-slint-backend-winit = { version = "=1.19.1", default-features = false, optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -268,6 +323,8 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 block2 = { version = "0.6", default-features = false, features = ["std"] }
 # Registers the bundled sign-in agent with Login Items (macOS 13+).
 objc2-service-management = { version = "0.3", default-features = false, features = ["std", "objc2", "objc2-foundation", "SMAppService"] }
+# Shuts the PDF worker out of files and the network (src/pdf_preview.rs).
+flectar-macos-sandbox = { path = "crates/macos-sandbox" }
 
 # New-mail notifications through Apple's User Notifications. This is
 # `user_notifications`; keep it in step with the alias in build.rs.
@@ -277,6 +334,10 @@ block2 = { version = "0.6", default-features = false, features = ["std"] }
 # Warms CoreText's Han font lookups off the UI thread (src/han_fallback.rs),
 # and reads the system's proxy settings (src/platform/system_proxy).
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFBase", "CFDate", "CFDictionary", "CFError", "CFNumber", "CFRunLoop", "CFStream", "CFString", "CFURL"] }
+# The bitmap the system draws a symbol into for the Apple-style look, in a
+# build with `look-apple` alone. This is `system_symbols`; keep it in step
+# with the alias in build.rs.
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "objc2", "CGBitmapContext", "CGColorSpace", "CGContext", "CGImage"], optional = true }
 objc2-core-text = { version = "0.3", default-features = false, features = ["std", "CTFont", "CTFontDescriptor"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSCalendar", "NSDictionary", "NSError", "NSSet", "NSString", "NSTimeZone"] }
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "bitflags", "block2", "UNNotification", "UNNotificationAction", "UNNotificationCategory", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSettings", "UNNotificationSound", "UNNotificationTrigger", "UNUserNotificationCenter", "UNError"] }
@@ -322,10 +383,12 @@ auto_link_exclude_list = [
 # `slint-build`, iOS-only `cc`, and Windows-only `winresource` are consumed by build.rs.
 # Windows-only `windows-core` is named only by what `windows::core::implement`
 # expands to.
+# Windows-only `i-slint-backend-winit` is named for a feature, and its items
+# are reached through `slint::winit_030`.
 # These do not appear as normal Rust paths on every host, so dependency
 # scanners need the explicit exceptions.
 [package.metadata.cargo-machete]
-ignored = ["fontique_0_12", "wayland-backend", "slint-build", "winresource", "cc", "cfg_aliases", "rspolib", "windows-core"]
+ignored = ["fontique_0_12", "wayland-backend", "slint-build", "winresource", "cc", "cfg_aliases", "rspolib", "windows-core", "i-slint-backend-winit"]
 
 # tests/text_fit.rs measures laid-out text through Slint's item tree, which
 # only the internal crate exposes. It must stay on the version `slint` uses.

@@ -220,6 +220,7 @@ fn insert(conn: &rusqlite::Connection, account: &Checked, settings: &mut Setting
             username: config.username.trim(),
             jmap_url: config.jmap_url.trim(),
             jmap_account_id: None,
+            ews_url: config.ews_url.trim(),
             incoming_host: config.incoming_host.trim(),
             incoming_port: config.incoming_port,
             smtp_host: config.smtp_host.trim(),

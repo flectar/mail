@@ -1,7 +1,7 @@
 import { FormField } from "../components/settings-components.slint";
 import { AndroidSigning } from "../android-signing.slint";
 import { AppIcon } from "../app-icon.slint";
-import { MailAdvancedFields, MailPorts, MailSecurityFields } from "../components/mail-security-fields.slint";
+import { MailAdvancedFields, MailPorts, MailSecurityFields, TrustedCertificateFields } from "../components/mail-security-fields.slint";
 import { OAuthBrowserHelp } from "../components/oauth-browser-help.slint";
 import { HorizontalBox, ScrollView, VerticalBox } from "std-widgets.slint";
 import { Button } from "../components/button.slint";
@@ -13,6 +13,8 @@ import { OAuthSetupDialog } from "../dialogs/oauth-setup-dialog.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { SyncUi } from "../device-sync.slint";
+import { Icons } from "../look.slint";
+import { ExchangeSetup } from "../exchange-setup.slint";
 
 export component OnboardingView inherits Rectangle {
     in property <bool> compact: false;
@@ -64,6 +66,8 @@ export component OnboardingView inherits Rectangle {
     in-out property <string> account-password: "";
     in-out property <string> account-protocol: "imap";
     in-out property <string> jmap-url: "";
+    // Empty to find it with Autodiscover.
+    in-out property <string> ews-url: "";
     in-out property <string> incoming-host: "";
     in-out property <string> incoming-port: "993";
     in-out property <string> smtp-host: "";
@@ -81,10 +85,14 @@ export component OnboardingView inherits Rectangle {
     in property <string> privacy-policy-url;
     callback open-link(string);
 
+    // IMAP and POP3 accounts name their servers. JMAP and Exchange accounts
+    // have one address, which they can find from the email address.
+    private property <bool> has-servers: root.account-protocol == "imap" || root.account-protocol == "pop3";
+    private property <bool> offers-exchange: ExchangeSetup.available || root.account-protocol == "exchange";
     private property <bool> account-form-valid: root.account-email != ""
         && root.account-password != ""
         && AccountDiscovery.ready
-        && (root.account-protocol == "jmap" || (
+        && (!root.has-servers || (
             root.incoming-host != ""
             && root.incoming-port != ""
             && (!root.account-sends-mail || (root.smtp-host != "" && root.smtp-port != ""))));
@@ -97,6 +105,7 @@ export component OnboardingView inherits Rectangle {
         root.account-password = "";
         root.account-protocol = "imap";
         root.jmap-url = "";
+        root.ews-url = "";
         root.incoming-security = "tls";
         root.smtp-security = "tls";
         root.trusted-certificate-pem = "";
@@ -210,7 +219,7 @@ export component OnboardingView inherits Rectangle {
                 }
                 ProviderButton {
                     text: @tr("Connect another provider");
-                    icon: @image-url("../icons/lucide/outline/mail.svg");
+                    icon: Icons.mail;
                     colorize-icon: true;
                     // Optical correction for the asymmetric mail-outline glyph.
                     icon-offset-x: 1px;
@@ -242,7 +251,7 @@ export component OnboardingView inherits Rectangle {
                 oauth-settings := Button {
                     height: root.button-height;
                     text: @tr("Sign-in settings");
-                    icon: @image-url("../icons/lucide/outline/gear.svg");
+                    icon: Icons.gear;
                     has-icon: true;
                     enabled: !root.account-setup-in-progress && !root.oauth-in-progress && !root.oauth-settings-saving;
                     clicked => { root.oauth-setup-open = true; }
@@ -263,7 +272,7 @@ export component OnboardingView inherits Rectangle {
                 if SyncUi.can-scan : Button {
                     height: root.button-height;
                     text: @tr("Scan QR code");
-                    icon: @image-url("../icons/lucide/outline/scan-qr.svg");
+                    icon: Icons.scan-qr;
                     has-icon: true;
                     enabled: !root.account-setup-in-progress && !root.oauth-in-progress && !root.oauth-settings-saving && !SyncUi.busy;
                     clicked => { root.join-sync("scan"); }
@@ -271,7 +280,7 @@ export component OnboardingView inherits Rectangle {
                 Button {
                     height: root.button-height;
                     text: @tr("Enter code");
-                    icon: @image-url("../icons/lucide/outline/link.svg");
+                    icon: Icons.link;
                     has-icon: true;
                     enabled: !root.account-setup-in-progress && !root.oauth-in-progress && !root.oauth-settings-saving && !SyncUi.busy;
                     clicked => { root.join-sync("code"); }
@@ -279,7 +288,7 @@ export component OnboardingView inherits Rectangle {
                 if SyncUi.qr-pairing && !SyncUi.can-scan : Button {
                     height: root.button-height;
                     text: @tr("Show QR code");
-                    icon: @image-url("../icons/lucide/outline/qr-code.svg");
+                    icon: Icons.qr-code;
                     has-icon: true;
                     enabled: !root.account-setup-in-progress && !root.oauth-in-progress && !root.oauth-settings-saving && !SyncUi.busy;
                     clicked => { root.join-sync("qr"); }
@@ -287,7 +296,7 @@ export component OnboardingView inherits Rectangle {
                 Button {
                     height: root.button-height;
                     text: @tr("Recovery code");
-                    icon: @image-url("../icons/lucide/outline/key.svg");
+                    icon: Icons.key;
                     has-icon: true;
                     enabled: !root.account-setup-in-progress && !root.oauth-in-progress && !root.oauth-settings-saving && !SyncUi.busy;
                     clicked => { root.join-sync("recovery"); }
@@ -303,7 +312,7 @@ export component OnboardingView inherits Rectangle {
                 Button {
                     height: root.button-height;
                     text: @tr("Import accounts and mail");
-                    icon: @image-url("../icons/lucide/outline/download.svg");
+                    icon: Icons.download;
                     has-icon: true;
                     enabled: !root.account-setup-in-progress && !root.oauth-in-progress && !root.oauth-settings-saving;
                     clicked => { root.import-accounts(); }
@@ -335,6 +344,7 @@ export component OnboardingView inherits Rectangle {
                 }
                 Text {
                     text: root.account-protocol == "jmap" ? @tr("Connect using JMAP for mail sync and sending.")
+                        : root.account-protocol == "exchange" ? @tr("Connect to your organization's Exchange Server through Exchange Web Services.")
                         : root.account-protocol == "pop3" ? @tr("Connect using POP3 and SMTP. Mail is downloaded to this device and kept here.")
                         : @tr("Connect using IMAP and SMTP.");
                     wrap: word-wrap; height: self.preferred-height;
@@ -358,23 +368,27 @@ export component OnboardingView inherits Rectangle {
                     label: @tr("Username (defaults to email)");
                     label-color: root.muted-text;
                     value <=> root.account-username;
-                    placeholder: @tr("Username (defaults to email)");
+                    placeholder: root.account-protocol == "exchange" ? @tr("Email address or DOMAIN\\name") : @tr("Username (defaults to email)");
                 }
                 if AccountDiscovery.state != "" : AccountDiscoveryNotice { enabled: !root.account-setup-in-progress; text-color: root.muted-text; }
                 FormField {
                     enabled: !root.account-setup-in-progress;
                     height: 60px;
-                    label: root.account-protocol == "jmap" ? @tr("Password, app password, or API token") : @tr("Password or app password");
+                    label: root.account-protocol == "jmap" ? @tr("Password, app password, or API token")
+                        : root.account-protocol == "exchange" ? @tr("Password")
+                        : @tr("Password or app password");
                     label-color: root.muted-text;
                     value <=> root.account-password;
                     input-type: password;
-                    placeholder: root.account-protocol == "jmap" ? @tr("Password, app password, or API token") : @tr("Password or app password");
+                    placeholder: self.label;
                 }
-                HorizontalBox {
-                    height: root.button-height;
-                    padding: 0px;
+                // Four account types take two rows on phones.
+                GridLayout {
+                    property <bool> two-rows: root.compact && root.offers-exchange;
                     spacing: 8px;
                     Button {
+                        row: 0;
+                        col: 0;
                         horizontal-stretch: 1;
                         height: root.button-height;
                         text: @tr("IMAP");
@@ -383,6 +397,8 @@ export component OnboardingView inherits Rectangle {
                         clicked => { root.choose-protocol("imap"); }
                     }
                     Button {
+                        row: 0;
+                        col: 1;
                         horizontal-stretch: 1;
                         height: root.button-height;
                         text: @tr("POP3");
@@ -391,12 +407,26 @@ export component OnboardingView inherits Rectangle {
                         clicked => { root.choose-protocol("pop3"); }
                     }
                     Button {
+                        row: parent.two-rows ? 1 : 0;
+                        col: parent.two-rows ? 0 : 2;
                         horizontal-stretch: 1;
                         height: root.button-height;
                         text: @tr("JMAP");
                         enabled: !root.account-setup-in-progress;
                         primary: root.account-protocol == "jmap";
                         clicked => { root.choose-protocol("jmap"); }
+                    }
+                    if root.offers-exchange : Button {
+                        row: parent.two-rows ? 1 : 0;
+                        col: parent.two-rows ? 1 : 3;
+                        horizontal-stretch: 1;
+                        // The longest label, kept whole in one row.
+                        min-width: parent.two-rows ? 64px : max(64px, self.content-width);
+                        height: root.button-height;
+                        text: @tr("Exchange");
+                        enabled: !root.account-setup-in-progress;
+                        primary: root.account-protocol == "exchange";
+                        clicked => { root.choose-protocol("exchange"); }
                     }
                 }
                 if root.account-protocol == "jmap" : LineEdit {
@@ -410,7 +440,25 @@ export component OnboardingView inherits Rectangle {
                     font-size: TypeScale.caption;
                     wrap: word-wrap; height: self.preferred-height;
                 }
-                if root.account-protocol != "jmap" : HorizontalBox {
+                if root.account-protocol == "exchange" : LineEdit {
+                    height: root.button-height;
+                    enabled: !root.account-setup-in-progress;
+                    text <=> root.ews-url;
+                    placeholder-text: @tr("Server address (optional)");
+                }
+                if root.account-protocol == "exchange" : Text {
+                    text: @tr("Leave blank to find it with Autodiscover from your email domain.");
+                    color: root.muted-text;
+                    font-size: TypeScale.caption;
+                    wrap: word-wrap; height: self.preferred-height;
+                }
+                if root.account-protocol == "exchange" : TrustedCertificateFields {
+                    certificate-pem <=> root.trusted-certificate-pem;
+                    enabled: !root.account-setup-in-progress;
+                    help: @tr("If your organization signs its servers' certificates itself, import its certificate here. Only trust certificates from your server administrator. Server names and expiry dates are still checked.");
+                    import-certificate => { root.import-mail-certificate(); }
+                }
+                if root.has-servers : HorizontalBox {
                     height: 60px;
                     padding: 0px;
                     spacing: 8px;
@@ -432,7 +480,7 @@ export component OnboardingView inherits Rectangle {
                         placeholder: MailPorts.incoming(root.account-protocol, root.incoming-security);
                     }
                 }
-                if root.account-protocol != "jmap" && root.account-sends-mail : HorizontalBox {
+                if root.has-servers && root.account-sends-mail : HorizontalBox {
                     height: 60px;
                     padding: 0px;
                     spacing: 8px;
@@ -458,7 +506,7 @@ export component OnboardingView inherits Rectangle {
                     text: @tr("Proton Bridge: use the local servers, ports and password shown in Bridge, and match its encryption settings.");
                     color: root.muted-text; font-size: TypeScale.caption; wrap: word-wrap; height: self.preferred-height;
                 }
-                if root.account-protocol != "jmap" : MailSecurityFields {
+                if root.has-servers : MailSecurityFields {
                     incoming-protocol: root.account-protocol;
                     incoming-security <=> root.incoming-security;
                     smtp-security <=> root.smtp-security;
@@ -469,7 +517,7 @@ export component OnboardingView inherits Rectangle {
                     certificate-pem <=> root.trusted-certificate-pem;
                     import-certificate => { root.import-mail-certificate(); }
                 }
-                if root.account-protocol != "jmap" : MailAdvancedFields {
+                if root.has-servers : MailAdvancedFields {
                     incoming-protocol: root.account-protocol;
                     expanded <=> root.advanced-open;
                     sends-mail <=> root.account-sends-mail;

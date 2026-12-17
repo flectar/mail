@@ -1276,6 +1276,16 @@ pub trait WinitWindowAccessor: private::WinitWindowAccessorSealed {
         event_loop: &ActiveEventLoop,
         event: &WindowEvent,
     ) -> Result<(), PlatformError>;
+
+    /// Returns true if this window's renderer presents its frames with their alpha, so that
+    /// what is behind the window shows through the pixels that aren't opaque. A window whose
+    /// ground is a material the system draws behind it, such as Mica, needs that. The software
+    /// renderer presents this way for a window whose background wasn't opaque when it was made.
+    ///
+    /// Returns false if this window [isn't backed by winit](Self::has_winit_window),
+    /// or has no winit window yet because it was never shown.
+    #[cfg(all(target_os = "windows", feature = "renderer-software-transparency"))]
+    fn presentation_may_use_transparency(&self) -> bool;
 }
 
 impl WinitWindowAccessor for i_slint_core::api::Window {
@@ -1350,6 +1360,18 @@ impl WinitWindowAccessor for i_slint_core::api::Window {
                 "Slint window is not backed by a Winit window adapter".to_string().into(),
             ))
         }
+    }
+
+    #[cfg(all(target_os = "windows", feature = "renderer-software-transparency"))]
+    fn presentation_may_use_transparency(&self) -> bool {
+        i_slint_core::window::WindowInner::from_pub(self)
+            .window_adapter()
+            .internal(i_slint_core::InternalToken)
+            .and_then(|wa| (wa as &dyn core::any::Any).downcast_ref::<WinitWindowAdapter>())
+            .is_some_and(|adapter| {
+                adapter.winit_window().is_some()
+                    && adapter.renderer().presentation_may_use_transparency()
+            })
     }
 }
 

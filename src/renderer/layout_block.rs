@@ -29,7 +29,7 @@ pub(crate) struct LayoutPicture {
 
 /// Hands a block the pictures it holds itself as soon as it asks for them, and nothing else:
 /// its HTML was cleaned of all other addresses, and nothing is loaded from the web.
-struct EmbeddedPictures;
+pub(super) struct EmbeddedPictures;
 
 impl NetProvider for EmbeddedPictures {
     fn fetch(&self, _document: usize, request: Request, handler: Box<dyn NetHandler>) {

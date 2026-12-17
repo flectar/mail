@@ -1,11 +1,11 @@
-import { VerticalBox, HorizontalBox } from "std-widgets.slint";
+import { VerticalBox } from "std-widgets.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Button } from "button.slint";
 import { LineEdit, TextEdit } from "controls.slint";
-import { SettingsSelectRow, SettingsSwitchRow } from "settings-components.slint";
-import { SenderChoiceRow } from "sender-picker.slint";
-import { FocusVisibleScope } from "focus-visible-scope.slint";
+import { SettingsPickerRow, SettingsSelectRow, SettingsSwitchRow } from "settings-components.slint";
+import { SearchChoice } from "search-picker.slint";
+import { Icons } from "../look.slint";
 
 export struct SignatureChoice { id: string, name: string, text: string }
 export struct SenderIdentityChoice { email: string, label: string }
@@ -112,13 +112,13 @@ export global AccountMailPreferences {
     // whether the picker is open, its search, and the matches Rust lists.
     in-out property <bool> composer-sender-picker-open: false;
     in-out property <string> composer-sender-query;
-    in property <[SenderChoiceRow]> composer-sender-matches;
+    in property <[SearchChoice]> composer-sender-matches;
     in property <int> composer-sender-match-count;
     callback composer-sender-search(string);
     // The same for Settings' default sender.
     in-out property <bool> default-sender-picker-open: false;
     in-out property <string> default-sender-query;
-    in property <[SenderChoiceRow]> default-sender-matches;
+    in property <[SearchChoice]> default-sender-matches;
     in property <int> default-sender-match-count;
     callback default-sender-search(string);
     // Settings lists the addresses matching this search, so many at most,
@@ -163,107 +163,6 @@ export global AccountMailPreferences {
     in-out property <bool> reader-open: false;
     in-out property <string> reader-status;
     in-out property <string> reader-text;
-}
-
-// The address chosen among many, which looks like a select and opens the
-// picker that searches them on a click, Return, Space or the down arrow.
-component PickerField inherits FocusVisibleScope {
-    in property <string> text;
-    in property <string> name;
-    callback clicked();
-
-    height: 36px;
-    accessible-role: combobox;
-    accessible-label: root.name;
-    accessible-value: root.text;
-    accessible-action-default => { root.clicked(); }
-    key-pressed(event) => {
-        if event.text == Key.Return || event.text == " " || event.text == Key.DownArrow {
-            root.clicked();
-            return accept;
-        }
-        reject
-    }
-
-    Rectangle {
-        border-radius: LayoutMetrics.corner-radius - 2px;
-        border-width: root.focus-visible ? 2px : 1px;
-        border-color: root.focus-visible ? AppTheme.accent : AppTheme.control-border;
-        background: area.has-hover ? AppTheme.control-bg : AppTheme.surface;
-
-        Text {
-            x: 11px;
-            width: parent.width - 44px;
-            text: root.text;
-            color: AppTheme.heading;
-            font-size: TypeScale.body;
-            vertical-alignment: center;
-            overflow: elide;
-            accessible-role: none;
-        }
-        Image {
-            x: parent.width - 28px;
-            width: 16px;
-            height: 16px;
-            source: @image-url("../icons/lucide/outline/chevron-down.svg");
-            colorize: AppTheme.secondary;
-            accessible-role: none;
-        }
-        area := TouchArea {
-            mouse-cursor: pointer;
-            clicked => {
-                root.focus();
-                root.pointer-activated();
-                root.clicked();
-            }
-        }
-    }
-}
-
-// A choice among more sender addresses than a list shows (#252): what it
-// is, and the address chosen, which opens a picker to search them.
-export component SenderPickerRow inherits Rectangle {
-    in property <bool> compact: false;
-    in property <string> title;
-    in property <string> description;
-    in property <string> value;
-    in property <color> title-color;
-    in property <color> description-color;
-    callback clicked();
-
-    height: root.compact ? 66px + compact-title.height + compact-description.height
-        : 23px + desktop-title.height + desktop-description.height;
-    vertical-stretch: 0;
-
-    HorizontalBox {
-        visible: !root.compact;
-        spacing: 20px;
-        VerticalBox {
-            horizontal-stretch: 1;
-            min-width: 0px;
-            spacing: 2px;
-            desktop-title := Text { height: max(18px, self.preferred-height); text: root.title; color: root.title-color; font-size: TypeScale.body; font-weight: 600; overflow: elide; }
-            desktop-description := Text { height: max(17px, self.preferred-height); text: root.description; color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap; }
-        }
-        PickerField {
-            width: 210px;
-            text: root.value;
-            name: root.title;
-            clicked => { root.clicked(); }
-        }
-    }
-    VerticalBox {
-        visible: root.compact;
-        padding: 8px;
-        spacing: 7px;
-        compact-title := Text { height: max(20px, self.preferred-height); text: root.title; color: root.title-color; font-size: TypeScale.body; font-weight: 600; wrap: word-wrap; }
-        compact-description := Text { height: max(34px, self.preferred-height); text: root.description; color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap; }
-        PickerField {
-            text: root.value;
-            name: root.title;
-            clicked => { root.clicked(); }
-        }
-    }
 }
 
 // Cc and Bcc addresses, each named beside its field (#252).
@@ -376,7 +275,7 @@ export component AccountMailSection inherits VerticalLayout {
         // Past ten addresses, one is found by searching (#252).
         if AccountMailPreferences.sender-identity-names.length > 10 : SelectInset {
             compact: root.compact;
-            SenderPickerRow {
+            SettingsPickerRow {
                 compact: root.compact;
                 title: @tr("Default sender identity");
                 description: @tr("Preselected for new messages. Your sign-in address is unchanged.");
@@ -410,7 +309,7 @@ export component AccountMailSection inherits VerticalLayout {
                     placeholder-text: @tr("Search sender addresses");
                     input-label: @tr("Search sender addresses");
                     show-leading-icon: true;
-                    leading-icon: @image-url("../icons/lucide/outline/search.svg");
+                    leading-icon: Icons.search;
                     leading-icon-color: AppTheme.muted;
                     edited(value) => { AccountMailPreferences.sender-identity-search(value); }
                 }

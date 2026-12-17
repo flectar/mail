@@ -211,6 +211,7 @@ async fn full_sync_triage_and_search() {
             password: "pass".into(),
             mail_protocol: flectar_mail_core::models::MailProtocol::Imap,
             jmap_url: String::new(),
+            ews_url: String::new(),
             incoming_host: "127.0.0.1".into(),
             incoming_port: 10993,
             smtp_host: "127.0.0.1".into(),
@@ -391,14 +392,31 @@ async fn full_sync_triage_and_search() {
         "has:attachment finds it"
     );
 
-    // 9c. Calendar: the invite's VEVENT lands in calendar_events.
-    let ev = wait_for("calendar event parsed", Duration::from_secs(60), || async {
-        let events = core.list_events(0, i64::MAX / 2).await.unwrap();
-        events
-            .into_iter()
-            .find(|e| e.summary.as_deref() == Some("Sync on Q3 plan"))
+    // 9c. Calendar: the invite's card shows its event, which stays out of the
+    // calendar until the user adds it, as its sender isn't one they know
+    // (`AddInvitations::Known`). Adding it from the card puts it there.
+    let invite_id = page
+        .threads
+        .iter()
+        .find(|t| t.subject.contains("Sync on Q3 plan"))
+        .expect("invite thread")
+        .id;
+    let invite = core.get_thread(invite_id).await.unwrap().messages[0].id;
+    let card = wait_for("invitation card", Duration::from_secs(60), || async {
+        core.invitation_card(invite).await.unwrap()
     })
     .await;
+    assert_eq!(card.title.as_deref(), Some("Sync on Q3 plan"));
+    assert!(card.event_id.is_none(), "held until the user adds it");
+    let added = core.add_invitation(invite).await.expect("add invitation");
+    let ev = core
+        .list_events(0, i64::MAX / 2)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|e| e.id == added)
+        .expect("added event listed");
+    assert_eq!(ev.summary.as_deref(), Some("Sync on Q3 plan"));
     assert_eq!(ev.location.as_deref(), Some("Room 7"));
     assert_eq!(ev.organizer.as_deref(), Some("frank@example.com"));
     assert_eq!(
@@ -660,6 +678,7 @@ async fn a_folder_deleted_on_the_server_goes_away_and_the_account_stays_online()
             password: "pass".into(),
             mail_protocol: MailProtocol::Imap,
             jmap_url: String::new(),
+            ews_url: String::new(),
             incoming_host: "127.0.0.1".into(),
             incoming_port: 10993,
             smtp_host: "127.0.0.1".into(),

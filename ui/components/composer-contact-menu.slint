@@ -26,6 +26,10 @@ export component ComposerContactMenu inherits Rectangle {
     drop-shadow-color: #0000002e;
     clip: true;
 
+    // Catch taps on the menu's border or gaps between rows so they don't pass
+    // through to the Subject field, toolbar, or body underneath.
+    TouchArea { }
+
     for contact[index] in root.contacts : Rectangle {
         x: 4px;
         y: 4px + index * root.row-pitch;

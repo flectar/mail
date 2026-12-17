@@ -2,7 +2,7 @@ def favicon_path(address):
   ($favicon_dir + "/" + (address | split("@") | last | ascii_downcase) + ".png");
 # Event rows leave out what the demo data doesn't use.
 def event_defaults:
-  .answerable = (.answerable // false) | .removable = (.removable // false) | .recurrence_id = (.recurrence_id // "");
+  .answerable = (.answerable // false) | .removable = (.removable // false) | .recurrence_id = (.recurrence_id // "") | .message_link = (.message_link // "");
 # Settings is a screen of its own, which goes back to the given view.
 (if $settings_tab == "" then $active_view else "settings" end) as $shown_view
 | .theme_mode = $theme
@@ -73,6 +73,7 @@ def event_defaults:
     | .has_profile = true
     | .has_account_color = false
     | .jmap_url = (.jmap_url // "")
+    | .ews_url = (.ews_url // "")
     | .incoming_security = (.incoming_security // "tls")
     | .smtp_security = (.smtp_security // "tls")
     | .trusted_certificate_pem = (.trusted_certificate_pem // "")
@@ -97,6 +98,9 @@ def event_defaults:
     | .carddav_status = (.carddav_status // "")
     | .carddav_url = (.carddav_url // "")
     | .carddav_username = (.carddav_username // "")
+    | .jmap_contacts = (.jmap_contacts // false)
+    | .jmap_contacts_enabled = (.jmap_contacts_enabled // false)
+    | .jmap_contacts_status = (.jmap_contacts_status // "")
     | .checked_day = (.checked_day // -1)
     | .checked_at = (.checked_at // "")
     | .resume_day = (.resume_day // -1)
@@ -128,6 +132,7 @@ def event_defaults:
     | .mailbox.can_delete = (.mailbox.can_delete // false)
     | .mailbox.status = (.mailbox.status // {checking: false, problem: "none", marked: false, reason: "", checked_day: -1, checked_at: "", resume_day: -1, resume_at: ""})
     | .mailbox.opens_shared_mailboxes = (.mailbox.opens_shared_mailboxes // false)
+    | .mailbox.refused = (.mailbox.refused // false)
     | .label.account_id = (.label.account_id // -1)
     | .label.account_name = (.label.account_name // "")
     | .label.display_name = (.label.display_name // .label.name // "")

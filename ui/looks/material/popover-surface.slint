@@ -1,0 +1,16 @@
+import { AppTheme } from "../../design-system.slint";
+import { M3 } from "m3.slint";
+
+// What floats over the window looks like in the Material look
+// (docs/design-system.md, Looks): Material 3's menu, the surface container
+// with extra small corners at elevation level 2 (MenuTokens), which a menu, a
+// select's list and the date and time pickers open in. Whoever opens it puts
+// the contents in.
+export component PopoverSurface inherits Rectangle {
+    border-radius: M3.corner-extra-small;
+    background: AppTheme.popover-bg;
+    drop-shadow-blur: 8px;
+    drop-shadow-offset-y: 2px;
+    drop-shadow-color: AppTheme.popover-shadow;
+    @children
+}
