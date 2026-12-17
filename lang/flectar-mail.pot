@@ -11098,6 +11098,10 @@ msgid "Show changes at once instead of sliding or growing."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "No animations"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Text in menus, lists and settings. Message zoom stays separate."
 msgstr ""
 

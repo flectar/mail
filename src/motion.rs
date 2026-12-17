@@ -17,6 +17,13 @@ thread_local! {
 
 /// Read the system setting now and follow its changes.
 pub(crate) fn watch(app: &AppWindow, runtime: &tokio::runtime::Handle) {
+    let weak = app.as_weak();
+    app.on_animations_changed(move |enabled| {
+        if let Some(app) = weak.upgrade() {
+            follow_animations(&app, enabled);
+        }
+    });
+    follow_animations(app, app.global::<MotionSettings>().get_enabled());
     #[cfg(any(target_os = "windows", mobile))]
     {
         APP.with_borrow_mut(|weak| *weak = Some(app.as_weak()));
@@ -32,6 +39,31 @@ pub(crate) fn watch(app: &AppWindow, runtime: &tokio::runtime::Handle) {
     #[cfg(linux_desktop)]
     linux::watch(app.as_weak(), runtime);
     let _ = (app, runtime);
+}
+
+thread_local! {
+    /// The motion preference the backend reported, while No animations
+    /// overrides it.
+    static REPORTED_PREFERENCE: std::cell::Cell<Option<i_slint_core::MotionPreference>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// No animations reaches the scrolling Slint does itself: while less motion is
+/// asked for, a wheel step lands at once instead of easing over 180 ms. With
+/// animations on again, the preference goes back to what the backend reported.
+fn follow_animations(app: &AppWindow, enabled: bool) {
+    use i_slint_core::MotionPreference;
+    let context = i_slint_core::window::WindowInner::from_pub(app.window()).context();
+    REPORTED_PREFERENCE.with(|reported| {
+        if !enabled {
+            if reported.get().is_none() {
+                reported.set(Some(context.motion_preference()));
+            }
+            context.set_motion_preference(MotionPreference::Reduced);
+        } else if let Some(preference) = reported.take() {
+            context.set_motion_preference(preference);
+        }
+    });
 }
 
 fn publish(app: &AppWindow, reduced: bool) {

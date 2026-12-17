@@ -2100,13 +2100,14 @@ export component SettingsDialog inherits Rectangle {
                                             compact: root.compact;
                                             title: @tr("Reduce motion");
                                             description: @tr("Show changes at once instead of sliding or growing.");
-                                            choices: [@tr("System"), @tr("On"), @tr("Off")];
+                                            choices: [@tr("System"), @tr("On"), @tr("Off"), @tr("No animations")];
                                             selected-index: MotionSettings.preference == "on" ? 1
-                                                : MotionSettings.preference == "off" ? 2 : 0;
+                                                : MotionSettings.preference == "off" ? 2
+                                                : MotionSettings.preference == "none" ? 3 : 0;
                                             title-color: root.body-text;
                                             description-color: root.faint-text;
                                             selected(index, value) => {
-                                                MotionSettings.choose(index == 1 ? "on" : index == 2 ? "off" : "system");
+                                                MotionSettings.choose(index == 1 ? "on" : index == 2 ? "off" : index == 3 ? "none" : "system");
                                             }
                                         }
                                         Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
@@ -5208,7 +5209,7 @@ export component SettingsDialog inherits Rectangle {
                 z: 209;
                 background: #00000055;
                 opacity: root.compact-nav-open ? 1 : 0;
-                animate opacity { duration: 180ms; easing: ease-out; }
+                animate opacity { duration: 180ms; easing: ease-out; enabled: MotionSettings.enabled; }
                 TouchArea {
                     enabled: root.compact-nav-open;
                     accessible-role: button;
@@ -5229,7 +5230,7 @@ export component SettingsDialog inherits Rectangle {
                 drop-shadow-offset-x: 6px;
                 drop-shadow-color: #00000035;
                 animate x { duration: 260ms; easing: spring(0.08); enabled: MotionSettings.movement; }
-                animate opacity { duration: 180ms; easing: ease-out; }
+                animate opacity { duration: 180ms; easing: ease-out; enabled: MotionSettings.enabled; }
                 animate drop-shadow-blur { duration: 180ms; easing: ease-out; enabled: MotionSettings.movement; }
                 VerticalBox {
                     padding-top: 18px;

@@ -1220,6 +1220,11 @@ export component ComposerWindow inherits Window {
 
 export component AppWindow inherits Window {
     title: @tr("Flectar Mail");
+    // Whether animations play, for the scrolling Slint does itself
+    // (src/motion.rs).
+    callback animations-changed(bool);
+    private property <bool> animations: MotionSettings.enabled;
+    changed animations => { root.animations-changed(self.animations); }
     icon: AppIcon.logo(AppIcon.variant);
     // Windows keeps its native frame and macOS its traffic lights in the
     // integrated frame; only Linux removes the window manager's decorations.
@@ -2030,7 +2035,7 @@ export component AppWindow inherits Window {
     private property <bool> compact-nav-shown: root.compact-primary-nav-visible
         && root.bars-hidden-view != root.active_view;
     private property <float> compact-nav-opacity: root.compact-nav-shown ? 1 : 0;
-    animate compact-nav-opacity { duration: 160ms; easing: ease-out; }
+    animate compact-nav-opacity { duration: 160ms; easing: ease-out; enabled: MotionSettings.enabled; }
     // How far below its place the navigation is. Reduce motion fades it out
     // in place for the list instead, and drops it once it's gone.
     private property <length> compact-nav-drop: root.compact-nav-shown

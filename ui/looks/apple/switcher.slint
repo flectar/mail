@@ -35,7 +35,7 @@ component Destination inherits Rectangle {
         height: self.width;
         border-radius: self.height / 2;
         background: root.current ? AppTheme.accent : transparent;
-        animate background { duration: 100ms; easing: ease-out; }
+        animate background { duration: 100ms; easing: ease-out; enabled: MotionSettings.enabled; }
 
         Image {
             visible: root.current;

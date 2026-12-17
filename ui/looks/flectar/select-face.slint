@@ -1,4 +1,4 @@
-import { AppTheme, LayoutMetrics } from "../../design-system.slint";
+import { AppTheme, LayoutMetrics, MotionSettings } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
 import { Icons } from "icons.slint";
 
@@ -24,7 +24,7 @@ export component SelectFace inherits Rectangle {
     drop-shadow-offset-y: 1px;
     drop-shadow-color: root.enabled ? AppTheme.control-shadow : transparent;
     opacity: root.enabled ? 1 : 0.5;
-    animate background { duration: 120ms; easing: ease-out; }
+    animate background { duration: 120ms; easing: ease-out; enabled: MotionSettings.enabled; }
 
     HorizontalLayout {
         padding-left: LayoutMetrics.field-padding;
