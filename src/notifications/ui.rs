@@ -368,32 +368,21 @@ fn respond(app: &AppWindow, response: Response) {
     let Some(state) = WINDOW.with(|window| window.borrow().as_ref()?.state.upgrade()) else {
         return;
     };
+    if response.act != Act::Open {
+        return;
+    }
+    #[cfg(desktop)]
+    if app.get_notification_open_in_window()
+        && let Some((thread_id, message_id)) = response.mail_to_open()
+    {
+        crate::reader_window::open_notified(response.route.account_id, thread_id, Some(message_id));
+        return;
+    }
     let Response {
         route,
         act,
         activation_token,
     } = response;
-    if act != Act::Open {
-        return;
-    }
-    #[cfg(desktop)]
-    if app.get_notification_open_in_window()
-        && route.event.is_none()
-        && let Some(thread_id) = route.thread_id
-    {
-        // macOS brings the app to the front with this click, and answers
-        // with a reopen that would raise the main window beside the window
-        // this opens. The claim keeps the main window down.
-        crate::notification_claim::claim();
-        // The reopen may have arrived first and already raised the main
-        // window; it goes back down where it was.
-        if crate::notification_claim::raised_moments_ago() {
-            crate::window_controller::hide_again(app);
-        }
-        // The window brings itself forward once it is open.
-        crate::reader_window::open_notified(route.account_id, thread_id, route.message_id);
-        return;
-    }
     crate::window_controller::activate(app, activation_token);
     if state.borrow().core.is_none() {
         // Opening it needs the mail store, which a click that started the

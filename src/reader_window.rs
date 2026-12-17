@@ -292,7 +292,6 @@ pub(crate) fn open_notified(account_id: i64, thread_id: i64, message_id: Option<
 /// The conversation could not be opened in a window of its own: the main
 /// window comes up instead, with the mail the notification is about.
 fn fall_back_to_main_window() {
-    crate::notification_claim::release();
     // The window handle is not `Send`, so only the weak one crosses into the
     // event loop.
     let Some(app) = registry().map(|windows| windows.app.clone()) else {

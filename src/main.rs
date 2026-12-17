@@ -91,6 +91,7 @@ mod message_source;
 mod motion;
 mod move_picker;
 mod network;
+#[cfg(any(target_os = "macos", test))]
 mod notification_claim;
 mod notifications;
 /// What Android asks of the app without its window.
