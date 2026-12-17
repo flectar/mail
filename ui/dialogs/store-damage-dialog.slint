@@ -70,7 +70,7 @@ component RepairProgress inherits Rectangle {
                         height: 42px;
                         border-radius: self.height / 2;
                         background: AppTheme.accent.with-alpha(0.14);
-                        if root.done : Image { x: 11px; y: 11px; width: 20px; height: 20px; source: @image-url("../icons/lucide/outline/check.svg"); colorize: AppTheme.accent; image-fit: contain; accessible-role: none; }
+                        if root.done : Image { x: 11px; y: 11px; width: 20px; height: 20px; source: Icons.check; colorize: AppTheme.accent; image-fit: contain; accessible-role: none; }
                         if !root.done : ActivitySpinner { x: 12px; y: 12px; width: 18px; height: 18px; color: AppTheme.accent; }
                     }
                     panel-title := Text { text: root.title; color: AppTheme.title; font-size: TypeScale.heading; font-weight: 700; vertical-alignment: center; wrap: word-wrap; }
