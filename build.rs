@@ -23,6 +23,9 @@ fn main() {
         // The build's look shows the system's own symbols as its icons:
         // the Apple-style look, on Apple's systems.
         system_symbols: { all(feature = "look-apple", any(target_os = "macos", target_os = "ios")) },
+        // The build's look stands on a material the system draws behind the
+        // window: the Windows-style look, on Windows.
+        system_material: { all(feature = "look-windows", target_os = "windows") },
     }
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("ios") {

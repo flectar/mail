@@ -327,6 +327,14 @@ jobs:
       - name: Lint without warnings
         shell: bash
         run: ${{ matrix.command }}
+      # The window's material is the only Rust code this look has for one
+      # system alone, so no other build compiles it (src/look/windows.rs). The
+      # feature turns on a part of Slint's winit backend, so Slint compiles
+      # again for it.
+      - name: Lint the Windows-style look on Windows
+        if: matrix.name == 'Windows' && (success() || failure())
+        shell: bash
+        run: cargo clippy -p flectar-mail --features look-windows --locked -- -D warnings
 
   apple-changes:
     if: github.event_name != 'schedule'
