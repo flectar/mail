@@ -260,6 +260,29 @@ pub(super) fn http_proxy(source: Option<&dyn SystemProxies>, url: &Url) -> Optio
     proxy_from(chosen(Environment::read(), source), url)
 }
 
+/// The route of an HTTP connection the app opens itself when it follows the
+/// system's settings: through the proxy its HTTP requests take. An HTTPS
+/// proxy, which reqwest can talk to, gives `None`, as tunnels here start in
+/// plain text.
+pub(super) fn http_route(source: Option<&dyn SystemProxies>, url: &Url) -> Option<Route> {
+    route_through(http_proxy(source, url))
+}
+
+/// The route of a connection through `proxy`, the proxy of an HTTP request,
+/// or straight to the server without one.
+fn route_through(proxy: Option<Url>) -> Option<Route> {
+    let Some(proxy) = proxy else {
+        return Some(Route::Direct);
+    };
+    let kind = match proxy.scheme() {
+        "http" => ProxyKind::Http,
+        "socks5" | "socks5h" => ProxyKind::Socks5,
+        "socks4" | "socks4a" => ProxyKind::Socks4a,
+        _ => return None,
+    };
+    server(&proxy, kind).map(Route::Proxy)
+}
+
 fn proxy_from(source: &dyn SystemProxies, url: &Url) -> Option<Url> {
     let proxy = source.lookup(url).into_iter().next()?;
     let mut proxy = match proxy.scheme() {

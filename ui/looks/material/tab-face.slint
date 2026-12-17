@@ -1,0 +1,122 @@
+import { TypeScale } from "../../typography.slint";
+import { M3 } from "m3.slint";
+
+// What one tab of a Tabs looks like in the Material look
+// (docs/design-system.md, Looks): Material 3's primary tab, its label in
+// title small over the strip's divider, with the 3 px indicator under the
+// chosen one, as wide as its label (PrimaryNavigationTabTokens). Stacked tabs
+// are a navigation drawer's items: full shapes, the chosen one on the
+// secondary container. In a row that switches a view, a tab is a segment of
+// Material 3's segmented button, the chosen one on the secondary container
+// (OutlinedSegmentedButtonTokens).
+export component TabFace inherits Rectangle {
+    // The content.
+    in property <string> text;
+    // The room the tab leaves each side of the label.
+    in property <length> padding-x;
+    // The state.
+    in property <bool> current;
+    in property <bool> stacked;
+    // The row switches a view.
+    in property <bool> view-switch;
+    in property <bool> hovered;
+    in property <bool> pressed;
+    in property <bool> focus-visible;
+
+    // The size of the whole label.
+    out property <length> content-width: label.preferred-width;
+    out property <length> content-height: label.preferred-height;
+
+    private property <bool> held: root.pressed || root.focus-visible;
+    private property <bool> stirred: root.hovered || root.held;
+    private property <bool> segment: root.view-switch && !root.stacked;
+    // What is chosen stands on the secondary container.
+    private property <bool> filled: root.current && (root.stacked || root.segment);
+
+    // ContainerShape: CornerNone in a row. A stacked tab's full shape stops
+    // at extra large, for a label that wraps.
+    border-radius: root.stacked ? min(self.height / 2, M3.corner-extra-large) : 0px;
+    background: root.filled
+        ? M3.with-layer(M3.secondary-container, M3.on-secondary-container, root.hovered, root.held)
+        : M3.layer(root.current && !root.segment ? M3.primary : M3.on-surface, root.hovered, root.held);
+    animate background { duration: 100ms; }
+
+    label := Text {
+        x: root.padding-x;
+        width: parent.width - 2 * root.padding-x;
+        text: root.text;
+        // ActiveLabelTextColor and InactiveLabelTextColor, which turns
+        // OnSurface under the pointer. A segment's label is OnSurface.
+        color: root.filled ? M3.on-secondary-container
+            : root.segment ? M3.on-surface
+            : root.stacked ? (root.stirred ? M3.on-surface : M3.on-surface-variant)
+            : root.current ? M3.primary
+            : root.stirred ? M3.on-surface : M3.on-surface-variant;
+        font-size: TypeScale.body;
+        font-weight: 500;
+        letter-spacing: 0.1px;
+        horizontal-alignment: root.stacked ? left : center;
+        vertical-alignment: center;
+        wrap: root.stacked ? word-wrap : no-wrap;
+        accessible-role: none;
+        animate color { duration: 100ms; }
+    }
+
+    // The strip's divider, which the tabs of a row draw piece by piece.
+    Rectangle {
+        y: parent.height - self.height;
+        height: 1px;
+        background: root.stacked || root.segment ? transparent : M3.outline-variant;
+        accessible-role: none;
+    }
+
+    // ActiveIndicatorHeight and ActiveIndicatorShape: 3 px, round at the top.
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: parent.height - self.height;
+        width: max(24px, min(root.content-width, parent.width));
+        height: 3px;
+        border-top-left-radius: self.height;
+        border-top-right-radius: self.height;
+        background: root.current && !root.stacked && !root.segment ? M3.primary : transparent;
+        accessible-role: none;
+    }
+
+    // The outline between a segment and the next one. The last segment's is
+    // under the track's own.
+    Rectangle {
+        x: parent.width - self.width;
+        width: 1px;
+        background: root.segment ? M3.outline : transparent;
+        accessible-role: none;
+    }
+}
+
+// What the track of a Tabs looks like in the Material look: nothing. Primary
+// tabs stand on the page itself, 16 px each side of their labels, and draw
+// the divider under them. A row that switches a view has the segmented
+// button's outline, a full shape that cuts its first and last segments
+// round. Tabs is this track with its tabs put in.
+export component TabTrackFace inherits Rectangle {
+    // The row switches a view.
+    in property <bool> view-switch;
+    // The room the track leaves around its tabs, the room each tab leaves
+    // each side of its label, and the weight of the labels, for whoever
+    // measures them.
+    out property <length> inset: 0px;
+    out property <length> padding-x: 16px;
+    out property <int> label-weight: 500;
+
+    border-radius: root.view-switch ? self.height / 2 : 0px;
+    clip: root.view-switch;
+
+    @children
+
+    // OutlineWidth and OutlineColor, over the segments' fills.
+    Rectangle {
+        border-radius: parent.border-radius;
+        border-width: root.view-switch ? 1px : 0px;
+        border-color: M3.outline;
+        accessible-role: none;
+    }
+}

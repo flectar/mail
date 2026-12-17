@@ -1,0 +1,15 @@
+import { AppTheme, LayoutMetrics } from "../../design-system.slint";
+
+// What floats over the window looks like in the default look
+// (docs/design-system.md, Looks): the card that a menu, a select's list and
+// the date and time pickers open in. Whoever opens it puts the contents in.
+export component PopoverSurface inherits Rectangle {
+    border-radius: LayoutMetrics.corner-radius;
+    border-width: 1px;
+    border-color: AppTheme.control-edge;
+    background: AppTheme.popover-bg;
+    drop-shadow-blur: 16px;
+    drop-shadow-offset-y: 6px;
+    drop-shadow-color: AppTheme.popover-shadow;
+    @children
+}

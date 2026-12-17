@@ -149,6 +149,48 @@ pub(super) fn register_settings_preference_callbacks(
     });
 
     let app_weak = app.as_weak();
+    let state_for_link_tracking = Rc::clone(state);
+    let runtime_for_link_tracking = runtime.clone();
+    app.global::<LinkTracking>().on_set_remove(move |enabled| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        apply_link_tracking(&app, enabled);
+        let Some(core) = state_for_link_tracking.borrow().core.clone() else {
+            return;
+        };
+        match runtime_for_link_tracking.block_on(core.set_remove_link_tracking(enabled)) {
+            Ok(()) => app.set_sync_status(UiMessage::plain("Link preference saved.")),
+            Err(error) => app.set_sync_status(UiMessage::detail(
+                "Could not save the link preference: {}",
+                error,
+            )),
+        }
+    });
+
+    let app_weak = app.as_weak();
+    let state_for_single_keys = Rc::clone(state);
+    let runtime_for_single_keys = runtime.clone();
+    app.global::<Shortcuts>()
+        .on_set_single_keys(move |enabled| {
+            let Some(app) = app_weak.upgrade() else {
+                return;
+            };
+            apply_single_keys(&app, enabled);
+            let Some(core) = state_for_single_keys.borrow().core.clone() else {
+                return;
+            };
+            match runtime_for_single_keys.block_on(core.set_single_key_shortcuts(enabled)) {
+                Ok(()) => app.set_sync_status(UiMessage::plain("Shortcut preference saved.")),
+                Err(error) => app.set_sync_status(UiMessage::detail(
+                    "Could not save the shortcut preference: {}",
+                    error,
+                )),
+            }
+        });
+    crate::shortcuts::install(app, state, runtime);
+
+    let app_weak = app.as_weak();
     let state_for_badge = Rc::clone(state);
     let runtime_for_badge = runtime.clone();
     app.on_save_unread_badge(move |enabled| {
@@ -671,6 +713,35 @@ pub(super) fn register_settings_preference_callbacks(
                         error,
                     ));
                 }
+            }
+        });
+
+    let app_weak = app.as_weak();
+    let state_for_look = Rc::clone(state);
+    let runtime_for_look = runtime.clone();
+    app.global::<crate::LookSettings>()
+        .on_choose(move |choice| {
+            let Some(app) = app_weak.upgrade() else {
+                return;
+            };
+            let Some(look) = flectar_mail_core::models::Look::parse(&choice) else {
+                return;
+            };
+            // Leaving a look shows the saved theme, corners and sidebar icons
+            // again, so the look shows from the settings it was saved in.
+            let Some(core) = state_for_look.borrow().core.clone() else {
+                return;
+            };
+            let saved = runtime_for_look.block_on(async {
+                core.set_look(look).await?;
+                core.load_settings().await
+            });
+            match saved {
+                Ok(settings) => crate::startup::apply_look(&app, &settings, settings.look),
+                Err(error) => crate::undo::tell(
+                    &app,
+                    UiMessage::detail("Could not save the look: {}", error),
+                ),
             }
         });
 
@@ -1385,6 +1456,20 @@ pub(super) fn register_settings_preference_callbacks(
 pub(crate) const REMINDER_LEADS: [i64; 10] = [0, 5, 10, 15, 30, 60, 120, 1440, 2880, 10_080];
 /// The snoozes it offers, in minutes, in step with `snooze-choices` there.
 const SNOOZE_MINUTES: [i64; 5] = [5, 10, 15, 30, 60];
+
+/// Take tracking out of links in mail, or keep it. Links already laid out
+/// follow when they show, copy or open.
+pub(crate) fn apply_link_tracking(app: &AppWindow, enabled: bool) {
+    app.global::<LinkTracking>().set_remove(enabled);
+    crate::link_cleaning::set_enabled(enabled);
+}
+
+/// Let keys that type a character act on mail, or not, in every window.
+pub(crate) fn apply_single_keys(app: &AppWindow, enabled: bool) {
+    app.global::<Shortcuts>().set_single_keys(enabled);
+    #[cfg(desktop)]
+    crate::reader_window::single_keys_changed(enabled);
+}
 
 /// Show this device's reminder settings.
 pub(crate) fn apply_event_reminders(

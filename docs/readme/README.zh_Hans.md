@@ -39,6 +39,99 @@
 
 Flectar Mail 是一个轻量、原生的客户端，用来承载你的邮件、日历和联系人。它经过专门设计，能够瞬时打开、始终保持流畅，内存占用仅为常见网页版邮件客户端的一小部分。
 
+## 🎨 风格
+
+Flectar Mail 有自己的风格，也就是上图和本页其他图片中的样子。在 Omarchy 上，它可以跟随系统主题，在[外观设置](../features.md#appearance)的**风格**中选择即可。它也可以按 Windows 11、Android 或 Apple 系统的设计来构建，并采用对应系统的字体、图标和窗口。这三种目前只是[构建选项](../design-system.md#looks)，尚未包含在下载中。
+
+<table>
+  <thead>
+    <tr>
+      <th width="50%">Windows 风格</th>
+      <th width="50%">Material 风格</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td width="50%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/windows-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/windows-light.png">
+          <img src="../../resources/screenshots/looks/windows-light.png" alt="Windows 风格的 Flectar Mail，使用 Windows 11 的 Mica 材质" width="100%">
+        </picture>
+      </td>
+      <td width="50%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/material-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/material-light.png">
+          <img src="../../resources/screenshots/looks/material-light.png" alt="Material 风格的 Flectar Mail" width="100%">
+        </picture>
+      </td>
+    </tr>
+  </tbody>
+</table>
+
+<table>
+  <thead>
+    <tr>
+      <th width="50%">Apple 风格</th>
+      <th width="50%">Omarchy</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td width="50%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/apple-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/apple-light.png">
+          <img src="../../resources/screenshots/looks/apple-light.png" alt="macOS 上 Apple 风格的 Flectar Mail" width="100%">
+        </picture>
+      </td>
+      <td width="50%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/omarchy-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/omarchy-light.png">
+          <img src="../../resources/screenshots/looks/omarchy-light.png" alt="采用 Omarchy 主题配色的 Flectar Mail" width="100%">
+        </picture>
+      </td>
+    </tr>
+  </tbody>
+</table>
+
+<table>
+  <thead>
+    <tr>
+      <th width="33.33%">手机上的 Flectar Mail 自有风格</th>
+      <th width="33.33%">手机上的 Material 风格</th>
+      <th width="33.33%">手机上的 Apple 风格</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td width="33.33%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/mobile-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/mobile-light.png">
+          <img src="../../resources/screenshots/mobile-light.png" alt="手机上自有风格的 Flectar Mail" width="100%">
+        </picture>
+      </td>
+      <td width="33.33%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/material-mobile-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/material-mobile-light.png">
+          <img src="../../resources/screenshots/looks/material-mobile-light.png" alt="手机上 Material 风格的 Flectar Mail" width="100%">
+        </picture>
+      </td>
+      <td width="33.33%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/apple-mobile-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/apple-mobile-light.png">
+          <img src="../../resources/screenshots/looks/apple-mobile-light.png" alt="手机上 Apple 风格的 Flectar Mail" width="100%">
+        </picture>
+      </td>
+    </tr>
+  </tbody>
+</table>
+
 ## ❓ 为什么选择 Flectar Mail？
 
 | 优势 | 说明 |
@@ -91,7 +184,7 @@ Flectar Mail 是一个轻量、原生的客户端，用来承载你的邮件、�
 | [日历、联系人与文件](../features.md#calendar-contacts-and-files) | CalDAV 与 CardDAV 同步、JMAP 与 WebDAV 文件、附件搜索、离线文件与文件预览。 |
 | [签名与 OpenPGP](../features.md#signatures-and-openpgp) | 具名签名，以及桌面端通过 GnuPG 实现的 OpenPGP/MIME 签名与加密。 |
 | [存储与备份](../features.md#storage-and-backups) | 按类型显示的空间占用、数据库快照、账户备份以及 POP3 服务器保留规则。 |
-| [导入账户与邮件](../features.md#importing-accounts-and-mail) | 支持 Thunderbird、K-9 Mail、mbox、`.eml`、maildir、Apple Mail 以及 ZIP 归档。 |
+| [导入账户与邮件](../features.md#importing-accounts-and-mail) | 支持 Thunderbird、K-9 Mail、mbox、`.eml`、Outlook `.msg`、maildir、Apple Mail 以及 ZIP 归档。 |
 | [HTML 渲染](../features.md#html-rendering) | 使用以 Rust 编写的 Blitz 渲染邮件 HTML，可在 CPU 或 GPU 上运行。 |
 
 ### 完整与极简工作区
@@ -322,7 +415,9 @@ Flectar Mail 目前仍在开发中，尚未稳定。预览构建发布在 [GitHu
 | iOS 17+（iPhone 与 iPad） | 未签名的 `.ipa` | 使用 AltStore、SideStore 或 Sideloadly 以你的 Apple ID 侧载安装。 |
 | HarmonyOS 与 OpenHarmony | 由 [springmin](https://github.com/springmin) 维护的[社区移植版](../../platform/ohos/README.md) | 不包含在 GitHub 发布版本中，需从源码构建。 |
 
-未内置 OAuth 应用密钥的构建版本会禁用 Gmail 和 Outlook 登录。可使用欢迎界面上的**登录设置**齿轮，添加你自己的 Google 或 Microsoft 应用注册信息，或连接 IMAP、POP3 或 JMAP 账户。在 Android 上，要通过你自己的 Google 项目登录 Gmail，需要使用你自己的密钥签名的应用副本，详见[安装指南](../install.md#using-your-own-google-cloud-project)。
+从 0.1.0-beta.2 起，GitHub Releases 和 Google Play 上的下载版本会使用 Flectar Mail 自己的 Microsoft 应用注册登录 Outlook 和 Microsoft 365。Microsoft 尚未将 Flectar 验证为发布者，因此其登录页面会将应用标记为未验证；工作或学校账户可能需要先由管理员批准该应用，详见[安装指南](../install.md#signing-in-to-gmail-and-outlook)。
+
+Gmail，以及未包含 Flectar Mail 注册的构建版本中的 Outlook，需要你自己的应用密钥。可使用欢迎界面上的**登录设置**齿轮，添加你自己的 Google 或 Microsoft 应用注册信息，或连接 IMAP、POP3 或 JMAP 账户。在 Android 上，要通过你自己的 Google 项目登录 Gmail，需要使用你自己的密钥签名的应用副本，详见[安装指南](../install.md#using-your-own-google-cloud-project)。
 
 [安装指南](../install.md)介绍了安装命令、Linux 密钥环与桌面门户、Flatpak 与 RPM 注意事项、下载校验、Android 签名、iOS 侧载，以及如何使用 `cargo run --bin flectar-mail` 从源码构建。
 

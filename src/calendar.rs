@@ -6,8 +6,8 @@ use crate::calendar_editor::editor_timestamp;
 use crate::calendar_editor::new_event_times;
 use crate::{
     AppWindow, CalendarAgendaFilterRow, CalendarAgendaRow, CalendarBar, CalendarDay,
-    CalendarEditorCalendars, CalendarEditorTarget, CalendarEventRow, CalendarSourceRow,
-    CalendarTimedBlock, CalendarWeekDay, I18n,
+    CalendarEditorCalendars, CalendarEditorForm, CalendarEditorTarget, CalendarEventRow,
+    CalendarSourceRow, CalendarTimedBlock, CalendarWeekDay, I18n,
     calendar_layout::{self, EventSpan},
     date_format::{self, DateFormats, DateStyle},
 };
@@ -197,6 +197,22 @@ pub(crate) struct LocalCalendarState {
     /// An event whose details open once the calendar has loaded, as asked
     /// from the card above an invitation (src/invitation.rs).
     pub(crate) reveal: Option<i64>,
+    /// A new event the editor opens with once the calendar has loaded, as
+    /// "Create event…" in a message's menu asks (src/event_from_message.rs).
+    pub(crate) prefill: Option<EventPrefill>,
+}
+
+/// A new event made from a message, as the editor opens with it.
+pub(crate) struct EventPrefill {
+    /// The message's account, whose calendar the editor picks first.
+    pub(crate) account_id: i64,
+    pub(crate) title: String,
+    pub(crate) times: crate::calendar_editor::EditorFields,
+    /// The people to invite, as the attendees field shows them.
+    pub(crate) attendees: String,
+    pub(crate) notes: String,
+    /// The message's `mid:` address, which the event keeps.
+    pub(crate) link: Option<String>,
 }
 
 impl LocalCalendarState {
@@ -213,6 +229,7 @@ impl LocalCalendarState {
             agenda_filters: Rc::default(),
             agenda_hidden: HashSet::new(),
             reveal: None,
+            prefill: None,
         }
     }
 
@@ -313,6 +330,7 @@ pub(crate) fn editor_targets(
             .into(),
             local: false,
             paused: paused.contains(&source.connection_id),
+            provider: source.provider.into(),
         }
     };
     let local = || CalendarEditorTarget {
@@ -323,6 +341,7 @@ pub(crate) fn editor_targets(
         label: local_label.into(),
         local: true,
         paused: false,
+        provider: "".into(),
     };
     if let Some(event) = editing {
         let calendar = match event.calendar_id {
@@ -384,6 +403,9 @@ pub(crate) fn apply_editor_targets(
         .map(|connection| connection.id)
         .collect();
     let targets = editor_targets(state, editing, &paused, &calendar_label, &local_label);
+    let microsoft = targets
+        .first()
+        .is_some_and(|target| target.provider == "microsoft");
     let labels = targets
         .iter()
         .map(|target| target.label.clone())
@@ -392,6 +414,34 @@ pub(crate) fn apply_editor_targets(
     editor.set_targets(ModelRc::new(VecModel::from(targets)));
     editor.set_labels(ModelRc::new(VecModel::from(labels)));
     editor.set_current_index(0);
+    app.global::<CalendarEditorForm>().set_microsoft(microsoft);
+    app.global::<CalendarEditorForm>()
+        .set_most_reminders(if microsoft { 1 } else { 5 });
+}
+
+/// Pick the first calendar of `account_id` in the editor, which a new event
+/// from that account's message goes to first. Default calendars come first,
+/// so it is the account's default one when it has one.
+pub(crate) fn choose_editor_account(app: &AppWindow, account_id: i64) {
+    use slint::Model;
+    let editor = app.global::<CalendarEditorCalendars>();
+    let account = account_id.to_string();
+    let Some((index, target)) = editor
+        .get_targets()
+        .iter()
+        .enumerate()
+        .find(|(_, target)| !target.local && target.account_id.as_str() == account)
+    else {
+        return;
+    };
+    let Ok(index) = i32::try_from(index) else {
+        return;
+    };
+    editor.set_current_index(index);
+    let microsoft = target.provider == "microsoft";
+    let form = app.global::<CalendarEditorForm>();
+    form.set_microsoft(microsoft);
+    form.set_most_reminders(if microsoft { 1 } else { 5 });
 }
 
 /// Map arbitrary provider colors onto the four event palettes currently used
@@ -846,6 +896,13 @@ fn event_row(
         .accounts
         .iter()
         .find(|account| account.id == event.account_id);
+    // A link back to the email the event was made from opens the email
+    // here, rather than showing as an address.
+    let (url, message_link) = if flectar_mail_core::mid_url::message_id(&event.url).is_some() {
+        (SharedString::default(), event.url.as_str().into())
+    } else {
+        (event.url.as_str().into(), SharedString::default())
+    };
     CalendarEventRow {
         id: event.id,
         editable: event.editable,
@@ -905,8 +962,12 @@ fn event_row(
         organizer: event.organizer.clone().into(),
         description: event.description.clone().into(),
         attendees: guest_list(app, &event.attendees).into(),
-        join_url: event.join_url.clone().into(),
-        url: event.url.clone().into(),
+        // Join only by a link the app opens. The event keeps the one it has.
+        join_url: crate::mail_render_projection::external_link(&event.join_url)
+            .unwrap_or_default()
+            .into(),
+        url,
+        message_link,
         rsvp_status: event.rsvp_status.clone().into(),
         recurrence: event.recurrence.clone().into(),
         status: event.status.clone().into(),

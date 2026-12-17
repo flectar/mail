@@ -115,7 +115,9 @@ impl EditedFields {
     pub const TIMES: Self = Self(1 << 3);
     pub const ATTENDEES: Self = Self(1 << 4);
     pub const JOIN_URL: Self = Self(1 << 5);
-    pub const ALL: Self = Self((1 << 6) - 1);
+    pub const CATEGORIES: Self = Self(1 << 6);
+    pub const RECURRENCE: Self = Self(1 << 7);
+    pub const ALL: Self = Self((1 << 8) - 1);
 
     pub fn from_bits(bits: i64) -> Self {
         Self(bits & Self::ALL.0)
@@ -132,6 +134,19 @@ impl EditedFields {
     /// Whether any of `fields` is among these.
     pub fn any(self, fields: Self) -> bool {
         self.0 & fields.0 != 0
+    }
+
+    /// A description or category change does not ask guests to reconfirm the
+    /// meeting. Only scheduling changes advance its iTIP SEQUENCE.
+    pub fn reschedules(self) -> bool {
+        self.any(
+            Self::SUMMARY
+                | Self::LOCATION
+                | Self::TIMES
+                | Self::ATTENDEES
+                | Self::JOIN_URL
+                | Self::RECURRENCE,
+        )
     }
 
     /// What an edit of `event` to `args` and `attendees` changes. Text left
@@ -350,10 +365,176 @@ pub fn apply_invitation(
 pub struct Originator<'a> {
     /// The mail's From address.
     pub email: &'a str,
-    /// The receiving server confirmed that From, or the user acted on the
-    /// message themselves (RFC 6047 section 3). A From alone is easy to
-    /// forge.
+    /// The receiving server confirmed that From, or the user chose to trust
+    /// it after the card said it couldn't be confirmed (RFC 6047 section 3).
+    /// A From alone is easy to forge, and answering a message doesn't
+    /// confirm who sent it.
     pub trusted: bool,
+}
+
+/// Whether the iTIP message `calendar`, from `from`, would change the event
+/// the calendar has were its sender confirmed, as it doesn't until then
+/// (RFC 6047 section 3): `from` organizes the event and the user doesn't,
+/// and the message is newer than the calendar's version of the event, or of
+/// the occurrences it is about. It follows what [`apply_invitation`]
+/// changes, so a message applied waits no longer.
+pub fn awaits_trust(
+    conn: &Connection,
+    account_id: i64,
+    calendar: &str,
+    from: &str,
+    own: &OwnAddresses,
+) -> Result<bool> {
+    let events = crate::calendar::parse_ics(calendar);
+    let Some(uid) = events.first().map(|event| event.uid.as_str()) else {
+        return Ok(false);
+    };
+    let versions: Vec<&IcsEvent> = events.iter().filter(|event| event.uid == uid).collect();
+    let cancel = match versions[0].method.as_deref() {
+        Some("CANCEL") => true,
+        Some("REPLY" | "COUNTER" | "REFRESH" | "DECLINECOUNTER") => return Ok(false),
+        _ => false,
+    };
+    let organized_here = versions.iter().any(|event| {
+        event
+            .organizer
+            .as_deref()
+            .is_some_and(|organizer| own.contains(organizer))
+    });
+    let Some(id) = preferred_mail_row(conn, account_id, uid)? else {
+        return Ok(false);
+    };
+    let organizer = Originator {
+        email: from,
+        trusted: true,
+    };
+    if (organized_here && !cancel) || !may_change(conn, id, organizer, own)? {
+        return Ok(false);
+    }
+    let stored = conn.query_row(
+        "SELECT sequence, dtstamp, COALESCE(status, '') = 'CANCELLED', dirty,
+                calendar_id IS NOT NULL, deleted, rrule, starts_at, ical_raw
+         FROM calendar_events WHERE id = ?1",
+        params![id],
+        |row| {
+            Ok(StoredVersion {
+                sequence: row.get(0)?,
+                dtstamp: row.get(1)?,
+                cancelled: row.get(2)?,
+                dirty: row.get::<_, i64>(3)? != 0,
+                provider: row.get(4)?,
+                deleted: row.get::<_, i64>(5)? != 0,
+                rrule: row.get(6)?,
+                starts_at: row.get(7)?,
+                ical_raw: row.get(8)?,
+            })
+        },
+    )?;
+    if stored.deleted {
+        return Ok(false);
+    }
+    let kept = stored
+        .ical_raw
+        .as_deref()
+        .map(crate::calendar::parse_ics)
+        .unwrap_or_default();
+    // An occurrence changes when the calendar hasn't got a version of it,
+    // or has an older one, or one still on when the message cancels it.
+    let changes_occurrence = |version: &IcsEvent| {
+        let Some(original) = version.recurrence_id_ms else {
+            return false;
+        };
+        match kept
+            .iter()
+            .find(|event| event.uid == uid && event.is_occurrence(original))
+        {
+            None => true,
+            Some(had) if cancel => {
+                had.status.as_deref() != Some("CANCELLED")
+                    && replaces(version, had.sequence, had.dtstamp_ms)
+            }
+            Some(had) => is_newer(version, had.sequence, had.dtstamp_ms),
+        }
+    };
+    if let Some(whole) = versions
+        .iter()
+        .find(|event| event.recurrence_id_ms.is_none())
+    {
+        if cancel {
+            return Ok(!stored.cancelled && replaces(whole, stored.sequence, stored.dtstamp));
+        }
+        if stored.dirty {
+            return Ok(false);
+        }
+        let reapplied = whole.sequence == stored.sequence;
+        if is_newer(whole, stored.sequence, stored.dtstamp) {
+            // Only a higher SEQUENCE brings a cancelled event back.
+            return Ok(!(stored.cancelled && reapplied));
+        }
+        // The same version again brings its occurrences to a mail
+        // invitation's copy.
+        return Ok(reapplied
+            && !stored.cancelled
+            && !stored.provider
+            && replaces(whole, stored.sequence, stored.dtstamp)
+            && versions.iter().any(|version| changes_occurrence(version)));
+    }
+    if stored.provider || stored.dirty {
+        return Ok(false);
+    }
+    if stored.rrule.is_none() {
+        // An event that doesn't repeat is its own only occurrence, or stands
+        // in for the one occurrence it was invited to.
+        let stand_in = kept.iter().find_map(|event| event.recurrence_id_ms);
+        let Some(version) = versions.iter().find(|event| {
+            event.recurrence_id_ms.is_some_and(|original| {
+                [Some(stored.starts_at), stand_in]
+                    .into_iter()
+                    .flatten()
+                    .any(|start| (original - start).abs() < 60_000)
+            })
+        }) else {
+            return Ok(false);
+        };
+        return Ok(if cancel {
+            !stored.cancelled
+        } else {
+            stand_in.is_some() && changes_occurrence(version)
+        });
+    }
+    Ok(versions.iter().any(|version| changes_occurrence(version)))
+}
+
+/// What [`awaits_trust`] compares a message with.
+struct StoredVersion {
+    sequence: i64,
+    dtstamp: Option<i64>,
+    cancelled: bool,
+    dirty: bool,
+    provider: bool,
+    deleted: bool,
+    rrule: Option<String>,
+    starts_at: i64,
+    ical_raw: Option<String>,
+}
+
+/// `event` takes the place of a version with `sequence` and `dtstamp` when
+/// applied: a higher SEQUENCE, or the same one written no earlier.
+fn replaces(event: &IcsEvent, sequence: i64, dtstamp: Option<i64>) -> bool {
+    event.sequence > sequence
+        || (event.sequence == sequence
+            && match (event.dtstamp_ms, dtstamp) {
+                (Some(new), Some(old)) => new >= old,
+                _ => true,
+            })
+}
+
+/// `event` is a later version than one with `sequence` and `dtstamp`: a
+/// higher SEQUENCE, or the same one written later (RFC 5546 section 2.1.5).
+fn is_newer(event: &IcsEvent, sequence: i64, dtstamp: Option<i64>) -> bool {
+    event.sequence > sequence
+        || (event.sequence == sequence
+            && matches!((event.dtstamp_ms, dtstamp), (Some(new), Some(old)) if new > old))
 }
 
 /// Whether mail from `originator` may change the stored event `id`: its
@@ -833,6 +1014,39 @@ fn send_answers_up(
     Ok(())
 }
 
+/// The link to the message an event was made from (#260), kept by the row
+/// a server's copy of the event updates, as [`upsert_remote`] finds it.
+/// Outlook calendars have no field for it, so their copies come without.
+pub fn message_link_of_remote(
+    conn: &Connection,
+    account_id: i64,
+    calendar_id: i64,
+    href: &str,
+    uid: &str,
+) -> Result<Option<String>> {
+    let url: Option<Option<String>> = conn
+        .query_row(
+            "SELECT url FROM calendar_events
+             WHERE (calendar_id = ?1 AND caldav_href = ?2)
+                OR (account_id = ?3 AND ical_uid = ?4
+                    AND (calendar_id = ?1 OR calendar_id IS NULL))
+             ORDER BY CASE
+                        WHEN calendar_id = ?1 AND caldav_href = ?2 THEN 0
+                        WHEN calendar_id = ?1 THEN 1
+                        WHEN message_id IS NOT NULL THEN 2
+                        ELSE 3
+                      END,
+                      id
+             LIMIT 1",
+            params![calendar_id, href, account_id, uid],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(url
+        .flatten()
+        .filter(|url| crate::mid_url::message_id(url).is_some()))
+}
+
 /// Upsert an event pulled from a CalDAV collection, keyed by (calendar_id,
 /// href), then by UID within that same collection (resource renames), with an
 /// unfiled UID fallback that adopts rows which arrived first as mail invites.
@@ -882,6 +1096,9 @@ pub fn upsert_remote(
         // server wins and the update below revives it (deleted = 0).
         Some((id, _, _, _, choice_waits)) => {
             let attendees = attendees_over(conn, id, ev)?;
+            // The link to the message the event was made from (#260) stays
+            // when the server's copy comes without a URL, as a calendar that
+            // doesn't keep the property sends it.
             conn.execute(
                 "UPDATE calendar_events SET
                     deleted = 0,
@@ -889,7 +1106,8 @@ pub fn upsert_remote(
                     ical_uid = ?6, summary = ?7, location = ?8, organizer = ?9,
                     description = ?10, attendees_json = ?11, join_url = ?12,
                     sequence = ?13, rrule = ?14, tzid = ?15, starts_at = ?16,
-                    ends_at = ?17, all_day = ?18, status = ?19, url = ?20,
+                    ends_at = ?17, all_day = ?18, status = ?19,
+                    url = CASE WHEN ?20 IS NULL AND url LIKE 'mid:%' THEN url ELSE ?20 END,
                     reminder_minutes = ?21, server_raw = NULL
                  WHERE id = ?1",
                 params![
@@ -973,6 +1191,7 @@ pub fn insert_local(
     location: Option<&str>,
     description: Option<&str>,
     join_url: Option<&str>,
+    url: Option<&str>,
     organizer: &str,
     attendees: &[EventAttendee],
     starts_at: i64,
@@ -983,9 +1202,9 @@ pub fn insert_local(
     conn.execute(
         "INSERT INTO calendar_events
             (account_id, calendar_id, ical_uid, method, summary, location, organizer,
-             description, attendees_json, join_url, is_local,
+             description, attendees_json, join_url, url, is_local,
              starts_at, ends_at, all_day, status)
-         VALUES (?1,?2,?3,'REQUEST',?4,?5,?6,?7,?8,?9,1,?10,?11,?12,'CONFIRMED')",
+         VALUES (?1,?2,?3,'REQUEST',?4,?5,?6,?7,?8,?9,?10,1,?11,?12,?13,'CONFIRMED')",
         params![
             account_id,
             calendar_id,
@@ -996,6 +1215,7 @@ pub fn insert_local(
             description,
             attendees_json,
             join_url,
+            url,
             starts_at,
             ends_at,
             all_day as i64,
@@ -1004,9 +1224,9 @@ pub fn insert_local(
     Ok(conn.last_insert_rowid())
 }
 
-/// Apply a local edit: replace the user-editable fields, bump SEQUENCE, note
-/// which fields changed ([`EditedFields`]), and flag the row dirty so the
-/// push picks it up. A web page that was the meeting link follows it.
+/// Apply a local edit: replace the user-editable fields, advance SEQUENCE for
+/// scheduling changes, note which fields changed ([`EditedFields`]), and flag
+/// the row dirty so the push picks it up. A meeting-link web page follows it.
 pub fn update_local_fields(
     conn: &Connection,
     args: &UpdateEventArgs,
@@ -1022,7 +1242,7 @@ pub fn update_local_fields(
             url = CASE WHEN url = join_url THEN ?5 ELSE url END,
             starts_at = ?6, ends_at = ?7, all_day = ?8, attendees_json = ?9,
             edited_fields = edited_fields | ?10,
-            sequence = sequence + 1, dirty = 1
+            sequence = sequence + ?11, dirty = 1
          WHERE id = ?1",
         params![
             args.event_id,
@@ -1035,6 +1255,7 @@ pub fn update_local_fields(
             args.all_day as i64,
             attendees_to_json(attendees)?,
             edited.bits(),
+            edited.reschedules() as i64,
         ],
     )?;
     Ok(())
@@ -1067,8 +1288,10 @@ pub fn hard_delete(conn: &Connection, event_id: i64) -> Result<()> {
 }
 
 /// After a successful PUT: record the server's identity for the row. The
-/// row is no longer pending when the version that went up, `sequence`, is
-/// still its newest. An edit made meanwhile stays pending and goes up next.
+/// row is no longer pending when the version that went up, `sequence`, and
+/// its non-scheduling fields still match. Those fields don't advance SEQUENCE.
+/// An edit made meanwhile keeps its local copy and goes up over this new
+/// server baseline next.
 pub fn clear_dirty_set_etag(
     conn: &Connection,
     event_id: i64,
@@ -1078,16 +1301,60 @@ pub fn clear_dirty_set_etag(
     etag: Option<&str>,
     ical_raw: &str,
 ) -> Result<()> {
+    let Some(row) = sync_row_for(conn, event_id)? else {
+        return Ok(());
+    };
+    let current = row.sequence == sequence && pushed_copy_matches(&row, ical_raw);
+    let local =
+        (!current && row.caldav_href.is_none() && ical_raw.contains("BEGIN:VALARM")).then(|| {
+            crate::calendar::edit::with_first_alarms(
+                &crate::caldav::push::build_put_body(&row, None),
+                ical_raw,
+                &row.ical_uid,
+            )
+        });
     conn.execute(
         "UPDATE calendar_events SET
-            dirty = CASE WHEN sequence = ?6 THEN 0 ELSE dirty END,
-            edited_fields = CASE WHEN sequence = ?6 THEN 0 ELSE edited_fields END,
-            calendar_id = ?2, caldav_href = ?3, etag = COALESCE(?4, etag), ical_raw = ?5,
-            server_raw = NULL
+            dirty = CASE WHEN ?6 THEN 0 ELSE dirty END,
+            edited_fields = CASE WHEN ?6 THEN 0 ELSE edited_fields END,
+            calendar_id = ?2, caldav_href = ?3, etag = COALESCE(?4, etag),
+            ical_raw = CASE WHEN ?6 THEN ?5 ELSE COALESCE(?7, ical_raw) END,
+            server_raw = CASE WHEN ?6 THEN NULL ELSE ?5 END
          WHERE id = ?1",
-        params![event_id, calendar_id, href, etag, ical_raw, sequence],
+        params![event_id, calendar_id, href, etag, ical_raw, current, local],
     )?;
     Ok(())
+}
+
+/// SEQUENCE doesn't cover metadata or independently changed occurrences.
+/// Compare the public copy using the existing answer-only comparison, plus
+/// editor metadata, not its fresh DTSTAMP or carried private alarms.
+fn pushed_copy_matches(row: &SyncRow, pushed: &str) -> bool {
+    let current = crate::caldav::push::build_put_body(row, None);
+    if crate::calendar::edit::answered_meanwhile(&current, &current, pushed, &row.ical_uid)
+        .is_none()
+    {
+        return false;
+    }
+    let metadata = |raw: &str| {
+        let mut values = crate::calendar::parse_ics(raw)
+            .into_iter()
+            .filter(|event| event.uid == row.ical_uid)
+            .map(|event| {
+                let details =
+                    crate::calendar::editor::read(raw, &row.ical_uid, event.recurrence_id_ms);
+                (
+                    event.recurrence_id_ms,
+                    event.description.filter(|text| !text.is_empty()),
+                    details.html,
+                    details.categories,
+                )
+            })
+            .collect::<Vec<_>>();
+        values.sort_by_key(|value| value.0);
+        values
+    };
+    metadata(&current) == metadata(pushed)
 }
 
 /// The server's newer copy of an event whose edit here waits to go up, when
@@ -1289,6 +1556,186 @@ pub fn series_master_of(conn: &Connection, event_id: i64) -> Result<Option<Strin
         .flatten())
 }
 
+/// A Graph master authored on this device. UID or organizer equality is
+/// deliberately insufficient: only the server ID saved after our own create,
+/// in this exact calendar, proves that an occurrence may edit this master.
+pub(crate) fn local_graph_master(
+    conn: &Connection,
+    calendar_id: i64,
+    graph_id: &str,
+) -> Result<Option<SyncRow>> {
+    let id = conn
+        .query_row(
+            "SELECT e.id FROM calendar_events e
+             JOIN calendars c ON c.id = e.calendar_id
+             JOIN calendar_connections connection ON connection.id = c.connection_id
+             WHERE e.calendar_id = ?1 AND e.caldav_href = ?2 AND e.is_local = 1
+               AND e.rrule IS NOT NULL AND e.deleted = 0 AND connection.kind = 'microsoft'
+             LIMIT 1",
+            params![calendar_id, graph_id],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()?;
+    id.map(|id| sync_row_for(conn, id))
+        .transpose()
+        .map(Option::flatten)
+}
+
+/// The real Graph instance backing one occurrence of a locally authored
+/// master. The instance retains its own UID/server ID; only list entries are
+/// proxies, never persisted rows.
+pub(crate) fn graph_occurrence_row(
+    conn: &Connection,
+    master: &SyncRow,
+    original: i64,
+) -> Result<Option<SyncRow>> {
+    let (Some(calendar), Some(href)) = (master.event.calendar_id, master.caldav_href.as_deref())
+    else {
+        return Ok(None);
+    };
+    let mut statement = conn.prepare(
+        "SELECT id, ical_raw FROM calendar_events
+         WHERE calendar_id = ?1 AND series_master_id = ?2 AND deleted = 0",
+    )?;
+    let rows = statement
+        .query_map(params![calendar, href], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, Option<String>>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (id, raw) in rows {
+        if raw.as_deref().is_some_and(|raw| {
+            crate::calendar::parse_ics(raw)
+                .iter()
+                .any(|event| event.recurrence_id_ms == Some(original))
+        }) {
+            return sync_row_for(conn, id);
+        }
+    }
+    Ok(None)
+}
+
+/// Expose real server instances with a local master's edit target, without
+/// granting edit rights to unrelated Microsoft events or expanding instances
+/// a second time. Pending whole-series edits/deletions take precedence over
+/// stale server instances; otherwise their times and exception fields prevail.
+pub(crate) fn graph_occurrence_proxies(
+    conn: &Connection,
+    events: &mut Vec<CalendarEvent>,
+    start_ms: i64,
+    end_ms: i64,
+) -> Result<()> {
+    let mut proxies = std::collections::HashMap::new();
+    let mut hidden = std::collections::HashSet::new();
+    let mut accounts = std::collections::HashSet::new();
+    let mut statement = conn.prepare(
+        "SELECT occurrence.id, occurrence.ical_raw, master.id, master.rrule,
+                master.dirty = 1 OR master.deleted = 1, master.account_id
+         FROM calendar_events occurrence
+         JOIN calendar_events master ON master.calendar_id = occurrence.calendar_id
+              AND master.caldav_href = occurrence.series_master_id
+              AND master.account_id = occurrence.account_id
+         JOIN calendars c ON c.id = master.calendar_id
+         JOIN calendar_connections connection ON connection.id = c.connection_id
+          WHERE master.is_local = 1 AND occurrence.deleted = 0
+            AND connection.kind = 'microsoft' AND c.enabled = 1",
+    )?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, bool>(4)?,
+                row.get::<_, i64>(5)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (id, raw, master, rrule, pending, account) in rows {
+        if pending {
+            hidden.insert(id);
+            continue;
+        }
+        let Some(rrule) = rrule else {
+            continue;
+        };
+        if let Some(original) = raw.as_deref().and_then(|raw| {
+            crate::calendar::parse_ics(raw)
+                .into_iter()
+                .find_map(|event| event.recurrence_id_ms)
+        }) {
+            proxies.insert(id, (master, rrule, original));
+            accounts.insert(account);
+        }
+    }
+    let mut waiting = Vec::new();
+    for account in accounts {
+        waiting.extend(
+            super::actions::waiting_occurrences(conn, account)?
+                .into_iter()
+                .filter_map(|payload| {
+                    serde_json::from_value::<crate::caldav::task::QueuedOccurrence>(payload).ok()
+                }),
+        );
+    }
+    // list_range sees the server time. Include candidates moved into an
+    // otherwise empty window, then test the effective span after replay.
+    for change in &waiting {
+        if change
+            .change
+            .as_ref()
+            .is_some_and(|c| c.starts_at.is_some() || c.length.is_some())
+            && let Some((&id, _)) = proxies.iter().find(|(_, (master, _, original))| {
+                *master == change.event_id && *original == change.occurrence
+            })
+            && !events.iter().any(|event| event.id == id)
+            && let Some(event) = get(conn, id)?
+        {
+            events.push(event);
+        }
+    }
+    events.retain_mut(|event| {
+        if hidden.contains(&event.id) {
+            return false;
+        }
+        let Some((master, rrule, original)) = proxies.get(&event.id) else {
+            return true;
+        };
+        event.id = *master;
+        event.is_local = true;
+        event.rrule = Some(rrule.clone());
+        event.recurrence_id = Some(*original);
+        // A pending edit stays visible while Graph still has the old copy.
+        for queued in waiting
+            .iter()
+            .filter(|queued| queued.event_id == *master && queued.occurrence == *original)
+        {
+            let Some(change) = &queued.change else {
+                return false;
+            };
+            if let Some(value) = &change.summary {
+                event.summary = Some(value.clone());
+            }
+            if let Some(value) = &change.location {
+                event.location = Some(value.clone());
+            }
+            if let Some(value) = &change.description {
+                event.description = Some(value.clone());
+            }
+            if let Some(value) = &change.join_url {
+                event.join_url = Some(value.clone());
+            }
+            let length = change
+                .length
+                .or(event.ends_at.map(|end| end - event.starts_at));
+            event.starts_at = change.starts_at.unwrap_or(event.starts_at);
+            event.ends_at = length.map(|length| event.starts_at + length);
+        }
+        event.starts_at < end_ms && event.ends_at.unwrap_or(event.starts_at) >= start_ms
+    });
+    Ok(())
+}
+
 /// Rows with unsynced local changes (edits and tombstones) for one account.
 /// Deleted mail-invite rows that no CalDAV collection ever adopted are
 /// terminal tombstones with nothing to delete remotely - the push paths must
@@ -1421,8 +1868,8 @@ pub fn held_series(conn: &Connection, event_id: i64) -> Result<Option<(String, i
 /// The event's copy with one of its occurrences changed or deleted (see
 /// [`crate::caldav::task::QueuedOccurrence`]), before it goes to the server
 /// or as it went (`etag`, its version there). The series' own fields stay as
-/// they are. Its SEQUENCE stays at least the copy's, and above it while an
-/// edit of the series is still to go up over this copy.
+/// they are. Its SEQUENCE stays at least the copy's; changing an occurrence
+/// must not reschedule the series just because a series edit is pending.
 pub fn set_occurrence_copy(
     conn: &Connection,
     event_id: i64,
@@ -1435,7 +1882,7 @@ pub fn set_occurrence_copy(
         .map_or(0, |series| series.sequence);
     conn.execute(
         "UPDATE calendar_events SET etag = COALESCE(?2, etag), ical_raw = ?3,
-            sequence = MAX(sequence, ?4 + dirty),
+            sequence = MAX(sequence, ?4),
             server_raw = CASE WHEN ?2 IS NULL THEN server_raw ELSE NULL END
          WHERE id = ?1",
         params![event_id, etag, ical_raw, sequence],
@@ -1939,6 +2386,7 @@ mod tests {
             None,
             None,
             None,
+            None,
             "me@test.dev",
             &attendees,
             5_000,
@@ -2039,6 +2487,7 @@ mod tests {
             None,
             "meet-1",
             "Review",
+            None,
             None,
             None,
             None,
@@ -2398,6 +2847,128 @@ mod tests {
         assert_eq!(ical_raw(&c, id).unwrap(), raw);
     }
 
+    /// The calendar as its events show: their details, their status and the
+    /// occurrences their copies keep.
+    fn shown_calendar(c: &Connection) -> Vec<String> {
+        c.prepare(
+            "SELECT starts_at, ends_at, summary, location, url, status, ical_raw
+             FROM calendar_events ORDER BY id",
+        )
+        .unwrap()
+        .query_map([], |row| {
+            Ok(format!(
+                "{:?}",
+                (
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, Option<i64>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, Option<String>>(6)?,
+                )
+            ))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+    }
+
+    /// Whether `calendar`, from `from` but unconfirmed, waited for the user
+    /// to trust it, and whether trusting it then changed the calendar. Once
+    /// applied, it waits no longer.
+    fn trusting(c: &Connection, message_id: i64, calendar: &str, from: &str) -> (bool, bool) {
+        let waits = awaits_trust(c, 1, calendar, from, &own()).unwrap();
+        let before = shown_calendar(c);
+        apply_from(c, message_id, calendar, from, false);
+        assert_eq!(shown_calendar(c), before, "unconfirmed, it changes nothing");
+        apply_from(c, message_id, calendar, from, true);
+        let changed = shown_calendar(c) != before;
+        assert!(!awaits_trust(c, 1, calendar, from, &own()).unwrap());
+        (waits, changed)
+    }
+
+    #[test]
+    fn an_unconfirmed_change_waits_for_trust_exactly_when_trust_would_apply_it() {
+        let c = testutil::calendar_conn();
+        apply_from(&c, 80, MEETING, "boss@example.com", true);
+        let boss = "boss@example.com";
+        let moved = MEETING
+            .replace("SEQUENCE:0", "SEQUENCE:1")
+            .replace("DTSTART:20261110T090000Z", "DTSTART:20261111T090000Z");
+        assert_eq!(trusting(&c, 81, &moved, boss), (true, true));
+        // The same version again, an older one, or one from a guest.
+        assert_eq!(trusting(&c, 82, &moved, boss), (false, false));
+        assert_eq!(trusting(&c, 83, MEETING, boss), (false, false));
+        let hijack = moved
+            .replace("SEQUENCE:1", "SEQUENCE:2")
+            .replace("DTSTART:20261111T090000Z", "DTSTART:20261112T090000Z");
+        assert_eq!(
+            trusting(&c, 84, &hijack, "guest@example.org"),
+            (false, false)
+        );
+        // An event edited here and not yet saved to its server keeps the edit.
+        c.execute("UPDATE calendar_events SET dirty = 1", [])
+            .unwrap();
+        assert_eq!(trusting(&c, 85, &hijack, boss), (false, false));
+        c.execute("UPDATE calendar_events SET dirty = 0", [])
+            .unwrap();
+        // A cancellation older than the calendar's version, a newer one, and
+        // one for an event already cancelled.
+        let cancel = |sequence: i64| {
+            MEETING
+                .replace("METHOD:REQUEST", "METHOD:CANCEL")
+                .replace("SEQUENCE:0", &format!("SEQUENCE:{sequence}"))
+        };
+        assert_eq!(trusting(&c, 86, &cancel(0), boss), (false, false));
+        assert_eq!(trusting(&c, 87, &cancel(2), boss), (true, true));
+        assert_eq!(trusting(&c, 88, &cancel(3), boss), (false, false));
+
+        // Occurrences of a series, by their own versions rather than the
+        // series': the second week moves, the third is cancelled.
+        apply(&c, 90, SERIES);
+        let alice = "alice@test.dev";
+        let occurrence = |method: &str, week: &str, sequence: i64, start: &str| {
+            format!(
+                "BEGIN:VCALENDAR\r\nMETHOD:{method}\r\nBEGIN:VEVENT\r\nUID:weekly@test\r\nRECURRENCE-ID:{week}\r\nSEQUENCE:{sequence}\r\nDTSTAMP:20261103T080000Z\r\nDTSTART:{start}\r\nSUMMARY:Weekly (moved)\r\nORGANIZER:mailto:alice@test.dev\r\nATTENDEE:mailto:me@test.dev\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            )
+        };
+        let second = occurrence("REQUEST", "20261109T090000Z", 1, "20261109T150000Z");
+        assert_eq!(trusting(&c, 91, &second, alice), (true, true));
+        assert_eq!(trusting(&c, 92, &second, alice), (false, false));
+        let third = occurrence("CANCEL", "20261116T090000Z", 1, "20261116T090000Z");
+        assert_eq!(trusting(&c, 93, &third, alice), (true, true));
+        assert_eq!(trusting(&c, 94, &third, alice), (false, false));
+        // The series moves on, and an occurrence changed with a lower
+        // SEQUENCE than the series' still changes.
+        let series = SERIES
+            .replace("SEQUENCE:0", "SEQUENCE:5")
+            .replace("SUMMARY:Weekly", "SUMMARY:Weekly sync");
+        assert_eq!(trusting(&c, 95, &series, alice), (true, true));
+        let fourth = occurrence("REQUEST", "20261123T090000Z", 1, "20261123T150000Z");
+        assert_eq!(trusting(&c, 96, &fourth, alice), (true, true));
+        // The same series again, with an occurrence changed in it.
+        let first = occurrence("REQUEST", "20261102T090000Z", 1, "20261102T150000Z");
+        let vevent =
+            &first[first.find("BEGIN:VEVENT").unwrap()..first.find("END:VCALENDAR").unwrap()];
+        let with_first = series.replace("END:VCALENDAR", &format!("{vevent}END:VCALENDAR"));
+        assert_eq!(trusting(&c, 97, &with_first, alice), (true, true));
+
+        // An invitation to one occurrence alone stands in for the series
+        // until the calendar has it.
+        let alone = occurrence("REQUEST", "20261109T090000Z", 1, "20261109T150000Z")
+            .replace("weekly@test", "once@test");
+        apply(&c, 100, &alone);
+        let later = alone
+            .replace("SEQUENCE:1", "SEQUENCE:2")
+            .replace("DTSTART:20261109T150000Z", "DTSTART:20261109T170000Z");
+        assert_eq!(trusting(&c, 101, &later, alice), (true, true));
+        assert_eq!(trusting(&c, 102, &later, alice), (false, false));
+        let gone = later.replace("METHOD:REQUEST", "METHOD:CANCEL");
+        assert_eq!(trusting(&c, 103, &gone, alice), (true, true));
+        assert_eq!(trusting(&c, 104, &gone, alice), (false, false));
+    }
+
     /// Exchange's occurrences of the SERIES meeting, as Graph sync stores
     /// them: each by its own Graph id, tied to the series' Graph id.
     fn exchange_occurrences(c: &Connection, calendar: i64) {
@@ -2510,6 +3081,7 @@ mod tests {
             Some("Room 9"),
             None,
             None,
+            None,
             "me@test.dev",
             &[],
             5_000,
@@ -2534,6 +3106,7 @@ mod tests {
             Some(cal),
             "hidden-1@flectar-mail",
             "Hidden event",
+            None,
             None,
             None,
             None,
@@ -2588,6 +3161,7 @@ mod tests {
                 None,
                 None,
                 Some("https://meet.google.com/aaa-bbbb-ccc"),
+                None,
                 "me@test.dev",
                 &[],
                 5_000,
@@ -2739,6 +3313,7 @@ mod tests {
             None,
             Some("Agenda"),
             None,
+            None,
             "me@test.dev",
             std::slice::from_ref(&ana),
             5_000,
@@ -2784,7 +3359,8 @@ mod tests {
                 | EditedFields::ATTENDEES
         );
         let row = sync_row_for(&c, id).unwrap().unwrap();
-        clear_dirty_set_etag(&c, id, row.sequence, cal, "graph-id", None, "").unwrap();
+        let body = crate::caldav::push::build_put_body(&row, None);
+        clear_dirty_set_etag(&c, id, row.sequence, cal, "graph-id", None, &body).unwrap();
         assert!(edited(&c).is_empty());
         assert!(dirty_rows(&c, 1).unwrap().is_empty());
     }
@@ -2799,6 +3375,7 @@ mod tests {
             Some(cal),
             "u1@flectar-mail",
             "Planning",
+            None,
             None,
             None,
             None,
@@ -2825,20 +3402,26 @@ mod tests {
         };
         update_local_fields(&c, &edit("Review", None), &[]).unwrap();
         let pushed = dirty_rows(&c, 1).unwrap().remove(0);
+        let pushed_body = crate::caldav::push::build_put_body(&pushed, None);
         assert_eq!(pushed.edited, EditedFields::SUMMARY);
 
         // Edited again while the first edit is on its way.
         update_local_fields(&c, &edit("Review", Some("Room 1")), &[]).unwrap();
-        clear_dirty_set_etag(&c, id, pushed.sequence, cal, "graph-id", None, "").unwrap();
+        let newer_body =
+            crate::caldav::push::build_put_body(&sync_row_for(&c, id).unwrap().unwrap(), None);
+        set_series_copy(&c, id, &newer_body, None).unwrap();
+        clear_dirty_set_etag(&c, id, pushed.sequence, cal, "graph-id", None, &pushed_body).unwrap();
 
         let rows = dirty_rows(&c, 1).unwrap();
         assert_eq!(rows.len(), 1, "the newer edit still waits");
         assert_eq!(rows[0].caldav_href.as_deref(), Some("graph-id"));
+        assert_eq!(rows[0].ical_raw.as_deref(), Some(newer_body.as_str()));
+        assert_eq!(rows[0].server_raw.as_deref(), Some(pushed_body.as_str()));
         assert_eq!(
             rows[0].edited,
             EditedFields::SUMMARY | EditedFields::LOCATION
         );
-        clear_dirty_set_etag(&c, id, rows[0].sequence, cal, "graph-id", None, "").unwrap();
+        clear_dirty_set_etag(&c, id, rows[0].sequence, cal, "graph-id", None, &newer_body).unwrap();
         assert!(dirty_rows(&c, 1).unwrap().is_empty());
     }
 
@@ -2852,6 +3435,7 @@ mod tests {
             Some(cal),
             "u1@flectar-mail",
             "Edit me",
+            None,
             None,
             None,
             None,
@@ -2916,7 +3500,8 @@ mod tests {
         );
 
         // Successful push clears dirty and records server identity.
-        clear_dirty_set_etag(&c, id, 1, cal, "/cal/u1.ics", Some("\"e2\""), "ICSDATA").unwrap();
+        let body = crate::caldav::push::build_put_body(&rows[0], None);
+        clear_dirty_set_etag(&c, id, 1, cal, "/cal/u1.ics", Some("\"e2\""), &body).unwrap();
         assert!(dirty_rows(&c, 1).unwrap().is_empty());
         let row = sync_row_for(&c, id).unwrap().unwrap();
         assert_eq!(row.etag.as_deref(), Some("\"e2\""));
@@ -3259,6 +3844,7 @@ mod tests {
             None,
             "bad-attendees@flectar-mail",
             "Corrupt",
+            None,
             None,
             None,
             None,

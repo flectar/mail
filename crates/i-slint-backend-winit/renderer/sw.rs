@@ -26,6 +26,14 @@ pub struct WinitSoftwareRenderer {
     /// Presents instead of softbuffer, whose GDI blits can tear.
     #[cfg(target_os = "windows")]
     swap_chain: RefCell<Option<dxgi::SwapChainPresenter>>,
+    /// Whether the swap chain presents frames with their alpha, which it does for as long as
+    /// the window lives. The window's erase handler reads it, which Windows may call while a
+    /// frame is being presented.
+    #[cfg(all(target_os = "windows", feature = "renderer-software-transparency"))]
+    presents_alpha: core::cell::Cell<bool>,
+    /// Presents instead of softbuffer, which draws and uploads the whole window every frame.
+    #[cfg(target_os = "macos")]
+    layer: RefCell<Option<iosurface::LayerPresenter>>,
 }
 
 #[repr(transparent)]
@@ -86,6 +94,10 @@ impl WinitSoftwareRenderer {
             surface: RefCell::new(None),
             #[cfg(target_os = "windows")]
             swap_chain: RefCell::new(None),
+            #[cfg(all(target_os = "windows", feature = "renderer-software-transparency"))]
+            presents_alpha: core::cell::Cell::new(false),
+            #[cfg(target_os = "macos")]
+            layer: RefCell::new(None),
         }))
     }
 
@@ -123,8 +135,25 @@ impl WinitSoftwareRenderer {
         };
         let winit_window = presenter.window().clone();
         let presented = presenter.presented();
+        #[cfg(feature = "renderer-software-transparency")]
+        let composed = presenter.composed();
         // A window takes one flip model swap chain at a time.
         *swap_chain = None;
+        // One composition target too, which went with the presenter. The window counts on its
+        // frames' alpha, which only another presenter of its kind keeps.
+        #[cfg(feature = "renderer-software-transparency")]
+        if composed {
+            i_slint_core::debug_log!(
+                "Slint: Presenting through DirectComposition failed, making a new swap chain: {error}"
+            );
+            let mut presenter = dxgi::SwapChainPresenter::new_composed(winit_window)
+                .map_err(|e| format!("Error making a new DirectComposition swap chain: {e}"))?;
+            presenter.render(&self.renderer, width, height).map_err(|e| {
+                format!("Error presenting through a new DirectComposition swap chain: {e}")
+            })?;
+            *swap_chain = Some(presenter);
+            return Ok(true);
+        }
         if presented {
             i_slint_core::debug_log!(
                 "Slint: Presenting through DXGI failed, making a new swap chain: {error}"
@@ -145,6 +174,33 @@ impl WinitSoftwareRenderer {
         self.renderer.set_repaint_buffer_type(RepaintBufferType::NewBuffer);
         Ok(false)
     }
+
+    /// Renders and presents through IOSurfaces, if they are in use. After an error softbuffer
+    /// takes over.
+    #[cfg(target_os = "macos")]
+    fn render_to_layer(
+        &self,
+        width: NonZeroU32,
+        height: NonZeroU32,
+    ) -> Result<Option<DrawOutcome>, PlatformError> {
+        let mut layer = self.layer.borrow_mut();
+        let Some(presenter) = layer.as_mut() else { return Ok(None) };
+        let error = match presenter.render(&self.renderer, width, height) {
+            Ok(true) => return Ok(Some(DrawOutcome::Success)),
+            // The window server holds every surface, so the frame waits for the next redraw.
+            Ok(false) => return Ok(Some(DrawOutcome::Skipped)),
+            Err(error) => error,
+        };
+        i_slint_core::debug_log!(
+            "Slint: Presenting through IOSurface failed, using softbuffer: {error}"
+        );
+        let winit_window = presenter.window().clone();
+        *layer = None;
+        drop(layer);
+        self.create_surface(winit_window)?;
+        self.renderer.set_repaint_buffer_type(RepaintBufferType::NewBuffer);
+        Ok(None)
+    }
 }
 
 impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
@@ -160,6 +216,11 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
         #[cfg(target_os = "windows")]
         if self.render_to_swap_chain(width, height)? {
             return Ok(DrawOutcome::Success);
+        }
+
+        #[cfg(target_os = "macos")]
+        if let Some(outcome) = self.render_to_layer(width, height)? {
+            return Ok(outcome);
         }
 
         let mut borrowed_surface = self.surface.borrow_mut();
@@ -243,10 +304,23 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
         &self.renderer
     }
 
-    fn occluded(&self, _: bool) {
+    #[cfg(all(target_os = "windows", feature = "renderer-software-transparency"))]
+    fn presentation_may_use_transparency(&self) -> bool {
+        self.presents_alpha.get()
+    }
+
+    fn occluded(&self, occluded: bool) {
         // On X11 and Windows, the buffer is completely cleared when the window is hidden
         // and the buffer age doesn't respect that, so clean the partial rendering cache
         self.renderer.set_repaint_buffer_type(RepaintBufferType::NewBuffer);
+        // A minimized or covered window doesn't need its window-sized buffers. The next frame
+        // makes them again.
+        #[cfg(target_os = "macos")]
+        if occluded && let Some(presenter) = self.layer.borrow_mut().as_mut() {
+            presenter.release_buffers();
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = occluded;
     }
 
     fn resume(
@@ -255,6 +329,17 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
         window_attributes: winit::window::WindowAttributes,
         _window_adapter_weak: std::rc::Weak<crate::winitwindowadapter::WinitWindowAdapter>,
     ) -> Result<Arc<winit::window::Window>, PlatformError> {
+        // The window's attributes can't say whether it stands on what is behind it: every Slint
+        // window on Windows is made a transparent one, unless it has a native menu bar. Its
+        // background can.
+        #[cfg(all(target_os = "windows", feature = "renderer-software-transparency"))]
+        let translucent = window_attributes.transparent
+            && _window_adapter_weak.upgrade().is_some_and(|adapter| {
+                use i_slint_core::window::WindowAdapter as _;
+                i_slint_core::window::WindowInner::from_pub(adapter.window())
+                    .window_item()
+                    .is_some_and(|item| !item.as_pin_ref().background().is_opaque())
+            });
         let winit_window =
             active_event_loop.create_window(window_attributes).map_err(|winit_os_error| {
                 PlatformError::from(format!(
@@ -262,6 +347,28 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
                 ))
             })?;
         let winit_window = Arc::new(winit_window);
+
+        // A window whose background isn't opaque presents with its alpha, as the GPU renderers'
+        // surfaces do: what is behind the window shows through the pixels that aren't opaque.
+        // The choice is made with the window and holds for as long as it lives, so a window
+        // that is to stand on what is behind it has its background clear by now. Every other
+        // window, and this one where composing doesn't work, presents opaque frames through
+        // its own swap chain below.
+        #[cfg(all(target_os = "windows", feature = "renderer-software-transparency"))]
+        if translucent && std::env::var_os("SLINT_SOFTWARE_GDI").is_none() {
+            match dxgi::SwapChainPresenter::new_composed(winit_window.clone()) {
+                Ok(presenter) => {
+                    *self.swap_chain.borrow_mut() = Some(presenter);
+                    self.presents_alpha.set(true);
+                    return Ok(winit_window);
+                }
+                Err(error) => {
+                    i_slint_core::debug_log!(
+                        "Slint: Presenting through DirectComposition is unavailable: {error}"
+                    )
+                }
+            }
+        }
 
         // Like Firefox's software WebRender, present through Direct3D 11 where it works and
         // fall back to GDI, which SLINT_SOFTWARE_GDI also selects.
@@ -280,6 +387,22 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
             }
         }
 
+        // SLINT_SOFTWARE_CGIMAGE presents through softbuffer, as before.
+        #[cfg(target_os = "macos")]
+        if std::env::var_os("SLINT_SOFTWARE_CGIMAGE").is_none() {
+            match iosurface::LayerPresenter::new(winit_window.clone()) {
+                Ok(presenter) => {
+                    *self.layer.borrow_mut() = Some(presenter);
+                    return Ok(winit_window);
+                }
+                Err(error) => {
+                    i_slint_core::debug_log!(
+                        "Slint: Presenting through IOSurface is unavailable: {error}"
+                    )
+                }
+            }
+        }
+
         self.create_surface(winit_window.clone())?;
 
         Ok(winit_window)
@@ -288,9 +411,295 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
     fn suspend(&self) -> Result<(), PlatformError> {
         #[cfg(target_os = "windows")]
         drop(self.swap_chain.borrow_mut().take());
+        #[cfg(all(target_os = "windows", feature = "renderer-software-transparency"))]
+        self.presents_alpha.set(false);
+        #[cfg(target_os = "macos")]
+        drop(self.layer.borrow_mut().take());
         drop(self.surface.borrow_mut().take());
         drop(self._context.borrow_mut().take());
         Ok(())
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod iosurface {
+    //! Presents software rendered frames through IOSurfaces on a Core Animation layer.
+    //!
+    //! Softbuffer copies each frame into a new CGImage, which the window server uploads whole,
+    //! and reports no buffer age, so Slint draws the whole window for every frame. Here Slint
+    //! draws into a buffer kept between frames, so only the damage is drawn, and the damage is
+    //! copied into an IOSurface that the window server reads without a copy, as Chromium's
+    //! software output on macOS does.
+
+    use core::num::NonZeroU32;
+    use i_slint_core::api::{PhysicalPosition, PhysicalSize};
+    use i_slint_renderer_software::{RepaintBufferType, SoftwareRenderer};
+    use objc2::msg_send;
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyObject, Bool};
+    use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString, CFType, CGPoint};
+    use objc2_core_graphics::kCGColorSpaceSRGB;
+    use objc2_io_surface::{
+        IOSurfaceLockOptions, IOSurfaceRef, kIOSurfaceBytesPerElement, kIOSurfaceColorSpace,
+        kIOSurfaceHeight, kIOSurfacePixelFormat, kIOSurfaceWidth,
+    };
+    use objc2_quartz_core::{CALayer, CATransaction, kCAGravityTopLeft};
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use std::sync::Arc;
+
+    use super::SoftBufferPixel;
+
+    /// Surfaces the window server may still hold, beyond which a frame waits for one.
+    const MAX_SURFACES: usize = 3;
+    /// Stale rectangles a surface keeps before they are merged into one.
+    const MAX_STALE: usize = 8;
+
+    /// A rectangle in pixels: x, y, width, height.
+    type Rect = [usize; 4];
+
+    pub struct LayerPresenter {
+        window: Arc<winit::window::Window>,
+        root_layer: Retained<CALayer>,
+        layer: Retained<CALayer>,
+        size: (usize, usize),
+        /// Holds the last frame, so that only the damage is drawn and copied.
+        frame: Vec<SoftBufferPixel>,
+        /// The least recently presented first.
+        surfaces: Vec<Surface>,
+        /// A frame drawn while the window server held every surface, still to be presented.
+        pending: bool,
+    }
+
+    struct Surface {
+        surface: CFRetained<IOSurfaceRef>,
+        /// What changed in the frame since this surface was last copied to.
+        stale: Vec<Rect>,
+    }
+
+    impl LayerPresenter {
+        pub fn new(window: Arc<winit::window::Window>) -> Result<Self, String> {
+            let handle = window.window_handle().map_err(|e| e.to_string())?;
+            let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+                return Err("not an AppKit window".into());
+            };
+            // SAFETY: the handle holds a valid `NSView`, which is used on the main thread.
+            let view: &AnyObject = unsafe { handle.ns_view.cast().as_ref() };
+            let _: () = unsafe { msg_send![view, setWantsLayer: Bool::YES] };
+            let root_layer: Option<Retained<CALayer>> = unsafe { msg_send![view, layer] };
+            let root_layer = root_layer.ok_or("the view has no layer")?;
+
+            // A sublayer set up as softbuffer's, so that frames are placed the same way.
+            let layer = CALayer::new();
+            layer.setAnchorPoint(CGPoint::new(0.0, 0.0));
+            layer.setGeometryFlipped(true);
+            layer.setContentsGravity(unsafe { kCAGravityTopLeft });
+            root_layer.addSublayer(&layer);
+            Ok(Self {
+                window,
+                root_layer,
+                layer,
+                size: (0, 0),
+                frame: Vec::new(),
+                surfaces: Vec::new(),
+                pending: false,
+            })
+        }
+
+        pub fn window(&self) -> &Arc<winit::window::Window> {
+            &self.window
+        }
+
+        /// Frees the kept frame and the surfaces, except the one the layer shows.
+        pub fn release_buffers(&mut self) {
+            self.size = (0, 0);
+            self.frame = Vec::new();
+            self.surfaces = Vec::new();
+            self.pending = false;
+        }
+
+        /// Returns false when the frame waits for the next redraw, because the window server
+        /// holds every surface.
+        pub fn render(
+            &mut self,
+            renderer: &SoftwareRenderer,
+            width: NonZeroU32,
+            height: NonZeroU32,
+        ) -> Result<bool, String> {
+            let size = (width.get() as usize, height.get() as usize);
+            if size != self.size {
+                self.size = size;
+                self.frame = vec![SoftBufferPixel(0); size.0 * size.1];
+                self.surfaces.clear();
+                self.pending = false;
+                renderer.set_repaint_buffer_type(RepaintBufferType::NewBuffer);
+            } else {
+                renderer.set_repaint_buffer_type(RepaintBufferType::ReusedBuffer);
+            }
+            let region = renderer.render(&mut self.frame, size.0);
+            let damage = damage(region.iter(), size);
+            if damage.is_empty() && !self.pending {
+                return Ok(true);
+            }
+            for surface in &mut self.surfaces {
+                add_stale(&mut surface.stale, &damage);
+            }
+
+            let index = match self.surfaces.iter().position(|s| !s.surface.is_in_use()) {
+                Some(index) => index,
+                None if self.surfaces.len() < MAX_SURFACES => {
+                    self.surfaces.push(Surface::new(size)?);
+                    self.surfaces.len() - 1
+                }
+                // Drawing into a surface on screen could show part of the new frame.
+                None => {
+                    self.pending = true;
+                    return Ok(false);
+                }
+            };
+            self.pending = false;
+            let mut surface = self.surfaces.remove(index);
+            surface.copy_from(&self.frame, size)?;
+
+            self.window.pre_present_notify();
+            // A change of the layer's contents or geometry fades in a quarter second by default.
+            CATransaction::begin();
+            CATransaction::setDisableActions(true);
+            self.layer.setFrame(self.root_layer.bounds());
+            self.layer.setContentsScale(self.root_layer.contentsScale());
+            let contents: &AnyObject = AsRef::<CFType>::as_ref(&*surface.surface).as_ref();
+            // SAFETY: an IOSurface is valid layer contents.
+            unsafe { self.layer.setContents(Some(contents)) };
+            CATransaction::commit();
+            self.surfaces.push(surface);
+            Ok(true)
+        }
+    }
+
+    impl Drop for LayerPresenter {
+        fn drop(&mut self) {
+            self.layer.removeFromSuperlayer();
+        }
+    }
+
+    impl Surface {
+        fn new((width, height): (usize, usize)) -> Result<Self, String> {
+            let number = |value: usize| CFNumber::new_isize(value as isize);
+            // SAFETY: the keys are constants of IOSurface.framework.
+            let keys: [&CFString; 4] = unsafe {
+                [
+                    kIOSurfaceWidth,
+                    kIOSurfaceHeight,
+                    kIOSurfaceBytesPerElement,
+                    kIOSurfacePixelFormat,
+                ]
+            };
+            // 'BGRA': the bytes of softbuffer's 0xAARRGGBB pixels in memory.
+            let values = [number(width), number(height), number(4), number(0x4247_5241)];
+            let values: Vec<&CFNumber> = values.iter().map(|v| &**v).collect();
+            let properties = CFDictionary::from_slices(&keys, &values);
+            // SAFETY: the properties are those of a single plane surface.
+            let surface = unsafe { IOSurfaceRef::new(properties.as_opaque()) }
+                .ok_or("Error creating an IOSurface")?;
+            // Slint's colours are sRGB, and softbuffer's DeviceRGB images are shown as sRGB.
+            // An untagged surface reaches a wide gamut screen unconverted, which makes its
+            // colours more saturated there.
+            // SAFETY: the key and the colour space name are constants of IOSurface and
+            // Core Graphics.
+            unsafe { surface.set_value(kIOSurfaceColorSpace, kCGColorSpaceSRGB) };
+            Ok(Self { surface, stale: vec![[0, 0, width, height]] })
+        }
+
+        /// Copies what is stale from the frame, with the alpha that softbuffer also ignores set.
+        fn copy_from(
+            &mut self,
+            frame: &[SoftBufferPixel],
+            (width, height): (usize, usize),
+        ) -> Result<(), String> {
+            let surface = &self.surface;
+            let stride = surface.bytes_per_row() / core::mem::size_of::<SoftBufferPixel>();
+            if surface.width() != width
+                || surface.height() != height
+                || stride < width
+                || surface.alloc_size() < stride * height * core::mem::size_of::<SoftBufferPixel>()
+            {
+                return Err("The IOSurface doesn't fit the frame".into());
+            }
+            if unsafe { surface.lock(IOSurfaceLockOptions::empty(), core::ptr::null_mut()) } != 0 {
+                return Err("Error locking an IOSurface".into());
+            }
+            // SAFETY: the locked surface holds `stride * height` pixels at its base address.
+            let pixels = unsafe {
+                core::slice::from_raw_parts_mut(
+                    surface.base_address().as_ptr().cast::<u32>(),
+                    stride * height,
+                )
+            };
+            for &[x, y, w, h] in &self.stale {
+                for row in y..y + h {
+                    let source = &frame[row * width + x..][..w];
+                    for (target, pixel) in pixels[row * stride + x..][..w].iter_mut().zip(source) {
+                        *target = pixel.0 | 0xff00_0000;
+                    }
+                }
+            }
+            unsafe { surface.unlock(IOSurfaceLockOptions::empty(), core::ptr::null_mut()) };
+            self.stale.clear();
+            Ok(())
+        }
+    }
+
+    /// Adds the damage to what a surface lacks, merged into one rectangle when it grows long.
+    fn add_stale(stale: &mut Vec<Rect>, damage: &[Rect]) {
+        stale.extend_from_slice(damage);
+        if stale.len() > MAX_STALE {
+            let left = stale.iter().map(|r| r[0]).min().unwrap_or(0);
+            let top = stale.iter().map(|r| r[1]).min().unwrap_or(0);
+            let right = stale.iter().map(|r| r[0] + r[2]).max().unwrap_or(0);
+            let bottom = stale.iter().map(|r| r[1] + r[3]).max().unwrap_or(0);
+            *stale = vec![[left, top, right - left, bottom - top]];
+        }
+    }
+
+    /// The rendered region as rectangles cut to the frame, which the copy must not pass.
+    fn damage(
+        region: impl Iterator<Item = (PhysicalPosition, PhysicalSize)>,
+        (width, height): (usize, usize),
+    ) -> Vec<Rect> {
+        region
+            .filter_map(|(origin, size)| {
+                let left = (origin.x.max(0) as usize).min(width);
+                let top = (origin.y.max(0) as usize).min(height);
+                let right = ((origin.x + size.width as i32).max(0) as usize).min(width);
+                let bottom = ((origin.y + size.height as i32).max(0) as usize).min(height);
+                (left < right && top < bottom).then(|| [left, top, right - left, bottom - top])
+            })
+            .collect()
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn damage_is_cut_to_the_frame() {
+            let region = [
+                (PhysicalPosition::new(-5, 2), PhysicalSize::new(10, 3)),
+                (PhysicalPosition::new(95, 48), PhysicalSize::new(10, 10)),
+                (PhysicalPosition::new(200, 0), PhysicalSize::new(5, 5)),
+            ];
+            assert_eq!(damage(region.into_iter(), (100, 50)), vec![[0, 2, 5, 3], [95, 48, 5, 2]]);
+        }
+
+        #[test]
+        fn long_stale_lists_merge_into_their_bounds() {
+            let mut stale = vec![[10, 10, 5, 5]];
+            add_stale(&mut stale, &[[0, 40, 2, 2]]);
+            assert_eq!(stale.len(), 2);
+            for i in 0..MAX_STALE - 1 {
+                add_stale(&mut stale, &[[20 + i, 0, 1, 1]]);
+            }
+            assert_eq!(stale, vec![[0, 0, 27, 42]]);
+        }
     }
 }
 
@@ -319,9 +728,17 @@ mod dxgi {
         D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING, D3D11CreateDevice,
         ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
     };
+    #[cfg(feature = "renderer-software-transparency")]
+    use windows::Win32::Graphics::DirectComposition::{
+        DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
+    };
+    #[cfg(feature = "renderer-software-transparency")]
+    use windows::Win32::Graphics::Dxgi::Common::DXGI_ALPHA_MODE_PREMULTIPLIED;
     use windows::Win32::Graphics::Dxgi::Common::{
         DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
     };
+    #[cfg(feature = "renderer-software-transparency")]
+    use windows::Win32::Graphics::Dxgi::IDXGIDevice;
     use windows::Win32::Graphics::Dxgi::{
         CreateDXGIFactory1, DXGI_MWA_NO_ALT_ENTER, DXGI_MWA_NO_WINDOW_CHANGES, DXGI_PRESENT,
         DXGI_PRESENT_PARAMETERS, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG,
@@ -389,6 +806,19 @@ mod dxgi {
         /// The swap chain's buffers are new, so the next present covers the whole frame.
         present_whole_frame: bool,
         presented: bool,
+        /// Shows the swap chain over the window with its alpha, where the window's own swap
+        /// chain presents opaque frames.
+        #[cfg(feature = "renderer-software-transparency")]
+        composition: Option<Composition>,
+    }
+
+    /// The visual tree that shows a swap chain over a window. DirectComposition shows it for
+    /// as long as these live.
+    #[cfg(feature = "renderer-software-transparency")]
+    struct Composition {
+        _device: IDCompositionDevice,
+        _target: IDCompositionTarget,
+        _visual: IDCompositionVisual,
     }
 
     impl SwapChainPresenter {
@@ -437,7 +867,110 @@ mod dxgi {
                 staging: None,
                 present_whole_frame: true,
                 presented: false,
+                #[cfg(feature = "renderer-software-transparency")]
+                composition: None,
             })
+        }
+
+        /// A presenter whose frames keep their alpha, so that what is behind the window shows
+        /// through the pixels that aren't opaque. A window's own swap chain has no alpha, so
+        /// this one is made for composition and DirectComposition shows it over the window, as
+        /// in Qt's Direct3D backend, in Chromium's software output and in wgpu, which presents
+        /// the GPU renderers' frames this way. Under it lies the window's own surface, which
+        /// the window adapter keeps transparent.
+        #[cfg(feature = "renderer-software-transparency")]
+        pub fn new_composed(window: Arc<winit::window::Window>) -> Result<Self> {
+            let hwnd = match window.window_handle().map(|handle| handle.as_raw()) {
+                Ok(RawWindowHandle::Win32(handle)) => {
+                    HWND(handle.hwnd.get() as *mut core::ffi::c_void)
+                }
+                _ => return Err(Error::empty()),
+            };
+            let device = Device::shared()?;
+            let size = window.inner_size();
+            let desc = DXGI_SWAP_CHAIN_DESC1 {
+                Width: size.width.max(1),
+                Height: size.height.max(1),
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+                BufferCount: 2,
+                // The only scaling a swap chain for composition takes. DirectComposition shows
+                // its pixels as they are.
+                Scaling: DXGI_SCALING_STRETCH,
+                SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+                // The software renderer's pixels are premultiplied.
+                AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
+                ..Default::default()
+            };
+            let swap_chain = unsafe {
+                device.factory.CreateSwapChainForComposition(
+                    &device.device,
+                    &desc,
+                    None::<&IDXGIOutput>,
+                )?
+            };
+            // The visual tree holds nothing that DirectComposition draws itself, so it needs
+            // no device to draw with.
+            let composition: IDCompositionDevice =
+                unsafe { DCompositionCreateDevice(None::<&IDXGIDevice>)? };
+            let target = unsafe { composition.CreateTargetForHwnd(hwnd, true)? };
+            let visual = unsafe { composition.CreateVisual()? };
+            unsafe {
+                visual.SetContent(&swap_chain)?;
+                target.SetRoot(&visual)?;
+                composition.Commit()?;
+            }
+            let mut presenter = Self {
+                window,
+                device,
+                swap_chain,
+                size: (desc.Width, desc.Height),
+                staging: None,
+                present_whole_frame: true,
+                presented: false,
+                composition: Some(Composition {
+                    _device: composition,
+                    _target: target,
+                    _visual: visual,
+                }),
+            };
+            presenter.present_clear()?;
+            Ok(presenter)
+        }
+
+        /// Presents a first frame that is clear all over, through which the window shows what
+        /// is behind it until it has drawn. A window counts on its frames' alpha from here
+        /// on, so a swap chain that can't present is found out now, while the window's own
+        /// swap chain can still take its place.
+        #[cfg(feature = "renderer-software-transparency")]
+        fn present_clear(&mut self) -> Result<()> {
+            let staging = self.create_staging()?;
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            unsafe {
+                self.device.context.Map(&staging, 0, D3D11_MAP_READ_WRITE, 0, Some(&mut mapped))?
+            };
+            // SAFETY: the mapping holds `DepthPitch` bytes and stays valid until the `Unmap`
+            // below.
+            unsafe { mapped.pData.cast::<u8>().write_bytes(0, mapped.DepthPitch as usize) };
+            unsafe { self.device.context.Unmap(&staging, 0) };
+            let back_buffer: ID3D11Texture2D = unsafe { self.swap_chain.GetBuffer(0)? };
+            unsafe { self.device.context.CopyResource(&back_buffer, &staging) };
+            drop(back_buffer);
+            let parameters = DXGI_PRESENT_PARAMETERS::default();
+            unsafe { self.swap_chain.Present1(0, DXGI_PRESENT(0), &parameters) }.ok()?;
+            self.presented = true;
+            i_slint_core::debug_log!("Slint: Presenting software frames through DXGI");
+            i_slint_core::debug_log!(
+                "Slint: The frames keep their alpha through DirectComposition"
+            );
+            Ok(())
+        }
+
+        /// Whether the frames keep their alpha.
+        #[cfg(feature = "renderer-software-transparency")]
+        pub fn composed(&self) -> bool {
+            self.composition.is_some()
         }
 
         pub fn window(&self) -> &Arc<winit::window::Window> {

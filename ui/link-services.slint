@@ -4,7 +4,7 @@ import { LineEdit } from "components/controls.slint";
 import { OAuthBrowserHelp } from "components/oauth-browser-help.slint";
 import { SettingsSelectRow, SettingsSwitchRow } from "components/settings-components.slint";
 import { TypeScale } from "typography.slint";
-import { LayoutMetrics } from "design-system.slint";
+import { LayoutMetrics, SettingsMetrics } from "design-system.slint";
 
 // A storage service files go by link from, or a Gmail or Microsoft account's storage that
 // can be turned on: its name, and who's signed in where.
@@ -80,6 +80,12 @@ export component LargeFilesCard inherits Rectangle {
         }
     }
 
+    // The card is built when its tab shows, already shown.
+    init => {
+        if self.shown {
+            LinkServices.refresh();
+        }
+    }
     changed shown => {
         if self.shown {
             LinkServices.refresh();
@@ -243,7 +249,7 @@ export component LargeFilesCard inherits Rectangle {
             wrap: word-wrap;
         }
 
-        Rectangle { height: 1px; background: root.border-subtle; }
+        Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
         SettingsSelectRow {
             compact: root.compact;
             title: @tr("Links work for");
@@ -254,7 +260,7 @@ export component LargeFilesCard inherits Rectangle {
             description-color: root.faint-text;
             selected(index, value) => { LinkServices.expiry-chosen(index); }
         }
-        Rectangle { height: 1px; background: root.border-subtle; }
+        Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
         SettingsSwitchRow {
             compact: root.compact;
             title: @tr("Ask for a password");

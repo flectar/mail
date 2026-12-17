@@ -39,6 +39,99 @@
 
 Flectar Mail ist eine schlanke, native Anwendung für E-Mails, Kalender und Kontakte. Sie startet sofort, bleibt reaktionsschnell und benötigt nur einen Bruchteil des Arbeitsspeichers eines üblichen webbasierten E-Mail-Clients.
 
+## 🎨 Stile
+
+Flectar Mail hat einen eigenen Stil, den im Bild oben und in den übrigen Bildern auf dieser Seite. Unter Omarchy kann es dem Design des Systems folgen, über **Stil** in den [Einstellungen zum Erscheinungsbild](../features.md#appearance). Es lässt sich außerdem im Stil von Windows 11, von Android oder der Apple-Systeme bauen, jeweils mit der Schrift, den Symbolen und dem Fenster des Systems. Diese drei sind vorerst [Build-Optionen](../design-system.md#looks) und noch nicht in den Downloads enthalten.
+
+<table>
+  <thead>
+    <tr>
+      <th width="50%">Windows-Stil</th>
+      <th width="50%">Material-Stil</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td width="50%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/windows-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/windows-light.png">
+          <img src="../../resources/screenshots/looks/windows-light.png" alt="Flectar Mail im Windows-Stil, auf Mica von Windows 11" width="100%">
+        </picture>
+      </td>
+      <td width="50%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/material-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/material-light.png">
+          <img src="../../resources/screenshots/looks/material-light.png" alt="Flectar Mail im Material-Stil" width="100%">
+        </picture>
+      </td>
+    </tr>
+  </tbody>
+</table>
+
+<table>
+  <thead>
+    <tr>
+      <th width="50%">Apple-Stil</th>
+      <th width="50%">Omarchy</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td width="50%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/apple-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/apple-light.png">
+          <img src="../../resources/screenshots/looks/apple-light.png" alt="Flectar Mail im Apple-Stil unter macOS" width="100%">
+        </picture>
+      </td>
+      <td width="50%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/omarchy-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/omarchy-light.png">
+          <img src="../../resources/screenshots/looks/omarchy-light.png" alt="Flectar Mail in den Farben eines Omarchy-Designs" width="100%">
+        </picture>
+      </td>
+    </tr>
+  </tbody>
+</table>
+
+<table>
+  <thead>
+    <tr>
+      <th width="33.33%">Der eigene Stil von Flectar Mail, auf dem Smartphone</th>
+      <th width="33.33%">Material-Stil, auf dem Smartphone</th>
+      <th width="33.33%">Apple-Stil, auf dem Smartphone</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td width="33.33%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/mobile-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/mobile-light.png">
+          <img src="../../resources/screenshots/mobile-light.png" alt="Flectar Mail auf dem Smartphone im eigenen Stil" width="100%">
+        </picture>
+      </td>
+      <td width="33.33%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/material-mobile-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/material-mobile-light.png">
+          <img src="../../resources/screenshots/looks/material-mobile-light.png" alt="Flectar Mail auf dem Smartphone im Material-Stil" width="100%">
+        </picture>
+      </td>
+      <td width="33.33%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/apple-mobile-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/apple-mobile-light.png">
+          <img src="../../resources/screenshots/looks/apple-mobile-light.png" alt="Flectar Mail auf dem Smartphone im Apple-Stil" width="100%">
+        </picture>
+      </td>
+    </tr>
+  </tbody>
+</table>
+
 ## ❓ Warum Flectar Mail?
 
 | Vorteil | Details |
@@ -91,7 +184,7 @@ Gemessen unter Linux mit einem IMAP-Konto (860 Nachrichten), geöffnetem Postein
 | [Kalender, Kontakte und Dateien](../features.md#calendar-contacts-and-files) | Synchronisierung über CalDAV und CardDAV, Dateien über JMAP und WebDAV, Suche in Anhängen, Offline-Dateien und Vorschauen. |
 | [Signaturen und OpenPGP](../features.md#signatures-and-openpgp) | Benannte Signaturen sowie Signieren und Verschlüsseln mit OpenPGP/MIME auf dem Desktop über GnuPG. |
 | [Speicher und Sicherungen](../features.md#storage-and-backups) | Speicherbelegung nach Datentyp, Datenbank-Snapshots, Kontosicherungen und Löschregeln für POP3-Server. |
-| [Konten und E-Mails importieren](../features.md#importing-accounts-and-mail) | Thunderbird, K-9 Mail, mbox, `.eml`, Maildir, Apple Mail und ZIP-Archive. |
+| [Konten und E-Mails importieren](../features.md#importing-accounts-and-mail) | Thunderbird, K-9 Mail, mbox, `.eml`, Outlook-`.msg`, Maildir, Apple Mail und ZIP-Archive. |
 | [HTML-Darstellung](../features.md#html-rendering) | Rendert E-Mail-HTML in Rust mit Blitz, wahlweise auf der CPU oder der GPU. |
 
 ### Vollständige und minimalistische Arbeitsumgebung
@@ -322,7 +415,9 @@ Flectar Mail wird derzeit entwickelt und ist noch nicht stabil. Vorschauversione
 | iOS 17+ (iPhone und iPad) | Unsigniertes `.ipa` | Installiere es mit AltStore, SideStore oder Sideloadly und deiner Apple-ID. |
 | HarmonyOS und OpenHarmony | [Community-Portierung](../../platform/ohos/README.md) von [springmin](https://github.com/springmin) | Nicht Teil der GitHub-Veröffentlichungen; du baust sie selbst aus dem Quellcode. |
 
-In Builds ohne OAuth-App-Schlüssel bleiben Gmail- und Outlook-Anmeldung deaktiviert. Über das Zahnrad **Anmeldeeinstellungen** auf dem Begrüßungsbildschirm kannst du deine eigene Google- oder Microsoft-App-Registrierung hinzufügen oder ein IMAP-, POP3- oder JMAP-Konto verbinden. Unter Android braucht die Gmail-Anmeldung über dein eigenes Google-Projekt eine Kopie der App, die mit deinem eigenen Schlüssel signiert ist, wie die [Installationsanleitung](../install.md#using-your-own-google-cloud-project) beschreibt.
+Ab 0.1.0-beta.2 melden sich die Downloads von GitHub Releases und Google Play mit der eigenen Microsoft-App-Registrierung von Flectar Mail bei Outlook und Microsoft 365 an. Microsoft hat Flectar noch nicht als Herausgeber verifiziert, daher kennzeichnet die Anmeldeseite die App als nicht verifiziert, und bei einem Geschäfts-, Schul- oder Unikonto muss eventuell zuerst ein Administrator die App genehmigen, wie die [Installationsanleitung](../install.md#signing-in-to-gmail-and-outlook) erklärt.
+
+Gmail und Outlook in Builds ohne die Registrierung von Flectar Mail brauchen eigene App-Schlüssel. Über das Zahnrad **Anmeldeeinstellungen** auf dem Begrüßungsbildschirm kannst du deine eigene Google- oder Microsoft-App-Registrierung hinzufügen oder ein IMAP-, POP3- oder JMAP-Konto verbinden. Unter Android braucht die Gmail-Anmeldung über dein eigenes Google-Projekt eine Kopie der App, die mit deinem eigenen Schlüssel signiert ist, wie die [Installationsanleitung](../install.md#using-your-own-google-cloud-project) beschreibt.
 
 Die [Installationsanleitung](../install.md) behandelt Installationsbefehle, Schlüsselbund und Desktop-Portal unter Linux, Hinweise zu Flatpak und RPM, das Prüfen von Downloads, die Android-Signatur, das Sideloading unter iOS und das Bauen aus dem Quellcode mit `cargo run --bin flectar-mail`.
 

@@ -58,6 +58,14 @@ pub(crate) mod windows_install;
 #[cfg(target_os = "windows")]
 pub(crate) mod windows_security;
 
+/// The system's own symbols, which the Apple-style look shows as its icons.
+#[cfg(system_symbols)]
+pub(crate) mod system_symbols;
+/// The material the system draws behind a window, which the Windows-style
+/// look stands on.
+#[cfg(system_material)]
+pub(crate) mod system_material;
+
 /// The operating system's proxy settings.
 mod system_proxy;
 // Whether the connection is metered (#253).
@@ -147,4 +155,31 @@ pub(crate) fn device_description() -> flectar_mail_core::device_sync::DeviceDesc
 #[cfg(desktop)]
 pub fn launch_context() -> Result<crate::PlatformContext, flectar_mail_core::error::CoreError> {
     crate::PlatformContext::desktop()
+}
+
+/// Optional host bridge for a native touch text-selection magnifier (e.g.
+/// `android.widget.Magnifier` on Android API 28+). Coordinates are in physical
+/// window pixels.
+pub struct MagnifierBridge {
+    pub show: Box<dyn Fn(f32, f32) + Send + Sync>,
+    pub dismiss: Box<dyn Fn() + Send + Sync>,
+}
+
+static MAGNIFIER: std::sync::OnceLock<MagnifierBridge> = std::sync::OnceLock::new();
+
+/// Supply the native selection magnifier bridge, once.
+pub fn configure_magnifier(bridge: MagnifierBridge) {
+    let _ = MAGNIFIER.set(bridge);
+}
+
+pub(crate) fn show_magnifier(x_px: f32, y_px: f32) {
+    if let Some(bridge) = MAGNIFIER.get() {
+        (bridge.show)(x_px, y_px);
+    }
+}
+
+pub(crate) fn dismiss_magnifier() {
+    if let Some(bridge) = MAGNIFIER.get() {
+        (bridge.dismiss)();
+    }
 }

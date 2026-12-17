@@ -22,10 +22,24 @@ Slint 1.19 doesn't scroll a list while a drag hovers near its edge, as browsers
 and most toolkits do. Mail dragged onto the sidebar couldn't reach a folder out
 of view, unless the user let go and scrolled first.
 
+Slint 1.19 tells the input method nothing about read-only text, while the
+Android backend places the selection handles and the text menu from what it was
+told last. A long press on a focused read-only `TextInput` selected a word
+without handles, and its menu opened in the top left corner of the screen
+without Copy.
+
+Slint 1.19 shows an image from a file, from pixels of a fixed size or from an
+SVG it renders itself. An image that the application draws at the size it is
+shown, as Qt's icon engines do, has no way in. The Apple-style look needs one.
+Apple licenses its SF Symbols to an app for the system it runs on, and the
+system gives them out as drawings of a point size. So the only symbols that are
+both lawful and sharp at every scale are the ones the system draws at the
+pixels an icon takes.
+
 ## Sources and adaptation
 
-`crates/i-slint-core` is the published 1.19.0 archive, revision
-`e436f546f71481d786cbc2a74316b1be1ef678c1`, plus five patches, which are
+`crates/i-slint-core` is the published 1.19.1 archive, revision
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus seven patches, which are
 ours. `0001-keep-flings-with-reduced-motion.patch` lets a release fling as
 usual while motion is reduced. What stays reduced is the decoration around it.
 An axis dragged past its edge goes back at once instead of springing, while the
@@ -57,6 +71,25 @@ the row that came under the still pointer. The patch is the change proposed
 upstream in [Slint #15444](https://github.com/slint-ui/slint/pull/15444), with
 the context of 1.19's `WindowInner` fields.
 
+`0006-read-only-selection-updates.patch` adds `read_only` to
+`InputMethodProperties`. On Android a focused read-only `TextInput` then sends
+its text and selection as updates, as editable text does, though it still never
+enables the input method. Other platforms are unchanged. The Android backend's
+`0002-read-only-text-menu.patch` places the handles and the menu from these
+updates, so the two patches go together.
+
+`0007-drawn-images.patch` adds `Image::from_drawn()` behind the `drawn-images`
+feature, which the app turns on with `look-apple` alone. The image holds a
+natural size and a closure, and a renderer that asks it for pixels at a size
+gets what the closure draws at exactly that size. It rides on the image kind
+Slint already renders on demand, an SVG. With the feature, `graphics/image.rs`
+takes its `svg` module from `graphics/image/drawn.rs`, which wraps the
+unchanged `svg.rs`, so no renderer changes and the Skia renderer on iOS shows
+such an image unpatched. The module is declared after the last line of
+`image.rs`, so a build without the feature compiles the tokens it compiled
+before, at the same lines. A source that draws nothing, or at another size,
+shows as fully transparent.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -69,11 +102,12 @@ python3 scripts/verify-slint-core.py
 The verifier downloads the checksum-pinned archive, checks its revision,
 applies the patches, and compares every file with the vendored crate. It also
 checks that the root, Android and OpenHarmony workspaces patch the crate and
-that their lockfiles resolve it locally for Slint 1.19.0.
+that their lockfiles resolve it locally for Slint 1.19.1.
 
 When a Slint release keeps flings with reduced motion, scrolls a `Flickable` for
-a drag near its edge and reports a reliable layer texture limit, remove the
-vendored crate, this directory, the three manifest patches, the root workspace
-exclusion, the `.gitattributes` entry, the verifier, its CI step, and its
-paragraph in `THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and
-`packaging/flatpak/cargo-sources.json`.
+a drag near its edge, reports a reliable layer texture limit, places the
+Android text menu of read-only text and shows an image the application draws at
+the size it takes, remove the vendored crate, this directory,
+the three manifest patches, the root workspace exclusion, the `.gitattributes`
+entry, the verifier, its CI step, and its paragraph in `THIRD_PARTY_NOTICES.md`.
+Then update the three lockfiles and `packaging/flatpak/cargo-sources.json`.

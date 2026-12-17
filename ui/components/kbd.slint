@@ -26,17 +26,25 @@ export global KeyboardKeys {
         if key == "Shift" { return apple ? "⇧" : @tr("Keyboard key" => "Shift"); }
         if key == Key.Delete { return apple ? "⌦" : @tr("Keyboard key" => "Delete"); }
         if key == Key.Backspace { return apple ? "⌫" : @tr("Keyboard key" => "Backspace"); }
+        if key == Key.Insert { return @tr("Keyboard key" => "Insert"); }
         if key == Key.Tab { return apple ? "⇥" : @tr("Keyboard key" => "Tab"); }
         if key == Key.Return { return apple ? "↩" : @tr("Keyboard key" => "Enter"); }
         if key == Key.Space { return @tr("Keyboard key" => "Space"); }
+        if key == Key.Escape { return apple ? "⎋" : @tr("Keyboard key" => "Esc"); }
         if key == Key.UpArrow { return "↑"; }
         if key == Key.DownArrow { return "↓"; }
         if key == Key.LeftArrow { return "←"; }
         if key == Key.RightArrow { return "→"; }
-        if key == Key.F5 { return "F5"; }
-        if key == Key.F6 { return "F6"; }
-        if key == Key.F7 { return "F7"; }
+        // Apple's keyboards print these as arrows.
+        if key == Key.Home { return apple ? "↖" : @tr("Keyboard key" => "Home"); }
+        if key == Key.End { return apple ? "↘" : @tr("Keyboard key" => "End"); }
+        if key == Key.PageUp { return apple ? "⇞" : @tr("Keyboard key" => "Page Up"); }
+        if key == Key.PageDown { return apple ? "⇟" : @tr("Keyboard key" => "Page Down"); }
+        if key == Key.Pause { return @tr("Keyboard key" => "Pause"); }
+        if key == Key.ScrollLock { return @tr("Keyboard key" => "Scroll Lock"); }
+        if key == Key.SysReq { return @tr("Keyboard key" => "Print Screen"); }
         if key == "-" { return "−"; }
+        // F1 to F24 come named from Rust.
         return key.to-uppercase();
     }
 
@@ -56,6 +64,9 @@ export global KeyboardKeys {
 // One key cap, after shadcn/ui's Kbd.
 export component Kbd inherits Rectangle {
     in property <string> text;
+    // A key that does nothing now, such as one of a single character while
+    // those are off.
+    in property <bool> dimmed;
 
     width: max(self.height, label.preferred-width + 10px);
     height: max(20px, label.preferred-height + 4px);
@@ -67,7 +78,7 @@ export component Kbd inherits Rectangle {
 
     label := Text {
         text: root.text;
-        color: AppTheme.secondary;
+        color: root.dimmed ? AppTheme.faint : AppTheme.secondary;
         font-size: TypeScale.caption;
         font-weight: 500;
         horizontal-alignment: center;
@@ -88,12 +99,13 @@ export component KbdGroup inherits HorizontalLayout {
 // platforms put Command last: ⌃⌥⇧⌘.
 export component KbdShortcut inherits KbdGroup {
     in property <keys> keys;
+    in property <bool> dimmed;
     private property <KeyChord> chord: KeyboardKeys.chord(root.keys);
 
-    if root.chord.meta : Kbd { text: KeyboardKeys.label("Meta"); }
-    if !KeyboardKeys.apple && root.chord.control : Kbd { text: KeyboardKeys.label("Control"); }
-    if root.chord.alt : Kbd { text: KeyboardKeys.label("Alt"); }
-    if root.chord.shift : Kbd { text: KeyboardKeys.label("Shift"); }
-    if KeyboardKeys.apple && root.chord.control : Kbd { text: KeyboardKeys.label("Control"); }
-    Kbd { text: KeyboardKeys.label(root.chord.key); }
+    if root.chord.meta : Kbd { text: KeyboardKeys.label("Meta"); dimmed: root.dimmed; }
+    if !KeyboardKeys.apple && root.chord.control : Kbd { text: KeyboardKeys.label("Control"); dimmed: root.dimmed; }
+    if root.chord.alt : Kbd { text: KeyboardKeys.label("Alt"); dimmed: root.dimmed; }
+    if root.chord.shift : Kbd { text: KeyboardKeys.label("Shift"); dimmed: root.dimmed; }
+    if KeyboardKeys.apple && root.chord.control : Kbd { text: KeyboardKeys.label("Control"); dimmed: root.dimmed; }
+    Kbd { text: KeyboardKeys.label(root.chord.key); dimmed: root.dimmed; }
 }

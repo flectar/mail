@@ -5,8 +5,14 @@ use serde_json::Value;
 use slint::Rgb8Pixel;
 use slint::platform::{
     Platform, WindowAdapter, WindowEvent,
-    software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+    software_renderer::{MinimalSoftwareWindow, RepaintBufferType, TargetPixel},
 };
+use std::path::PathBuf;
+
+thread_local! {
+    /// Where the prepared fixture is. Its images are named from there.
+    static FIXTURE_DIR: RefCell<PathBuf> = const { RefCell::new(PathBuf::new()) };
+}
 
 struct Headless(Rc<MinimalSoftwareWindow>);
 impl Platform for Headless {
@@ -39,6 +45,18 @@ impl ScreenshotWindow {
     /// Resize to `width`×`height` logical pixels and let layout, change
     /// handlers and transitions settle before painting the final frame.
     pub fn capture(&self, width: u32, height: u32) -> image::RgbImage {
+        let (physical_width, physical_height, pixels) = self.draw::<Rgb8Pixel>(width, height);
+        let bytes: Vec<u8> = pixels.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
+        image::RgbImage::from_raw(physical_width, physical_height, bytes).unwrap()
+    }
+
+    /// The frame `capture` saves, in the renderer's pixels of the kind asked
+    /// for, with the frame's width and height in them.
+    pub fn draw<Pixel: TargetPixel + Default>(
+        &self,
+        width: u32,
+        height: u32,
+    ) -> (u32, u32, Vec<Pixel>) {
         let (physical_width, physical_height) = (
             (width as f32 * self.scale) as u32,
             (height as f32 * self.scale) as u32,
@@ -46,7 +64,7 @@ impl ScreenshotWindow {
         self.app
             .window()
             .set_size(slint::PhysicalSize::new(physical_width, physical_height));
-        let mut pixels = vec![Rgb8Pixel::default(); (physical_width * physical_height) as usize];
+        let mut pixels = vec![Pixel::default(); (physical_width * physical_height) as usize];
         for _ in 0..3 {
             slint::platform::update_timers_and_animations();
             std::thread::sleep(std::time::Duration::from_millis(300));
@@ -60,8 +78,7 @@ impl ScreenshotWindow {
         self.window.draw_if_needed(|r| {
             r.render(&mut pixels, physical_width as usize);
         });
-        let bytes: Vec<u8> = pixels.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
-        image::RgbImage::from_raw(physical_width, physical_height, bytes).unwrap()
+        (physical_width, physical_height, pixels)
     }
 }
 
@@ -102,7 +119,11 @@ impl FixtureValue for slint::Image {
         if path.is_empty() {
             Self::default()
         } else {
-            Self::load_from_path(std::path::Path::new(path)).unwrap()
+            // A fixture prepared on another machine names its images from
+            // its own directory. A full path stays as it is.
+            let path = FIXTURE_DIR.with_borrow(|directory| directory.join(path));
+            Self::load_from_path(&path)
+                .unwrap_or_else(|_| panic!("no screenshot image at {}", path.display()))
         }
     }
 }
@@ -180,6 +201,12 @@ fixture_row!(MailboxRow {
     count,
     color,
     has_custom_color
+});
+fixture_row!(TabRow {
+    id,
+    workspace,
+    title,
+    active
 });
 fixture_row!(SidebarRow {
     key,
@@ -262,6 +289,7 @@ fixture_row!(AccountRow {
     has_account_color,
     username,
     jmap_url,
+    ews_url,
     incoming_security,
     smtp_security,
     trusted_certificate_pem,
@@ -285,7 +313,10 @@ fixture_row!(AccountRow {
     carddav_enabled,
     carddav_status,
     carddav_url,
-    carddav_username
+    carddav_username,
+    jmap_contacts,
+    jmap_contacts_enabled,
+    jmap_contacts_status
 });
 fixture_row!(CalendarConnectionRow {
     id,
@@ -352,6 +383,8 @@ impl FixtureValue for SidebarRowKind {
             "important" => Self::Important,
             "other" => Self::Other,
             "category" => Self::Category,
+            "snoozed" => Self::Snoozed,
+            "scheduled" => Self::Scheduled,
             "global-labels-section" => Self::GlobalLabelsSection,
             "global-label" => Self::GlobalLabel,
             "accounts-heading" => Self::AccountsHeading,
@@ -368,12 +401,19 @@ impl FixtureValue for SidebarRowKind {
 }
 
 fn apply(app: &AppWindow) {
-    let path = std::env::var_os("FLECTAR_SCREENSHOT_DATA")
-        .expect("run scripts/generate-screenshots.sh to prepare FLECTAR_SCREENSHOT_DATA");
+    let path = PathBuf::from(
+        std::env::var_os("FLECTAR_SCREENSHOT_DATA")
+            .expect("run scripts/generate-screenshots.sh to prepare FLECTAR_SCREENSHOT_DATA"),
+    );
+    FIXTURE_DIR.set(path.parent().map(PathBuf::from).unwrap_or_default());
     let data: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     app.set_startup_ready(FixtureValue::read(&data["startup_ready"]));
     app.set_startup_hydrated(FixtureValue::read(&data["startup_hydrated"]));
     app.set_active_view(FixtureValue::read(&data["active_view"]));
+    // The app always has at least one tab, and the prepared data names the
+    // ones every screenshot shows.
+    app.global::<TabsUi>()
+        .set_rows(FixtureValue::read(&data["TabsUi.rows"]));
     app.set_workspace_layout(FixtureValue::read(&data["workspace_layout"]));
     app.global::<ReaderUi>()
         .set_text_mode(FixtureValue::read(&data["ReaderUi.text_mode"]));

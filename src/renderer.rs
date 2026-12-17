@@ -114,6 +114,10 @@ pub struct EmailLink {
     pub height: f32,
     pub url: String,
     pub name: String,
+    /// What the link shows, which the warning before it opens compares
+    /// with where it goes (#257). `name` can be a label only screen
+    /// readers say.
+    pub text: String,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -241,6 +245,25 @@ pub struct GpuEmailRenderer {
     pub(crate) activation: Option<String>,
     pub(crate) selection_anchor: Option<(NodeId, usize)>,
     pub(crate) selection_focus: Option<(NodeId, usize)>,
+    /// The word, or paragraph, a double click, triple click or long press
+    /// selected, which a drag that follows grows from and never shrinks below.
+    pub(crate) selection_unit: Option<(NodeId, usize, usize)>,
+    /// Cached inline-root order for the current document (updated when a
+    /// document loads or a `<details>` section toggles), so handle sorting and
+    /// word drags don't walk the DOM on every repaint or pointer move.
+    pub(crate) unit_order: Vec<NodeId>,
+    /// Where a long press landed, so small finger jitter before lifting
+    /// doesn't grow the selection until the pointer moves past touch slop.
+    pub(crate) long_press_origin: Option<(f32, f32)>,
+    /// Which selection endpoint an active touch handle drag moves (`Some(true)`
+    /// for `selection_anchor`, `Some(false)` for `selection_focus`), chosen in
+    /// text order when the drag starts so `anchor` and `focus` keep their
+    /// keyboard meaning.
+    pub(crate) handle_drags_anchor: Option<bool>,
+    /// When true (the live CPU reader path), selection highlights are drawn as
+    /// Slint overlay rectangles rather than baked into CPU tiles, avoiding
+    /// tile re-rasterization and keeping resting and active selections identical.
+    pub(crate) overlay_selection: bool,
     pub(crate) click_count: u8,
     pub(crate) find_matches: Vec<FindMatch>,
     pub(crate) find_index: usize,
@@ -303,6 +326,11 @@ impl GpuEmailRenderer {
             activation: None,
             selection_anchor: None,
             selection_focus: None,
+            selection_unit: None,
+            unit_order: Vec::new(),
+            long_press_origin: None,
+            handle_drags_anchor: None,
+            overlay_selection: false,
             click_count: 0,
             find_matches: Vec::new(),
             find_index: 0,
@@ -503,11 +531,15 @@ impl GpuEmailRenderer {
         {
             self.notice = Some(LIMITED_SURFACE.into());
         }
+        self.unit_order = details::inline_roots(&email.document);
         self.email = Some(email);
         self.layout_count += 1;
         self.metadata_revision += 1;
         self.selection_anchor = None;
         self.selection_focus = None;
+        self.selection_unit = None;
+        self.long_press_origin = None;
+        self.handle_drags_anchor = None;
         self.painted_marks = PaintedMarks::default();
         self.find_matches.clear();
         self.find_query.clear();
@@ -536,6 +568,7 @@ impl GpuEmailRenderer {
             return false;
         };
         let layout = lay_out_email(email, size, self.zoom);
+        self.unit_order = details::inline_roots(&email.document);
         self.layout_count += 1;
         self.metadata_revision += 1;
         self.content_height = layout.content_height;
@@ -609,6 +642,10 @@ impl GpuEmailRenderer {
         self.painted_marks = PaintedMarks::default();
         self.selection_anchor = None;
         self.selection_focus = None;
+        self.selection_unit = None;
+        self.unit_order.clear();
+        self.long_press_origin = None;
+        self.handle_drags_anchor = None;
         self.metadata_revision += 1;
         self.resource_poll_ticks.store(0, Ordering::Release);
         self.backend.borrow_mut().cpu_painter = None;
@@ -932,6 +969,16 @@ impl GpuEmailRenderer {
         self.email.is_some()
     }
 
+    /// Draw text selection only as Slint overlay rects on CPU tiles instead of
+    /// baking it into rasterized tile pixels.
+    pub fn set_overlay_selection(&mut self, enabled: bool) {
+        self.overlay_selection = enabled;
+    }
+
+    pub fn overlay_selection(&self) -> bool {
+        self.overlay_selection
+    }
+
     /// The backend it paints with, for renderers that share it.
     pub fn backend(&self) -> Rc<RefCell<PaintBackend>> {
         Rc::clone(&self.backend)
@@ -1122,6 +1169,17 @@ impl GpuEmailRenderer {
             return Ok(None);
         }
 
+        // On the live CPU path, keep selection out of the rasterized tiles so
+        // the Slint overlay is the single source of selection highlights.
+        let suspended_selection = if self.overlay_selection {
+            self.selection_anchor.zip(self.selection_focus)
+        } else {
+            None
+        };
+        if suspended_selection.is_some() {
+            email.document.clear_text_selection();
+        }
+
         if self.paint_dirty {
             invalidate_selection_tiles(
                 &email.document,
@@ -1133,6 +1191,7 @@ impl GpuEmailRenderer {
         if needs_layout {
             let start = render_timings_enabled().then(Instant::now);
             let layout = lay_out_email(email, size, self.zoom);
+            self.unit_order = details::inline_roots(&email.document);
             self.layout_count += 1;
             self.metadata_revision += 1;
             self.content_height = layout.content_height;
@@ -1197,7 +1256,13 @@ impl GpuEmailRenderer {
         self.dirty = false;
         self.paint_dirty = false;
         self.painted_marks = PaintedMarks::of(&email.document);
+        if let Some(((a, ai), (f, fi))) = suspended_selection {
+            email.document.set_text_selection(a, ai, f, fi);
+        }
         self.region_dirty = wanted.clone().any(|index| !self.tiles.contains_key(&index));
+        if self.overlay_selection && !needs_layout && rendered == 0 {
+            return Ok(None);
+        }
         Ok(Some(RenderedEmail {
             tiles: self.tiles.values().cloned().collect(),
             width: physical_width,
@@ -1315,6 +1380,7 @@ impl GpuEmailRenderer {
         }
         if needs_layout {
             let layout = lay_out_email(email, size, self.zoom);
+            self.unit_order = details::inline_roots(&email.document);
             self.layout_count += 1;
             self.metadata_revision += 1;
             self.content_height = layout.content_height;
@@ -2178,6 +2244,7 @@ fn create_email_font_ctx_with_han_fallback(system_fonts: bool) -> EmailFontCtx {
 
 /// Render a complete message the way the reader paints it, using only the
 /// bundled fonts so committed screenshots do not depend on the host's fonts.
+/// It shows the pictures the message holds itself, and loads nothing.
 #[cfg(test)]
 pub(crate) fn render_screenshot_email(
     html: &str,
@@ -2187,13 +2254,15 @@ pub(crate) fn render_screenshot_email(
 ) -> Result<RenderedEmail, String> {
     let mut email = prepare_email_html_at_with_font_ctx(
         html,
-        None,
+        Some(Arc::new(layout_block::EmbeddedPictures)),
         (logical_width as f32 * scale_factor).ceil() as u32,
         (INITIAL_HEIGHT as f32 * scale_factor).ceil() as u32,
         scale_factor,
         create_email_font_ctx_with_system_fonts(false),
         appearance,
     )?;
+    // Its pictures came in as it was read.
+    email.document.drain_pending_updates();
     render_prepared_cpu(&mut email, logical_width, INITIAL_HEIGHT, scale_factor)
 }
 
@@ -2348,6 +2417,16 @@ fn html_parser_input(html: &str) -> String {
     format!("<!DOCTYPE html>\n{html}")
 }
 
+/// Whether a web address puts a user name, or a password, before its site,
+/// as https://bank.example@phish.example/ does, which reads as
+/// bank.example and opens phish.example (RFC 3986 §7.6). No valid web
+/// address holds one (the URL Standard's invalid-credentials), so such a
+/// link neither shows as a link nor opens, as an image with one doesn't
+/// load.
+pub(crate) fn hides_its_site(url: &url::Url) -> bool {
+    !url.username().is_empty() || url.password().is_some()
+}
+
 fn browser_url(href: &str) -> Option<String> {
     let href = href.trim();
     if href.starts_with('#') {
@@ -2356,18 +2435,29 @@ fn browser_url(href: &str) -> Option<String> {
     let (scheme, _) = href.split_once(':')?;
     let scheme = scheme.to_ascii_lowercase();
     match scheme.as_str() {
-        "http" | "https" | "mailto" | "tel" => {
-            url::Url::parse(href).ok().map(|url| url.to_string())
-        }
+        "http" | "https" | "mailto" | "tel" => url::Url::parse(href)
+            .ok()
+            .filter(|url| !hides_its_site(url))
+            .map(|url| url.to_string()),
         _ => None,
     }
 }
 
-fn anchor_url_for_node(document: &HtmlDocument, mut node_id: NodeId) -> Option<String> {
+fn anchor_url_for_node(document: &HtmlDocument, node_id: NodeId) -> Option<String> {
+    let anchor = anchor_for_node(document, node_id)?;
+    document
+        .get_node(anchor)?
+        .data
+        .attr(local_name!("href"))
+        .and_then(browser_url)
+}
+
+/// The link a node is in: the nearest `<a>` around it.
+fn anchor_for_node(document: &HtmlDocument, mut node_id: NodeId) -> Option<NodeId> {
     loop {
         let node = document.get_node(node_id)?;
         if node.data.is_element_with_tag_name(&local_name!("a")) {
-            return node.data.attr(local_name!("href")).and_then(browser_url);
+            return Some(node_id);
         }
         node_id = node.parent?;
     }
@@ -2494,12 +2584,13 @@ fn collect_email_links(document: &HtmlDocument, logical_width: f32) -> Vec<Email
         .filter_map(|(id, (x0, y0, x1, y1))| {
             let node = document.get_node(id)?;
             let url = node.data.attr(local_name!("href")).and_then(browser_url)?;
+            let text = subtree_text(document, id);
             let name = node
                 .data
                 .attr(local_name!("aria-label"))
                 .map(str::to_owned)
                 .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| subtree_text(document, id));
+                .unwrap_or_else(|| text.clone());
             Some(EmailLink {
                 x: x0 / logical_width,
                 y: y0 / logical_width,
@@ -2507,6 +2598,7 @@ fn collect_email_links(document: &HtmlDocument, logical_width: f32) -> Vec<Email
                 height: (y1 - y0) / logical_width,
                 name: if name.is_empty() { url.clone() } else { name },
                 url,
+                text,
             })
         })
         .collect()
@@ -2550,7 +2642,10 @@ mod tests {
             prepared.document.resolve(0.0);
             let node_id = prepared.document.query_selector("#x").unwrap().unwrap();
             let node = prepared.document.get_node(node_id).unwrap();
-            format!("{:?}", node.primary_styles().unwrap().get_font().font_family)
+            format!(
+                "{:?}",
+                node.primary_styles().unwrap().get_font().font_family
+            )
         };
         let fallback = family(r#"<p id="x">x</p>"#);
         assert!(fallback.contains("Arial"), "{fallback}");
@@ -2560,7 +2655,10 @@ mod tests {
             r#"<body><header>h</header><p id="x" style="font-family: Georgia">x</p></body>"#,
         ] {
             let family = family(html);
-            assert!(family.contains("Georgia") && !family.contains("Arial"), "{html}: {family}");
+            assert!(
+                family.contains("Georgia") && !family.contains("Arial"),
+                "{html}: {family}"
+            );
         }
     }
 
@@ -2642,6 +2740,21 @@ mod tests {
         assert!(rendered.links[0].width > 0.0);
         assert!(rendered.links[0].height > 0.0);
         assert!(rendered.links[0].x >= 0.0 && rendered.links[0].x < 1.0);
+    }
+
+    #[test]
+    fn links_that_hide_their_site_behind_a_user_name_are_not_links() {
+        let rendered = prepare_email_html(
+            r#"<!doctype html><html><body><p>
+            <a href="https://bank.example@phish.example/">https://bank.example</a>
+            <a href="https://user:secret@phish.example/login">Sign in</a>
+            <a href="https://bank.example/">Your bank</a>
+            </p></body></html>"#,
+        )
+        .expect("links should parse");
+
+        assert_eq!(rendered.links.len(), 1);
+        assert_eq!(rendered.links[0].url, "https://bank.example/");
     }
 
     #[test]

@@ -1,0 +1,871 @@
+//! Exchange Server accounts over Exchange Web Services (EWS), for the
+//! servers companies run themselves (#809). Microsoft 365 accounts use IMAP
+//! and Microsoft Graph instead.
+//!
+//! This part connects and signs in: SOAP requests over HTTPS on HTTP/1.1
+//! connections, which NTLM signs in one at a time ([MS-NTHT]), with Basic
+//! when the server offers nothing else, or with an OAuth token from the
+//! organization's sign-in page ([`oauth`]). [`autodiscover`] finds the
+//! address of a mailbox's web services, and [`mail`] reads the mailbox.
+//!
+//! [MS-NTHT]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-ntht/
+
+#[cfg(test)]
+mod account_tests;
+mod auth;
+pub mod autodiscover;
+pub(crate) mod changes;
+mod channel_bindings;
+mod connection;
+pub(crate) mod mail;
+mod ntlm;
+pub mod oauth;
+#[cfg(test)]
+mod oauth_tests;
+mod soap;
+#[cfg(test)]
+mod test_adfs;
+#[cfg(test)]
+pub(crate) mod test_mailbox;
+#[cfg(test)]
+pub(crate) mod test_server;
+#[cfg(test)]
+mod tests;
+mod xml;
+
+pub(crate) use soap::Problem;
+
+use crate::error::{CoreError, LimitKind, Result};
+use crate::net;
+use crate::net::proxy::Owner;
+use auth::Scheme;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use connection::{Connection, Sent};
+use http_body_util::Full;
+use hyper::body::{Bytes, Incoming};
+use hyper::header::{self, HeaderValue};
+use hyper::{HeaderMap, Method, Request, Response, StatusCode, Uri};
+use std::fmt;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+use tokio_rustls::TlsConnector;
+
+/// How long a signed-in connection waits for the next request: well short
+/// of the two minutes after which IIS closes an idle connection, so a
+/// request rarely meets one that's closing.
+const MAX_IDLE: Duration = Duration::from_secs(30);
+
+/// How many idle connections a client keeps.
+const MAX_IDLE_CONNECTIONS: usize = 2;
+
+/// How many connections one request may open. A server that closed a kept
+/// connection gets a new one, and one that closes every connection after an
+/// answer, which leaves NTLM no way to finish, gets an error rather than
+/// sign-ins without end.
+const MAX_NEW_CONNECTIONS: usize = 3;
+
+/// The most of a 401 answer's body that is read, which has to be read to
+/// the end for the connection to carry the next sign-in message.
+const CHALLENGE_BODY_LIMIT: usize = 64 * 1024;
+
+/// The most a sign-in check's answer may take. It holds one folder id.
+const SIGN_IN_ANSWER_LIMIT: usize = 64 * 1024;
+
+/// Saves, to stable storage, that a request that mustn't run twice, such
+/// as a send, may reach the server from here on (see [`Client::call_once`]).
+pub(crate) type BeforeSend<'a> = &'a (dyn Fn() -> crate::smtp::BeforeEnd + Send + Sync);
+
+/// Where an Exchange account's web services are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Endpoint {
+    /// The address of Exchange Web Services, such as
+    /// `https://mail.example.com/EWS/Exchange.asmx`.
+    pub url: String,
+    /// Certificates the user imported for this account, as PEM.
+    pub trusted_certificate_pem: String,
+    /// Whose proxy settings the connections follow.
+    pub owner: Owner,
+}
+
+/// The address of Exchange Web Services as the user typed it, completed: a
+/// server's name alone gets `https://` and the path Exchange serves them at,
+/// `/EWS/Exchange.asmx`.
+pub fn web_services_url(typed: &str) -> Result<String> {
+    let typed = typed.trim();
+    if typed.is_empty() {
+        return Err(CoreError::Auth(
+            "the address of Exchange Web Services is required".into(),
+        ));
+    }
+    let invalid = || CoreError::Exchange(format!("{typed} isn't a server address"));
+    let mut url = if typed.contains("://") {
+        url::Url::parse(typed)
+    } else {
+        url::Url::parse(&format!("https://{typed}"))
+    }
+    .map_err(|_| invalid())?;
+    if url.path() == "/" && url.query().is_none() {
+        url.set_path("/EWS/Exchange.asmx");
+    }
+    Endpoint::check_url(url.as_str())?;
+    Ok(url.into())
+}
+
+impl Endpoint {
+    /// Whether Exchange Web Services can be at `url`: an https:// address of
+    /// a server.
+    pub fn check_url(url: &str) -> Result<()> {
+        Server::new(&Endpoint {
+            url: url.to_owned(),
+            trusted_certificate_pem: String::new(),
+            owner: Owner::App,
+        })
+        .map(drop)
+    }
+}
+
+/// The user name and password of an Exchange account. The user name is a
+/// user principal name such as `ana@example.com`, or `DOMAIN\ana`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Credentials {
+    pub user: String,
+    pub password: String,
+}
+
+impl fmt::Debug for Credentials {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Credentials")
+            .field("user", &self.user)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Hands out the OAuth access tokens a client signs in with.
+#[async_trait::async_trait]
+pub trait Tokens: Send + Sync {
+    /// A token to sign in with. `rejected` is one the server just turned
+    /// down, which mustn't come back.
+    async fn access_token(&self, rejected: Option<&str>) -> Result<String>;
+}
+
+/// How a client signs in.
+enum SignIn {
+    /// With a user name and password, over NTLM or Basic as the server
+    /// asks.
+    Password(Credentials),
+    /// With an OAuth access token, as a Bearer token (RFC 6750 2.1).
+    Token(Arc<dyn Tokens>),
+}
+
+/// Where requests go, from an endpoint.
+struct Server {
+    url: url::Url,
+    /// The server's name or address, for TLS and the proxy.
+    host: String,
+    /// The host with the port unless it's 443, for the Host header and
+    /// messages.
+    authority: String,
+    /// The path and query that requests ask for.
+    target: Uri,
+    /// The service principal name NTLM sign-ins name: `HTTP/` and the host
+    /// name, without the port, the form IIS checks with Extended Protection.
+    spn: String,
+    owner: Owner,
+}
+
+impl Server {
+    fn new(endpoint: &Endpoint) -> Result<Self> {
+        let invalid = || CoreError::Exchange(format!("{} isn't a server address", endpoint.url));
+        let url = url::Url::parse(endpoint.url.trim()).map_err(|_| invalid())?;
+        if url.scheme() != "https" {
+            return Err(CoreError::Exchange(
+                "Exchange Web Services need an https:// address, so the password never goes out unprotected"
+                    .into(),
+            ));
+        }
+        // It would be kept, and sent to other devices, with the address.
+        if !url.username().is_empty() || url.password().is_some() {
+            return Err(CoreError::Exchange(
+                "the address of Exchange Web Services can't hold a user name or password".into(),
+            ));
+        }
+        let host = match url.host() {
+            // A DNS name takes at most 255 octets (RFC 1035 2.3.4), which
+            // is 253 characters written out.
+            Some(url::Host::Domain(name)) if name.len() <= 253 => name.to_owned(),
+            Some(url::Host::Ipv4(address)) => address.to_string(),
+            Some(url::Host::Ipv6(address)) => address.to_string(),
+            _ => return Err(invalid()),
+        };
+        let mut authority = url.host_str().unwrap_or_default().to_owned();
+        if let Some(port) = url.port() {
+            authority.push_str(&format!(":{port}"));
+        }
+        let target = url[url::Position::BeforePath..url::Position::AfterQuery]
+            .parse()
+            .map_err(|_| invalid())?;
+        Ok(Self {
+            spn: format!("HTTP/{host}"),
+            url,
+            host,
+            authority,
+            target,
+            owner: endpoint.owner,
+        })
+    }
+}
+
+/// What a client's requests go to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Service {
+    /// Exchange Web Services, which ask every request without credentials
+    /// to sign in.
+    Ews,
+    /// Autodiscover, whose address may also send the request on, or have no
+    /// service at all.
+    Autodiscover,
+}
+
+/// A client of one Exchange account's web services. Between requests it
+/// keeps up to two signed-in connections.
+pub struct Client {
+    server: Server,
+    service: Service,
+    /// How it signs in.
+    access: SignIn,
+    connector: TlsConnector,
+    /// Connections waiting for a request, with when they began to wait.
+    idle: Mutex<Vec<(Connection, Instant)>>,
+    /// How the server asks to sign in, once a request found out.
+    scheme: Mutex<Option<Scheme>>,
+}
+
+/// An answer, read in full when it succeeded or carries a SOAP fault.
+struct Answer {
+    status: StatusCode,
+    headers: HeaderMap,
+    body: Vec<u8>,
+    /// Whether the body was read to its end, which readies the connection
+    /// for the next request.
+    read: bool,
+}
+
+impl Answer {
+    /// An answer told by its status and headers, whose body, often a whole
+    /// web page, stays unread, so its connection closes.
+    fn unread(response: Response<Incoming>) -> Self {
+        let (head, _) = response.into_parts();
+        Self {
+            status: head.status,
+            headers: head.headers,
+            body: Vec::new(),
+            read: false,
+        }
+    }
+}
+
+/// What became of a request on one connection.
+enum Outcome {
+    Answered(Answer),
+    /// The connection had closed before a request went out.
+    Closed,
+}
+
+impl Client {
+    pub fn new(endpoint: &Endpoint, credentials: Credentials) -> Result<Self> {
+        Self::of(Service::Ews, endpoint, SignIn::Password(credentials))
+    }
+
+    /// A client that signs in with the OAuth access tokens `tokens` hands
+    /// out.
+    pub fn with_tokens(endpoint: &Endpoint, tokens: Arc<dyn Tokens>) -> Result<Self> {
+        Self::of(Service::Ews, endpoint, SignIn::Token(tokens))
+    }
+
+    /// A client of the Autodiscover service at `endpoint`.
+    fn autodiscover(endpoint: &Endpoint, credentials: Credentials) -> Result<Self> {
+        Self::of(
+            Service::Autodiscover,
+            endpoint,
+            SignIn::Password(credentials),
+        )
+    }
+
+    fn of(service: Service, endpoint: &Endpoint, sign_in: SignIn) -> Result<Self> {
+        Ok(Self {
+            server: Server::new(endpoint)?,
+            service,
+            connector: net::tls::http1_connector(&endpoint.trusted_certificate_pem)?,
+            access: sign_in,
+            idle: Mutex::new(Vec::new()),
+            scheme: Mutex::new(None),
+        })
+    }
+
+    /// Run an EWS operation, given as the element of the SOAP body, such
+    /// as `<m:GetFolder>…</m:GetFolder>`, and return the answer's envelope
+    /// of at most `max_bytes`.
+    pub async fn call(&self, operation: &str, max_bytes: usize) -> Result<String> {
+        let envelope = Bytes::from(soap::envelope(operation));
+        let answer = self.post(&envelope, max_bytes, None).await?;
+        self.checked(answer)
+    }
+
+    /// Run an operation that mustn't run twice, such as a send. `before`
+    /// saves that the request may reach the server from here on, and runs
+    /// each time before any of the request goes out, which waits for it.
+    /// A failure once the request may have reached the server is
+    /// [`CoreError::SendUncertain`], as nothing here can tell whether the
+    /// server ran it.
+    pub(crate) async fn call_once(
+        &self,
+        operation: &str,
+        max_bytes: usize,
+        before: BeforeSend<'_>,
+    ) -> Result<String> {
+        let envelope = Bytes::from(soap::envelope(operation));
+        let answer = self.post(&envelope, max_bytes, Some(before)).await?;
+        // EWS answers a request it turned down with a SOAP fault, or with
+        // a status of its own before reading it. Any other failure, as from
+        // a proxy that gave up waiting for the server, may come after the
+        // server ran it.
+        let status = answer.status;
+        let fault = status == StatusCode::INTERNAL_SERVER_ERROR
+            && std::str::from_utf8(&answer.body)
+                .ok()
+                .and_then(soap::fault)
+                .is_some();
+        if status.is_server_error() && !fault {
+            return Err(self.uncertain(&format!("it answered {status}")));
+        }
+        self.checked(answer)
+    }
+
+    /// Check that the server takes the user name and password and has a
+    /// mailbox for them, by asking for the inbox.
+    pub async fn check_sign_in(&self) -> Result<()> {
+        let answer = self.call(soap::GET_INBOX, SIGN_IN_ANSWER_LIMIT).await?;
+        match soap::first_response(&answer) {
+            Some(Ok(())) => Ok(()),
+            Some(Err(problem)) => Err(problem.into_error(&self.server.authority)),
+            None => Err(self.not_exchange()),
+        }
+    }
+
+    /// Check that the sign-in opens the mailbox of `address`, by asking for
+    /// its inbox by that address. A sign-in from the organization's sign-in
+    /// page names no address, and one of someone else's can't open it.
+    pub async fn check_mailbox(&self, address: &str) -> Result<()> {
+        let answer = self
+            .call(&soap::get_inbox_of(address), SIGN_IN_ANSWER_LIMIT)
+            .await?;
+        match soap::first_response(&answer) {
+            Some(Ok(())) => Ok(()),
+            Some(Err(problem)) => Err(match problem.into_error(&self.server.authority) {
+                CoreError::Exchange(detail) => CoreError::Auth(format!(
+                    "this sign-in can't open the mailbox of {address}, so sign in as its owner ({detail})"
+                )),
+                error => error,
+            }),
+            None => Err(self.not_exchange()),
+        }
+    }
+
+    /// The ways of signing in the server offers to a request that asks for
+    /// OAuth with an empty Bearer header, as [MS-XOAUTH] has clients find
+    /// the page users sign in at.
+    ///
+    /// [MS-XOAUTH]: https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-xoauth/
+    async fn oauth_challenges(&self) -> Result<Vec<auth::Challenge>> {
+        let mut connection = match self.take_idle() {
+            Some(connection) => connection,
+            None => Connection::open(&self.server, &self.connector).await?,
+        };
+        let Sent::Answered(response) = connection.send(self.request(None, Some("Bearer"))).await?
+        else {
+            return Err(CoreError::Network(format!(
+                "{} closed the connection before answering",
+                self.server.authority
+            )));
+        };
+        let offered = self.challenges(response).await?;
+        self.keep(connection);
+        Ok(offered)
+    }
+
+    /// POST `envelope` and read the answer, signing in as the server asks.
+    /// `once` is set for a request that mustn't run twice (see
+    /// [`Client::call_once`]).
+    async fn post(
+        &self,
+        envelope: &Bytes,
+        max_bytes: usize,
+        once: Option<BeforeSend<'_>>,
+    ) -> Result<Answer> {
+        let mut opened = 0;
+        let mut connection = match self.take_idle() {
+            Some(connection) => connection,
+            None => {
+                opened += 1;
+                Connection::open(&self.server, &self.connector).await?
+            }
+        };
+        loop {
+            match self
+                .exchange(&mut connection, envelope, max_bytes, once)
+                .await?
+            {
+                Outcome::Answered(answer) => {
+                    if answer.read {
+                        self.keep(connection);
+                    }
+                    return Ok(answer);
+                }
+                Outcome::Closed if opened < MAX_NEW_CONNECTIONS => {
+                    opened += 1;
+                    connection = Connection::open(&self.server, &self.connector).await?;
+                }
+                Outcome::Closed => {
+                    return Err(CoreError::Network(format!(
+                        "{} closed the connection before answering",
+                        self.server.authority
+                    )));
+                }
+            }
+        }
+    }
+
+    /// Send the request on `connection`, signing in first as the server
+    /// asks.
+    async fn exchange(
+        &self,
+        connection: &mut Connection,
+        envelope: &Bytes,
+        max_bytes: usize,
+        once: Option<BeforeSend<'_>>,
+    ) -> Result<Outcome> {
+        let credentials = match &self.access {
+            SignIn::Password(credentials) => credentials,
+            SignIn::Token(tokens) => {
+                return self
+                    .with_token(connection, tokens.as_ref(), envelope, max_bytes, once)
+                    .await;
+            }
+        };
+        loop {
+            let scheme = *lock(&self.scheme);
+            let Some(scheme) = scheme else {
+                // The first request asks how to sign in, without credentials
+                // and without the body.
+                let Sent::Answered(response) = connection.send(self.request(None, None)).await?
+                else {
+                    return Ok(Outcome::Closed);
+                };
+                if self.service == Service::Autodiscover
+                    && response.status() != StatusCode::UNAUTHORIZED
+                {
+                    // A redirect, or no Autodiscover service there.
+                    return Ok(Outcome::Answered(Answer::unread(response)));
+                }
+                let offered = self.challenges(response).await?;
+                let scheme = auth::choose(&offered).ok_or_else(|| self.unsupported(&offered))?;
+                *lock(&self.scheme) = Some(scheme);
+                continue;
+            };
+            return match scheme {
+                Scheme::Basic => {
+                    let basic = format!(
+                        "Basic {}",
+                        BASE64.encode(format!("{}:{}", credentials.user, credentials.password))
+                    );
+                    let request = self.request(Some(envelope), Some(&basic));
+                    let Sent::Answered(response) =
+                        self.send_body(connection, request, once).await?
+                    else {
+                        return Ok(Outcome::Closed);
+                    };
+                    self.answer_once(response, max_bytes, once)
+                        .await
+                        .map(Outcome::Answered)
+                }
+                Scheme::Ntlm | Scheme::Negotiate if connection.signed_in => {
+                    let request = self.request(Some(envelope), None);
+                    let Sent::Answered(response) =
+                        self.send_body(connection, request, once).await?
+                    else {
+                        return Ok(Outcome::Closed);
+                    };
+                    if response.status() == StatusCode::UNAUTHORIZED {
+                        // The server wants the connection signed in again,
+                        // as IIS does when it signs in each request. A 401
+                        // means it didn't run the request.
+                        read_challenge_body(response).await?;
+                        connection.signed_in = false;
+                        continue;
+                    }
+                    self.answer_once(response, max_bytes, once)
+                        .await
+                        .map(Outcome::Answered)
+                }
+                Scheme::Ntlm | Scheme::Negotiate => {
+                    self.sign_in(connection, scheme, credentials, envelope, max_bytes, once)
+                        .await
+                }
+            };
+        }
+    }
+
+    /// Send the request on `connection` with an access token. A token the
+    /// server turns down, which it may before the token's time is up, is
+    /// renewed once: a 401 means the server didn't run the request.
+    async fn with_token(
+        &self,
+        connection: &mut Connection,
+        tokens: &dyn Tokens,
+        envelope: &Bytes,
+        max_bytes: usize,
+        once: Option<BeforeSend<'_>>,
+    ) -> Result<Outcome> {
+        let mut rejected = None;
+        loop {
+            let token = tokens.access_token(rejected.as_deref()).await?;
+            // It goes in a header as it is (RFC 6750 2.1).
+            if !auth::is_token68(&token) {
+                return Err(CoreError::Auth(
+                    "the sign-in page's server sent a token that can't be used".into(),
+                ));
+            }
+            let request = self.request(Some(envelope), Some(&format!("Bearer {token}")));
+            let Sent::Answered(response) = self.send_body(connection, request, once).await? else {
+                return Ok(Outcome::Closed);
+            };
+            if response.status() == StatusCode::UNAUTHORIZED && rejected.is_none() {
+                read_challenge_body(response).await?;
+                rejected = Some(token);
+                continue;
+            }
+            return self
+                .answer_once(response, max_bytes, once)
+                .await
+                .map(Outcome::Answered);
+        }
+    }
+
+    /// Sign `connection` in with NTLM and send the request with the last
+    /// sign-in message, as in the example of MS-NTHT 4.1.
+    async fn sign_in(
+        &self,
+        connection: &mut Connection,
+        scheme: Scheme,
+        credentials: &Credentials,
+        envelope: &Bytes,
+        max_bytes: usize,
+        once: Option<BeforeSend<'_>>,
+    ) -> Result<Outcome> {
+        let negotiate = ntlm::negotiate();
+        let offer = format!("{} {}", scheme.name(), BASE64.encode(&negotiate));
+        let Sent::Answered(response) = connection.send(self.request(None, Some(&offer))).await?
+        else {
+            return Ok(Outcome::Closed);
+        };
+        let offered = self.challenges(response).await?;
+        let token = auth::token(&offered, scheme).ok_or_else(|| {
+            CoreError::Exchange(format!(
+                "{} turned down NTLM sign-in. Its administrator may have turned NTLM off",
+                self.server.authority
+            ))
+        })?;
+        let challenge = BASE64
+            .decode(token)
+            .map_err(|_| ntlm::NtlmError("it isn't base64"))
+            .and_then(|message| ntlm::Challenge::parse(&message))
+            .map_err(|error| {
+                CoreError::Exchange(format!(
+                    "{} sent an NTLM challenge Flectar Mail can't answer: {}",
+                    self.server.authority, error.0
+                ))
+            })?;
+        let identity = ntlm::Identity::new(&credentials.user, &credentials.password);
+        let binding = ntlm::Binding {
+            target_name: &self.server.spn,
+            channel_bindings: connection.channel_bindings.as_deref(),
+        };
+        let message = ntlm::authenticate(&negotiate, &challenge, &identity, &binding)
+            .map_err(|error| CoreError::Exchange(format!("NTLM sign-in failed: {}", error.0)))?;
+        let authenticate = format!("{} {}", scheme.name(), BASE64.encode(message));
+        let request = self.request(Some(envelope), Some(&authenticate));
+        let Sent::Answered(response) = self.send_body(connection, request, once).await? else {
+            return Ok(Outcome::Closed);
+        };
+        let answer = self.answer_once(response, max_bytes, once).await?;
+        connection.signed_in = true;
+        Ok(Outcome::Answered(answer))
+    }
+
+    /// Send a request with its body on `connection`. For a request that
+    /// mustn't run twice, `once` notes first that it may reach the server,
+    /// and a failure once some of it may have is uncertain. One that never
+    /// went out can go on another connection.
+    async fn send_body(
+        &self,
+        connection: &mut Connection,
+        request: Request<connection::Body>,
+        once: Option<BeforeSend<'_>>,
+    ) -> Result<Sent> {
+        if let Some(before) = once {
+            before().await?;
+        }
+        match connection.send(request).await {
+            Err(error) if once.is_some() => Err(self.uncertain(&error.to_string())),
+            sent => sent,
+        }
+    }
+
+    /// [`Client::answer`] for a request with its body: reading the answer
+    /// of a request that mustn't run twice fails uncertain, as the server
+    /// got the request. A rejected sign-in means it didn't run it.
+    async fn answer_once(
+        &self,
+        response: Response<Incoming>,
+        max_bytes: usize,
+        once: Option<BeforeSend<'_>>,
+    ) -> Result<Answer> {
+        match self.answer(response, max_bytes).await {
+            Err(error @ CoreError::Auth(_)) => Err(error),
+            Err(error) if once.is_some() => Err(self.uncertain(&error.to_string())),
+            answer => answer,
+        }
+    }
+
+    /// The error of a request that mustn't run twice and may have reached
+    /// the server, which is never sent again by itself.
+    fn uncertain(&self, why: &str) -> CoreError {
+        CoreError::SendUncertain(format!(
+            "{} may have taken the request, but its answer didn't come ({why})",
+            self.server.authority
+        ))
+    }
+
+    /// The ways of signing in that a 401 answer offers. Any other answer to
+    /// a request without credentials means the address isn't one of
+    /// Exchange Web Services, which always asks to sign in.
+    async fn challenges(&self, response: Response<Incoming>) -> Result<Vec<auth::Challenge>> {
+        if response.status() != StatusCode::UNAUTHORIZED {
+            let answer = self.answer(response, CHALLENGE_BODY_LIMIT).await?;
+            return Err(match self.checked(answer) {
+                Ok(_) => self.not_exchange(),
+                Err(error) => error,
+            });
+        }
+        let offered = auth::challenges(response.headers());
+        read_challenge_body(response).await?;
+        Ok(offered)
+    }
+
+    /// Read an answer whose request carried credentials. A 401 means the
+    /// server turned them down: the next request asks again how to sign
+    /// in, in case the server changed, and nothing here tries again, so a
+    /// wrong password counts against the account's lockout limit once.
+    async fn answer(&self, response: Response<Incoming>, max_bytes: usize) -> Result<Answer> {
+        let (head, body) = response.into_parts();
+        if head.status == StatusCode::UNAUTHORIZED {
+            *lock(&self.scheme) = None;
+            return Err(CoreError::Auth(match &self.access {
+                SignIn::Password(credentials) => format!(
+                    "{} rejected the user name and password for {}",
+                    self.server.authority, credentials.user
+                ),
+                SignIn::Token(_) => format!("{} turned down the sign-in", self.server.authority),
+            }));
+        }
+        let mut answer = Answer {
+            status: head.status,
+            headers: head.headers,
+            body: Vec::new(),
+            read: false,
+        };
+        // Other answers are told by their status and headers, so their
+        // bodies, often whole web pages, stay unread and the connection
+        // closes.
+        if answer.status.is_success() || answer.status == StatusCode::INTERNAL_SERVER_ERROR {
+            answer.body = connection::read_body(body, max_bytes, "Exchange answer").await?;
+            answer.read = true;
+        }
+        Ok(answer)
+    }
+
+    /// Ask the server how it takes requests, with a request without
+    /// credentials or a body, before trusting it with the password. A 401
+    /// leaves its way of signing in and its connection to the next
+    /// request.
+    async fn probe(&self) -> Result<Answer> {
+        let mut connection = match self.take_idle() {
+            Some(connection) => connection,
+            None => Connection::open(&self.server, &self.connector).await?,
+        };
+        let Sent::Answered(response) = connection.send(self.request(None, None)).await? else {
+            return Err(CoreError::Network(format!(
+                "{} closed the connection before answering",
+                self.server.authority
+            )));
+        };
+        if response.status() != StatusCode::UNAUTHORIZED {
+            return Ok(Answer::unread(response));
+        }
+        let headers = response.headers().clone();
+        read_challenge_body(response).await?;
+        *lock(&self.scheme) = auth::choose(&auth::challenges(&headers));
+        self.keep(connection);
+        Ok(Answer {
+            status: StatusCode::UNAUTHORIZED,
+            headers,
+            body: Vec::new(),
+            read: true,
+        })
+    }
+
+    /// The envelope of a successful answer, or what went wrong.
+    fn checked(&self, answer: Answer) -> Result<String> {
+        let authority = &self.server.authority;
+        let status = answer.status;
+        if status.is_success() {
+            return String::from_utf8(answer.body).map_err(|_| self.not_exchange());
+        }
+        if status == StatusCode::INTERNAL_SERVER_ERROR {
+            // EWS answers a failed request with a SOAP fault and status 500.
+            if let Some(problem) = std::str::from_utf8(&answer.body).ok().and_then(soap::fault) {
+                return Err(problem.into_error(authority));
+            }
+        }
+        let retry_after = net::retry_after::of(&answer.headers);
+        Err(match status {
+            StatusCode::TOO_MANY_REQUESTS => CoreError::RateLimited {
+                service: authority.clone(),
+                kind: LimitKind::Requests,
+                retry_after,
+                detail: status.to_string(),
+            },
+            StatusCode::SERVICE_UNAVAILABLE if retry_after.is_some() => CoreError::RateLimited {
+                service: authority.clone(),
+                kind: LimitKind::Requests,
+                retry_after,
+                detail: status.to_string(),
+            },
+            StatusCode::BAD_GATEWAY
+            | StatusCode::SERVICE_UNAVAILABLE
+            | StatusCode::GATEWAY_TIMEOUT => {
+                CoreError::Network(format!("{authority} is unavailable for now ({status})"))
+            }
+            StatusCode::NOT_FOUND => CoreError::Exchange(format!(
+                "{authority} has no Exchange Web Services at {} ({status})",
+                self.server.target
+            )),
+            StatusCode::FORBIDDEN => CoreError::Exchange(format!(
+                "{authority} refused access to Exchange Web Services ({status}). Its administrator may have turned them off for this mailbox or for apps like this one"
+            )),
+            status if status.is_redirection() => {
+                let location = answer
+                    .headers
+                    .get(header::LOCATION)
+                    .and_then(|location| location.to_str().ok())
+                    .unwrap_or("another address");
+                CoreError::Exchange(format!(
+                    "{authority} sent the request on to {location} ({status}), which Flectar Mail doesn't follow. Check the server address"
+                ))
+            }
+            status => CoreError::Exchange(format!("{authority} answered {status}")),
+        })
+    }
+
+    /// A POST to the endpoint, with `body` or none.
+    fn request(
+        &self,
+        body: Option<&Bytes>,
+        authorization: Option<&str>,
+    ) -> Request<connection::Body> {
+        let body = body.cloned().unwrap_or_default();
+        let length = body.len();
+        let mut request = Request::new(Full::new(body));
+        *request.method_mut() = Method::POST;
+        *request.uri_mut() = self.server.target.clone();
+        let headers = request.headers_mut();
+        headers.insert(
+            header::HOST,
+            HeaderValue::from_str(&self.server.authority).expect("a URL's host is a valid header"),
+        );
+        headers.insert(
+            header::USER_AGENT,
+            HeaderValue::from_static(net::proxy::USER_AGENT),
+        );
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/xml; charset=utf-8"),
+        );
+        headers.insert(header::ACCEPT, HeaderValue::from_static("text/xml"));
+        // A POST states its length even when it's empty (RFC 9110 8.6),
+        // which hyper leaves out for an empty body.
+        headers.insert(header::CONTENT_LENGTH, HeaderValue::from(length));
+        if let Some(authorization) = authorization {
+            let mut value = HeaderValue::from_str(authorization)
+                .expect("a scheme and base64 make a valid header");
+            value.set_sensitive(true);
+            headers.insert(header::AUTHORIZATION, value);
+        }
+        request
+    }
+
+    fn take_idle(&self) -> Option<Connection> {
+        let mut idle = lock(&self.idle);
+        while let Some((connection, since)) = idle.pop() {
+            if since.elapsed() < MAX_IDLE && connection.is_open() {
+                return Some(connection);
+            }
+        }
+        None
+    }
+
+    fn keep(&self, connection: Connection) {
+        let mut idle = lock(&self.idle);
+        if connection.is_open() && idle.len() < MAX_IDLE_CONNECTIONS {
+            idle.push((connection, Instant::now()));
+        }
+    }
+
+    fn unsupported(&self, offered: &[auth::Challenge]) -> CoreError {
+        let authority = &self.server.authority;
+        if offered.is_empty() {
+            return CoreError::Exchange(format!(
+                "{authority} refused the request without saying how to sign in"
+            ));
+        }
+        CoreError::Exchange(format!(
+            "{authority} asks for a way of signing in Flectar Mail doesn't support ({})",
+            auth::names(offered)
+        ))
+    }
+
+    fn not_exchange(&self) -> CoreError {
+        CoreError::Exchange(format!(
+            "{} didn't answer as Exchange Web Services do. Check the server address",
+            self.server.authority
+        ))
+    }
+}
+
+/// Read the body of a 401 answer to its end, so the connection can carry
+/// the next sign-in message.
+async fn read_challenge_body(response: Response<Incoming>) -> Result<()> {
+    connection::read_body(
+        response.into_body(),
+        CHALLENGE_BODY_LIMIT,
+        "Exchange sign-in answer",
+    )
+    .await
+    .map(drop)
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}

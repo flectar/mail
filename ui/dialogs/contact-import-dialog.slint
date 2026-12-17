@@ -4,6 +4,8 @@ import { Button } from "../components/button.slint";
 import { SettingsSelect } from "../components/settings-components.slint";
 import { TypeScale } from "../typography.slint";
 import { ContactImport } from "../contact-import.slint";
+import { DialogBack } from "../dialog-back.slint";
+import { Icons } from "../look.slint";
 
 // Tells what a vCard file holds before its contacts are saved, and what to
 // do with those already saved (src/contact_import.rs).
@@ -26,6 +28,9 @@ export component ContactImportDialog inherits Rectangle {
             ContactImport.close();
         }
     }
+    // Android's back and a mouse's back button close it as Escape does.
+    private property <int> back-presses: DialogBack.presses;
+    changed back-presses => { root.cancel(); }
 
     changed visible => {
         if self.visible {
@@ -80,7 +85,7 @@ export component ContactImportDialog inherits Rectangle {
                             y: 11px;
                             width: 20px;
                             height: 20px;
-                            source: @image-url("../icons/lucide/outline/contacts.svg");
+                            source: Icons.contacts;
                             colorize: AppTheme.accent;
                             image-fit: contain;
                             accessible-role: none;

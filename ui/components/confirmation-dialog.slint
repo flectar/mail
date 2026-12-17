@@ -2,9 +2,14 @@ import { HorizontalBox, VerticalBox } from "std-widgets.slint";
 import { Button } from "button.slint";
 import { TypeScale } from "../typography.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { DialogBack } from "../dialog-back.slint";
 
 // Reusable destructive confirmation overlay. The scrim intentionally does
 // not dismiss the dialog: data deletion must end in an explicit choice.
+//
+// Each use sets `z`, 1000 unless its place asks for more. Slint orders an
+// element among its siblings by the `z` written where it is used, and reads
+// one written on a component's root only where it copies the component in.
 export component ConfirmationDialog inherits Rectangle {
     in-out property <bool> open: false;
     in property <string> title;
@@ -33,6 +38,8 @@ export component ConfirmationDialog inherits Rectangle {
     // rather than one. Its button sits between the other two, and
     // `alternative-confirmed` reports it.
     in property <string> alternative-label;
+    // Stacks the buttons at any width, for labels as long as a site's name.
+    in property <bool> stacked-buttons;
     callback confirmed;
     callback cancelled;
     callback action();
@@ -42,19 +49,17 @@ export component ConfirmationDialog inherits Rectangle {
     private property <int> chosen: 0;
     private property <bool> has-alternative: root.alternative-label != "";
     // Narrow panels stack their buttons, three sooner than two.
-    private property <bool> stacked: panel.width < (root.has-alternative ? 420px : 360px);
-
-    visible: root.open;
-    background: AppTheme.scrim;
-    z: 1000;
-    // Slint has no dialog accessibility role; groupbox is the closest
-    // semantic container, while the focused scope owns keyboard interaction.
-    accessible-role: groupbox;
-    accessible-label: root.title;
+    private property <bool> stacked: root.stacked-buttons || panel.width < (root.has-alternative ? 420px : 360px);
 
     function cancel() {
         root.open = false;
         root.cancelled();
+    }
+    // Android's back and a mouse's back button close an open dialog as
+    // Escape does.
+    private property <int> back-presses: DialogBack.presses;
+    changed back-presses => {
+        if root.open { root.cancel(); }
     }
 
     function confirm() {
@@ -90,78 +95,90 @@ export component ConfirmationDialog inherits Rectangle {
         }
     }
 
-    // Consume pointer input over the entire scrim without closing.
-    TouchArea { enabled: root.open; }
+    // The scrim and the panel. The root binds nothing that makes Slint
+    // compile the dialog again for each place that uses it, such as
+    // `visible`, so every dialog shares one compiled copy.
+    Rectangle {
+        visible: root.open;
+        background: AppTheme.scrim;
+        // Slint has no dialog accessibility role; groupbox is the closest
+        // semantic container, while the focused scope owns keyboard interaction.
+        accessible-role: groupbox;
+        accessible-label: root.title;
 
-    panel := Rectangle {
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        width: min(460px, parent.width - 32px);
-        height: max(244px, dialog-content.preferred-height);
-        border-radius: LayoutMetrics.corner-base * 1.2;
-        border-width: 1px;
-        border-color: root.dialog-border-color;
-        background: root.surface;
-        drop-shadow-blur: 24px;
-        drop-shadow-offset-y: 8px;
-        drop-shadow-color: #00000055;
+        // Consume pointer input over the entire scrim without closing.
+        TouchArea { enabled: root.open; }
 
-        dialog-focus := FocusScope {
-            key-pressed(event) => {
-                if event.text == Key.Escape {
-                    root.cancel();
-                    return accept;
-                }
-                if event.text == Key.Tab || event.text == Key.Backtab {
-                    root.step(event.text == Key.Backtab || event.modifiers.shift);
-                    return accept;
-                }
-                if event.text == Key.Return || event.text == Key.Space {
-                    if root.chosen == 2 {
-                        root.confirm();
-                    } else if root.chosen == 1 {
-                        root.confirm-alternative();
-                    } else {
+        panel := Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: min(460px, parent.width - 32px);
+            height: max(244px, dialog-content.preferred-height);
+            border-radius: LayoutMetrics.corner-base * 1.2;
+            border-width: 1px;
+            border-color: root.dialog-border-color;
+            background: root.surface;
+            drop-shadow-blur: 24px;
+            drop-shadow-offset-y: 8px;
+            drop-shadow-color: #00000055;
+
+            dialog-focus := FocusScope {
+                key-pressed(event) => {
+                    if event.text == Key.Escape {
                         root.cancel();
+                        return accept;
                     }
-                    return accept;
+                    if event.text == Key.Tab || event.text == Key.Backtab {
+                        root.step(event.text == Key.Backtab || event.modifiers.shift);
+                        return accept;
+                    }
+                    if event.text == Key.Return || event.text == Key.Space {
+                        if root.chosen == 2 {
+                            root.confirm();
+                        } else if root.chosen == 1 {
+                            root.confirm-alternative();
+                        } else {
+                            root.cancel();
+                        }
+                        return accept;
+                    }
+                    reject
                 }
-                reject
-            }
 
-            dialog-content := VerticalBox {
-                padding-top: 22px;
-                padding-right: 22px;
-                padding-bottom: 20px;
-                padding-left: 22px;
-                spacing: 12px;
-
-                HorizontalBox {
-                    height: max(panel.width < 360px ? 56px : 42px, dialog-title.preferred-height + 16px);
+                dialog-content := VerticalBox {
+                    padding-top: 22px;
+                    padding-right: 22px;
+                    padding-bottom: 20px;
+                    padding-left: 22px;
                     spacing: 12px;
-                    Rectangle {
-                        width: 42px;
-                        height: 42px;
-                        border-radius: self.height / 2;
-                        background: root.tone.with-alpha(0.14);
-                        Image { x: 11px; y: 11px; width: 20px; height: 20px; source: root.icon; colorize: root.tone; image-fit: contain; accessible-role: none; }
+
+                    HorizontalBox {
+                        height: max(panel.width < 360px ? 56px : 42px, dialog-title.preferred-height + 16px);
+                        spacing: 12px;
+                        Rectangle {
+                            width: 42px;
+                            height: 42px;
+                            border-radius: self.height / 2;
+                            background: root.tone.with-alpha(0.14);
+                            Image { x: 11px; y: 11px; width: 20px; height: 20px; source: root.icon; colorize: root.tone; image-fit: contain; accessible-role: none; }
+                        }
+                        dialog-title := Text { text: root.title; color: root.title-color; font-size: TypeScale.heading; font-weight: 700; vertical-alignment: center; wrap: word-wrap; }
                     }
-                    dialog-title := Text { text: root.title; color: root.title-color; font-size: TypeScale.heading; font-weight: 700; vertical-alignment: center; wrap: word-wrap; }
-                }
 
-                if root.subject != "" : Text { text: root.subject; color: root.body-color; font-size: TypeScale.secondary; font-weight: 600; wrap: char-wrap; }
-                Text { min-height: 42px; text: root.description; color: root.body-color; font-size: TypeScale.secondary; wrap: word-wrap; vertical-alignment: center; }
-                Text { min-height: 26px; text: root.detail; color: root.muted-color; font-size: TypeScale.caption; wrap: word-wrap; vertical-alignment: center; }
-                if root.action-label != "" : Button { height: LayoutMetrics.medium-control-height; text: root.action-label; enabled: root.action-enabled; clicked => { root.action(); } }
-                if root.action-label != "" && root.action-status != "" : Text { text: root.action-status; color: root.body-color; font-size: TypeScale.caption; wrap: word-wrap; }
-                Rectangle { vertical-stretch: 1; }
+                    if root.subject != "" : Text { text: root.subject; color: root.body-color; font-size: TypeScale.secondary; font-weight: 600; wrap: char-wrap; }
+                    Text { min-height: 42px; text: root.description; color: root.body-color; font-size: TypeScale.secondary; wrap: word-wrap; vertical-alignment: center; }
+                    Text { min-height: 26px; text: root.detail; color: root.muted-color; font-size: TypeScale.caption; wrap: word-wrap; vertical-alignment: center; }
+                    if root.action-label != "" : Button { height: LayoutMetrics.medium-control-height; text: root.action-label; enabled: root.action-enabled; clicked => { root.action(); } }
+                    if root.action-label != "" && root.action-status != "" : Text { text: root.action-status; color: root.body-color; font-size: TypeScale.caption; wrap: word-wrap; }
+                    Rectangle { vertical-stretch: 1; }
 
-                GridLayout {
-                    height: root.stacked ? (root.has-alternative ? 118px : 76px) : 34px;
-                    spacing: 8px;
-                    Button { row: 0; col: 0; height: LayoutMetrics.medium-control-height; text: root.cancel-label; selected: root.chosen == 0; clicked => { root.cancel(); } }
-                    if root.has-alternative : Button { row: root.stacked ? 1 : 0; col: root.stacked ? 0 : 1; height: LayoutMetrics.medium-control-height; text: root.alternative-label; selected: root.chosen == 1; clicked => { root.confirm-alternative(); } }
-                    Button { row: root.stacked ? (root.has-alternative ? 2 : 1) : 0; col: root.stacked ? 0 : (root.has-alternative ? 2 : 1); height: LayoutMetrics.medium-control-height; text: root.confirm-label; destructive: root.destructive; primary: !root.destructive; clicked => { root.confirm(); } }
+                    GridLayout {
+                        height: root.stacked ? (root.has-alternative ? 118px : 76px) : 34px;
+                        spacing: 8px;
+                        Button { row: 0; col: 0; height: LayoutMetrics.medium-control-height; text: root.cancel-label; label-overflow: elide; selected: root.chosen == 0; clicked => { root.cancel(); } }
+                        if root.has-alternative : Button { row: root.stacked ? 1 : 0; col: root.stacked ? 0 : 1; height: LayoutMetrics.medium-control-height; text: root.alternative-label; label-overflow: elide; selected: root.chosen == 1; clicked => { root.confirm-alternative(); } }
+                        Button { row: root.stacked ? (root.has-alternative ? 2 : 1) : 0; col: root.stacked ? 0 : (root.has-alternative ? 2 : 1); height: LayoutMetrics.medium-control-height; text: root.confirm-label; label-overflow: elide; destructive: root.destructive; primary: !root.destructive; clicked => { root.confirm(); } }
+                    }
                 }
             }
         }

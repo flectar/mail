@@ -68,6 +68,7 @@ async fn pop3_mail(directory: &tempfile::TempDir) -> (crate::Core, i64) {
                     username: "me",
                     jmap_url: "",
                     jmap_account_id: None,
+                    ews_url: "",
                     incoming_host: "pop.example.com",
                     incoming_port: 995,
                     smtp_host: "smtp.example.com",
@@ -506,6 +507,46 @@ async fn a_transfer_that_cannot_happen_is_reported_and_leaves_the_original() {
     assert!(accounts.message(accounts.pop3, "Receipt").await.is_some());
     assert!(accounts.message(accounts.local, "Receipt").await.is_none());
     assert_eq!(accounts.transfers().await, 0);
+}
+
+/// An IMAP message the server says is larger than this app keeps isn't
+/// fetched to move, as its bytes would all be in memory first.
+#[tokio::test]
+async fn a_message_too_large_to_keep_is_not_fetched_to_move() {
+    let mut accounts = accounts(tempfile::tempdir().unwrap()).await;
+    let receipt = accounts.message(accounts.pop3, "Receipt").await.unwrap();
+    let trips = accounts.folder(accounts.local, "Trips").await;
+    // As on an IMAP server, with no copy on this device.
+    let account = accounts.pop3;
+    let size = i64::try_from(crate::MAX_CACHED_MESSAGE_BYTES).unwrap() + 1;
+    accounts
+        .core
+        .db
+        .write(move |conn| {
+            conn.execute(
+                "UPDATE accounts SET mail_protocol = 'imap' WHERE id = ?1",
+                [account],
+            )?;
+            conn.execute(
+                "UPDATE messages SET raw_path = NULL, size = ?2 WHERE id = ?1",
+                params![receipt, size],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    accounts
+        .core
+        .transfer_mail(ActionTarget::Messages(vec![receipt]), trips, true)
+        .await
+        .unwrap();
+
+    let report = accounts.report().await;
+    assert_eq!(report.failed, 1);
+    assert_eq!(report.error.as_deref(), Some("the message is too large"));
+    assert!(accounts.message(accounts.pop3, "Receipt").await.is_some());
+    assert!(accounts.message(accounts.local, "Receipt").await.is_none());
 }
 
 #[tokio::test]

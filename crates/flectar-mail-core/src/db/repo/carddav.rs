@@ -163,12 +163,33 @@ pub fn set_error(conn: &Connection, account_id: i64, error: Option<&str>) -> Res
 /// Forget an account's CardDAV connection. Deleting its address books keeps
 /// their contacts on this device (see migration 13).
 pub fn disconnect(conn: &Connection, account_id: i64) -> Result<()> {
+    note_kept_contacts(conn, account_id)?;
     conn.execute(
         "DELETE FROM carddav_addressbooks WHERE account_id=?1",
         [account_id],
     )?;
     conn.execute(
         "DELETE FROM carddav_config WHERE account_id=?1",
+        [account_id],
+    )?;
+    Ok(())
+}
+
+/// Note on the contacts in an account's address books, which stay on this
+/// device when the books go, the account they were kept from, by its address,
+/// and their revisions then: a book of that account, even one added back
+/// under a new id, may link them again (see [`apply_remote`]), and so may its
+/// JMAP cards, which take over those that didn't change here since. Not a
+/// trigger on the address books, since one that reads `accounts` stops a
+/// later step from rebuilding `accounts` the way SQLite documents, as
+/// migrations 15 and 23 did.
+pub(super) fn note_kept_contacts(conn: &Connection, account_id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE contact_entries SET detached_from=(SELECT email FROM accounts WHERE id=?1),
+           detached_revision=revision
+         WHERE id IN (SELECT o.entry_id FROM carddav_objects o
+                      JOIN carddav_addressbooks b ON b.id=o.addressbook_id
+                      WHERE b.account_id=?1)",
         [account_id],
     )?;
     Ok(())
@@ -382,7 +403,9 @@ fn bump_entry_revision(conn: &Connection, entry: Option<i64>) -> Result<()> {
 /// overwritten: an ETag already seen keeps it, the server returning the
 /// pending document acknowledges it, and anything else becomes a conflict.
 /// A new resource whose UID matches a contact kept on this device after its
-/// address book was removed is linked to that contact again.
+/// address book was removed is linked to that contact again, when the book
+/// belongs to the account it was kept from (see [`note_kept_contacts`]). A
+/// contact kept from another account, or made here, stays apart from it.
 pub fn apply_remote(
     conn: &Connection,
     book_id: i64,
@@ -462,9 +485,12 @@ pub fn apply_remote(
         (None, Some(uid)) => conn
             .query_row(
                 "SELECT id,document FROM contact_entries e WHERE uid=?1
+                   AND detached_from=(SELECT a.email FROM carddav_addressbooks b
+                                      JOIN accounts a ON a.id=b.account_id WHERE b.id=?2)
+                                     COLLATE NOCASE
                    AND NOT EXISTS(SELECT 1 FROM carddav_objects o WHERE o.entry_id=e.id)
                  ORDER BY id LIMIT 1",
-                [uid],
+                params![uid, book_id],
                 |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
             )
             .optional()?,
@@ -481,7 +507,9 @@ pub fn apply_remote(
             params![book_id, entry, href, etag, card.document()],
         )?;
         conn.execute(
-            "UPDATE contact_entries SET detached_unsynced=0,revision=revision+1 WHERE id=?1",
+            "UPDATE contact_entries SET detached_unsynced=0,detached_from=NULL,
+               detached_revision=NULL,revision=revision+1
+             WHERE id=?1",
             [*entry],
         )?;
         return Ok(());
@@ -494,7 +522,8 @@ pub fn apply_remote(
         card,
     )?;
     conn.execute(
-        "UPDATE contact_entries SET detached_unsynced=0 WHERE id=?1",
+        "UPDATE contact_entries SET detached_unsynced=0,detached_from=NULL,detached_revision=NULL
+         WHERE id=?1",
         [entry],
     )?;
     conn.execute(

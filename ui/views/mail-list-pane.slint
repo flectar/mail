@@ -10,13 +10,13 @@ import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
 import { LabelChip } from "../components/label-chip.slint";
 import { MailboxWords } from "../mailbox-words.slint";
 import { TypeScale } from "../typography.slint";
-import { AppTheme, LayoutMetrics, MailIconPalette, MotionSettings } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, MailIconPalette, MailListMetrics, MotionSettings, RailMetrics } from "../design-system.slint";
 import { ScrollFade } from "../components/scroll-fade.slint";
 import { WorkspaceSearchToolbar } from "../components/workspace-layout.slint";
 import { WorkspaceListLoadingRow, WorkspaceListTransition } from "../components/workspace-list.slint";
 import { TabsUi } from "../components/workspace-navigation.slint";
-import { Shortcuts } from "../shortcuts.slint";
-import { ReaderWindows } from "../reader-ui.slint";
+import { Shortcut, Shortcuts } from "../shortcuts.slint";
+import { ReaderUi, ReaderWindows } from "../reader-ui.slint";
 import { MessageSource } from "../message-source.slint";
 import { LocalMailUi } from "../local-mail.slint";
 import { SavedSearchUi } from "../saved-searches.slint";
@@ -27,9 +27,12 @@ import { HideOnScroll, ListScrollbar, SlidingBars } from "../components/hide-on-
 import { SearchTips } from "../components/search-tips.slint";
 import { ImportActivity } from "../dialogs/import-dialog.slint";
 import { AutoReplyActivity } from "../auto-replies.slint";
+import { FolderRefusalActivity, FolderRefusals } from "../folder-refusals.slint";
 import { MovePickerUi } from "../dialogs/move-dialog.slint";
 import { SnoozeUi } from "../dialogs/when-dialog.slint";
 import { PopupMenu } from "../components/popup-menu.slint";
+import { Icons, ListRowSurface } from "../look.slint";
+import { ListHeadSlot } from "../look-parts.slint";
 
 // A chip on a message-list row that acts on what it shows instead of
 // opening the message. Other buttons act on the row, as anywhere else on it.
@@ -37,6 +40,8 @@ component MailListChip inherits Rectangle {
     // Touch rows give the small chip a finger-sized target.
     in property <bool> touch: false;
     in property <color> chip-border-color;
+    // The fill at rest, where the look gives a chip one.
+    in property <color> idle-background;
     in property <color> hover-background;
     in property <color> pressed-background;
     in property <color> focus-color;
@@ -45,10 +50,13 @@ component MailListChip inherits Rectangle {
     callback context-menu-requested(length, length);
     callback open-in-tab-requested(/* background */ bool);
 
-    border-radius: LayoutMetrics.small-radius;
-    border-width: keyboard.focus-visible ? 2px : 1px;
+    border-radius: MailListMetrics.capsule-chips ? self.height / 2
+        : MailListMetrics.round-chips ? LayoutMetrics.corner-radius : LayoutMetrics.small-radius;
+    // A chip that stands on a fill has no edge.
+    border-width: keyboard.focus-visible ? 2px : MailListMetrics.filled-chips ? 0px : 1px;
     border-color: keyboard.focus-visible ? root.focus-color : root.chip-border-color;
-    background: hit.pressed ? root.pressed-background : hit.has-hover ? root.hover-background : transparent;
+    background: hit.pressed ? root.pressed-background : hit.has-hover ? root.hover-background 
+        : MailListMetrics.filled-chips ? root.idle-background : transparent;
     forward-focus: keyboard;
     accessible-role: button;
     accessible-action-default => { root.activated(false); }
@@ -111,8 +119,8 @@ component MailListCodeChip inherits MailListChip {
         width: 12px;
         height: 12px;
         source: root.copied
-            ? @image-url("../icons/lucide/outline/check.svg")
-            : @image-url("../icons/lucide/filled/key.svg");
+            ? Icons.check
+            : Icons.key-filled;
         colorize: root.copied ? root.copied-color : MailIconPalette.verification-code;
         image-fit: contain;
         accessible-role: none;
@@ -173,7 +181,7 @@ component MailListAttachmentChip inherits MailListChip {
             text: root.file.stem;
             color: root.text-color;
             font-size: TypeScale.caption;
-            font-weight: 600;
+            font-weight: MailListMetrics.chip-weight;
             overflow: elide;
             vertical-alignment: center;
             accessible-role: none;
@@ -183,7 +191,7 @@ component MailListAttachmentChip inherits MailListChip {
             text: root.file.extension;
             color: root.text-color;
             font-size: TypeScale.caption;
-            font-weight: 600;
+            font-weight: MailListMetrics.chip-weight;
             vertical-alignment: center;
             accessible-role: none;
         }
@@ -242,7 +250,7 @@ component MailGroupHeader inherits Rectangle {
         y: (parent.height - self.height) / 2;
         width: 14px;
         height: 14px;
-        source: @image-url("../icons/lucide/outline/chevron-right.svg");
+        source: Icons.chevron-right;
         colorize: root.secondary-color;
         image-fit: contain;
         opacity: root.expanded ? 0 : 1;
@@ -254,7 +262,7 @@ component MailGroupHeader inherits Rectangle {
         y: (parent.height - self.height) / 2;
         width: 14px;
         height: 14px;
-        source: @image-url("../icons/lucide/outline/chevron-down.svg");
+        source: Icons.chevron-down;
         colorize: root.secondary-color;
         image-fit: contain;
         opacity: root.expanded ? 1 : 0;
@@ -530,8 +538,8 @@ export component MailListPane inherits FocusScope {
     callback open_compose();
     callback message_action_for_email(int, string);
     callback bulk_message_action(string);
-    // Edits the open message as new.
-    callback edit-as-new();
+    // Replies to, forwards or edits as new the open message.
+    callback compose_message_action(string);
     callback toggle_mail_group(string);
     // Settings where an account's mail history is chosen.
     callback open-mail-history();
@@ -542,23 +550,25 @@ export component MailListPane inherits FocusScope {
     out property <bool> keyboard-focused: list-keyboard.has-focus;
     out property <bool> keyboard-focus-visible: list-keyboard.focus-visible;
     out property <length> scroll-y: mail-list-scroll.content-y;
+    // The loaded rows end where the list asks for more, or sooner.
+    out property <bool> near-end: pagination.near-end;
     // The bars above the list have slid away, and the window's navigation
     // follows them.
     out property <bool> bars-hidden: bars-scroll.hidden;
     private property <int> keyboard-entry-index: -1;
     // Message rows share one height so keyboard paging can compute positions.
     // Each line keeps its 12px design and grows with the platform font.
-    private property <length> sender-line: max(22px, sender-line-probe.preferred-height);
-    private property <length> subject-line: max(22px, subject-line-probe.preferred-height);
+    private property <length> sender-line: max(MailListMetrics.line-height, sender-line-probe.preferred-height);
+    private property <length> subject-line: max(MailListMetrics.line-height, subject-line-probe.preferred-height);
     private property <length> detail-line: max(20px, detail-line-probe.preferred-height);
-    private property <length> row-top: root.compact-rows ? 4px : 8px;
-    private property <length> line-gap: root.compact-rows ? 2px : 5px;
-    private property <length> row-bottom: root.compact-rows ? 8px : 14px;
+    private property <length> row-top: root.compact-rows ? 4px : MailListMetrics.row-top;
+    private property <length> line-gap: root.compact-rows ? MailListMetrics.compact-line-gap : MailListMetrics.line-gap;
+    private property <length> row-bottom: root.compact-rows ? 8px : MailListMetrics.row-bottom;
     private property <length> preview-height: max(0, root.preview-lines) * root.detail-line;
     // Without a preview, the chips and account share the subject's line.
     private property <bool> inline-detail: !root.dense && root.preview-lines <= 0;
-    private property <length> avatar-size: root.dense ? 28px : root.compact-rows ? 32px : 38px;
-    private property <length> avatar-top: root.dense ? 8px : root.row-top + 4px;
+    private property <length> avatar-size: root.dense ? 28px : root.compact-rows ? 32px : MailListMetrics.avatar-size;
+    private property <length> avatar-top: root.dense ? 8px : root.row-top + MailListMetrics.avatar-drop;
     private property <length> message-row-height: root.dense ? 44px
         : root.row-top + root.sender-line + root.line-gap + root.subject-line
             + (root.inline-detail ? 0px : root.line-gap + root.preview-height) + root.row-bottom;
@@ -567,8 +577,8 @@ export component MailListPane inherits FocusScope {
     private property <length> label-least-width: label-probe.least-width + 4px;
     forward-focus: list-keyboard;
 
-    sender-line-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.body-large; font-weight: 700; }
-    subject-line-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.body; font-weight: 700; }
+    sender-line-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.body-large; font-weight: MailListMetrics.unread-weight; }
+    subject-line-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.body; font-weight: MailListMetrics.unread-weight; }
     detail-line-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.secondary; }
     label-probe := LabelChip { visible: false; compact: true; name: "Long label name"; }
 
@@ -650,37 +660,110 @@ export component MailListPane inherits FocusScope {
         }
     }
 
-    KeyBinding {
-        keys: Shortcuts.archive;
+    // Marks what the other shortcuts act on read or unread, or stars it or
+    // takes its star. The toggles give it the state it lacks; checked rows
+    // all get the state when any of them lacks it, and all lose it when
+    // none does. The cursor stays, since the mail stays in the list.
+    function mark-messages(action: string) {
+        if root.selection-mode {
+            root.bulk_message_action(action);
+            return;
+        }
+        let target = MailListNavigation.target(root.list_entries, root.keyboard-email-id, "current", 1);
+        if target.id < 0 { return; }
+        let email = root.list_entries[target.entry_index].email;
+        let at-cursor = list-keyboard.has-focus && target.id == root.keyboard-email-id;
+        if !at-cursor && !email.selected { return; }
+        if action == "toggle_read" {
+            root.message_action_for_email(target.id, email.unread ? "mark_read" : "mark_unread");
+        } else if action == "toggle_star" {
+            root.message_action_for_email(target.id, email.starred ? "unstar" : "star");
+        } else if (action == "mark_read") == email.unread {
+            root.message_action_for_email(target.id, action);
+        }
+    }
+
+    // Replies and forwards start from the open conversation, as its toolbar
+    // does. A draft has none, and they wait for an account that sends.
+    private property <bool> compose-keys: !search-toolbar.search-focused && !ReaderUi.selected_is_draft
+        && LocalMailUi.can-send;
+
+    // Whether a key of a mail action works now. Letters typed in search go
+    // there, so keys that type a character need only the Single-key
+    // switch; the others wait while search has focus, as text fields
+    // elsewhere use keys such as Ctrl+Shift+V to paste plain text.
+    pure function mail-key(shortcut: Shortcut) -> bool {
+        shortcut.character ? Shortcuts.single-keys : !search-toolbar.search-focused
+    }
+
+    for shortcut in Shortcuts.archive : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.mail-key(shortcut);
         activated => { root.act-on-messages("archive"); }
     }
-    KeyBinding {
-        keys: Shortcuts.spam;
+    for shortcut in Shortcuts.spam : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.mail-key(shortcut);
         activated => { root.act-on-messages("spam"); }
     }
-    KeyBinding {
-        keys: Shortcuts.trash;
+    for shortcut in Shortcuts.trash : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.mail-key(shortcut);
         activated => { root.act-on-messages(root.trash_view ? "delete_permanently" : "trash"); }
     }
-    KeyBinding {
-        keys: Shortcuts.move-to;
-        // Not while typing: text fields elsewhere paste plain text with it.
-        enabled: !search-toolbar.search-focused;
+    for shortcut in Shortcuts.move-to : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.mail-key(shortcut);
         activated => { root.pick-folder("move"); }
     }
-    KeyBinding {
-        keys: Shortcuts.copy-to;
-        enabled: !search-toolbar.search-focused;
+    for shortcut in Shortcuts.copy-to : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.mail-key(shortcut);
         activated => { root.pick-folder("copy"); }
     }
-    KeyBinding {
-        keys: Shortcuts.edit-as-new;
-        enabled: !search-toolbar.search-focused;
-        activated => { root.edit-as-new(); }
+    for shortcut in Shortcuts.edit-as-new : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.mail-key(shortcut);
+        activated => { root.compose_message_action("edit_as_new"); }
     }
-    KeyBinding {
-        keys: Shortcuts.message-source;
-        enabled: !search-toolbar.search-focused;
+    for shortcut in Shortcuts.reply : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.compose-keys && root.mail-key(shortcut);
+        activated => { root.compose_message_action("reply"); }
+    }
+    for shortcut in Shortcuts.reply-all : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.compose-keys && root.mail-key(shortcut);
+        activated => { root.compose_message_action("reply_all"); }
+    }
+    for shortcut in Shortcuts.forward : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.compose-keys && root.mail-key(shortcut);
+        activated => { root.compose_message_action("forward"); }
+    }
+    for shortcut in Shortcuts.toggle-read : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.mail-key(shortcut);
+        activated => { root.mark-messages("toggle_read"); }
+    }
+    for shortcut in Shortcuts.mark-read : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.mail-key(shortcut);
+        activated => { root.mark-messages("mark_read"); }
+    }
+    for shortcut in Shortcuts.mark-unread : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.mail-key(shortcut);
+        activated => { root.mark-messages("mark_unread"); }
+    }
+    for shortcut in Shortcuts.toggle-star : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.mail-key(shortcut);
+        activated => { root.mark-messages("toggle_star"); }
+    }
+    for shortcut in Shortcuts.message-source : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.mail-key(shortcut);
         activated => {
             if MessageSource.shown {
                 MessageSource.shown = false;
@@ -921,43 +1004,33 @@ export component MailListPane inherits FocusScope {
 
                 bars-layout := VerticalLayout {
                     Rectangle {
-                        height: root.compact ? LayoutMetrics.compact-header-height : LayoutMetrics.desktop-mail-toolbar-height;
+                        // A look that titles a pointer layout's list says how tall the
+                        // head and the toolbar are together.
+                        height: root.compact ? LayoutMetrics.compact-header-height
+                            : MailListMetrics.titled-head ? MailListMetrics.titled-head-height
+                            : LayoutMetrics.desktop-mail-toolbar-height;
                         background: root.surface;
-                        search-toolbar := WorkspaceSearchToolbar {
-                            x: root.compact ? LayoutMetrics.compact-inset : LayoutMetrics.content-inset;
-                            y: (parent.height - self.height) / 2;
-                            width: parent.width - 2 * self.x;
-                            show-leading: true;
+                        // The look's head around the toolbar, where it draws one
+                        // (ui/look-parts.slint). It has the toolbar's leading button and
+                        // the new email's button then, so it is told what they are told.
+                        // Its detail is what the list leaves out while a filter is on.
+                        ListHeadSlot {
+                            titled: !root.compact;
+                            title: root.scope_title;
+                            detail: root.search_filter == "Unread" ? @tr("Unread")
+                                : root.search_filter == "Starred" ? @tr("Starred")
+                                : root.search_filter == "Has attachments" ? @tr("Has attachments") : "";
                             leading-icon: root.mail_sidebar_collapsed
-                                ? @image-url("../icons/lucide/outline/sidebar-expand.svg")
-                                : @image-url("../icons/lucide/outline/sidebar-collapse.svg");
+                                ? Icons.sidebar-expand
+                                : Icons.sidebar-collapse;
                             leading-tooltip: root.mail_sidebar_collapsed ? @tr("Show folders") : @tr("Hide folders");
                             leading-accessible-id: "mail-folders-button";
-                            // The sidebar's account problems, while it is hidden.
                             leading-badge: root.account-problem && (root.single-pane-navigation || root.mail_sidebar_collapsed);
                             leading-badge-description: @tr("An account can't check mail");
-                            text <=> root.search_query;
-                            placeholder-text: @tr("Search mail");
-                            filters: [
-                                { id: "All mail", title: @tr("All mail"), checkable: true, checked: root.search_filter == "All mail" },
-                                { id: "Unread", title: @tr("Unread"), checkable: true, checked: root.search_filter == "Unread" },
-                                { id: "Starred", title: @tr("Starred"), checkable: true, checked: root.search_filter == "Starred" },
-                                { id: "Has attachments", title: @tr("Has attachments"), checkable: true, checked: root.search_filter == "Has attachments" },
-                            ];
-                            // Search results span folders and stay newest first.
-                            show-sort: true;
-                            sort-enabled: root.search_query == "";
-                            oldest-first: root.oldest_first;
-                            filter-active: root.search_filter != "All mail" || root.oldest_first;
-                            filter-tooltip: @tr("Filter and sort mail");
-                            filter-accessible-id: "mail-filter-button";
-                            clear-accessible-id: "mail-clear-search-button";
-                            show-save-search: true;
-                            show-search-tips: true;
-                            show-refresh: !root.pull-refreshes;
-                            refresh-enabled: !root.sync_in_progress;
-                            refresh-tooltip: root.sync_in_progress ? @tr("Synchronizing mail") : @tr("Check for new mail");
-                            refresh-accessible-id: "mail-refresh-button";
+                            show-action: LocalMailUi.can-send;
+                            action-icon: Icons.compose-filled;
+                            action-tooltip: @tr("New email");
+                            action-accessible-id: "mail-compose-button";
                             leading-clicked => {
                                 if (root.single-pane-navigation) {
                                     root.open_folders();
@@ -965,20 +1038,67 @@ export component MailListPane inherits FocusScope {
                                     root.mail_sidebar_collapsed = !root.mail_sidebar_collapsed;
                                 }
                             }
-                            edited(text) => { root.search_changed(text); }
-                            filter-selected(value) => { root.set_search_filter(value); }
-                            sort-selected(oldest-first) => {
-                                if oldest-first != root.oldest_first {
-                                    root.set_oldest_first(oldest-first);
-                                    // The list starts over at the top in its new order.
-                                    root.reset-pagination();
+                            action-clicked => { root.open_compose(); }
+
+                            search-toolbar := WorkspaceSearchToolbar {
+                                x: root.compact ? LayoutMetrics.compact-inset : LayoutMetrics.content-inset;
+                                y: (parent.height - self.height) / 2;
+                                width: parent.width - 2 * self.x;
+                                // A titled list's head has this button and the main action; the
+                                // check for new mail is in the filter's menu then.
+                                show-leading: MailListMetrics.titled-head ? root.compact : true;
+                                leading-icon: root.mail_sidebar_collapsed
+                                    ? Icons.sidebar-expand
+                                    : Icons.sidebar-collapse;
+                                leading-tooltip: root.mail_sidebar_collapsed ? @tr("Show folders") : @tr("Hide folders");
+                                leading-accessible-id: "mail-folders-button";
+                                // The sidebar's account problems, while it is hidden.
+                                leading-badge: root.account-problem && (root.single-pane-navigation || root.mail_sidebar_collapsed);
+                                leading-badge-description: @tr("An account can't check mail");
+                                text <=> root.search_query;
+                                placeholder-text: @tr("Search mail");
+                                filters: [
+                                    { id: "All mail", title: @tr("All mail"), checkable: true, checked: root.search_filter == "All mail" },
+                                    { id: "Unread", title: @tr("Unread"), checkable: true, checked: root.search_filter == "Unread" },
+                                    { id: "Starred", title: @tr("Starred"), checkable: true, checked: root.search_filter == "Starred" },
+                                    { id: "Has attachments", title: @tr("Has attachments"), checkable: true, checked: root.search_filter == "Has attachments" },
+                                ];
+                                // Search results span folders and stay newest first.
+                                show-sort: true;
+                                sort-enabled: root.search_query == "";
+                                oldest-first: root.oldest_first;
+                                filter-active: root.search_filter != "All mail" || root.oldest_first;
+                                filter-tooltip: @tr("Filter and sort mail");
+                                filter-accessible-id: "mail-filter-button";
+                                clear-accessible-id: "mail-clear-search-button";
+                                show-save-search: true;
+                                show-search-tips: true;
+                                show-refresh: MailListMetrics.titled-head ? root.compact && !root.pull-refreshes : !root.pull-refreshes;
+                                refresh-enabled: !root.sync_in_progress;
+                                refresh-tooltip: root.sync_in_progress ? @tr("Synchronizing mail") : @tr("Check for new mail");
+                                refresh-accessible-id: "mail-refresh-button";
+                                leading-clicked => {
+                                    if (root.single-pane-navigation) {
+                                        root.open_folders();
+                                    } else {
+                                        root.mail_sidebar_collapsed = !root.mail_sidebar_collapsed;
+                                    }
                                 }
+                                edited(text) => { root.search_changed(text); }
+                                filter-selected(value) => { root.set_search_filter(value); }
+                                sort-selected(oldest-first) => {
+                                    if oldest-first != root.oldest_first {
+                                        root.set_oldest_first(oldest-first);
+                                        // The list starts over at the top in its new order.
+                                        root.reset-pagination();
+                                    }
+                                }
+                                refresh => { root.sync_mail(); }
+                                save-search => { SavedSearchUi.start-save(); }
+                                search-tips => { search-tips-popup.show(); }
+                                // Moving the keyboard into the bars brings them back.
+                                keyboard-entered => { bars-scroll.show(); }
                             }
-                            refresh => { root.sync_mail(); }
-                            save-search => { SavedSearchUi.start-save(); }
-                            search-tips => { search-tips-popup.show(); }
-                            // Moving the keyboard into the bars brings them back.
-                            keyboard-entered => { bars-scroll.show(); }
                         }
 
                         search-tips-popup := PopupWindow {
@@ -1053,7 +1173,7 @@ export component MailListPane inherits FocusScope {
 
                             ToolbarIconButton {
                                 x: 0px;
-                                icon: @image-url("../icons/lucide/outline/archive.svg");
+                                icon: Icons.archive;
                                 icon-color: root.secondary-text;
                                 hover-background: root.muted-control-bg;
                                 tooltip-text: @tr("Archive selected message");
@@ -1062,7 +1182,7 @@ export component MailListPane inherits FocusScope {
                             }
                             ToolbarIconButton {
                                 x: LayoutMetrics.desktop-icon-button-size;
-                                icon: @image-url("../icons/lucide/outline/alert.svg");
+                                icon: Icons.alert;
                                 icon-color: root.secondary-text;
                                 hover-background: root.muted-control-bg;
                                 tooltip-text: @tr("Move to spam");
@@ -1071,7 +1191,7 @@ export component MailListPane inherits FocusScope {
                             }
                             ToolbarIconButton {
                                 x: 2 * LayoutMetrics.desktop-icon-button-size;
-                                icon: @image-url("../icons/lucide/outline/trash.svg");
+                                icon: Icons.trash;
                                 icon-color: root.secondary-text;
                                 hover-background: root.muted-control-bg;
                                 tooltip-text: root.trash_view ? @tr("Delete selected permanently") : @tr("Move to trash");
@@ -1084,7 +1204,7 @@ export component MailListPane inherits FocusScope {
                                 height: LayoutMetrics.desktop-icon-button-size;
 
                                 ToolbarIconButton {
-                                    icon: @image-url("../icons/lucide/outline/kebab-horizontal.svg");
+                                    icon: Icons.kebab-horizontal;
                                     icon-color: root.secondary-text;
                                     hover-background: root.muted-control-bg;
                                     tooltip-text: @tr("More message actions");
@@ -1096,12 +1216,12 @@ export component MailListPane inherits FocusScope {
                                     label: @tr("More message actions");
                                     entries: [
                                         { id: "open-tabs", title: root.selection-count > 1 ? @tr("Open in new tabs") : @tr("Open in new tab"), hidden: !TabsUi.enabled },
-                                        { id: "move", title: @tr("Move to…"), group: 1 },
-                                        { id: "copy", title: @tr("Copy to…"), group: 1 },
+                                        { id: "move", title: @tr("Move to…"), shortcut: Shortcuts.menu-text(Shortcuts.move-to), group: 1 },
+                                        { id: "copy", title: @tr("Copy to…"), shortcut: Shortcuts.menu-text(Shortcuts.copy-to), group: 1 },
                                         { id: "forward_attachment", title: @tr("Forward as attachment"), group: 1 },
                                         { id: SnoozeUi.view ? "unsnooze" : "snooze", title: SnoozeUi.view ? @tr("Unsnooze") : @tr("Snooze…"), group: 1 },
-                                        { id: "mark_read", title: @tr("Mark as read"), group: 1 },
-                                        { id: "mark_unread", title: @tr("Mark as unread"), group: 1 },
+                                        { id: "mark_read", title: @tr("Mark as read"), shortcut: Shortcuts.menu-text(Shortcuts.mark-read), group: 1 },
+                                        { id: "mark_unread", title: @tr("Mark as unread"), shortcut: Shortcuts.menu-text(Shortcuts.mark-unread), group: 1 },
                                         { id: "star", title: @tr("Star message"), group: 1 },
                                         { id: "unstar", title: @tr("Remove star"), group: 1 },
                                     ];
@@ -1130,6 +1250,11 @@ export component MailListPane inherits FocusScope {
                     }
                     AutoReplyActivity {
                         compact: root.compact;
+                        keyboard-entered => { bars-scroll.show(); }
+                    }
+                    if FolderRefusals.reply != "" : FolderRefusalActivity {
+                        compact: root.compact;
+                        can-check-mail: !root.sync_in_progress;
                         keyboard-entered => { bars-scroll.show(); }
                     }
                 }
@@ -1168,35 +1293,35 @@ export component MailListPane inherits FocusScope {
                                 if self.has-focus { root.move-cursor("current", 1, false); }
                             }
                             // Only the list itself navigates; focused row controls keep their keys.
-                            KeyBinding {
-                                keys: Shortcuts.next-message;
-                                enabled: list-keyboard.has-focus;
+                            for shortcut in Shortcuts.next-message : KeyBinding {
+                                keys: shortcut.keys;
+                                enabled: list-keyboard.has-focus && Shortcuts.on(shortcut);
                                 activated => { root.move-cursor("next", 1, true); }
                             }
-                            KeyBinding {
-                                keys: Shortcuts.previous-message;
-                                enabled: list-keyboard.has-focus;
+                            for shortcut in Shortcuts.previous-message : KeyBinding {
+                                keys: shortcut.keys;
+                                enabled: list-keyboard.has-focus && Shortcuts.on(shortcut);
                                 activated => { root.move-cursor("previous", 1, true); }
                             }
-                            KeyBinding {
-                                keys: Shortcuts.open-message;
-                                enabled: list-keyboard.has-focus;
+                            for shortcut in Shortcuts.open-message : KeyBinding {
+                                keys: shortcut.keys;
+                                enabled: list-keyboard.has-focus && Shortcuts.on(shortcut);
                                 activated => {
                                     root.move-cursor("current", 1, false);
                                     if root.keyboard-email-id >= 0 { root.open_email(root.keyboard-email-id); }
                                 }
                             }
-                            KeyBinding {
-                                keys: Shortcuts.open-message-in-window;
-                                enabled: list-keyboard.has-focus && ReaderWindows.available;
+                            for shortcut in Shortcuts.open-message-in-window : KeyBinding {
+                                keys: shortcut.keys;
+                                enabled: list-keyboard.has-focus && ReaderWindows.available && Shortcuts.on(shortcut);
                                 activated => {
                                     root.move-cursor("current", 1, false);
                                     if root.keyboard-email-id >= 0 { ReaderWindows.open(root.keyboard-email-id); }
                                 }
                             }
-                            KeyBinding {
-                                keys: Shortcuts.select-message;
-                                enabled: list-keyboard.has-focus;
+                            for shortcut in Shortcuts.select-message : KeyBinding {
+                                keys: shortcut.keys;
+                                enabled: list-keyboard.has-focus && Shortcuts.on(shortcut);
                                 activated => {
                                     root.move-cursor("current", 1, false);
                                     let target = MailListNavigation.target(root.list_entries, root.keyboard-email-id, "current", 1);
@@ -1239,10 +1364,21 @@ export component MailListPane inherits FocusScope {
                             // Room for the bars above the first row and the
                             // navigation below the last, which slide over the
                             // list on phones.
-                            for entry[index] in root.list_entries : Rectangle {
+                            //
+                            // The look draws what a row stands on, such as a line
+                            // that parts two messages. The chosen row has none on
+                            // either side.
+                            for entry[index] in root.list_entries : ListRowSurface {
                                 width: mail-row.width;
                                 height: (index == 0 ? root.bars-room : 0px) + mail-row.height
                                     + (index == root.list_entries.length - 1 ? root.navigation-height : 0px);
+                                parted: !entry.is_header && !entry.email.selected
+                                    && index + 1 < root.list_entries.length
+                                    && !root.list_entries[index + 1].is_header
+                                    && !root.list_entries[index + 1].email.selected;
+                                line-start: root.show-avatars
+                                    ? (root.dense ? MailListMetrics.avatar-x + 38px : MailListMetrics.avatar-x + 12px + root.avatar-size)
+                                    : MailListMetrics.text-x;
 
                             mail-row := Rectangle {
                                 y: index == 0 ? root.bars-room : 0px;
@@ -1269,8 +1405,11 @@ export component MailListPane inherits FocusScope {
                                 // The pointer is on the row, which then shows its quick
                                 // actions. Touch layouts have no hover.
                                 private property <bool> hovered: !root.compact && row-hit.has-hover;
+                                // A look can fill the chosen row with the accent, where a pointer
+                                // chooses it: a touch layout keeps the quiet fill. What stands on the
+                                // row then takes that look's inks, each where it has its color.
                                 private property <color> fill: mail-data.checked ? root.accent-soft
-                                    : mail-data.selected ? root.selected-row
+                                    : mail-data.selected ? (MailListMetrics.accent-selection && !root.compact ? root.accent : root.selected-row)
                                     : self.hovered ? root.muted-control-bg
                                     : root.surface;
                                 private property <bool> touch-pending: false;
@@ -1283,12 +1422,13 @@ export component MailListPane inherits FocusScope {
                                         : entry.group_kind == "server-search" ? (ServerSearchUi.stage == "failed" || (ServerSearchUi.stage == "more" && ServerSearchUi.found > 0) ? 100px : 64px)
                                         : root.compact ? 44px : 40px)
                                     : root.message-row-height;
-                                border-radius: LayoutMetrics.small-radius;
+                                border-radius: MailListMetrics.round-rows ? LayoutMetrics.container-radius : LayoutMetrics.small-radius;
                                 clip: true;
                                 opacity: !entry.is_header && row-drag.dragging ? 0.55 : 1;
                                 background: entry.is_header ? root.surface : mail-row.fill;
                                 border-width: !entry.is_header && list-keyboard.focus-visible && root.keyboard-email-id == mail-data.id ? 2px : 0px;
-                                border-color: root.accent;
+                                border-color: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
+                                    ? MailListMetrics.selected-soft-ink : root.accent;
                                 animate opacity { duration: 120ms; }
                                 accessible-role: none;
 
@@ -1337,7 +1477,7 @@ export component MailListPane inherits FocusScope {
 
                                 Rectangle {
                                     visible: !entry.is_header && mail-data.show_account_marker;
-                                    x: 0px;
+                                    x: MailListMetrics.unread-bar && mail-data.unread ? 5px : 0px;
                                     y: 4px;
                                     width: 3px;
                                     height: parent.height - 8px;
@@ -1347,21 +1487,24 @@ export component MailListPane inherits FocusScope {
                                 }
 
                                 // Unread mail is marked at the start of the sender's
-                                // line, in the same place in every row.
+                                // line, in the same place in every row, or by a bar
+                                // down the row's start where the look marks it so.
                                 Rectangle {
                                     visible: !entry.is_header && mail-data.unread;
-                                    x: 6px;
-                                    y: root.dense ? (root.message-row-height - self.height) / 2
-                                        : root.row-top + (root.sender-line - self.height) / 2;
-                                    width: 8px;
-                                    height: 8px;
-                                    border-radius: self.height / 2;
-                                    background: root.accent;
+                                    x: MailListMetrics.unread-bar ? 0px : 6px;
+                                    y: MailListMetrics.unread-bar ? 0px
+                                        : root.dense ? (root.message-row-height - MailListMetrics.unread-mark-size) / 2
+                                        : root.row-top + (root.sender-line - MailListMetrics.unread-mark-size) / 2;
+                                    width: MailListMetrics.unread-mark-size;
+                                    height: MailListMetrics.unread-bar ? parent.height : MailListMetrics.unread-mark-size;
+                                    border-radius: MailListMetrics.unread-bar ? 0px : MailListMetrics.unread-mark-size / 2;
+                                    background: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
+                                        ? MailListMetrics.selected-ink : root.accent;
                                 }
 
                                 Avatar {
                                     visible: !entry.is_header && root.show-avatars;
-                                    x: 20px;
+                                    x: MailListMetrics.avatar-x;
                                     y: root.avatar-top;
                                     size: root.avatar-size;
                                     source: root.dense ? mail-data.favicon_small : mail-data.favicon;
@@ -1472,23 +1615,27 @@ export component MailListPane inherits FocusScope {
                                                 // Quick actions take the place of the time.
                                                 property <bool> show-actions: mail-row.hovered && !root.selection-mode;
                                                 visible: !entry.is_header;
-                                                x: root.show-avatars ? (root.dense ? 58px : 32px + root.avatar-size) : 20px;
+                                                x: root.show-avatars ? (root.dense ? MailListMetrics.avatar-x + 38px : MailListMetrics.avatar-x + 12px + root.avatar-size) : MailListMetrics.text-x;
                                                 y: root.dense ? 0px : root.row-top;
                                                 // The row already ends before the scrollbar
                                                 // gutter, so only its 12px padding remains.
                                                 width: max(0px, parent.width - self.x - 12px);
                                                 height: root.message-row-height - (root.dense ? 0px : 2 * root.row-top);
 
+                                                // Where the look puts the time at the end of the subject's
+                                                // line (`MailListMetrics.time-under-sender`), it does so in
+                                                // rows with a preview, and the row's marks end the sender's.
                                                 sender-time := Text {
-                                                    visible: !message-content.show-actions;
+                                                    visible: (MailListMetrics.time-under-sender && !root.dense && !root.inline-detail) || !message-content.show-actions;
                                                     x: parent.width - self.width;
-                                                    y: 0px;
+                                                    y: (MailListMetrics.time-under-sender && !root.dense && !root.inline-detail) ? root.sender-line + root.line-gap : 0px;
                                                     // Room for when snoozed mail comes back or a
                                                     // scheduled draft goes out: "Nov 13 at 8:00 AM".
                                                     width: min(112px, self.preferred-width);
-                                                    height: root.dense ? 44px : root.sender-line;
+                                                    height: root.dense ? 44px : (MailListMetrics.time-under-sender && !root.dense && !root.inline-detail) ? root.subject-line : root.sender-line;
                                                     text: mail-data.time;
-                                                    color: root.muted-text;
+                                                    color: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
+                                                        ? MailListMetrics.selected-soft-ink : root.muted-text;
                                                     font-size: TypeScale.caption;
                                                     overflow: elide;
                                                     horizontal-alignment: right;
@@ -1500,6 +1647,7 @@ export component MailListPane inherits FocusScope {
                                                         + (mail-data.has_replied && mail-data.message_count <= 1 ? 1 : 0);
                                                     x: mail-data.message_count > 1
                                                         ? thread-count.x - self.width - (self.width > 0px ? 8px : 0px)
+                                                        : (MailListMetrics.time-under-sender && !root.dense && !root.inline-detail) ? parent.width - self.width
                                                         : sender-time.x - self.width - 8px;
                                                     y: 0px;
                                                     width: self.shown == 0 ? 0px : self.shown * 14px + (self.shown - 1) * 4px;
@@ -1513,7 +1661,8 @@ export component MailListPane inherits FocusScope {
                                                         visible: !message-content.show-actions;
                                                         width: 14px;
                                                         text: "!";
-                                                        color: AppTheme.destructive;
+                                                        color: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
+                                                            ? MailListMetrics.selected-ink : AppTheme.destructive;
                                                         font-size: TypeScale.body;
                                                         font-weight: 800;
                                                         horizontal-alignment: center;
@@ -1524,8 +1673,9 @@ export component MailListPane inherits FocusScope {
                                                         visible: !message-content.show-actions;
                                                         width: 14px;
                                                         height: 14px;
-                                                        source: @image-url("../icons/lucide/outline/paperclip.svg");
-                                                        colorize: root.muted-text;
+                                                        source: Icons.paperclip;
+                                                        colorize: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
+                                                            ? MailListMetrics.selected-soft-ink : root.muted-text;
                                                         image-fit: contain;
                                                         accessible-role: none;
                                                     }
@@ -1533,20 +1683,22 @@ export component MailListPane inherits FocusScope {
                                                         visible: !message-content.show-actions;
                                                         width: 14px;
                                                         height: 14px;
-                                                        source: @image-url("../icons/lucide/outline/reply.svg");
-                                                        colorize: root.muted-text;
+                                                        source: Icons.reply;
+                                                        colorize: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
+                                                            ? MailListMetrics.selected-soft-ink : root.muted-text;
                                                         image-fit: contain;
                                                         accessible-role: none;
                                                     }
                                                 }
                                                 thread-count := Rectangle {
                                                     visible: mail-data.message_count > 1 && !message-content.show-actions;
-                                                    x: sender-time.x - self.width - 8px;
-                                                    y: root.dense ? 10px : 2px + (root.sender-line - 22px) / 2;
+                                                    x: (MailListMetrics.time-under-sender && !root.dense && !root.inline-detail) ? parent.width - self.width : sender-time.x - self.width - 8px;
+                                                    y: root.dense ? 10px : MailListMetrics.thread-count-drop + (root.sender-line - 22px) / 2;
                                                     width: mail-data.message_count >= 100 ? 48px : mail-data.message_count >= 10 ? 42px : 36px;
                                                     height: 22px;
                                                     border-radius: LayoutMetrics.corner-base * 1.1;
-                                                    background: root.accent-soft;
+                                                    background: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
+                                                        ? MailListMetrics.selected-chip-fill : root.accent-soft;
                                                     accessible-role: text;
                                                     accessible-label: @tr("{} messages in this conversation", mail-data.message_count);
 
@@ -1558,14 +1710,16 @@ export component MailListPane inherits FocusScope {
                                                         Image {
                                                             width: 11px;
                                                             height: 11px;
-                                                            source: @image-url("../icons/lucide/outline/reply.svg");
-                                                            colorize: root.accent;
+                                                            source: Icons.reply;
+                                                            colorize: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
+                                                                ? MailListMetrics.selected-ink : root.accent;
                                                             image-fit: contain;
                                                             accessible-role: none;
                                                         }
                                                         Text {
                                                             text: mail-data.message_count;
-                                                            color: root.accent;
+                                                            color: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
+                                                                ? MailListMetrics.selected-ink : root.accent;
                                                             font-size: TypeScale.caption;
                                                             font-weight: 700;
                                                             vertical-alignment: center;
@@ -1582,12 +1736,14 @@ export component MailListPane inherits FocusScope {
                                                             ? max(0px, (sender-indicators.width > 0px ? sender-indicators.x : thread-count.x) - 8px)
                                                         : mail-data.has_attachments || mail-data.has_replied || mail-data.high_importance
                                                             ? max(0px, sender-indicators.x - 8px)
+                                                        : (MailListMetrics.time-under-sender && !root.dense && !root.inline-detail) ? parent.width
                                                             : max(0px, sender-time.x - 22px);
                                                     height: root.dense ? 44px : root.sender-line;
                                                     text: mail-data.sender;
-                                                    color: root.heading;
+                                                    color: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
+                                                        ? MailListMetrics.selected-ink : root.heading;
                                                     font-size: root.dense ? TypeScale.body : TypeScale.body-large;
-                                                    font-weight: mail-data.unread ? 700 : 400;
+                                                    font-weight: mail-data.unread ? MailListMetrics.unread-weight : 400;
                                                     overflow: elide;
                                                     vertical-alignment: center;
                                                 }
@@ -1597,12 +1753,15 @@ export component MailListPane inherits FocusScope {
                                                     width: root.dense ? message-content.dense-subject-width
                                                         : root.inline-detail
                                                             ? max(0px, parent.width - detail-row.preferred-width - (detail-row.preferred-width > 0px ? 8px : 0px))
+                                                        : (MailListMetrics.time-under-sender && !root.dense && !root.inline-detail) ? max(0px, sender-time.x - 12px)
                                                         : parent.width;
                                                     height: root.dense ? 44px : root.subject-line;
                                                     text: mail-data.subject == "" ? @tr("(No subject)") : mail-data.subject;
-                                                    color: root.body-text;
+                                                    color: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
+                                                        ? MailListMetrics.selected-ink
+                                                        : MailListMetrics.unread-subject-in-accent && mail-data.unread ? root.accent : root.body-text;
                                                     font-size: TypeScale.body;
-                                                    font-weight: mail-data.unread ? 700 : 400;
+                                                    font-weight: mail-data.unread ? MailListMetrics.unread-subject-weight : 400;
                                                     overflow: elide;
                                                     vertical-alignment: center;
                                                 }
@@ -1616,7 +1775,8 @@ export component MailListPane inherits FocusScope {
                                                     width: root.inline-detail ? min(88px, self.preferred-width) : 88px;
                                                     height: root.inline-detail ? root.sender-line : root.detail-line;
                                                     text: mail-row.account-name;
-                                                    color: root.muted-text;
+                                                    color: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
+                                                        ? MailListMetrics.selected-soft-ink : root.muted-text;
                                                     font-size: TypeScale.caption;
                                                     overflow: elide;
                                                     horizontal-alignment: right;
@@ -1646,7 +1806,8 @@ export component MailListPane inherits FocusScope {
                                                         width: mail-data.show_account_marker ? 38px : 48px;
                                                         height: parent.height;
                                                         text: mail-row.account-name;
-                                                        color: root.muted-text;
+                                                        color: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
+                                                            ? MailListMetrics.selected-soft-ink : root.muted-text;
                                                         font-size: TypeScale.caption;
                                                         overflow: elide;
                                                         vertical-alignment: center;
@@ -1685,7 +1846,8 @@ export component MailListPane inherits FocusScope {
                                                             if mail-data.reply_due : Rectangle {
                                                                 height: 20px;
                                                                 border-radius: LayoutMetrics.container-radius;
-                                                                background: root.accent-soft;
+                                                                background: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
+                                                                    ? MailListMetrics.selected-chip-fill : root.accent-soft;
                                                                 accessible-role: none;
 
                                                                 HorizontalLayout {
@@ -1696,14 +1858,16 @@ export component MailListPane inherits FocusScope {
                                                                     Image {
                                                                         width: 12px;
                                                                         height: 12px;
-                                                                        source: @image-url("../icons/lucide/filled/bell.svg");
-                                                                        colorize: root.accent;
+                                                                        source: Icons.bell-filled;
+                                                                        colorize: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
+                                                                            ? MailListMetrics.selected-ink : root.accent;
                                                                         image-fit: contain;
                                                                         accessible-role: none;
                                                                     }
                                                                     Text {
                                                                         text: @tr("No reply");
-                                                                        color: root.accent;
+                                                                        color: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
+                                                                            ? MailListMetrics.selected-ink : root.accent;
                                                                         font-size: TypeScale.caption;
                                                                         font-weight: 700;
                                                                         vertical-alignment: center;
@@ -1725,13 +1889,20 @@ export component MailListPane inherits FocusScope {
                                                                 spelled-code: mail-data.verification_code_spelled;
                                                                 copied: root.copied-code-email-id == mail-data.id;
                                                                 touch: root.compact;
-                                                                text-color: root.heading;
+                                                                text-color: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
+                                                                    ? MailListMetrics.selected-ink : root.heading;
                                                                 // A control, so outlined like one.
                                                                 chip-border-color: AppTheme.control-border;
-                                                                hover-background: root.muted-control-bg;
-                                                                pressed-background: root.accent-soft;
-                                                                focus-color: root.accent;
-                                                                copied-color: root.accent;
+                                                                hover-background: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked ? MailListMetrics.selected-chip-fill
+                                                                    : MailListMetrics.filled-chips ? MailListMetrics.chip-hover-fill : root.muted-control-bg;
+                                                                pressed-background: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
+                                                                    ? MailListMetrics.selected-chip-fill : root.accent-soft;
+                                                                focus-color: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
+                                                                    ? MailListMetrics.selected-ink : root.accent;
+                                                                copied-color: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
+                                                                    ? MailListMetrics.selected-ink : root.accent;
+                                                                idle-background: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
+                                                                    ? MailListMetrics.selected-chip-fill : MailListMetrics.chip-fill;
                                                                 activated(pointer) => {
                                                                     if pointer { root.pointer-focus(mail-data.id); }
                                                                     root.copy-code(mail-data.id, mail-data.verification_code, mail-data.verification_code_spelled);
@@ -1757,12 +1928,19 @@ export component MailListPane inherits FocusScope {
                                                                 file: mail-data.attachment;
                                                                 more: mail-data.attachment_total - 1;
                                                                 touch: root.compact;
-                                                                text-color: root.heading;
-                                                                secondary-color: root.secondary-text;
+                                                                text-color: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
+                                                                    ? MailListMetrics.selected-ink : root.heading;
+                                                                secondary-color: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
+                                                                    ? MailListMetrics.selected-soft-ink : root.secondary-text;
                                                                 chip-border-color: AppTheme.control-border;
-                                                                hover-background: root.muted-control-bg;
-                                                                pressed-background: root.accent-soft;
-                                                                focus-color: root.accent;
+                                                                hover-background: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked ? MailListMetrics.selected-chip-fill
+                                                                    : MailListMetrics.filled-chips ? MailListMetrics.chip-hover-fill : root.muted-control-bg;
+                                                                pressed-background: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
+                                                                    ? MailListMetrics.selected-chip-fill : root.accent-soft;
+                                                                focus-color: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
+                                                                    ? MailListMetrics.selected-ink : root.accent;
+                                                                idle-background: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
+                                                                    ? MailListMetrics.selected-chip-fill : MailListMetrics.chip-fill;
                                                                 activated(pointer) => {
                                                                     if pointer { root.pointer-focus(mail-data.id); }
                                                                     MailAttachments.command(
@@ -1791,8 +1969,10 @@ export component MailListPane inherits FocusScope {
                                                                 name: MailboxWords.label-name(label);
                                                                 name-has-emoji: label.name_has_emoji;
                                                                 use-label-icon: mail-data.account_uses_labels;
-                                                                label-color: label.color;
-                                                                text-color: root.heading;
+                                                                label-color: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
+                                                                    ? MailListMetrics.selected-ink : label.color;
+                                                                text-color: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
+                                                                    ? MailListMetrics.selected-ink : root.heading;
                                                                 chip-border-color: root.border-subtle;
                                                             }
                                                         }
@@ -1802,7 +1982,8 @@ export component MailListPane inherits FocusScope {
                                                             Text {
                                                                 width: 22px;
                                                                 text: "+" + (mail-data.labels.length - mail-row.label-limit);
-                                                                color: root.secondary-text;
+                                                                color: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
+                                                                    ? MailListMetrics.selected-soft-ink : root.secondary-text;
                                                                 font-size: TypeScale.caption;
                                                                 vertical-alignment: center;
                                                             }
@@ -1817,7 +1998,9 @@ export component MailListPane inherits FocusScope {
                                                             horizontal-stretch: 1;
                                                             height: root.dense ? 44px : root.preview-height;
                                                             text: root.preview-lines > 0 ? mail-data.preview : "";
-                                                            color: root.faint-text;
+                                                            color: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
+                                                                ? MailListMetrics.selected-soft-ink
+                                                                : MailListMetrics.preview-in-secondary ? root.secondary-text : root.faint-text;
                                                             font-size: TypeScale.secondary;
                                                             wrap: root.preview-lines > 1 && !root.dense ? word-wrap : no-wrap;
                                                             overflow: elide;
@@ -1855,9 +2038,11 @@ export component MailListPane inherits FocusScope {
                                                             ghost: true;
                                                             icon-size: LayoutMetrics.small-icon-size;
                                                             icon: mail-data.starred
-                                                                ? @image-url("../icons/lucide/filled/star.svg")
-                                                                : @image-url("../icons/lucide/outline/star.svg");
-                                                            icon-color: mail-data.starred ? MailIconPalette.starred : root.secondary-text;
+                                                                ? Icons.star-filled
+                                                                : Icons.star;
+                                                            icon-color: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked && !mail-data.starred
+                                                                ? MailListMetrics.selected-ink
+                                                                : mail-data.starred ? (MailListMetrics.accent-star ? AppTheme.accent : MailIconPalette.starred) : root.secondary-text;
                                                             // The text color at the hover step, over the row's own fill.
                                                             hover-background: AppTheme.title.with-alpha(0.075);
                                                             tooltip-text: mail-data.starred ? @tr("Remove star") : @tr("Star message");
@@ -1867,9 +2052,10 @@ export component MailListPane inherits FocusScope {
                                                             ghost: true;
                                                             icon-size: LayoutMetrics.small-icon-size;
                                                             icon: mail-data.unread
-                                                                ? @image-url("../icons/lucide/outline/mail-open.svg")
-                                                                : @image-url("../icons/lucide/outline/mail.svg");
-                                                            icon-color: root.secondary-text;
+                                                                ? Icons.mail-open
+                                                                : Icons.mail;
+                                                            icon-color: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
+                                                                ? MailListMetrics.selected-ink : root.secondary-text;
                                                             hover-background: AppTheme.title.with-alpha(0.075);
                                                             tooltip-text: mail-data.unread ? @tr("Mark as read") : @tr("Mark as unread");
                                                             clicked => {
@@ -1879,8 +2065,9 @@ export component MailListPane inherits FocusScope {
                                                         if !mail-row.local-mail : IconButton {
                                                             ghost: true;
                                                             icon-size: LayoutMetrics.small-icon-size;
-                                                            icon: @image-url("../icons/lucide/outline/archive.svg");
-                                                            icon-color: root.secondary-text;
+                                                            icon: Icons.archive;
+                                                            icon-color: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
+                                                                ? MailListMetrics.selected-ink : root.secondary-text;
                                                             hover-background: AppTheme.title.with-alpha(0.075);
                                                             tooltip-text: @tr("Archive");
                                                             clicked => { root.message_action_for_email(mail-data.id, "archive"); }
@@ -1888,8 +2075,9 @@ export component MailListPane inherits FocusScope {
                                                         IconButton {
                                                             ghost: true;
                                                             icon-size: LayoutMetrics.small-icon-size;
-                                                            icon: @image-url("../icons/lucide/outline/trash.svg");
-                                                            icon-color: root.secondary-text;
+                                                            icon: Icons.trash;
+                                                            icon-color: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
+                                                                ? MailListMetrics.selected-ink : root.secondary-text;
                                                             hover-background: AppTheme.title.with-alpha(0.075);
                                                             tooltip-text: root.trash_view ? @tr("Delete permanently…") : @tr("Move to trash");
                                                             clicked => {
@@ -1904,7 +2092,7 @@ export component MailListPane inherits FocusScope {
                                                 // Keep the control in the keyboard focus order even before hover.
                                                 opacity: mail-data.checked || root.selection-mode || (!root.compact && (row-hit.has-hover || self.focus-visible)) ? 1 : 0;
                                                 enabled: !root.compact || root.selection-mode || mail-data.checked;
-                                                x: root.show-avatars ? 20px : 0px;
+                                                x: root.show-avatars ? MailListMetrics.avatar-x : 0px;
                                                 // Over the avatar, in every list density.
                                                 y: root.show-avatars ? root.avatar-top : (parent.height - self.height) / 2;
                                                 width: root.show-avatars ? root.avatar-size : 32px;
@@ -2029,12 +2217,14 @@ export component MailListPane inherits FocusScope {
                             }
                         }
 
-                        // From below the bars and above the navigation.
+                        // From below the bars and above the navigation, or to
+                        // the window's edge under a navigation that floats.
                         ScrollFade {
                             x: mail-list-scroll.x;
                             y: mail-list-scroll.y + root.list-top-cover;
                             width: mail-list-scroll.visible-width;
-                            height: max(0px, mail-list-scroll.visible-height - root.list-top-cover - root.navigation-cover);
+                            height: RailMetrics.compact-bar-floats ? max(0px, mail-list-scroll.visible-height - root.list-top-cover)
+                                : max(0px, mail-list-scroll.visible-height - root.list-top-cover - root.navigation-cover);
                             surface-color: root.surface;
                             content-y: mail-list-scroll.content-y;
                             content-height: mail-list-scroll.content-height;
@@ -2044,11 +2234,15 @@ export component MailListPane inherits FocusScope {
                         FloatingActionButton {
                             // Replaces the full-width sidebar action whenever
                             // folders are collapsed or unavailable.
-                            visible: (root.single-pane-navigation || root.mail_sidebar_collapsed) && LocalMailUi.can-send;
+                            // A titled list's head has the button in a pointer layout.
+                            visible: (MailListMetrics.titled-head ? root.compact : true)
+                                && (root.single-pane-navigation || root.mail_sidebar_collapsed) && LocalMailUi.can-send;
                             x: parent.width - self.width - 16px;
-                            // Above the navigation, riding along as it slides.
-                            y: parent.height - self.height - 16px - root.navigation-cover;
-                            icon: @image-url("../icons/lucide/filled/compose.svg");
+                            // Above the navigation, riding along as it slides,
+                            // or at the end of one that floats.
+                            y: RailMetrics.compact-bar-floats ? parent.height - self.height - 16px
+                                : parent.height - self.height - 16px - root.navigation-cover;
+                            icon: Icons.compose-filled;
                             tooltip-text: @tr("New email");
                             accessible-id: "mail-compose-button";
                             z: 100;
@@ -2076,21 +2270,28 @@ export component MailListPane inherits FocusScope {
     row-menu := PopupMenu {
         entries: [
             { id: "open-tab", title: @tr("Open in new tab"), hidden: !TabsUi.enabled },
-            { id: "open-window", title: @tr("Open in new window"), hidden: !ReaderWindows.available },
-            { id: root.row-menu-starred ? "unstar" : "star", title: root.row-menu-starred ? @tr("Remove star") : @tr("Star message"), group: 1 },
+            { id: "open-window", title: @tr("Open in new window"), shortcut: Shortcuts.menu-text(Shortcuts.open-message-in-window), hidden: !ReaderWindows.available },
+            {
+                id: root.row-menu-starred ? "unstar" : "star",
+                title: root.row-menu-starred ? @tr("Remove star") : @tr("Star message"),
+                shortcut: Shortcuts.menu-text(Shortcuts.toggle-star),
+                group: 1,
+            },
             {
                 id: root.row-menu-unread ? "mark_read" : "mark_unread",
                 title: root.row-menu-unread ? @tr("Mark as read") : @tr("Mark as unread"),
+                shortcut: Shortcuts.menu-text(Shortcuts.toggle-read),
                 group: 1,
             },
-            { id: "archive", title: @tr("Archive"), group: 1, hidden: root.row-menu-local },
+            { id: "archive", title: @tr("Archive"), shortcut: Shortcuts.menu-text(Shortcuts.archive), group: 1, hidden: root.row-menu-local },
             { id: SnoozeUi.view ? "unsnooze" : "snooze", title: SnoozeUi.view ? @tr("Unsnooze") : @tr("Snooze…"), group: 1 },
-            { id: "move", title: @tr("Move to…"), group: 1 },
-            { id: "copy", title: @tr("Copy to…"), group: 1 },
-            { id: "spam", title: @tr("Move to spam"), group: 1, hidden: root.row-menu-local },
+            { id: "move", title: @tr("Move to…"), shortcut: Shortcuts.menu-text(Shortcuts.move-to), group: 1 },
+            { id: "copy", title: @tr("Copy to…"), shortcut: Shortcuts.menu-text(Shortcuts.copy-to), group: 1 },
+            { id: "spam", title: @tr("Move to spam"), shortcut: Shortcuts.menu-text(Shortcuts.spam), group: 1, hidden: root.row-menu-local },
             {
                 id: root.trash_view ? "delete_permanently" : "trash",
                 title: root.trash_view ? @tr("Delete permanently…") : @tr("Move to trash"),
+                shortcut: Shortcuts.menu-text(Shortcuts.trash),
                 group: 1,
                 destructive: true,
             },

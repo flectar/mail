@@ -1,7 +1,9 @@
 import { AccountMailPreferences } from "account-mail-preferences.slint";
-import { SenderPicker } from "sender-picker.slint";
+import { SenderPicker } from "search-picker.slint";
+import { FontPicker, InstalledFonts } from "font-picker.slint";
 import { ScrollView } from "std-widgets.slint";
 import { AccountRow, ComposeAttachment, ComposeLink, ComposeContact, ComposeEditorTile, EmailTemplateRow } from "../models.slint";
+import { ComposerContactMenu } from "composer-contact-menu.slint";
 import { ComposerFromRow, ComposerHeader, ComposerRecipients, ComposerSubject } from "composer-fields.slint";
 import { ComposerAttachments, ComposerFooter, ComposerNotice, ComposerPhotos, ComposerToolbar, DiscardConfirmation, ImageAltEditor, ImageBar, ImageResizeFrame, LayoutBar, LayoutHtmlEditor, LinkEditor, TranslateEditor } from "composer-actions.slint";
 import { EmailTemplates } from "email-templates.slint";
@@ -10,6 +12,7 @@ import { ConfirmationDialog } from "confirmation-dialog.slint";
 import { IconButton } from "controls.slint";
 import { LayoutMetrics } from "../design-system.slint";
 import { PopupMenu, PopupMenuEntry } from "popup-menu.slint";
+import { Icons } from "../look.slint";
 
 
 // cosmic-text owns visible layout, selection, hit-testing, and caret geometry.
@@ -231,6 +234,10 @@ export component EmailComposer inherits Rectangle {
     private property <string> image-alt: "";
     private property <int> image-selection-start: 0;
     private property <int> image-selection-end: 0;
+    // The installed font picker, and the text it sets the font of.
+    private property <bool> font-picker-open: false;
+    private property <int> font-selection-start: 0;
+    private property <int> font-selection-end: 0;
     private property <bool> caret-visible: true;
     private property <string> pending-key-text: "";
     private property <bool> ime-edit-pending: false;
@@ -289,6 +296,16 @@ export component EmailComposer inherits Rectangle {
             body-input.paste();
         }
     }
+
+    private property <bool> contact-menu-open: false;
+    // Whether the suggestions under To are on screen.
+    private property <bool> contact-menu-shown: !root.signature-mode && root.contact-menu-open
+        && root.contact-suggestions.length > 0;
+    private property <int> contact-highlighted: 0;
+    private property <bool> contact-suggestions-dismissed: false;
+    private property <int> contact-accept-revision: 0;
+    private property <length> contact-menu-y: 0px;
+    private property <length> contact-suggestion-pitch: 46px;
 
     // Copies or cuts the selection with its formatting, or as plain text where the clipboard
     // takes only that.
@@ -356,6 +373,46 @@ export component EmailComposer inherits Rectangle {
     }
 
     back-requested => { root.request-close(); }
+
+    // The app's Back while the composer fills a phone or a narrowed window,
+    // from Android's back, a mouse's back button or the window's close
+    // button. What is open over the message closes first, the topmost first,
+    // as its Escape or Cancel closes it, and then Back asks about the message
+    // as closing it does. Back on that question keeps the message.
+    public function step-back() {
+        if root.confirm-discard {
+            root.confirm-discard = false;
+        } else if root.templates-open {
+            templates-dialog.step-back();
+        } else if root.link-editor-open {
+            link-editor.cancel();
+        } else if root.translate-open {
+            translate-editor.cancel();
+        } else if root.image-alt-open {
+            image-alt-editor.cancel();
+        } else if root.layout-html-open {
+            layout-html-editor.cancel();
+        } else if root.font-picker-open {
+            root.close-font-picker();
+        } else if AccountMailPreferences.composer-sender-picker-open {
+            AccountMailPreferences.composer-sender-picker-open = false;
+        } else if root.send-check-open {
+            root.send-check-open = false;
+            send-check-dialog.cancelled();
+        } else if root.contact-menu-shown {
+            root.contact-suggestions-dismissed = true;
+            root.contact-menu-open = false;
+        } else {
+            root.request-close();
+        }
+    }
+
+    // Leaves the font picker without a font, back at the text it was for.
+    function close-font-picker() {
+        root.font-picker-open = false;
+        body-input.set-selection-offsets(root.font-selection-start, root.font-selection-end);
+        body-input.focus();
+    }
 
     function reveal-editor-caret() {
         if (root.editor-caret-y * 1px + body-scroll.content-y < 8px) {
@@ -483,7 +540,7 @@ export component EmailComposer inherits Rectangle {
                     y: (parent.height - self.height) / 2;
                     width: 18px;
                     height: 18px;
-                    source: @image-url("../icons/lucide/filled/bot.svg");
+                    source: Icons.bot-filled;
                     colorize: root.accent-color;
                 }
                 Text {
@@ -545,6 +602,9 @@ export component EmailComposer inherits Rectangle {
             cc <=> root.cc;
             bcc <=> root.bcc;
             contacts: root.contact-suggestions;
+            highlighted-contact <=> root.contact-highlighted;
+            suggestions-dismissed <=> root.contact-suggestions-dismissed;
+            accept-revision: root.contact-accept-revision;
             accent-background: root.accent-background;
             accent-color: root.accent-color;
             background-color: root.background-color;
@@ -554,8 +614,23 @@ export component EmailComposer inherits Rectangle {
             raised-color: root.raised-color;
             subtle-border-color: root.subtle-border-color;
             title-color: root.title-color;
+            // The menu is drawn outside this `if` from copies of these. A new
+            // row starts the copy of its open state, and the menu reads its
+            // place and row height again whenever it opens, since suggestions
+            // found for a new From account can open it without a search from To.
+            init => { root.contact-menu-open = self.contact-menu-open; }
+            changed contact-menu-open => {
+                root.contact-menu-open = self.contact-menu-open;
+                root.contact-menu-y = self.menu-y;
+                root.contact-suggestion-pitch = self.suggestion-pitch;
+            }
+            changed menu-y => { root.contact-menu-y = self.menu-y; }
+            changed suggestion-pitch => { root.contact-suggestion-pitch = self.suggestion-pitch; }
             search-contacts(value) => {
                 root.search-contacts(value, root.selected-account-id);
+                root.contact-menu-open = self.contact-menu-open;
+                root.contact-menu-y = self.menu-y;
+                root.contact-suggestion-pitch = self.suggestion-pitch;
             }
             contact-selected(index) => {
                 root.to = root.select-contact(index, root.to);
@@ -606,6 +681,14 @@ export component EmailComposer inherits Rectangle {
             apply-format(kind) => { root.apply-format(kind); }
             insert-image => { root.insert-images(); }
             open-templates => { root.templates-open = true; }
+            choose-installed-font => {
+                root.font-selection-start = root.selection-start;
+                root.font-selection-end = root.selection-end;
+                InstalledFonts.query = "";
+                InstalledFonts.current = root.active-family;
+                InstalledFonts.search("");
+                root.font-picker-open = true;
+            }
             remind-time: root.remind-time;
             remind => { root.remind(); }
             translate-shown: root.translate-shown && !root.signature-mode;
@@ -999,8 +1082,8 @@ export component EmailComposer inherits Rectangle {
                         width: 16px;
                         height: 16px;
                         source: root.quote-expanded
-                            ? @image-url("../icons/lucide/outline/chevron-down.svg")
-                            : @image-url("../icons/lucide/outline/chevron-right.svg");
+                            ? Icons.chevron-down
+                            : Icons.chevron-right;
                         colorize: root.secondary-color;
                     }
 
@@ -1022,7 +1105,7 @@ export component EmailComposer inherits Rectangle {
                         x: parent.width - 72px;
                         width: LayoutMetrics.small-control-height;
                         height: LayoutMetrics.small-control-height;
-                        icon: @image-url("../icons/lucide/outline/pencil.svg");
+                        icon: Icons.pencil;
                         icon-color: root.secondary-color;
                         hover-background: root.control-hover-color;
                         tooltip-text: @tr("Edit the quoted message as text");
@@ -1033,7 +1116,7 @@ export component EmailComposer inherits Rectangle {
                         x: parent.width - 36px;
                         width: LayoutMetrics.small-control-height;
                         height: LayoutMetrics.small-control-height;
-                        icon: @image-url("../icons/lucide/outline/x.svg");
+                        icon: Icons.x;
                         icon-color: root.secondary-color;
                         hover-background: root.control-hover-color;
                         tooltip-text: root.quote == "forward" ? @tr("Remove the forwarded message") : @tr("Remove the quoted message");
@@ -1059,7 +1142,7 @@ export component EmailComposer inherits Rectangle {
                         y: (parent.height - 16px) / 2;
                         width: 16px;
                         height: 16px;
-                        source: @image-url("../icons/lucide/outline/undo.svg");
+                        source: Icons.undo;
                         colorize: restore-touch.has-hover ? root.body-color : root.secondary-color;
                     }
 
@@ -1251,7 +1334,8 @@ export component EmailComposer inherits Rectangle {
 
     // What sending asks first (#236): to send without a subject, or without
     // the file the message mentions.
-    ConfirmationDialog {
+    send-check-dialog := ConfirmationDialog {
+        z: 1000;
         x: 0px;
         y: 0px;
         width: parent.width;
@@ -1267,8 +1351,8 @@ export component EmailComposer inherits Rectangle {
         action-label: root.send-check == "attachment" ? @tr("Attach files…") : "";
         destructive: false;
         icon: root.send-check == "subject"
-            ? @image-url("../icons/lucide/outline/alert-circle.svg")
-            : @image-url("../icons/lucide/outline/paperclip.svg");
+            ? Icons.alert-circle
+            : Icons.paperclip;
         surface: root.background-color;
         dialog-border-color: root.frame-border-color;
         title-color: root.title-color;
@@ -1327,6 +1411,22 @@ export component EmailComposer inherits Rectangle {
         close => { AccountMailPreferences.composer-sender-picker-open = false; }
     }
 
+    if root.font-picker-open : FontPicker {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        z: 4000;
+        compact: root.compact;
+        choose(index) => {
+            root.font-picker-open = false;
+            root.format-requested("family:" + InstalledFonts.families[index], root.body, root.font-selection-start, root.font-selection-end);
+            body-input.set-selection-offsets(root.selection-start, root.selection-end);
+            body-input.focus();
+        }
+        close => { root.close-font-picker(); }
+    }
+
     // Where files dragged from elsewhere go: pictures in the text, other files attached.
     if root.drop-hint : Rectangle {
         x: 8px;
@@ -1346,7 +1446,7 @@ export component EmailComposer inherits Rectangle {
 
             Image {
                 height: 32px;
-                source: @image-url("../icons/lucide/outline/paperclip.svg");
+                source: Icons.paperclip;
                 colorize: root.accent-color;
                 image-fit: contain;
                 accessible-role: none;
@@ -1369,7 +1469,7 @@ export component EmailComposer inherits Rectangle {
         }
     }
 
-    LayoutHtmlEditor {
+    layout-html-editor := LayoutHtmlEditor {
         x: 0px;
         y: 0px;
         width: parent.width;
@@ -1397,7 +1497,33 @@ export component EmailComposer inherits Rectangle {
         }
     }
 
-    ImageAltEditor {
+    // Drawn as an inline overlay instead of a PopupWindow so showing or
+    // updating contact suggestions never steals focus from the To field or
+    // dismisses the virtual keyboard on Android.
+    if root.contact-menu-shown : ComposerContactMenu {
+        x: 44px;
+        y: root.contact-menu-y;
+        width: min(430px, parent.width - 56px);
+        height: min(6, root.contact-suggestions.length) * root.contact-suggestion-pitch + 8px;
+        row-pitch: root.contact-suggestion-pitch;
+        contacts: root.contact-suggestions;
+        highlighted-contact: root.contact-highlighted;
+        accent-background: root.accent-background;
+        accent-color: root.accent-color;
+        background-color: root.background-color;
+        frame-border-color: root.subtle-border-color;
+        hover-color: root.raised-color;
+        muted-color: root.muted-color;
+        title-color: root.title-color;
+        selected(index) => {
+            root.to = root.select-contact(index, root.to);
+            root.contact-suggestions-dismissed = true;
+            root.contact-menu-open = false;
+            root.contact-accept-revision += 1;
+        }
+    }
+
+    image-alt-editor := ImageAltEditor {
         x: 0px;
         y: 0px;
         width: parent.width;
@@ -1422,7 +1548,7 @@ export component EmailComposer inherits Rectangle {
         }
     }
 
-    TranslateEditor {
+    translate-editor := TranslateEditor {
         x: 0px;
         y: 0px;
         width: parent.width;
@@ -1450,7 +1576,7 @@ export component EmailComposer inherits Rectangle {
         }
     }
 
-    LinkEditor {
+    link-editor := LinkEditor {
         x: 0px;
         y: 0px;
         width: parent.width;
@@ -1482,7 +1608,7 @@ export component EmailComposer inherits Rectangle {
         }
     }
 
-    EmailTemplates {
+    templates-dialog := EmailTemplates {
         x: 0px;
         y: 0px;
         width: parent.width;

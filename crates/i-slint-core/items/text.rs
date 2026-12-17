@@ -1081,7 +1081,7 @@ impl PreEditSelection {
     }
 }
 
-#[repr(C)]
+#[repr(u8)]
 #[derive(Clone)]
 enum UndoItemKind {
     TextInsert,
@@ -1600,7 +1600,10 @@ impl Item for TextInput {
                         ));
                     }
 
-                    if cfg!(not(target_vendor = "apple")) && *_reason == FocusReason::TabNavigation
+                    // Like line edits on Windows and Linux.
+                    if cfg!(not(target_vendor = "apple"))
+                        && *_reason == FocusReason::TabNavigation
+                        && self.single_line()
                     {
                         self.select_all(window_adapter, self_rc);
                     }
@@ -1753,7 +1756,7 @@ impl core::convert::TryFrom<char> for TextCursorDirection {
 
 /// Which visual position a cursor byte offset means when it sits at a soft line break: the same
 /// offset is both the end of the wrapped line and the start of the following one.
-#[repr(C)]
+#[repr(u8)]
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
 pub enum TextCursorAffinity {
     /// The start of the line after the break. Produced by typing and horizontal movement.
@@ -2141,7 +2144,9 @@ impl TextInput {
     }
 
     fn update_ime(self: Pin<&Self>, window_adapter: &Rc<dyn WindowAdapter>, self_rc: &ItemRc) {
-        if self.read_only() || !self.has_focus() {
+        // The Android backend places the selection handles and the text menu from these
+        // updates, which read-only text needs as well. It never asks for the keyboard.
+        if (self.read_only() && !cfg!(target_os = "android")) || !self.has_focus() {
             return;
         }
         if let Some(w) = window_adapter.internal(crate::InternalToken) {
@@ -2285,6 +2290,7 @@ impl TextInput {
             input_method_hints: self.input_method_hints(),
             single_line: self.single_line(),
             clip_rect,
+            read_only: self.read_only(),
         }
     }
 

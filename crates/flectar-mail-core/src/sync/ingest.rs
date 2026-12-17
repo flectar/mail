@@ -131,7 +131,7 @@ impl Importer {
         }
         let sender_verification =
             repo::messages::vouched(conn, self.account_id, headers.sender_verification)?;
-        let thread_id = super::threading::resolve_thread(conn, self.account_id, headers, date_ms)?;
+        let thread_id = super::threading::resolve_thread(conn, self.account_id, headers)?;
         let message = NewMessage {
             account_id: self.account_id,
             folder_id: delivery.folder_id,
@@ -154,7 +154,7 @@ impl Importer {
             has_attachments: delivery.has_attachments,
             size: delivery.size,
             snippet: String::new(),
-            references: headers.references.clone(),
+            references: headers.reference_chain.clone(),
             list_unsubscribe: headers.list_unsubscribe.clone(),
             list_unsubscribe_post: headers.list_unsubscribe_post.clone(),
             list_id: headers.list_id.clone(),
@@ -340,7 +340,8 @@ pub(crate) fn parse_or_text(raw: &[u8]) -> ParsedBody {
     })
 }
 
-/// Store a parsed full message: its text and sanitized HTML, the raw file,
+/// Store a parsed full message: its text and sanitized HTML, and what was
+/// written when that shows the messages it carries, the raw file,
 /// attachments, sender verification, list fields, the search index, and what
 /// a read receipt reports. Returns the threads holding the message such a
 /// receipt is about, which now show it.
@@ -368,6 +369,9 @@ pub(crate) fn store_body(
             .any(crate::mime::ParsedAttachment::is_file),
         Some(&parsed.snippet),
     )?;
+    if let Some(written) = &parsed.written {
+        repo::messages::store_written_body(conn, message_id, written)?;
+    }
     repo::messages::fill_list_headers(
         conn,
         message_id,
@@ -386,6 +390,7 @@ pub(crate) fn store_body(
             size: Some(attachment.size),
             content_id: attachment.content_id.as_deref(),
             is_inline: attachment.is_inline,
+            inside_message: attachment.inside_message,
         })
         .collect();
     repo::messages::replace_attachments(conn, message_id, &attachments)?;

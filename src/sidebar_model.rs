@@ -197,6 +197,7 @@ fn same_row(a: &SidebarRow, b: &SidebarRow) -> bool {
         color,
         has_custom_color,
         status,
+        refused,
         opens_shared_mailboxes,
     } = &a.mailbox;
     let other = &b.mailbox;
@@ -232,6 +233,7 @@ fn same_row(a: &SidebarRow, b: &SidebarRow) -> bool {
         && *color == other.color
         && *has_custom_color == other.has_custom_color
         && *status == other.status
+        && *refused == other.refused
         && *opens_shared_mailboxes == other.opens_shared_mailboxes
         && (!has_avatar || *avatar_image == other.avatar_image)
 }
@@ -333,7 +335,13 @@ pub(super) fn refresh_sidebar_with_motion(state: &Rc<RefCell<InboxState>>, anima
         },
     );
     let statuses = crate::account_status::statuses(&state);
-    for mailbox in mailboxes.iter_mut().filter(|mailbox| mailbox.is_account) {
+    for mailbox in mailboxes.iter_mut() {
+        if !mailbox.is_account {
+            mailbox.refused = state
+                .folder_refusals
+                .contains_key(&i64::from(mailbox.folder_id));
+            continue;
+        }
         if let Some(status) = statuses.get(&mailbox.account_id) {
             mailbox.status = status.clone();
         }

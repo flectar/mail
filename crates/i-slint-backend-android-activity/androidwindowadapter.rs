@@ -47,6 +47,12 @@ pub struct AndroidWindowAdapter {
     /// Whether the cursor handle should be shown.
     /// They are shown when taping, but hidden whenever keys are pressed
     pub(crate) show_cursor_handles: Cell<bool>,
+    /// The color last given to the handles.
+    #[cfg(feature = "native-activity")]
+    handle_color: Cell<Option<i_slint_core::graphics::Color>>,
+    /// Whether the last update came from read-only text without a selection.
+    #[cfg(feature = "native-activity")]
+    read_only_idle: Cell<bool>,
 
     long_press: RefCell<Option<LongPressDetection>>,
     /// Whether a long press selected text and the text selection menu waits for the finger to lift.
@@ -121,21 +127,20 @@ impl i_slint_core::window::WindowAdapterInternal for AndroidWindowAdapter {
                 self.java_helper
                     .show_or_hide_soft_input(true)
                     .unwrap_or_else(|e| print_jni_error(&self.app, e));
-
-                if let Some(focus_item) =
-                    WindowInner::from_pub(&self.window).focus_item.borrow().upgrade()
-                {
-                    if let Some(text_input) =
-                        focus_item.downcast::<i_slint_core::items::TextInput>()
-                    {
-                        let color = text_input.as_pin_ref().selection_background_color();
-                        self.java_helper
-                            .set_handle_color(color.with_alpha(1.))
-                            .unwrap_or_else(|e| print_jni_error(&self.app, e));
-                    }
-                }
+                self.set_focus_handle_color();
             }
             InputMethodRequest::Update(props) => {
+                // Read-only text sends updates but never an Enable. Without a selection it has
+                // nothing to place, and a scrolled text sends an update for every move, so only
+                // the first of these goes through.
+                let idle = props.read_only && props.anchor_position.is_none();
+                if idle && self.read_only_idle.get() {
+                    return;
+                }
+                self.read_only_idle.set(idle);
+                if props.read_only {
+                    self.set_focus_handle_color();
+                }
                 self.java_helper
                     .set_imm_data(
                         &props,
@@ -145,6 +150,7 @@ impl i_slint_core::window::WindowAdapterInternal for AndroidWindowAdapter {
                     .unwrap_or_else(|e| print_jni_error(&self.app, e));
             }
             InputMethodRequest::Disable => {
+                self.read_only_idle.set(false);
                 self.java_helper
                     .show_or_hide_soft_input(false)
                     .unwrap_or_else(|e| print_jni_error(&self.app, e));
@@ -196,6 +202,25 @@ impl i_slint_core::window::WindowAdapterInternal for AndroidWindowAdapter {
 }
 
 impl AndroidWindowAdapter {
+    /// Gives the handles the selection color of the focused `TextInput`.
+    #[cfg(feature = "native-activity")]
+    fn set_focus_handle_color(&self) {
+        let Some(focus_item) = WindowInner::from_pub(&self.window).focus_item.borrow().upgrade()
+        else {
+            return;
+        };
+        let Some(text_input) = focus_item.downcast::<i_slint_core::items::TextInput>() else {
+            return;
+        };
+        let color = text_input.as_pin_ref().selection_background_color().with_alpha(1.);
+        // Read-only text calls this with every update, so only a new color goes to Java.
+        if self.handle_color.replace(Some(color)) != Some(color) {
+            self.java_helper
+                .set_handle_color(color)
+                .unwrap_or_else(|e| print_jni_error(&self.app, e));
+        }
+    }
+
     fn cancel_menu_on_release(&self) {
         if self.show_menu_on_release.take() {
             self.java_helper
@@ -205,6 +230,9 @@ impl AndroidWindowAdapter {
     }
 
     pub fn new(app: AndroidApp) -> Rc<Self> {
+        // GameActivity only reports the axes that are enabled, which by default are X and Y.
+        app.enable_motion_axis(Axis::Vscroll);
+        app.enable_motion_axis(Axis::Hscroll);
         let java_helper = JavaHelper::new(&app).unwrap_or_else(|e| print_jni_error(&app, e));
         Rc::<Self>::new_cyclic(|w| Self {
             app,
@@ -223,6 +251,10 @@ impl AndroidWindowAdapter {
             light_system_bars: Cell::new(None),
             offset: Default::default(),
             show_cursor_handles: Cell::new(false),
+            #[cfg(feature = "native-activity")]
+            handle_color: Cell::new(None),
+            #[cfg(feature = "native-activity")]
+            read_only_idle: Cell::new(false),
             long_press: RefCell::default(),
             show_menu_on_release: Cell::new(false),
             last_pressed_state: Cell::new(ButtonState(0)),
@@ -562,25 +594,25 @@ impl AndroidWindowAdapter {
                             InputStatus::Handled
                         }
                         MotionAction::Scroll => {
-                            let position = position_for_event(motion_event, offset, scale);
+                            let scroll_factors = self
+                                .java_helper
+                                .scroll_factors()
+                                .unwrap_or_else(|e| print_jni_error(&self.app, e));
                             let (delta_x, delta_y) =
-                                motion_event.pointers().next().map_or((0.0, 0.0), |p| {
-                                    (
-                                        -p.axis_value(Axis::Hscroll) * 50.0,
-                                        p.axis_value(Axis::Vscroll) * 50.0,
-                                    )
-                                });
-                            if delta_x != 0.0 || delta_y != 0.0 {
+                                scroll_delta_for_event(motion_event, scroll_factors, scale);
+                            if delta_x == 0. && delta_y == 0. {
+                                InputStatus::Unhandled
+                            } else {
                                 result = self
                                     .window
                                     .dispatch_event_with_result(WindowEvent::PointerScrolled {
-                                        position,
+                                        position: position_for_event(motion_event, offset, scale),
                                         delta_x,
                                         delta_y,
                                     })
                                     .map(|_| ());
+                                InputStatus::Handled
                             }
-                            InputStatus::Handled
                         }
                         MotionAction::HoverEnter | MotionAction::HoverExit => {
                             InputStatus::Unhandled
@@ -765,6 +797,23 @@ fn pointer_logical_position(
     PhysicalPosition::new(x as i32 - offset.x, y as i32 - offset.y).to_logical(scale_factor)
 }
 
+/// Convert the scroll axes of a mouse wheel event to the content displacement in logical pixels.
+/// `scroll_factors` are the horizontal and vertical distance per wheel notch, in physical pixels.
+fn scroll_delta_for_event(
+    motion_event: &MotionEvent,
+    (factor_x, factor_y): (f32, f32),
+    scale: f32,
+) -> (f32, f32) {
+    // Android reports a wheel that turns up or tilts right as positive.
+    // Its views then move their content down or to the left.
+    motion_event.pointers().next().map_or((0., 0.), |p| {
+        (
+            -p.axis_value(Axis::Hscroll) * factor_x / scale,
+            p.axis_value(Axis::Vscroll) * factor_y / scale,
+        )
+    })
+}
+
 fn position_for_event(
     motion_event: &MotionEvent,
     offset: PhysicalPosition,
@@ -831,9 +880,11 @@ fn button_for_event(
 }
 
 impl AndroidWindowAdapter {
-    /// Back that no element took, before Android 14: the app gets it as a close
-    /// request when it's released, as before Slint 1.18, and keeps the window by
-    /// refusing it. The press waits for that, so Android doesn't act on it.
+    /// Back that no element took, which comes as a key while Android's
+    /// OnBackInvokedCallback is off, as Flectar Mail's manifest sets it. The app
+    /// gets it as a close request when it's released, as before Slint 1.18, and
+    /// keeps the window by refusing it. The press waits for that, so Android
+    /// doesn't act on it.
     fn unhandled_back(&self, action: KeyAction) -> InputStatus {
         if action == KeyAction::Up
             && WindowInner::from_pub(&self.window).request_close()

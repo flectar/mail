@@ -11,10 +11,12 @@ use std::{
 
 slint::slint! {
     #[edition = "1.19"]
+    #[library_path(look) = "ui/looks/flectar"]
     import { Palette } from "std-widgets.slint";
     import { EmailRow, MailListEntry } from "../ui/models.slint";
     export { MailListNavigation, MailNavigationTarget, EmailReader, ReaderItem } from "../ui/models.slint";
     export { AppTheme, MotionSettings } from "../ui/design-system.slint";
+    export { Shortcut, Shortcuts } from "../ui/shortcuts.slint";
     import { AppTheme } from "../ui/design-system.slint";
     import { MailListPane } from "../ui/views/mail-list-pane.slint";
     import { MailView } from "../ui/views/mail-view.slint";
@@ -92,6 +94,7 @@ slint::slint! {
         callback acted-on-open(string);
         callback acted-on-checked(string);
         callback composed();
+        callback composed-from(string);
         callback searched(string);
         callback checked-mail();
         callback checked-all-mail();
@@ -137,6 +140,7 @@ slint::slint! {
             message_action(action) => { root.acted-on-open(action); }
             bulk_message_action(action) => { root.acted-on-checked(action); }
             open_compose => { root.composed(); }
+            compose_message_action(action) => { root.composed-from(action); }
             search_changed(query) => { root.searched(query); }
             check_mail_in_view => { root.checked-mail(); }
             sync_mail => { root.checked-all-mail(); }
@@ -719,4 +723,265 @@ fn mail_shortcuts_act_on_what_has_focus() {
     ui.set_query("".into());
     key(ui.window(), "d");
     assert_eq!(searched.borrow().as_str(), "d");
+}
+
+#[test]
+fn changed_keys_act_in_place_of_the_defaults() {
+    use slint::platform::Key;
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = MailViewKeyboardHarness::new().unwrap();
+    ui.global::<MailListNavigation>()
+        .on_target(mail_navigation::target);
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.window().set_size(slint::PhysicalSize::new(1200, 600));
+    ui.set_emails(ModelRc::new(VecModel::from(
+        (1..=3).map(|id| message(id).email).collect::<Vec<_>>(),
+    )));
+    ui.set_entries(ModelRc::new(VecModel::from(
+        (1..=3).map(message).collect::<Vec<_>>(),
+    )));
+    let acted = Rc::new(RefCell::new(Vec::<(i32, String)>::new()));
+    let log = acted.clone();
+    ui.on_acted(move |id, action| log.borrow_mut().push((id, action.into())));
+    let log = acted.clone();
+    ui.on_acted_on_open(move |action| log.borrow_mut().push((0, action.into())));
+    let searched = Rc::new(RefCell::new(String::new()));
+    let query = searched.clone();
+    ui.on_searched(move |text| *query.borrow_mut() = text.into());
+    let take = || std::mem::take(&mut *acted.borrow_mut());
+    ui.show().unwrap();
+    ui.invoke_focus_list();
+
+    // Settings gives each action its keys as a list, as Rust sets them.
+    let list = |keys: &[(&[&str], bool)]| {
+        ModelRc::new(VecModel::from(
+            keys.iter()
+                .map(|(parts, character)| Shortcut {
+                    keys: slint::Keys::from_parts(parts.iter().copied()).unwrap(),
+                    character: *character,
+                })
+                .collect::<Vec<_>>(),
+        ))
+    };
+    let shortcuts = ui.global::<Shortcuts>();
+    shortcuts.set_archive(list(&[(&["Alt", "e"], false), (&["e"], true)]));
+    shortcuts.set_spam(list(&[]));
+
+    // The old keys do nothing, and both new ones archive.
+    key(ui.window(), "a");
+    key(ui.window(), "j");
+    assert!(take().is_empty());
+    chord(ui.window(), Key::Alt, "e");
+    assert_eq!(take(), [(1, "archive".to_owned())]);
+    key(ui.window(), "e");
+    assert_eq!(take(), [(2, "archive".to_owned())]);
+
+    // A key of one character follows the Single-key switch, one with Alt
+    // doesn't.
+    shortcuts.set_single_keys(false);
+    key(ui.window(), "e");
+    assert!(take().is_empty());
+    chord(ui.window(), Key::Alt, "e");
+    assert_eq!(take(), [(3, "archive".to_owned())]);
+    key(ui.window(), Key::Return);
+    chord(ui.window(), Key::Alt, "e");
+    assert_eq!(take(), [(0, "archive".to_owned())]);
+    shortcuts.set_single_keys(true);
+
+    // While search has the keyboard, the keys go to it.
+    ui.invoke_focus_list();
+    chord(ui.window(), Key::Control, "k");
+    key(ui.window(), "e");
+    assert_eq!(searched.borrow().as_str(), "e");
+    chord(ui.window(), Key::Alt, "e");
+    assert!(take().is_empty());
+}
+
+#[test]
+fn reply_mark_and_star_keys_keep_the_cursor() {
+    use slint::platform::Key;
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = MailViewKeyboardHarness::new().unwrap();
+    ui.global::<MailListNavigation>()
+        .on_target(mail_navigation::target);
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.window().set_size(slint::PhysicalSize::new(1200, 600));
+    let mut entries = (1..=3).map(message).collect::<Vec<_>>();
+    entries[0].email.unread = true;
+    entries[1].email.starred = true;
+    ui.set_emails(ModelRc::new(VecModel::from(
+        entries
+            .iter()
+            .map(|entry| entry.email.clone())
+            .collect::<Vec<_>>(),
+    )));
+    ui.set_entries(ModelRc::new(VecModel::from(entries)));
+    let selected = Rc::new(Cell::new(-1));
+    let opened = selected.clone();
+    ui.on_selected(move |id| opened.set(id));
+    let acted = Rc::new(RefCell::new(Vec::<(i32, String)>::new()));
+    let log = acted.clone();
+    ui.on_acted(move |id, action| log.borrow_mut().push((id, action.into())));
+    let log = acted.clone();
+    ui.on_acted_on_open(move |action| log.borrow_mut().push((0, action.into())));
+    let log = acted.clone();
+    ui.on_acted_on_checked(move |action| log.borrow_mut().push((-1, action.into())));
+    let log = acted.clone();
+    ui.on_composed_from(move |action| log.borrow_mut().push((-2, action.into())));
+    let searched = Rc::new(RefCell::new(String::new()));
+    let query = searched.clone();
+    ui.on_searched(move |text| *query.borrow_mut() = text.into());
+    let take = || std::mem::take(&mut *acted.borrow_mut());
+    let act = |id: i32, action: &str| (id, action.to_owned());
+    let control_shift = |text: &str| {
+        let window = ui.window();
+        window.dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Control.into(),
+        });
+        chord(window, Key::Shift, text);
+        window.dispatch_event(WindowEvent::KeyReleased {
+            text: Key::Control.into(),
+        });
+    };
+    ui.show().unwrap();
+    ui.invoke_focus_list();
+
+    // M and S give the cursor row the state it lacks, and the cursor stays,
+    // as the row stays in the list.
+    key(ui.window(), "m");
+    key(ui.window(), "s");
+    assert_eq!(take(), [act(1, "mark_read"), act(1, "star")]);
+    assert_eq!(selected.get(), -1, "the cursor stays on its row");
+    // Shift+I marks it read and Shift+U unread, unless it is already, and
+    // Insert stars it as S does.
+    chord(ui.window(), Key::Shift, "I");
+    chord(ui.window(), Key::Shift, "U");
+    key(ui.window(), Key::Insert);
+    assert_eq!(take(), [act(1, "mark_read"), act(1, "star")]);
+    key(ui.window(), Key::DownArrow);
+    assert_eq!(selected.get(), 2);
+    key(ui.window(), "m");
+    key(ui.window(), "s");
+    chord(ui.window(), Key::Shift, "I");
+    chord(ui.window(), Key::Shift, "U");
+    assert_eq!(
+        take(),
+        [
+            act(2, "mark_unread"),
+            act(2, "unstar"),
+            act(2, "mark_unread")
+        ]
+    );
+    assert_eq!(selected.get(), 2);
+    chord(ui.window(), Key::Shift, "M");
+    assert!(take().is_empty(), "Shift+M is not a shortcut");
+
+    // Checked rows change together, as Rust works out from all of them.
+    ui.set_checked_count(2);
+    key(ui.window(), "m");
+    key(ui.window(), "s");
+    chord(ui.window(), Key::Shift, "I");
+    chord(ui.window(), Key::Shift, "U");
+    key(ui.window(), Key::Insert);
+    assert_eq!(
+        take(),
+        [
+            act(-1, "toggle_read"),
+            act(-1, "toggle_star"),
+            act(-1, "mark_read"),
+            act(-1, "mark_unread"),
+            act(-1, "toggle_star"),
+        ]
+    );
+    ui.set_checked_count(0);
+
+    // Replies and forwards start from the open conversation. Forward has
+    // Ctrl+Shift+F too.
+    chord(ui.window(), Key::Control, "r");
+    control_shift("R");
+    chord(ui.window(), Key::Control, "l");
+    control_shift("F");
+    assert_eq!(
+        take(),
+        [
+            act(-2, "reply"),
+            act(-2, "reply_all"),
+            act(-2, "forward"),
+            act(-2, "forward")
+        ]
+    );
+
+    // In the reader they act on the open conversation, as its toolbar does.
+    // It is read, so Shift+I has nothing to do.
+    key(ui.window(), Key::Return);
+    key(ui.window(), "m");
+    key(ui.window(), "s");
+    chord(ui.window(), Key::Shift, "I");
+    chord(ui.window(), Key::Shift, "U");
+    key(ui.window(), Key::Insert);
+    chord(ui.window(), Key::Control, "r");
+    control_shift("R");
+    chord(ui.window(), Key::Control, "l");
+    control_shift("F");
+    assert_eq!(
+        take(),
+        [
+            act(0, "mark_unread"),
+            act(0, "star"),
+            act(0, "mark_unread"),
+            act(0, "star"),
+            act(-2, "reply"),
+            act(-2, "reply_all"),
+            act(-2, "forward"),
+            act(-2, "forward"),
+        ]
+    );
+
+    // A draft has nothing to reply to, and no read state or star to change.
+    ui.set_draft(true);
+    key(ui.window(), "m");
+    key(ui.window(), "s");
+    chord(ui.window(), Key::Shift, "U");
+    key(ui.window(), Key::Insert);
+    chord(ui.window(), Key::Control, "r");
+    assert!(take().is_empty());
+    ui.invoke_focus_list();
+    chord(ui.window(), Key::Control, "r");
+    assert!(take().is_empty(), "nor from the list");
+    ui.set_draft(false);
+
+    // With single-key shortcuts off, letters and the slash do nothing, in
+    // the list and the reader, while keys with Ctrl and Insert still act.
+    ui.global::<Shortcuts>().set_single_keys(false);
+    for letter in ["m", "s", "a", "j", "/"] {
+        key(ui.window(), letter);
+    }
+    chord(ui.window(), Key::Shift, "I");
+    chord(ui.window(), Key::Shift, "U");
+    key(ui.window(), Key::Insert);
+    chord(ui.window(), Key::Control, "r");
+    assert_eq!(take(), [act(2, "unstar"), act(-2, "reply")]);
+    assert!(
+        searched.borrow().is_empty(),
+        "the slash leaves search alone"
+    );
+    key(ui.window(), Key::Return);
+    for letter in ["m", "s", "a", "j"] {
+        key(ui.window(), letter);
+    }
+    chord(ui.window(), Key::Shift, "U");
+    key(ui.window(), Key::Insert);
+    assert_eq!(take(), [act(0, "star")]);
+    ui.global::<Shortcuts>().set_single_keys(true);
+    ui.invoke_focus_list();
+
+    // Typing in search is not a shortcut.
+    key(ui.window(), "/");
+    key(ui.window(), "m");
+    key(ui.window(), "s");
+    chord(ui.window(), Key::Control, "r");
+    assert_eq!(searched.borrow().as_str(), "ms");
+    assert!(take().is_empty());
 }

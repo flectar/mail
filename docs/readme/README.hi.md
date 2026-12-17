@@ -39,6 +39,99 @@
 
 Flectar Mail आपके ईमेल, कैलेंडर और संपर्कों के लिए एक हल्का, नेटिव ऐप है। इसे तुरंत खुलने, तेज़ी से प्रतिक्रिया देने और आम वेब-आधारित मेल क्लाइंट की तुलना में बहुत कम मेमोरी इस्तेमाल करने के लिए बनाया गया है।
 
+## 🎨 लुक
+
+Flectar Mail का अपना एक लुक है, जो ऊपर की तस्वीर में और इस पेज की बाकी तस्वीरों में दिखता है। Omarchy पर यह सिस्टम की थीम के साथ चल सकता है, जिसके लिए [रूप-रंग सेटिंग](../features.md#appearance) में **लुक** चुनें। इसे Windows 11, Android या Apple के सिस्टम के डिज़ाइन में भी बनाया जा सकता है, और हर एक में उसी सिस्टम का फ़ॉन्ट, आइकन और विंडो होती है। फ़िलहाल ये तीनों [बिल्ड विकल्प](../design-system.md#looks) हैं और अभी डाउनलोड में शामिल नहीं हैं।
+
+<table>
+  <thead>
+    <tr>
+      <th width="50%">Windows जैसा लुक</th>
+      <th width="50%">Material जैसा लुक</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td width="50%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/windows-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/windows-light.png">
+          <img src="../../resources/screenshots/looks/windows-light.png" alt="Windows जैसे लुक में Flectar Mail, Windows 11 के Mica पर" width="100%">
+        </picture>
+      </td>
+      <td width="50%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/material-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/material-light.png">
+          <img src="../../resources/screenshots/looks/material-light.png" alt="Material जैसे लुक में Flectar Mail" width="100%">
+        </picture>
+      </td>
+    </tr>
+  </tbody>
+</table>
+
+<table>
+  <thead>
+    <tr>
+      <th width="50%">Apple जैसा लुक</th>
+      <th width="50%">Omarchy</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td width="50%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/apple-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/apple-light.png">
+          <img src="../../resources/screenshots/looks/apple-light.png" alt="macOS पर Apple जैसे लुक में Flectar Mail" width="100%">
+        </picture>
+      </td>
+      <td width="50%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/omarchy-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/omarchy-light.png">
+          <img src="../../resources/screenshots/looks/omarchy-light.png" alt="Omarchy थीम के रंगों में Flectar Mail" width="100%">
+        </picture>
+      </td>
+    </tr>
+  </tbody>
+</table>
+
+<table>
+  <thead>
+    <tr>
+      <th width="33.33%">Flectar Mail का अपना लुक, फ़ोन पर</th>
+      <th width="33.33%">Material जैसा लुक, फ़ोन पर</th>
+      <th width="33.33%">Apple जैसा लुक, फ़ोन पर</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td width="33.33%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/mobile-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/mobile-light.png">
+          <img src="../../resources/screenshots/mobile-light.png" alt="फ़ोन पर अपने लुक में Flectar Mail" width="100%">
+        </picture>
+      </td>
+      <td width="33.33%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/material-mobile-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/material-mobile-light.png">
+          <img src="../../resources/screenshots/looks/material-mobile-light.png" alt="फ़ोन पर Material जैसे लुक में Flectar Mail" width="100%">
+        </picture>
+      </td>
+      <td width="33.33%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/apple-mobile-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/apple-mobile-light.png">
+          <img src="../../resources/screenshots/looks/apple-mobile-light.png" alt="फ़ोन पर Apple जैसे लुक में Flectar Mail" width="100%">
+        </picture>
+      </td>
+    </tr>
+  </tbody>
+</table>
+
 ## ❓ Flectar Mail क्यों?
 
 | लाभ | विवरण |
@@ -91,7 +184,7 @@ Flectar Mail आपके ईमेल, कैलेंडर और संप�
 | [कैलेंडर, संपर्क और फ़ाइलें](../features.md#calendar-contacts-and-files) | CalDAV और CardDAV सिंक, JMAP और WebDAV फ़ाइलें, अटैचमेंट खोज, ऑफ़लाइन फ़ाइलें और पूर्वावलोकन। |
 | [हस्ताक्षर और OpenPGP](../features.md#signatures-and-openpgp) | नाम वाले हस्ताक्षर, और डेस्कटॉप पर GnuPG के ज़रिए OpenPGP/MIME हस्ताक्षर व एन्क्रिप्शन। |
 | [स्टोरेज और बैकअप](../features.md#storage-and-backups) | डेटा के प्रकार के अनुसार इस्तेमाल हुई जगह, डेटाबेस स्नैपशॉट, खाता बैकअप और POP3 के लिए सर्वर से मेल हटाने के नियम। |
-| [खातों और मेल का आयात](../features.md#importing-accounts-and-mail) | Thunderbird, K-9 Mail, mbox, `.eml`, maildir, Apple Mail और ZIP आर्काइव। |
+| [खातों और मेल का आयात](../features.md#importing-accounts-and-mail) | Thunderbird, K-9 Mail, mbox, `.eml`, Outlook `.msg`, maildir, Apple Mail और ZIP आर्काइव। |
 | [HTML रेंडरिंग](../features.md#html-rendering) | ईमेल HTML को Rust में Blitz से रेंडर किया जाता है, CPU या GPU पर। |
 
 ### पूर्ण और मिनिमल कार्यक्षेत्र
@@ -322,7 +415,9 @@ Flectar Mail अभी विकास में है और स्थिर �
 | iOS 17+ (iPhone और iPad) | बिना हस्ताक्षर वाली `.ipa` | AltStore, SideStore या Sideloadly और अपनी Apple ID से साइडलोड करें। |
 | HarmonyOS और OpenHarmony | [springmin](https://github.com/springmin) का [सामुदायिक पोर्ट](../../platform/ohos/README.md) | GitHub रिलीज़ में शामिल नहीं है; इसे स्रोत कोड से बनाएँ। |
 
-OAuth ऐप कुंजियों के बिना बने बिल्ड में Gmail और Outlook साइन-इन बंद रहता है। स्वागत स्क्रीन पर **साइन-इन सेटिंग्स** के गियर आइकन से अपना Google या Microsoft ऐप पंजीकरण जोड़ें, या IMAP, POP3 अथवा JMAP खाता कनेक्ट करें। Android पर अपने Google प्रोजेक्ट से Gmail साइन-इन के लिए ऐप की ऐसी कॉपी चाहिए जिस पर आपकी अपनी कुंजी से हस्ताक्षर हो, जैसा [इंस्टॉलेशन गाइड](../install.md#using-your-own-google-cloud-project) में बताया गया है।
+0.1.0-beta.2 से, GitHub Releases और Google Play के डाउनलोड Flectar Mail के अपने Microsoft ऐप पंजीकरण से Outlook और Microsoft 365 में साइन इन करते हैं। Microsoft ने अभी तक Flectar को प्रकाशक के रूप में सत्यापित नहीं किया है, इसलिए उसका साइन-इन पेज ऐप को असत्यापित दिखाता है, और कार्यस्थल या शिक्षण संस्थान के खाते के लिए पहले किसी व्यवस्थापक की मंज़ूरी चाहिए हो सकती है, जैसा [इंस्टॉलेशन गाइड](../install.md#signing-in-to-gmail-and-outlook) में बताया गया है।
+
+Gmail के लिए, और Flectar Mail के पंजीकरण के बिना बने बिल्ड में Outlook के लिए, आपकी अपनी ऐप कुंजियाँ चाहिए। स्वागत स्क्रीन पर **साइन-इन सेटिंग्स** के गियर आइकन से अपना Google या Microsoft ऐप पंजीकरण जोड़ें, या IMAP, POP3 अथवा JMAP खाता कनेक्ट करें। Android पर अपने Google प्रोजेक्ट से Gmail साइन-इन के लिए ऐप की ऐसी कॉपी चाहिए जिस पर आपकी अपनी कुंजी से हस्ताक्षर हो, जैसा [इंस्टॉलेशन गाइड](../install.md#using-your-own-google-cloud-project) में बताया गया है।
 
 [इंस्टॉलेशन गाइड](../install.md) में इंस्टॉल करने के कमांड, Linux कीरिंग और डेस्कटॉप पोर्टल, Flatpak और RPM से जुड़ी बातें, डाउनलोड का सत्यापन, Android हस्ताक्षर, iOS पर साइडलोडिंग और `cargo run --bin flectar-mail` के ज़रिए स्रोत कोड से बिल्ड करना शामिल हैं।
 

@@ -555,6 +555,7 @@ mod tests {
             username: email.into(),
             jmap_url: String::new(),
             jmap_account_id: None,
+            ews_url: String::new(),
             incoming_host: String::new(),
             incoming_port: 993,
             smtp_host: String::new(),

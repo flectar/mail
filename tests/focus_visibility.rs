@@ -6,6 +6,7 @@ use std::{cell::Cell, rc::Rc};
 
 slint::slint! {
     #[edition = "1.19"]
+    #[library_path(look) = "ui/looks/flectar"]
     import { Button } from "../ui/components/button.slint";
     import { IconButton, TextLink } from "../ui/components/controls.slint";
     import { SettingsLinkRow } from "../ui/components/settings-components.slint";
@@ -153,4 +154,42 @@ fn pointer_activation_hides_rings_and_keyboard_use_restores_them() {
         !ui.get_text_link_ring(),
         "a text link click must clear its keyboard ring"
     );
+}
+
+// A phone's Back reaches the focused control as a key. It closes what the
+// control opened and leaves the outline as it was.
+#[test]
+fn back_neither_shows_nor_hides_the_ring() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::ReusedBuffer);
+    slint::platform::set_platform(Box::new(Headless(window))).unwrap();
+    let ui = FocusHarness::new().unwrap();
+    ui.window().set_size(slint::PhysicalSize::new(240, 260));
+    ui.show().unwrap();
+
+    let key = |key: slint::SharedString| {
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: key.clone() });
+        ui.window()
+            .dispatch_event(WindowEvent::KeyReleased { text: key });
+    };
+    let position = slint::LogicalPosition::new(60.0, 36.0);
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position,
+        button: PointerEventButton::Left,
+    });
+    ui.window().dispatch_event(WindowEvent::PointerReleased {
+        position,
+        button: PointerEventButton::Left,
+    });
+
+    key(slint::platform::Key::Back.into());
+    assert!(
+        !ui.get_button_ring(),
+        "Back after a tap must not show an outline"
+    );
+
+    key(slint::platform::Key::Tab.into());
+    assert!(ui.get_icon_ring(), "Tab focus must stay visible");
+    key(slint::platform::Key::Back.into());
+    assert!(ui.get_icon_ring(), "Back must not hide a keyboard outline");
 }

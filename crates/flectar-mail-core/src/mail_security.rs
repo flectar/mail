@@ -244,6 +244,12 @@ impl Gpg {
         capability: char,
     ) -> Result<()> {
         let key = fingerprint(key, false)?;
+        let listing = self.listing(&key, secret).await?;
+        validate_listing(&listing, &key, email, capability)
+    }
+
+    /// GnuPG's `--with-colons` listing of `key`, a full primary fingerprint.
+    async fn listing(&self, key: &str, secret: bool) -> Result<String> {
         let (data, _) = self
             .run(
                 &[
@@ -255,13 +261,22 @@ impl Gpg {
                         "--list-keys"
                     }
                     .into(),
-                    key.clone(),
+                    key.to_owned(),
                 ],
                 None,
             )
             .await?;
-        let listing = String::from_utf8_lossy(&data);
-        validate_listing(&listing, &key, email, capability)
+        Ok(String::from_utf8_lossy(&data).into_owned())
+    }
+
+    /// Whether the keyring has `key`, a full primary fingerprint, with a
+    /// user ID for `email`. Whether the key could still sign is GnuPG's to
+    /// say when it checks the signature.
+    async fn claims(&self, key: &str, email: &str) -> bool {
+        self.listing(key, false).await.is_ok_and(|listing| {
+            let listed = read_listing(&listing, key, email, 'S');
+            listed.exact && listed.claims
+        })
     }
 
     pub async fn preflight(
@@ -368,6 +383,27 @@ impl Gpg {
 }
 
 fn validate_listing(listing: &str, key: &str, email: &str, capability: char) -> Result<()> {
+    let listed = read_listing(listing, key, email, capability);
+    if listed.exact && listed.valid && listed.claims {
+        Ok(())
+    } else {
+        Err(error(
+            "Key must be valid, match the email address, and support the requested operation",
+        ))
+    }
+}
+
+/// What a `--with-colons` listing says about `key`.
+struct Listed {
+    /// Its primary key has exactly that fingerprint.
+    exact: bool,
+    /// It is neither revoked, expired nor disabled, and can do `capability`.
+    valid: bool,
+    /// A user ID still in force names the address.
+    claims: bool,
+}
+
+fn read_listing(listing: &str, key: &str, email: &str, capability: char) -> Listed {
     let mut primary = false;
     let mut exact = false;
     let mut valid = false;
@@ -411,12 +447,10 @@ fn validate_listing(listing: &str, key: &str, email: &str, capability: char) -> 
             _ => {}
         }
     }
-    if exact && valid && uid {
-        Ok(())
-    } else {
-        Err(error(
-            "Key must be valid, match the email address, and support the requested operation",
-        ))
+    Listed {
+        exact,
+        valid,
+        claims: uid,
     }
 }
 
@@ -601,10 +635,13 @@ fn crlf(data: &[u8]) -> Vec<u8> {
     out
 }
 impl Gpg {
+    /// Opens OpenPGP mail. `binding` is its sender's address and the key the
+    /// user bound to that address, which makes a signature from that key the
+    /// sender's own.
     pub async fn open_message(
         &self,
         raw: &[u8],
-        expected_fingerprint: Option<&str>,
+        binding: Option<(&str, &str)>,
     ) -> Result<OpenedMessage> {
         use mail_parser::MimeHeaders;
         if raw.len() > MAX_CRYPTO_BYTES {
@@ -727,13 +764,18 @@ impl Gpg {
         } else {
             "Not encrypted."
         };
-        let signature_status = match signature {
-            Some(fpr)
-                if expected_fingerprint
-                    .is_some_and(|expected| expected.eq_ignore_ascii_case(&fpr)) =>
-            {
-                format!("Valid signature from the verified key {fpr}.")
+        // A binding vouches only for a key that also names the sender, as
+        // a key to encrypt to must (`validate_listing`). A key bound to
+        // someone else's address, by mistake or by a crafted backup, never
+        // makes mail from that address verified.
+        let verified = match (&signature, binding) {
+            (Some(fpr), Some((sender, bound))) if bound.eq_ignore_ascii_case(fpr) => {
+                self.claims(fpr, sender).await
             }
+            _ => false,
+        };
+        let signature_status = match signature {
+            Some(fpr) if verified => format!("Valid signature from the verified key {fpr}."),
             Some(fpr) => format!(
                 "Valid signature from {fpr}. The sender's identity has not been verified against this key."
             ),
@@ -871,7 +913,10 @@ impl Core {
                 "Original MIME is unavailable. Download the original .eml from your provider and use Open message file in OpenPGP settings",
             ));
         };
-        Gpg::default().open_message(&raw, expected.as_deref()).await
+        let binding = expected
+            .as_deref()
+            .map(|key| (detail.from.email.as_str(), key));
+        Gpg::default().open_message(&raw, binding).await
     }
 }
 
@@ -1074,6 +1119,11 @@ mod tests {
         assert!(entity.starts_with(b"Content-Type: text/plain\r\n\r\n"));
     }
 
+    /// Mail from alice@example.org, opened with `key` bound to her address.
+    fn from_alice(key: &str) -> Option<(&'static str, &str)> {
+        Some(("alice@example.org", key))
+    }
+
     /// Text, HTML and a forwarded message as the message builder writes
     /// them: 8bit, with format=flowed lines ending in spaces.
     fn eight_bit_message(text: &str) -> Vec<u8> {
@@ -1140,7 +1190,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\r\n");
         let opened = gpg
-            .open_message(trimmed.as_bytes(), Some(&alice))
+            .open_message(trimmed.as_bytes(), from_alice(&alice))
             .await
             .unwrap();
         assert!(opened.status.contains("verified key"), "{}", opened.status);
@@ -1150,6 +1200,48 @@ mod tests {
             opened.text
         );
         assert!(opened.text.contains("Grüße"));
+    }
+
+    /// A key bound to an address makes a signature verified only when the
+    /// key also names that address, as a key to encrypt to must.
+    #[tokio::test]
+    async fn a_binding_verifies_only_a_key_that_names_the_sender() {
+        let home = tempfile::tempdir().unwrap();
+        let gpg = Gpg {
+            home: Some(home.path().to_owned()),
+        };
+        let alice = generate(&gpg, "Alice <alice@example.org>").await;
+        let policy = MailSecurity {
+            signing_fingerprint: alice.clone(),
+            sign_by_default: true,
+            ..Default::default()
+        };
+        let signed = gpg
+            .protect(
+                &eight_bit_message("Signed by Alice\n"),
+                &policy,
+                "alice@example.org",
+                &[],
+            )
+            .await
+            .unwrap();
+        let opened = gpg.open_message(&signed, from_alice(&alice)).await.unwrap();
+        assert!(opened.status.contains("verified key"), "{}", opened.status);
+
+        // Her key bound to another address, as a crafted backup could bind
+        // it, doesn't make mail from that address verified.
+        let opened = gpg
+            .open_message(&signed, Some(("boss@example.org", alice.as_str())))
+            .await
+            .unwrap();
+        assert!(!opened.status.contains("verified key"), "{}", opened.status);
+        assert!(
+            opened
+                .status
+                .contains("has not been verified against this key"),
+            "{}",
+            opened.status
+        );
     }
 
     #[test]
@@ -1417,8 +1509,15 @@ mod tests {
             .find(|&i| corrupted[i].is_ascii_alphanumeric())
             .unwrap();
         corrupted[pos] = if corrupted[pos] == b'A' { b'B' } else { b'A' };
-        assert!(gpg.open_message(&corrupted, Some(&alice)).await.is_err());
-        let opened = gpg.open_message(&protected, Some(&alice)).await.unwrap();
+        assert!(
+            gpg.open_message(&corrupted, from_alice(&alice))
+                .await
+                .is_err()
+        );
+        let opened = gpg
+            .open_message(&protected, from_alice(&alice))
+            .await
+            .unwrap();
         assert!(opened.text.contains("café"));
         assert!(opened.status.contains("verified key"));
         let parsed = mail_parser::MessageParser::default()
@@ -1458,12 +1557,12 @@ mod tests {
             .protect(&raw, &policy, "alice@example.org", &recipients)
             .await
             .unwrap();
-        assert!(gpg.open_message(&signed, Some(&alice)).await.is_ok());
+        assert!(gpg.open_message(&signed, from_alice(&alice)).await.is_ok());
         let tampered = String::from_utf8(signed)
             .unwrap()
             .replace("Private message", "Altered message");
         assert!(
-            gpg.open_message(tampered.as_bytes(), Some(&alice))
+            gpg.open_message(tampered.as_bytes(), from_alice(&alice))
                 .await
                 .is_err()
         );
@@ -1503,13 +1602,16 @@ mod tests {
             .await
             .unwrap();
         let lf = String::from_utf8(signed).unwrap().replace("\r\n", "\n");
-        let opened = gpg.open_message(lf.as_bytes(), Some(&alice)).await.unwrap();
+        let opened = gpg
+            .open_message(lf.as_bytes(), from_alice(&alice))
+            .await
+            .unwrap();
         assert!(opened.status.contains("verified key"), "{}", opened.status);
         assert!(opened.text.contains("Second line"));
         // A changed line still fails, LF or not.
         let altered = lf.replace("Second line", "Altered line");
         assert!(
-            gpg.open_message(altered.as_bytes(), Some(&alice))
+            gpg.open_message(altered.as_bytes(), from_alice(&alice))
                 .await
                 .is_err()
         );
@@ -1673,7 +1775,11 @@ mod tests {
             ]
             .concat(),
         );
-        let error = gpg.open_message(&signed, Some(&alice)).await.err().unwrap();
+        let error = gpg
+            .open_message(&signed, from_alice(&alice))
+            .await
+            .err()
+            .unwrap();
         assert!(error.to_string().contains("uses SHA-1"), "{error}");
         // Decrypted mail opens, with the signature ignored.
         let (encrypted, _) = gpg
@@ -1690,7 +1796,10 @@ mod tests {
             )
             .await
             .unwrap();
-        let opened = gpg.open_message(&encrypted, Some(&alice)).await.unwrap();
+        let opened = gpg
+            .open_message(&encrypted, from_alice(&alice))
+            .await
+            .unwrap();
         assert!(opened.text.contains("Private message"));
         assert!(
             opened.status.contains(&format!("key {alice} uses SHA-1")),

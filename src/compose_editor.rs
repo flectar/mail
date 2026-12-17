@@ -190,6 +190,8 @@ impl Default for CosmicComposeEditor {
         if let Some(fonts) = crate::platform::email_fonts() {
             font_system.db_mut().load_fonts_dir(fonts.dir);
         }
+        // The fonts the composer offers by name, without loading them again.
+        crate::installed_fonts::remember(font_system.db());
         choose_generic_families(font_system.db_mut());
         let buffer = Buffer::new(
             &mut font_system,
@@ -1308,7 +1310,7 @@ fn rich_spans<'a>(
     look: TextLook,
     objects: &mut Vec<LaidOutObject>,
     picture: &mut dyn FnMut(&LayoutBlock, Alignment) -> Arc<LayoutPicture>,
-) -> Vec<(&'a str, Attrs<'static>)> {
+) -> Vec<(&'a str, Attrs<'a>)> {
     let runs = document.style_runs();
     let mut spans = Vec::with_capacity(runs.len().saturating_add(2).max(1));
     let mut inserted_preedit = preedit_text.is_empty();
@@ -1377,7 +1379,7 @@ type RichLine = (String, AttrsList, Option<Align>);
 /// Splits styled spans into paragraphs the way `Buffer::set_rich_text` does, each aligned as
 /// `align_at` says for where it starts.
 fn rich_lines(
-    spans: &[(&str, Attrs<'static>)],
+    spans: &[(&str, Attrs<'_>)],
     default_attrs: &Attrs<'static>,
     align_at: impl Fn(usize) -> Option<Align>,
 ) -> Vec<RichLine> {
@@ -1459,7 +1461,7 @@ fn replace_changed_lines(buffer: &mut Buffer, lines: Vec<RichLine>) -> std::ops:
     prefix..new_end
 }
 
-fn push_span<'a>(spans: &mut Vec<(&'a str, Attrs<'static>)>, text: &'a str, attrs: Attrs<'static>) {
+fn push_span<'a>(spans: &mut Vec<(&'a str, Attrs<'a>)>, text: &'a str, attrs: Attrs<'a>) {
     if !text.is_empty() {
         spans.push((text, attrs));
     }
@@ -1562,11 +1564,11 @@ fn layout_picture(
     }))
 }
 
-fn character_attrs(
+fn character_attrs<'a>(
     default_attrs: &Attrs<'static>,
-    style: &CharacterStyle,
+    style: &'a CharacterStyle,
     look: TextLook,
-) -> Attrs<'static> {
+) -> Attrs<'a> {
     let mut attrs = default_attrs.clone();
     if style.marks & BOLD != 0 {
         attrs = attrs.weight(Weight::BOLD);
@@ -1580,10 +1582,11 @@ fn character_attrs(
     if style.marks & STRIKE != 0 {
         attrs = attrs.strikethrough();
     }
-    match style.family {
+    match &style.family {
         FontFamily::Default => {}
         FontFamily::Serif => attrs = attrs.family(Family::Serif),
         FontFamily::Monospace => attrs = attrs.family(Family::Monospace),
+        FontFamily::Named(name) => attrs = attrs.family(Family::Name(name)),
     }
     if style.marks & CODE != 0 || look.fixed_width {
         attrs = attrs.family(Family::Monospace);
@@ -3404,7 +3407,8 @@ mod tests {
         assert_eq!(attrs.metadata, 0);
 
         // Normal text keeps the editor's own size, family and color.
-        let plain = character_attrs(&base, &CharacterStyle::default(), look);
+        let unstyled = CharacterStyle::default();
+        let plain = character_attrs(&base, &unstyled, look);
         assert_eq!(plain, base);
 
         // Code stays monospace whatever the family.
@@ -3412,6 +3416,13 @@ mod tests {
         assert_eq!(
             character_attrs(&base, &code, look).family,
             Family::Monospace
+        );
+
+        // An installed font is asked for by name.
+        let named = style_from(&["family:Comic Sans MS"]);
+        assert_eq!(
+            character_attrs(&base, &named, look).family,
+            Family::Name("Comic Sans MS")
         );
 
         // A highlight marks the glyphs with its color, and the text on it reads either way.

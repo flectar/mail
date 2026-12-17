@@ -3,11 +3,12 @@ import { Button } from "../components/button.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Badge } from "../components/badge.slint";
-import { FocusRing } from "../components/focus-ring.slint";
 import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
 import { ReminderRow } from "../components/reminder-row.slint";
 import { EventReminderChoice } from "../event-reminders.slint";
 import { TextLinks } from "../text-links.slint";
+import { MessageEvent } from "../message-event.slint";
+import { FocusRing, Icons } from "../look.slint";
 
 component DetailField inherits Rectangle {
     in property <string> label;
@@ -170,6 +171,34 @@ component JoinField inherits HorizontalLayout {
     }
 }
 
+// The email the event was made from, which "Create event…" in its menu
+// links the event back to (src/event_from_message.rs).
+component EmailField inherits VerticalLayout {
+    in property <string> link;
+    in property <bool> compact;
+    in property <color> label-color;
+    spacing: 3px;
+    // As much as a detail's value leaves under its line.
+    padding-bottom: 9px;
+
+    Text {
+        text: @tr("EMAIL");
+        color: root.label-color;
+        font-size: TypeScale.caption;
+        font-weight: 700;
+        letter-spacing: 0.4px;
+    }
+    HorizontalLayout {
+        alignment: start;
+        Button {
+            height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+            width: max(64px, self.content-width);
+            text: @tr("Open email");
+            clicked => { MessageEvent.open(root.link); }
+        }
+    }
+}
+
 // The event's reminders, each in its row with a button that removes it,
 // and a button that adds one.
 component ReminderRows inherits VerticalLayout {
@@ -191,7 +220,7 @@ component ReminderRows inherits VerticalLayout {
             height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
             text: @tr("Add reminder");
             has-icon: true;
-            icon: @image-url("../icons/lucide/outline/plus.svg");
+            icon: Icons.plus;
             clicked => { EventReminderChoice.add(); }
         }
     }
@@ -372,6 +401,8 @@ export component CalendarDetailsDialog inherits Rectangle {
     in property <string> join-url;
     // The event's web page, shown unless it is the meeting link.
     in property <string> url;
+    // The email the event was made from, which it links back to.
+    in property <string> message-link;
     in property <bool> editable: false;
     // An event of the user's own made here, which they can delete.
     in property <bool> deletable: false;
@@ -439,7 +470,7 @@ export component CalendarDetailsDialog inherits Rectangle {
                 height: 36px;
                 source: root.provider == "gmail" ? @image-url("../icons/brand/gmail.svg")
                     : root.provider == "microsoft" ? @image-url("../icons/brand/outlook.svg")
-                    : @image-url("../icons/lucide/outline/calendar.svg");
+                    : Icons.calendar;
                 // The brand marks keep their own colors.
                 colorize: root.provider == "gmail" || root.provider == "microsoft" ? transparent : root.accent;
                 image-fit: contain;
@@ -519,6 +550,7 @@ export component CalendarDetailsDialog inherits Rectangle {
                 DetailField { label: @tr("ACCOUNT"); value: root.account; label-color: root.muted-text; value-color: root.title-color; }
                 LinkedField { label: @tr("LOCATION"); value: root.location; label-color: root.muted-text; value-color: root.title-color; link-color: root.accent; open-link(url) => { root.open-link(url); } reached => { root.reveal(self.y, self.height); } }
                 if root.url != "" && root.url != root.join-url : LinkedField { label: @tr("LINK"); value: root.url; label-color: root.muted-text; value-color: root.title-color; link-color: root.accent; open-link(url) => { root.open-link(url); } reached => { root.reveal(self.y, self.height); } }
+                if root.message-link != "" : EmailField { link: root.message-link; compact: root.compact; label-color: root.muted-text; }
                 DetailField { label: @tr("ORGANIZER"); value: root.organizer; label-color: root.muted-text; value-color: root.title-color; }
                 DetailField { label: @tr("ACCESS"); value: root.access; label-color: root.muted-text; value-color: root.title-color; }
                 DetailField { label: @tr("SYNC"); value: root.sync; label-color: root.muted-text; value-color: root.title-color; }

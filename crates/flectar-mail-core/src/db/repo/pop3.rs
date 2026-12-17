@@ -451,6 +451,7 @@ mod tests {
                 username: "me",
                 jmap_url: "",
                 jmap_account_id: None,
+                ews_url: "",
                 incoming_host: "pop.example.com",
                 incoming_port: 995,
                 smtp_host: "smtp.example.com",

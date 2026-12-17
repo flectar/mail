@@ -44,6 +44,7 @@ fn config(account: &Account) -> AccountConfig {
         username: account.email.clone(),
         jmap_url: String::new(),
         jmap_account_id: None,
+        ews_url: String::new(),
         incoming_host: "imap.example.test".into(),
         incoming_port: 993,
         smtp_host: "smtp.example.test".into(),

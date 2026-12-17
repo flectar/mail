@@ -72,6 +72,7 @@ fn gmail_mail_transport(address: &str, protocol: MailProtocol) -> Option<Account
         username: String::new(),
         jmap_url: String::new(),
         jmap_account_id: None,
+        ews_url: String::new(),
         incoming_host: servers.incoming_host.into(),
         incoming_port: servers.incoming_port,
         smtp_host: servers.smtp_host.into(),
@@ -364,6 +365,7 @@ pub(super) fn apply_connected_accounts(
     configs: &[AccountConfig],
     calendar_connections: &[CalendarConnection],
     carddav_connections: &[CardDavConnection],
+    jmap_contacts: &[JmapContacts],
     calendar_errors: &HashMap<i64, String>,
     avatars: &HashMap<i64, ProfileAvatarImages>,
     presentation: &AccountPresentationSettings,
@@ -382,6 +384,10 @@ pub(super) fn apply_connected_accounts(
         .iter()
         .map(|connection| (connection.account_id, connection))
         .collect();
+    let jmap_contacts: HashMap<i64, &JmapContacts> = jmap_contacts
+        .iter()
+        .map(|contacts| (contacts.account_id, contacts))
+        .collect();
     let now = Local::now();
     let rows = accounts
         .iter()
@@ -394,6 +400,7 @@ pub(super) fn apply_connected_accounts(
                 .map(Vec::as_slice)
                 .unwrap_or_default();
             let carddav = carddav_connections.get(&account.id);
+            let jmap = jmap_contacts.get(&account.id);
             let profile = presentation.profile(account.id);
             let (checked_day, checked_at) =
                 account_status::last_checked(account.caught_up_at, &now);
@@ -444,6 +451,7 @@ pub(super) fn apply_connected_accounts(
                 has_account_color: presentation.has_account_color(account.id),
                 username: config.username.clone().into(),
                 jmap_url: config.jmap_url.clone().into(),
+                ews_url: config.ews_url.clone().into(),
                 incoming_security: config.settings.connection.incoming_security.as_str().into(),
                 smtp_security: config.settings.connection.smtp_security.as_str().into(),
                 trusted_certificate_pem: config
@@ -510,6 +518,12 @@ pub(super) fn apply_connected_accounts(
                     .map(|connection| connection.username.clone())
                     .unwrap_or_else(|| config.username.clone())
                     .into(),
+                jmap_contacts: jmap.is_some(),
+                jmap_contacts_enabled: jmap.is_some_and(|contacts| contacts.enabled),
+                jmap_contacts_status: jmap
+                    .and_then(|contacts| contacts.last_error.clone())
+                    .unwrap_or_default()
+                    .into(),
                 opened_with: config.shared_mailbox_owner().unwrap_or_default().into(),
                 opens_shared_mailboxes: config.opens_shared_mailboxes(),
                 shared_mailbox_count: i32::try_from(
@@ -572,6 +586,7 @@ pub(super) fn refresh_connected_accounts(app: &AppWindow, state: &Rc<RefCell<Inb
         &state.account_configs,
         &state.calendar_connections,
         &state.carddav_connections,
+        &state.jmap_contacts,
         &state.calendar_errors,
         &state.profile_avatar_images,
         &state.account_presentation,
@@ -1078,6 +1093,7 @@ mod mail_transport_suggestion_tests {
             username: email.into(),
             jmap_url: String::new(),
             jmap_account_id: None,
+            ews_url: String::new(),
             incoming_host: incoming_host.into(),
             incoming_port: 993,
             smtp_host: smtp_host.into(),

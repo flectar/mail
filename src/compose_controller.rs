@@ -516,7 +516,13 @@ pub(super) fn apply_rich_compose_state(
     ui.set_active_color(color_choice(active.color));
     ui.set_active_highlight(color_choice(active.highlight));
     ui.set_active_size(active.size.map_or("", |size| size.name()).into());
-    ui.set_active_family(active.family.map_or("", |family| family.name()).into());
+    ui.set_active_family(
+        active
+            .family
+            .as_ref()
+            .map_or("", |family| family.name())
+            .into(),
+    );
     ui.set_active_align(active.align.name().into());
     let image = document.selected_image();
     ui.set_active_image_size(
@@ -699,6 +705,7 @@ mod tests {
             text_body: "First line\nSecond line".to_owned(),
             html_body: None,
             attachments: Vec::new(),
+            shows_messages: false,
         }
     }
 

@@ -8,7 +8,6 @@ import { BoundReadingPane, ReaderUi } from "../reader-ui.slint";
 import { TabsUi } from "../components/workspace-navigation.slint";
 import { Shortcuts } from "../shortcuts.slint";
 import { Notice } from "../notice.slint";
-import { KeyboardKeys } from "../components/kbd.slint";
 import { LocalMailUi } from "../local-mail.slint";
 import { MovePickerUi } from "../dialogs/move-dialog.slint";
 import { DialogArea } from "../components/window-backdrop.slint";
@@ -109,6 +108,9 @@ export component MailView inherits FocusScope {
     // The shown list's offset, saved with the tab when it is left.
     private property <length> list-scroll-offset: -(root.single-pane ? compact-list-pane.scroll-y : desktop-list-pane.scroll-y);
     changed list-scroll-offset => { TabsUi.list-offset = root.list-scroll-offset; }
+    // Whether the shown list's loaded rows end near the ones it shows.
+    private property <bool> list-near-end: root.single-pane ? compact-list-pane.near-end : desktop-list-pane.near-end;
+    changed list-near-end => { TabsUi.list-near-end = root.list-near-end; }
     private property <length> list-pane-maximum-width: max(
         LayoutMetrics.list-pane-width,
         root.available-width - root.desktop-sidebar-width - LayoutMetrics.divider-width - LayoutMetrics.detail-pane-min-width
@@ -125,6 +127,7 @@ export component MailView inherits FocusScope {
     out property <length> email-viewport-width: root.single-pane ? compact-reading-pane.email-viewport-width : desktop-reading-pane.email-viewport-width;
     out property <length> email-viewport-height: root.single-pane ? compact-reading-pane.email-viewport-height : desktop-reading-pane.email-viewport-height;
     out property <length> email-scroll-document-height: root.single-pane ? compact-reading-pane.email-scroll-document-height : desktop-reading-pane.email-scroll-document-height;
+    out property <length> email-banner-height: root.single-pane ? compact-reading-pane.email-banner-height : desktop-reading-pane.email-banner-height;
     in property <color> accent;
     in property <color> accent-soft;
     in property <color> avatar-bg;
@@ -183,7 +186,6 @@ export component MailView inherits FocusScope {
     callback print_message();
     callback open_message_in_browser();
     callback open_compose();
-    callback open_email_link(string);
     callback report_rendering_issue();
     callback load-remote-images-for-message();
 
@@ -232,45 +234,44 @@ export component MailView inherits FocusScope {
         }
     }
 
-    KeyBinding {
-        keys: Shortcuts.compose;
-        enabled: LocalMailUi.can-send;
+    // Each action's keys come in a list people can change in Settings. Keys
+    // that type a character wait for the Single-key switch.
+    for shortcut in Shortcuts.compose : KeyBinding {
+        keys: shortcut.keys;
+        enabled: LocalMailUi.can-send && Shortcuts.on(shortcut);
         activated => { root.open_compose(); }
     }
     // Text fields keep Ctrl+Z for their own undo.
-    KeyBinding {
-        keys: Shortcuts.undo;
-        enabled: Notice.can-undo;
+    for shortcut in Shortcuts.undo : KeyBinding {
+        keys: shortcut.keys;
+        enabled: Notice.can-undo && Shortcuts.on(shortcut);
         activated => { Notice.act(); }
     }
-    KeyBinding {
-        keys: Shortcuts.search;
+    for shortcut in Shortcuts.search : KeyBinding {
+        keys: shortcut.keys;
+        enabled: Shortcuts.on(shortcut);
         activated => { root.focus-search(); }
     }
-    KeyBinding {
-        keys: Shortcuts.search-alternate;
-        activated => { root.focus-search(); }
-    }
-    KeyBinding {
-        keys: Shortcuts.switch-pane;
+    for shortcut in Shortcuts.switch-pane : KeyBinding {
+        keys: shortcut.keys;
+        enabled: Shortcuts.on(shortcut);
         activated => { root.switch-pane(); }
     }
-    KeyBinding {
-        keys: Shortcuts.check-mail;
+    for shortcut in Shortcuts.check-mail : KeyBinding {
+        keys: shortcut.keys;
+        enabled: Shortcuts.on(shortcut);
         activated => { root.check_mail_in_view(); }
     }
-    KeyBinding {
-        keys: Shortcuts.check-all-mail;
-        activated => { root.sync_mail(); }
-    }
-    if KeyboardKeys.apple : KeyBinding {
-        keys: Shortcuts.check-all-mail-alternate;
+    for shortcut in Shortcuts.check-all-mail : KeyBinding {
+        keys: shortcut.keys;
+        enabled: Shortcuts.on(shortcut);
         activated => { root.sync_mail(); }
     }
 
     init => {
         // A new mail view starts at the top; an earlier view's offset is stale.
         TabsUi.list-offset = root.list-scroll-offset;
+        TabsUi.list-near-end = root.list-near-end;
         if root.single-pane && root.compact-page == "message" { root.focus-reader(); }
         else { root.focus-list(false); }
     }
@@ -460,7 +461,7 @@ export component MailView inherits FocusScope {
                     root.message_action_for_email(id, action);
                 }
                 bulk_message_action(action) => { root.bulk_message_action(action); }
-                edit-as-new => { root.compose_message_action("edit_as_new"); }
+                compose_message_action(action) => { root.compose_message_action(action); }
                 toggle_mail_group(key) => { root.toggle_mail_group(key); }
                 open-mail-history => {
                     root.open-settings("Accounts");
@@ -522,7 +523,6 @@ export component MailView inherits FocusScope {
                 close_preview => { root.close_preview(); root.focus-list(false); }
                 print_message => { root.print_message(); }
                 open_message_in_browser => { root.open_message_in_browser(); }
-                open_email_link(url) => { root.open_email_link(url); }
                 report_rendering_issue => { root.report_rendering_issue(); }
                 load-remote-images-for-message => { root.load-remote-images-for-message(); }
             }
@@ -681,7 +681,7 @@ export component MailView inherits FocusScope {
                     root.message_action_for_email(id, action);
                 }
                 bulk_message_action(action) => { root.bulk_message_action(action); }
-                edit-as-new => { root.compose_message_action("edit_as_new"); }
+                compose_message_action(action) => { root.compose_message_action(action); }
                 toggle_mail_group(key) => { root.toggle_mail_group(key); }
                 open-mail-history => {
                     root.open-settings("Accounts");
@@ -736,7 +736,6 @@ export component MailView inherits FocusScope {
                 }
                 print_message => { root.print_message(); }
                 open_message_in_browser => { root.open_message_in_browser(); }
-                open_email_link(url) => { root.open_email_link(url); }
                 report_rendering_issue => { root.report_rendering_issue(); }
                 load-remote-images-for-message => { root.load-remote-images-for-message(); }
             }

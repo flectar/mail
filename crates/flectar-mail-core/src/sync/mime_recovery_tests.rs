@@ -23,6 +23,10 @@ enum Behavior {
     /// with the part's content rather than the message's header. UIDs 1 and
     /// 2 are quoted-printable HTML, and UID 3 is a file alone.
     WholeBodyMimeIsText,
+    /// The server turns down every FETCH of a body or BODYSTRUCTURE that
+    /// asks for UID 2 with a NO, after sending the other messages, as
+    /// Dovecot can for one it can't read. Its header comes.
+    Refused,
 }
 
 /// The quoted-printable HTML a message of one part is. A header read from
@@ -131,6 +135,7 @@ async fn fixture(behavior: Behavior) -> (Fixture, Option<Session>) {
                 let parts: Vec<_> = line.split_whitespace().collect();
                 let tag = parts[0];
                 let mut response = String::new();
+                let mut refused = false;
                 match parts[1] {
                     "LOGIN" if connection > 0 && matches!(behavior, Behavior::Reauth) => {
                         stream
@@ -165,6 +170,13 @@ async fn fixture(behavior: Behavior) -> (Fixture, Option<Session>) {
                             continue;
                         }
                         for uid in requested {
+                            if uid == 2
+                                && matches!(behavior, Behavior::Refused)
+                                && !line.contains("INTERNALDATE")
+                            {
+                                refused = true;
+                                continue;
+                            }
                             if line.contains("BODYSTRUCTURE") {
                                 if uid == 2
                                     && matches!(
@@ -253,7 +265,11 @@ async fn fixture(behavior: Behavior) -> (Fixture, Option<Session>) {
                     }
                     other => panic!("unexpected command: {other}"),
                 }
-                response.push_str(&format!("{tag} OK complete\r\n"));
+                if refused {
+                    response.push_str(&format!("{tag} NO [SERVERBUG] Internal error occurred\r\n"));
+                } else {
+                    response.push_str(&format!("{tag} OK complete\r\n"));
+                }
                 stream.write_all(response.as_bytes()).await.unwrap();
                 if parts[1] == "LOGOUT" {
                     break;
@@ -297,6 +313,7 @@ async fn fixture(behavior: Behavior) -> (Fixture, Option<Session>) {
                     username: "reader@example.test",
                     jmap_url: "",
                     jmap_account_id: None,
+                    ews_url: "",
                     incoming_host: "127.0.0.1",
                     incoming_port: port,
                     smtp_host: "127.0.0.1",
@@ -489,6 +506,73 @@ async fn priority_fetch_bypasses_daily_backoff_and_clears_failures() {
         .unwrap();
 }
 
+/// A message the server won't send is set aside to wait longer each time,
+/// rather than going back first in line, where it stopped every body after
+/// it (#968). The connection that met it stops, and the messages beside it
+/// come on the next.
+#[tokio::test]
+async fn background_sets_aside_a_refused_uid_and_caches_both_siblings() {
+    let (f, session) = fixture(Behavior::Refused).await;
+    drop(session);
+    let items = f
+        .ids
+        .iter()
+        .enumerate()
+        .map(|(i, id)| (*id, i as i64 + 1))
+        .collect();
+    let queue = Arc::new(tokio::sync::Mutex::new(std::collections::VecDeque::from([
+        BodyChunk {
+            folder_id: f.folder.id,
+            folder_name: "INBOX".into(),
+            uid_validity: Some(7),
+            items,
+        },
+    ])));
+    let persisted = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let (_settings, rx) = watch::channel(f.config.settings.clone());
+    let drain = || {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            body_worker(
+                f.ctx.clone(),
+                f.config.clone(),
+                queue.clone(),
+                persisted.clone(),
+                rx.clone(),
+            ),
+        )
+    };
+    let first = drain().await.unwrap();
+    assert!(matches!(first, Err(CoreError::ImapRefused(_))), "{first:?}");
+    drain().await.unwrap().unwrap();
+    assert_eq!(persisted.load(std::sync::atomic::Ordering::Relaxed), 2);
+    assert!(queue.lock().await.is_empty());
+    let ids = f.ids.clone();
+    let account_id = f.config.id;
+    f.ctx
+        .db
+        .read(move |conn| {
+            for i in [0, 2] {
+                assert_eq!(
+                    repo::messages::get_row(conn, ids[i])?.unwrap().body_state,
+                    "cached"
+                );
+            }
+            assert_eq!(
+                repo::messages::get_row(conn, ids[1])?.unwrap().body_state,
+                "none"
+            );
+            let failures = repo::sync_failures::due_content(conn, account_id, i64::MAX, 10)?;
+            assert_eq!(failures.len(), 1, "{failures:?}");
+            assert_eq!(failures[0].message_id, Some(ids[1]));
+            assert!(failures[0].last_error.contains("SERVERBUG"), "{failures:?}");
+            assert!(failures[0].next_retry_at.is_some_and(|at| at > now_ms()));
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn background_isolates_bad_uid_and_caches_both_siblings() {
     let (f, session) = fixture(Behavior::Broken).await;
@@ -623,6 +707,74 @@ async fn changed_uidvalidity_prevents_full_message_fetch() {
             .iter()
             .any(|(_, line)| line.contains("BODY.PEEK[]"))
     );
+}
+
+/// A message the server says is larger than this app keeps isn't fetched
+/// whole when it opens, as its bytes would all be in memory first.
+#[tokio::test]
+async fn opening_a_message_too_large_to_keep_fetches_none_of_it() {
+    let (f, mut session) = fixture(Behavior::Broken).await;
+    let id = f.ids[1];
+    let size = i64::try_from(crate::MAX_CACHED_MESSAGE_BYTES).unwrap() + 1;
+    f.ctx
+        .db
+        .write(move |conn| {
+            conn.execute(
+                "UPDATE messages SET size = ?2 WHERE id = ?1",
+                rusqlite::params![id, size],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let error = open_second(&f, &mut session).await.unwrap_err();
+    assert!(error.to_string().contains("local safety limit"), "{error}");
+    let row = f
+        .ctx
+        .db
+        .read(move |conn| repo::messages::get_row(conn, id))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(row.raw_path.is_none());
+    assert!(
+        !f.commands
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(_, line)| line.contains("BODY.PEEK[]"))
+    );
+}
+
+/// Nor is a message cached when the server sends more than it said.
+#[tokio::test]
+async fn a_body_larger_than_this_app_keeps_is_not_cached() {
+    let (f, session) = fixture(Behavior::Broken).await;
+    drop(session);
+    let id = f.ids[1];
+    let uid = f
+        .ctx
+        .db
+        .write(move |conn| {
+            conn.execute(
+                "UPDATE messages SET body_state = 'fetching' WHERE id = ?1",
+                [id],
+            )?;
+            Ok(repo::messages::get_row(conn, id)?.unwrap().uid.unwrap())
+        })
+        .await
+        .unwrap();
+    let guard = SelectivePersistGuard::Priority {
+        folder_id: f.folder.id,
+    };
+    let raw = vec![0; crate::MAX_CACHED_MESSAGE_BYTES + 1];
+    let uid = u32::try_from(uid).unwrap();
+    let result = persist_body(&f.ctx, &f.config, id, guard, uid, &raw).await;
+    let error = result.unwrap_err();
+    assert!(error.to_string().contains("local safety limit"), "{error}");
+    let cached =
+        std::fs::read_dir(f.ctx.paths.mail_dir(f.config.id)).map_or(0, |files| files.count());
+    assert_eq!(cached, 0);
 }
 
 // Both legal message/global representations must remain readable even when
