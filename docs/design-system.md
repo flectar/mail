@@ -280,7 +280,9 @@ them, never from a look's folder.
 
 The app reaches its look as the Slint library `look`, and a build has exactly
 one. `slint-project.json`, beside `Cargo.toml`, names Flectar Mail's own, and
-`build.rs` compiles that project.
+`build.rs` compiles that project. Building with the Cargo feature of another
+look, such as `look-windows`, names that look's folder instead, and asking for
+two looks fails the build.
 
 A build with two looks to switch between was measured and turned down. A
 second face that waits behind a condition costs every button about 650 bytes
@@ -294,6 +296,8 @@ The tools need to be told the look as well:
 - `slint-viewer .` and `slint-compiler .` read the project file. Given a
   single file, they read it with `--project-root .`. An editor's Slint
   extension finds it by itself, for any file of the repository.
+- `-L look=ui/looks/windows` shows another look, and wins over the project
+  file.
 - A `slint!` test reads no project file, so one that draws the app's UI names
   the look under its edition: `#[library_path(look) = "ui/looks/flectar"]`.
 
@@ -390,7 +394,9 @@ Three surfaces carry the window's panes: a workspace's sidebar stands on
 `SidebarSurface`, the workspace on `PageSurface` and the bar at the window's
 top on `TabStripSurface`. Each is the base of a shared component's root, as in
 `WorkspaceFrame inherits PageSurface`, which Slint builds as it built the
-`Rectangle` that was there. A look draws on them how its panes meet.
+`Rectangle` that was there. A look draws on them how its panes meet: the
+Windows-style look draws the edge and the corner of the layer its content is
+on.
 
 A slot is where a look may add to a view. The view puts the slot around what
 it already shows there, and hands it what the look might show and do: a
@@ -429,8 +435,8 @@ the look says which drawing that is. The default look's list,
 `ui/looks/flectar/icons.slint`, comes from the files in `ui/icons/lucide`.
 
 Another look's list comes from its own set of drawings under the same file
-names. Where that set has no filled drawing for a role, the role shows its
-outline.
+names, `ui/icons/fluent` for the Windows-style look. Where that set has no
+filled drawing for a role, the role shows its outline.
 
 `scripts/check-looks.py` fails the build when a file names an icon's file or
 imports from a look instead of from the five files that hand it on, when a
@@ -457,6 +463,28 @@ changes its theme. The saved theme, corners and icon style stay as they are,
 so they show again with the default look and on the user's other devices.
 While such a look shows, `LookSettings.follows-system-theme` is true and
 Settings leaves those three out.
+
+The Windows-style look, `ui/looks/windows`, is built in with the Cargo feature
+`look-windows`. Its measures, colors and states are WinUI's, each named in a
+comment by the WinUI resource it is. Its accent is the one chosen in the
+system, which Slint gives as `Palette.accent-background`, its corners are
+WinUI's and its sidebar icons are of one color, so its
+`SettingsMetrics.offers-palette` is false and Settings leaves the palette, the
+corners and the icon style out here too, and keeps the choice of light or
+dark. Its font is Windows' own, which the app can't carry with it: `font.slint`
+names Segoe UI Variable, and a system without it shows its own interface font.
+
+The window's own ground, under the rail and the tab strip, is the solid color
+WinUI shows where it can't draw Mica Alt (`RailMetrics.ground`). The content
+stands on a layer over it, as in a WinUI navigation view: `PageSurface` and
+`TabStripSurface` draw the layer's edge and its rounded corner, so the rail
+and the strip have no line of their own (`RailMetrics.divider`,
+`TabStripMetrics.border-width`). A message is read on a card of the paper's
+color (`ReaderMetrics.paper-card`), the list of Settings' pages stands on the
+page (`SettingsMetrics.sidebar-on-page`) and a chip's name is of regular
+weight (`MailListMetrics.chip-weight`). Mica itself, which shows the desktop's
+picture through the window, isn't drawn: it needs a window that the system
+composes.
 
 ### Keeping a face free
 

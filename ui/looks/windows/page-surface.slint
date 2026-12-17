@@ -1,0 +1,41 @@
+import { AppTheme, RailMetrics } from "../../design-system.slint";
+import { LayerCorner, Win } from "win.slint";
+
+// What a workspace stands on in the Windows look (docs/design-system.md,
+// Looks): the layer NavigationView lays an app's content on, beside its pane
+// and under the title bar. Where the layer meets them it has the card's
+// stroke along its left and its top, and an 8 px corner between the two
+// (NavigationViewContentGridBorderThickness 1,1,0,0 and
+// NavigationViewContentGridCornerRadius 8,0,0,0). The line along the top is
+// the tab strip's own, TabStripSurface, in the strip's last pixels; the rest
+// is drawn here, over the panes, with the window's color outside the corner.
+export component PageSurface inherits Rectangle {
+    in property <bool> flat;
+    // Under the bar the layer has its corner. Without a bar it begins at the
+    // window's own edge, and the line runs straight up to it.
+    private property <bool> cornered: !root.flat && AppTheme.top-bar;
+
+    @children
+
+    // The stroke lies on the window, as a layer's does in WinUI, where the
+    // fill ends inside the border: it darkens the window, not the layer.
+    if !root.flat : Rectangle {
+        x: 0px;
+        y: root.cornered ? Win.overlay-radius - 1px : 0px;
+        width: 1px;
+        height: parent.height - self.y;
+        background: RailMetrics.ground;
+        accessible-role: none;
+
+        Rectangle {
+            background: Win.card-stroke;
+            accessible-role: none;
+        }
+    }
+    // One pixel up, as the corner begins in the strip's line.
+    if root.cornered : LayerCorner {
+        x: 0px;
+        y: -1px;
+        outside: RailMetrics.ground;
+    }
+}
