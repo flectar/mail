@@ -1,6 +1,7 @@
 import { ScrollView } from "std-widgets.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
+import { Icons, PopoverSurface } from "../look.slint";
 
 // One entry of a menu the app draws (docs/design-system.md, Menus).
 export struct PopupMenuEntry {
@@ -58,8 +59,12 @@ component PopupMenuRow {
     // Checks and icons sit in a column before the titles, as shadcn's
     // DropdownMenu has them, and `inset` lines plain titles up with them.
     private property <bool> leading: root.inset || root.entry.checkable || root.has-icon;
-    private property <color> foreground: (root.entry.destructive ? AppTheme.destructive-text : AppTheme.title)
-        .with-alpha(root.entry.disabled ? 0.5 : 1);
+    // A look can fill the highlighted row with the accent. What stands on the
+    // row then takes that look's ink.
+    private property <color> foreground: ControlMetrics.accent-menu-highlight && root.highlighted
+        ? ControlMetrics.menu-highlight-ink
+        : (root.entry.destructive ? AppTheme.destructive-text : AppTheme.title)
+            .with-alpha(root.entry.disabled ? 0.5 : 1);
 
     height: !root.shown ? 0px : root.row-height + root.line-room;
     preferred-width: root.shown ? content.preferred-width : 0px;
@@ -79,7 +84,8 @@ component PopupMenuRow {
         height: root.row-height;
         visible: root.shown;
         border-radius: LayoutMetrics.small-radius;
-        background: root.highlighted ? AppTheme.popover-hover : transparent;
+        background: root.highlighted
+            ? (ControlMetrics.accent-menu-highlight ? AppTheme.accent : AppTheme.popover-hover) : transparent;
 
         content := HorizontalLayout {
             padding-left: root.leading ? 32px : 8px;
@@ -100,15 +106,17 @@ component PopupMenuRow {
                 y: (parent.height - self.height) / 2;
                 width: 16px;
                 height: 16px;
-                source: @image-url("../icons/lucide/outline/chevron-right.svg");
-                colorize: AppTheme.secondary.with-alpha(root.entry.disabled ? 0.5 : 1);
+                source: Icons.chevron-right;
+                colorize: ControlMetrics.accent-menu-highlight && root.highlighted
+                    ? ControlMetrics.menu-highlight-ink : AppTheme.secondary.with-alpha(root.entry.disabled ? 0.5 : 1);
                 image-fit: contain;
                 accessible-role: none;
             }
 
             if root.entry.shortcut != "" && !root.compact : Text {
                 text: root.entry.shortcut;
-                color: AppTheme.secondary.with-alpha(root.entry.disabled ? 0.5 : 1);
+                color: ControlMetrics.accent-menu-highlight && root.highlighted
+                    ? ControlMetrics.menu-highlight-ink : AppTheme.secondary.with-alpha(root.entry.disabled ? 0.5 : 1);
                 font-size: TypeScale.caption;
                 letter-spacing: 1px;
                 vertical-alignment: center;
@@ -121,8 +129,8 @@ component PopupMenuRow {
             y: (parent.height - self.height) / 2;
             width: 16px;
             height: 16px;
-            source: root.entry.checkable ? @image-url("../icons/lucide/outline/check.svg") : root.entry.icon;
-            colorize: root.entry.checkable || root.entry.destructive
+            source: root.entry.checkable ? Icons.check : root.entry.icon;
+            colorize: (ControlMetrics.accent-menu-highlight && root.highlighted) || root.entry.checkable || root.entry.destructive
                 ? root.foreground
                 : AppTheme.secondary.with-alpha(root.entry.disabled ? 0.5 : 1);
             image-fit: contain;
@@ -415,14 +423,7 @@ export component PopupMenu {
         close-policy: close-on-click-outside;
         forward-focus: keys;
 
-        Rectangle {
-            border-radius: LayoutMetrics.corner-radius;
-            border-width: 1px;
-            border-color: AppTheme.control-edge;
-            background: AppTheme.popover-bg;
-            drop-shadow-blur: 16px;
-            drop-shadow-offset-y: 6px;
-            drop-shadow-color: AppTheme.popover-shadow;
+        PopoverSurface {
             clip: true;
 
             keys := FocusScope {
@@ -517,7 +518,7 @@ export component PopupMenu {
                             }
                         }
                         if root.page != "" : PopupMenuRow {
-                            entry: { title: root.page-title, icon: @image-url("../icons/lucide/outline/chevron-left.svg") };
+                            entry: { title: root.page-title, icon: Icons.chevron-left };
                             shown: true;
                             compact: root.compact;
                             accessible-name: @tr("Back");

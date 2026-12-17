@@ -28,6 +28,9 @@ struct WindowReader {
     selected: Cell<usize>,
     renderer: Rc<RefCell<GpuEmailRenderer>>,
     thread_rows: Rc<VecModel<ThreadMessageRow>>,
+    /// What the label picker searches for, which a change of the list leaves
+    /// it.
+    label_search: RefCell<String>,
     /// The user loaded remote images in this conversation here.
     remote_images: Cell<bool>,
     /// Counts loads, so that only the latest one shows.
@@ -249,9 +252,12 @@ fn open(row_id: i32) {
     let id = windows.next_id.get() + 1;
     windows.next_id.set(id);
     copy_appearance(&app, &window);
+    #[cfg(system_symbols)]
+    crate::look::apple::show(&window);
     window
         .global::<Shortcuts>()
         .set_single_keys(app.global::<Shortcuts>().get_single_keys());
+    crate::shortcuts::show_in(&window.global::<Shortcuts>());
     crate::date_fields_ui::install(&window, crate::date_format::current);
     crate::date_fields_ui::set_today(&window, chrono::Local::now().date_naive());
     let renderer = new_renderer(&windows, &window, id);
@@ -264,6 +270,7 @@ fn open(row_id: i32) {
         selected: Cell::new(0),
         renderer,
         thread_rows: Rc::new(VecModel::default()),
+        label_search: RefCell::default(),
         remote_images: Cell::new(false),
         loads: Cell::new(0),
         loading: Cell::new(None),
@@ -518,7 +525,12 @@ fn render(windows: &Windows, reader: &WindowReader) {
         copy_local_mail(&app, &host);
         host.global::<LocalMailUi>()
             .set_selected(state.local_mail.map(|local| local.account_id) == Some(row.account_id));
-        crate::mail_view_model::apply_label_rows(&host, &state.labels, Some(&row));
+        crate::mail_view_model::apply_label_rows(
+            &host,
+            &state.labels,
+            Some(&row),
+            &reader.label_search.borrow(),
+        );
         crate::mail_view_model::apply_selected_favicon(
             &host,
             state.favicon_icons.get(&shown.domain),
@@ -574,6 +586,7 @@ pub(super) fn list_changed() {
                 &reader.reader(&app),
                 &state.labels,
                 Some(&row),
+                &reader.label_search.borrow(),
             );
         }
     }
@@ -667,6 +680,14 @@ pub(super) fn appearance_changed(app: &AppWindow) {
 pub(super) fn single_keys_changed(enabled: bool) {
     for reader in all() {
         reader.window.global::<Shortcuts>().set_single_keys(enabled);
+    }
+}
+
+/// Actions got other keys in Settings, or from another device: the windows
+/// follow.
+pub(super) fn shortcuts_changed() {
+    for reader in all() {
+        crate::shortcuts::show_in(&reader.window.global::<Shortcuts>());
     }
 }
 
@@ -977,6 +998,7 @@ fn toggle_label(id: u64, label_id: i32, applied: bool) {
                     &reader.reader(&app),
                     &state.labels,
                     Some(&reader.row.borrow()),
+                    &reader.label_search.borrow(),
                 );
             }
         }
@@ -1020,6 +1042,7 @@ fn search_labels(id: u64, query: &str) {
     let Some(app) = windows.app.upgrade() else {
         return;
     };
+    reader.label_search.replace(query.to_owned());
     let state = windows.state.borrow();
     let rows =
         crate::mail_view_model::make_label_rows(&state.labels, Some(&reader.row.borrow()), query);

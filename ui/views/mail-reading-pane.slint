@@ -18,11 +18,10 @@ import { RenderingInfoDialog } from "../dialogs/rendering-info-dialog.slint";
 import { MovePickerUi } from "../dialogs/move-dialog.slint";
 import { ReminderUi, SendLaterUi, SnoozeUi } from "../dialogs/when-dialog.slint";
 import { TypeScale } from "../typography.slint";
-import { AppTheme, LayoutMetrics, MailIconPalette, MotionSettings } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, MailIconPalette, MotionSettings, ReaderMetrics } from "../design-system.slint";
 import { MessageColors } from "../message-colors.slint";
 import { WindowChrome, WindowControlsClearance } from "../window-chrome.slint";
-import { Shortcuts } from "../shortcuts.slint";
-import { KeyboardKeys } from "../components/kbd.slint";
+import { Shortcut, Shortcuts } from "../shortcuts.slint";
 import { LocalMailUi } from "../local-mail.slint";
 import { Unsubscribe } from "../unsubscribe.slint";
 import { ScrollFade } from "../components/scroll-fade.slint";
@@ -36,6 +35,7 @@ import { MailRules } from "../rules.slint";
 import { Invitation } from "../invitation.slint";
 import { InvitationCard } from "../components/invitation-card.slint";
 import { MessageSource } from "../message-source.slint";
+import { Icons } from "../look.slint";
 
 component ReaderControl inherits ToolbarIconButton {
     tooltip-above: true;
@@ -58,6 +58,7 @@ component EmailFlickable inherits Flickable {
 component SelectionHandle inherits Rectangle {
     in property <ReaderCaret> caret;
     in property <bool> is-end: false;
+    in property <bool> hide-teardrop: false;
     in property <length> body-origin-x;
     in property <length> body-origin-y;
     in property <color> accent;
@@ -71,6 +72,7 @@ component SelectionHandle inherits Rectangle {
     height: 44px;
 
     Rectangle {
+        visible: !handle-touch.pressed && !root.hide-teardrop;
         x: root.is-end ? 4px : 18px;
         y: 0px;
         width: 22px;
@@ -82,7 +84,7 @@ component SelectionHandle inherits Rectangle {
         border-bottom-right-radius: 11px;
     }
 
-    TouchArea {
+    handle-touch := TouchArea {
         // Where the finger took the handle, from the middle of the caret's line.
         private property <float> grab-x;
         private property <float> grab-y;
@@ -90,15 +92,24 @@ component SelectionHandle inherits Rectangle {
             if event.kind == PointerEventKind.down {
                 self.grab-x = (root.x + self.mouse-x - root.body-origin-x) / 1px - root.caret.x;
                 self.grab-y = (root.y + self.mouse-y - root.body-origin-y) / 1px - (root.caret.y + root.caret.height / 2);
+                let loupe-x = (root.absolute-position.x + self.mouse-x) / 1px - self.grab-x;
+                let loupe-y = (root.absolute-position.y - root.y + root.body-origin-y) / 1px + root.caret.y + root.caret.height / 2;
                 root.drag-started(root.is-end ? "extend-end" : "extend-start");
+                EmailReader.show-magnifier(loupe-x, loupe-y);
             }
             if event.kind == PointerEventKind.move && self.pressed {
+                // Take the finger's window x before drag-moved moves `root.x`
+                // to the new caret, so the loupe doesn't hop by one step.
+                let loupe-x = (root.absolute-position.x + self.mouse-x) / 1px - self.grab-x;
                 root.drag-moved(
                     (root.x + self.mouse-x - root.body-origin-x) / 1px - self.grab-x,
                     (root.y + self.mouse-y - root.body-origin-y) / 1px - self.grab-y,
                 );
+                let loupe-y = (root.absolute-position.y - root.y + root.body-origin-y) / 1px + root.caret.y + root.caret.height / 2;
+                EmailReader.show-magnifier(loupe-x, loupe-y);
             }
             if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
+                EmailReader.dismiss-magnifier();
                 root.drag-ended();
             }
         }
@@ -512,7 +523,7 @@ component ThreadMessageHeader inherits Rectangle {
         visible: root.show-avatar;
         x: 16px;
         y: (parent.height - self.height) / 2;
-        size: 38px;
+        size: ReaderMetrics.avatar-size;
         source: root.favicon;
         has-source: root.has-favicon;
         fallback: root.initials;
@@ -524,25 +535,26 @@ component ThreadMessageHeader inherits Rectangle {
         avatar-border-color: root.border;
     }
 
-    private property <length> content-x: root.show-avatar ? 64px : 16px;
+    private property <length> content-x: root.show-avatar ? ReaderMetrics.content-x : 16px;
     sender-label := Text {
         x: root.content-x;
         y: 7px;
-        width: max(0px, parent.width - self.x - (root.sender-verification != "" ? 116px : 96px) - root.collapse-room);
+        width: max(0px, parent.width - self.x
+            - (root.sender-verification != "" ? ReaderMetrics.time-width + 46px : ReaderMetrics.time-width + 26px) - root.collapse-room);
         height: root.sender-height;
         text: root.outgoing ? @tr("You") : root.sender;
         color: root.heading;
         font-size: TypeScale.body;
-        font-weight: root.shown-open || root.unread ? 700 : 600;
+        font-weight: root.shown-open || root.unread ? ReaderMetrics.open-sender-weight : ReaderMetrics.sender-weight;
         overflow: elide;
         vertical-alignment: center;
     }
     if root.sender-verification != "" : Image {
-        x: min(sender-label.x + sender-label.preferred-width + 6px, parent.width - 126px - root.collapse-room);
+        x: min(sender-label.x + sender-label.preferred-width + 6px, parent.width - (ReaderMetrics.time-width + 56px) - root.collapse-room);
         y: sender-label.y + (sender-label.height - self.height) / 2;
         width: 17px;
         height: 17px;
-        source: @image-url("../icons/lucide/outline/check-circle.svg");
+        source: Icons.check-circle;
         colorize: root.accent;
         image-fit: contain;
         accessible-label: root.sender-verification == "brand"
@@ -554,9 +566,9 @@ component ThreadMessageHeader inherits Rectangle {
                     : @tr("Sender domain authenticated with DMARC and DKIM");
     }
     Text {
-        x: parent.width - 86px - root.collapse-room;
+        x: parent.width - (ReaderMetrics.time-width + 16px) - root.collapse-room;
         y: 7px;
-        width: 70px;
+        width: ReaderMetrics.time-width;
         height: root.sender-height;
         text: root.time;
         color: root.secondary-text;
@@ -586,7 +598,7 @@ component ThreadMessageHeader inherits Rectangle {
         y: detail-line.y + (detail-line.height - self.height) / 2;
         width: 16px;
         height: 16px;
-        source: @image-url("../icons/lucide/outline/chevron-down.svg");
+        source: Icons.chevron-down;
         colorize: root.secondary-text;
         image-fit: contain;
         accessible-role: none;
@@ -664,7 +676,7 @@ component ThreadMessageHeader inherits Rectangle {
         x: parent.width - self.width - 4px;
         y: (parent.height - self.height) / 2;
         compact: root.compact;
-        icon: @image-url("../icons/lucide/outline/chevron-up.svg");
+        icon: Icons.chevron-up;
         icon-color: root.secondary-text;
         hover-background: root.control-bg;
         tooltip-text: @tr("Close message");
@@ -774,45 +786,50 @@ export component MailReadingPane inherits FocusScope {
     private property <bool> menu-local: LocalMailUi.selected && !root.selected_is_draft;
     private property <bool> menu-send-off: root.menu-local && !LocalMailUi.can-send;
     private property <[PopupMenuEntry]> message-menu-entries: [
-        { id: "edit_draft", title: @tr("Continue editing"), icon: @image-url("../icons/lucide/outline/compose.svg"), hidden: !root.menu-draft },
-        { id: "reply", title: @tr("Reply"), icon: @image-url("../icons/lucide/outline/reply.svg"), shortcut: KeyboardKeys.text(Shortcuts.reply), hidden: root.menu-draft, disabled: root.menu-send-off },
-        { id: "reply_all", title: @tr("Reply all"), icon: @image-url("../icons/lucide/outline/reply-all.svg"), shortcut: KeyboardKeys.text(Shortcuts.reply-all), hidden: root.menu-draft, disabled: root.menu-send-off },
-        { id: "forward", title: @tr("Forward"), icon: @image-url("../icons/lucide/outline/forward.svg"), shortcut: KeyboardKeys.text(Shortcuts.forward), hidden: root.menu-draft, disabled: root.menu-send-off },
-        { id: "forward_attachment", title: @tr("Forward as attachment"), icon: @image-url("../icons/lucide/outline/paperclip.svg"), hidden: root.menu-draft, disabled: root.menu-send-off },
-        { id: "edit_as_new", title: @tr("Edit as new"), icon: @image-url("../icons/lucide/outline/compose.svg"), shortcut: KeyboardKeys.text(Shortcuts.edit-as-new), hidden: root.menu-draft, disabled: root.menu-send-off },
-        { id: "star", title: root.selected_starred ? @tr("Remove star") : @tr("Star message"), icon: root.selected_starred ? @image-url("../icons/lucide/filled/star.svg") : @image-url("../icons/lucide/outline/star.svg"), shortcut: KeyboardKeys.text(Shortcuts.single-keys ? Shortcuts.toggle-star : Shortcuts.toggle-star-alternate), group: 1, hidden: root.menu-draft },
-        { id: "labels", title: @tr("Manage labels"), icon: root.selected-account-uses-labels ? @image-url("../icons/lucide/filled/tag.svg") : @image-url("../icons/lucide/filled/file-directory.svg"), group: 1, hidden: root.menu-draft },
-        { id: "openpgp", title: @tr("Decrypt / verify OpenPGP"), icon: @image-url("../icons/lucide/outline/lock.svg"), group: 1, hidden: root.menu-draft },
-        { id: "print", title: @tr("Print message"), icon: @image-url("../icons/lucide/outline/printer.svg"), group: 2, hidden: root.menu-draft || !root.print_supported },
-        { id: "browser", title: @tr("Open in browser"), icon: @image-url("../icons/lucide/outline/browser.svg"), group: 2, hidden: root.menu-draft },
-        { id: "rendering_info", title: @tr("About email rendering"), icon: @image-url("../icons/lucide/outline/info.svg"), group: 2 },
-        { id: "source", title: root.source_mode ? @tr("Show rendered message") : @tr("Show HTML source"), icon: root.source_mode ? @image-url("../icons/lucide/outline/browser.svg") : @image-url("../icons/lucide/outline/code.svg"), group: 2 },
-        { id: "message_source", title: @tr("Show message source"), icon: @image-url("../icons/lucide/outline/mail-open.svg"), shortcut: KeyboardKeys.text(Shortcuts.message-source), group: 2 },
-        { id: "plain_text", title: EmailReader.plain-text && EmailReader.html-part ? @tr("Show formatted message") : @tr("View plain text"), icon: EmailReader.plain-text && EmailReader.html-part ? @image-url("../icons/lucide/outline/browser.svg") : @image-url("../icons/lucide/outline/file.svg"), group: 2, disabled: !EmailReader.html-part },
-        { id: "find", title: @tr("Find in message"), icon: @image-url("../icons/lucide/outline/search.svg"), shortcut: KeyboardKeys.text(Shortcuts.find), group: 2 },
-        { id: "original_colors", title: MessageColors.original ? @tr("Use message appearance") : @tr("Show original colors"), icon: @image-url("../icons/lucide/outline/contrast.svg"), group: 2 },
-        { id: "reader_mode", title: EmailReader.reader-mode ? @tr("Show original layout") : @tr("Reader mode"), icon: @image-url("../icons/lucide/outline/book.svg"), group: 2 },
-        { id: "translate", title: Translation.state == "shown" ? @tr("Show original") : @tr("Translate message"), icon: @image-url("../icons/lucide/outline/languages.svg"), group: 3, hidden: root.menu-draft },
-        { id: "summarize", title: @tr("Summarize conversation"), icon: @image-url("../icons/lucide/outline/sparkles.svg"), group: 3, hidden: root.menu-draft },
-        { id: "read", title: root.selected_unread ? @tr("Mark as read") : @tr("Mark as unread"), icon: root.selected_unread ? @image-url("../icons/lucide/outline/mail-open.svg") : @image-url("../icons/lucide/outline/mail.svg"), shortcut: Shortcuts.single-keys ? KeyboardKeys.text(Shortcuts.toggle-read) : KeyboardKeys.apple ? KeyboardKeys.text(Shortcuts.toggle-read-alternate) : "", group: 4, hidden: root.menu-draft },
-        { id: "archive", title: @tr("Archive"), icon: @image-url("../icons/lucide/outline/archive.svg"), shortcut: Shortcuts.single-keys ? KeyboardKeys.text(Shortcuts.archive) : "", group: 4, hidden: root.menu-draft || root.menu-local },
-        { id: SnoozeUi.view ? "unsnooze" : "snooze", title: SnoozeUi.view ? @tr("Unsnooze") : @tr("Snooze…"), icon: @image-url("../icons/lucide/outline/alarm-clock.svg"), group: 4, hidden: root.menu-draft || root.menu-local },
-        { id: "remind", title: ReminderUi.open-remind-time != "" ? @tr("Change reminder…") : @tr("Remind me if no reply…"), icon: @image-url("../icons/lucide/outline/bell.svg"), group: 4, hidden: root.menu-draft || root.menu-local, disabled: !ReminderUi.can-remind },
-        { id: "event", title: @tr("Create event…"), icon: @image-url("../icons/lucide/outline/calendar-plus.svg"), group: 4, hidden: root.menu-draft },
-        { id: "move", title: @tr("Move to…"), icon: @image-url("../icons/lucide/outline/folder-move.svg"), shortcut: KeyboardKeys.text(Shortcuts.move-to), group: 4, hidden: root.menu-draft },
-        { id: "copy", title: @tr("Copy to…"), icon: @image-url("../icons/lucide/outline/copy.svg"), shortcut: KeyboardKeys.text(Shortcuts.copy-to), group: 4, hidden: root.menu-draft },
-        { id: "unsubscribe", title: @tr("Unsubscribe…"), icon: @image-url("../icons/lucide/outline/mail-x.svg"), group: 5, hidden: root.menu-draft || root.menu-local, disabled: !Unsubscribe.available },
-        { id: "spam", title: @tr("Move to spam"), icon: @image-url("../icons/lucide/outline/alert.svg"), shortcut: Shortcuts.single-keys ? KeyboardKeys.text(Shortcuts.spam) : "", group: 5, hidden: root.menu-draft || root.menu-local },
-        { id: "block", title: BlockSender.blocked ? @tr("Unblock sender") : @tr("Block sender…"), icon: @image-url("../icons/lucide/outline/ban.svg"), group: 5, hidden: root.menu-draft || root.menu-local, disabled: !BlockSender.available },
-        { id: "rule", title: @tr("Create rule…"), icon: @image-url("../icons/lucide/outline/list-filter-plus.svg"), group: 5, hidden: root.menu-draft || root.menu-local },
-        { id: root.trash_view ? "delete_permanently" : "trash", title: root.trash_view ? @tr("Delete permanently…") : @tr("Move to trash"), icon: @image-url("../icons/lucide/outline/trash.svg"), shortcut: KeyboardKeys.text(Shortcuts.trash), group: 6, destructive: true },
+        { id: "edit_draft", title: @tr("Continue editing"), icon: Icons.compose, hidden: !root.menu-draft },
+        { id: "reply", title: @tr("Reply"), icon: Icons.reply, shortcut: Shortcuts.menu-text(Shortcuts.reply), hidden: root.menu-draft, disabled: root.menu-send-off },
+        { id: "reply_all", title: @tr("Reply all"), icon: Icons.reply-all, shortcut: Shortcuts.menu-text(Shortcuts.reply-all), hidden: root.menu-draft, disabled: root.menu-send-off },
+        { id: "forward", title: @tr("Forward"), icon: Icons.forward, shortcut: Shortcuts.menu-text(Shortcuts.forward), hidden: root.menu-draft, disabled: root.menu-send-off },
+        { id: "forward_attachment", title: @tr("Forward as attachment"), icon: Icons.paperclip, hidden: root.menu-draft, disabled: root.menu-send-off },
+        { id: "edit_as_new", title: @tr("Edit as new"), icon: Icons.compose, shortcut: Shortcuts.menu-text(Shortcuts.edit-as-new), hidden: root.menu-draft, disabled: root.menu-send-off },
+        { id: "star", title: root.selected_starred ? @tr("Remove star") : @tr("Star message"), icon: root.selected_starred ? Icons.star-filled : Icons.star, shortcut: Shortcuts.menu-text(Shortcuts.toggle-star), group: 1, hidden: root.menu-draft },
+        { id: "labels", title: @tr("Manage labels"), icon: root.selected-account-uses-labels ? Icons.tag-filled : Icons.file-directory-filled, group: 1, hidden: root.menu-draft },
+        { id: "openpgp", title: @tr("Decrypt / verify OpenPGP"), icon: Icons.lock, group: 1, hidden: root.menu-draft },
+        { id: "print", title: @tr("Print message"), icon: Icons.printer, group: 2, hidden: root.menu-draft || !root.print_supported },
+        { id: "browser", title: @tr("Open in browser"), icon: Icons.browser, group: 2, hidden: root.menu-draft },
+        { id: "rendering_info", title: @tr("About email rendering"), icon: Icons.info, group: 2 },
+        { id: "source", title: root.source_mode ? @tr("Show rendered message") : @tr("Show HTML source"), icon: root.source_mode ? Icons.browser : Icons.code, group: 2 },
+        { id: "message_source", title: @tr("Show message source"), icon: Icons.mail-open, shortcut: Shortcuts.menu-text(Shortcuts.message-source), group: 2 },
+        { id: "plain_text", title: EmailReader.plain-text && EmailReader.html-part ? @tr("Show formatted message") : @tr("View plain text"), icon: EmailReader.plain-text && EmailReader.html-part ? Icons.browser : Icons.file, group: 2, disabled: !EmailReader.html-part },
+        { id: "find", title: @tr("Find in message"), icon: Icons.search, shortcut: Shortcuts.menu-text(Shortcuts.find), group: 2 },
+        { id: "original_colors", title: MessageColors.original ? @tr("Use message appearance") : @tr("Show original colors"), icon: Icons.contrast, group: 2 },
+        { id: "reader_mode", title: EmailReader.reader-mode ? @tr("Show original layout") : @tr("Reader mode"), icon: Icons.book, group: 2 },
+        { id: "translate", title: Translation.state == "shown" ? @tr("Show original") : @tr("Translate message"), icon: Icons.languages, group: 3, hidden: root.menu-draft },
+        { id: "summarize", title: @tr("Summarize conversation"), icon: Icons.sparkles, group: 3, hidden: root.menu-draft },
+        { id: "read", title: root.selected_unread ? @tr("Mark as read") : @tr("Mark as unread"), icon: root.selected_unread ? Icons.mail-open : Icons.mail, shortcut: Shortcuts.menu-text(Shortcuts.toggle-read), group: 4, hidden: root.menu-draft },
+        { id: "archive", title: @tr("Archive"), icon: Icons.archive, shortcut: Shortcuts.menu-text(Shortcuts.archive), group: 4, hidden: root.menu-draft || root.menu-local },
+        { id: SnoozeUi.view ? "unsnooze" : "snooze", title: SnoozeUi.view ? @tr("Unsnooze") : @tr("Snooze…"), icon: Icons.alarm-clock, group: 4, hidden: root.menu-draft || root.menu-local },
+        { id: "remind", title: ReminderUi.open-remind-time != "" ? @tr("Change reminder…") : @tr("Remind me if no reply…"), icon: Icons.bell, group: 4, hidden: root.menu-draft || root.menu-local, disabled: !ReminderUi.can-remind },
+        { id: "event", title: @tr("Create event…"), icon: Icons.calendar-plus, group: 4, hidden: root.menu-draft },
+        { id: "move", title: @tr("Move to…"), icon: Icons.folder-move, shortcut: Shortcuts.menu-text(Shortcuts.move-to), group: 4, hidden: root.menu-draft },
+        { id: "copy", title: @tr("Copy to…"), icon: Icons.copy, shortcut: Shortcuts.menu-text(Shortcuts.copy-to), group: 4, hidden: root.menu-draft },
+        { id: "unsubscribe", title: @tr("Unsubscribe…"), icon: Icons.mail-x, group: 5, hidden: root.menu-draft || root.menu-local, disabled: !Unsubscribe.available },
+        { id: "spam", title: @tr("Move to spam"), icon: Icons.alert, shortcut: Shortcuts.menu-text(Shortcuts.spam), group: 5, hidden: root.menu-draft || root.menu-local },
+        { id: "block", title: BlockSender.blocked ? @tr("Unblock sender") : @tr("Block sender…"), icon: Icons.ban, group: 5, hidden: root.menu-draft || root.menu-local, disabled: !BlockSender.available },
+        { id: "rule", title: @tr("Create rule…"), icon: Icons.list-filter-plus, group: 5, hidden: root.menu-draft || root.menu-local },
+        { id: root.trash_view ? "delete_permanently" : "trash", title: root.trash_view ? @tr("Delete permanently…") : @tr("Move to trash"), icon: Icons.trash, shortcut: Shortcuts.menu-text(Shortcuts.trash), group: 6, destructive: true },
     ];
     // The reader toolbar drops actions that the More menu also offers when
     // integrated window controls or a narrow pane leave too little room.
     private property <length> toolbar-room: 1000px;
     private property <length> toolbar-button: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.desktop-icon-button-size;
     private property <length> toolbar-spacing: 6px;
-    private property <length> toolbar-slot: root.toolbar-button + root.toolbar-spacing;
+    // A look that draws a pointer layout's groups of buttons as shapes
+    // spaces the buttons its own way there, for the room the shapes take.
+    private property <length> toolbar-slot: root.toolbar-button
+        + (ReaderMetrics.spaced-toolbar && !root.compact ? ReaderMetrics.toolbar-spacing : root.toolbar-spacing);
+    // The space between two buttons as the toolbar has it.
+    private property <length> toolbar-gap: root.toolbar-slot - root.toolbar-button;
     // Integrated caption buttons can leave room for only Close, Reply and
     // More at the minimum window width. Keep all other actions in the menu.
     private property <bool> show-label-action: root.toolbar-room >= 4 * root.toolbar-slot;
@@ -853,7 +870,13 @@ export component MailReadingPane inherits FocusScope {
     // Icon buttons hold their glyph centred, so their row is inset less.
     private property <length> card-toolbar-padding: root.card-padding - (root.toolbar-button - LayoutMetrics.icon-size) / 2;
     private property <length> card-notice-padding: root.card-padding - root.card-toolbar-padding;
-    private property <length> message-card-border-width: 1px;
+    private property <length> message-card-border-width: ReaderMetrics.card-edge-width;
+    // A message's card has the panes' surface, and the faint line around it.
+    // Where a look's reader is a darker ground, the card is the message's
+    // own paper, edged as that look's cards are.
+    private property <color> card-fill: ReaderMetrics.paper-card
+        ? (AppTheme.dark ? AppTheme.dark-surface : AppTheme.light-surface) : root.surface;
+    private property <color> card-edge: ReaderMetrics.paper-card ? ReaderMetrics.paper-card-edge : root.border-subtle;
     private property <length> thread-item-gap: 6px;
     private property <bool> alternate-body-active: root.text_mode || root.source_mode || EmailReader.reader-mode || MessageSource.shown;
     // Whether the body draws the images it shows, which the attachments
@@ -1048,39 +1071,45 @@ export component MailReadingPane inherits FocusScope {
     // Message shortcuts act on the open conversation, as its toolbar does,
     // but not behind a dialog the reader shows.
     private property <bool> message-keys: root.has_selected && !root.rendering_info_open && !root.label-editor-open;
-    KeyBinding {
-        keys: Shortcuts.archive;
-        enabled: Shortcuts.single-keys && root.message-keys && !root.selected_is_draft && !LocalMailUi.selected;
+    // Whether a key of a message action works now. Letters typed in find go
+    // there, so keys that type a character need only the Single-key
+    // switch; the others wait while find is open, as text fields elsewhere
+    // use keys such as Ctrl+Shift+V to paste plain text.
+    pure function message-key(shortcut: Shortcut) -> bool {
+        shortcut.character ? Shortcuts.single-keys : !EmailReader.find-open
+    }
+    for shortcut in Shortcuts.archive : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.message-keys && !root.selected_is_draft && !LocalMailUi.selected && root.message-key(shortcut);
         activated => { root.message_action("archive"); }
     }
-    KeyBinding {
-        keys: Shortcuts.spam;
-        enabled: Shortcuts.single-keys && root.message-keys && !root.selected_is_draft && !LocalMailUi.selected;
+    for shortcut in Shortcuts.spam : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.message-keys && !root.selected_is_draft && !LocalMailUi.selected && root.message-key(shortcut);
         activated => { root.message_action("spam"); }
     }
-    KeyBinding {
-        keys: Shortcuts.trash;
-        enabled: root.message-keys;
+    for shortcut in Shortcuts.trash : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.message-keys && root.message-key(shortcut);
         activated => { root.message_action(root.trash_view ? "delete_permanently" : "trash"); }
     }
-    KeyBinding {
-        keys: Shortcuts.move-to;
-        // Not in find: text fields elsewhere paste plain text with it.
-        enabled: root.message-keys && !root.selected_is_draft && !EmailReader.find-open;
+    for shortcut in Shortcuts.move-to : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.message-keys && !root.selected_is_draft && root.message-key(shortcut);
         activated => {
             MovePickerUi.return-to = "reader";
             MovePickerUi.request("move", "open", -1);
         }
     }
-    KeyBinding {
-        keys: Shortcuts.edit-as-new;
-        enabled: root.message-keys && !root.selected_is_draft && !EmailReader.find-open
-            && (!LocalMailUi.selected || LocalMailUi.can-send);
+    for shortcut in Shortcuts.edit-as-new : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.message-keys && !root.selected_is_draft
+            && (!LocalMailUi.selected || LocalMailUi.can-send) && root.message-key(shortcut);
         activated => { root.compose_message_action("edit_as_new"); }
     }
-    KeyBinding {
-        keys: Shortcuts.message-source;
-        enabled: root.message-keys && !EmailReader.find-open;
+    for shortcut in Shortcuts.message-source : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.message-keys && root.message-key(shortcut);
         activated => {
             if MessageSource.shown {
                 MessageSource.shown = false;
@@ -1099,9 +1128,9 @@ export component MailReadingPane inherits FocusScope {
             EmailReader.reader-mode = false;
         }
     }
-    KeyBinding {
-        keys: Shortcuts.copy-to;
-        enabled: root.message-keys && !root.selected_is_draft && !EmailReader.find-open;
+    for shortcut in Shortcuts.copy-to : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.message-keys && !root.selected_is_draft && root.message-key(shortcut);
         activated => {
             MovePickerUi.return-to = "reader";
             MovePickerUi.request("copy", "open", -1);
@@ -1111,56 +1140,41 @@ export component MailReadingPane inherits FocusScope {
     // account that sends.
     private property <bool> compose-keys: root.message-keys && !root.selected_is_draft
         && !EmailReader.find-open && LocalMailUi.can-send;
-    KeyBinding {
-        keys: Shortcuts.reply;
-        enabled: root.compose-keys;
+    for shortcut in Shortcuts.reply : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.compose-keys && Shortcuts.on(shortcut);
         activated => { root.compose_message_action("reply"); }
     }
-    KeyBinding {
-        keys: Shortcuts.reply-all;
-        enabled: root.compose-keys;
+    for shortcut in Shortcuts.reply-all : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.compose-keys && Shortcuts.on(shortcut);
         activated => { root.compose_message_action("reply_all"); }
     }
-    KeyBinding {
-        keys: Shortcuts.forward;
-        enabled: root.compose-keys;
-        activated => { root.compose_message_action("forward"); }
-    }
-    KeyBinding {
-        keys: Shortcuts.forward-alternate;
-        enabled: root.compose-keys && !KeyboardKeys.apple;
+    for shortcut in Shortcuts.forward : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.compose-keys && Shortcuts.on(shortcut);
         activated => { root.compose_message_action("forward"); }
     }
     // As in the More menu, drafts have no read state or star to set.
     private property <bool> mark-keys: root.message-keys && !root.selected_is_draft;
-    KeyBinding {
-        keys: Shortcuts.toggle-read;
-        enabled: Shortcuts.single-keys && root.mark-keys;
+    for shortcut in Shortcuts.toggle-read : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.mark-keys && root.message-key(shortcut);
         activated => { root.message_action(root.selected_unread ? "mark_read" : "mark_unread"); }
     }
-    KeyBinding {
-        keys: Shortcuts.toggle-read-alternate;
-        enabled: KeyboardKeys.apple && root.mark-keys && !EmailReader.find-open;
-        activated => { root.message_action(root.selected_unread ? "mark_read" : "mark_unread"); }
-    }
-    KeyBinding {
-        keys: Shortcuts.mark-read;
-        enabled: Shortcuts.single-keys && root.mark-keys && root.selected_unread;
+    for shortcut in Shortcuts.mark-read : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.mark-keys && root.selected_unread && root.message-key(shortcut);
         activated => { root.message_action("mark_read"); }
     }
-    KeyBinding {
-        keys: Shortcuts.mark-unread;
-        enabled: Shortcuts.single-keys && root.mark-keys && !root.selected_unread;
+    for shortcut in Shortcuts.mark-unread : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.mark-keys && !root.selected_unread && root.message-key(shortcut);
         activated => { root.message_action("mark_unread"); }
     }
-    KeyBinding {
-        keys: Shortcuts.toggle-star;
-        enabled: Shortcuts.single-keys && root.mark-keys;
-        activated => { root.message_action(root.selected_starred ? "unstar" : "star"); }
-    }
-    KeyBinding {
-        keys: Shortcuts.toggle-star-alternate;
-        enabled: root.mark-keys && !EmailReader.find-open;
+    for shortcut in Shortcuts.toggle-star : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.mark-keys && root.message-key(shortcut);
         activated => { root.message_action(root.selected_starred ? "unstar" : "star"); }
     }
 
@@ -1389,7 +1403,10 @@ export component MailReadingPane inherits FocusScope {
 
                 horizontal-stretch: 1;
                 vertical-stretch: 1;
-                Rectangle { background: root.surface-raised; }
+                // In a pointer layout a look's canvas can be the list's surface
+                // (ReaderMetrics.plain-canvas), here and in what stands on it: the
+                // toolbar, the heading, the scroll's fade and the empty reader.
+                Rectangle { background: ReaderMetrics.plain-canvas && !root.compact ? root.surface : root.surface-raised; }
 
                 VerticalBox {
                     visible: root.has_selected;
@@ -1479,7 +1496,7 @@ export component MailReadingPane inherits FocusScope {
                         height: root.compact ? LayoutMetrics.compact-header-height : LayoutMetrics.desktop-mail-toolbar-height;
                         // Under the tab strip the toolbar shares the list's
                         // surface, so the band below the tabs is one color.
-                        background: WindowChrome.top-bar ? root.surface : root.surface-raised;
+                        background: (ReaderMetrics.plain-canvas && !root.compact) || WindowChrome.top-bar ? root.surface : root.surface-raised;
                         private property <length> inset: root.compact ? 8px : 14px;
                         // Width left for buttons once integrated window
                         // controls are accounted for. Copied on change so the
@@ -1495,12 +1512,19 @@ export component MailReadingPane inherits FocusScope {
                             padding-left: max(parent.inset, toolbar-clearance.leading);
                             padding-right: max(parent.inset, toolbar-clearance.trailing);
                             padding-bottom: 0px;
-                            spacing: root.toolbar-spacing;
+                            spacing: ReaderMetrics.spaced-toolbar ? root.toolbar-gap : root.toolbar-spacing;
                             cross-axis-alignment: center;
                             ToolbarIconButton {
                                 visible: root.has_selected;
                                 compact: root.compact;
-                                icon: root.compact ? @image-url("../icons/lucide/outline/arrow-left.svg") : @image-url("../icons/lucide/outline/x.svg");
+                                icon: root.compact ? Icons.arrow-left : Icons.x;
+                                // A pointer layout's toolbar stands its buttons in groups, for a
+                                // look that draws a group as one shape: this one alone, the
+                                // two that step through the list, the three that write, the
+                                // three that file or mark a message, the three that move it,
+                                // and More alone. Each says which of its group stand beside
+                                // it, from the same conditions that show them.
+                                grouped: !root.compact;
                                 icon-color: root.secondary-text;
                                 idle-background: root.control-bg;
                                 hover-background: root.muted-control-bg;
@@ -1510,7 +1534,10 @@ export component MailReadingPane inherits FocusScope {
                             }
                             if !root.compact && root.show-navigation : ToolbarIconButton {
                                 interactive: root.previous-email-id >= 0;
-                                icon: @image-url("../icons/lucide/outline/chevron-left.svg");
+                                icon: Icons.chevron-left;
+                                grouped: true;
+                                joined-after: true;
+                                group-spacing: root.toolbar-gap;
                                 icon-color: root.secondary-text;
                                 idle-background: root.control-bg;
                                 hover-background: root.muted-control-bg;
@@ -1520,7 +1547,10 @@ export component MailReadingPane inherits FocusScope {
                             }
                             if !root.compact && root.show-navigation : ToolbarIconButton {
                                 interactive: root.next-email-id >= 0;
-                                icon: @image-url("../icons/lucide/outline/chevron-right.svg");
+                                icon: Icons.chevron-right;
+                                grouped: true;
+                                joined-before: true;
+                                group-spacing: root.toolbar-gap;
                                 icon-color: root.secondary-text;
                                 idle-background: root.control-bg;
                                 hover-background: root.muted-control-bg;
@@ -1532,7 +1562,10 @@ export component MailReadingPane inherits FocusScope {
                             if !root.selected_is_draft : ToolbarIconButton {
                                 interactive: root.has_selected && LocalMailUi.can-send;
                                 compact: root.compact;
-                                icon: @image-url("../icons/lucide/outline/reply.svg");
+                                icon: Icons.reply;
+                                grouped: !root.compact;
+                                joined-after: root.show-all-compose-actions;
+                                group-spacing: root.toolbar-gap;
                                 icon-color: root.secondary-text;
                                 hover-background: root.muted-control-bg;
                                 tooltip-text: @tr("Reply");
@@ -1541,7 +1574,11 @@ export component MailReadingPane inherits FocusScope {
                             }
                             if !root.selected_is_draft && root.show-all-compose-actions : ToolbarIconButton {
                                 interactive: root.has_selected && LocalMailUi.can-send;
-                                icon: @image-url("../icons/lucide/outline/reply-all.svg");
+                                icon: Icons.reply-all;
+                                grouped: true;
+                                joined-before: true;
+                                joined-after: true;
+                                group-spacing: root.toolbar-gap;
                                 icon-color: root.secondary-text;
                                 hover-background: root.muted-control-bg;
                                 tooltip-text: @tr("Reply all");
@@ -1550,7 +1587,10 @@ export component MailReadingPane inherits FocusScope {
                             }
                             if !root.selected_is_draft && root.show-all-compose-actions : ToolbarIconButton {
                                 interactive: root.has_selected && LocalMailUi.can-send;
-                                icon: @image-url("../icons/lucide/outline/forward.svg");
+                                icon: Icons.forward;
+                                grouped: true;
+                                joined-before: true;
+                                group-spacing: root.toolbar-gap;
                                 icon-color: root.secondary-text;
                                 hover-background: root.muted-control-bg;
                                 tooltip-text: @tr("Forward");
@@ -1561,7 +1601,10 @@ export component MailReadingPane inherits FocusScope {
                                 visible: !root.selected_is_draft;
                                 interactive: root.has_selected;
                                 compact: root.compact;
-                                icon: @image-url("../icons/lucide/outline/archive.svg");
+                                icon: Icons.archive;
+                                grouped: !root.compact;
+                                joined-after: root.show-star-action || root.show-secondary-actions;
+                                group-spacing: root.toolbar-gap;
                                 icon-color: root.secondary-text;
                                 idle-background: root.control-bg;
                                 hover-background: root.muted-control-bg;
@@ -1571,8 +1614,12 @@ export component MailReadingPane inherits FocusScope {
                             if !root.selected_is_draft && root.show-star-action : ToolbarIconButton {
                                 interactive: root.has_selected;
                                 compact: root.compact;
-                                icon: root.selected_starred ? @image-url("../icons/lucide/filled/star.svg") : @image-url("../icons/lucide/outline/star.svg");
-                                icon-color: root.selected_starred ? MailIconPalette.starred : root.secondary-text;
+                                icon: root.selected_starred ? Icons.star-filled : Icons.star;
+                                grouped: !root.compact;
+                                joined-before: root.show-primary-actions && !LocalMailUi.selected;
+                                joined-after: root.show-secondary-actions;
+                                group-spacing: root.toolbar-gap;
+                                icon-color: root.selected_starred ? (ReaderMetrics.accent-star ? AppTheme.accent : MailIconPalette.starred) : root.secondary-text;
                                 idle-background: root.control-bg;
                                 hover-background: root.muted-control-bg;
                                 tooltip-text: root.selected_starred ? @tr("Remove star") : @tr("Star message");
@@ -1582,8 +1629,11 @@ export component MailReadingPane inherits FocusScope {
                                 visible: !root.selected_is_draft;
                                 interactive: root.has_selected;
                                 compact: root.compact;
-                                icon: root.selected_unread ? @image-url("../icons/lucide/filled/mail.svg") : @image-url("../icons/lucide/outline/mail-open.svg");
-                                icon-color: root.selected_unread ? MailIconPalette.inbox : root.secondary-text;
+                                icon: root.selected_unread ? Icons.mail-filled : Icons.mail-open;
+                                grouped: !root.compact;
+                                joined-before: root.show-star-action || (root.show-primary-actions && !LocalMailUi.selected);
+                                group-spacing: root.toolbar-gap;
+                                icon-color: root.selected_unread ? (ReaderMetrics.accent-marks ? AppTheme.accent : MailIconPalette.inbox) : root.secondary-text;
                                 idle-background: root.control-bg;
                                 hover-background: root.muted-control-bg;
                                 tooltip-text: root.selected_unread ? @tr("Mark as read") : @tr("Mark as unread");
@@ -1591,7 +1641,10 @@ export component MailReadingPane inherits FocusScope {
                             }
                             if !root.compact && !root.selected_is_draft && !LocalMailUi.selected && root.show-secondary-actions : ToolbarIconButton {
                                 interactive: root.has_selected;
-                                icon: @image-url("../icons/lucide/outline/alert.svg");
+                                icon: Icons.alert;
+                                grouped: true;
+                                joined-after: root.show-primary-actions || root.show-label-action;
+                                group-spacing: root.toolbar-gap;
                                 icon-color: root.secondary-text;
                                 idle-background: root.control-bg;
                                 hover-background: root.muted-control-bg;
@@ -1601,7 +1654,11 @@ export component MailReadingPane inherits FocusScope {
                             if root.show-primary-actions : ToolbarIconButton {
                                 interactive: root.has_selected;
                                 compact: root.compact;
-                                icon: @image-url("../icons/lucide/outline/trash.svg");
+                                icon: Icons.trash;
+                                grouped: !root.compact;
+                                joined-before: !root.compact && !root.selected_is_draft && !LocalMailUi.selected && root.show-secondary-actions;
+                                joined-after: root.show-label-action && !root.selected_is_draft;
+                                group-spacing: root.toolbar-gap;
                                 icon-color: root.secondary-text;
                                 idle-background: root.control-bg;
                                 hover-background: root.muted-control-bg;
@@ -1620,9 +1677,12 @@ export component MailReadingPane inherits FocusScope {
                                     height: parent.height;
                                     interactive: root.has_selected;
                                     icon: root.selected-account-uses-labels
-                                        ? @image-url("../icons/lucide/filled/tag.svg")
-                                        : @image-url("../icons/lucide/filled/file-directory.svg");
-                                    icon-color: root.selected-label-count > 0 ? MailIconPalette.folders : root.secondary-text;
+                                        ? Icons.tag-filled
+                                        : Icons.file-directory-filled;
+                                    grouped: !root.compact;
+                                    joined-before: root.show-primary-actions || (!root.compact && !root.selected_is_draft && !LocalMailUi.selected && root.show-secondary-actions);
+                                    group-spacing: root.toolbar-gap;
+                                    icon-color: root.selected-label-count > 0 ? (ReaderMetrics.accent-marks ? AppTheme.accent : MailIconPalette.folders) : root.secondary-text;
                                     idle-background: root.control-bg;
                                     hover-background: root.muted-control-bg;
                                     tooltip-text: @tr("Manage labels");
@@ -1670,7 +1730,7 @@ export component MailReadingPane inherits FocusScope {
                                                 text <=> root.label-search-query;
                                                 placeholder-text: @tr("Search labels");
                                                 show-leading-icon: true;
-                                                leading-icon: @image-url("../icons/lucide/outline/search.svg");
+                                                leading-icon: Icons.search;
                                                 leading-icon-color: root.muted-text;
                                                 edited(value) => { root.search-mail-labels(value); }
                                             }
@@ -1700,8 +1760,8 @@ export component MailReadingPane inherits FocusScope {
                                                             width: LayoutMetrics.icon-size;
                                                             height: LayoutMetrics.icon-size;
                                                             source: root.selected-account-uses-labels
-                                                                ? @image-url("../icons/lucide/filled/tag.svg")
-                                                                : @image-url("../icons/lucide/filled/file-directory.svg");
+                                                                ? Icons.tag-filled
+                                                                : Icons.file-directory-filled;
                                                             colorize: label.color;
                                                             image-fit: contain;
                                                             accessible-role: none;
@@ -1736,7 +1796,7 @@ export component MailReadingPane inherits FocusScope {
                                                             width: 22px;
                                                             height: 22px;
                                                             visible: label.applied;
-                                                            source: @image-url("../icons/lucide/outline/check.svg");
+                                                            source: Icons.check;
                                                             colorize: root.accent;
                                                             accessible-role: none;
                                                         }
@@ -1761,7 +1821,7 @@ export component MailReadingPane inherits FocusScope {
                                                             width: 28px;
                                                             height: 28px;
                                                             icon-size: 15px;
-                                                            icon: @image-url("../icons/lucide/outline/pencil.svg");
+                                                            icon: Icons.pencil;
                                                             icon-color: root.muted-text;
                                                             ghost: true;
                                                             hover-background: root.muted-control-bg;
@@ -1798,7 +1858,7 @@ export component MailReadingPane inherits FocusScope {
                                                 height: LayoutMetrics.medium-control-height;
                                                 text: @tr("Create label…");
                                                 has-icon: true;
-                                                icon: @image-url("../icons/lucide/outline/plus.svg");
+                                                icon: Icons.plus;
                                                 clicked => {
                                                     root.label-editor-id = -1;
                                                     root.label-editor-is-auto = false;
@@ -1819,7 +1879,8 @@ export component MailReadingPane inherits FocusScope {
                                 width: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.desktop-icon-button-size;
                                 height: self.width;
                                 interactive: root.has_selected;
-                                icon: @image-url("../icons/lucide/outline/kebab-horizontal.svg");
+                                icon: Icons.kebab-horizontal;
+                                grouped: !root.compact;
                                 icon-color: root.secondary-text;
                                 idle-background: AppTheme.control-bg;
                                 hover-background: AppTheme.muted-control-bg;
@@ -1836,7 +1897,7 @@ export component MailReadingPane inherits FocusScope {
                         }
                     }
 
-                    Rectangle { height: 1px; background: root.border; }
+                    Rectangle { height: ReaderMetrics.toolbar-line-width; background: root.border; }
 
                     // The subject, labels and summary stay at the top of the message
                     // while it scrolls down only a little. Past that they slide up out
@@ -1861,7 +1922,7 @@ export component MailReadingPane inherits FocusScope {
                             bars-opacity: heading-scroll.bars-opacity;
 
                             Rectangle {
-                                background: root.surface-raised;
+                                background: ReaderMetrics.plain-canvas && !root.compact ? root.surface : root.surface-raised;
 
                                 heading-layout := VerticalLayout {
                                     padding-top: root.compact ? 14px : 20px;
@@ -1886,8 +1947,8 @@ export component MailReadingPane inherits FocusScope {
                                             text: root.display-subject;
                                             color: root.title-color;
                                             font-size: root.compact ? TypeScale.title-small : TypeScale.title;
-                                            font-weight: 600;
-                                            letter-spacing: -0.3px;
+                                            font-weight: ReaderMetrics.subject-weight;
+                                            letter-spacing: ReaderMetrics.subject-tracking;
                                         }
                                     }
 
@@ -1987,10 +2048,10 @@ export component MailReadingPane inherits FocusScope {
                                                 y: root.selected-header-y;
                                                 width: max(0px, email-scroll.visible-width - 2 * root.message-card-inset);
                                                 height: root.thread-header-height + root.expanded-message-height;
-                                                background: root.surface;
+                                                background: root.card-fill;
                                                 border-radius: LayoutMetrics.corner-radius;
-                                                border-width: 1px;
-                                                border-color: root.border-subtle;
+                                                border-width: root.message-card-border-width;
+                                                border-color: root.card-edge;
                                             }
 
                                             // A message kept open shares the card look,
@@ -2003,7 +2064,7 @@ export component MailReadingPane inherits FocusScope {
                                                 animate y { duration: 240ms; easing: spring(0); enabled: MotionSettings.movement; }
                                                 width: max(0px, email-scroll.visible-width - 2 * root.message-card-inset);
                                                 height: row.open ? root.thread-header-height + root.kept-open-height(row) : 0px;
-                                                background: root.surface;
+                                                background: root.card-fill;
                                                 border-radius: LayoutMetrics.corner-radius;
 
                                                 // The app paints the part of the body in
@@ -2049,7 +2110,7 @@ export component MailReadingPane inherits FocusScope {
                                                         width: root.email-viewport-width;
                                                         height: parent.height;
                                                         active: row.open && row.body_pending;
-                                                        surface-color: root.surface;
+                                                        surface-color: root.card-fill;
                                                         base-color: root.control-bg;
                                                         highlight-color: root.surface-raised;
                                                         text-color: root.secondary-text;
@@ -2061,7 +2122,7 @@ export component MailReadingPane inherits FocusScope {
                                                 Rectangle {
                                                     border-radius: parent.border-radius;
                                                     border-width: root.message-card-border-width;
-                                                    border-color: root.border-subtle;
+                                                    border-color: root.card-edge;
                                                 }
 
                                                 // A click in its body makes it the message
@@ -2164,7 +2225,7 @@ export component MailReadingPane inherits FocusScope {
                                                         width: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.desktop-icon-button-size;
                                                         height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.desktop-icon-button-size;
                                                         ToolbarIconButton {
-                                                            compact: root.compact; icon: @image-url("../icons/lucide/outline/paperclip.svg");
+                                                            compact: root.compact; icon: Icons.paperclip;
                                                             icon-color: root.secondary-text; tooltip-text: @tr("Attachments");
                                                             clicked => { attachments-menu.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible); }
                                                         }
@@ -2178,18 +2239,18 @@ export component MailReadingPane inherits FocusScope {
                                                             }
                                                         }
                                                     }
-                                                    if root.show-find-control : ReaderControl { compact: root.compact; icon: EmailReader.find-open ? @image-url("../icons/lucide/filled/search.svg") : @image-url("../icons/lucide/outline/search.svg"); tooltip-text: @tr("Find in message"); active: EmailReader.find-open; clicked => { if EmailReader.find-open { EmailReader.find-open = false; } else { root.open-find(); } } }
-                                                    if root.show-colors-control : ReaderControl { compact: root.compact; icon: @image-url("../icons/lucide/outline/contrast.svg"); tooltip-text: MessageColors.original ? @tr("Use message appearance") : @tr("Show original colors"); active: MessageColors.original; accessible-checked: MessageColors.original; accessible-id: "message-original-colors"; clicked => { MessageColors.original = !MessageColors.original; } }
-                                                    if root.show-reader-control : ReaderControl { compact: root.compact; icon: EmailReader.reader-mode ? @image-url("../icons/lucide/filled/code.svg") : @image-url("../icons/lucide/outline/book.svg"); tooltip-text: EmailReader.reader-mode ? @tr("Show original layout") : @tr("Reader mode"); active: EmailReader.reader-mode; clicked => { root.toggle-reader-mode(); } }
+                                                    if root.show-find-control : ReaderControl { compact: root.compact; icon: EmailReader.find-open ? Icons.search-filled : Icons.search; tooltip-text: @tr("Find in message"); active: EmailReader.find-open; clicked => { if EmailReader.find-open { EmailReader.find-open = false; } else { root.open-find(); } } }
+                                                    if root.show-colors-control : ReaderControl { compact: root.compact; icon: Icons.contrast; tooltip-text: MessageColors.original ? @tr("Use message appearance") : @tr("Show original colors"); active: MessageColors.original; accessible-checked: MessageColors.original; accessible-id: "message-original-colors"; clicked => { MessageColors.original = !MessageColors.original; } }
+                                                    if root.show-reader-control : ReaderControl { compact: root.compact; icon: EmailReader.reader-mode ? Icons.code-filled : Icons.book; tooltip-text: EmailReader.reader-mode ? @tr("Show original layout") : @tr("Reader mode"); active: EmailReader.reader-mode; clicked => { root.toggle-reader-mode(); } }
                                                 }
                                                 HorizontalBox {
                                                     visible: EmailReader.find-open;
                                                     height: EmailReader.find-open ? (root.compact ? 44px : 32px) : 0px; padding: 0px; padding-left: root.card-notice-padding; spacing: 4px;
                                                     find-input := LineEdit { enabled: EmailReader.find-open; text <=> EmailReader.query; placeholder-text: @tr("Find in message"); edited => { EmailReader.find(EmailReader.query, 0); } accepted => { EmailReader.find(EmailReader.query, 1); } }
                                                     Text { text: EmailReader.find-status; color: root.secondary-text; vertical-alignment: center; }
-                                                    ReaderControl { compact: root.compact; icon: @image-url("../icons/lucide/outline/chevron-up.svg"); tooltip-text: @tr("Previous match"); clicked => { EmailReader.find(EmailReader.query, -1); } }
-                                                    ReaderControl { compact: root.compact; icon: @image-url("../icons/lucide/outline/chevron-down.svg"); tooltip-text: @tr("Next match"); clicked => { EmailReader.find(EmailReader.query, 1); } }
-                                                    ReaderControl { compact: root.compact; icon: @image-url("../icons/lucide/outline/x.svg"); tooltip-text: @tr("Close find"); clicked => { EmailReader.find-open = false; } }
+                                                    ReaderControl { compact: root.compact; icon: Icons.chevron-up; tooltip-text: @tr("Previous match"); clicked => { EmailReader.find(EmailReader.query, -1); } }
+                                                    ReaderControl { compact: root.compact; icon: Icons.chevron-down; tooltip-text: @tr("Next match"); clicked => { EmailReader.find(EmailReader.query, 1); } }
+                                                    ReaderControl { compact: root.compact; icon: Icons.x; tooltip-text: @tr("Close find"); clicked => { EmailReader.find-open = false; } }
                                                 }
                                                 // A sender asked to be notified when the message is
                                                 // read (RFC 8098), and Settings says to ask.
@@ -2226,12 +2287,12 @@ export component MailReadingPane inherits FocusScope {
                                                 if EmailReader.failed-images > 0 && !root.remote-images-blocked && !root.alternate-body-active : HorizontalBox {
                                                     height: root.compact ? 44px : 32px; padding: 0px; padding-left: root.card-notice-padding; spacing: 6px;
                                                     Text { text: @tr("Some images could not be loaded."); overflow: elide; color: root.secondary-text; vertical-alignment: center; horizontal-stretch: 1; }
-                                                    ReaderControl { compact: root.compact; icon: @image-url("../icons/lucide/outline/sync.svg"); tooltip-text: @tr("Retry images"); clicked => { EmailReader.retry-images(); } }
+                                                    ReaderControl { compact: root.compact; icon: Icons.sync; tooltip-text: @tr("Retry images"); clicked => { EmailReader.retry-images(); } }
                                                 }
                                                 if EmailReader.body-pending : HorizontalBox {
                                                     height: root.compact ? 44px : 32px; padding: 0px; padding-left: root.card-notice-padding; spacing: 8px;
                                                     Text { text: @tr("Loading message…"); color: root.secondary-text; vertical-alignment: center; horizontal-stretch: 1; }
-                                                    ReaderControl { compact: root.compact; interactive: true; icon: @image-url("../icons/lucide/outline/sync.svg"); tooltip-text: @tr("Reload message"); clicked => { EmailReader.ensure-body(EmailReader.message-id); } }
+                                                    ReaderControl { compact: root.compact; interactive: true; icon: Icons.sync; tooltip-text: @tr("Reload message"); clicked => { EmailReader.ensure-body(EmailReader.message-id); } }
                                                 }
                                                 if EmailReader.notice != "" : HorizontalLayout {
                                                     padding-left: root.card-notice-padding;
@@ -2251,7 +2312,7 @@ export component MailReadingPane inherits FocusScope {
                                                 height: root.message-body-content-height;
                                                 z: 50;
                                                 active: EmailReader.body-pending;
-                                                surface-color: root.surface;
+                                                surface-color: root.card-fill;
                                                 base-color: root.control-bg;
                                                 highlight-color: root.surface-raised;
                                                 text-color: root.secondary-text;
@@ -2420,20 +2481,40 @@ export component MailReadingPane inherits FocusScope {
                                                                     event.modifiers.alt,
                                                                     event.modifiers.meta
                                                                 ); }
-                                                                if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel { root.selecting = false; root.touch-pending = false; }
+                                                                if root.compact && root.selecting && event.kind == PointerEventKind.move {
+                                                                    let finger-y = email-input.mouse-y / 1px;
+                                                                    let start-mid = EmailReader.selection-start.y + EmailReader.selection-start.height / 2;
+                                                                    let end-mid = EmailReader.selection-end.y + EmailReader.selection-end.height / 2;
+                                                                    let line-mid = EmailReader.selection-start.valid && EmailReader.selection-end.valid
+                                                                        ? (abs(finger-y - start-mid) <= abs(finger-y - end-mid) ? start-mid : end-mid)
+                                                                        : EmailReader.selection-end.valid ? end-mid
+                                                                        : EmailReader.selection-start.valid ? start-mid
+                                                                        : finger-y;
+                                                                    EmailReader.show-magnifier(
+                                                                        (email-input.absolute-position.x + email-input.mouse-x) / 1px,
+                                                                        email-input.absolute-position.y / 1px + line-mid,
+                                                                    );
+                                                                }
+                                                                if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
+                                                                    if root.compact && root.selecting {
+                                                                        EmailReader.dismiss-magnifier();
+                                                                    }
+                                                                    root.selecting = false;
+                                                                    root.touch-pending = false;
+                                                                }
                                                             }
                                                         }
                                                     }
 
-                                                    KeyBinding {
-                                                        keys: Shortcuts.find;
+                                                    for shortcut in Shortcuts.find : KeyBinding {
+                                                        keys: shortcut.keys;
+                                                        enabled: Shortcuts.on(shortcut);
                                                         activated => { EmailReader.find-open = true; EmailReader.reader-mode = false; find-input.focus(); }
                                                     }
-                                                    KeyBinding { keys: Shortcuts.zoom-in; activated => { EmailReader.command("zoom-in"); } }
-                                                    KeyBinding { keys: Shortcuts.zoom-in-alternate; activated => { EmailReader.command("zoom-in"); } }
-                                                    KeyBinding { keys: Shortcuts.zoom-out; activated => { EmailReader.command("zoom-out"); } }
-                                                    KeyBinding { keys: Shortcuts.zoom-reset; activated => { EmailReader.command("zoom-reset"); } }
-                                                    KeyBinding { keys: Shortcuts.caret-browsing; activated => { EmailReader.caret-mode = !EmailReader.caret-mode; } }
+                                                    for shortcut in Shortcuts.zoom-in : KeyBinding { keys: shortcut.keys; enabled: Shortcuts.on(shortcut); activated => { EmailReader.command("zoom-in"); } }
+                                                    for shortcut in Shortcuts.zoom-out : KeyBinding { keys: shortcut.keys; enabled: Shortcuts.on(shortcut); activated => { EmailReader.command("zoom-out"); } }
+                                                    for shortcut in Shortcuts.zoom-reset : KeyBinding { keys: shortcut.keys; enabled: Shortcuts.on(shortcut); activated => { EmailReader.command("zoom-reset"); } }
+                                                    for shortcut in Shortcuts.caret-browsing : KeyBinding { keys: shortcut.keys; enabled: Shortcuts.on(shortcut); activated => { EmailReader.caret-mode = !EmailReader.caret-mode; } }
                                                     key-pressed(event) => {
                                                         if event.text == Key.Escape { EmailReader.command("clear-selection"); return accept; }
                                                         if !event.modifiers.shift && !EmailReader.caret-mode {
@@ -2723,9 +2804,9 @@ export component MailReadingPane inherits FocusScope {
 
                                                             Text {
                                                                 x: 48px;
-                                                                y: attachment.detail == "" ? 0px : 3px;
+                                                                y: attachment-about.text == "" ? 0px : 3px;
                                                                 width: max(0px, parent.width - self.x - 6px);
-                                                                height: attachment.detail == "" ? parent.height : root.attachment-name-line;
+                                                                height: attachment-about.text == "" ? parent.height : root.attachment-name-line;
                                                                 text: attachment.name;
                                                                 color: root.heading;
                                                                 font-size: TypeScale.body;
@@ -2733,12 +2814,17 @@ export component MailReadingPane inherits FocusScope {
                                                                 overflow: elide;
                                                                 vertical-alignment: center;
                                                             }
-                                                            if attachment.detail != "" : Text {
+                                                            attachment-about := Text {
+                                                                visible: self.text != "";
                                                                 x: 48px;
                                                                 y: 1px + root.attachment-name-line;
                                                                 width: max(0px, parent.width - self.x - 6px);
                                                                 height: root.attachment-detail-line;
-                                                                text: attachment.detail;
+                                                                text: !attachment.holds_files ? attachment.detail
+                                                                    // Under an Outlook message file, which opens as the message it holds.
+                                                                    : attachment.kind == "message" ? @tr("Open to see the message inside.")
+                                                                    // Under a winmail.dat attachment, which opens as the files inside it.
+                                                                    : @tr("Open to see the files inside.");
                                                                 color: root.secondary-text;
                                                                 font-size: TypeScale.caption;
                                                                 overflow: elide;
@@ -2748,7 +2834,7 @@ export component MailReadingPane inherits FocusScope {
                                                             attachment-hit := TouchArea {
                                                                 accessible-role: button;
                                                                 accessible-label: attachment.name;
-                                                                accessible-description: attachment.detail;
+                                                                accessible-description: attachment-about.text;
                                                                 accessible-action-default => {
                                                                     attachment-focus.focus();
                                                                     MailAttachments.command(attachment.previewable ? "preview" : "download", attachment.id);
@@ -2764,7 +2850,7 @@ export component MailReadingPane inherits FocusScope {
                                                     }
                                                     ToolbarIconButton {
                                                         compact: root.compact;
-                                                        icon: @image-url("../icons/lucide/outline/download.svg");
+                                                        icon: Icons.download;
                                                         icon-color: AppTheme.secondary;
                                                         tooltip-text: @tr("Download");
                                                         clicked => { MailAttachments.command("download", attachment.id); }
@@ -2827,7 +2913,7 @@ export component MailReadingPane inherits FocusScope {
                                                         if item.kind == "section" : Button {
                                                             text: item.name;
                                                             has-icon: true;
-                                                            icon: item.open ? @image-url("../icons/lucide/outline/chevron-down.svg") : @image-url("../icons/lucide/outline/chevron-right.svg");
+                                                            icon: item.open ? Icons.chevron-down : Icons.chevron-right;
                                                             accessible-label: item.name;
                                                             accessible-expandable: true;
                                                             accessible-expanded: item.open;
@@ -2896,7 +2982,7 @@ export component MailReadingPane inherits FocusScope {
                                                     if !root.selected_is_draft : ReaderControl {
                                                         compact: root.compact;
                                                         interactive: root.has_selected && LocalMailUi.can-send;
-                                                        icon: @image-url("../icons/lucide/outline/reply.svg");
+                                                        icon: Icons.reply;
                                                         tooltip-text: @tr("Reply");
                                                         accessible-id: "message-reply-button";
                                                         clicked => { root.compose_message_action("reply"); }
@@ -2904,7 +2990,7 @@ export component MailReadingPane inherits FocusScope {
                                                     if !root.selected_is_draft : ReaderControl {
                                                         compact: root.compact;
                                                         interactive: root.has_selected && LocalMailUi.can-send;
-                                                        icon: @image-url("../icons/lucide/outline/reply-all.svg");
+                                                        icon: Icons.reply-all;
                                                         tooltip-text: @tr("Reply all");
                                                         accessible-id: "message-reply-all-button";
                                                         clicked => { root.compose_message_action("reply_all"); }
@@ -2912,7 +2998,7 @@ export component MailReadingPane inherits FocusScope {
                                                     if !root.selected_is_draft : ReaderControl {
                                                         compact: root.compact;
                                                         interactive: root.has_selected && LocalMailUi.can-send;
-                                                        icon: @image-url("../icons/lucide/outline/forward.svg");
+                                                        icon: Icons.forward;
                                                         tooltip-text: @tr("Forward");
                                                         accessible-id: "message-forward-button";
                                                         clicked => { root.compose_message_action("forward"); }
@@ -2920,7 +3006,7 @@ export component MailReadingPane inherits FocusScope {
                                                     if root.selected_is_draft && !root.scheduled : ReaderControl {
                                                         compact: root.compact;
                                                         interactive: root.has_selected;
-                                                        icon: @image-url("../icons/lucide/filled/compose.svg");
+                                                        icon: Icons.compose-filled;
                                                         tooltip-text: @tr("Continue editing");
                                                         clicked => { root.compose_message_action("edit_draft"); }
                                                     }
@@ -2929,14 +3015,14 @@ export component MailReadingPane inherits FocusScope {
                                                     if root.scheduled : ReaderControl {
                                                         compact: root.compact;
                                                         interactive: root.has_selected;
-                                                        icon: @image-url("../icons/lucide/outline/paper-airplane.svg");
+                                                        icon: Icons.paper-airplane;
                                                         tooltip-text: @tr("Send now");
                                                         clicked => { SendLaterUi.send-now(); }
                                                     }
                                                     if root.scheduled : ReaderControl {
                                                         compact: root.compact;
                                                         interactive: root.has_selected;
-                                                        icon: @image-url("../icons/lucide/outline/clock.svg");
+                                                        icon: Icons.clock;
                                                         tooltip-text: @tr("Change time");
                                                         clicked => { SendLaterUi.change-time(); }
                                                     }
@@ -2985,7 +3071,7 @@ export component MailReadingPane inherits FocusScope {
                                                         height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                                                         text: @tr("Unsubscribe");
                                                         has-icon: true;
-                                                        icon: @image-url("../icons/lucide/outline/mail-x.svg");
+                                                        icon: Icons.mail-x;
                                                         accessible-description: @tr("This message is from a mailing list.");
                                                         accessible-id: "message-unsubscribe";
                                                         clicked => { Unsubscribe.start(); }
@@ -2993,14 +3079,14 @@ export component MailReadingPane inherits FocusScope {
 
                                                     if !root.compact && !root.selected_is_draft : ReaderControl {
                                                         interactive: root.has_selected;
-                                                        icon: @image-url("../icons/lucide/outline/browser.svg");
+                                                        icon: Icons.browser;
                                                         tooltip-text: @tr("Open in browser");
                                                         accessible-id: "message-open-in-browser-button";
                                                         clicked => { root.open_message_in_browser(); }
                                                     }
                                                     if !root.compact && !root.selected_is_draft : ReaderControl {
                                                         interactive: root.has_selected;
-                                                        icon: @image-url("../icons/lucide/outline/info.svg");
+                                                        icon: Icons.info;
                                                         tooltip-text: @tr("About email rendering");
                                                         clicked => { root.rendering_info_open = true; }
                                                     }
@@ -3016,6 +3102,7 @@ export component MailReadingPane inherits FocusScope {
                                         visible: root.compact && root.has_selection && EmailReader.selection-start.valid && !root.text_mode && !root.source_mode;
                                         caret: EmailReader.selection-start;
                                         is-end: false;
+                                        hide-teardrop: root.selecting && root.drag-kind == "move";
                                         body-origin-x: email-scroll.content-x + root.message-card-inset + root.message-card-border-width;
                                         body-origin-y: -root.heading-cover + email-scroll.content-y + root.heading-height + root.message-body-y + root.banner-offset;
                                         accent: root.accent;
@@ -3037,6 +3124,7 @@ export component MailReadingPane inherits FocusScope {
                                         visible: root.compact && root.has_selection && EmailReader.selection-end.valid && !root.text_mode && !root.source_mode;
                                         caret: EmailReader.selection-end;
                                         is-end: true;
+                                        hide-teardrop: root.selecting && root.drag-kind == "move";
                                         body-origin-x: email-scroll.content-x + root.message-card-inset + root.message-card-border-width;
                                         body-origin-y: -root.heading-cover + email-scroll.content-y + root.heading-height + root.message-body-y + root.banner-offset;
                                         accent: root.accent;
@@ -3152,7 +3240,7 @@ export component MailReadingPane inherits FocusScope {
                                     y: root.heading-cover;
                                     width: email-scroll.visible-width;
                                     height: email-scroll.visible-height - root.heading-cover;
-                                    surface-color: root.surface-raised;
+                                    surface-color: ReaderMetrics.plain-canvas && !root.compact ? root.surface : root.surface-raised;
                                     content-y: email-scroll.content-y;
                                     content-height: email-scroll.content-height;
                                     visible-height: email-scroll.visible-height;
@@ -3216,15 +3304,15 @@ export component MailReadingPane inherits FocusScope {
                     height: parent.height;
                     // The raised canvas frames a message; under the tab strip
                     // an empty reader shares the list's surface instead.
-                    background: WindowChrome.top-bar ? root.surface : root.surface-raised;
+                    background: (ReaderMetrics.plain-canvas && !root.compact) || WindowChrome.top-bar ? root.surface : root.surface-raised;
                     DetailEmptyState {
                         width: parent.width;
                         height: parent.height;
-                        icon: root.trash_view ? @image-url("../icons/lucide/outline/trash.svg") : @image-url("../icons/lucide/outline/mail-open.svg");
+                        icon: root.trash_view ? Icons.trash : Icons.mail-open;
                         title: @tr("No message selected");
                         description: @tr("Choose an email to read it here.");
                         action-label: root.trash_view ? @tr("Empty Trash…") : "";
-                        action-icon: @image-url("../icons/lucide/outline/trash.svg");
+                        action-icon: Icons.trash;
                         action-destructive: true;
                         action => { root.request_empty_trash(); }
                     }

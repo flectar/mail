@@ -1,6 +1,7 @@
 import { Button } from "components/button.slint";
 import { LayoutMetrics } from "design-system.slint";
 import { TypeScale } from "typography.slint";
+import { Icons } from "look.slint";
 
 // A read receipt that came back for a message the user sent.
 export struct ReturnedReceipt {
@@ -70,7 +71,7 @@ export component ReceiptRequestBar {
         y: root.inline ? (parent.height - self.height) / 2 : 4px + (min(label.preferred-height, 20px) - self.height) / 2;
         width: LayoutMetrics.icon-size;
         height: LayoutMetrics.icon-size;
-        source: @image-url("icons/lucide/outline/mail-check.svg");
+        source: Icons.mail-check;
         colorize: root.text-color;
         image-fit: contain;
         accessible-role: none;
@@ -152,10 +153,10 @@ export component ReturnedReceiptList inherits VerticalLayout {
                 width: LayoutMetrics.icon-size;
                 height: LayoutMetrics.icon-size;
                 source: receipt.kind == "read"
-                    ? @image-url("icons/lucide/outline/mail-check.svg")
+                    ? Icons.mail-check
                     : receipt.kind == "deleted"
-                        ? @image-url("icons/lucide/outline/trash.svg")
-                        : @image-url("icons/lucide/outline/mail.svg");
+                        ? Icons.trash
+                        : Icons.mail;
                 colorize: root.secondary-color;
                 image-fit: contain;
                 accessible-role: none;

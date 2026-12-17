@@ -1,0 +1,55 @@
+import { AppTheme } from "../../design-system.slint";
+import { FocusRing } from "focus-ring.slint";
+import { Apple } from "apple.slint";
+
+// What a text field looks like in the Apple-style look
+// (docs/design-system.md, Looks): AppKit's text field, a box with a hairline
+// around it, and its search field, a gray capsule. Either shows the focus
+// ring while it has the focus. LineEdit, TextEdit and AddressField put their
+// text, placeholder and buttons on it.
+export component FieldFace inherits Rectangle {
+    // The variant. A search field is `filled` and not `outlined`; `flat` is
+    // no field at all, for text read like a document.
+    in property <bool> outlined;
+    in property <bool> filled;
+    in property <bool> flat;
+    // What fills the box at rest.
+    in property <color> fill;
+    // The state.
+    in property <bool> invalid;
+    in property <bool> enabled;
+    in property <bool> focused;
+
+    // Where a field puts what is on it in this look: the room before its
+    // text and after it, and its icon, a search field's magnifying glass,
+    // before the text, in room of its own with its center this far from the
+    // field's edge.
+    out property <length> text-inset: 8px;
+    out property <length> text-end-inset: 8px;
+    out property <bool> icon-at-end: false;
+    out property <length> icon-room: 20px;
+    out property <length> icon-center: 15px;
+
+    private property <bool> boxed: !root.flat && (root.outlined || root.filled || root.invalid || root.focused);
+    private property <bool> search: root.filled && !root.outlined;
+    // A search field is a capsule, whatever corners the field is given, so
+    // the box and its focus ring are drawn here and the root draws nothing.
+    private property <length> radius: root.search ? root.height / 2 : root.border-radius;
+
+    opacity: root.enabled ? 1 : 0.5;
+
+    Rectangle {
+        border-radius: root.radius;
+        border-width: root.invalid ? 1px : !root.boxed || root.search ? 0px : 1px;
+        border-color: root.invalid ? AppTheme.destructive : AppTheme.input-border;
+        background: !root.boxed ? transparent : root.search ? Apple.secondary-fill : root.fill;
+    }
+
+    if root.focused && root.enabled && !root.flat : FocusRing {
+        radius: root.radius;
+        around-width: root.width;
+        around-height: root.height;
+    }
+
+    @children
+}

@@ -1,0 +1,547 @@
+// The Apple-style look's values: the sizes of things and the colors, from
+// AppKit's own on a Mac (docs/design-system.md, Looks). Controls and views
+// read them from ui/design-system.slint.
+import { Apple } from "apple.slint";
+
+// One geometry contract for every workspace, in a Mac's measures: controls
+// 24 px tall with 6 px corners, 13 px text and a 52 px toolbar. A phone's
+// controls take the touch target, as in every look.
+export global LayoutMetrics {
+    out property <length> product-rail-width: 52px;
+    out property <length> sidebar-width: 240px;
+    out property <length> list-pane-width: 390px;
+    out property <length> divider-width: 1px;
+    out property <length> detail-pane-min-width: 300px;
+    out property <length> pane-resize-hit-width: 9px;
+    out property <length> pane-resize-keyboard-step: 16px;
+    // The capsule of the bar at the bottom of a phone, with 16 px under it
+    // and 8 px over it (compact-nav-surface.slint).
+    out property <length> compact-navigation-height: 80px;
+    out property <length> compact-header-height: 52px;
+    out property <length> touch-target: 44px;
+    // A toolbar's button is a size larger than a control, with a larger
+    // glyph, as a Mac's toolbar has them.
+    out property <length> desktop-icon-button-size: 28px;
+    out property <length> icon-size: 16px;
+    out property <length> small-icon-size: 14px;
+    out property <length> desktop-toolbar-icon-size: 18px;
+    out property <length> compact-toolbar-icon-size: 22px;
+    // A source list's rows stop 10 px short of the sidebar's edges.
+    out property <length> sidebar-inset: 10px;
+    out property <length> sidebar-scrollbar-gutter: 10px;
+    // The rail starts at 8 px and its 40 px destination row is centered at
+    // 28 px. A 28 px feature action therefore begins at 14 px.
+    out property <length> sidebar-action-top: 14px;
+    out property <length> sidebar-action-height: control-height;
+    out property <length> workspace-action-center-y: 28px;
+    out property <length> desktop-mail-toolbar-height: 52px;
+    out property <length> content-inset: 12px;
+    out property <length> list-row-inset: 10px;
+    out property <length> list-scrollbar-gutter: 10px;
+    out property <length> compact-inset: 16px;
+    // AppKit's regular control is 24 px tall and its large one 28. A dense
+    // row's control is a regular one too: an icon button needs that much
+    // around a 16 px glyph.
+    out property <length> small-control-height: 24px;
+    out property <length> medium-control-height: 24px;
+    out property <length> control-height: 28px;
+    // Settings' Corners belongs to the default look. This look's corners are
+    // fixed: 6 px for a control, 10 px for what holds controls and for what
+    // floats over the window, 4.5 px for a check box. The base is the one
+    // that gives a dialog, at 1.2 times it, 12 px.
+    in-out property <string> corners: "default";
+    callback choose-corners(string);
+    in-out property <length> corner-base: 10px;
+    out property <length> corner-radius: 6px;
+    out property <length> container-radius: 10px;
+    out property <length> small-radius: 4.5px;
+    // Room on either side of a button's label, and of a field's text.
+    out property <length> button-padding: 12px;
+    out property <length> field-padding: 8px;
+    // The focus ring: 3 px, right around the control.
+    out property <length> focus-ring-width: 3px;
+}
+
+// Apple's system colors for the light and the dark appearance (apple.slint).
+// Palette.color-scheme is set by each window's theme setting, so all
+// consumers update together when the user changes appearance.
+export global AppTheme {
+    // Settings' palettes and custom colors belong to the default look. This
+    // look keeps them for the code that sets them and reads none of them.
+    in-out property <string> preset: "default";
+    in-out property <color> custom-light-primary: #0969da;
+    in-out property <color> custom-light-page-bg: #f2f2f0;
+    in-out property <color> custom-light-surface: #ffffff;
+    in-out property <color> custom-light-text: #202120;
+    in-out property <color> custom-light-border: #d9d9d6;
+    in-out property <color> custom-dark-primary: #0969da;
+    in-out property <color> custom-dark-page-bg: #111213;
+    in-out property <color> custom-dark-surface: #18191a;
+    in-out property <color> custom-dark-text: #f3f3f2;
+    in-out property <color> custom-dark-border: #3a3b3c;
+    // Set with WindowChrome.top-bar, while the tab strip spans the window.
+    in property <bool> top-bar: false;
+
+    out property <bool> dark: Apple.dark;
+
+    // Both schemes are exposed for message appearance independent of the UI:
+    // a message's paper (textBackgroundColor), its text (labelColor) and its
+    // links (linkColor).
+    out property <color> light-primary: Apple.link-on-light;
+    out property <color> dark-primary: Apple.link-on-dark;
+    out property <color> light-surface: #ffffff;
+    out property <color> dark-surface: #1e1e1e;
+    out property <color> light-text: Apple.label-on-light;
+    out property <color> dark-text: Apple.label-on-dark;
+
+    // The window is its content, textBackgroundColor, with the sidebar beside
+    // it in windowBackgroundColor. A card is a grouped form's box:
+    // quaternarySystemFill on the content.
+    out property <color> page-bg: Apple.content;
+    out property <color> surface: Apple.content;
+    out property <color> surface-raised: Apple.quaternary-fill-on-content;
+    out property <color> sidebar-tint: Apple.window;
+    out property <color> sidebar-bg: root.sidebar-tint;
+    // quaternarySystemFill, tertiarySystemFill and secondarySystemFill on the
+    // content: what rows and quiet buttons show at rest, under the pointer
+    // and pressed in.
+    out property <color> fill-subtle: Apple.quaternary-fill-on-content;
+    out property <color> fill-hover: Apple.tertiary-fill-on-content;
+    out property <color> fill-pressed: Apple.secondary-fill-on-content;
+    out property <color> control-bg: root.fill-subtle;
+    out property <color> muted-control-bg: root.fill-hover;
+    // controlAccentColor: the system's accent, systemBlue where it names
+    // none.
+    out property <color> primary: Apple.accent;
+    out property <color> primary-hover: Apple.accent-hover;
+    out property <color> primary-pressed: Apple.accent-pressed;
+    out property <color> accent: root.primary;
+    out property <color> accent-hover: root.primary-hover;
+    out property <color> accent-pressed: root.primary-pressed;
+    out property <color> accent-soft: Apple.accent-soft;
+    out property <color> accent-pale: Apple.accent-pale;
+    // unemphasizedSelectedContentBackgroundColor: the views put text in its
+    // own colors on the chosen row.
+    out property <color> selected-row: Apple.selection;
+    // systemGray4 and systemGray3 in the light appearance, a step up each in
+    // the dark one.
+    out property <color> avatar-bg: dark ? Apple.gray3 : Apple.gray4;
+    out property <color> avatar-selected-bg: dark ? Apple.gray2 : Apple.gray3;
+    // separatorColor, and half of it. systemGray3 around a control a view
+    // draws, and systemGray4 around a text field.
+    out property <color> border: Apple.separator;
+    out property <color> border-subtle: Apple.faint-separator;
+    out property <color> control-border: Apple.gray3;
+    out property <color> input-border: Apple.gray4;
+    // labelColor for what is read, secondaryLabelColor for what goes with it
+    // and systemGray for the least of the text, which this app still wants
+    // read.
+    out property <color> title: Apple.label;
+    out property <color> heading: Apple.label;
+    out property <color> body: Apple.label;
+    out property <color> secondary: Apple.secondary-label;
+    out property <color> muted: Apple.secondary-label;
+    out property <color> faint: Apple.gray;
+    out property <color> disabled-bg: Apple.quaternary-fill-on-content;
+    // A text field: textBackgroundColor in the light appearance, and a wash
+    // over it in the dark one.
+    out property <color> input-bg: dark ? Apple.quaternary-fill-on-content : Apple.content;
+    out property <color> placeholder: Apple.gray;
+    // A push button: no outline, and a flat face, so both ends of each are
+    // one color.
+    out property <color> control-edge: transparent;
+    out property <color> control-face-top: Apple.control-on-content;
+    out property <color> control-face-bottom: Apple.control-on-content;
+    out property <color> control-hover-top: Apple.control-hover-on-content;
+    out property <color> control-hover-bottom: Apple.control-hover-on-content;
+    out property <color> control-on: Apple.control-pressed-on-content;
+    // AppKit's controls cast no shadow. What is raised over the page does.
+    out property <color> control-shadow: transparent;
+    out property <color> raised-shadow: dark ? #00000040 : #00000024;
+    // A menu or a popover: its fill, the shadow under it and a row under the
+    // pointer, which keeps its text's colors.
+    out property <color> popover-bg: Apple.floating;
+    out property <color> popover-shadow: dark ? #00000080 : #00000038;
+    out property <color> popover-hover: Apple.fill-on-floating;
+    out property <color> primary-shadow: transparent;
+    out property <color> destructive-shadow: transparent;
+    // keyboardFocusIndicatorColor: the accent, at half strength as a ring.
+    out property <color> focus-ring: root.accent;
+    out property <color> focus-halo: Apple.focus;
+    // systemRed, as a fill and as text.
+    out property <color> destructive: Apple.red;
+    out property <color> destructive-text: Apple.red-text;
+    out property <color> destructive-hover: Apple.red.mix(#ffffff, 0.92);
+    out property <color> destructive-pressed: Apple.red.mix(#000000, 0.88);
+    // Behind a sheet or a dialog.
+    out property <color> scrim: #00000040;
+}
+
+// A Mac's text styles over the font size reported by the OS: Footnote 10 px,
+// Subheadline 11, Callout 12, Body 13, Title 3 15, Title 2 17, Title 1 22 and
+// Large Title 26 at the 12 px base, each of the app's sizes on the nearest of
+// them. Keeping these values relative means platform accessibility text
+// settings scale the application instead of being bypassed by fixed pixel
+// sizes.
+export global TypeScale {
+    out property <relative-font-size> micro: 0.8334rem;
+    out property <relative-font-size> overline: 0.9167rem;
+    out property <relative-font-size> caption: 0.9167rem;
+    out property <relative-font-size> secondary: 1rem;
+    out property <relative-font-size> body: 1.0834rem;
+    out property <relative-font-size> body-large: 1.0834rem;
+    out property <relative-font-size> subtitle: 1.25rem;
+    out property <relative-font-size> heading-small: 1.25rem;
+    out property <relative-font-size> heading: 1.4167rem;
+    out property <relative-font-size> heading-large: 1.4167rem;
+    out property <relative-font-size> title-small: 1.6667rem;
+    out property <relative-font-size> title: 1.8334rem;
+    out property <relative-font-size> title-large: 1.8334rem;
+    out property <relative-font-size> display: 2.1667rem;
+    out property <relative-font-size> display-large: 2.1667rem;
+}
+
+// A sidebar's rows, labels and counts in Mail, Calendar, Contacts, Files and
+// Settings, after AppKit's source list: 30 px rows that touch, outline icons
+// and small group labels in sentence case.
+// ui/components/sidebar-row.slint hands the rows' measures on as
+// `SidebarStyle`.
+export global SidebarMetrics {
+    // A sidebar's main button and what stands under it keep this far from
+    // the pane's edges, as the rows do.
+    out property <length> action-inset: LayoutMetrics.sidebar-inset;
+    // In a pointer layout the sidebar is a panel that floats on the
+    // window's ground, this far from its pane's edges, as a Mac's does.
+    out property <bool> floating: true;
+    out property <length> panel-margin: 8px;
+    // The panel has the destinations in its head (switcher.slint), which
+    // end 32 px into it. The sidebar starts 26 px in, so that its content
+    // (LayoutMetrics.sidebar-action-top) stands 8 px under them.
+    out property <length> head-room: 26px;
+    out property <length> search-height: LayoutMetrics.control-height;
+    // Where a row's icon starts, after the gutter that holds a folder's
+    // disclosure arrow, and its label after the icon.
+    out property <length> icon-left: 22px;
+    out property <length> label-offset: 24px;
+    out property <length> row-height: 30px;
+    out property <length> row-gap: 0px;
+    // The weight of a row's label while the row isn't the selected one.
+    out property <int> label-weight: 400;
+    // The chosen row's label keeps its weight: the row's fill marks it.
+    out property <int> selected-label-weight: 400;
+    // Icons are outline drawings in the text color, and in the accent on the
+    // selected row. The sidebar icons setting doesn't apply.
+    out property <bool> plain-icons: true;
+    // Every icon is in the accent, as a source list tints its glyphs.
+    out property <bool> icons-in-accent: true;
+    // A folder's disclosure arrow stands before its icon.
+    out property <bool> chevron-at-end: false;
+    out property <length> chevron-room: 0px;
+    // An unread count stands `count-end` from the row's end. A label ends
+    // `label-end` from there, or leaves its count's width and `count-room`.
+    out property <length> count-end: 10px;
+    out property <length> label-end: 6px;
+    out property <length> count-room: 12px;
+    // A group's label is a small line in sentence case, such as Accounts.
+    out property <bool> group-labels-in-capitals: false;
+    out property <relative-font-size> group-label-size: TypeScale.caption;
+    out property <length> group-label-tracking: 0px;
+    out property <length> group-label-inset: 8px;
+    out property <length> group-label-height: 26px;
+    // The room above a group that follows another one.
+    out property <length> group-gap: 14px;
+    // A group's action, such as adding an account, ends this far from the
+    // row's end, so its glyph ends where the counts do.
+    out property <length> group-action-end: 4px;
+}
+
+// The desktop rail that switches workspaces
+// (ui/components/workspace-navigation.slint): round buttons on the sidebar's
+// own ground, the current one filled with the accent (rail-button.slint
+// draws that).
+export global RailMetrics {
+    // A destination's row and the button in its middle.
+    out property <length> item-height: 40px;
+    out property <length> button-width: 32px;
+    out property <length> button-height: 32px;
+    // Every destination's icon has one size.
+    out property <length> icon-size: 18px;
+    out property <length> current-icon-growth: 0px;
+    // The others' icons are in the text color. The current destination's
+    // fill is the part's to draw.
+    out property <bool> quiet-selection: true;
+    // The rail stands on the window's ground, which the sidebar's panel
+    // floats on beside it.
+    out property <bool> on-page: true;
+    // What a rail on the window stands on.
+    out property <color> ground: AppTheme.page-bg;
+    // Beside a sidebar that floats, the rail ends without a line.
+    out property <bool> divider: false;
+    out property <length> padding-top: 8px;
+    out property <length> padding-bottom: 10px;
+    out property <length> spacing: 2px;
+    // The destinations are glyphs, and the rail draws a destination's name
+    // beside it as its help.
+    out property <bool> names-shown: false;
+    // A destination's help starts this far below the top of its row.
+    out property <length> tooltip-offset: 6px;
+    // The bar at the bottom of a phone floats over what scrolls under it, a
+    // capsule of glass (compact-nav-surface.slint). A view's list runs on
+    // under it to the window's edge, and the view's floating button stands
+    // at the capsule's end, on its line.
+    out property <bool> compact-bar-floats: true;
+    // A pointer layout shows the destinations in the head of the open
+    // sidebar's panel, and in a column of their own while no panel
+    // shows (switcher.slint). The rail itself is for the phone alone.
+    out property <bool> in-switcher: true;
+}
+
+// The tabs in the title bar (ui/components/workspace-navigation.slint), as a
+// Mac's window has them: round-shouldered, outline icons, the close button
+// under the pointer only and the current tab's title in semibold.
+export global TabStripMetrics {
+    // The room above the tabs, and how far above its middle a tab's content
+    // is centred.
+    out property <length> top: 6px;
+    out property <length> middle-lift: 1px;
+    // The active tab's corners over the control corners. It stands in the
+    // bar as a box of its own (active-tab.slint), so it has no foot.
+    out property <float> corner-scale: 1.5;
+    out property <length> foot: 0px;
+    // The fill under the pointer on another tab.
+    out property <length> hover-height: 26px;
+    out property <length> hover-corner-inset: 2px;
+    // A tab's icon and label. Every tab's icon is an outline drawing, in the
+    // title color on the active tab.
+    out property <length> icon-size: 14px;
+    out property <bool> plain-icons: true;
+    out property <length> label-x: 32px;
+    out property <length> label-end: 30px;
+    // The active tab's label is semibold and the others' regular.
+    out property <bool> bold-active-label: true;
+    // The close button shows on the active tab and under the pointer, as a
+    // round one.
+    out property <bool> close-always-shown: false;
+    out property <length> close-width: 18px;
+    out property <length> close-height: 18px;
+    out property <float> close-corner-scale: 0.9;
+    // The close and new-tab buttons' icons.
+    out property <length> button-icon-size: 12px;
+    out property <length> new-tab-height: 24px;
+    out property <length> new-tab-corner-inset: 0px;
+    out property <length> new-tab-gap: 4px;
+    // The strip is a title bar, a shade off the sidebar's ground.
+    out property <bool> on-page: false;
+    // What a strip on the window stands on.
+    out property <color> ground: AppTheme.page-bg;
+    // The line under the strip, which the active tab opens.
+    out property <length> border-width: 1px;
+    // With the tabs switched off there is no bar, and the window's buttons
+    // stand in the head of the sidebar's panel, as a Mac's do
+    // (switcher.slint). They share the toolbars' row, which is this tall.
+    out property <bool> bar-for-controls: false;
+    out property <length> controls-row: 52px;
+}
+
+// A row of the message list (ui/views/mail-list-pane.slint), as a Mac lists
+// messages: a dot in the accent before unread mail, the sender in semibold,
+// and the preview in the color of the row's other small text.
+export global MailListMetrics {
+    // The least height of the sender's and the subject's lines, the room
+    // above, between and below a row's lines, and between them in compact rows.
+    out property <length> line-height: 18px;
+    out property <length> row-top: 8px;
+    out property <length> line-gap: 2px;
+    out property <length> compact-line-gap: 1px;
+    out property <length> row-bottom: 10px;
+    // The avatar: where it starts, after the unread dot, its size in roomy
+    // rows and how far below the row's first line it starts.
+    out property <length> avatar-x: 20px;
+    out property <length> avatar-size: 32px;
+    out property <length> avatar-drop: 3px;
+    // Where a row's text starts without avatars: after the unread dot.
+    out property <length> text-x: 24px;
+    // Unread mail: an 8 px dot on the sender's line, and the sender in
+    // semibold. The weight is a float because the view chooses between it and
+    // a number of its own, which is one.
+    out property <bool> unread-bar: false;
+    out property <length> unread-mark-size: 8px;
+    out property <float> unread-weight: 600;
+    out property <bool> unread-subject-in-accent: false;
+    // The time ends the sender's line.
+    out property <bool> time-under-sender: false;
+    // A conversation's count is centred on the sender's line.
+    out property <length> thread-count-drop: 0px;
+    // The preview is in secondaryLabelColor, as the row's other small text.
+    out property <bool> preview-in-secondary: true;
+    // A chip has no edge: a label's stands on a wash of its color.
+    out property <length> chip-edge-width: 0px;
+    out property <bool> round-chips: false;
+    // A row's star on a starred message has the starred mailbox's color.
+    out property <bool> accent-star: false;
+    // The chosen row is the accent's, as the selection of the list in front
+    // is on a Mac, and what stands on it is white: its text and marks, the
+    // quieter of them, and a chip's fill.
+    out property <bool> accent-selection: true;
+    out property <color> selected-ink: #ffffff;
+    out property <color> selected-soft-ink: #ffffffcc;
+    out property <color> selected-chip-fill: #ffffff38;
+    // A chip is a capsule. A file's or a code's chip stands on a gray fill
+    // in place of its edge, a shade darker under the pointer.
+    out property <bool> capsule-chips: true;
+    out property <bool> filled-chips: true;
+    out property <color> chip-fill: Apple.tertiary-fill;
+    out property <color> chip-hover-fill: Apple.fill;
+    // The weight of a label's name and a file's on their chips.
+    out property <int> chip-weight: 600;
+    // An unread message's subject stays regular under its semibold sender.
+    out property <float> unread-subject-weight: 400;
+    // A row has a container's corners, as a list rounds its selection.
+    out property <bool> round-rows: true;
+    // A pointer layout's list has a head over its search (list-head.slint):
+    // the folders' button, the list's name and the new email's button in
+    // a row as tall as the reader's toolbar beside it, 52px, and 34px
+    // under it for the search and the space below it.
+    out property <bool> titled-head: true;
+    out property <length> titled-head-height: 86px;
+}
+
+// The six colors of people and accounts without a photo, by the tone their
+// address gives them (ui/components/avatar.slint): a monogram's disc, lighter
+// at its top, in systemBlue, systemPurple, systemOrange, systemPink,
+// systemYellow and systemGreen, each ending in its darker neighbor
+// (systemIndigo, systemRed, systemTeal), with white initials.
+export global AvatarTones {
+    out property <brush> fill-0: @linear-gradient(180deg, #5ac8fa 0%, #007aff 100%);
+    out property <brush> fill-1: @linear-gradient(180deg, #bf5af2 0%, #5856d6 100%);
+    out property <brush> fill-2: @linear-gradient(180deg, #ff9f0a 0%, #ff3b30 100%);
+    out property <brush> fill-3: @linear-gradient(180deg, #ff6482 0%, #ff2d55 100%);
+    out property <brush> fill-4: @linear-gradient(180deg, #ffcc00 0%, #ff9500 100%);
+    out property <brush> fill-5: @linear-gradient(180deg, #34c759 0%, #30b0c7 100%);
+    // One ink for every tone.
+    out property <bool> ink-per-tone: false;
+    out property <color> ink-0: #ffffff;
+    out property <color> ink-1: #ffffff;
+    out property <color> ink-2: #ffffff;
+    out property <color> ink-3: #ffffff;
+    out property <color> ink-4: #ffffff;
+    out property <color> ink-5: #ffffff;
+    out property <int> initials-weight: 600;
+}
+
+// A message's header and the toolbar over it in the reader
+// (ui/views/mail-reading-pane.slint).
+export global ReaderMetrics {
+    // The sender's avatar, and where the lines beside it start.
+    out property <length> avatar-size: 38px;
+    out property <length> content-x: 64px;
+    // The room the time has at the end of the sender's line: more than a
+    // date with its year takes in this look's small text.
+    out property <length> time-width: 100px;
+    // The sender's weight in a message that is open or unread, and in the
+    // others. Floats, as numbers written in a view are.
+    out property <float> open-sender-weight: 600;
+    out property <float> sender-weight: 500;
+    // The toolbar's unread and labelled marks keep their own colors.
+    out property <bool> accent-marks: false;
+    // The subject over an open message is bold.
+    out property <int> subject-weight: 700;
+    out property <length> subject-tracking: 0px;
+    // The line around a message's card.
+    out property <length> card-edge-width: 1px;
+    // The card has the panes' surface and the faint line.
+    out property <bool> paper-card: false;
+    // The line around a card that is the message's own paper.
+    out property <color> paper-card-edge: AppTheme.border-subtle;
+    // The toolbar's star on a starred message has the starred mailbox's
+    // color.
+    out property <bool> accent-star: false;
+    // No line under the toolbar: its buttons stand on the message's ground.
+    out property <length> toolbar-line-width: 0px;
+    // In a pointer layout the toolbar's buttons stand further apart, for
+    // the capsules around their groups and the room between those.
+    out property <bool> spaced-toolbar: true;
+    out property <length> toolbar-spacing: 12px;
+    // The reader's canvas is the content's own ground, as the list's is:
+    // a message's card has its edge, and the toolbar's glass floats over
+    // the ground it shares with the message.
+    out property <bool> plain-canvas: true;
+}
+
+// Settings: its headings, its cards and their rows
+// (ui/dialogs/settings-dialog.slint, ui/components/settings-components.slint).
+export global SettingsMetrics {
+    // The accent is the system's, and the corners and the one-color icons are
+    // this look's own, so Settings leaves their choosers out.
+    out property <bool> offers-palette: false;
+    // Titles keep the tracking the system's font gives each size.
+    out property <length> page-title-tracking: 0px;
+    out property <length> card-title-tracking: 0px;
+    // A page's title is bold, and a row's title a step heavier than the text
+    // under it.
+    out property <int> heading-weight: 700;
+    out property <int> row-title-weight: 500;
+    // A row's texts stand in from its card's edges.
+    out property <bool> flush-rows: false;
+    // A row's switch is centred on the row.
+    out property <length> switch-drop: 0px;
+    // A card of one row is as tall as a row of two lines needs.
+    out property <length> single-row-height: 64px;
+    out property <length> single-row-padding: 10px;
+    // A page's title and a card's are semibold, in the heading color.
+    out property <int> page-title-weight: 600;
+    out property <int> card-title-weight: 600;
+    out property <bool> accent-headings: false;
+    // A row's title is body text.
+    out property <bool> large-row-titles: false;
+    // The Theme card has an edge, as the cards beside it have.
+    out property <length> card-edge-width: 1px;
+    // The line between two rows of a card.
+    out property <length> row-line-width: 1px;
+    // The chosen page's row in the sidebar is the accent under white text.
+    out property <bool> accent-selection: true;
+    out property <color> selected-ink: #ffffff;
+    // A card is a box a shade darker than the page, which is the content's
+    // white, as a Mac groups a form's rows.
+    out property <bool> boxed-cards: true;
+    // The list of pages is a sidebar like every workspace's, on the sidebar's
+    // ground with a line beside it.
+    out property <bool> sidebar-on-page: false;
+}
+
+// The pill that names the profile the mail shows, in the title bar and across
+// a sidebar (ui/components/profile-switcher.slint).
+export global ProfilePillMetrics {
+    // "All accounts" is words in the title bar, filled only under the
+    // pointer; a profile has its color. In the sidebar's panel it is a
+    // pop-up button, with a quiet fill.
+    out property <bool> plain-all: true;
+    out property <bool> plain-all-in-sidebar: false;
+    // A control's corners, in both places.
+    out property <length> radius: LayoutMetrics.corner-radius;
+    out property <length> sidebar-corner-inset: 0px;
+    // The title bar's small text.
+    out property <relative-font-size> label-size: TypeScale.caption;
+    out property <int> label-weight: 500;
+    // The chevron, and its room at the pill's end.
+    out property <length> chevron-size: 12px;
+    out property <length> chevron-end: 6px;
+}
+
+// What a control is in every view, where its face alone can't say it
+// (ui/components/controls.slint).
+export global ControlMetrics {
+    // A floating button is its glyph, and its help names it.
+    out property <bool> floating-button-named: false;
+    // It is a round button of glass, as tall as the capsule of the bar at
+    // the bottom of a phone, which it stands beside.
+    out property <length> floating-button-size: 56px;
+    // A button, an icon button and a select show keyboard focus with the
+    // look's ring, which each face draws around its own shape: a push button's
+    // corners grow with it, and the control doesn't know them.
+    out property <bool> faces-draw-focus: true;
+    // The row a menu points at is the accent's, under white text and glyphs,
+    // as a Mac's menus highlight.
+    out property <bool> accent-menu-highlight: true;
+    out property <color> menu-highlight-ink: #ffffff;
+}
