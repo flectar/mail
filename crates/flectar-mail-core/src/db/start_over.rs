@@ -16,13 +16,15 @@
 //! deleted, or rows of another table.
 //!
 //! The caller holds no connection to the store, and nothing opens the store
-//! while this runs.
+//! while this runs: an opening of it in this app waits until this is done
+//! ([`alone_with`]).
 
 use super::repair::{
-    ASIDE, BUILDING, Progress, SQLITE_COMPANIONS, Stop, WAITS_FOR_OTHERS, beside, close_whole,
-    fill_search_tables, out_of_room, quoted, remove_database, remove_if_there, swap, tidy,
+    ASIDE, BUILDING, Progress, SQLITE_COMPANIONS, Stop, WAITS_FOR_OTHERS, alone_with, beside,
+    close_whole, fill_search_tables, out_of_room, quoted, remove_database, remove_if_there, swap,
+    tidy,
 };
-use super::{StoreKind, open_connection, says_damaged};
+use super::{StoreKind, open_connection, open_existing, says_damaged};
 use crate::error::{CoreError, Result};
 use rusqlite::config::DbConfig;
 use rusqlite::functions::FunctionFlags;
@@ -212,6 +214,8 @@ pub(crate) fn start_over(
 ) -> Result<StartOver> {
     let _running = progress.begin();
     let kind = plan.kind();
+    // Until the swap is done, or the new file is cleared away.
+    let _alone = alone_with(path);
     // What was asked for is begun once. A start over that does not get to
     // its end is not begun again by itself, launch after launch.
     forget_ask(path)?;
@@ -1111,6 +1115,11 @@ fn copy(
     taken: &mut Taken,
     progress: &Progress,
 ) -> std::result::Result<(), Stop> {
+    // Attaching a file that is not there would make one, without a table
+    // to take a row.
+    if !building.try_exists()? {
+        return Err(CoreError::Other("the store's new file is gone".into()).into());
+    }
     let (Some(building), Some(aside)) = (building.to_str(), aside.to_str()) else {
         return Err(CoreError::Other("the store's path is not UTF-8".into()).into());
     };
@@ -1262,10 +1271,13 @@ fn finish(
     progress: &Progress,
 ) -> std::result::Result<(), Stop> {
     let kind = plan.kind();
-    let Some(aside) = aside.to_str() else {
+    let Some(aside_file) = aside.to_str() else {
         return Err(CoreError::Other("the store's path is not UTF-8".into()).into());
     };
-    let mut conn = open_connection(building, kind)?;
+    // The file the rows were taken into, or none. One that is gone by now
+    // is not made again here: a file with nothing in it would be settled,
+    // pass its check and get the store's name.
+    let mut conn = open_existing(building, kind)?;
     if carried {
         clean(&mut conn, &mut taken.missing)?;
         plan.migrate_to(&mut conn, plan.latest())?;
@@ -1277,7 +1289,19 @@ fn finish(
         progress.set(COPYING + SEARCHING * filled);
     })?;
     progress.set(COPYING + SEARCHING);
-    conn.execute("ATTACH DATABASE ?1 AS aside", [aside])?;
+    // Nor is the file of what was read aside made again with nothing in it,
+    // for the plan to take for all that read. Where no row was carried
+    // nothing was read aside either, and the file is made here: this
+    // connection makes none.
+    if !aside.try_exists()? {
+        if carried {
+            return Err(
+                CoreError::Other("what the store's start over read aside is gone".into()).into(),
+            );
+        }
+        std::fs::File::create(aside)?;
+    }
+    conn.execute("ATTACH DATABASE ?1 AS aside", [aside_file])?;
     for aside in plan.asides() {
         make_aside(&conn, &aside)?;
         taken
@@ -2448,5 +2472,153 @@ mod tests {
         assert_eq!(*seen.borrow(), [Some(150), Some(500), Some(850), Some(850)]);
         // Nothing runs any more.
         assert_eq!(progress.so_far(), None);
+    }
+
+    /// [`Carry`], with something done to the files beside the store at the
+    /// points of a start over that its plan is asked at.
+    struct Meddled {
+        plan: Carry,
+        /// Told `schema` each time the new file has been brought to one, and
+        /// `table` each time the copy asks whether a table is carried.
+        at: Box<dyn Fn(&str)>,
+    }
+
+    impl Plan for Meddled {
+        fn kind(&self) -> StoreKind {
+            self.plan.kind()
+        }
+
+        fn latest(&self) -> i64 {
+            self.plan.latest()
+        }
+
+        fn migrate_to(&self, conn: &mut Connection, version: i64) -> Result<()> {
+            self.plan.migrate_to(conn, version)?;
+            (self.at)("schema");
+            Ok(())
+        }
+
+        fn carries(&self, table: &str) -> bool {
+            (self.at)("table");
+            self.plan.carries(table)
+        }
+
+        fn asides(&self) -> Vec<Aside> {
+            self.plan.asides()
+        }
+
+        fn settle(
+            &mut self,
+            conn: &mut Connection,
+            taken: &Taken,
+            so_far: &dyn Fn(f32),
+        ) -> Result<()> {
+            self.plan.settle(conn, taken, so_far)
+        }
+
+        fn before_swap(&mut self, taken: &Taken) -> Result<()> {
+            self.plan.before_swap(taken)
+        }
+    }
+
+    /// Start `store` over with the file that ends in `gone` removed the
+    /// `nth` time its plan is at `point`, and return how that failed. The
+    /// store is as it was.
+    fn taken_away(point: &'static str, nth: usize, gone: &'static str) -> String {
+        let fixture = fixture();
+        let before = std::fs::read(&fixture.store).unwrap();
+        let mut plan = Carry::of(MAIL);
+        plan.asides = read_messages;
+        let seen = std::cell::Cell::new(0);
+        let file = beside(&fixture.store, gone);
+        let mut plan = Meddled {
+            plan,
+            at: Box::new(move |at: &str| {
+                if at == point {
+                    seen.set(seen.get() + 1);
+                    if seen.get() == nth {
+                        assert!(file.exists(), "{gone} at {point} {nth}");
+                        remove_database(&file).unwrap();
+                    }
+                }
+            }),
+        };
+        let error = start_over(&fixture.store, &mut plan, &Progress::default()).unwrap_err();
+        assert_eq!(std::fs::read(&fixture.store).unwrap(), before);
+        assert_eq!(files_beside(&fixture.store), ["flectar-mail.db"]);
+        assert_eq!(count(&fixture.store, "messages"), 240);
+        error.to_string()
+    }
+
+    // Windows does not remove a file that somebody has open.
+    #[cfg(unix)]
+    #[test]
+    fn a_new_file_that_is_taken_away_is_not_made_again_with_nothing_in_it() {
+        // Before its rows are copied: attaching it would make it again.
+        let failed = taken_away("schema", 1, BUILDING);
+        assert_eq!(failed, "the store's new file is gone");
+        // While they are: the copy goes on in the file that has no name any
+        // more, and opening the name then would make the file again.
+        let failed = taken_away("table", 1, BUILDING);
+        assert!(failed.contains("unable to open database file"), "{failed}");
+    }
+
+    #[test]
+    fn what_was_read_aside_is_not_made_again_with_nothing_in_it() {
+        // After the copy, as the new file is brought to this app's schema.
+        let failed = taken_away("schema", 2, ASIDE);
+        assert_eq!(failed, "what the store's start over read aside is gone");
+    }
+
+    #[test]
+    fn an_opening_of_the_store_waits_for_its_start_over() {
+        use std::sync::mpsc::channel;
+        let fixture = fixture();
+        let building = beside(&fixture.store, BUILDING);
+        // A start over that stops while its plan settles the new file.
+        let (settles, settling) = channel::<()>();
+        let (go_on, may_go_on) = channel::<()>();
+        let starting_over = std::thread::spawn({
+            let store = fixture.store.clone();
+            move || {
+                let mut plan = Carry::of(MAIL);
+                plan.settle = Box::new(move |_: &mut Connection, _: &Taken, _: &dyn Fn(f32)| {
+                    settles.send(()).unwrap();
+                    may_go_on.recv().unwrap();
+                    Ok(())
+                });
+                run(&store, &mut plan)
+            }
+        });
+        settling.recv().unwrap();
+        assert!(building.exists());
+
+        // The app opens the store meanwhile, as a window opened again does.
+        let (opens, opened) = channel::<()>();
+        let opening = std::thread::spawn({
+            let store = fixture.store.clone();
+            move || {
+                let db = crate::db::Db::open(&store);
+                opens.send(()).unwrap();
+                db
+            }
+        });
+        // It waits, and what the start over has built so far is not cleared
+        // away as what an earlier one left.
+        assert!(
+            opened
+                .recv_timeout(std::time::Duration::from_millis(300))
+                .is_err()
+        );
+        assert!(building.exists());
+
+        go_on.send(()).unwrap();
+        let taken = done(starting_over.join().unwrap());
+        assert_eq!(taken.tables["messages"], Took::Whole { rows: 240 });
+        // And then opens the new store.
+        drop(opening.join().unwrap().unwrap());
+        assert_eq!(count(&fixture.store, "messages"), 240);
+        assert!(taken.damaged_file.exists());
+        assert!(!building.exists());
     }
 }

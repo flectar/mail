@@ -20,15 +20,16 @@
 //! The caller holds no connection to the store ([`super::Db::rebuild`]).
 
 use super::{
-    StoreKind, calendar_migrations, files_migrations, migrations, open_connection, repo,
+    StoreKind, calendar_migrations, files_migrations, migrations, open_existing, repo,
     says_damaged, sqlite_words,
 };
 use crate::error::{CoreError, Result};
 use rusqlite::config::DbConfig;
 use rusqlite::{Connection, ErrorCode};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 /// How many days the damaged file stays beside a rebuilt store. Its rows
@@ -358,6 +359,56 @@ fn sync_directory(path: &Path) {
     let _ = path;
 }
 
+/// The stores whose files one thread of the app has to itself right now, by
+/// their paths ([`alone_with`]).
+static ALONE_WITH: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+/// Told as one of them is let go of.
+static LET_GO: Condvar = Condvar::new();
+
+/// The files of one store, kept to one thread of the app until this is
+/// dropped ([`alone_with`]).
+pub(crate) struct Alone {
+    path: PathBuf,
+}
+
+/// Have the files of the store at `path` to this thread alone, until what
+/// this returns is dropped. A rebuild and a start over have them from before
+/// they clear away what earlier ones left ([`tidy`]) until their swap is
+/// done, and an opening of the store while it clears away the same and
+/// opens. Whoever comes second waits for the first.
+///
+/// Without it, an opening clears away the new file of a rebuild that still
+/// runs: on a phone, a window that ends leaves the rebuild it began running,
+/// and the app can be opened again before that is done.
+///
+/// The app names each store by one path. Nothing that has a store's files to
+/// itself opens that store or rebuilds it, so no thread waits for itself
+/// here, and whoever has them needs nothing of a thread that waits.
+pub(crate) fn alone_with(path: &Path) -> Alone {
+    let mut held = ALONE_WITH
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    while held.contains(path) {
+        held = LET_GO
+            .wait(held)
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+    }
+    held.insert(path.to_owned());
+    Alone {
+        path: path.to_owned(),
+    }
+}
+
+impl Drop for Alone {
+    fn drop(&mut self) {
+        ALONE_WITH
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&self.path);
+        LET_GO.notify_all();
+    }
+}
+
 /// One thread of the app at a time finishes a swap ([`finish_swap`]).
 static FINISHING: Mutex<()> = Mutex::new(());
 
@@ -452,7 +503,9 @@ fn settle_swap(path: &Path) -> std::io::Result<bool> {
 
 /// Clear away what earlier rebuilds of the store at `path` left: a new file
 /// that never got whole, a whole one whose swap never began, and the damaged
-/// file once it has been kept long enough. Nothing has the store open.
+/// file once it has been kept long enough. Nothing has the store open, and
+/// the caller has its files to itself ([`alone_with`]): a rebuild that still
+/// ran would lose its new file here.
 pub(crate) fn tidy(path: &Path) -> std::io::Result<()> {
     finish_swap(path)?;
     remove_database(&beside(path, BUILDING))?;
@@ -530,6 +583,8 @@ fn rebuild_as(
     progress: &Progress,
 ) -> Result<Rebuild> {
     let _running = progress.begin();
+    // Until the swap is done, or the new file is cleared away.
+    let _alone = alone_with(path);
     tidy(path)?;
     let building = beside(path, BUILDING);
     let outcome = match build(path, &building, kind, migrate, progress) {
@@ -898,7 +953,9 @@ fn finish(
     shares: Shares,
 ) -> std::result::Result<(), Stop> {
     progress.set(shares.copying);
-    let mut conn = open_connection(building, kind)?;
+    // The file that was filled, or none: one that is gone by now is not
+    // made again with nothing in it.
+    let mut conn = open_existing(building, kind)?;
     // Nor does this connection wait for the disk: the file is synced when
     // it is whole.
     conn.pragma_update(None, "synchronous", "OFF")?;
@@ -2663,5 +2720,101 @@ pub(crate) mod tests {
             // And it opens as that store.
             newest(kind, &store);
         }
+    }
+
+    #[test]
+    fn one_thread_at_a_time_has_a_stores_files_to_itself() {
+        use std::sync::mpsc::channel;
+        let directory = tempfile::tempdir().unwrap();
+        let store = directory.path().join("store.db");
+        let first = alone_with(&store);
+        // Another store's files are nobody's meanwhile.
+        drop(alone_with(&directory.path().join("other.db")));
+        let (has_them, had_them) = channel::<()>();
+        let second = std::thread::spawn({
+            let store = store.clone();
+            move || {
+                let _alone = alone_with(&store);
+                has_them.send(()).unwrap();
+            }
+        });
+        assert!(had_them.recv_timeout(Duration::from_millis(300)).is_err());
+        drop(first);
+        had_them.recv().unwrap();
+        second.join().unwrap();
+        // They are free again once whoever had them is done.
+        drop(alone_with(&store));
+    }
+
+    #[test]
+    fn an_opening_of_the_store_waits_for_its_rebuild() {
+        use std::sync::mpsc::{Receiver, Sender, channel};
+        // The rebuild stops in its migration until it is let go on.
+        static MIGRATES: Mutex<Option<Sender<()>>> = Mutex::new(None);
+        static MAY_GO_ON: Mutex<Option<Receiver<()>>> = Mutex::new(None);
+        fn migrate(conn: &mut Connection) -> Result<()> {
+            let migrates = MIGRATES.lock().unwrap().take();
+            if let Some(migrates) = migrates {
+                migrates.send(()).unwrap();
+                let may_go_on = MAY_GO_ON.lock().unwrap().take().unwrap();
+                may_go_on.recv().unwrap();
+            }
+            migrations::run(conn)
+        }
+        let (migrates, migrating) = channel::<()>();
+        let (go_on, may_go_on) = channel::<()>();
+        *MIGRATES.lock().unwrap() = Some(migrates);
+        *MAY_GO_ON.lock().unwrap() = Some(may_go_on);
+
+        let fixture = fixture();
+        lose(&fixture.store, root(&fixture.store, "idx_messages_thread"));
+        let building = beside(&fixture.store, BUILDING);
+        let rebuilding = std::thread::spawn({
+            let store = fixture.store.clone();
+            move || rebuild_as(&store, StoreKind::Mail, migrate, &Progress::default())
+        });
+        migrating.recv().unwrap();
+        assert!(building.exists());
+
+        // The app opens the store meanwhile, as a window opened again does.
+        let (opens, opened) = channel::<()>();
+        let opening = std::thread::spawn({
+            let store = fixture.store.clone();
+            move || {
+                let db = Db::open(&store);
+                opens.send(()).unwrap();
+                db
+            }
+        });
+        // It waits, and what the rebuild has built so far is not cleared
+        // away as what an earlier one left.
+        assert!(opened.recv_timeout(Duration::from_millis(300)).is_err());
+        assert!(building.exists());
+
+        go_on.send(()).unwrap();
+        let rebuilt = whole(rebuilding.join().unwrap().unwrap());
+        assert!(rebuilt.rows > 1_000);
+        // And then opens the rebuilt store.
+        drop(opening.join().unwrap().unwrap());
+        assert_eq!(by_thread(&plain(&fixture.store)).unwrap(), 240);
+        assert!(rebuilt.damaged_file.exists());
+        assert!(!building.exists());
+    }
+
+    #[test]
+    fn a_new_file_that_is_gone_is_not_made_again_with_nothing_in_it() {
+        // Brought to this app's schema and checked, a file made here would
+        // pass for the rebuilt store.
+        let directory = tempfile::tempdir().unwrap();
+        let building = directory.path().join("flectar-mail.db.rebuilding");
+        let finished = finish(
+            &building,
+            StoreKind::Mail,
+            migrations::run,
+            &Progress::default(),
+            Shares::of(StoreKind::Mail),
+        );
+        assert!(matches!(finished, Err(Stop::Failed(_))));
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
     }
 }
