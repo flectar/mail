@@ -148,10 +148,11 @@ up changes that one function.
 macOS and iOS lint on GitHub's macOS machines, which are scarce. A pull
 request lints them when it changes Apple code or how every target builds, such
 as the Apple hosts, files named for an Apple system, the manifests, the
-lockfile, build scripts, the toolchain or the quality workflow. Main lints them
+lockfile, build scripts, the toolchain or the lints' own workflow, whose paths
+list in `.github/workflows/apple-lints.yml` says exactly which. Main lints them
 after every merge and release tags before they build, so a break that gets
 past a pull request shows on main and is fixed there. To lint them on a branch,
-run the quality workflow on it by hand.
+run the Apple lints workflow on it by hand.
 
 New platforms start at tier 3. A maintainer may promote a platform once it has
 been kept green for several releases and has an owner for its release builds.
