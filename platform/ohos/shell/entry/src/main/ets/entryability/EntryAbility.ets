@@ -100,6 +100,9 @@ export default class EntryAbility extends UIAbility {
         workId: 1001,
         bundleName: this.context.abilityInfo.bundleName,
         abilityName: 'WorkSchedulerAbility',
+        isPersisted: true,
+        isRepeat: true,
+        repeatCycleTime: 20 * 60 * 1000,
         networkType: workScheduler.NetworkType.NETWORK_TYPE_ANY,
       };
       workScheduler.stopWork(work, false);
