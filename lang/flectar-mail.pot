@@ -2698,7 +2698,7 @@ msgstr ""
 #: ui/app.slint
 msgid ""
 "The mail database on this device is damaged. Mail on your mail servers is "
-"not affected. Copy the diagnostics for support."
+"not affected. A repair keeps everything the database holds."
 msgstr ""
 
 #: ui/app.slint
@@ -4198,7 +4198,45 @@ msgid "Mailbox startup failed"
 msgstr ""
 
 #: ui/app.slint
+#: ui/dialogs/store-damage-dialog.slint
+msgid "Repairing the mail database"
+msgstr ""
+
+#: ui/app.slint
 msgid "Flectar Mail could not open local storage"
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"Flectar Mail is rebuilding the mail database from everything it holds. Keep "
+"the app open until it is done."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"Part of the mail database cannot be read, and a repair would lose what is in "
+"it. Flectar Mail left the database as it is. Mail on your mail servers is "
+"not affected. Copy the diagnostics for support."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"Something else on this device has the mail database open, so Flectar Mail "
+"did not repair it. Close other apps that use Flectar Mail's data, then "
+"repair again."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"A repair writes a new copy of the mail database before it replaces the "
+"damaged one, and this device has no room for it. Free up space on this "
+"device, then repair again."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"Something stopped the repair. Flectar Mail left the mail database as it is. "
+"Copy the diagnostics for support."
 msgstr ""
 
 #: ui/app.slint
@@ -4207,6 +4245,11 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Diagnostic ID {}"
+msgstr ""
+
+#: ui/app.slint
+#: ui/dialogs/store-damage-dialog.slint
+msgid "Repair"
 msgstr ""
 
 #: ui/app.slint
@@ -12878,6 +12921,30 @@ msgid ""
 msgstr ""
 
 #: ui/dialogs/store-damage-dialog.slint
+msgid "The database is in use"
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "Not enough free space for the repair"
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "The repair did not finish"
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "The calendar database could not be repaired"
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "The files database could not be repaired"
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "The mail database could not be repaired"
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
 msgid "The calendar database is damaged"
 msgstr ""
 
@@ -12887,6 +12954,28 @@ msgstr ""
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid "The mail database is damaged"
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Something else on this device has the database open, so Flectar Mail did not "
+"repair it."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"A repair writes a new copy of the database before it replaces the damaged "
+"one, and this device has no room for it."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "Something stopped the repair. Flectar Mail left the database as it is."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Part of the database cannot be read, and a repair would lose what is in it. "
+"Flectar Mail left the database as it is."
 msgstr ""
 
 #: ui/dialogs/store-damage-dialog.slint
@@ -12908,6 +12997,32 @@ msgid ""
 msgstr ""
 
 #: ui/dialogs/store-damage-dialog.slint
+msgid "Close other apps that use Flectar Mail's data, then repair again."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "Free up space on this device, then repair again."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Calendars on your servers are not affected. A repair keeps everything the "
+"database holds."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Files on your servers are not affected. A repair keeps everything the "
+"database holds."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Mail on your mail servers is not affected. A repair keeps everything the "
+"database holds."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
 msgid ""
 "Calendars on your servers are not affected. Copy the diagnostics for support."
 msgstr ""
@@ -12921,6 +13036,46 @@ msgstr ""
 msgid ""
 "Mail on your mail servers is not affected. Copy the diagnostics for support."
 msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "The calendar database is repaired"
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "The files database is repaired"
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "The mail database is repaired"
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "Repairing the calendar database"
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "Repairing the files database"
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Flectar Mail is rebuilding the database from everything it holds. Keep the "
+"app open until it is done."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "No mail was lost. Search is reading the text inside attachments again."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "Nothing was lost."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "The damaged file stays on this device for one day."
+msgid_plural "The damaged file stays on this device for {n} days."
+msgstr[0] ""
+msgstr[1] ""
 
 #: ui/dialogs/unsubscribe-dialog.slint
 msgid "Could not unsubscribe"
