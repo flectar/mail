@@ -1,0 +1,72 @@
+diff --git a/crates/i-slint-renderer-software/lib.rs b/crates/i-slint-renderer-software/lib.rs
+index 5016eaf..fc00b85 100644
+--- a/crates/i-slint-renderer-software/lib.rs
++++ b/crates/i-slint-renderer-software/lib.rs
+@@ -2699,7 +2699,7 @@ impl<'a, T: ProcessScene> SceneBuilder<'a, T> {
+                 )
+                 .round()
+                 .cast();
+-                if let Some(buffer) = image_inner.render_to_buffer(Some(svg_target_size)) {
++                if let Some(buffer) = svg_cache::render(image_inner, svg_target_size) {
+                     let buf_size = buffer.size().cast::<f32>();
+ 
+                     let alpha = if colorize.alpha() > 0 {
+@@ -4064,3 +4064,58 @@ fn path_partial_render_stays_in_dirty_region() {
+         assert_partial_render_is_identical(screen_size, screen, &region, draw);
+     }
+ }
++
++/// SVG pictures rendered at a size, kept for the frames that follow. The
++/// renderer otherwise runs resvg again for every icon each time it draws it,
++/// while the GPU renderers keep their textures. The least recently used goes
++/// first once the cache is full, and pictures larger than icons aren't kept.
++mod svg_cache {
++    use super::*;
++    use core::cell::RefCell;
++
++    /// How many renderings the cache keeps.
++    const ENTRIES: usize = 256;
++    /// The most pixels a rendering the cache keeps has.
++    const MAX_PIXELS: u32 = 256 * 256;
++
++    struct Entry {
++        // Keeps the picture alive, so its address isn't reused by another.
++        image: ImageInner,
++        size: euclid::Size2D<u32, PhysicalPx>,
++        buffer: Option<SharedImageBuffer>,
++        used: u64,
++    }
++
++    i_slint_core::thread_local!(static CACHE: RefCell<(Vec<Entry>, u64)> = RefCell::new((Vec::new(), 0)));
++
++    pub(super) fn render(
++        image: &ImageInner,
++        size: euclid::Size2D<u32, PhysicalPx>,
++    ) -> Option<SharedImageBuffer> {
++        if !image.is_svg() || size.width.saturating_mul(size.height) > MAX_PIXELS {
++            return image.render_to_buffer(Some(size));
++        }
++        CACHE.with(|cache| {
++            let (entries, clock) = &mut *cache.borrow_mut();
++            *clock += 1;
++            if let Some(entry) =
++                entries.iter_mut().find(|entry| entry.size == size && entry.image == *image)
++            {
++                entry.used = *clock;
++                return entry.buffer.clone();
++            }
++            let buffer = image.render_to_buffer(Some(size));
++            if entries.len() >= ENTRIES
++                && let Some(oldest) = entries
++                    .iter()
++                    .enumerate()
++                    .min_by_key(|(_, entry)| entry.used)
++                    .map(|(index, _)| index)
++            {
++                entries.swap_remove(oldest);
++            }
++            entries.push(Entry { image: image.clone(), size, buffer: buffer.clone(), used: *clock });
++            buffer
++        })
++    }
++}
