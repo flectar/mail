@@ -8,6 +8,7 @@ import { InvitationSettings } from "../invitation-settings.slint";
 import { RendererSettings } from "../renderer-settings.slint";
 import { WindowChrome } from "../window-chrome.slint";
 import { DialogArea } from "../components/window-backdrop.slint";
+import { DialogBack } from "../dialog-back.slint";
 import { AndroidSigning } from "../android-signing.slint";
 import { AppIcon } from "../app-icon.slint";
 import { DefaultEmailApp } from "../default-email-app.slint";
@@ -1718,8 +1719,22 @@ export component SettingsDialog inherits Rectangle {
         root.remove-calendar-confirmation = true;
     }
 
+    // A confirmation or a Sync dialog open over the settings page. These
+    // close themselves on Back.
+    private property <bool> question-open: root.delete_data_confirmation
+        || root.withdraw_privacy_confirmation
+        || root.delete_local_mail_confirmation
+        || root.delete_account_confirmation
+        || root.delete-profile-confirmation
+        || root.remove-calendar-confirmation
+        || SyncUi.recovery-words.length > 0
+        || SyncUi.dialog != ""
+        || root.sync-delete-confirmation
+        || root.sync-remove-confirmation;
     // A form, picker or confirmation open over the settings page. Escape
-    // closes that first, and never closes Settings behind it.
+    // closes that first, and never closes Settings behind it. Back closes
+    // each one too, in `changed back-presses` below, so a new one needs its
+    // own step there.
     private property <bool> overlay-open: root.compact-nav-open
         || root.caldav_account_id > 0
         || root.carddav_account_id > 0
@@ -1733,21 +1748,60 @@ export component SettingsDialog inherits Rectangle {
         || root.address-books-id >= 0
         || root.folder-roles-id >= 0
         || SharedMailboxes.account-id >= 0
-        || root.delete_data_confirmation
-        || root.withdraw_privacy_confirmation
-        || root.delete_local_mail_confirmation
-        || root.delete_account_confirmation
-        || root.delete-profile-confirmation
-        || root.remove-calendar-confirmation
-        || SyncUi.recovery-words.length > 0
-        || SyncUi.dialog != ""
-        || root.sync-delete-confirmation
-        || root.sync-remove-confirmation
+        || root.question-open
         || root.oauth-setup-open;
     // A closed overlay takes the focus with it, and a hidden focused item
     // drops keys, so the page takes it back for Escape to keep working.
     changed overlay-open => {
         if !root.overlay-open { settings-keys.focus(); }
+    }
+
+    // Back closes what Escape would, one at a time, before it leaves
+    // Settings. The app takes that step while the page reports something
+    // open over it, and counts each press here.
+    out property <bool> overlay-shown: root.overlay-open;
+    in property <int> back-presses;
+    changed back-presses => {
+        // The questions close first, and the forms and pickers from the one
+        // on top.
+        if root.question-open {
+            DialogBack.presses += 1;
+        } else if SharedMailboxes.account-id >= 0 {
+            root.close-shared-mailbox();
+        } else if root.address-books-id >= 0 {
+            // A name or a deletion asked over the list closes first, and
+            // waits while it is saved, as it does for Escape.
+            if AddressBooksUi.step != "" {
+                if !AddressBooksUi.busy { AddressBooksUi.step = ""; }
+            } else {
+                root.close-address-books();
+            }
+        } else if root.folder-roles-id >= 0 {
+            root.close-folder-roles();
+        } else if root.folders-id >= 0 {
+            root.close-folders();
+        } else if root.font-picker-open {
+            root.font-picker-open = false;
+        } else if AccountMailPreferences.default-sender-picker-open {
+            AccountMailPreferences.default-sender-picker-open = false;
+        } else if root.account-profile-picker-open {
+            root.close-account-profile-picker();
+        } else if MailRules.editing {
+            MailRules.close();
+        } else if root.profile-editor-open {
+            root.close-profile-editor();
+        } else if root.account_form_open {
+            root.account_form_open = false;
+        } else if root.carddav_account_id > 0 {
+            root.close-carddav-settings();
+        } else if root.caldav_account_id > 0 {
+            root.close-caldav-settings();
+        } else if root.oauth-setup-open {
+            // Keys being saved keep it open, as they do for Escape.
+            if !root.oauth_settings_saving { root.oauth-setup-open = false; }
+        } else {
+            root.compact-nav-open = false;
+        }
     }
 
     // The scope wraps the whole page so Escape reaches it from any control
