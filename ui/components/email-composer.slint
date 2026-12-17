@@ -376,15 +376,42 @@ export component EmailComposer inherits Rectangle {
 
     // The app's Back while the composer fills a phone or a narrowed window,
     // from Android's back, a mouse's back button or the window's close
-    // button. The suggestions under To close first, as Escape closes them,
-    // and then Back asks about the message as closing it does.
+    // button. What is open over the message closes first, the topmost first,
+    // as its Escape or Cancel closes it, and then Back asks about the message
+    // as closing it does. Back on that question keeps the message.
     public function step-back() {
-        if root.contact-menu-shown {
+        if root.confirm-discard {
+            root.confirm-discard = false;
+        } else if root.templates-open {
+            templates-dialog.step-back();
+        } else if root.link-editor-open {
+            link-editor.cancel();
+        } else if root.translate-open {
+            translate-editor.cancel();
+        } else if root.image-alt-open {
+            image-alt-editor.cancel();
+        } else if root.layout-html-open {
+            layout-html-editor.cancel();
+        } else if root.font-picker-open {
+            root.close-font-picker();
+        } else if AccountMailPreferences.composer-sender-picker-open {
+            AccountMailPreferences.composer-sender-picker-open = false;
+        } else if root.send-check-open {
+            root.send-check-open = false;
+            send-check-dialog.cancelled();
+        } else if root.contact-menu-shown {
             root.contact-suggestions-dismissed = true;
             root.contact-menu-open = false;
         } else {
             root.request-close();
         }
+    }
+
+    // Leaves the font picker without a font, back at the text it was for.
+    function close-font-picker() {
+        root.font-picker-open = false;
+        body-input.set-selection-offsets(root.font-selection-start, root.font-selection-end);
+        body-input.focus();
     }
 
     function reveal-editor-caret() {
@@ -1307,7 +1334,7 @@ export component EmailComposer inherits Rectangle {
 
     // What sending asks first (#236): to send without a subject, or without
     // the file the message mentions.
-    ConfirmationDialog {
+    send-check-dialog := ConfirmationDialog {
         z: 1000;
         x: 0px;
         y: 0px;
@@ -1397,11 +1424,7 @@ export component EmailComposer inherits Rectangle {
             body-input.set-selection-offsets(root.selection-start, root.selection-end);
             body-input.focus();
         }
-        close => {
-            root.font-picker-open = false;
-            body-input.set-selection-offsets(root.font-selection-start, root.font-selection-end);
-            body-input.focus();
-        }
+        close => { root.close-font-picker(); }
     }
 
     // Where files dragged from elsewhere go: pictures in the text, other files attached.
@@ -1446,7 +1469,7 @@ export component EmailComposer inherits Rectangle {
         }
     }
 
-    LayoutHtmlEditor {
+    layout-html-editor := LayoutHtmlEditor {
         x: 0px;
         y: 0px;
         width: parent.width;
@@ -1500,7 +1523,7 @@ export component EmailComposer inherits Rectangle {
         }
     }
 
-    ImageAltEditor {
+    image-alt-editor := ImageAltEditor {
         x: 0px;
         y: 0px;
         width: parent.width;
@@ -1525,7 +1548,7 @@ export component EmailComposer inherits Rectangle {
         }
     }
 
-    TranslateEditor {
+    translate-editor := TranslateEditor {
         x: 0px;
         y: 0px;
         width: parent.width;
@@ -1553,7 +1576,7 @@ export component EmailComposer inherits Rectangle {
         }
     }
 
-    LinkEditor {
+    link-editor := LinkEditor {
         x: 0px;
         y: 0px;
         width: parent.width;
@@ -1585,7 +1608,7 @@ export component EmailComposer inherits Rectangle {
         }
     }
 
-    EmailTemplates {
+    templates-dialog := EmailTemplates {
         x: 0px;
         y: 0px;
         width: parent.width;

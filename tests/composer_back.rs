@@ -1,11 +1,11 @@
-//! Back in the composer, Android's or a mouse's, closes the suggestions
-//! under To first, as Escape closes them, and asks about the message only
-//! once they're closed (#1007).
+//! Back in the composer, Android's or a mouse's, closes what is open over
+//! the message first, as Escape or Cancel closes it, and asks about the
+//! message only once nothing is (#1007).
 use i_slint_core::accessibility::AccessibleStringProperty;
 use i_slint_core::item_tree::ItemRc;
 use i_slint_core::window::WindowInner;
 use slint::platform::{
-    Platform, PointerEventButton, WindowAdapter, WindowEvent,
+    Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
 use slint::{ComponentHandle, ModelRc, VecModel};
@@ -23,16 +23,25 @@ slint::slint! {
     #[edition = "1.19"]
     #[library_path(look) = "ui/looks/flectar"]
     import { EmailComposer } from "../ui/components/email-composer.slint";
-    import { ComposeContact, RecipientChip, RecipientChips } from "../ui/models.slint";
+    import { ComposeContact, EmailTemplateRow, RecipientChip, RecipientChips } from "../ui/models.slint";
+    import { AccountMailPreferences } from "../ui/components/account-mail-preferences.slint";
+    import { InstalledFonts } from "../ui/components/font-picker.slint";
     export { MotionSettings } from "../ui/design-system.slint";
-    export { RecipientChip, RecipientChips }
+    export { AccountMailPreferences, InstalledFonts, RecipientChip, RecipientChips }
 
     // The composer as a phone shows it, and the app's Back.
     export component BackComposer inherits Window {
         preferred-width: 400px;
         preferred-height: 760px;
         in-out property <string> to;
+        in-out property <string> body;
+        in property <int> start;
+        in property <int> end;
         in property <[ComposeContact]> found;
+        in property <[EmailTemplateRow]> templates;
+        in-out property <bool> send-check-open;
+        out property <string> send-check-answer;
+        in-out property <bool> translate-open;
         out property <int> closings;
 
         composer := EmailComposer {
@@ -41,7 +50,15 @@ slint::slint! {
             open: true;
             compact: true;
             to <=> root.to;
+            body <=> root.body;
+            selection-start: root.start;
+            selection-end: root.end;
             contact-suggestions: root.found;
+            templates: root.templates;
+            send-check: "subject";
+            send-check-open <=> root.send-check-open;
+            answer-send-check(answer) => { root.send-check-answer = answer; }
+            translate-open <=> root.translate-open;
             close => { root.closings += 1; }
         }
 
@@ -115,6 +132,36 @@ fn tap_at(ui: &BackComposer, x: f32, y: f32) {
     ] {
         ui.window().dispatch_event(event);
     }
+}
+
+/// A tap in the middle of the item.
+fn tap(ui: &BackComposer, item: &ItemRc) {
+    let corner = item.map_to_window(item.geometry().origin);
+    let size = item.geometry().size;
+    tap_at(
+        ui,
+        corner.x + size.width / 2.0,
+        corner.y + size.height / 2.0,
+    );
+}
+
+/// Taps the shown item with this accessible label.
+fn tap_label(ui: &BackComposer, draw: &impl Fn(), label: &str) {
+    let item = shown(ui, label).unwrap_or_else(|| panic!("no {label} shown"));
+    tap(ui, &item);
+    draw();
+}
+
+/// Scrolls the toolbar to its end, past what a phone's width shows of it.
+fn scroll_toolbar(ui: &BackComposer, draw: &impl Fn()) {
+    let bold = shown(ui, "Bold · Ctrl+B").expect("the toolbar");
+    let corner = bold.map_to_window(bold.geometry().origin);
+    ui.window().dispatch_event(WindowEvent::PointerScrolled {
+        position: slint::LogicalPosition::new(corner.x, corner.y + 8.0),
+        delta_x: -1000.0,
+        delta_y: 0.0,
+    });
+    draw();
 }
 
 fn contact(name: &str, email: &str) -> ComposeContact {
@@ -211,4 +258,156 @@ fn typing_after_back_brings_the_suggestions_back() {
         shown(&ui, "Select John").is_some(),
         "the suggestions come back with typing"
     );
+}
+
+/// Back on the question about the message keeps the message, as Keep does.
+#[test]
+fn back_on_the_question_keeps_the_message() {
+    let (ui, draw) = composer();
+    ui.set_to("ann@example.com".into());
+    draw();
+    ui.invoke_back();
+    draw();
+    assert!(shown(&ui, ASKED).is_some());
+
+    ui.invoke_back();
+    draw();
+    assert!(shown(&ui, ASKED).is_none(), "Back closes the question");
+    assert_eq!(ui.get_closings(), 0, "and keeps the message");
+    assert_eq!(ui.get_to(), "ann@example.com");
+}
+
+/// Back closes the link editor and leaves the message as it was.
+#[test]
+fn back_closes_the_link_editor() {
+    let (ui, draw) = composer();
+    ui.set_body("Hello world".into());
+    ui.set_start(0);
+    ui.set_end(5);
+    draw();
+    scroll_toolbar(&ui, &draw);
+    tap_label(&ui, &draw, "Add or edit link");
+    assert!(shown(&ui, "Add link").is_some(), "the link editor opens");
+
+    ui.invoke_back();
+    draw();
+    assert!(
+        shown(&ui, "Add link").is_none(),
+        "Back closes the link editor"
+    );
+    assert!(shown(&ui, ASKED).is_none(), "Back leaves the message alone");
+    assert_eq!(ui.get_closings(), 0);
+}
+
+/// Back steps out of the templates as Escape does, from the delete question
+/// to the list, from a template being written to the list, and from the list
+/// to the message.
+#[test]
+fn back_steps_out_of_the_templates_one_step_at_a_time() {
+    let (ui, draw) = composer();
+    ui.set_templates(ModelRc::new(VecModel::from(vec![EmailTemplateRow {
+        id: 1,
+        name: "Thanks".into(),
+        shortcut: "".into(),
+        subject: "".into(),
+        body_text: "Thank you".into(),
+    }])));
+    draw();
+    scroll_toolbar(&ui, &draw);
+    tap_label(&ui, &draw, "Email templates");
+    assert!(shown(&ui, "New template").is_some(), "the templates open");
+
+    tap_label(&ui, &draw, "Delete template");
+    assert!(shown(&ui, "Delete email template?").is_some());
+    ui.invoke_back();
+    draw();
+    assert!(
+        shown(&ui, "Delete email template?").is_none(),
+        "Back closes the delete question"
+    );
+    assert!(shown(&ui, "New template").is_some(), "and leaves the list");
+
+    tap_label(&ui, &draw, "New template");
+    assert!(shown(&ui, "New email template").is_some());
+    ui.invoke_back();
+    draw();
+    assert!(shown(&ui, "New email template").is_none());
+    assert!(
+        shown(&ui, "New template").is_some(),
+        "Back goes from a template being written to the list"
+    );
+
+    ui.invoke_back();
+    draw();
+    assert!(shown(&ui, "New template").is_none(), "Back closes the list");
+    assert_eq!(ui.get_closings(), 0);
+
+    ui.invoke_back();
+    draw();
+    assert_eq!(ui.get_closings(), 1, "and then the empty message");
+}
+
+/// Back answers the check before sending as its Cancel does.
+#[test]
+fn back_cancels_the_check_before_sending() {
+    let (ui, draw) = composer();
+    ui.set_send_check_open(true);
+    draw();
+    assert!(shown(&ui, "Send without a subject?").is_some());
+
+    ui.invoke_back();
+    draw();
+    assert!(
+        shown(&ui, "Send without a subject?").is_none(),
+        "Back closes the check"
+    );
+    assert!(!ui.get_send_check_open());
+    assert_eq!(ui.get_send_check_answer(), "cancel", "as its Cancel does");
+    assert_eq!(ui.get_closings(), 0);
+}
+
+/// Back closes the translate editor, the sender picker and the installed
+/// fonts, each as its own Cancel or Escape does.
+#[test]
+fn back_closes_the_translate_editor_and_the_pickers() {
+    let (ui, draw) = composer();
+    ui.set_translate_open(true);
+    draw();
+    assert!(shown(&ui, "Translate the message").is_some());
+    ui.invoke_back();
+    draw();
+    assert!(!ui.get_translate_open(), "Back closes the translate editor");
+
+    let preferences = ui.global::<AccountMailPreferences>();
+    preferences.set_composer_sender_picker_open(true);
+    draw();
+    assert!(shown(&ui, "Send from").is_some());
+    ui.invoke_back();
+    draw();
+    assert!(
+        !preferences.get_composer_sender_picker_open(),
+        "Back closes the sender picker"
+    );
+
+    // A desktop lists its fonts, and a window as narrow as a phone shows
+    // this composer.
+    ui.global::<InstalledFonts>().set_offered(true);
+    draw();
+    tap_label(&ui, &draw, "Font");
+    for key in [Key::End, Key::Return] {
+        let key = slint::SharedString::from(key);
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: key.clone() });
+        ui.window()
+            .dispatch_event(WindowEvent::KeyReleased { text: key });
+    }
+    draw();
+    assert!(shown(&ui, "Installed fonts").is_some());
+    ui.invoke_back();
+    draw();
+    assert!(
+        shown(&ui, "Installed fonts").is_none(),
+        "Back closes the installed fonts"
+    );
+    assert_eq!(ui.get_closings(), 0);
 }
