@@ -1497,11 +1497,31 @@ impl MailPlan<'_> {
                         .get(folder_id)
                         .is_some_and(|(of, drafts)| *of == owner && !drafts)
                 });
+            // Whether the message is its account's own mail: one that was
+            // downloaded or saved there, or one that went out. Its row says
+            // that it did. Without a row, the sends do, where they read
+            // whole and none names the message, unless a start over before
+            // this one may have left the file: the sends of the store that
+            // one made say nothing of it. What may not have gone out is no
+            // mail of its account. Where the account keeps its sent mail on
+            // this device, a copy among its mail says that the message was
+            // sent (`device_sync::scheduled`), and no device of the user's
+            // would then send a message that was scheduled on all of them.
+            let its_own = original
+                || match row {
+                    Some(_) => !unsent,
+                    None => {
+                        waits.is_none()
+                            && !waiting.unknown
+                            && !self.earlier.unknown
+                            && !self.earlier.left.mail_files
+                    }
+                };
             // Without its folder, it goes to its account's folder for
             // recovered mail, which only an account that keeps its mail on
             // this device can have. The rest goes to the mail kept on this
             // device, which gets its account with the first such message.
-            let account_id = if folder_id.is_some() || (owner_there && keeps_here) {
+            let account_id = if folder_id.is_some() || (owner_there && keeps_here && its_own) {
                 owner
             } else {
                 match local {
@@ -3125,6 +3145,113 @@ mod tests {
         let (kept, conn) = started_over(&profile);
         assert_eq!((kept.messages, kept.unsent), (5, 0));
         assert_eq!(filed(&conn, "unknown").1, profile.local);
+    }
+
+    /// A draft of the POP3 account whose send had begun: its file as it was
+    /// to go out, which its row names, and what says how the send stood.
+    fn begun(conn: &Connection, profile: &Profile, word: &str, state: &str) {
+        let drafts = repo::folders::by_role(conn, profile.pop3, roles::DRAFTS)
+            .unwrap()
+            .unwrap()
+            .id;
+        let (id, _) = sent_as(conn, &profile.paths, profile.pop3, drafts, word);
+        conn.execute("UPDATE messages SET is_draft = 1 WHERE id = ?1", [id])
+            .unwrap();
+        to_do(conn, profile.pop3, "send", id, state);
+    }
+
+    /// How many messages of `account_id` say that the one about `word` went
+    /// out: what tells a device that a message scheduled on all of the
+    /// user's devices needs no sending (`device_sync::scheduled`).
+    fn sent_copies(conn: &Connection, account_id: i64, word: &str) -> i64 {
+        conn.query_row(
+            "SELECT count(*) FROM messages
+             WHERE account_id = ?1 AND message_id = ?2 AND is_draft = 0",
+            params![account_id, format!("{word}@example.test")],
+            |row| row.get(0),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn what_may_not_have_gone_out_is_no_mail_of_an_account_that_keeps_its_own() {
+        for (rows_read, sends_read) in [(true, true), (false, true), (true, false), (false, false)]
+        {
+            let case = format!("rows {rows_read}, sends {sends_read}");
+            let profile = profile();
+            let store = profile.paths.db_file();
+            {
+                let conn = Connection::open(&store).unwrap();
+                conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+                begun(&conn, &profile, "waiting", "pending");
+                begun(&conn, &profile, "refused", "failed");
+                begun(&conn, &profile, "withdrawn", "cancelled");
+            }
+            if !rows_read {
+                lose(&store, root(&store, "messages"));
+            }
+            if !sends_read {
+                lose(&store, root(&store, "pending_actions"));
+            }
+            let (kept, conn) = started_over(&profile);
+            assert_eq!(kept.messages, 7, "{case}");
+            // Each is with the mail kept on this device, and the account
+            // has no copy that says it went out.
+            for word in ["waiting", "refused", "withdrawn"] {
+                let message = filed(&conn, word);
+                assert_eq!(
+                    (message.1, message.2.as_str()),
+                    (profile.local, RECOVERED),
+                    "{case}: {word}"
+                );
+                assert!(message.5.exists(), "{case}: {word}");
+                assert_eq!(
+                    (
+                        sent_copies(&conn, profile.pop3, word),
+                        sent_copies(&conn, profile.local, word)
+                    ),
+                    (0, 1),
+                    "{case}: {word}"
+                );
+            }
+            // What the account sent is its own mail where something says
+            // that it went out: its row, or the sends, which read whole and
+            // name it nowhere.
+            assert_eq!(
+                filed(&conn, "dahlia").1 == profile.pop3,
+                rows_read || sends_read,
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    fn what_an_earlier_start_over_found_unsent_is_no_mail_of_its_account_after_the_next() {
+        let profile = profile();
+        let store = profile.paths.db_file();
+        {
+            let conn = Connection::open(&store).unwrap();
+            conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+            begun(&conn, &profile, "waiting", "pending");
+        }
+        let (first, conn) = started_over(&profile);
+        assert_eq!((first.messages, first.unsent), (5, 1));
+        assert_eq!(filed(&conn, "waiting").1, profile.local);
+        drop(conn);
+        // No launch has removed the file as it was to go out. The store the
+        // first start over made says nothing of its send, and the rows of
+        // that store's messages do not read.
+        lose(&store, root(&store, "messages"));
+        let (kept, conn) = started_over(&profile);
+        assert_eq!(kept.messages, 5);
+        assert_eq!(filed(&conn, "waiting").1, profile.local);
+        assert_eq!(
+            (
+                sent_copies(&conn, profile.pop3, "waiting"),
+                sent_copies(&conn, profile.local, "waiting")
+            ),
+            (0, 1)
+        );
     }
 
     #[test]
