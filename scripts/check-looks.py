@@ -35,7 +35,11 @@ ENTRY = UI / "look.slint"
 HANDS_ON = {ENTRY, UI / "look-parts.slint", UI / "design-system.slint", UI / "typography.slint",
             UI / "typeface.slint"}
 # Each look's icon set, a folder in ui/icons. The default look's names the roles.
-ICON_SETS = {"flectar": "lucide", "windows": "fluent", "material": "material"}
+ICON_SETS = {"flectar": "lucide", "windows": "fluent", "material": "material", "apple": "lucide"}
+# A look that draws its set in one weight: a filled role shows its outline
+# wherever the set has one. It names the marks that stay filled, since being
+# filled is how they say that something is on.
+ONE_WEIGHT = {"apple": {"bell", "screen-full", "star"}}
 LUCIDE = UI / "icons" / ICON_SETS[DEFAULT.name]
 FAMILIES = {"outline": "", "filled": "-filled"}
 MACRO = re.compile(r"\bslint!\s*\{")
@@ -81,12 +85,17 @@ def look_icons(look):
 
     Another look's set draws each role under the default set's file name. Where
     it has no filled drawing, the role shows its outline, as a design that
-    keeps one weight does."""
+    keeps one weight does. A look in ONE_WEIGHT shows the outline wherever its
+    set has one."""
     icon_set = ICON_SETS[look.name]
+    stays_filled = ONE_WEIGHT.get(look.name)
     lines, missing = [], []
     for role, family, file in roles():
-        if look != DEFAULT and family == "filled" and not (UI / "icons" / icon_set / family / file).exists():
-            family = "outline"
+        if look != DEFAULT and family == "filled":
+            outlined = (stays_filled is not None and pathlib.Path(file).stem not in stays_filled
+                        and (UI / "icons" / icon_set / "outline" / file).exists())
+            if outlined or not (UI / "icons" / icon_set / family / file).exists():
+                family = "outline"
         if not (UI / "icons" / icon_set / family / file).exists():
             missing.append(f"ui/icons/{icon_set}/{family}/{file}")
         lines.append(f'    out property <image> {role}: @image-url("../../icons/{icon_set}/{family}/{file}");\n')
@@ -94,6 +103,12 @@ def look_icons(look):
         head = ("// The default look's icons by role: Lucide's outlines, and the filled family\n"
                 "// made from them as `-filled` (docs/design-system.md, Looks). The list comes\n"
                 "// from ui/icons/lucide; scripts/check-looks.py --fix writes it.\n")
+    elif stays_filled is not None:
+        kept = ", ".join(sorted(stays_filled))
+        head = (f"// This look's icons by role, from ui/icons/{icon_set} (docs/design-system.md,\n"
+                "// Looks), in one weight: a filled role shows its outline where the set has\n"
+                "// one. Being filled is how these say something is on, so they stay filled:\n"
+                f"// {kept}. scripts/check-looks.py --fix writes the list.\n")
     else:
         head = (f"// This look's icons by role, from ui/icons/{icon_set} (docs/design-system.md,\n"
                 "// Looks). A role without a filled drawing there shows its outline.\n"
@@ -105,7 +120,7 @@ def check_sources(look):
     """A set taken from elsewhere says where each drawing is from, in its sources.json."""
     icon_set = UI / "icons" / ICON_SETS[look.name]
     listed = icon_set / "sources.json"
-    if look == DEFAULT or not listed.exists():
+    if ICON_SETS[look.name] == ICON_SETS[DEFAULT.name] or not listed.exists():
         return []
     known = set(json.loads(listed.read_text(encoding="utf-8"))["icons"])
     drawn = {f"{family}/{icon.name}" for family in FAMILIES for icon in (icon_set / family).glob("*.svg")}

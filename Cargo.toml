@@ -83,10 +83,12 @@ flatpak = []
 # retain the smaller software-rendered dependency set.
 ios = ["slint/renderer-skia"]
 # Draws the app in another look in place of Flectar Mail's own: the
-# Windows-style one, ui/looks/windows, or the Material-style one,
-# ui/looks/material (docs/design-system.md, Looks). A build has one look.
+# Windows-style one, ui/looks/windows, the Material-style one,
+# ui/looks/material, or the Apple-style one, ui/looks/apple
+# (docs/design-system.md, Looks). A build has one look.
 look-windows = []
 look-material = []
+look-apple = []
 
 [dependencies]
 pdfium-render = { version = "=0.9.4", default-features = false, features = ["pdfium_7881", "thread_safe"] }
