@@ -2,6 +2,7 @@ import { IconButton } from "controls.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { Notice } from "../notice.slint";
 import { TypeScale } from "../typography.slint";
+import { Icons } from "../look.slint";
 
 // The notice's button, as text in the accent on the notice.
 component NoticeButton inherits Rectangle {
@@ -89,7 +90,7 @@ export component NoticeToast inherits Rectangle {
         IconButton {
             width: LayoutMetrics.small-control-height;
             height: LayoutMetrics.small-control-height;
-            icon: @image-url("../icons/lucide/outline/x.svg");
+            icon: Icons.x;
             icon-size: 14px;
             icon-color: root.text-color;
             hover-background: root.hover;

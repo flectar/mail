@@ -938,7 +938,9 @@ pub fn counts_settling(conn: &Connection, account_id: i64) -> Result<bool> {
 
 /// Is there any pending action referencing this message (local intent wins over remote flags)?
 pub fn has_pending_for_message(conn: &Connection, message_id: i64) -> Result<bool> {
-    // Its own actions, or marking its whole folder read, still on the way.
+    // Its own actions, or marking its whole folder read, still on the way:
+    // through a UID, or, where the server has none, the mail received
+    // before a time.
     Ok(conn.query_row(
         "SELECT EXISTS (
              SELECT 1 FROM pending_actions
@@ -948,7 +950,8 @@ pub fn has_pending_for_message(conn: &Connection, message_id: i64) -> Result<boo
              WHERE a.kind = 'mark_folder_read' AND a.state IN ('pending','inflight')
                AND a.account_id = m.account_id
                AND json_extract(a.payload, '$.folderId') = m.folder_id
-               AND m.uid <= json_extract(a.payload, '$.throughUid'))",
+               AND (m.uid <= json_extract(a.payload, '$.throughUid')
+                    OR COALESCE(m.internal_date, m.date) < json_extract(a.payload, '$.before')))",
         params![message_id],
         |r| r.get(0),
     )?)

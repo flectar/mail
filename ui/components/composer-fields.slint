@@ -3,10 +3,10 @@ import { AccountRow, ComposeContact } from "../models.slint";
 import { Avatar } from "avatar.slint";
 import { IconButton, ToolbarIconButton } from "controls.slint";
 import { ModeButton, RecipientRow } from "composer-controls.slint";
-import { ComposerContactMenu } from "composer-contact-menu.slint";
 import { TypeScale } from "../typography.slint";
 import { MotionSettings, LayoutMetrics } from "../design-system.slint";
 import { WindowControlsClearance } from "../window-chrome.slint";
+import { Icons } from "../look.slint";
 
 // What a composer is for: its heading, and its window's title.
 export global ComposerText {
@@ -76,7 +76,7 @@ export component ComposerHeader inherits Rectangle {
 
                 if root.can-resize : ToolbarIconButton {
                     compact: root.compact;
-                    icon: @image-url("../icons/lucide/outline/dash.svg");
+                    icon: Icons.dash;
                     icon-color: root.secondary-color;
                     hover-background: root.control-hover-color;
                     tooltip-text: @tr("Minimize");
@@ -86,8 +86,8 @@ export component ComposerHeader inherits Rectangle {
                 if root.can-resize : ToolbarIconButton {
                     compact: root.compact;
                     icon: root.maximized
-                        ? @image-url("../icons/lucide/outline/screen-normal.svg")
-                        : @image-url("../icons/lucide/outline/screen-full.svg");
+                        ? Icons.screen-normal
+                        : Icons.screen-full;
                     icon-color: root.secondary-color;
                     hover-background: root.control-hover-color;
                     tooltip-text: root.maximized ? @tr("Restore size") : @tr("Maximize");
@@ -96,7 +96,7 @@ export component ComposerHeader inherits Rectangle {
                 }
                 if root.can-pop-out : ToolbarIconButton {
                     compact: root.compact;
-                    icon: @image-url("../icons/lucide/outline/external-link.svg");
+                    icon: Icons.external-link;
                     icon-color: root.secondary-color;
                     hover-background: root.control-hover-color;
                     tooltip-text: @tr("Open in a new window");
@@ -104,7 +104,7 @@ export component ComposerHeader inherits Rectangle {
                 }
                 ToolbarIconButton {
                     compact: root.compact;
-                    icon: @image-url("../icons/lucide/outline/x.svg");
+                    icon: Icons.x;
                     icon-color: root.secondary-color;
                     hover-background: root.control-hover-color;
                     tooltip-text: @tr("Close");
@@ -234,7 +234,7 @@ export component ComposerFromRow inherits Rectangle {
             y: (parent.height - self.height) / 2;
             width: 14px;
             height: 14px;
-            source: @image-url("../icons/lucide/outline/chevron-down.svg");
+            source: Icons.chevron-down;
             colorize: root.muted-color;
             image-fit: contain;
             transform-rotation: from-popup.is-open ? 180deg : 0deg;
@@ -290,7 +290,7 @@ export component ComposerFromRow inherits Rectangle {
             y: (parent.height - self.height) / 2;
             width: 15px;
             height: 15px;
-            source: @image-url("../icons/lucide/outline/pencil.svg");
+            source: Icons.pencil;
             colorize: root.signature-index > 0 ? root.title-color : root.muted-color;
             image-fit: contain;
             accessible-role: none;
@@ -312,7 +312,7 @@ export component ComposerFromRow inherits Rectangle {
             y: (parent.height - self.height) / 2;
             width: 12px;
             height: 12px;
-            source: @image-url("../icons/lucide/outline/chevron-down.svg");
+            source: Icons.chevron-down;
             colorize: root.muted-color;
             image-fit: contain;
             accessible-role: none;
@@ -359,8 +359,8 @@ export component ComposerFromRow inherits Rectangle {
         height: root.compact ? 44px : 32px;
         interactive: false;
         icon: root.security == "signed"
-            ? @image-url("../icons/lucide/outline/shield.svg")
-            : @image-url("../icons/lucide/outline/lock.svg");
+            ? Icons.shield
+            : Icons.lock;
         icon-color: root.secondary-color;
         tooltip-text: root.security == "encrypted-signed" ? @tr("OpenPGP: encrypted and digitally signed")
             : root.security == "encrypted" ? @tr("OpenPGP: encrypted")
@@ -478,7 +478,7 @@ export component ComposerFromRow inherits Rectangle {
                             width: 16px;
                             height: 16px;
                             visible: account.id == root.selected-account-id;
-                            source: @image-url("../icons/lucide/outline/check.svg");
+                            source: Icons.check;
                             colorize: root.secondary-color;
                             accessible-role: none;
                         }
@@ -562,7 +562,7 @@ export component ComposerFromRow inherits Rectangle {
                             width: 16px;
                             height: 16px;
                             visible: index == root.sender-index;
-                            source: @image-url("../icons/lucide/outline/check.svg");
+                            source: Icons.check;
                             colorize: root.secondary-color;
                             accessible-role: none;
                         }
@@ -654,7 +654,7 @@ export component ComposerFromRow inherits Rectangle {
                             width: 16px;
                             height: 16px;
                             visible: index == root.signature-index;
-                            source: @image-url("../icons/lucide/outline/check.svg");
+                            source: Icons.check;
                             colorize: root.secondary-color;
                             accessible-role: none;
                         }
@@ -685,8 +685,14 @@ export component ComposerRecipients inherits Rectangle {
     in property <color> raised-color;
     in property <color> subtle-border-color;
     in property <color> title-color;
-    out property <bool> contact-menu-open: contact-popup.is-open && root.contacts.length > 0;
+    out property <bool> contact-menu-open: root.open && to-row.has-focus && !root.suggestions-dismissed && root.contacts.length > 0;
     in-out property <int> highlighted-contact: 0;
+    in-out property <bool> suggestions-dismissed: false;
+    in property <int> accept-revision: 0;
+    out property <length> menu-y: self.y + to-row.height - 3px;
+    // Suggestion rows hold a name and an address that grow with the platform font.
+    out property <length> suggestion-pitch: 13px + max(18px, suggestion-name-probe.preferred-height)
+        + max(15px, suggestion-email-probe.preferred-height);
     callback search-contacts(string);
     callback contact-selected(int);
     private property <bool> show-cc: root.cc != "";
@@ -695,10 +701,10 @@ export component ComposerRecipients inherits Rectangle {
     // show, even in a row that was toggled off.
     changed cc => { if (root.cc != "") { root.show-cc = true; } }
     changed bcc => { if (root.bcc != "") { root.show-bcc = true; } }
-    private property <bool> suggestions-dismissed: false;
-    // Suggestion rows hold a name and an address that grow with the platform font.
-    private property <length> suggestion-pitch: 13px + max(18px, suggestion-name-probe.preferred-height)
-        + max(15px, suggestion-email-probe.preferred-height);
+    changed accept-revision => {
+        to-row.focus();
+        to-row.move-caret-to-end();
+    }
 
     function move-contact-highlight(delta: int) {
         if (root.contacts.length == 0) {
@@ -712,7 +718,6 @@ export component ComposerRecipients inherits Rectangle {
     function accept-contact(index: int) {
         root.contact-selected(index);
         root.suggestions-dismissed = true;
-        contact-popup.close();
         to-row.focus();
         to-row.move-caret-to-end();
     }
@@ -731,7 +736,7 @@ export component ComposerRecipients inherits Rectangle {
                 to-row.focus();
             }
         } else {
-            contact-popup.close();
+            root.suggestions-dismissed = true;
         }
     }
 
@@ -741,7 +746,7 @@ export component ComposerRecipients inherits Rectangle {
             recipient-rows := VerticalLayout {
                 to-row := RecipientRow {
                     label: @tr("To");
-                    placeholder-text: @tr("name@example.com · separate with commas");
+                    placeholder-text: @tr("name@example.com");
                     right-padding: parent.width - recipient-modes.x + 8px;
                     text <=> root.to;
                     background-color: root.background-color;
@@ -749,17 +754,13 @@ export component ComposerRecipients inherits Rectangle {
                     text-color: root.body-color;
                     placeholder-color: root.muted-color;
                     focus-color: root.accent-color;
+                    chip-bg: root.raised-color;
+                    chip-border: root.subtle-border-color;
                     suggestions-open: root.contact-menu-open;
                     edited(value) => {
                         root.suggestions-dismissed = false;
                         root.highlighted-contact = 0;
                         root.search-contacts(value);
-                        if (root.contacts.length > 0) {
-                            contact-popup.show();
-                            to-row.focus();
-                        } else {
-                            contact-popup.close();
-                        }
                     }
                     move-suggestion(delta) => { root.move-contact-highlight(delta); }
                     accept-suggestion => { root.choose-highlighted-contact(); }
@@ -775,6 +776,8 @@ export component ComposerRecipients inherits Rectangle {
                     text-color: root.body-color;
                     placeholder-color: root.muted-color;
                     focus-color: root.accent-color;
+                    chip-bg: root.raised-color;
+                    chip-border: root.subtle-border-color;
                 }
 
                 if root.show-bcc : RecipientRow {
@@ -786,6 +789,8 @@ export component ComposerRecipients inherits Rectangle {
                     text-color: root.body-color;
                     placeholder-color: root.muted-color;
                     focus-color: root.accent-color;
+                    chip-bg: root.raised-color;
+                    chip-border: root.subtle-border-color;
                 }
             }
 
@@ -820,31 +825,6 @@ export component ComposerRecipients inherits Rectangle {
 
             suggestion-name-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.secondary; font-weight: 600; }
             suggestion-email-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.caption; }
-
-            contact-popup := PopupWindow {
-                x: 44px;
-                y: to-row.height - 3px;
-                width: min(430px, root.width - 56px);
-                height: min(6, root.contacts.length) * root.suggestion-pitch + 8px;
-                close-policy: close-on-click-outside;
-                forward-focus: to-row;
-
-                ComposerContactMenu {
-                    width: parent.width;
-                    height: parent.height;
-                    row-pitch: root.suggestion-pitch;
-                    contacts: root.contacts;
-                    highlighted-contact: root.highlighted-contact;
-                    accent-background: root.accent-background;
-                    accent-color: root.accent-color;
-                    background-color: root.background-color;
-                    frame-border-color: root.subtle-border-color;
-                    hover-color: root.raised-color;
-                    muted-color: root.muted-color;
-                    title-color: root.title-color;
-                    selected(index) => { root.accept-contact(index); }
-                }
-            }
 
 }
 

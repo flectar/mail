@@ -1,0 +1,149 @@
+import { Apple } from "apple.slint";
+import { FocusRing } from "focus-ring.slint";
+import { Glass } from "glass.slint";
+
+// What an IconButton looks like in the Apple-style look
+// (docs/design-system.md, Looks): a glyph alone, as a Mac's toolbar and
+// accessory buttons are, on a fill that follows the pointer, and in white on
+// the fill of a main action. The focus ring around it is all that marks the
+// keyboard's focus. The buttons of a toolbar's group stand in one capsule of
+// glass, as a Mac's toolbar groups them, and a floating button is a round
+// one of that glass with its glyph in the color of the text.
+export component IconButtonFace inherits Rectangle {
+    // The content.
+    in property <image> icon;
+    in property <color> icon-color;
+    in property <length> icon-size;
+    // The button's name, where a view gives it one. This look shows the glyph
+    // alone.
+    in property <string> label;
+    // The fill the button asks for in the state it's in. Each use can give
+    // its own fills.
+    in property <color> fill;
+    // The variant.
+    in property <bool> ghost;
+    in property <bool> primary;
+    // The state.
+    in property <bool> active;
+    in property <bool> enabled;
+    in property <bool> hovered;
+    in property <bool> pressed;
+    in property <bool> focus-visible;
+    // A floating button lifts off the page with a shadow under its face.
+    in property <length> shadow-blur;
+    in property <length> shadow-offset-y;
+    in property <color> shadow-color;
+    // Where the button stands in a toolbar's group. A group is one capsule,
+    // and each of its buttons draws the piece of it that it stands on. A
+    // button alone in its group stands on a circle.
+    in property <bool> grouped;
+    in property <bool> joined-before;
+    in property <bool> joined-after;
+    in property <length> group-spacing;
+    // The glyph alone is as wide as the button is tall.
+    out property <length> natural-width: root.height;
+
+    // How far the capsule stands out around its buttons, and how far its
+    // shadow reaches around it.
+    private property <length> grow: 2px;
+    private property <length> reach: 20px;
+    // A button that asks for a shadow floats over the content. Glass has
+    // its own.
+    private property <bool> floating: root.shadow-blur > 0px;
+
+    background: root.grouped || root.floating ? transparent : root.fill;
+    drop-shadow-blur: root.floating ? 0px : root.shadow-blur;
+    drop-shadow-offset-y: root.floating ? 0px : root.shadow-offset-y;
+    drop-shadow-color: root.floating ? transparent : root.shadow-color;
+    // A capsule stays whole around a button that is off: its glyph fades.
+    opacity: root.enabled || root.grouped ? 1 : 0.35;
+    animate background { duration: 100ms; easing: ease-out; }
+
+    // The button's piece of the capsule, with the room its shadow takes:
+    // from past the capsule's end, or from the middle of the space to the
+    // button before it, to the same on the other side. It's cut where it
+    // meets its neighbour's.
+    if root.grouped : Rectangle {
+        x: root.joined-before ? -root.group-spacing / 2 : -root.grow - root.reach;
+        y: -root.grow - root.reach;
+        width: root.width - self.x + (root.joined-after ? root.group-spacing / 2 : root.grow + root.reach);
+        height: root.height + 2 * (root.grow + root.reach);
+        clip: true;
+
+        // The capsule runs on under a cut, so its edge, its rim and its
+        // shadow go straight through to the neighbour's. The shadow is a
+        // little shorter than a panel's: a toolbar has 12 px under its
+        // buttons, and what stands under the toolbar is drawn over the rest.
+        Glass {
+            shadow-blur: 12px;
+            shadow-y: 2px;
+            x: root.joined-before ? -2 * parent.height : root.reach;
+            y: root.reach;
+            width: parent.width - self.x + (root.joined-after ? 2 * parent.height : -root.reach);
+            height: parent.height - 2 * root.reach;
+        }
+
+        // The line between two buttons of a group.
+        if root.joined-before : Rectangle {
+            x: 0px;
+            y: root.reach + (parent.height - 2 * root.reach) / 4;
+            width: 1px;
+            height: (parent.height - 2 * root.reach) / 2;
+            background: Apple.separator-wash;
+        }
+
+        // What follows the pointer inside the capsule: a wash on the
+        // button's piece, stronger while it's pressed or on.
+        Rectangle {
+            x: (root.joined-before ? 0px : root.reach) + 2px;
+            y: root.reach + 2px;
+            width: parent.width - self.x - (root.joined-after ? 0px : root.reach) - 2px;
+            height: parent.height - 2 * root.reach - 4px;
+            border-radius: self.height / 2;
+            background: !root.enabled ? transparent
+                : root.pressed || root.active ? Apple.fill
+                : root.hovered ? Apple.tertiary-fill : transparent;
+            animate background { duration: 100ms; easing: ease-out; }
+        }
+    }
+
+    // A floating button's glass, and what follows the pointer on it.
+    if root.floating : Glass {
+        shadow-blur: 16px;
+        shadow-y: 4px;
+
+        Rectangle {
+            x: 2px;
+            y: 2px;
+            width: parent.width - 4px;
+            height: parent.height - 4px;
+            border-radius: self.height / 2;
+            background: !root.enabled ? transparent
+                : root.pressed ? Apple.fill
+                : root.hovered ? Apple.tertiary-fill : transparent;
+            animate background { duration: 100ms; easing: ease-out; }
+        }
+    }
+
+    Image {
+        x: (parent.width - root.icon-size) / 2;
+        y: (parent.height - root.icon-size) / 2;
+        width: root.icon-size;
+        height: root.icon-size;
+        source: root.icon;
+        colorize: root.floating ? Apple.label
+            : root.primary ? Apple.on-accent
+            : root.grouped && !root.enabled ? root.icon-color.with-alpha(0.35)
+            : root.icon-color;
+        image-fit: contain;
+        accessible-role: none;
+    }
+
+    // The focus ring, in the button's own shape: a rail's is round, and so
+    // is a button's in a capsule.
+    if root.focus-visible : FocusRing {
+        radius: root.grouped ? root.height / 2 : root.border-radius;
+        around-width: root.width;
+        around-height: root.height;
+    }
+}

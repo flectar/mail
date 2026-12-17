@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 slint::slint! {
     #[edition = "1.19"]
+    #[library_path(look) = "ui/looks/flectar"]
     import { Palette } from "std-widgets.slint";
     import { ToolbarIconButton } from "../ui/components/controls.slint";
     import { ProviderButton } from "../ui/components/provider-button.slint";

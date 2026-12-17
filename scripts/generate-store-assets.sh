@@ -60,7 +60,7 @@ else
   feature_graphic=false
 fi
 
-slint-viewer --edition 1.19 --check "$ui"
+slint-viewer --edition 1.19 --project-root "$repo_dir" --check "$ui"
 
 # The sender pictures, named after the domains the screenshot data looks up.
 senders="$temporary_dir/senders"
@@ -142,6 +142,7 @@ shot() {
   echo "Rendering $name"
   SLINT_SCALE_FACTOR=2 slint-viewer \
     --edition 1.19 \
+    --project-root "$repo_dir" \
     --style "$style" \
     --size 400x820 \
     --load-data "$directory/data.json" \
