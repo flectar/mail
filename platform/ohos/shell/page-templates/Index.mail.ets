@@ -108,9 +108,6 @@ struct Index {
   // The keyboard type Slint asked for last, which a reattach uses even when
   // the attach for it failed.
   private imeRequestedPassword: boolean = false;
-  // The source of the focus event, so a reattach asks for the same behaviour.
-  private imeRequestedReason: inputMethod.RequestKeyboardReason =
-    inputMethod.RequestKeyboardReason.NONE;
   // One reattach after the service dropped the client, until a field is
   // focused, the window is activated or a cursor update goes through again.
   private imeReattachTried: boolean = false;
@@ -1116,7 +1113,6 @@ struct Index {
   private showIme(password: boolean, reason: inputMethod.RequestKeyboardReason): void {
     this.imeFocused = true;
     this.imeRequestedPassword = password;
-    this.imeRequestedReason = reason;
     this.imeReattachTried = false;
     try {
       if (this.imeAttachPending) {
