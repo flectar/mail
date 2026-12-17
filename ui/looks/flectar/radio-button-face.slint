@@ -1,0 +1,55 @@
+import { AppTheme } from "../../design-system.slint";
+import { TypeScale } from "../../typography.slint";
+
+// What a RadioButton looks like in the default look (docs/design-system.md,
+// Looks): a ring, with a dot in it for the chosen option, and its label.
+export component RadioButtonFace {
+    // The content.
+    in property <string> text;
+    // The state.
+    in property <bool> checked;
+    in property <bool> hovered;
+    in property <bool> pressed;
+
+    // Filling the control by percentage is what makes Slint build the face
+    // into its control. Without it this face, whose root draws nothing, would
+    // be a separate part with a few more properties for each radio button.
+    width: 100%;
+    height: 100%;
+
+    // The width that shows the ring and the whole label.
+    out property <length> content-width: label.preferred-width + 28px;
+    // The height of a radio button's row in this look.
+    out property <length> natural-height: 28px;
+
+    Rectangle {
+        x: 1px;
+        y: (parent.height - 16px) / 2;
+        width: 16px;
+        height: 16px;
+        border-radius: self.width / 2;
+        border-width: 1px;
+        border-color: root.checked ? AppTheme.accent : AppTheme.secondary;
+        background: transparent;
+
+        Rectangle {
+            visible: root.checked;
+            x: 4px;
+            y: 4px;
+            width: 8px;
+            height: 8px;
+            border-radius: self.width / 2;
+            background: AppTheme.accent;
+        }
+    }
+
+    label := Text {
+        x: 24px;
+        width: parent.width - 24px;
+        height: parent.height;
+        text: root.text;
+        color: AppTheme.body;
+        font-size: TypeScale.body;
+        vertical-alignment: center;
+    }
+}

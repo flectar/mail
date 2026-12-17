@@ -96,8 +96,12 @@ cargo fmt --all -- --check
 python3 scripts/check-platform-gates.py
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
-slint-viewer --edition 1.19 --check ui/app.slint
+slint-viewer --check .
 ```
+
+CI runs the tests with [cargo-nextest](https://nexte.st/), which gives each
+test a process of its own. To run them the same way, use
+`cargo nextest run --workspace --all-targets --locked`.
 
 UI changes must be rendered and inspected in light and dark themes. Responsive
 changes must also be checked at the documented phone and tablet preview sizes.

@@ -29,11 +29,25 @@ impl Scheme {
 }
 
 /// One challenge of a WWW-Authenticate header: its scheme, and the token
-/// that follows, as an NTLM challenge has.
+/// that follows, as an NTLM challenge has, or its auth-params, as a Bearer
+/// challenge has.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Challenge {
     pub(super) scheme: String,
     pub(super) token: Option<String>,
+    /// Its auth-params, with their names in lower case and their values
+    /// unquoted.
+    pub(super) params: Vec<(String, String)>,
+}
+
+impl Challenge {
+    /// The value of its auth-param `name`, whose case doesn't matter.
+    pub(super) fn param(&self, name: &str) -> Option<&str> {
+        self.params
+            .iter()
+            .find(|(param, _)| param.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
 }
 
 /// The challenges of every WWW-Authenticate header of a response. Servers
@@ -76,6 +90,13 @@ pub(super) fn names(offered: &[Challenge]) -> String {
     names.join(", ")
 }
 
+/// The challenge of the scheme `name`, as `Bearer`, if one was offered.
+pub(super) fn offered<'a>(offered: &'a [Challenge], name: &str) -> Option<&'a Challenge> {
+    offered
+        .iter()
+        .find(|challenge| challenge.scheme.eq_ignore_ascii_case(name))
+}
+
 /// The token of the challenge for `scheme`, as in `NTLM TlRMTVNT...`.
 pub(super) fn token(offered: &[Challenge], scheme: Scheme) -> Option<&str> {
     offered
@@ -89,10 +110,16 @@ pub(super) fn token(offered: &[Challenge], scheme: Scheme) -> Option<&str> {
 /// separate auth-params, so an element that is an auth-param belongs to the
 /// challenge before it.
 fn parse(value: &str) -> Vec<Challenge> {
-    let mut challenges = Vec::new();
+    let mut challenges: Vec<Challenge> = Vec::new();
     for element in split_outside_quotes(value) {
         let element = element.trim_matches([' ', '\t']);
-        if element.is_empty() || is_auth_param(element) {
+        if element.is_empty() {
+            continue;
+        }
+        if let Some(param) = auth_param(element) {
+            if let Some(challenge) = challenges.last_mut() {
+                challenge.params.push(param);
+            }
             continue;
         }
         let (scheme, rest) = element
@@ -103,11 +130,16 @@ fn parse(value: &str) -> Vec<Challenge> {
         if !is_token(scheme) {
             continue;
         }
-        let token = is_token68(rest).then(|| rest.to_owned());
-        challenges.push(Challenge {
+        let mut challenge = Challenge {
             scheme: scheme.to_owned(),
-            token,
-        });
+            token: None,
+            params: Vec::new(),
+        };
+        match auth_param(rest) {
+            Some(param) => challenge.params.push(param),
+            None => challenge.token = is_token68(rest).then(|| rest.to_owned()),
+        }
+        challenges.push(challenge);
     }
     challenges
 }
@@ -134,15 +166,38 @@ fn split_outside_quotes(value: &str) -> Vec<&str> {
     parts
 }
 
-/// Whether `text` is `name=value`, with the value a token or a quoted
-/// string. A token68 ending in `=` padding isn't one.
-fn is_auth_param(text: &str) -> bool {
-    let Some((name, value)) = text.split_once('=') else {
-        return false;
-    };
+/// `text` as an auth-param, `name=value` with the value a token or a
+/// quoted string: the name in lower case and the value unquoted. A token68
+/// ending in `=` padding isn't one.
+fn auth_param(text: &str) -> Option<(String, String)> {
+    let (name, value) = text.split_once('=')?;
+    let name = name.trim_end_matches([' ', '\t']);
     let value = value.trim_start_matches([' ', '\t']);
-    is_token(name.trim_end_matches([' ', '\t']))
-        && (is_token(value) || (value.len() >= 2 && value.starts_with('"') && value.ends_with('"')))
+    if !is_token(name) {
+        return None;
+    }
+    let value = if is_token(value) {
+        value.to_owned()
+    } else {
+        unquote(value)?
+    };
+    Some((name.to_ascii_lowercase(), value))
+}
+
+/// The text of the RFC 9110 quoted-string `text`, with its quoted pairs
+/// undone.
+fn unquote(text: &str) -> Option<String> {
+    let inner = text.strip_prefix('"')?.strip_suffix('"')?;
+    let mut value = String::with_capacity(inner.len());
+    let mut characters = inner.chars();
+    while let Some(character) = characters.next() {
+        match character {
+            '\\' => value.push(characters.next()?),
+            '"' => return None,
+            character => value.push(character),
+        }
+    }
+    Some(value)
 }
 
 /// An RFC 9110 token.
@@ -154,7 +209,7 @@ fn is_token(text: &str) -> bool {
 }
 
 /// An RFC 9110 token68, such as base64 with its padding.
-fn is_token68(text: &str) -> bool {
+pub(super) fn is_token68(text: &str) -> bool {
     let body = text.trim_end_matches('=');
     !body.is_empty()
         && body
@@ -170,6 +225,17 @@ mod tests {
         Challenge {
             scheme: scheme.into(),
             token: token.map(Into::into),
+            params: Vec::new(),
+        }
+    }
+
+    fn with_params(scheme: &str, params: &[(&str, &str)]) -> Challenge {
+        Challenge {
+            params: params
+                .iter()
+                .map(|(name, value)| ((*name).into(), (*value).into()))
+                .collect(),
+            ..challenge(scheme, None)
         }
     }
 
@@ -186,7 +252,13 @@ mod tests {
         let expected = vec![
             challenge("Negotiate", None),
             challenge("NTLM", None),
-            challenge("Basic", None),
+            with_params(
+                "Basic",
+                &[
+                    ("realm", r#"mail.example.com, "main" site"#),
+                    ("charset", "UTF-8"),
+                ],
+            ),
         ];
         assert_eq!(challenges(&headers), expected);
 
@@ -204,8 +276,48 @@ mod tests {
             parse(
                 r#"Basic realm="simple", Newauth realm="apps", type=1, title="Login to \"apps\"""#
             ),
-            [challenge("Basic", None), challenge("Newauth", None)]
+            [
+                with_params("Basic", &[("realm", "simple")]),
+                with_params(
+                    "Newauth",
+                    &[
+                        ("realm", "apps"),
+                        ("type", "1"),
+                        ("title", r#"Login to "apps""#)
+                    ]
+                ),
+            ]
         );
+    }
+
+    #[test]
+    fn reads_the_bearer_challenge_exchange_sends() {
+        // As Microsoft documents it for Exchange with hybrid modern
+        // authentication, and Exchange with AD FS names its sign-in page
+        // the same way.
+        let mut headers = HeaderMap::new();
+        for value in [
+            "Negotiate",
+            "NTLM",
+            r#"Bearer client_id="00000002-0000-0ff1-ce00-000000000000", trusted_issuers="00000001-0000-0000-c000-000000000000@5de110f8-2e0f-4d45-891d-bcf2218e253d,00000004-0000-0ff1-ce00-000000000000@contoso.com", token_types="app_asserted_user_v1 service_asserted_app_v1", authorization_uri="https://adfs.contoso.com/adfs/oauth2/authorize""#,
+        ] {
+            headers.append(WWW_AUTHENTICATE, value.parse().unwrap());
+        }
+        let offered = challenges(&headers);
+        let bearer = super::offered(&offered, "bearer").unwrap();
+        assert_eq!(
+            bearer.param("Authorization_URI"),
+            Some("https://adfs.contoso.com/adfs/oauth2/authorize")
+        );
+        assert_eq!(
+            bearer.param("token_types"),
+            Some("app_asserted_user_v1 service_asserted_app_v1")
+        );
+        assert_eq!(bearer.params.len(), 4);
+        assert_eq!(choose(&offered), Some(Scheme::Ntlm));
+        // A broken quoted string is no auth-param.
+        assert_eq!(parse(r#"Bearer realm="x\"#), [challenge("Bearer", None)]);
+        assert_eq!(super::offered(&offered, "Kerberos"), None);
     }
 
     #[test]
@@ -221,12 +333,18 @@ mod tests {
             parse("Negotiate oYG3MIG0oAMKAQGh=, Basic realm=x"),
             [
                 challenge("Negotiate", Some("oYG3MIG0oAMKAQGh=")),
-                challenge("Basic", None),
+                with_params("Basic", &[("realm", "x")]),
             ]
         );
         // An auth-param is no token.
-        assert_eq!(parse("Bearer realm=x"), [challenge("Bearer", None)]);
-        assert_eq!(parse("Bearer realm = \"x\""), [challenge("Bearer", None)]);
+        assert_eq!(
+            parse("Bearer realm=x"),
+            [with_params("Bearer", &[("realm", "x")])]
+        );
+        assert_eq!(
+            parse("Bearer realm = \"x\""),
+            [with_params("Bearer", &[("realm", "x")])]
+        );
     }
 
     #[test]

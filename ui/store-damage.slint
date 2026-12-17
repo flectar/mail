@@ -1,0 +1,30 @@
+// Tells that SQLite called one of the app's databases damaged (#869), and
+// repairs it when the user asks (#948, src/store_damage.rs).
+export global StoreDamage {
+    // The dialog is due. The window shows it once the launch is over and no
+    // other dialog is open.
+    in-out property <bool> open;
+    // The database it tells of: "mail", "calendar" or "files".
+    in property <string> store;
+    // What Copy diagnostics copies.
+    in property <string> diagnostics;
+    // Counts Android's back and a mouse's back button while the dialog
+    // shows. The dialog takes each as it takes Escape.
+    in-out property <int> back-presses;
+    // The dialog closed.
+    callback closed();
+    // Where a repair of the database stands: "" before one, "repairing"
+    // while it runs, and then how it ended: "repaired", "unreadable",
+    // "in-use", "no-room" or "failed".
+    in property <string> repair;
+    // How far the repair has got, from 0 to 1.
+    in property <float> repair-progress;
+    // How many days the damaged file stays beside a repaired database.
+    in property <int> kept-days: 14;
+    // The repair could not read the text that search had taken from
+    // attachment files, and the app takes it again from the files on this
+    // device.
+    in property <bool> attachment-text-again;
+    // Repair was chosen.
+    callback repair-chosen();
+}

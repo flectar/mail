@@ -101,6 +101,10 @@ renderer-software = [
     "i-slint-renderer-software/std",
     "dep:bytemuck",
 ]
+renderer-software-transparency = [
+    "renderer-software",
+    "windows/Win32_Graphics_DirectComposition",
+]
 renderer-vello = [
     "dep:i-slint-renderer-anyrender",
     "i-slint-renderer-anyrender/vello",

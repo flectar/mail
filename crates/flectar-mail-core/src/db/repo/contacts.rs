@@ -309,6 +309,7 @@ pub fn suggest(
         SELECT e.id,e.name,v.value AS email,e.folded,1 AS saved
         FROM contact_entries e JOIN contact_values v ON v.contact_id=e.id AND v.kind='EMAIL'
         WHERE NOT EXISTS(SELECT 1 FROM carddav_objects o WHERE o.entry_id=e.id AND o.deleted=1)
+        AND NOT EXISTS(SELECT 1 FROM jmap_cards j WHERE j.entry_id=e.id AND j.deleted=1)
         UNION ALL
         SELECT -id,name,email,COALESCE(folded,email),0 FROM contacts
         WHERE ?{include_index}=1

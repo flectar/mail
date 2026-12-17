@@ -370,6 +370,9 @@ fn materialize(conn: &Connection, send: &SyncedSend, mime: &[u8]) -> Result<Opti
         has_attachments,
         Some(&parsed.snippet),
     )?;
+    if let Some(written) = &parsed.written {
+        repo::messages::store_written_body(conn, imported.message_id, written)?;
+    }
     repo::threads::recompute(conn, imported.thread_id)?;
     repo::search::index_message(conn, imported.message_id)?;
     synced_sends::set_shadow(conn, &send.sync_id, Some(imported.message_id))?;

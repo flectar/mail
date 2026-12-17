@@ -6,6 +6,7 @@ import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { FormField } from "settings-components.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
+import { Icons } from "../look.slint";
 
 // Standard server ports. A port follows the chosen protocol or security only
 // while it still holds a standard port, so a custom port is never overwritten.
@@ -224,8 +225,8 @@ export component MailAdvancedFields inherits VerticalBox {
             width: 14px;
             height: 14px;
             source: root.expanded
-                ? @image-url("../icons/lucide/outline/chevron-down.svg")
-                : @image-url("../icons/lucide/outline/chevron-right.svg");
+                ? Icons.chevron-down
+                : Icons.chevron-right;
             colorize: AppTheme.secondary;
             image-fit: contain;
             accessible-role: none;

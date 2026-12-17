@@ -1,0 +1,90 @@
+import { HorizontalBox } from "std-widgets.slint";
+import { AppTheme, LayoutMetrics } from "../../design-system.slint";
+import { TypeScale } from "../../typography.slint";
+import { Apple } from "apple.slint";
+import { FocusRing } from "focus-ring.slint";
+
+// What a Button looks like in the Apple-style look (docs/design-system.md,
+// Looks): AppKit's push button. A flat gray face without an outline, the
+// accent with white text for the main action and systemRed for one that
+// destroys. A toggle that's on keeps the darker face of a pressed button. A
+// disabled button fades, whatever fills it.
+export component ButtonFace inherits Rectangle {
+    // The content.
+    in property <string> text;
+    in property <image> icon;
+    in property <bool> has-icon;
+    in property <bool> colorize-icon;
+    in property <length> icon-size;
+    in property <TextOverflow> label-overflow;
+    in property <bool> wrap-label;
+    // The variant.
+    in property <bool> primary;
+    in property <bool> destructive;
+    // The state.
+    in property <bool> selected;
+    in property <bool> enabled;
+    in property <bool> hovered;
+    in property <bool> pressed;
+    in property <bool> focus-visible;
+    // The width that shows the whole label, and the height the label needs at
+    // the face's width.
+    public pure function content-width() -> length { label-row.preferred-width }
+    public pure function label-height() -> length { label-row.preferred-height }
+
+    private property <bool> filled: root.primary || root.destructive;
+    private property <color> fill-color: root.destructive
+        ? (root.pressed ? AppTheme.destructive-pressed : root.hovered ? AppTheme.destructive-hover : AppTheme.destructive)
+        : root.primary ? (root.pressed ? AppTheme.primary-pressed : root.hovered ? AppTheme.primary-hover : AppTheme.primary)
+        : root.pressed || root.selected ? Apple.control-pressed
+        : root.hovered ? Apple.control-hover : Apple.control;
+    private property <color> foreground: root.filled ? Apple.on-accent : AppTheme.heading;
+
+    opacity: root.enabled ? 1 : 0.4;
+
+    // The face. Its corners grow with the button, so the root, which has the
+    // corners every control is given, draws nothing.
+    Rectangle {
+        border-radius: Apple.grown(root.border-radius, root.height);
+        background: root.fill-color;
+        animate background { duration: 100ms; easing: ease-out; }
+    }
+
+    // The focus ring goes around the face's grown corners, which only the
+    // face knows.
+    if root.focus-visible : FocusRing {
+        radius: Apple.grown(root.border-radius, root.height);
+        around-width: root.width;
+        around-height: root.height;
+    }
+
+    label-row := HorizontalBox {
+        padding-left: LayoutMetrics.button-padding;
+        padding-right: LayoutMetrics.button-padding;
+        padding-top: 0px;
+        padding-bottom: 0px;
+        spacing: 5px;
+        alignment: center;
+        cross-axis-alignment: center;
+
+        if root.has-icon : Image {
+            width: root.icon-size;
+            height: root.icon-size;
+            source: root.icon;
+            colorize: root.colorize-icon ? root.foreground : transparent;
+            image-fit: contain;
+            accessible-role: none;
+        }
+
+        Text {
+            text: root.text;
+            color: root.foreground;
+            font-size: TypeScale.body;
+            font-weight: root.filled ? 500 : 400;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: root.label-overflow;
+            wrap: root.wrap-label ? word-wrap : no-wrap;
+        }
+    }
+}

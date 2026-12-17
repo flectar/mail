@@ -1,0 +1,56 @@
+import { ThemeUtilities } from "../../design-system.slint";
+
+// What an IconButton looks like in the Windows look (docs/design-system.md,
+// Looks): a fill that follows the pointer, with the icon centered on it. The
+// focus rectangle around it is all that marks the keyboard's focus.
+export component IconButtonFace inherits Rectangle {
+    // The content.
+    in property <image> icon;
+    in property <color> icon-color;
+    in property <length> icon-size;
+    // The button's name, which this look doesn't show.
+    in property <string> label;
+    // The fill the button asks for in the state it's in. Each use can give
+    // its own fills.
+    in property <color> fill;
+    // The variant.
+    in property <bool> ghost;
+    in property <bool> primary;
+    // The state.
+    in property <bool> active;
+    in property <bool> enabled;
+    in property <bool> hovered;
+    in property <bool> pressed;
+    in property <bool> focus-visible;
+    // A floating button lifts off the page with a shadow under its face.
+    in property <length> shadow-blur;
+    in property <length> shadow-offset-y;
+    in property <color> shadow-color;
+    // Where the button stands in a toolbar's group, which this look doesn't
+    // show: it draws each button alone.
+    in property <bool> grouped;
+    in property <bool> joined-before;
+    in property <bool> joined-after;
+    in property <length> group-spacing;
+    // How wide the button is with its name: as wide as it's tall here, where
+    // the name isn't shown.
+    out property <length> natural-width: root.height;
+
+    background: root.fill;
+    drop-shadow-blur: root.shadow-blur;
+    drop-shadow-offset-y: root.shadow-offset-y;
+    drop-shadow-color: root.shadow-color;
+    opacity: root.enabled ? 1 : 0.42;
+    animate background { duration: 83ms; }
+
+    Image {
+        x: (parent.width - root.icon-size) / 2;
+        y: (parent.height - root.icon-size) / 2;
+        width: root.icon-size;
+        height: root.icon-size;
+        source: root.icon;
+        colorize: root.primary ? ThemeUtilities.contrasting-foreground(root.fill) : root.icon-color;
+        image-fit: contain;
+        accessible-role: none;
+    }
+}

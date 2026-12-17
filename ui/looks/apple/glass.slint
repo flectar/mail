@@ -1,0 +1,48 @@
+import { Apple } from "apple.slint";
+
+// One shape of the Apple-style look's glass (docs/design-system.md, Looks):
+// the material, the hairline around it, the rim inside that and the shadow
+// under it. A toolbar's capsules, its round buttons and a sidebar's panel
+// are made of it. Content never is.
+export component Glass inherits Rectangle {
+    in property <length> radius: self.height / 2;
+    in property <brush> material: Apple.glass;
+    in property <color> shadow: Apple.glass-shadow;
+    in property <length> shadow-blur: 14px;
+    in property <length> shadow-y: 3px;
+    // The hairline around the material. What draws its own over its
+    // content has none here.
+    in property <length> edge-width: 1px;
+
+    // The shadow falls from the material itself: a shape without a fill
+    // casts none.
+    Rectangle {
+        border-radius: root.radius;
+        background: root.material;
+        border-width: root.edge-width;
+        border-color: Apple.glass-edge;
+        drop-shadow-blur: root.shadow-blur;
+        drop-shadow-offset-y: root.shadow-y;
+        drop-shadow-color: root.shadow;
+    }
+
+    // The rim is a line of its own gradient, which a border can't be: the
+    // gradient's shape under the material's.
+    Rectangle {
+        x: 1px;
+        y: 1px;
+        width: parent.width - 2px;
+        height: parent.height - 2px;
+        border-radius: max(0px, root.radius - 1px);
+        background: Apple.glass-rim;
+    }
+
+    Rectangle {
+        x: 2px;
+        y: 2px;
+        width: parent.width - 4px;
+        height: parent.height - 4px;
+        border-radius: max(0px, root.radius - 2px);
+        background: root.material;
+    }
+}
