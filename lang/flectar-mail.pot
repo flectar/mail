@@ -902,6 +902,10 @@ msgid "(untitled event)"
 msgstr ""
 
 #: ui/app.slint
+msgid "Recovered mail"
+msgstr ""
+
+#: ui/app.slint
 msgctxt "title of a collapsible section in a message"
 msgid "Details"
 msgstr ""
@@ -4198,6 +4202,10 @@ msgid "Mailbox startup failed"
 msgstr ""
 
 #: ui/app.slint
+msgid "Starting over"
+msgstr ""
+
+#: ui/app.slint
 #: ui/dialogs/store-damage-dialog.slint
 msgid "Repairing the mail database"
 msgstr ""
@@ -4208,15 +4216,41 @@ msgstr ""
 
 #: ui/app.slint
 msgid ""
+"Flectar Mail is making a new mail database from what it can read of the "
+"damaged one. Keep the app open until it is done."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
 "Flectar Mail is rebuilding the mail database from everything it holds. Keep "
 "the app open until it is done."
 msgstr ""
 
 #: ui/app.slint
 msgid ""
+"Something else on this device has the mail database open, so Flectar Mail "
+"did not start over. Close other apps that use Flectar Mail's data, then "
+"start over again."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"Starting over writes a new mail database before it replaces the damaged one, "
+"and this device has no room for it. Free up space on this device, then start "
+"over again."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"Something stopped Flectar Mail from starting over. The mail database is as "
+"it was. Copy the diagnostics for support."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
 "Part of the mail database cannot be read, and a repair would lose what is in "
 "it. Flectar Mail left the database as it is. Mail on your mail servers is "
-"not affected. Copy the diagnostics for support."
+"not affected. Starting over makes a new database from what can still be read."
 msgstr ""
 
 #: ui/app.slint
@@ -4250,6 +4284,11 @@ msgstr ""
 #: ui/app.slint
 #: ui/dialogs/store-damage-dialog.slint
 msgid "Repair"
+msgstr ""
+
+#: ui/app.slint
+#: ui/dialogs/store-damage-dialog.slint
+msgid "Start over"
 msgstr ""
 
 #: ui/app.slint
@@ -4572,6 +4611,7 @@ msgstr ""
 #: ui/dialogs/oauth-setup-dialog.slint
 #: ui/dialogs/saved-search-dialog.slint
 #: ui/dialogs/settings-dialog.slint
+#: ui/dialogs/store-damage-dialog.slint
 #: ui/dialogs/unsubscribe-dialog.slint
 #: ui/link-services.slint
 #: ui/network.slint
@@ -12921,7 +12961,129 @@ msgid ""
 msgstr ""
 
 #: ui/dialogs/store-damage-dialog.slint
+msgid "The damaged file stays on this device for one day."
+msgid_plural "The damaged file stays on this device for {n} days."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "Start over with a new mail database?"
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Flectar Mail keeps what it can still read of the damaged database: accounts, "
+"settings, contacts, rules and mail that is only on this device. It downloads "
+"the mail on your mail servers again."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Snoozes, reminders, drafts that are not on a server and changes that did not "
+"reach a server yet are lost, and this device no longer sends the messages "
+"that were scheduled or waiting to be sent. Flectar Mail Sync turns off on "
+"this device."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "Flectar Mail quits now and starts over when you open it again."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "Flectar Mail starts over when you close it and open it again."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "Quit and start over"
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Accounts that could not be read have to be added again, and their calendars "
+"and storage connected again."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "{n} message that is only on this device was kept."
+msgid_plural "{n} messages that are only on this device were kept."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "{n} of them is in the folder {}."
+msgid_plural "{n} of them are in the folder {}."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"{n} message was a draft or was waiting to be sent. It is in the folder {} "
+"and this device will not send it."
+msgid_plural ""
+"{n} messages were drafts or were waiting to be sent. They are in the folder "
+"{} and this device will not send them."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"This device will not send {n} message that was scheduled or waiting to be "
+"sent. It may still be in your drafts."
+msgid_plural ""
+"This device will not send {n} messages that were scheduled or waiting to be "
+"sent. They may still be in your drafts."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Another device with Flectar Mail Sync may still send the messages you "
+"scheduled."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"{n} message that was only on this device could not be read. Its file is "
+"still on this device."
+msgid_plural ""
+"{n} messages that were only on this device could not be read. Their files "
+"are still on this device."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"The settings could not be read, so they are the ones Flectar Mail starts "
+"with."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "{n} rule is turned off because a folder or a label it uses is gone."
+msgid_plural ""
+"{n} rules are turned off because a folder or a label they use is gone."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "Flectar Mail Sync is off on this device. You can turn it on in Settings."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"AI agents no longer have access, because an account or a folder you had "
+"hidden from them is gone. You can allow them again in Settings."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
 msgid "The database is in use"
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "Not enough free space to start over"
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "Flectar Mail could not start over"
 msgstr ""
 
 #: ui/dialogs/store-damage-dialog.slint
@@ -12954,6 +13116,24 @@ msgstr ""
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid "The mail database is damaged"
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Something else on this device has the mail database open, so Flectar Mail "
+"did not start over."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Starting over writes a new mail database before it replaces the damaged one, "
+"and this device has no room for it."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Something stopped Flectar Mail from starting over. The mail database is as "
+"it was."
 msgstr ""
 
 #: ui/dialogs/store-damage-dialog.slint
@@ -12997,6 +13177,25 @@ msgid ""
 msgstr ""
 
 #: ui/dialogs/store-damage-dialog.slint
+msgid "Close other apps that use Flectar Mail's data, then start over again."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "Free up space on this device, then start over again."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Mail on your mail servers is not affected. Copy the diagnostics for support."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Mail on your mail servers is not affected. Starting over makes a new "
+"database from what can still be read."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
 msgid "Close other apps that use Flectar Mail's data, then repair again."
 msgstr ""
 
@@ -13033,8 +13232,27 @@ msgid ""
 msgstr ""
 
 #: ui/dialogs/store-damage-dialog.slint
+msgid "Flectar Mail started over"
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "Flectar Mail starts over when it opens next"
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
 msgid ""
-"Mail on your mail servers is not affected. Copy the diagnostics for support."
+"Close Flectar Mail and open it again. It makes the new mail database before "
+"it shows your mail."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"The mail database is new. Flectar Mail is downloading the mail on your mail "
+"servers again."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "The mail database is new."
 msgstr ""
 
 #: ui/dialogs/store-damage-dialog.slint
@@ -13070,12 +13288,6 @@ msgstr ""
 #: ui/dialogs/store-damage-dialog.slint
 msgid "Nothing was lost."
 msgstr ""
-
-#: ui/dialogs/store-damage-dialog.slint
-msgid "The damaged file stays on this device for one day."
-msgid_plural "The damaged file stays on this device for {n} days."
-msgstr[0] ""
-msgstr[1] ""
 
 #: ui/dialogs/unsubscribe-dialog.slint
 msgid "Could not unsubscribe"
