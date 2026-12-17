@@ -472,7 +472,10 @@ Since an image keeps what it drew, the app has every symbol drawn as under the
 light appearance, whichever is current, and those few show their light drawing
 in the dark theme too. The look's own drawings are its icons on other systems.
 `scripts/check-looks.py` checks the table against the roles and the releases,
-and its `--fix` writes `src/look/apple/roles.rs` from it.
+and its `--fix` writes `src/look/apple/roles.rs` from it. Whether a name is a
+symbol only an Apple system can say, and an icon whose name the system doesn't
+know shows nothing, so CI's macOS job asks the system for every name in the
+table with `scripts/check-system-symbols.swift`.
 
 `scripts/check-looks.py` fails the build when a file names an icon's file or
 imports from a look instead of from the six files that hand it on, when a
