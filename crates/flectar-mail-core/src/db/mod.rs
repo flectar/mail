@@ -9,6 +9,7 @@ pub mod migrations;
 pub mod repair;
 pub mod repo;
 pub mod snapshot;
+pub mod start_over;
 
 use crate::{
     error::{CoreError, Result},
