@@ -43,13 +43,66 @@ pub(crate) fn remember(db: &Database) {
     }
 }
 
+#[cfg(any(test, linux_desktop))]
+const FLATPAK_FONT_DIRS: [&str; 4] = [
+    "/app/share/fonts",
+    "/run/host/fonts",
+    "/run/host/local-fonts",
+    "/run/host/user-fonts",
+];
+
+/// Loads system fonts into `db`. Inside a Linux Flatpak sandbox, `fontdb`'s
+/// pure-Rust fontconfig parser misses the host font directories exposed via
+/// `/etc/fonts/conf.d/50-flatpak.conf`, so any Flatpak font directories not
+/// already represented in `db` are scanned explicitly.
+pub(crate) fn load_system_fonts(db: &mut Database) {
+    db.load_system_fonts();
+    #[cfg(linux_desktop)]
+    {
+        let flatpak_id = std::env::var("FLATPAK_ID").ok();
+        load_flatpak_fonts(db, flatpak_id.as_deref(), &FLATPAK_FONT_DIRS);
+    }
+}
+
+#[cfg(any(test, linux_desktop))]
+fn load_flatpak_fonts(db: &mut Database, flatpak_id: Option<&str>, dirs: &[&str]) {
+    for dir in missing_flatpak_font_dirs(db, flatpak_id, dirs) {
+        db.load_fonts_dir(dir);
+    }
+}
+
+#[cfg(any(test, linux_desktop))]
+fn missing_flatpak_font_dirs<'a>(
+    db: &Database,
+    flatpak_id: Option<&str>,
+    dirs: &[&'a str],
+) -> Vec<&'a std::path::Path> {
+    if flatpak_id.is_none_or(str::is_empty) {
+        return Vec::new();
+    }
+    dirs.iter()
+        .copied()
+        .map(std::path::Path::new)
+        .filter(|dir| dir.is_dir())
+        .filter(|dir| !has_loaded_dir(db, dir))
+        .collect()
+}
+
+#[cfg(any(test, linux_desktop))]
+fn has_loaded_dir(db: &Database, dir: &std::path::Path) -> bool {
+    db.faces().any(|face| match &face.source {
+        Source::File(path) | Source::SharedFile(path, _) => path.starts_with(dir),
+        Source::Binary(_) => false,
+    })
+}
+
 /// The installed families, loading the system's fonts as a compose editor does when they
 /// aren't known yet.
 fn load() -> Arc<[SharedString]> {
     FAMILIES
         .get_or_init(|| {
             let mut db = Database::new();
-            db.load_system_fonts();
+            load_system_fonts(&mut db);
             families_in(&db).into()
         })
         .clone()
@@ -265,5 +318,73 @@ mod tests {
         assert_eq!(start("", "default"), -1);
         assert_eq!(start("", "Helvetica"), -1);
         assert_eq!(start("", ""), -1);
+    }
+
+    #[test]
+    fn flatpak_font_dirs_list_standard_sandbox_locations() {
+        assert_eq!(
+            FLATPAK_FONT_DIRS,
+            [
+                "/app/share/fonts",
+                "/run/host/fonts",
+                "/run/host/local-fonts",
+                "/run/host/user-fonts",
+            ]
+        );
+    }
+
+    #[test]
+    fn missing_flatpak_font_dirs_requires_non_empty_flatpak_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_str().unwrap();
+        let db = Database::new();
+
+        assert!(missing_flatpak_font_dirs(&db, None, &[path]).is_empty());
+        assert!(missing_flatpak_font_dirs(&db, Some(""), &[path]).is_empty());
+    }
+
+    #[test]
+    fn missing_flatpak_font_dirs_skips_missing_and_already_loaded_dirs() {
+        let root = tempfile::tempdir().unwrap();
+        let unloaded = root.path().join("unloaded");
+        let loaded_file_dir = root.path().join("loaded-file");
+        let loaded_shared_dir = root.path().join("loaded-shared");
+        let binary_only_dir = root.path().join("binary-only");
+        let missing = root.path().join("does-not-exist");
+
+        for dir in [
+            &unloaded,
+            &loaded_file_dir,
+            &loaded_shared_dir,
+            &binary_only_dir,
+        ] {
+            std::fs::create_dir(dir).unwrap();
+        }
+
+        let mut db = Database::new();
+        db.push_face_info(face(
+            "Loaded File Font",
+            Source::File(loaded_file_dir.join("nested/font.ttf")),
+        ));
+        db.push_face_info(face(
+            "Loaded Shared Font",
+            Source::SharedFile(
+                loaded_shared_dir.join("font.ttc"),
+                Arc::new(Vec::<u8>::new()),
+            ),
+        ));
+        db.push_face_info(face("Bundled Font", Source::Binary(Arc::new(Vec::<u8>::new()))));
+
+        let dirs = [
+            unloaded.to_str().unwrap(),
+            loaded_file_dir.to_str().unwrap(),
+            loaded_shared_dir.to_str().unwrap(),
+            binary_only_dir.to_str().unwrap(),
+            missing.to_str().unwrap(),
+        ];
+        let result = missing_flatpak_font_dirs(&db, Some("com.flectar.mail"), &dirs);
+        assert_eq!(result, vec![unloaded.as_path(), binary_only_dir.as_path()]);
+
+        load_flatpak_fonts(&mut db, Some("com.flectar.mail"), &[unloaded.to_str().unwrap()]);
     }
 }
