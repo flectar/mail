@@ -88,7 +88,30 @@ ios = ["slint/renderer-skia"]
 # (docs/design-system.md, Looks). A build has one look.
 look-windows = []
 look-material = []
-look-apple = []
+# On macOS and iOS the Apple-style look's icons are the system's own symbols
+# (src/look/apple.rs), which the system draws at the size each one takes
+# (src/platform/system_symbols). That needs an image the app draws, which a
+# patch adds to Slint's core (patches/slint-core), and the AppKit, UIKit and
+# CoreGraphics calls that draw a symbol. No other build has any of it.
+look-apple = [
+    "i-slint-core/drawn-images",
+    "dep:objc2-core-graphics",
+    "objc2-core-foundation/CFCGTypes",
+    "objc2-app-kit/objc2-core-graphics",
+    "objc2-app-kit/NSAppearance",
+    "objc2-app-kit/NSFontDescriptor",
+    "objc2-app-kit/NSGraphics",
+    "objc2-app-kit/NSGraphicsContext",
+    "objc2-ui-kit/block2",
+    "objc2-ui-kit/objc2-core-foundation",
+    "objc2-ui-kit/objc2-core-graphics",
+    "objc2-ui-kit/UIGraphics",
+    "objc2-ui-kit/UIImage",
+    "objc2-ui-kit/UIImageConfiguration",
+    "objc2-ui-kit/UIImageSymbolConfiguration",
+    "objc2-ui-kit/UIInterface",
+    "objc2-ui-kit/UITraitCollection",
+]
 
 [dependencies]
 pdfium-render = { version = "=0.9.4", default-features = false, features = ["pdfium_7881", "thread_safe"] }
@@ -294,6 +317,10 @@ block2 = { version = "0.6", default-features = false, features = ["std"] }
 # Warms CoreText's Han font lookups off the UI thread (src/han_fallback.rs),
 # and reads the system's proxy settings (src/platform/system_proxy).
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFBase", "CFDate", "CFDictionary", "CFError", "CFNumber", "CFRunLoop", "CFStream", "CFString", "CFURL"] }
+# The bitmap the system draws a symbol into for the Apple-style look, in a
+# build with `look-apple` alone. This is `system_symbols`; keep it in step
+# with the alias in build.rs.
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "objc2", "CGBitmapContext", "CGColorSpace", "CGContext", "CGImage"], optional = true }
 objc2-core-text = { version = "0.3", default-features = false, features = ["std", "CTFont", "CTFontDescriptor"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSCalendar", "NSDictionary", "NSError", "NSSet", "NSString", "NSTimeZone"] }
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "bitflags", "block2", "UNNotification", "UNNotificationAction", "UNNotificationCategory", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSettings", "UNNotificationSound", "UNNotificationTrigger", "UNUserNotificationCenter", "UNError"] }

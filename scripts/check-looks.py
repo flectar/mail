@@ -14,11 +14,13 @@ else has to know which look it is. This fails when
   are its control's to handle,
 - a look lacks a file, a face, a value or an icon the default look has, or
   gives one other properties,
+- a look that shows the system's symbols has no symbol for an icon, or none
+  that the oldest systems the app runs on have,
 - a `slint!` test that draws the app's UI doesn't name the default look,
 - slint-project.json names another folder than the default look's.
 
---fix writes each look's list of icons and turns each icon named by file into
-its role.
+--fix writes each look's list of icons, the Rust that sets a look's icons to
+the system's symbols, and turns each icon named by file into its role.
 """
 import json
 import os
@@ -32,14 +34,24 @@ LOOKS = UI / "looks"
 DEFAULT = LOOKS / "flectar"
 ENTRY = UI / "look.slint"
 # The files that hand a look on, the only ones to import from the library.
-HANDS_ON = {ENTRY, UI / "look-parts.slint", UI / "design-system.slint", UI / "typography.slint",
-            UI / "typeface.slint"}
+HANDS_ON = {ENTRY, UI / "look-parts.slint", UI / "look-host.slint", UI / "design-system.slint",
+            UI / "typography.slint", UI / "typeface.slint"}
 # Each look's icon set, a folder in ui/icons. The default look's names the roles.
 ICON_SETS = {"flectar": "lucide", "windows": "fluent", "material": "material", "apple": "lucide"}
 # A look that draws its set in one weight: a filled role shows its outline
 # wherever the set has one. It names the marks that stay filled, since being
 # filled is how they say that something is on.
 ONE_WEIGHT = {"apple": {"bell", "screen-full", "star"}}
+# A look that shows the system's own symbols where the app runs on that
+# system. Its icons are inputs that start as its set's drawings, its
+# host.slint hands them to the Rust code, and its table says which symbol
+# each shows. --fix writes the Rust that sets them, the file named here.
+SYSTEM_SYMBOLS = {"apple": ROOT / "src" / "look" / "apple" / "roles.rs"}
+SYMBOL_TABLE = "symbols.tsv"
+# The SF Symbols release of the oldest systems the app runs on, macOS 14.0
+# and iOS 17.0. Each icon's last symbol is from that release or an older one.
+OLDEST_SYMBOLS = (2023, 0)
+SYMBOL = re.compile(r"([a-z0-9]+(?:\.[a-z0-9]+)*) ([0-9]{4})(?:\.([0-9]+))?")
 LUCIDE = UI / "icons" / ICON_SETS[DEFAULT.name]
 FAMILIES = {"outline": "", "filled": "-filled"}
 MACRO = re.compile(r"\bslint!\s*\{")
@@ -89,6 +101,7 @@ def look_icons(look):
     set has one."""
     icon_set = ICON_SETS[look.name]
     stays_filled = ONE_WEIGHT.get(look.name)
+    way = "in" if look.name in SYSTEM_SYMBOLS else "out"
     lines, missing = [], []
     for role, family, file in roles():
         if look != DEFAULT and family == "filled":
@@ -98,7 +111,8 @@ def look_icons(look):
                 family = "outline"
         if not (UI / "icons" / icon_set / family / file).exists():
             missing.append(f"ui/icons/{icon_set}/{family}/{file}")
-        lines.append(f'    out property <image> {role}: @image-url("../../icons/{icon_set}/{family}/{file}");\n')
+        lines.append(f"    {way} property <image> {role}: "
+                     f'@image-url("../../icons/{icon_set}/{family}/{file}");\n')
     if look == DEFAULT:
         head = ("// The default look's icons by role: Lucide's outlines, and the filled family\n"
                 "// made from them as `-filled` (docs/design-system.md, Looks). The list comes\n"
@@ -113,7 +127,56 @@ def look_icons(look):
         head = (f"// This look's icons by role, from ui/icons/{icon_set} (docs/design-system.md,\n"
                 "// Looks). A role without a filled drawing there shows its outline.\n"
                 "// scripts/check-looks.py --fix writes the list.\n")
+    if look.name in SYSTEM_SYMBOLS:
+        head += ("// Each is an input: where the app runs on the system this look is made for,\n"
+                 f"// the Rust code sets it to the system's own symbol ({SYMBOL_TABLE}).\n")
     return head + "export global Icons {\n" + "".join(lines) + "}\n", missing
+
+
+def system_symbols(look):
+    """A look's table of system symbols, as each role's names, best first, and what is wrong with it."""
+    path = look / SYMBOL_TABLE
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError as error:
+        return {}, [f"{name(path)} can't be read: {error}"]
+    found, problems = {}, []
+    for number, line in enumerate(lines, 1):
+        if not line or line.startswith("#"):
+            continue
+        role, *cells = line.split("\t")
+        symbols = [SYMBOL.fullmatch(cell) for cell in cells]
+        if not symbols or not all(symbols):
+            problems.append(f"{name(path)}:{number}: a line is an icon's role, then its symbols, each as "
+                            "`name release`, with a tab before each.")
+            continue
+        if role in found:
+            problems.append(f"{name(path)}:{number}: {role} is listed twice.")
+        releases = [(int(symbol.group(2)), int(symbol.group(3) or 0)) for symbol in symbols]
+        if releases[-1] > OLDEST_SYMBOLS:
+            problems.append(f"{name(path)}:{number}: {symbols[-1].group(1)} is newer than the oldest systems "
+                            "the app runs on. Add an older symbol after it.")
+        if any(later >= earlier for earlier, later in zip(releases, releases[1:])):
+            problems.append(f"{name(path)}:{number}: a symbol that follows another must be older than it.")
+        found[role] = [symbol.group(1) for symbol in symbols]
+    wanted = [role for role, _, _ in roles()]
+    problems += [f"{name(path)}: no symbol for {role}." for role in wanted if role not in found]
+    problems += [f"{name(path)}: {role} isn't an icon of the app." for role in found if role not in wanted]
+    return found, problems
+
+
+def symbols_rust(look, table):
+    """The Rust that sets a look's icons to the system's symbols, from its table."""
+    lines = [f"// Written by scripts/check-looks.py --fix from {name(look / SYMBOL_TABLE)}.\n\n"
+             "use crate::Icons;\n"
+             "use slint::Image;\n\n"
+             "/// Set each icon to the system's symbol for it. `symbol` gives the image of\n"
+             "/// the newest of the names it's given that this system has.\n"
+             "pub(super) fn set(icons: &Icons<'_>, symbol: impl Fn(&'static [&'static str]) -> Image) {\n"]
+    for role, _, _ in roles():
+        names = ", ".join(f'"{symbol}"' for symbol in table[role])
+        lines.append(f"    icons.set_{role.replace('-', '_')}(symbol(&[{names}]));\n")
+    return "".join(lines) + "}\n"
 
 
 def check_sources(look):
@@ -185,6 +248,11 @@ def check_looks():
                 problems.append(f"{name(look)}: no {file}, which the default look has.")
                 continue
             has = members(path)
+            if file == "icons.slint" and look.name in SYSTEM_SYMBOLS:
+                # Its icons are inputs, which the Rust code sets (see SYSTEM_SYMBOLS).
+                has = {component: {member.replace("in property <image>", "out property <image>", 1)
+                                   for member in offers}
+                       for component, offers in has.items()}
             for component, offers in components.items():
                 if component not in has:
                     problems.append(f"{name(path)}: no {component}, which the default look has.")
@@ -248,6 +316,21 @@ def main():
             else:
                 problems.append(f"{name(icons)} doesn't list the icons in ui/icons/{ICON_SETS[look.name]}. "
                                 "Run scripts/check-looks.py --fix.")
+        if look.name in SYSTEM_SYMBOLS:
+            table, wrong = system_symbols(look)
+            problems += wrong
+            rust = SYSTEM_SYMBOLS[look.name]
+            if wrong:
+                continue
+            expected = symbols_rust(look, table)
+            if not rust.exists() or rust.read_text(encoding="utf-8") != expected:
+                if fix:
+                    rust.parent.mkdir(parents=True, exist_ok=True)
+                    rust.write_text(expected, encoding="utf-8")
+                    print(f"wrote {name(rust)}")
+                else:
+                    problems.append(f"{name(rust)} doesn't set the symbols in {name(look / SYMBOL_TABLE)}. "
+                                    "Run scripts/check-looks.py --fix.")
     changed = 0
     for path in sources():
         if path.name == "icons.slint" and LOOKS in path.parents:

@@ -272,8 +272,9 @@ own. It holds what differs from one look to the next:
 | A file for each face | The faces below | `ui/look.slint` |
 | A file for each part | The parts below | `ui/look-parts.slint` |
 | `icons.slint` | `Icons`, the icons by role | `ui/look.slint` |
+| `host.slint` | What the Rust code sets in this look while the app runs. Only the Apple-style look gives it anything, its icons | `ui/look-host.slint`, which `ui/app.slint` exports |
 
-Those five files of `ui/` hand the look on. Controls and views import from
+Those six files of `ui/` hand the look on. Controls and views import from
 them, never from a look's folder.
 
 ### One look in a build
@@ -443,8 +444,38 @@ weight: a filled role shows its outline where the set has one. `ONE_WEIGHT` in
 it, the star, the bell and the full screen, where being filled is how the icon
 says that something is on.
 
+On macOS and iOS the Apple-style look's icons are the system's own SF Symbols.
+Apple licenses those to an app for the system it runs on, so the build holds
+none of them, and the system draws each one while the app runs.
+`ui/looks/apple/symbols.tsv` names the symbol of each role and the SF Symbols
+release that added it. A symbol newer than the oldest systems the app runs on
+names an older one after it, which those systems show. The look's `Icons` are
+inputs, which its `host.slint` hands the Rust code, and `src/look/apple.rs`
+sets each one, in every window that opens, to an image the system draws at
+exactly the pixels the icon takes (`src/platform/system_symbols`). Slint asks
+such an image for its pixels as it asks an SVG, at the size it shows, so a
+symbol is as sharp as the system's own at every scale, and takes the color of
+its text as a drawing does. What shows is always the system's drawing at its
+own size, from a whole pixel: a symbol drawn into a rectangle of another size
+has softer lines, and on iOS it does not land where it was sent. A symbol's
+point size is four fifths of its icon's box, so the icons of a row share one
+weight of line. A symbol's own box holds room around its ink and may be wider
+than the icon's: only where its ink would leave the icon's box is it the
+system's symbol at a smaller point size. UIKit makes an image for a screen of
+some number of pixels to the point, so the app names one, which is what its
+bitmap has, and gets pixel for pixel what UIKit shows on a screen. Nothing is
+asked of the system as a window opens: an image finds its symbol the first time
+it is drawn, and keeps what it drew. The system has a second drawing of a few
+symbols for its dark appearance, the printer and the half-filled circle among
+them. A Mac chooses between the two as it draws and iOS as it makes the image.
+Since an image keeps what it drew, the app has every symbol drawn as under the
+light appearance, whichever is current, and those few show their light drawing
+in the dark theme too. The look's own drawings are its icons on other systems.
+`scripts/check-looks.py` checks the table against the roles and the releases,
+and its `--fix` writes `src/look/apple/roles.rs` from it.
+
 `scripts/check-looks.py` fails the build when a file names an icon's file or
-imports from a look instead of from the five files that hand it on, when a
+imports from a look instead of from the six files that hand it on, when a
 face handles input, when another look lacks a file, a face, a value, an input
 or an icon that the default one has, and when a `slint!` test draws the app's
 UI without naming the look. Its `--fix` writes each look's list of icons and
