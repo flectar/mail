@@ -4927,14 +4927,27 @@ impl Core {
     /// ([`start_over::mail`]), until the user has been told
     /// ([`Core::start_over_told`]). The app tells it once a launch is over:
     /// the one that started over, or the first after it that got that far.
+    ///
+    /// It names the damaged file only where that file stays for its time.
+    /// The file goes with an account whose removal ends, so while a removal
+    /// that this launch could not end waits for one that can, none is named.
     pub async fn started_over(&self) -> Result<Option<start_over::MailKept>> {
         let damaged_file = db::repair::damaged_file(&self.paths.db_file());
         self.db
             .read(move |conn| {
-                Ok(start_over::MailKept::left(conn)?.map(|mut kept| {
+                let Some(mut kept) = start_over::MailKept::left(conn)? else {
+                    return Ok(None);
+                };
+                let removal_waits: bool = conn.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM cross_store_operations
+                                    WHERE kind = 'remove_account')",
+                    [],
+                    |row| row.get(0),
+                )?;
+                if !removal_waits {
                     kept.damaged_file = damaged_file;
-                    kept
-                }))
+                }
+                Ok(Some(kept))
             })
             .await
     }
@@ -20753,7 +20766,7 @@ mod store_damage_tests {
     }
 
     /// A calendar store whose rebuilt file still waits for its name, as a
-    /// repair that stopped between its two renames leaves it, is there. What
+    /// repair that stopped in its swap leaves it, is there. What
     /// a start over left to do in it is done in it, and not taken for done
     /// because no file has the store's name yet.
     #[tokio::test]

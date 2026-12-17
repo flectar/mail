@@ -31,8 +31,9 @@ export struct StartOverKept {
     agents-off: bool,
     // The name of the folder for recovered mail.
     folder: string,
-    // How many days the damaged file still stays on this device. None once
-    // it is gone: removing an account takes it away before its time.
+    // How many days the damaged file still stays on this device. None where
+    // no file is named or the file is gone: removing an account takes it
+    // away before its time.
     damaged-file-days: int,
 }
 

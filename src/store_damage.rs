@@ -161,7 +161,8 @@ fn kept_shown(kept: &MailKept) -> StartOverKept {
         sync_off: kept.sync_off,
         agents_off: kept.agents_off,
         folder: kept.folder.as_str().into(),
-        // An account whose removal the launch ended took the file with it.
+        // None where no file is named or the one that was is gone: an
+        // account's removal takes it along.
         damaged_file_days: flectar_mail_core::db::repair::days_left(&kept.damaged_file)
             .map_or(0, count),
     }
@@ -895,6 +896,12 @@ mod tests {
         assert_eq!(kept_shown(&kept).damaged_file_days, 0);
         std::fs::write(&damaged, b"").unwrap();
         assert_eq!(kept_shown(&kept).damaged_file_days, 14);
+        // None is named while a removal waits for a launch that can end it.
+        let unnamed = MailKept {
+            damaged_file: Default::default(),
+            ..kept
+        };
+        assert_eq!(kept_shown(&unnamed).damaged_file_days, 0);
     }
 
     #[test]
