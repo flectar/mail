@@ -20,6 +20,17 @@ fn main() {
         // The system may start the app without its window, for a check for
         // new mail or a button on a notification.
         background_engine: { any(target_os = "android", target_env = "ohos") },
+        // The build's look shows the system's own symbols as its icons:
+        // the Apple-style look, on Apple's systems.
+        system_symbols: { all(feature = "look-apple", any(target_os = "macos", target_os = "ios")) },
+        // The build's look stands on a material the system draws behind the
+        // window: the Windows-style look, on Windows.
+        system_material: { all(feature = "look-windows", target_os = "windows") },
+        // The build's look is Flectar Mail's own, ui/looks/flectar: no
+        // feature names another.
+        look_flectar: {
+            not(any(feature = "look-windows", feature = "look-material", feature = "look-apple"))
+        },
     }
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("ios") {
@@ -117,7 +128,38 @@ fn main() {
         println!("cargo:rerun-if-changed={}", dependency.display());
     }
 
-    slint_build::compile_with_config("ui/app.slint", config).expect("failed to compile Slint UI");
+    // The UI reaches the look it is drawn with, a folder in ui/looks, as the
+    // `look` library (docs/design-system.md, Looks). slint-project.json names
+    // the UI's main file, and Flectar Mail's own look for this build and for
+    // every tool. A build for another look names that one's folder here
+    // instead.
+    let config = match look() {
+        Some(look) => config.with_library_paths(std::collections::HashMap::from([(
+            "look".to_string(),
+            std::path::Path::new("ui/looks").join(look),
+        )])),
+        None => config,
+    };
+    slint_build::compile_with_config("slint-project.json", config)
+        .expect("failed to compile Slint UI");
+}
+
+/// The look this build is drawn with, when it isn't Flectar Mail's own. A
+/// build has one look, so the default one pays nothing for the others.
+fn look() -> Option<&'static str> {
+    let asked: Vec<&str> = ["windows", "material", "apple"]
+        .into_iter()
+        .filter(|look| {
+            let feature = format!("CARGO_FEATURE_LOOK_{}", look.to_uppercase());
+            std::env::var_os(feature).is_some()
+        })
+        .collect();
+    assert!(
+        asked.len() < 2,
+        "a build has one look, and its features ask for {}",
+        asked.join(" and ")
+    );
+    asked.first().copied()
 }
 
 /// The words of notifications and of the dates reminders give from every

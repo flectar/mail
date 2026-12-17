@@ -13,6 +13,7 @@ use std::{ops::ControlFlow, rc::Rc};
 
 slint::slint! {
     #[edition = "1.19"]
+    #[library_path(look) = "ui/looks/flectar"]
     import { WorkspaceSearchToolbar } from "../ui/components/workspace-layout.slint";
 
     export component SortHarness inherits Window {

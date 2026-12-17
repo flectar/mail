@@ -2540,6 +2540,11 @@ impl CoreMailSource {
             .await
     }
 
+    pub async fn set_look(&self, look: flectar_mail_core::models::Look) -> Result<(), String> {
+        self.update_settings(move |settings| settings.look = look)
+            .await
+    }
+
     pub async fn set_reduce_motion(&self, preference: &str) -> Result<(), String> {
         let preference = flectar_mail_core::models::ReduceMotion::parse(preference)
             .ok_or("Unknown reduce motion preference")?;

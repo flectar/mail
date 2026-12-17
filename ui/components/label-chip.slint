@@ -1,5 +1,6 @@
 import { TypeScale } from "../typography.slint";
-import { LayoutMetrics } from "../design-system.slint";
+import { LayoutMetrics, MailListMetrics } from "../design-system.slint";
+import { Icons } from "../look.slint";
 
 // A label a message carries. The message list and the reading pane show the
 // same chip; the list's denser rows take the compact size.
@@ -22,8 +23,9 @@ export component LabelChip inherits Rectangle {
     max-width: 180px;
     // Grows with the platform font instead of cutting the name off.
     height: root.compact ? max(20px, chip-name.preferred-height + 2px) : max(24px, chip-name.preferred-height + 4px);
-    border-radius: root.compact ? LayoutMetrics.small-radius : LayoutMetrics.corner-radius;
-    border-width: 1px;
+    border-radius: MailListMetrics.capsule-chips ? self.height / 2
+        : root.compact && !MailListMetrics.round-chips ? LayoutMetrics.small-radius : LayoutMetrics.corner-radius;
+    border-width: MailListMetrics.chip-edge-width;
     border-color: root.chip-border-color;
     background: root.label-color.transparentize(0.88);
 
@@ -33,8 +35,8 @@ export component LabelChip inherits Rectangle {
         width: 12px;
         height: 12px;
         source: root.use-label-icon
-            ? @image-url("../icons/lucide/filled/tag.svg")
-            : @image-url("../icons/lucide/filled/file-directory.svg");
+            ? Icons.tag-filled
+            : Icons.file-directory-filled;
         colorize: root.label-color;
         image-fit: contain;
         accessible-role: none;
@@ -46,7 +48,7 @@ export component LabelChip inherits Rectangle {
         text: root.name;
         color: root.text-color;
         font-size: TypeScale.caption;
-        font-weight: 600;
+        font-weight: MailListMetrics.chip-weight;
         font-family: root.name-has-emoji ? "Noto Emoji" : "";
         overflow: elide;
         vertical-alignment: center;

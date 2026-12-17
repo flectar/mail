@@ -252,6 +252,8 @@ fn open(row_id: i32) {
     let id = windows.next_id.get() + 1;
     windows.next_id.set(id);
     copy_appearance(&app, &window);
+    #[cfg(system_symbols)]
+    crate::look::apple::show(&window);
     window
         .global::<Shortcuts>()
         .set_single_keys(app.global::<Shortcuts>().get_single_keys());

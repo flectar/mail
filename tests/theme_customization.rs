@@ -7,6 +7,7 @@ use std::{cell::Cell, rc::Rc};
 
 slint::slint! {
     #[edition = "1.19"]
+    #[library_path(look) = "ui/looks/flectar"]
     import { Palette } from "std-widgets.slint";
     import { ThemeEditor } from "../ui/components/theme-editor.slint";
     import { Button } from "../ui/components/button.slint";

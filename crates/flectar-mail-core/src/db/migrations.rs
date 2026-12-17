@@ -456,6 +456,12 @@ pub fn run(conn: &mut Connection) -> Result<()> {
     upgrade_to(conn, LATEST_VERSION)
 }
 
+/// A store left at `version` by an older build.
+#[cfg(test)]
+pub(crate) fn run_to(conn: &mut Connection, version: i64) -> Result<()> {
+    upgrade_to(conn, version)
+}
+
 fn upgrade_to(conn: &mut Connection, latest: i64) -> Result<()> {
     let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     if version > LATEST_VERSION {
