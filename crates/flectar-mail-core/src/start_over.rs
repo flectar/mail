@@ -3557,13 +3557,22 @@ mod tests {
 
     #[test]
     fn agents_have_no_access_once_what_was_hidden_from_them_is_gone() {
-        // (what is lost, whether a folder and an account are hidden, whether
-        // agents keep their access)
-        for (lost, hides, keep_access) in [
-            (None, true, true),
-            (Some("folders"), true, false),
-            (Some("accounts"), true, false),
-            (Some("folders"), false, true),
+        // What is hidden from agents: the POP3 account, its archive folder,
+        // and a folder that was deleted long ago.
+        let (account, folder, long_gone) = ("the account", "its folder", "a folder long gone");
+        // (what is lost, what is hidden, whether agents keep their access)
+        for (lost, hidden, keep_access) in [
+            (None, &[account, folder, long_gone][..], true),
+            (Some("folders"), &[account, folder, long_gone][..], false),
+            (Some("accounts"), &[account, folder, long_gone][..], false),
+            (Some("folders"), &[][..], true),
+            // The folder alone, whose row went with its account's.
+            (Some("accounts"), &[folder][..], false),
+            // The folder alone. By the end the account has its folders
+            // again, and one of them has the folder's number: settings that
+            // were seen to after that would hide that one, and leave agents
+            // their access.
+            (Some("folders"), &[folder][..], false),
         ] {
             let profile = profile();
             let store = profile.paths.db_file();
@@ -3574,13 +3583,18 @@ mod tests {
                     .unwrap()
                     .id;
                 let mut settings = repo::settings::get(&conn).unwrap();
-                settings.agent_access.enabled = true;
-                if hides {
-                    // And a folder that was deleted long ago.
-                    settings.agent_access.hidden_folders = vec![archive, 9_999];
-                    settings.agent_access.hidden_accounts = vec![profile.pop3];
+                let access = &mut settings.agent_access;
+                access.enabled = true;
+                if hidden.contains(&folder) {
+                    access.hidden_folders.push(archive);
                 }
-                settings.agent_access.shown_folders = vec![9_998];
+                if hidden.contains(&long_gone) {
+                    access.hidden_folders.push(9_999);
+                }
+                if hidden.contains(&account) {
+                    access.hidden_accounts.push(profile.pop3);
+                }
+                access.shown_folders = vec![9_998];
                 settings.notification_tabs = vec!["other".into(), "label:9997".into()];
                 repo::settings::set(&conn, &settings).unwrap();
                 archive
@@ -3589,7 +3603,7 @@ mod tests {
                 lose(&store, root(&store, table));
             }
             let (kept, conn) = started_over(&profile);
-            let case = format!("{lost:?} {hides}");
+            let case = format!("{lost:?} {hidden:?}");
             assert_eq!(kept.agents_off, !keep_access, "{case}");
             let settings = repo::settings::get(&conn).unwrap();
             let access = settings.agent_access;
@@ -3597,9 +3611,33 @@ mod tests {
             // A number that names no row names none that is made later.
             assert!(access.shown_folders.is_empty(), "{case}");
             assert_eq!(settings.notification_tabs, ["other"], "{case}");
-            if lost.is_none() {
-                assert_eq!(access.hidden_folders, [archive], "{case}");
-                assert_eq!(access.hidden_accounts, [profile.pop3], "{case}");
+            // What came through is hidden as it was, and nothing else is.
+            let folder_there = hidden.contains(&folder) && lost.is_none();
+            assert_eq!(
+                access.hidden_folders,
+                if folder_there {
+                    vec![archive]
+                } else {
+                    Vec::new()
+                },
+                "{case}"
+            );
+            let account_there = hidden.contains(&account) && lost != Some("accounts");
+            assert_eq!(
+                access.hidden_accounts,
+                if account_there {
+                    vec![profile.pop3]
+                } else {
+                    Vec::new()
+                },
+                "{case}"
+            );
+            // A folder made since has the number of the one that was hidden.
+            if lost == Some("folders") {
+                assert!(
+                    repo::folders::get(&conn, archive).unwrap().is_some(),
+                    "{case}"
+                );
             }
         }
     }
@@ -3637,12 +3675,12 @@ mod tests {
     #[test]
     fn a_rule_ai_carries_out_that_names_a_label_that_is_gone_is_off_and_names_none() {
         use crate::models::{AiAutomationAction, AiAutomationRule};
-        let rule = |id: &str, actions: &[(&str, String)]| AiAutomationRule {
+        let rule = |id: &str, enabled: bool, actions: &[(&str, String)]| AiAutomationRule {
             id: id.into(),
             name: id.into(),
             source_prompt: String::new(),
             instruction: "It is about bulbs".into(),
-            enabled: true,
+            enabled,
             actions: actions
                 .iter()
                 .map(|(kind, value)| AiAutomationAction {
@@ -3651,54 +3689,85 @@ mod tests {
                 })
                 .collect(),
         };
-        for labels_read in [true, false] {
+        // The labels that are gone: none, every one, or the second alone,
+        // whose row the app's own reading refuses.
+        for gone in ["none", "all", "one"] {
             let profile = profile();
             let store = profile.paths.db_file();
             let label = profile.label.to_string();
+            let conn = Connection::open(&store).unwrap();
+            conn.execute(
+                "INSERT INTO labels (name, keyword) VALUES ('Shed', 'shed')",
+                [],
+            )
+            .unwrap();
+            let other = conn.last_insert_rowid();
+            if gone == "one" {
+                conn.execute("UPDATE labels SET name = x'FFFE' WHERE id = ?1", [other])
+                    .unwrap();
+            }
+            let other = other.to_string();
             let rules = vec![
                 rule(
                     "labels",
+                    true,
                     &[("mark_read", String::new()), ("add_label", label.clone())],
                 ),
-                rule("shows", &[("route_to", format!("label:{label}"))]),
+                rule("shows", true, &[("route_to", format!("label:{label}"))]),
                 rule(
                     "stars",
+                    true,
                     &[("star", String::new()), ("route_to", "important".into())],
                 ),
+                rule("labels the other", true, &[("add_label", other.clone())]),
+                // One that was off before.
+                rule("unlabels", false, &[("remove_label", other.clone())]),
             ];
-            {
-                let conn = Connection::open(&store).unwrap();
-                let mut settings = repo::settings::get(&conn).unwrap();
-                settings.ai_automation_rules = rules.clone();
-                repo::settings::set(&conn, &settings).unwrap();
-            }
-            if !labels_read {
+            let mut settings = repo::settings::get(&conn).unwrap();
+            settings.ai_automation_rules = rules.clone();
+            repo::settings::set(&conn, &settings).unwrap();
+            drop(conn);
+            if gone == "all" {
                 lose(&store, root(&store, "labels"));
             }
             let (kept, conn) = started_over(&profile);
             let now = repo::settings::get(&conn).unwrap().ai_automation_rules;
-            if labels_read {
-                assert_eq!((kept.rules_off, &now), (0, &rules));
-                continue;
-            }
-            assert_eq!(kept.rules_off, 2);
+            // A rule that names a label that came through is as it was,
+            // whatever became of the other labels.
+            let (first, first_shown, first_there) = match gone {
+                "all" => ("0".to_owned(), "label:0".to_owned(), false),
+                _ => (label.clone(), format!("label:{label}"), true),
+            };
+            let (second, second_there) = match gone {
+                "none" => (other.clone(), true),
+                _ => ("0".to_owned(), false),
+            };
             assert_eq!(
                 now,
                 [
-                    AiAutomationRule {
-                        enabled: false,
-                        ..rule(
-                            "labels",
-                            &[("mark_read", String::new()), ("add_label", "0".into())],
-                        )
-                    },
-                    AiAutomationRule {
-                        enabled: false,
-                        ..rule("shows", &[("route_to", "label:0".into())])
-                    },
+                    rule(
+                        "labels",
+                        first_there,
+                        &[("mark_read", String::new()), ("add_label", first)],
+                    ),
+                    rule("shows", first_there, &[("route_to", first_shown)]),
                     rules[2].clone(),
-                ]
+                    rule(
+                        "labels the other",
+                        second_there,
+                        &[("add_label", second.clone())]
+                    ),
+                    rule("unlabels", false, &[("remove_label", second)]),
+                ],
+                "{gone}"
             );
+            // A rule that was off before is none that was turned off.
+            let turned_off = match gone {
+                "none" => 0,
+                "all" => 3,
+                _ => 1,
+            };
+            assert_eq!(kept.rules_off, turned_off, "{gone}");
         }
     }
 

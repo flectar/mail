@@ -513,7 +513,8 @@ mod tests {
         slint::platform::update_timers_and_animations();
     }
 
-    // One window for the whole test binary, so both walk through it in turn.
+    // One window for the whole test binary, so the three walk through it in
+    // turn.
     #[test]
     fn the_dialog_tells_of_each_damaged_database_once_and_repairs_it() {
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
@@ -589,6 +590,10 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let repairs = Rc::new(Repairs::default());
         let starts = Rc::clone(&repairs);
+        let dialog = app.global::<StoreDamage>();
+        // Not the number the dialog starts with, so the one it has from here
+        // on is the one it was given.
+        dialog.set_kept_days(0);
         let notice = StoreDamageNotice::with_pause(
             app,
             &Paths::for_tests(temp.path()),
@@ -598,7 +603,6 @@ mod tests {
             move |store| starts.start(store),
             || {},
         );
-        let dialog = app.global::<StoreDamage>();
         assert_eq!(dialog.get_kept_days(), 14);
         notice.tell(app, vec![(StoreKind::Calendar, "malformed".into())]);
         assert!(dialog.get_open());
@@ -749,23 +753,101 @@ mod tests {
         dialog.invoke_closed();
     }
 
+    /// What a start over kept, each count with a number of its own, so
+    /// that no line can show another's. No damaged file is named.
     fn kept() -> MailKept {
         MailKept {
             accounts: 2,
             accounts_lost: 1,
-            messages: 5,
-            recovered: 2,
-            unsent: 1,
+            messages: 9,
+            recovered: 5,
+            unsent: 3,
             unsent_gone: 6,
-            scheduled: 2,
+            scheduled: 7,
             unreadable: 4,
-            settings_reset: false,
-            rules_off: 3,
+            settings_reset: true,
+            rules_off: 8,
             sync_off: true,
-            agents_off: true,
+            agents_off: false,
             folder: "Recovered mail".into(),
-            damaged_file: "kept".into(),
+            damaged_file: Default::default(),
         }
+    }
+
+    #[test]
+    fn each_line_of_what_a_start_over_kept_follows_its_own_field() {
+        let shown = kept_shown(&kept());
+        assert_eq!(
+            shown,
+            StartOverKept {
+                accounts_kept: true,
+                accounts_lost: true,
+                messages: 9,
+                recovered: 5,
+                unsent: 3,
+                unsent_gone: 6,
+                scheduled_elsewhere: true,
+                unreadable: 4,
+                settings_reset: true,
+                rules_off: 8,
+                sync_off: true,
+                agents_off: false,
+                folder: "Recovered mail".into(),
+                damaged_file_days: 0,
+            }
+        );
+        // Each line that is there or not, the other way round, by its own
+        // field alone.
+        let with = |change: fn(&mut MailKept)| {
+            let mut kept = kept();
+            change(&mut kept);
+            kept_shown(&kept)
+        };
+        assert_eq!(
+            with(|kept| kept.accounts = 0),
+            StartOverKept {
+                accounts_kept: false,
+                ..shown.clone()
+            }
+        );
+        assert_eq!(
+            with(|kept| kept.accounts_lost = 0),
+            StartOverKept {
+                accounts_lost: false,
+                ..shown.clone()
+            }
+        );
+        assert_eq!(
+            with(|kept| kept.settings_reset = false),
+            StartOverKept {
+                settings_reset: false,
+                ..shown.clone()
+            }
+        );
+        assert_eq!(
+            with(|kept| kept.agents_off = true),
+            StartOverKept {
+                agents_off: true,
+                ..shown.clone()
+            }
+        );
+        // Flectar Mail Sync shares the sends that wait for a later time, so
+        // another device may send one where it was on and one waited.
+        assert_eq!(
+            with(|kept| kept.sync_off = false),
+            StartOverKept {
+                sync_off: false,
+                scheduled_elsewhere: false,
+                ..shown.clone()
+            }
+        );
+        assert_eq!(
+            with(|kept| kept.scheduled = 0),
+            StartOverKept {
+                scheduled_elsewhere: false,
+                ..shown.clone()
+            }
+        );
     }
 
     fn a_start_over_is_asked_for_and_told_of(app: &AppWindow) {
@@ -800,6 +882,38 @@ mod tests {
         assert_eq!(dialog.get_start_over(), "");
         assert!(flectar_mail_core::start_over::asked(&paths));
 
+        // An ask that cannot be written says so, and the app does not end
+        // for a start over that no launch would run: a file is where the
+        // folder of the database would be.
+        let temp = tempfile::tempdir().unwrap();
+        let in_the_way = temp.path().join("profile");
+        std::fs::write(&in_the_way, b"").unwrap();
+        let paths = Paths::for_tests(&in_the_way);
+        let quits = Rc::new(Cell::new(0));
+        let counted = Rc::clone(&quits);
+        let notice = StoreDamageNotice::with_pause(
+            app,
+            &paths,
+            Duration::ZERO,
+            REPAIR_LOOK,
+            Some(Rc::new(move |_: &AppWindow| counted.set(counted.get() + 1))),
+            |_| None,
+            || {},
+        );
+        notice.tell(app, vec![(StoreKind::Mail, "malformed".into())]);
+        dialog.set_start_over("asking".into());
+        dialog.invoke_start_over_chosen();
+        assert_eq!(dialog.get_start_over(), "failed");
+        assert!(
+            dialog
+                .get_diagnostics()
+                .contains("\nsqlite_error=malformed\nstart_over=failed\nstart_over_error=")
+        );
+        assert_eq!(quits.get(), 0);
+        assert!(!flectar_mail_core::start_over::asked(&paths));
+        close();
+        assert_eq!(dialog.get_start_over(), "");
+
         // Where it can, it ends once the launch that follows is asked.
         let temp = tempfile::tempdir().unwrap();
         let paths = Paths::for_tests(temp.path());
@@ -832,24 +946,10 @@ mod tests {
         assert_eq!(dialog.get_store(), "mail");
         assert_eq!(dialog.get_start_over(), "done");
         assert_eq!(dialog.get_repair(), "");
-        let shown = dialog.get_kept();
-        assert!(shown.accounts_kept && shown.accounts_lost);
-        assert!(shown.scheduled_elsewhere);
-        assert_eq!(
-            (
-                shown.messages,
-                shown.recovered,
-                shown.unsent,
-                shown.unsent_gone,
-                shown.unreadable
-            ),
-            (5, 2, 1, 6, 4)
-        );
-        assert!(!shown.settings_reset);
-        assert_eq!(shown.rules_off, 3);
-        assert!(shown.sync_off);
-        assert!(shown.agents_off);
-        assert_eq!(shown.folder, "Recovered mail");
+        // Line by line, as
+        // `each_line_of_what_a_start_over_kept_follows_its_own_field` holds.
+        assert_eq!(dialog.get_kept(), kept_shown(&kept()));
+        assert_eq!(dialog.get_kept().messages, 9);
         assert!(
             dialog
                 .get_diagnostics()
@@ -911,10 +1011,19 @@ mod tests {
             name(Ok(MailStartOver::Done(kept()))),
             (
                 "done",
-                "start_over=done\nstart_over_accounts=2\nstart_over_accounts_lost=1\nstart_over_messages=5\nstart_over_recovered=2\nstart_over_unsent=1\nstart_over_unsent_gone=6\nstart_over_scheduled=2\nstart_over_unreadable=4\nstart_over_settings_reset=false\nstart_over_rules_off=3\nstart_over_agents_off=true\nstart_over_sync_off=true\n"
+                "start_over=done\nstart_over_accounts=2\nstart_over_accounts_lost=1\nstart_over_messages=9\nstart_over_recovered=5\nstart_over_unsent=3\nstart_over_unsent_gone=6\nstart_over_scheduled=7\nstart_over_unreadable=4\nstart_over_settings_reset=true\nstart_over_rules_off=8\nstart_over_agents_off=false\nstart_over_sync_off=true\n"
                     .to_string()
             )
         );
+        // The two of the three that are the same there, told apart.
+        let lines = name(Ok(MailStartOver::Done(MailKept {
+            settings_reset: false,
+            ..kept()
+        })))
+        .1;
+        assert!(lines.ends_with(
+            "\nstart_over_settings_reset=false\nstart_over_rules_off=8\nstart_over_agents_off=false\nstart_over_sync_off=true\n"
+        ));
         assert_eq!(
             name(Ok(MailStartOver::InUse)),
             ("in-use", "start_over=in-use\n".to_string())
