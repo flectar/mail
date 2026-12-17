@@ -1,6 +1,8 @@
 // The default look's icons by role: Lucide's outlines, and the filled family
 // made from them as `-filled` (docs/design-system.md, Looks). The list comes
-// from ui/icons/lucide; scripts/check-looks.py --fix writes it.
+// from ui/icons/lucide; scripts/check-looks.py --fix writes it. A `nav-` role
+// is a destination as the navigation at the bottom of a phone shows it, the
+// filled drawing in every look.
 export global Icons {
     out property <image> account-filled: @image-url("../../icons/lucide/filled/account.svg");
     out property <image> alarm-clock: @image-url("../../icons/lucide/outline/alarm-clock.svg");
@@ -111,6 +113,10 @@ export global Icons {
     out property <image> mail-open: @image-url("../../icons/lucide/outline/mail-open.svg");
     out property <image> mail-open-filled: @image-url("../../icons/lucide/filled/mail-open.svg");
     out property <image> mail-x: @image-url("../../icons/lucide/outline/mail-x.svg");
+    out property <image> nav-calendar: @image-url("../../icons/lucide/filled/calendar.svg");
+    out property <image> nav-contacts: @image-url("../../icons/lucide/filled/contacts.svg");
+    out property <image> nav-files: @image-url("../../icons/lucide/filled/files.svg");
+    out property <image> nav-mail: @image-url("../../icons/lucide/filled/mail.svg");
     out property <image> paper-airplane: @image-url("../../icons/lucide/outline/paper-airplane.svg");
     out property <image> paper-airplane-filled: @image-url("../../icons/lucide/filled/paper-airplane.svg");
     out property <image> paperclip: @image-url("../../icons/lucide/outline/paperclip.svg");

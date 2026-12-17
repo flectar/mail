@@ -9,7 +9,7 @@ import { EventReminderChoice } from "../event-reminders.slint";
 import { ConfirmationDialog } from "confirmation-dialog.slint";
 import { HorizontalBox, ListView, ScrollView, VerticalBox } from "std-widgets.slint";
 import { TypeScale } from "../typography.slint";
-import { LayoutMetrics, SidebarMetrics } from "../design-system.slint";
+import { LayoutMetrics, RailMetrics, SidebarMetrics } from "../design-system.slint";
 import { CollapsibleWorkspaceSidebar, CompactPageHeader } from "workspace-layout.slint";
 import { CalendarAgenda, CalendarAgendaFilter } from "calendar-agenda.slint";
 import { CalendarAgendaRow, CalendarAgendaFilterRow } from "../models.slint";
@@ -1256,7 +1256,9 @@ export component FunctionalCalendarView inherits Rectangle {
         top-room: root.bars-room;
         bottom-room: root.compact ? root.navigation-height : 0px;
         top-cover: root.bars-overlay ? bars-scroll.bars-cover : 0px;
-        bottom-cover: root.navigation-cover;
+        // Its fade and its scrollbar end above the navigation, or at the
+        // window's edge under one that floats.
+        bottom-cover: RailMetrics.compact-bar-floats ? 0px : root.navigation-cover;
         init => { root.agenda-content-y = self.scroll-offset; }
         changed scroll-offset => { root.agenda-content-y = self.scroll-offset; }
         scrolled => { bars-scroll.user-scrolled(); }
@@ -1342,8 +1344,10 @@ export component FunctionalCalendarView inherits Rectangle {
     FloatingActionButton {
         visible: root.compact || root.sidebar-collapsed;
         x: root.width - self.width - 16px;
-        // Above the navigation, riding along as it slides.
-        y: root.height - self.height - 16px - root.navigation-cover;
+        // Above the navigation, riding along as it slides, or at the end of
+        // one that floats.
+        y: RailMetrics.compact-bar-floats ? root.height - self.height - 16px
+            : root.height - self.height - 16px - root.navigation-cover;
         icon: Icons.calendar-add-filled;
         tooltip-text: @tr("New event");
         accessible-id: "calendar-new-event";

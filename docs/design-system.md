@@ -347,6 +347,7 @@ has and the look draws the rest.
 | A workspace's sidebar | `SidebarSurface` |
 | What a workspace stands on | `PageSurface` |
 | The bar at the window's top, with the tabs or without | `TabStripSurface` |
+| The navigation at the bottom of a phone | `CompactNavSurface` for the bar and `CompactNavItemFace` for each destination |
 | Icons | `Icons` |
 
 A face takes its control's content, such as `text` and `icon`, and its state:
@@ -399,6 +400,20 @@ top on `TabStripSurface`. Each is the base of a shared component's root, as in
 Windows-style look the edge and the corner of the layer its content is on, the
 Apple-style look the panel its sidebar floats in.
 
+The navigation at the bottom of a phone is built the same way.
+`CompactNavSurface` is the base of the bar's root and places the destinations,
+which are its children. `CompactNavItemFace` is the base of each destination's
+root, which adds the touch area and what the accessibility tree hears. A bar
+may run across the window or float over the open view, and
+`RailMetrics.compact-bar-floats` says which a look has. Where it is false, a
+view's list, the fade at its end and its floating button end above the bar and
+follow it as it slides away. Where it is true, the list runs on under the bar
+to the window's edge and the button stays in the corner, at the bar's end. The
+window tells the surface what such a bar has to know of the open view: whether
+its floating button stands there (`action-beside`), and whether it keeps
+something of its own above the bar, so that nothing scrolls under it
+(`grounded`). `ControlMetrics.floating-button-size` is that button's size.
+
 A slot is where a look may add to a view. The view puts the slot around what
 it already shows there, and hands it what the look might show and do: a
 title, a count, a callback for a button. In the default look a slot is an
@@ -443,6 +458,13 @@ weight: a filled role shows its outline where the set has one. `ONE_WEIGHT` in
 `scripts/check-looks.py` names such a look and the roles that stay filled in
 it, the star, the bell and the full screen, where being filled is how the icon
 says that something is on.
+
+Four roles are the destinations as the navigation at the bottom of a phone
+shows them, `Icons.nav-mail` and its like. Each is the filled drawing of its
+destination in every look, also in one that keeps one weight: iOS fills the
+glyphs of a tab bar, the open tab's and the others' alike, and the Apple-style
+look shows them so. The other looks show a destination's outline until it is
+the open one. `NAV_GLYPHS` in `scripts/check-looks.py` names these roles.
 
 On macOS and iOS the Apple-style look's icons are the system's own SF Symbols.
 Apple licenses those to an app for the system it runs on, so the build holds
@@ -574,8 +596,18 @@ for a new email folds away (`SidebarAction`). The buttons over a message stand
 in capsules of glass on the message's own ground
 (`ReaderMetrics.plain-canvas`). The glass is drawn by the look, in
 `glass.slint`: a fill, a hairline, a rim and a shadow. It isn't the system's
-material, and nothing behind it is blurred or bent. A phone's layout keeps the
-rail, the toolbars and the raised ground under a message.
+material, and nothing behind it is blurred or bent.
+
+On a phone the destinations are a capsule of that glass, which floats over the
+open view at the bottom of the window (`CompactNavSurface`). Each shows its
+filled glyph, as a tab bar's are. The open one has the accent and lies on a
+capsule of its own inside it, and the others are the color of the text. The
+view's floating button is a round one of the same glass at the capsule's end,
+as tall as the capsule (`IconButtonFace`). The capsule stops short of it, and
+takes the window's width where a view has no such button. A list runs on under
+both. The files view keeps the line about its list above the capsule and its
+button over that line, so the capsule stands on the content's color there. A
+phone's layout keeps its toolbars and the raised ground under a message.
 
 ### Keeping a face free
 

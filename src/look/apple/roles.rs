@@ -115,6 +115,10 @@ pub(super) fn set(icons: &Icons<'_>, symbol: impl Fn(&'static [&'static str]) ->
     icons.set_mail_open(symbol(&["envelope.open"]));
     icons.set_mail_open_filled(symbol(&["envelope.open"]));
     icons.set_mail_x(symbol(&["xmark.bin"]));
+    icons.set_nav_calendar(symbol(&["calendar"]));
+    icons.set_nav_contacts(symbol(&["person.crop.rectangle.stack.fill"]));
+    icons.set_nav_files(symbol(&["doc.on.doc.fill"]));
+    icons.set_nav_mail(symbol(&["envelope.fill"]));
     icons.set_paper_airplane(symbol(&["paperplane"]));
     icons.set_paper_airplane_filled(symbol(&["paperplane"]));
     icons.set_paperclip(symbol(&["paperclip"]));
