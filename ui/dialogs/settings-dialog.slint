@@ -648,6 +648,7 @@ export component SettingsDialog inherits Rectangle {
     // False where closing to the background shows no tray icon (the Flatpak):
     // opening the app again brings its window back.
     in property <bool> tray_supported: true;
+    in property <bool> can_quit: true;
     private property <string> tray-icon-title: WindowChrome.platform == "macos"
         ? @tr("Show menu bar icon") : @tr("Show tray icon");
     in-out property <string> account_email: "";
@@ -801,6 +802,7 @@ export component SettingsDialog inherits Rectangle {
     callback clear_contact_suggestions() -> bool;
     callback set_keep_running_on_close(bool);
     callback set_show_tray_icon(bool);
+    callback quit_app();
     callback set_start_in_background(bool);
     callback set_launch_at_login(bool);
     callback sync_mail();
@@ -1203,7 +1205,7 @@ export component SettingsDialog inherits Rectangle {
             : card == 13 ? (!root.integrations_available ? ""
                 : @tr("System integration")
                     + (root.tray_supported ? " " + root.tray-icon-title : "")
-                    + " " + @tr("Keep running in the background")
+                    + " " + @tr("Keep running in the background") + " " + @tr("Quit Flectar Mail")
                     + (root.launch_at_login_available ? " " + @tr("Start automatically") + " " + @tr("Start in the background") : "")
                     + (DefaultEmailApp.status != "" ? " " + @tr("Default email app") : "")
                     + " " + @tr("system integration tray icon notification area close window minimized start automatically default email app mailto links"))
@@ -2762,6 +2764,19 @@ export component SettingsDialog inherits Rectangle {
                                                         clicked => { DefaultEmailApp.remove(); }
                                                     }
                                                 }
+                                            }
+                                        }
+                                        Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
+                                        HorizontalBox {
+                                            alignment: end;
+                                            padding-top: 7px;
+                                            padding-bottom: 0px;
+                                            Button {
+                                                width: max(132px, self.content-width);
+                                                height: LayoutMetrics.small-control-height;
+                                                text: @tr("Quit Flectar Mail");
+                                                enabled: root.can_quit;
+                                                clicked => { root.quit_app(); }
                                             }
                                         }
                                     }

@@ -106,6 +106,16 @@ pub(super) fn create_and_register_window_lifecycle(
         });
     }
 
+    // Settings also offers Quit when there is no tray menu.
+    let app_for_quit = app.as_weak();
+    app.on_quit_app(move || {
+        if let Some(app) = app_for_quit.upgrade()
+            && !app.get_calendar_editor_open()
+        {
+            quit(&app);
+        }
+    });
+
     let app_for_close = app.as_weak();
     #[cfg(feature = "flatpak")]
     let runtime = runtime.clone();
@@ -147,7 +157,7 @@ pub(super) fn create_and_register_window_lifecycle(
     Ok(tray)
 }
 
-/// End the app from the tray menu or the desktop.
+/// End the app from Settings, the tray menu or the desktop.
 pub(super) fn quit(app: &AppWindow) {
     let _ = app.hide();
     let _ = slint::quit_event_loop();
