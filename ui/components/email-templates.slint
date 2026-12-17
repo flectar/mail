@@ -47,6 +47,18 @@ export component EmailTemplates inherits Rectangle {
         root.open = false;
     }
 
+    // The app's Back, one step as Escape takes it: the delete question
+    // closes first, then the template being edited, then the list.
+    public function step-back() {
+        if root.delete-open {
+            root.delete-open = false;
+        } else if root.editing {
+            root.editing = false;
+        } else {
+            root.close-dialog();
+        }
+    }
+
     function new-template() {
         root.edit-id = -1;
         root.edit-name = "";
