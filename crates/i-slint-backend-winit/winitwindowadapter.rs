@@ -684,6 +684,8 @@ pub struct WinitWindowAdapter {
     /// reaches the NSWindow when the value actually changes.
     #[cfg(target_os = "macos")]
     transparent: Cell<bool>,
+    #[cfg(target_os = "macos")]
+    input_method: crate::macos_ime::InputMethod,
 
     pub(crate) renderer: Box<dyn WinitCompatibleRenderer>,
     /// We cache the size because winit_window.inner_size() can return different value between calls (eg, on X11)
@@ -784,6 +786,8 @@ impl WinitWindowAdapter {
             fullscreen: Cell::default(),
             #[cfg(target_os = "macos")]
             transparent: Cell::default(),
+            #[cfg(target_os = "macos")]
+            input_method: Default::default(),
             winit_window_or_none: RefCell::new(WinitWindowOrNone::None(window_attributes.into())),
             window_existence_wakers: RefCell::new(Vec::default()),
             size: Cell::default(),
@@ -1896,6 +1900,9 @@ impl WinitWindowAdapter {
                 };
                 WindowInner::from_pub(self.window()).release_modifiers_not_held(held);
             }
+            // Drop input queued before focus moved to a password field.
+            #[cfg(target_os = "macos")]
+            WinitWindowEvent::Ime(_) if !self.input_method.allowed() => {}
             WinitWindowEvent::Ime(winit::event::Ime::Preedit(string, preedit_selection)) => {
                 let event = InternalKeyEvent {
                     event_type: KeyEventType::UpdateComposition,
@@ -2686,6 +2693,8 @@ impl WindowAdapterInternal for WinitWindowAdapter {
     fn input_method_request(&self, request: corelib::window::InputMethodRequest) {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(winit_window) = self.winit_window_or_none.borrow().as_window() {
+            #[cfg(target_os = "macos")]
+            let request = self.input_method.filter(request);
             let props = match &request {
                 corelib::window::InputMethodRequest::Enable(props) => {
                     winit_window.set_ime_allowed(true);

@@ -142,10 +142,10 @@ also needs winit to report where the cursor is, which the patched winit does
 ## Sources and adaptation
 
 `crates/i-slint-backend-winit` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus fourteen patches.
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus fifteen patches.
 `0001-dependency-scanner.patch` lists five dependencies that the release
 declares but does not import, so `cargo machete` can scan the crate. The other
-thirteen are ours.
+fourteen are ours.
 
 `0002-wayland-file-drops.patch` gives the clipboard a drop handler that sends
 each drag to the event loop, which finds the window by its Wayland surface and
@@ -288,6 +288,14 @@ every time the user switches windows
 ([Mozilla bug 1808223](https://bugzilla.mozilla.org/show_bug.cgi?id=1808223#c28)).
 A window with a `MenuBar` of its own still gets its own menu.
 
+`0015-macos-password-input.patch` keeps passwords out of Dictation. On macOS
+winit ignores `ImePurpose::Password`, so the backend disables the input method
+for passwords, withholds the text around the cursor and drops queued input
+method events. This also turns off text composition in those fields. Show
+password changes the input type to text, so `LineEdit` keeps correction and
+completion off. The backend treats single-line text fields that opt out of
+both as private.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched manifest.
 
@@ -306,6 +314,7 @@ to plain text through Slint.
 
 ```sh
 python3 scripts/verify-slint-winit.py
+cargo test --locked --test password_field
 ```
 
 The verifier downloads the checksum-pinned archive, checks its revision,
@@ -319,6 +328,9 @@ between a search field in the main window and a separate composer. The main
 menu should keep the same identity and the Edit menu's item count, including
 hidden items, should stay constant. Check that the Dictation shortcut inserts
 text at each cursor and that Cmd-X, Cmd-C, Cmd-V and Cmd-A still work.
+Try the shortcut in a password field before and after choosing Show password.
+Neither should insert text. Typing and paste should still work, and Dictation
+should work again on returning to search.
 
 When Flectar Mail moves to a Slint release on winit 0.31, the file drop patch
 goes together with smithay-clipboard, as `patches/smithay-clipboard/README.md`
@@ -334,4 +346,7 @@ Patch 0012 goes together with the patched winit, as
 `patches/winit/README.md` lists. Patch 0013 stays until a Slint release
 presents a transparent window's software frames with their alpha on Windows.
 Patch 0014 stays until Slint's default menu bar has an Edit menu.
+Patch 0015 stays until the backend protects both masked and revealed passwords
+on macOS. Its input method tests in `tests/password_field.rs` use the patched
+module directly.
 Remove the vendored crate when none is left.

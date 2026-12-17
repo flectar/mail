@@ -40,6 +40,8 @@ mod frame_throttle;
 mod ios;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "macos")]
+mod macos_ime;
 mod touch_finger_id;
 #[cfg(target_os = "windows")]
 mod windows_settings;
