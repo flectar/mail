@@ -716,7 +716,7 @@ pub fn next_due_at(conn: &Connection, now: i64) -> Result<Option<i64>> {
              WHERE o.state = 'pending'
                AND ((o.not_before IS NOT NULL AND o.not_before > ?1)
                  OR (o.preview_deadline IS NOT NULL AND o.preview_deadline > ?1
-                     AND NOT EXISTS (
+                     AND EXISTS (
                          SELECT 1 FROM messages m
                          WHERE m.id = o.notified_message_id
                            AND m.body_state <> 'cached'
