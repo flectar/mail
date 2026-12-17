@@ -19,8 +19,9 @@ impl ProviderServers {
     }
 }
 
-/// Gmail synchronizes and sends through its REST API. The IMAP and SMTP
-/// endpoints are recorded for completeness and are not contacted.
+/// Gmail synchronizes and sends through its REST API. The SMTP endpoint is
+/// recorded for completeness and is not contacted. The IMAP endpoint only
+/// waits in IDLE to wake the sync when new mail arrives (#677).
 pub const GMAIL: ProviderServers = ProviderServers {
     mail_protocol: MailProtocol::Gmail,
     incoming_host: "imap.gmail.com",
