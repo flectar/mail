@@ -1,11 +1,13 @@
-//! JSON pointers (RFC 6901) as JSContact PatchObject keys (RFC 9553
-//! section 1.4.3) and JSPROP paths (RFC 9555 section 3.2.1).
+//! JSON pointers (RFC 6901) as PatchObject keys (RFC 8620 section 5.3,
+//! RFC 9553 section 1.4.3, JSCalendar 2.0 section 1.5.9) and as the JSPTR
+//! paths of JSPROP lines (RFC 9555 section 3.2.1, the iCalendar mapping
+//! of JSCalendar section 4.1.2).
 
 use serde_json::{Map, Value};
 
 /// The reference tokens of a JSPTR value, whose root is the card whether
 /// or not it starts with `/` (RFC 9555 section 3.2.1).
-pub(super) fn tokens(pointer: &str) -> Vec<String> {
+pub(crate) fn tokens(pointer: &str) -> Vec<String> {
     let pointer = match pointer.strip_prefix('/') {
         Some(rest) => rest,
         None if pointer.is_empty() => return Vec::new(),
@@ -19,7 +21,7 @@ pub(super) fn tokens(pointer: &str) -> Vec<String> {
 
 /// A PatchObject key: a pointer without its implicit leading `/` (RFC
 /// 9553 section 1.4.3).
-pub(super) fn pointer<S: AsRef<str>>(tokens: &[S]) -> String {
+pub(crate) fn pointer<S: AsRef<str>>(tokens: &[S]) -> String {
     tokens
         .iter()
         .map(|token| token.as_ref().replace('~', "~0").replace('/', "~1"))
@@ -29,7 +31,7 @@ pub(super) fn pointer<S: AsRef<str>>(tokens: &[S]) -> String {
 
 /// A JSPTR value. Its leading `/` is optional, so a path that starts
 /// with an empty token needs one.
-pub(super) fn jsptr<S: AsRef<str>>(tokens: &[S]) -> String {
+pub(crate) fn jsptr<S: AsRef<str>>(tokens: &[S]) -> String {
     let pointer = pointer(tokens);
     if tokens
         .first()
@@ -53,7 +55,7 @@ fn writable(token: &str) -> bool {
 /// no JSPTR can name patches the member above that key instead, with its
 /// value in `expected`, and covers the other patches below that member.
 /// A top-level key of that kind cannot be patched at all.
-pub(super) fn writable_patches(
+pub(crate) fn writable_patches(
     patches: Vec<(Vec<String>, Value)>,
     expected: &Value,
 ) -> Vec<(Vec<String>, Value)> {
@@ -82,7 +84,7 @@ pub(super) fn writable_patches(
 /// not point into an array, every token before its last must already
 /// exist, and no pointer may be a prefix of another (RFC 9553 section
 /// 1.4.3, RFC 9555 section 3.2.1).
-pub(super) fn apply(target: &mut Map<String, Value>, patches: &[(Vec<String>, Value)]) -> bool {
+pub(crate) fn apply(target: &mut Map<String, Value>, patches: &[(Vec<String>, Value)]) -> bool {
     for (index, (path, _)) in patches.iter().enumerate() {
         if path.is_empty() {
             return false;
@@ -121,7 +123,7 @@ pub(super) fn apply(target: &mut Map<String, Value>, patches: &[(Vec<String>, Va
 
 /// The patches that turn `actual` into `expected`, as precise as objects
 /// allow: arrays and other values are replaced whole.
-pub(super) fn diff(expected: &Value, actual: &Value) -> Vec<(Vec<String>, Value)> {
+pub(crate) fn diff(expected: &Value, actual: &Value) -> Vec<(Vec<String>, Value)> {
     let mut patches = Vec::new();
     let mut path = Vec::new();
     diff_into(&mut path, Some(expected), Some(actual), &mut patches);

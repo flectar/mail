@@ -33,6 +33,7 @@ pub mod imap;
 mod invitation_card;
 pub mod jmap;
 pub mod jscontact;
+pub(crate) mod jsconvert;
 pub mod link_safety;
 pub mod links;
 mod mail_files;
