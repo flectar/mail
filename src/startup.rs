@@ -1233,6 +1233,7 @@ pub(crate) fn apply_settings(
     app.global::<crate::ReadReceipts>()
         .set_policy(settings.read_receipts.as_str().into());
     crate::settings_controller::apply_link_tracking(app, settings.remove_link_tracking);
+    crate::shortcuts::apply(app, &settings.keyboard_shortcuts);
     app.set_collect_outgoing_contacts(settings.collect_outgoing_contacts);
     app.set_collect_incoming_contacts(settings.collect_incoming_contacts);
     app.set_contact_suggest_all_accounts(settings.contact_suggest_all_accounts);
@@ -2068,6 +2069,50 @@ mod warm_start_tests {
             here.plain_text_fixed_width
         );
         assert_eq!(app.get_workspace_list_pane_width(), 500.0);
+    }
+
+    /// Keys changed on a device with this operating system replace the
+    /// defaults here, and keys changed on another system don't.
+    #[test]
+    fn synced_keyboard_shortcuts_apply_for_this_system_only() {
+        use std::collections::BTreeMap;
+        let harness = Harness::new();
+        let app = &harness.app;
+        harness.apply(&Settings::default(), SettingsChange::Startup);
+        let shortcuts = app.global::<crate::Shortcuts>();
+        let parts = |list: slint::ModelRc<crate::Shortcut>| -> Vec<Vec<String>> {
+            list.iter()
+                .map(|shortcut| shortcut.keys.to_parts().map(str::to_owned).collect())
+                .collect()
+        };
+        assert_eq!(parts(shortcuts.get_archive()), [["a"]]);
+        let here = crate::shortcuts::system();
+        let other = if here == "windows" {
+            "linux"
+        } else {
+            "windows"
+        };
+        let mut keyboard_shortcuts = BTreeMap::new();
+        keyboard_shortcuts.insert(
+            here.to_owned(),
+            BTreeMap::from([("archive".to_owned(), vec![vec!["e".to_owned()]])]),
+        );
+        keyboard_shortcuts.insert(
+            other.to_owned(),
+            BTreeMap::from([("spam".to_owned(), Vec::new())]),
+        );
+        let elsewhere = Settings {
+            keyboard_shortcuts,
+            ..Settings::default()
+        };
+
+        harness.apply(&elsewhere, SettingsChange::Synced);
+        assert_eq!(parts(shortcuts.get_archive()), [["e"]]);
+        assert_eq!(parts(shortcuts.get_spam()), [["j"]]);
+
+        // Gone from the settings, the change gives way to the defaults.
+        harness.apply(&Settings::default(), SettingsChange::Synced);
+        assert_eq!(parts(shortcuts.get_archive()), [["a"]]);
     }
 
     /// Remote images turned off by a restore, a reset or another device stop
