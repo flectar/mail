@@ -54,7 +54,10 @@ pub fn set_app_active(active: bool) {
     if active {
         crate::motion::system_changed();
         #[cfg(background_checks)]
-        crate::notifications::app_became_active();
+        {
+            crate::notifications::app_became_active();
+            let _ = slint::invoke_from_event_loop(crate::notifications::ui::came_to_front);
+        }
     }
 }
 

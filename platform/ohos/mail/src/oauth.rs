@@ -43,8 +43,9 @@ struct State {
     next_transaction: std::sync::atomic::AtomicI64,
 }
 
-/// The app's one browser sign-in, shared by the window and the headless
-/// worker so a callback reaches whichever process started the flow.
+/// The window's one browser sign-in, reached by the ability's custom-scheme
+/// callback. The headless background check runs in a process of its own and
+/// has no ability callback, so it never owns a pending browser sign-in here.
 pub(super) struct OhosOAuthBroker {
     state: Arc<State>,
     loopback: flectar_mail::flectar_mail_core::oauth::redirect::LoopbackRedirectBroker,

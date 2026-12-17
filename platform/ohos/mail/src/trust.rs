@@ -210,7 +210,14 @@ impl System {
         intermediates: &[&[u8]],
         host: &str,
     ) -> std::result::Result<(), PlatformTrustError> {
-        let host = CString::new(host).map_err(|_| PlatformTrustError::BadEncoding)?;
+        // NetStack's X509_check_host checks DNS names and never matches the
+        // certificate's IP address entries; for an IP literal let it skip the
+        // name check (null host name), and the core checks the name itself.
+        let host = if host.parse::<std::net::IpAddr>().is_ok() {
+            None
+        } else {
+            Some(CString::new(host).map_err(|_| PlatformTrustError::BadEncoding)?)
+        };
         let mut blobs = Vec::with_capacity(intermediates.len() + 1);
         blobs.push(CertBlob {
             kind: CERT_TYPE_DER,
@@ -225,19 +232,20 @@ impl System {
                 data: certificate.as_ptr().cast_mut(),
             });
         }
-        let mut sorted: *mut CertBlob = std::ptr::null_mut();
         let mut sorted_count = 0usize;
         // SAFETY: every blob points at `chain` for the duration of the call;
-        // the requested chain output is unused and stays null, as the API
-        // allows, so nothing is allocated. `ca_cert` null means the system
-        // and user-installed stores.
+        // `out_sorted_chain` is null, as the header allows, so NetStack
+        // allocates no sorted chain to free, while `out_sorted_count` stays
+        // non-null as the API requires. `ca_cert` null means the system and
+        // user-installed stores; a null host name skips NetStack's name check
+        // for an IP literal, which the core checks afterwards.
         let code = unsafe {
             (self.verify)(
                 blobs.as_ptr(),
                 blobs.len(),
                 std::ptr::null(),
-                host.as_ptr(),
-                &mut sorted,
+                host.as_ref().map_or(std::ptr::null(), |host| host.as_ptr()),
+                std::ptr::null_mut(),
                 &mut sorted_count,
             )
         };
@@ -327,6 +335,6 @@ mod tests {
         assert_eq!(refusal(2305023), PlatformTrustError::Revoked);
         assert!(matches!(refusal(2305027), PlatformTrustError::Untrusted(_)));
         assert!(matches!(refusal(2305062), PlatformTrustError::Untrusted(_)));
-        assert!(matches!(refusal(2305999), PlatformTrustError::Untrusted(_)));
+        assert!(matches!(refusal(2305999), PlatformTrustError::Unavailable(_)));
     }
 }

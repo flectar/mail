@@ -33,8 +33,9 @@ const MOBILE_OAUTH_ENV: [(&str, &str, &str); 2] = [
 const MOBILE_GOOGLE_CLIENT_SECRET: &str = "FLECTAR_MOBILE_GOOGLE_CLIENT_SECRET";
 
 /// Which builds can take each other's OAuth sign-ins: those that sign in
-/// with the same kind of registration. OpenHarmony borrows Android's
-/// registrations, but its sign-ins stay among OpenHarmony devices.
+/// with the same kind of registration. OpenHarmony bundles Google's desktop
+/// client and Microsoft's Android client registration, but its sign-ins stay
+/// among OpenHarmony devices.
 fn sign_in_family(target_os: &str, target_env: &str) -> &'static str {
     match (target_os, target_env) {
         (_, "ohos") => "ohos",
