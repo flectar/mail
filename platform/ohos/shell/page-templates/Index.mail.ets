@@ -1244,8 +1244,10 @@ struct Index {
           return;
         }
         // A request that came in meanwhile is served now: a new type or a new
-        // focus source needs another request, so the input method sees it.
-        if (pending !== undefined && (pending !== password || pendingReason !== reason)) {
+        // focus source needs another request, so the input method sees it, and
+        // so does any request during a reattach that asked for no keyboard.
+        if (pending !== undefined &&
+          (pending !== password || pendingReason !== reason || !showKeyboard)) {
           this.showIme(pending, pendingReason ?? reason);
         }
       }).catch((error: BusinessError): void => {
@@ -1257,7 +1259,8 @@ struct Index {
         const pendingReason = this.pendingImeReason;
         this.pendingImePassword = undefined;
         this.pendingImeReason = undefined;
-        if (pending !== undefined && (pending !== password || pendingReason !== reason)) {
+        if (pending !== undefined &&
+          (pending !== password || pendingReason !== reason || !showKeyboard)) {
           this.showIme(pending, pendingReason ?? reason);
         }
         hilog.error(0x0000, LOG_TAG, 'IME attach failed: %{public}d %{public}s',
