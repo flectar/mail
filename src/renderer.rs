@@ -1033,7 +1033,14 @@ impl GpuEmailRenderer {
             &mut self.metadata_revision,
             self.tile_height,
         );
-        if !self.dirty && self.fit_viewport == Some((width, height)) {
+        // The fit depends on the width. A small change of height, such as a
+        // notice row above the next message's body, keeps it, as it keeps the
+        // layout (`layout_size_changed`).
+        if !self.dirty
+            && self.fit_viewport.is_some_and(|(fit_width, fit_height)| {
+                fit_width == width && !height_changed_much(fit_height, height)
+            })
+        {
             return;
         }
         // Measure authored overflow at 100%, then lay out the final viewport
@@ -1164,7 +1171,7 @@ impl GpuEmailRenderer {
             (logical_width as f32).to_bits(),
             (logical_height as f32).to_bits(),
         );
-        let needs_layout = self.dirty || self.last_size != Some(size);
+        let needs_layout = self.dirty || layout_size_changed(self.last_size, size);
         if !needs_layout && !self.paint_dirty && !self.region_dirty {
             return Ok(None);
         }
@@ -1252,7 +1259,7 @@ impl GpuEmailRenderer {
             self.tiles.insert(index, tile);
         }
 
-        self.last_size = Some(size);
+        self.last_size = Some(laid_out_size(self.last_size, size, needs_layout));
         self.dirty = false;
         self.paint_dirty = false;
         self.painted_marks = PaintedMarks::of(&email.document);
@@ -1362,7 +1369,7 @@ impl GpuEmailRenderer {
             &mut self.metadata_revision,
             self.tile_height,
         );
-        let needs_layout = self.dirty || self.last_size != Some(size);
+        let needs_layout = self.dirty || layout_size_changed(self.last_size, size);
         if !needs_layout && !self.paint_dirty && !self.region_dirty {
             return Ok(None);
         }
@@ -1497,7 +1504,7 @@ impl GpuEmailRenderer {
                 },
             );
         }
-        self.last_size = Some(size);
+        self.last_size = Some(laid_out_size(self.last_size, size, needs_layout));
         self.dirty = false;
         self.paint_dirty = false;
         self.painted_marks = PaintedMarks::of(&email.document);
@@ -1918,6 +1925,45 @@ struct LaidOut {
     width: f32,
     /// The message is larger than its surface may be.
     limited: bool,
+}
+
+/// Whether a message laid out at `last`, the renderer's `last_size`, must be
+/// laid out again at `size`. The reader's height changes by the height of a
+/// notice or banner above the body from one message to the next, which laid
+/// the whole message out and painted it again a frame after it opened (up to
+/// 110 ms for a long message). The body depends on the height only through
+/// `vh` units and percentage heights, so a change of height smaller than
+/// `SMALL_HEIGHT_CHANGE` keeps the layout. A change of width or scale doesn't.
+fn layout_size_changed(
+    last: Option<(u32, u32, u32, u32, u32)>,
+    size: (u32, u32, u32, u32, u32),
+) -> bool {
+    let Some(last) = last else {
+        return true;
+    };
+    last.0 != size.0 || last.2 != size.2 || last.3 != size.3 || height_changed_much(last.1, size.1)
+}
+
+/// The share of the height a change of height has to reach before a message
+/// is laid out or fitted again.
+const SMALL_HEIGHT_CHANGE: f32 = 0.15;
+
+fn height_changed_much(laid_out: u32, height: u32) -> bool {
+    (height as f32 - laid_out as f32).abs() > laid_out as f32 * SMALL_HEIGHT_CHANGE
+}
+
+/// The `last_size` after a render at `size`: a render that kept the layout
+/// keeps the height it was laid out for, so small changes can't add up
+/// unnoticed.
+fn laid_out_size(
+    last: Option<(u32, u32, u32, u32, u32)>,
+    size: (u32, u32, u32, u32, u32),
+    laid_out: bool,
+) -> (u32, u32, u32, u32, u32) {
+    match last {
+        Some(last) if !laid_out => (size.0, last.1, size.2, size.3, last.4),
+        _ => size,
+    }
 }
 
 /// Lay a message out again at `size`, the renderer's `last_size`, after the
@@ -2960,6 +3006,31 @@ mod tests {
             .expect("scrolled frame should exist");
         assert!(renderer.tiles.len() <= 4);
         assert!(!renderer.tiles.contains_key(&0));
+    }
+
+    #[test]
+    fn a_small_change_of_height_keeps_the_layout() {
+        // A notice row above the next message's body makes the reader a
+        // little shorter. That keeps the layout and the fit; a larger change
+        // of height, or any change of width, lays the message out again.
+        let mut renderer = GpuEmailRenderer::default();
+        renderer.set_email(
+            prepare_email_html("<body><p>A message</p><div style='height:900px'></div></body>")
+                .unwrap(),
+        );
+        renderer.render_cpu_if_needed(520, 400, 1.0).unwrap();
+        let layouts = renderer.layout_count;
+        renderer.render_cpu_if_needed(520, 361, 1.0).unwrap();
+        assert_eq!(renderer.layout_count, layouts);
+        renderer.render_cpu_if_needed(520, 400, 1.0).unwrap();
+        assert_eq!(renderer.layout_count, layouts);
+        // Steps that are small one by one still add up to a new layout.
+        renderer.render_cpu_if_needed(520, 450, 1.0).unwrap();
+        renderer.render_cpu_if_needed(520, 500, 1.0).unwrap();
+        assert!(renderer.layout_count > layouts);
+        let layouts = renderer.layout_count;
+        renderer.render_cpu_if_needed(500, 500, 1.0).unwrap();
+        assert!(renderer.layout_count > layouts);
     }
 
     #[test]
