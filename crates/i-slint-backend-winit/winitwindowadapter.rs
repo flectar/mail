@@ -1669,16 +1669,11 @@ impl WinitWindowAdapter {
             if let WinitWindowOrNone::HasWindow { muda_adapter, .. } =
                 &*self.winit_window_or_none.borrow()
             {
-                if muda_adapter.borrow().is_none()
-                    && self.muda_enable_default_menu_bar
-                    && self.menubar().is_none()
-                {
-                    *muda_adapter.borrow_mut() =
-                        Some(crate::muda::MudaAdapter::setup_default_menu_bar()?);
-                }
-
                 if let Some(muda_adapter) = muda_adapter.borrow().as_ref() {
                     muda_adapter.window_activation_changed(is_active);
+                } else if is_active && self.muda_enable_default_menu_bar && self.menubar().is_none()
+                {
+                    self.shared_backend_data.default_menu_bar.activate()?;
                 }
             }
         }

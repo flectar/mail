@@ -282,8 +282,11 @@ compiled before.
 before it becomes the main menu. Its `cut:`, `copy:`, `paste:` and `selectAll:`
 items are hidden and have no key equivalents, which leaves the editing
 shortcuts to the window. Its title is English, like the rest of the default
-menu bar. Windows with a `MenuBar` of their own, which Flectar Mail doesn't
-have, still get no Edit menu.
+menu bar. The backend shares one default menu bar and only installs it if
+it isn't already the main menu. Otherwise AppKit can add hidden shortcuts
+every time the user switches windows
+([Mozilla bug 1808223](https://bugzilla.mozilla.org/show_bug.cgi?id=1808223#c28)).
+A window with a `MenuBar` of its own still gets its own menu.
 
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched manifest.
@@ -310,6 +313,12 @@ applies the patches, and compares every file with the vendored crate. It also
 checks that the root, Android and OpenHarmony workspaces patch the crate, that
 their lockfiles resolve it locally for Slint 1.19.1, and the smithay-clipboard
 pin.
+
+On macOS, run the app bundle with Dictation enabled. Switch repeatedly
+between a search field in the main window and a separate composer. The main
+menu should keep the same identity and the Edit menu's item count, including
+hidden items, should stay constant. Check that the Dictation shortcut inserts
+text at each cursor and that Cmd-X, Cmd-C, Cmd-V and Cmd-A still work.
 
 When Flectar Mail moves to a Slint release on winit 0.31, the file drop patch
 goes together with smithay-clipboard, as `patches/smithay-clipboard/README.md`
