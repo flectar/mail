@@ -6169,6 +6169,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         // well. Kept in the window until it is known how this ends, they
         // would be written again by a window that closes in between.
         app.global::<TabsUi>().invoke_reset();
+        // A conversation in a window of its own is named the same way, and
+        // its window's buttons act on what has those numbers.
+        #[cfg(desktop)]
+        reader_window::close_all();
         if let Err(error) = std::fs::remove_file(&start_over_tabs)
             && error.kind() != std::io::ErrorKind::NotFound
         {

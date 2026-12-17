@@ -74,8 +74,18 @@ fn window(id: u64) -> ReaderWindow {
     }
 }
 
-#[test]
-fn conversations_open_in_windows_of_their_own_and_close_once_they_leave() {
+/// The main window with the two conversations in its list, which opens
+/// conversations in windows of their own. What the list's mail is in goes
+/// before the window does.
+struct Main {
+    state: Rc<RefCell<InboxState>>,
+    rows: Vec<MailMessage>,
+    _profile: tempfile::TempDir,
+    _runtime: tokio::runtime::Runtime,
+    app: AppWindow,
+}
+
+fn main_window() -> Main {
     slint::platform::set_platform(Box::new(Headless)).unwrap();
     let app = AppWindow::new().unwrap();
     app.set_startup_ready(true);
@@ -105,7 +115,7 @@ fn conversations_open_in_windows_of_their_own_and_close_once_they_leave() {
         false,
         WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
     );
-    state.core = Some(core.clone());
+    state.core = Some(core);
     state.using_core = true;
     state.scope = Scope::UNIFIED_INBOX;
     state.mark_read = flectar_mail_core::models::MarkRead::AfterFiveSeconds;
@@ -123,8 +133,22 @@ fn conversations_open_in_windows_of_their_own_and_close_once_they_leave() {
         documents::default_provider(),
         ExternalUrlOpener::new(|_| Ok(())),
     );
+    assert!(app.global::<ReaderWindows>().get_available());
+    Main {
+        state,
+        rows,
+        _profile: dir,
+        _runtime: runtime,
+        app,
+    }
+}
+
+#[test]
+fn conversations_open_in_windows_of_their_own_and_close_once_they_leave() {
+    let Main {
+        state, rows, app, ..
+    } = &main_window();
     let windows = app.global::<ReaderWindows>();
-    assert!(windows.get_available());
 
     // A conversation opens in a window that shows it, and opening it again
     // brings that window forward rather than opening another.
@@ -170,4 +194,31 @@ fn conversations_open_in_windows_of_their_own_and_close_once_they_leave() {
     // The window's own close button closes it too.
     second.invoke_request_close();
     assert_eq!(reader_window::open_windows(), 0);
+}
+
+/// The rows of a mail database that starts over (#948) are other rows' in
+/// the new one, so no window names a conversation by a number from before:
+/// none opens from the rows that show before the launch has the mail open,
+/// and the ones that are open close.
+#[test]
+fn no_window_names_a_conversation_by_a_number_from_before_a_start_over() {
+    let Main {
+        state, rows, app, ..
+    } = &main_window();
+    let windows = app.global::<ReaderWindows>();
+
+    // The launch has not opened the mail: the rows are the ones the last run
+    // left.
+    let core = state.borrow_mut().core.take();
+    assert!(core.is_some());
+    windows.invoke_open(rows[0].id);
+    assert_eq!(reader_window::open_windows(), 0);
+    state.borrow_mut().core = core;
+
+    windows.invoke_open(rows[0].id);
+    windows.invoke_open(rows[1].id);
+    assert_eq!(reader_window::open_windows(), 2);
+    reader_window::close_all();
+    assert_eq!(reader_window::open_windows(), 0);
+    assert!(reader_window::host(1).is_none() && reader_window::host(2).is_none());
 }
