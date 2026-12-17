@@ -7,6 +7,7 @@ use std::{cell::RefCell, rc::Rc};
 
 slint::slint! {
     #[edition = "1.19"]
+    #[library_path(look) = "ui/looks/flectar"]
     import { AccountImport, ImportActivity, ImportDialog } from "../ui/dialogs/import-dialog.slint";
     export { AccountImport, ImportAccountRow, ImportFindingRow, ImportProfileRow, ImportFailureRow, ImportMailRow } from "../ui/dialogs/import-dialog.slint";
 

@@ -13,6 +13,7 @@ import { OAuthSetupDialog } from "../dialogs/oauth-setup-dialog.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { SyncUi } from "../device-sync.slint";
+import { Icons } from "../look.slint";
 import { ExchangeSetup } from "../exchange-setup.slint";
 
 export component OnboardingView inherits Rectangle {
@@ -218,7 +219,7 @@ export component OnboardingView inherits Rectangle {
                 }
                 ProviderButton {
                     text: @tr("Connect another provider");
-                    icon: @image-url("../icons/lucide/outline/mail.svg");
+                    icon: Icons.mail;
                     colorize-icon: true;
                     // Optical correction for the asymmetric mail-outline glyph.
                     icon-offset-x: 1px;
@@ -250,7 +251,7 @@ export component OnboardingView inherits Rectangle {
                 oauth-settings := Button {
                     height: root.button-height;
                     text: @tr("Sign-in settings");
-                    icon: @image-url("../icons/lucide/outline/gear.svg");
+                    icon: Icons.gear;
                     has-icon: true;
                     enabled: !root.account-setup-in-progress && !root.oauth-in-progress && !root.oauth-settings-saving;
                     clicked => { root.oauth-setup-open = true; }
@@ -271,7 +272,7 @@ export component OnboardingView inherits Rectangle {
                 if SyncUi.can-scan : Button {
                     height: root.button-height;
                     text: @tr("Scan QR code");
-                    icon: @image-url("../icons/lucide/outline/scan-qr.svg");
+                    icon: Icons.scan-qr;
                     has-icon: true;
                     enabled: !root.account-setup-in-progress && !root.oauth-in-progress && !root.oauth-settings-saving && !SyncUi.busy;
                     clicked => { root.join-sync("scan"); }
@@ -279,7 +280,7 @@ export component OnboardingView inherits Rectangle {
                 Button {
                     height: root.button-height;
                     text: @tr("Enter code");
-                    icon: @image-url("../icons/lucide/outline/link.svg");
+                    icon: Icons.link;
                     has-icon: true;
                     enabled: !root.account-setup-in-progress && !root.oauth-in-progress && !root.oauth-settings-saving && !SyncUi.busy;
                     clicked => { root.join-sync("code"); }
@@ -287,7 +288,7 @@ export component OnboardingView inherits Rectangle {
                 if SyncUi.qr-pairing && !SyncUi.can-scan : Button {
                     height: root.button-height;
                     text: @tr("Show QR code");
-                    icon: @image-url("../icons/lucide/outline/qr-code.svg");
+                    icon: Icons.qr-code;
                     has-icon: true;
                     enabled: !root.account-setup-in-progress && !root.oauth-in-progress && !root.oauth-settings-saving && !SyncUi.busy;
                     clicked => { root.join-sync("qr"); }
@@ -295,7 +296,7 @@ export component OnboardingView inherits Rectangle {
                 Button {
                     height: root.button-height;
                     text: @tr("Recovery code");
-                    icon: @image-url("../icons/lucide/outline/key.svg");
+                    icon: Icons.key;
                     has-icon: true;
                     enabled: !root.account-setup-in-progress && !root.oauth-in-progress && !root.oauth-settings-saving && !SyncUi.busy;
                     clicked => { root.join-sync("recovery"); }
@@ -311,7 +312,7 @@ export component OnboardingView inherits Rectangle {
                 Button {
                     height: root.button-height;
                     text: @tr("Import accounts and mail");
-                    icon: @image-url("../icons/lucide/outline/download.svg");
+                    icon: Icons.download;
                     has-icon: true;
                     enabled: !root.account-setup-in-progress && !root.oauth-in-progress && !root.oauth-settings-saving;
                     clicked => { root.import-accounts(); }

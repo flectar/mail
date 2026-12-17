@@ -4,6 +4,7 @@ import { Button } from "../components/button.slint";
 import { TypeScale } from "../typography.slint";
 import { BlockSender } from "../block-sender.slint";
 import { DialogBack } from "../dialog-back.slint";
+import { Icons } from "../look.slint";
 
 // Asks before blocking the sender of the open message: their mail goes to
 // Spam from then on, and what is in an inbox now moves there
@@ -80,7 +81,7 @@ export component BlockSenderDialog inherits Rectangle {
                             y: 11px;
                             width: 20px;
                             height: 20px;
-                            source: @image-url("../icons/lucide/outline/ban.svg");
+                            source: Icons.ban;
                             colorize: AppTheme.accent;
                             image-fit: contain;
                             accessible-role: none;

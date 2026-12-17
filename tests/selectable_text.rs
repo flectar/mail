@@ -6,6 +6,7 @@ use std::{cell::RefCell, rc::Rc};
 
 slint::slint! {
     #[edition = "1.19"]
+    #[library_path(look) = "ui/looks/flectar"]
     import { SelectableText } from "../ui/components/selectable-text.slint";
 
     export component SelectableTextHarness inherits Window {

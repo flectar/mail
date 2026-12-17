@@ -80,10 +80,13 @@ jobs:
           python3 scripts/test-benchmark-startup.py
           python3 ui/icons/lucide/generate.py --check
           python3 resources/app-icon/generate.py --check
+          python3 scripts/embed-email-pictures.py --check
       - name: Keep operating-system names in the platform layer
         run: python3 scripts/check-platform-gates.py
       - name: Keep corners on the design system's values
         run: python3 scripts/check-design-corners.py
+      - name: Keep faces and icons behind the look
+        run: python3 scripts/check-looks.py
       - name: Verify the Blitz patch queue
         run: bash scripts/blitz-patches.sh verify
       - name: Verify the Slint winit file drop patch
@@ -252,6 +255,17 @@ jobs:
         run: cargo clippy -p flectar-mail --no-default-features --features remote-content,gpu-renderer,flatpak --locked -- -D warnings
       - name: Lint the CPU-only renderer build
         run: cargo clippy -p flectar-mail --no-default-features --features remote-content --locked -- -D warnings
+      # Every other build draws the default look, so a view that uses something
+      # another look lacks would pass them all. The other features are those of
+      # the step above, so only the app crate compiles again for a look. The
+      # Apple-style one also turns on a part of Slint's core, so Slint compiles
+      # again for it.
+      - name: Lint the Windows-style look
+        run: cargo clippy -p flectar-mail --no-default-features --features remote-content,look-windows --locked -- -D warnings
+      - name: Lint the Material-style look
+        run: cargo clippy -p flectar-mail --no-default-features --features remote-content,look-material --locked -- -D warnings
+      - name: Lint the Apple-style look
+        run: cargo clippy -p flectar-mail --no-default-features --features remote-content,look-apple --locked -- -D warnings
 
   platforms:
     if: github.event_name != 'schedule'
@@ -313,6 +327,14 @@ jobs:
       - name: Lint without warnings
         shell: bash
         run: ${{ matrix.command }}
+      # The window's material is the only Rust code this look has for one
+      # system alone, so no other build compiles it (src/look/windows.rs). The
+      # feature turns on a part of Slint's winit backend, so Slint compiles
+      # again for it.
+      - name: Lint the Windows-style look on Windows
+        if: matrix.name == 'Windows' && (success() || failure())
+        shell: bash
+        run: cargo clippy -p flectar-mail --features look-windows --locked -- -D warnings
 
   apple-changes:
     if: github.event_name != 'schedule'
@@ -340,9 +362,11 @@ jobs:
           fi
           changed="$(git diff --name-only --no-renames HEAD^1 HEAD)"
           # The Apple hosts, the macOS sandbox, modules named for an Apple
-          # system, and anything that changes how every target builds. The
-          # Android, OpenHarmony and Windows hosts are workspaces of their own.
-          apple='^(platform/(ios|macos)/|crates/macos-sandbox/|src/platform/mod\.rs$)|(^|/)(macos|ios|apple)([_.][^/]*)?(/|$)|(^|/)coretext\.rs$'
+          # system, the system symbols of the Apple-style look with the check
+          # of their names, and anything that changes how every target builds.
+          # The Android, OpenHarmony and Windows hosts are workspaces of their
+          # own.
+          apple='^(platform/(ios|macos)/|crates/macos-sandbox/|src/platform/mod\.rs$|src/platform/system_symbols/|scripts/check-system-symbols\.swift$)|(^|/)(macos|ios|apple)([_.][^/]*)?(/|$)|(^|/)coretext\.rs$'
           build='^(\.cargo/|rust-toolchain(\.toml)?$|clippy\.toml$|\.github/workflows/quality\.yml$)|(^|/)(Cargo\.toml|Cargo\.lock|build\.rs)$'
           if grep -E "$apple" <<<"$changed" ||
             grep -v -E '^platform/(android|ohos|windows)/' <<<"$changed" | grep -E "$build"; then
@@ -408,6 +432,27 @@ jobs:
             echo "::error::Use a runtime check instead of @available in platform/ios; rustc doesn't link compiler-rt."
             exit 1
           fi
+      # The system's symbols are the only Rust code a look has for one system
+      # alone, so no other build compiles it (src/platform/system_symbols).
+      # Its tests ask the system to draw, so they are linted here too. The
+      # feature turns on a part of Slint's core, so Slint compiles again for
+      # each of these.
+      - name: Lint the Apple-style look on macOS
+        if: success() || failure()
+        run: cargo clippy -p flectar-mail --lib --profile test --features look-apple --locked -- -D warnings
+      # scripts/check-looks.py holds the look's table of symbols to its form.
+      # Whether a name is a symbol only an Apple system can say, and an icon
+      # whose name the system doesn't know shows nothing.
+      - name: Check the names of the Apple-style look's symbols
+        if: success() || failure()
+        run: swift scripts/check-system-symbols.swift ui/looks/apple/symbols.tsv
+      - name: Lint the Apple-style look on iOS
+        if: success() || failure()
+        env:
+          IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+        run: >-
+          cargo clippy --locked --target aarch64-apple-ios --bin flectar-mail
+          --no-default-features --features remote-content,ios,look-apple -- -D warnings
 
   optional-embeddings:
     if: github.event_name != 'schedule'

@@ -1,0 +1,107 @@
+import { AppTheme, LayoutMetrics } from "../../design-system.slint";
+import { TypeScale } from "../../typography.slint";
+import { Icons } from "icons.slint";
+import { EdgeLine, Win } from "win.slint";
+
+// What a Select's field looks like in the Windows look
+// (docs/design-system.md, Looks): WinUI's ComboBox, a button with the chosen
+// value and a small chevron.
+export component SelectFace inherits Rectangle {
+    // The content: the chosen value, or the placeholder while there is none.
+    in property <string> text;
+    in property <bool> has-value;
+    // The state.
+    in property <bool> enabled;
+    in property <bool> hovered;
+    in property <bool> pressed;
+    in property <bool> focus-visible;
+    in property <bool> open;
+
+    private property <bool> held: root.pressed || root.open;
+
+    // ComboBoxBackground, at rest, under the pointer, pressed and disabled.
+    border-width: 1px;
+    border-color: AppTheme.control-edge;
+    background: !root.enabled ? AppTheme.disabled-bg
+        : root.held ? AppTheme.control-on
+        : root.hovered ? AppTheme.control-hover-bottom : AppTheme.control-face-bottom;
+    animate background { duration: 83ms; }
+
+    // ControlElevationBorderBrush, until the select is pressed or disabled.
+    EdgeLine {
+        radius: root.border-radius;
+        around-width: root.width;
+        around-height: root.height;
+        top: AppTheme.dark;
+        edge: root.enabled && !root.held ? Win.button-edge : transparent;
+    }
+
+    HorizontalLayout {
+        // ComboBoxPadding: the text sits 1 px above the middle.
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-bottom: 2px;
+        spacing: 8px;
+        Text {
+            horizontal-stretch: 1;
+            text: root.text;
+            color: !root.enabled ? Win.text-disabled
+                : !root.has-value ? AppTheme.placeholder
+                : root.held ? AppTheme.secondary : AppTheme.heading;
+            font-size: TypeScale.body;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+        Image {
+            width: 12px;
+            height: 12px;
+            y: (parent.height - self.height) / 2;
+            source: Icons.chevron-down;
+            colorize: root.enabled ? AppTheme.secondary : Win.text-disabled;
+            image-fit: contain;
+            accessible-role: none;
+        }
+    }
+}
+
+// What one value in a Select's list looks like in the Windows look: WinUI's
+// ComboBoxItem, its text on the flyout's highlight, with the accent's 3 px
+// pill at the start of the chosen one. The select puts the row's touch area
+// in it.
+export component SelectOptionFace inherits Rectangle {
+    // The content.
+    in property <string> text;
+    // The state.
+    in property <bool> current;
+    in property <bool> highlighted;
+    in property <bool> pressed;
+
+    // SubtleFillColorTertiary over the flyout, under a row that is pressed.
+    private property <color> pressed-fill: AppTheme.dark ? #343434 : #f3f3f3;
+
+    border-radius: Win.item-radius;
+    background: root.pressed && !root.current ? root.pressed-fill
+        : root.highlighted || root.current ? AppTheme.popover-hover : transparent;
+
+    Rectangle {
+        x: 0px;
+        y: (parent.height - self.height) / 2;
+        width: 3px;
+        height: 16px;
+        border-radius: self.width / 2;
+        background: root.current ? AppTheme.accent : transparent;
+    }
+    Text {
+        x: 11px;
+        width: parent.width - 22px;
+        height: parent.height;
+        text: root.text;
+        color: root.pressed ? AppTheme.secondary : AppTheme.heading;
+        font-size: TypeScale.body;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+    @children
+}

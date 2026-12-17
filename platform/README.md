@@ -28,6 +28,8 @@ these aliases with [`cfg_aliases`](https://crates.io/crates/cfg_aliases):
 | `user_notifications` | New-mail notifications through Apple's User Notifications framework (macOS, iOS). |
 | `background_checks` | The system suspends the app in the background and wakes it to check for new mail (iOS, Android). |
 | `background_engine` | The system may start the app without its window, for a check for new mail or a button on a notification (Android). |
+| `system_symbols` | The build's look shows the system's own symbols as its icons: the Apple-style look, `look-apple`, on macOS and iOS. |
+| `system_material` | The build's look stands on a material the system draws behind the window: the Windows-style look, `look-windows`, on Windows. |
 | `rename_noreplace` | Core only: kernels with an atomic no-replace directory rename. |
 | `secret_service` | Core only: desktops where `keyring` stores secrets through the freedesktop Secret Service (Linux, FreeBSD and OpenBSD, not OpenHarmony). |
 

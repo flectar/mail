@@ -571,7 +571,7 @@ impl<'a> Arguments<'a> {
                 if text.chars().any(char::is_control) {
                     return Err(Failure::Failed(format!("{text} isn't an address.")));
                 }
-                crate::mail::parse_address(text.trim())
+                crate::recipient_field::parse_address(text.trim())
                     .map_err(|_| Failure::Failed(format!("{text} isn't an address.")))
             })
             .collect::<Result<Vec<_>, _>>()

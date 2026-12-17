@@ -58,6 +58,14 @@ pub(crate) mod windows_install;
 #[cfg(target_os = "windows")]
 pub(crate) mod windows_security;
 
+/// The system's own symbols, which the Apple-style look shows as its icons.
+#[cfg(system_symbols)]
+pub(crate) mod system_symbols;
+/// The material the system draws behind a window, which the Windows-style
+/// look stands on.
+#[cfg(system_material)]
+pub(crate) mod system_material;
+
 /// The operating system's proxy settings.
 mod system_proxy;
 // Whether the connection is metered (#253).

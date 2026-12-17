@@ -6,6 +6,7 @@ import { ModeButton, RecipientRow } from "composer-controls.slint";
 import { TypeScale } from "../typography.slint";
 import { MotionSettings, LayoutMetrics } from "../design-system.slint";
 import { WindowControlsClearance } from "../window-chrome.slint";
+import { Icons } from "../look.slint";
 
 // What a composer is for: its heading, and its window's title.
 export global ComposerText {
@@ -75,7 +76,7 @@ export component ComposerHeader inherits Rectangle {
 
                 if root.can-resize : ToolbarIconButton {
                     compact: root.compact;
-                    icon: @image-url("../icons/lucide/outline/dash.svg");
+                    icon: Icons.dash;
                     icon-color: root.secondary-color;
                     hover-background: root.control-hover-color;
                     tooltip-text: @tr("Minimize");
@@ -85,8 +86,8 @@ export component ComposerHeader inherits Rectangle {
                 if root.can-resize : ToolbarIconButton {
                     compact: root.compact;
                     icon: root.maximized
-                        ? @image-url("../icons/lucide/outline/screen-normal.svg")
-                        : @image-url("../icons/lucide/outline/screen-full.svg");
+                        ? Icons.screen-normal
+                        : Icons.screen-full;
                     icon-color: root.secondary-color;
                     hover-background: root.control-hover-color;
                     tooltip-text: root.maximized ? @tr("Restore size") : @tr("Maximize");
@@ -95,7 +96,7 @@ export component ComposerHeader inherits Rectangle {
                 }
                 if root.can-pop-out : ToolbarIconButton {
                     compact: root.compact;
-                    icon: @image-url("../icons/lucide/outline/external-link.svg");
+                    icon: Icons.external-link;
                     icon-color: root.secondary-color;
                     hover-background: root.control-hover-color;
                     tooltip-text: @tr("Open in a new window");
@@ -103,7 +104,7 @@ export component ComposerHeader inherits Rectangle {
                 }
                 ToolbarIconButton {
                     compact: root.compact;
-                    icon: @image-url("../icons/lucide/outline/x.svg");
+                    icon: Icons.x;
                     icon-color: root.secondary-color;
                     hover-background: root.control-hover-color;
                     tooltip-text: @tr("Close");
@@ -233,7 +234,7 @@ export component ComposerFromRow inherits Rectangle {
             y: (parent.height - self.height) / 2;
             width: 14px;
             height: 14px;
-            source: @image-url("../icons/lucide/outline/chevron-down.svg");
+            source: Icons.chevron-down;
             colorize: root.muted-color;
             image-fit: contain;
             transform-rotation: from-popup.is-open ? 180deg : 0deg;
@@ -289,7 +290,7 @@ export component ComposerFromRow inherits Rectangle {
             y: (parent.height - self.height) / 2;
             width: 15px;
             height: 15px;
-            source: @image-url("../icons/lucide/outline/pencil.svg");
+            source: Icons.pencil;
             colorize: root.signature-index > 0 ? root.title-color : root.muted-color;
             image-fit: contain;
             accessible-role: none;
@@ -311,7 +312,7 @@ export component ComposerFromRow inherits Rectangle {
             y: (parent.height - self.height) / 2;
             width: 12px;
             height: 12px;
-            source: @image-url("../icons/lucide/outline/chevron-down.svg");
+            source: Icons.chevron-down;
             colorize: root.muted-color;
             image-fit: contain;
             accessible-role: none;
@@ -358,8 +359,8 @@ export component ComposerFromRow inherits Rectangle {
         height: root.compact ? 44px : 32px;
         interactive: false;
         icon: root.security == "signed"
-            ? @image-url("../icons/lucide/outline/shield.svg")
-            : @image-url("../icons/lucide/outline/lock.svg");
+            ? Icons.shield
+            : Icons.lock;
         icon-color: root.secondary-color;
         tooltip-text: root.security == "encrypted-signed" ? @tr("OpenPGP: encrypted and digitally signed")
             : root.security == "encrypted" ? @tr("OpenPGP: encrypted")
@@ -477,7 +478,7 @@ export component ComposerFromRow inherits Rectangle {
                             width: 16px;
                             height: 16px;
                             visible: account.id == root.selected-account-id;
-                            source: @image-url("../icons/lucide/outline/check.svg");
+                            source: Icons.check;
                             colorize: root.secondary-color;
                             accessible-role: none;
                         }
@@ -561,7 +562,7 @@ export component ComposerFromRow inherits Rectangle {
                             width: 16px;
                             height: 16px;
                             visible: index == root.sender-index;
-                            source: @image-url("../icons/lucide/outline/check.svg");
+                            source: Icons.check;
                             colorize: root.secondary-color;
                             accessible-role: none;
                         }
@@ -653,7 +654,7 @@ export component ComposerFromRow inherits Rectangle {
                             width: 16px;
                             height: 16px;
                             visible: index == root.signature-index;
-                            source: @image-url("../icons/lucide/outline/check.svg");
+                            source: Icons.check;
                             colorize: root.secondary-color;
                             accessible-role: none;
                         }
@@ -745,7 +746,7 @@ export component ComposerRecipients inherits Rectangle {
             recipient-rows := VerticalLayout {
                 to-row := RecipientRow {
                     label: @tr("To");
-                    placeholder-text: @tr("name@example.com · separate with commas");
+                    placeholder-text: @tr("name@example.com");
                     right-padding: parent.width - recipient-modes.x + 8px;
                     text <=> root.to;
                     background-color: root.background-color;
@@ -753,6 +754,8 @@ export component ComposerRecipients inherits Rectangle {
                     text-color: root.body-color;
                     placeholder-color: root.muted-color;
                     focus-color: root.accent-color;
+                    chip-bg: root.raised-color;
+                    chip-border: root.subtle-border-color;
                     suggestions-open: root.contact-menu-open;
                     edited(value) => {
                         root.suggestions-dismissed = false;
@@ -773,6 +776,8 @@ export component ComposerRecipients inherits Rectangle {
                     text-color: root.body-color;
                     placeholder-color: root.muted-color;
                     focus-color: root.accent-color;
+                    chip-bg: root.raised-color;
+                    chip-border: root.subtle-border-color;
                 }
 
                 if root.show-bcc : RecipientRow {
@@ -784,6 +789,8 @@ export component ComposerRecipients inherits Rectangle {
                     text-color: root.body-color;
                     placeholder-color: root.muted-color;
                     focus-color: root.accent-color;
+                    chip-bg: root.raised-color;
+                    chip-border: root.subtle-border-color;
                 }
             }
 

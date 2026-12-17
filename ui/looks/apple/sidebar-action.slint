@@ -1,0 +1,10 @@
+import { Button } from "../../components/button.slint";
+
+// The mail sidebar's main action in the Apple-style look
+// (docs/design-system.md, Looks): the app's Button, which is gone where the
+// sidebar gives it no height. The list's head has the new email's button
+// then (list-head.slint), and one that can't be seen must not take the
+// pointer or the keyboard either.
+export component SidebarAction inherits Button {
+    visible: self.height > 0px;
+}

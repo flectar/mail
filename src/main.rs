@@ -70,6 +70,7 @@ mod latest_load;
 mod link_cleaning;
 mod link_services;
 mod link_warning;
+mod look;
 mod mail;
 #[cfg(test)]
 mod mail_drop_tests;
@@ -127,6 +128,8 @@ mod reader_validation;
 mod reader_window;
 #[cfg(all(test, desktop))]
 mod reader_window_tests;
+mod recipient_chips;
+mod recipient_field;
 #[cfg(test)]
 mod screenshot_email;
 #[cfg(test)]
@@ -2151,6 +2154,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // happens during normal background startup.
     window_chrome::prepare(window_frame);
     let app = renderer_preferences::initialize_step(use_wgpu, AppWindow::new)?;
+    #[cfg(system_symbols)]
+    look::apple::show(&app);
+    #[cfg(system_material)]
+    look::windows::follow(&app);
     app.global::<MailListNavigation>()
         .on_target(mail_navigation::target);
     app.global::<KeyboardKeys>().on_chord(keyboard_keys::chord);
@@ -2169,6 +2176,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // reports only once the event loop runs.
     let _system_text_size = text_size::follow_system(&app);
     installed_fonts::connect(&app);
+    // The saved look may be one only this system offers.
+    look::offer(&app, &runtime);
     // The first frame shows the saved look, language and mail list. Slint
     // runs the changed handlers this sets off, such as the color scheme's,
     // before it draws.

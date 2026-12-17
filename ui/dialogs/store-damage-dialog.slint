@@ -6,6 +6,7 @@ import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { StoreDamage } from "../store-damage.slint";
 import { TypeScale } from "../typography.slint";
 import { WindowChrome } from "../window-chrome.slint";
+import { Icons } from "../look.slint";
 
 // The dialog while a repair runs and once it is done. Neither asks
 // anything, so there is no row of buttons to choose from: a running repair
@@ -227,7 +228,7 @@ export component StoreDamageDialog inherits Rectangle {
             action-label: root.offers-repair ? root.copy-label : "";
             confirm-label: root.offers-repair ? @tr("Repair") : root.copy-label;
             destructive: false;
-            icon: @image-url("../icons/lucide/outline/alert.svg");
+            icon: Icons.alert;
             surface: AppTheme.surface;
             dialog-border-color: AppTheme.border;
             title-color: AppTheme.title;

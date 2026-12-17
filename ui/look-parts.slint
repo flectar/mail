@@ -1,0 +1,19 @@
+// The parts a look puts together in its own way out of the app's controls
+// (docs/design-system.md, Looks). In the default look each one is the control
+// itself under the part's name, so it costs nothing there. Views import them
+// from here, never from the look's folder. They aren't in look.slint because
+// the controls they stand for import that file.
+export { ActiveTab } from "@look/active-tab.slint";
+export { RailButton } from "@look/rail-button.slint";
+export { SettingsSwitch } from "@look/settings-switch.slint";
+export { SidebarAction } from "@look/sidebar-action.slint";
+export { SidebarCount } from "@look/sidebar-count.slint";
+
+// The slots a look fills around what a view has (docs/design-system.md,
+// Looks). A view puts a slot around its content and tells it what a look
+// would need to draw there. The default look's slot is an empty box with
+// nothing set on it, which Slint leaves out of what it builds, so it costs
+// nothing there either. A slot is never a layout's own child and has no place
+// set on it where it is used, or it would stay.
+export { ListHeadSlot } from "@look/list-head.slint";
+export { SwitcherSlot } from "@look/switcher.slint";
