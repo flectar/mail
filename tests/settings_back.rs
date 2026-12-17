@@ -4,7 +4,7 @@
 
 use flectar_mail::{
     AccountMailPreferences, AccountRow, AddressBooksUi, AppWindow, MailRules, MotionSettings,
-    SharedMailboxes, SyncUi,
+    SharedMailboxes, Shortcuts, SyncUi,
 };
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::ItemRc;
@@ -162,6 +162,23 @@ fn find(app: &AppWindow, label: &str, shown_only: bool) -> Option<ItemRc> {
     })
 }
 
+/// The shown element whose accessible label starts with `start`, for a row
+/// that ends with the keys it has.
+fn shown_starting(app: &AppWindow, start: &str) -> Option<ItemRc> {
+    let inner = WindowInner::from_pub(app.window());
+    ItemRc::new_root(inner.component()).visit_descendants(|item| {
+        if item.is_visible()
+            && item
+                .accessible_string_property(AccessibleStringProperty::Label)
+                .is_some_and(|label| label.starts_with(start))
+        {
+            ControlFlow::Break(item.clone())
+        } else {
+            ControlFlow::Continue(())
+        }
+    })
+}
+
 /// On a phone each of them closes on Back, one after another, and Settings
 /// stays open behind it. With none left, Back leaves Settings.
 #[test]
@@ -212,6 +229,77 @@ fn back_closes_a_question_over_settings() {
         "Back closes the question"
     );
     assert!(!deleted.get(), "without deleting anything");
+    assert_eq!(app.get_active_view(), "settings");
+    assert!(app.invoke_navigate_back());
+    draw();
+    assert_eq!(app.get_active_view(), "mail");
+    app.hide().unwrap();
+}
+
+/// The shortcut editor closes on Back as on Escape, a key it waits for
+/// first, and the question before every shortcut goes back closes without
+/// its answer. Settings stays open behind them.
+#[test]
+fn back_closes_the_shortcut_editor_and_the_reset_question() {
+    // Tall enough for the whole of Shortcuts, so its last button is in view.
+    let (app, draw) = settings(390, 4000);
+    let reset = Rc::new(Cell::new(false));
+    let flag = reset.clone();
+    let shortcuts = app.global::<Shortcuts>();
+    shortcuts.on_reset_all(move || flag.set(true));
+    shortcuts.set_any_changed(true);
+    app.set_settings_tab("Shortcuts".into());
+    draw();
+
+    shown_starting(&app, "Reply, ")
+        .expect("Shortcuts lists Reply")
+        .accessible_action(&AccessibilityAction::Default);
+    draw();
+    assert!(
+        shown(&app, "Shortcut for Reply").is_some(),
+        "the editor opens"
+    );
+    shown(&app, "Add a shortcut")
+        .expect("the editor adds a key")
+        .accessible_action(&AccessibilityAction::Default);
+    draw();
+    assert!(
+        shown(&app, "Press the keys for Reply").is_some(),
+        "it waits for a key"
+    );
+    assert!(app.invoke_navigate_back());
+    draw();
+    assert!(
+        shown(&app, "Press the keys for Reply").is_none(),
+        "Back stops the wait"
+    );
+    assert!(
+        shown(&app, "Shortcut for Reply").is_some(),
+        "and keeps the editor"
+    );
+    assert!(app.invoke_navigate_back());
+    draw();
+    assert!(
+        shown(&app, "Shortcut for Reply").is_none(),
+        "Back closes the editor"
+    );
+    assert_eq!(app.get_active_view(), "settings");
+
+    shown(&app, "Reset all shortcuts…")
+        .expect("Shortcuts offers to reset every key")
+        .accessible_action(&AccessibilityAction::Default);
+    draw();
+    assert!(
+        shown(&app, "Reset all shortcuts?").is_some(),
+        "the question opens"
+    );
+    assert!(app.invoke_navigate_back());
+    draw();
+    assert!(
+        shown(&app, "Reset all shortcuts?").is_none(),
+        "Back closes the question"
+    );
+    assert!(!reset.get(), "without resetting anything");
     assert_eq!(app.get_active_view(), "settings");
     assert!(app.invoke_navigate_back());
     draw();

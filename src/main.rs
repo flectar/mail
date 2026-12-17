@@ -161,6 +161,7 @@ mod sender_picker;
 mod server_search;
 mod settings_controller;
 mod shared_mailboxes;
+mod shortcuts;
 #[cfg(feature = "remote-content")]
 mod signature_pictures;
 pub mod spelling;

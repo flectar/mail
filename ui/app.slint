@@ -31,7 +31,8 @@ export { AndroidSigning } from "android-signing.slint";
 export { DefaultEmailApp } from "default-email-app.slint";
 export { SystemNotifications } from "system-notifications.slint";
 export { Updates } from "updates.slint";
-export { Shortcuts } from "shortcuts.slint";
+export { Shortcut, ShortcutCheck, Shortcuts } from "shortcuts.slint";
+import { Shortcuts } from "shortcuts.slint";
 export { AgentAccess, AgentAccount, AgentActivityEntry, AgentFolder } from "agent-access.slint";
 export { Notice } from "notice.slint";
 export { Unsubscribe } from "unsubscribe.slint";
@@ -1669,6 +1670,8 @@ export component AppWindow inherits Window {
             SharedMailboxes.account-id = -1;
             root.settings-add-shared-account = -1;
             root.oauth_setup_open = false;
+            // A shortcut being recorded holds back the tab keys.
+            Shortcuts.recording(false);
         }
     }
     // Settings appeared, whichever way it was opened.

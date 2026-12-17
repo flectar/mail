@@ -4241,6 +4241,16 @@ pub struct Settings {
     /// of shortcuts that are a single character.
     #[serde(default = "default_true")]
     pub single_key_shortcuts: bool,
+    /// The keys people gave actions in Settings > Keyboard shortcuts, by
+    /// operating system ("linux", "macos", "windows", "android", "ios",
+    /// "ohos") and then by action. Each key is the parts `slint::Keys`
+    /// builds from, such as `["Control", "Shift", "r"]`. An action missing
+    /// here has its default keys; one with an empty list has none. Keys
+    /// differ between systems, so each device reads and changes only its
+    /// own system's entry, and sync carries all of them.
+    #[serde(default)]
+    pub keyboard_shortcuts:
+        std::collections::BTreeMap<String, std::collections::BTreeMap<String, Vec<Vec<String>>>>,
     /// Ask GitHub once a day whether a newer release is out. Only builds made
     /// for direct download ask; app stores and package managers update the
     /// app themselves.
@@ -4633,6 +4643,7 @@ impl Default for Settings {
             unread_badge_enabled: true,
             remove_link_tracking: true,
             single_key_shortcuts: true,
+            keyboard_shortcuts: std::collections::BTreeMap::new(),
             check_for_updates: true,
             notification_scope: default_notification_scope(),
             notification_tabs: Vec::new(),
