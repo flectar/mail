@@ -13,7 +13,7 @@ pub mod snapshot;
 use crate::{
     error::{CoreError, Result},
     models::{
-        AppIcon, MailGrouping, StartupPresentation, normalized_window_frame,
+        AppIcon, BackgroundSettings, MailGrouping, StartupPresentation, normalized_window_frame,
         normalized_workspace_list_pane_width,
     },
 };
@@ -536,10 +536,8 @@ pub(crate) fn startup_presentation(path: &Path) -> StartupPresentation {
     let Some(value) = startup_settings_value(path) else {
         return StartupPresentation::default();
     };
-    let close_to_tray = value
-        .get("closeToTray")
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or_default();
+    let mut background = BackgroundSettings::default();
+    background.restore(&value);
     StartupPresentation {
         workspace_list_pane_width: value
             .get("workspaceListPaneWidth")
@@ -549,11 +547,7 @@ pub(crate) fn startup_presentation(path: &Path) -> StartupPresentation {
             .get("windowFrame")
             .and_then(serde_json::Value::as_str)
             .map(|frame| normalized_window_frame(frame).to_owned()),
-        close_to_tray,
-        start_minimized: value
-            .get("startMinimized")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(close_to_tray),
+        background,
         app_icon: value
             .get("appIcon")
             .and_then(serde_json::Value::as_str)
@@ -1823,7 +1817,7 @@ mod startup_preference_tests {
              VALUES ('settings', '{\"closeToTray\": true}');",
         )
         .unwrap();
-        assert!(startup_presentation(&path).close_to_tray);
+        assert!(startup_presentation(&path).background.keep_running_on_close);
 
         for value in [
             "{}",
@@ -1832,7 +1826,10 @@ mod startup_preference_tests {
         ] {
             conn.execute("UPDATE app_settings SET value = ?1", [value])
                 .unwrap();
-            assert!(!startup_presentation(&path).close_to_tray, "{value}");
+            assert!(
+                !startup_presentation(&path).background.keep_running_on_close,
+                "{value}"
+            );
         }
     }
 
@@ -1855,11 +1852,29 @@ mod startup_preference_tests {
             conn.execute("UPDATE app_settings SET value = ?1", [value])
                 .unwrap();
             assert_eq!(
-                startup_presentation(&path).start_minimized,
+                startup_presentation(&path).background.start_in_background,
                 minimized,
                 "{value}"
             );
         }
+    }
+
+    #[test]
+    fn an_iconless_start_does_not_need_the_full_settings() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("mail.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            r#"CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+               INSERT INTO app_settings (key, value) VALUES ('settings',
+               '{"keepRunningOnClose":true,"startInBackground":true,"showTrayIcon":false}');"#,
+        )
+        .unwrap();
+        let startup = startup_presentation(&path);
+        assert!(startup.settings.is_none());
+        assert!(startup.background.keep_running_on_close);
+        assert!(startup.background.start_in_background);
+        assert!(!startup.background.show_tray_icon);
     }
 
     #[test]

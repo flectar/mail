@@ -3965,6 +3965,74 @@ impl MarkRead {
     }
 }
 
+/// Desktop choices local to this device. The operating system keeps the
+/// separate choice of whether to start the app at sign-in.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", from = "StoredBackgroundSettings")]
+pub struct BackgroundSettings {
+    pub show_tray_icon: bool,
+    pub keep_running_on_close: bool,
+    pub start_in_background: bool,
+}
+
+/// Older versions implied an icon whenever they hid the window. Resolve
+/// those defaults once on read, then save the three independent choices.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredBackgroundSettings {
+    show_tray_icon: Option<bool>,
+    keep_running_on_close: Option<bool>,
+    start_in_background: Option<bool>,
+    close_to_tray: Option<bool>,
+    start_minimized: Option<bool>,
+    hide_tray_icon: Option<bool>,
+}
+
+impl StoredBackgroundSettings {
+    fn apply_to(self, mut current: BackgroundSettings) -> BackgroundSettings {
+        if self.keep_running_on_close.is_none()
+            && self.start_in_background.is_none()
+            && (self.close_to_tray.is_some() || self.start_minimized.is_some())
+        {
+            let close = self.close_to_tray.unwrap_or_default();
+            let start = self.start_minimized.unwrap_or(close);
+            let hidden = close && self.hide_tray_icon.unwrap_or_default();
+            current.show_tray_icon =
+                !hidden && (self.show_tray_icon.unwrap_or_default() || close || start);
+            current.start_in_background = start;
+            if let Some(close) = self.close_to_tray {
+                current.keep_running_on_close = close;
+            }
+            return current;
+        }
+        if let Some(show) = self.show_tray_icon {
+            current.show_tray_icon = show;
+        }
+        if let Some(close) = self.keep_running_on_close {
+            current.keep_running_on_close = close;
+        }
+        if let Some(start) = self.start_in_background {
+            current.start_in_background = start;
+        }
+        current
+    }
+}
+
+impl From<StoredBackgroundSettings> for BackgroundSettings {
+    fn from(saved: StoredBackgroundSettings) -> Self {
+        saved.apply_to(Self::default())
+    }
+}
+
+impl BackgroundSettings {
+    /// Apply only the choices present in a backup or the early startup read.
+    pub fn restore(&mut self, preferences: &serde_json::Value) {
+        if let Ok(saved) = StoredBackgroundSettings::deserialize(preferences) {
+            *self = saved.apply_to(*self);
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
@@ -4163,24 +4231,8 @@ pub struct Settings {
     /// Play a sound on new mail and when sending.
     #[serde(default = "default_true")]
     pub sound_enabled: bool,
-    /// Keep the process running in the system tray when the main window is
-    /// closed. Disabled by default so close retains normal desktop semantics.
-    #[serde(default)]
-    pub close_to_tray: bool,
-    /// Show the tray icon while the window is open. Closing to the tray
-    /// always keeps the icon, whatever this says.
-    #[serde(default)]
-    pub show_tray_icon: bool,
-    /// Keep running with the window closed but with no tray icon: the Dock,
-    /// the taskbar or opening the app again brings the window back. Only
-    /// applies while closing to the tray is on.
-    #[serde(default)]
-    pub hide_tray_icon: bool,
-    /// Start in the tray, without the window, when launched at sign-in.
-    /// Unset in settings saved before it existed, where closing to the tray
-    /// decided it: see [`Settings::starts_minimized`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub start_minimized: Option<bool>,
+    #[serde(flatten)]
+    pub background: BackgroundSettings,
     /// After archiving from a conversation, open the next thread (vs. back to list).
     #[serde(default = "default_true")]
     pub auto_advance: bool,
@@ -4536,12 +4588,8 @@ pub fn normalized_window_frame(frame: &str) -> &'static str {
 pub struct StartupPresentation {
     pub workspace_list_pane_width: Option<i64>,
     pub window_frame: Option<String>,
-    /// Whether a launch for a notification may stay in the system tray
-    /// without first showing the window.
-    pub close_to_tray: bool,
-    /// Whether a launch at sign-in stays in the system tray without first
-    /// showing the window.
-    pub start_minimized: bool,
+    /// Resolved before the tray or the main window is shown.
+    pub background: BackgroundSettings,
     pub app_icon: AppIcon,
     /// Whether the first mail list, and the cached one shown before it,
     /// group conversations.
@@ -4559,14 +4607,6 @@ fn default_theme_preset() -> String {
 
 fn default_preview_lines() -> u8 {
     1
-}
-
-impl Settings {
-    /// Whether a launch at sign-in starts in the tray. Settings saved before
-    /// the choice existed started there whenever closing to the tray was on.
-    pub fn starts_minimized(&self) -> bool {
-        self.start_minimized.unwrap_or(self.close_to_tray)
-    }
 }
 
 impl Default for Settings {
@@ -4629,10 +4669,7 @@ impl Default for Settings {
             notifications_enabled: true,
             sync_interval_minutes: default_sync_interval_minutes(),
             sound_enabled: true,
-            close_to_tray: false,
-            show_tray_icon: false,
-            hide_tray_icon: false,
-            start_minimized: None,
+            background: BackgroundSettings::default(),
             auto_advance: true,
             select_advance: true,
             auto_labels_enabled: true,
@@ -5410,48 +5447,66 @@ mod tests {
     }
 
     #[test]
-    fn the_hidden_tray_icon_is_kept_and_off_in_older_settings() {
-        // Settings saved before the choice existed keep their icon.
-        let mut older = serde_json::to_value(Settings {
-            close_to_tray: true,
-            ..Settings::default()
-        })
-        .unwrap();
-        older.as_object_mut().unwrap().remove("hideTrayIcon");
-        let older: Settings = serde_json::from_value(older).unwrap();
-        assert!(older.close_to_tray && !older.hide_tray_icon);
-
-        let settings = Settings {
-            close_to_tray: true,
-            hide_tray_icon: true,
-            ..Settings::default()
-        };
-        let saved: Settings =
-            serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
-        assert!(saved.hide_tray_icon);
+    fn background_choices_round_trip_independently() {
+        assert_eq!(
+            Settings::default().background,
+            BackgroundSettings::default()
+        );
+        for show_tray_icon in [false, true] {
+            for keep_running_on_close in [false, true] {
+                for start_in_background in [false, true] {
+                    let background = BackgroundSettings {
+                        show_tray_icon,
+                        keep_running_on_close,
+                        start_in_background,
+                    };
+                    let value = serde_json::to_value(Settings {
+                        background,
+                        ..Settings::default()
+                    })
+                    .unwrap();
+                    assert_eq!(value["showTrayIcon"], show_tray_icon);
+                    assert_eq!(value["keepRunningOnClose"], keep_running_on_close);
+                    assert_eq!(value["startInBackground"], start_in_background);
+                    for old in ["closeToTray", "startMinimized", "hideTrayIcon"] {
+                        assert!(value.get(old).is_none());
+                    }
+                    let saved: Settings = serde_json::from_value(value).unwrap();
+                    assert_eq!(saved.background, background);
+                }
+            }
+        }
     }
 
     #[test]
-    fn a_start_in_the_tray_follows_the_choice_or_else_closing_to_the_tray() {
-        // Settings saved before the choice existed follow closing to the tray.
-        let mut settings = Settings {
-            close_to_tray: true,
-            ..Settings::default()
+    fn older_settings_keep_the_icon_and_sign_in_behavior_the_user_saw() {
+        let read = |older: serde_json::Value| {
+            let mut value = serde_json::to_value(Settings::default()).unwrap();
+            let fields = value.as_object_mut().unwrap();
+            fields.remove("keepRunningOnClose");
+            fields.remove("startInBackground");
+            fields.extend(older.as_object().unwrap().clone());
+            let saved: Settings = serde_json::from_value(value).unwrap();
+            let choices = saved.background;
+            (
+                choices.show_tray_icon,
+                choices.keep_running_on_close,
+                choices.start_in_background,
+            )
         };
-        assert_eq!(settings.start_minimized, None);
-        assert!(settings.starts_minimized());
-        settings.close_to_tray = false;
-        assert!(!settings.starts_minimized());
-
-        // A saved choice wins either way, and is kept when saved.
-        settings.start_minimized = Some(true);
-        assert!(settings.starts_minimized());
-        settings.close_to_tray = true;
-        settings.start_minimized = Some(false);
-        let saved: Settings =
-            serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
-        assert_eq!(saved.start_minimized, Some(false));
-        assert!(!saved.starts_minimized());
+        use serde_json::json;
+        assert_eq!(read(json!({})), (false, false, false));
+        assert_eq!(read(json!({"showTrayIcon": true})), (true, false, false));
+        assert_eq!(read(json!({"closeToTray": true})), (true, true, true));
+        assert_eq!(
+            read(json!({"closeToTray": true, "startMinimized": false})),
+            (true, true, false)
+        );
+        assert_eq!(read(json!({"startMinimized": true})), (true, false, true));
+        assert_eq!(
+            read(json!({"closeToTray": true, "hideTrayIcon": true})),
+            (false, true, true)
+        );
     }
 
     /// Settings saved before agents could save attachments keep them off.
