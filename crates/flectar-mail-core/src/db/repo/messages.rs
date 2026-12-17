@@ -2217,6 +2217,17 @@ pub fn staged_attachments(conn: &Connection, draft_id: i64) -> Result<Vec<Staged
         .collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
+/// The path of the staged file with this `draft_attachments` row.
+pub fn staged_attachment_path(conn: &Connection, row_id: i64) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT file_path FROM draft_attachments WHERE id = ?1",
+            params![row_id],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
 /// Notes draft `id`, which just went out as it was written, to be read again
 /// from the server when it carries a message, so that its sent copy shows
 /// that message below its text as a received one does (#257). Sending over

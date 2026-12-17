@@ -14,6 +14,7 @@ mod cleanup;
 pub mod config;
 pub mod db;
 pub mod device_sync;
+mod draft_files;
 pub mod embed;
 pub mod error;
 mod event_categories;
@@ -1310,6 +1311,18 @@ type ServerFound = std::collections::VecDeque<(String, Vec<i64>)>;
 
 /// How many searches' server results [`Core`] keeps.
 const SERVER_FOUND_SEARCHES: usize = 8;
+
+/// Rebuild the mail store's file for a launch its damage stopped
+/// ([`db::repair`]), before a core has it open. It blocks until the rebuild
+/// ends, and `progress` says how far it has got meanwhile. When the text of
+/// attachment files was lost, the core that starts next takes it again with
+/// [`Core::take_attachment_text_again`].
+pub fn repair_mail_store(
+    paths: &Paths,
+    progress: &db::repair::Progress,
+) -> Result<db::repair::Rebuild> {
+    db::repair::rebuild(&paths.db_file(), db::StoreKind::Mail, progress)
+}
 
 /// A launch goes on without a calendar or a files database that SQLite calls
 /// damaged: mail needs neither, the store is told of like any other damaged
@@ -3666,6 +3679,14 @@ impl Core {
             })
             .await?
             .ok_or_else(|| CoreError::NotFound("account".into()))?;
+        // An Exchange account signs in at its organization's own page.
+        if account.mail_protocol == MailProtocol::Exchange && account.auth_kind == AuthKind::Oauth2
+        {
+            credentials::check_available_async(self.credentials.clone()).await?;
+            return self
+                .reauth_exchange(account, &exchange::oauth::REDIRECT_PORTS, open_url)
+                .await;
+        }
         // Only OAuth mailboxes reauth through the browser; password/IMAP
         // accounts recover by re-entering credentials in the account editor.
         let google_scopes;
@@ -3699,6 +3720,222 @@ impl Core {
             }
         };
         self.reconnect(account, outcome).await
+    }
+
+    /// Add an Exchange account that signs in through its organization's
+    /// sign-in page, which `open_url` opens in the browser (#809). An
+    /// Exchange account at the address that signs in this way already signs
+    /// in again.
+    pub async fn add_exchange_account_oauth(
+        &self,
+        args: AddExchangeOAuthArgs,
+        open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
+    ) -> Result<Account> {
+        self.add_exchange_account_oauth_at(args, &exchange::oauth::REDIRECT_PORTS, open_url)
+            .await
+    }
+
+    /// [`Core::add_exchange_account_oauth`], with the browser coming back
+    /// at the first of `ports` that's free.
+    pub(crate) async fn add_exchange_account_oauth_at(
+        &self,
+        args: AddExchangeOAuthArgs,
+        ports: &[u16],
+        open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
+    ) -> Result<Account> {
+        net::tls::trusted_certificates(&args.connection.trusted_certificate_pem)?;
+        let email = normalize_account_email(&args.email)
+            .ok_or_else(|| CoreError::Auth("enter a valid email address".into()))?;
+        if args.ews_url.len() > 2048 {
+            return Err(CoreError::Auth("an account field is too long".into()));
+        }
+        let ews_url = exchange::web_services_url(&args.ews_url)?;
+        let display_name = args
+            .display_name
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        let mut connection = args.connection;
+        // Its mail comes and goes through its web services, over HTTPS.
+        connection.incoming_security = ConnectionSecurity::Tls;
+        connection.smtp_security = ConnectionSecurity::Tls;
+        credentials::check_available_async(self.credentials.clone()).await?;
+        self.recover_incomplete_account_credentials().await?;
+
+        let existing = self
+            .db
+            .read({
+                let email = email.clone();
+                move |conn| repo::accounts::find_by_mailbox(conn, &email)
+            })
+            .await?;
+        if let Some(existing) = existing {
+            if existing.mail_protocol != MailProtocol::Exchange
+                || existing.auth_kind != AuthKind::Oauth2
+            {
+                return Err(CoreError::Auth(format!(
+                    "{} is already added",
+                    existing.email
+                )));
+            }
+            return self.reauth_exchange(existing, ports, open_url).await;
+        }
+
+        // A new account connects as the app does.
+        let endpoint = exchange::Endpoint {
+            url: ews_url.clone(),
+            trusted_certificate_pem: connection.trusted_certificate_pem.clone(),
+            owner: net::proxy::Owner::App,
+        };
+        let (granted, issuer) = self
+            .exchange_sign_in(
+                &endpoint,
+                &email,
+                connection.server_timeout(),
+                ports,
+                open_url,
+            )
+            .await?;
+        let id = self
+            .db
+            .write(move |conn| {
+                repo::accounts::insert_with_sync_state(
+                    conn,
+                    &repo::accounts::NewAccount {
+                        email: &email,
+                        display_name: display_name.as_deref(),
+                        avatar_url: None,
+                        provider: Provider::Generic,
+                        auth_kind: AuthKind::Oauth2,
+                        mail_protocol: MailProtocol::Exchange,
+                        username: &email,
+                        jmap_url: "",
+                        jmap_account_id: None,
+                        ews_url: &ews_url,
+                        incoming_host: "",
+                        incoming_port: 0,
+                        smtp_host: "",
+                        smtp_port: 0,
+                    },
+                    &AccountSettings::new(connection),
+                    repo::accounts::CREDENTIAL_SETUP_STATE,
+                )
+            })
+            .await?;
+        if let Err(error) = self
+            .tokens
+            .store_issued(
+                id,
+                granted.access_token,
+                granted.expires_in,
+                granted.refresh_token,
+                exchange::oauth::CLIENT_ID.to_owned(),
+                issuer.renewal(),
+            )
+            .await
+        {
+            self.rollback_incomplete_account_credentials(id).await;
+            return Err(error);
+        }
+        if let Err(error) = self
+            .db
+            .write(move |conn| repo::accounts::set_sync_state(conn, id, "idle"))
+            .await
+        {
+            self.rollback_incomplete_account_credentials(id).await;
+            return Err(error);
+        }
+        let cfg = self
+            .db
+            .read(move |conn| repo::accounts::get_config(conn, id))
+            .await?
+            .ok_or_else(|| CoreError::NotFound("account".into()))?;
+        self.spawn_actor(cfg).await;
+        self.db
+            .read(move |conn| repo::accounts::get(conn, id))
+            .await?
+            .ok_or_else(|| CoreError::NotFound("account".into()))
+    }
+
+    /// Sign the Exchange account `account` in again through its
+    /// organization's sign-in page, as it signed in before.
+    pub(crate) async fn reauth_exchange(
+        &self,
+        account: Account,
+        ports: &[u16],
+        open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
+    ) -> Result<Account> {
+        let account_id = account.id;
+        let config = self
+            .db
+            .read(move |conn| repo::accounts::get_config(conn, account_id))
+            .await?
+            .ok_or_else(|| CoreError::NotFound("account".into()))?;
+        let endpoint = exchange::Endpoint {
+            url: config.ews_url.clone(),
+            trusted_certificate_pem: config.settings.connection.trusted_certificate_pem.clone(),
+            owner: config.proxy_owner(),
+        };
+        let (granted, issuer) = self
+            .exchange_sign_in(
+                &endpoint,
+                &config.email,
+                config.settings.connection.server_timeout(),
+                ports,
+                open_url,
+            )
+            .await?;
+        self.tokens
+            .store_issued(
+                account_id,
+                granted.access_token,
+                granted.expires_in,
+                granted.refresh_token,
+                exchange::oauth::CLIENT_ID.to_owned(),
+                issuer.renewal(),
+            )
+            .await?;
+        self.share_fresh_sign_in(account_id).await;
+        self.resume_account(account_id).await?;
+        self.db
+            .read(move |conn| repo::accounts::get(conn, account_id))
+            .await?
+            .ok_or_else(|| CoreError::NotFound("account".into()))
+    }
+
+    /// Sign in to the Exchange server at `endpoint` through its
+    /// organization's sign-in page, and check that the sign-in opens the
+    /// mailbox of `email`. The requests to the servers wait as long as
+    /// `server_timeout` says, and the browser as long as sign-ins do.
+    async fn exchange_sign_in(
+        &self,
+        endpoint: &exchange::Endpoint,
+        email: &str,
+        server_timeout: std::time::Duration,
+        ports: &[u16],
+        open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
+    ) -> Result<(exchange::oauth::Granted, exchange::oauth::Issuer)> {
+        let token = Arc::new(exchange::oauth::SignInToken::default());
+        let client = exchange::Client::with_tokens(endpoint, token.clone())?;
+        let issuer = net::timeouts::scope(
+            server_timeout,
+            exchange::oauth::find_issuer(&client, endpoint.owner),
+        )
+        .await?;
+        let granted = tokio::select! {
+            granted = exchange::oauth::sign_in(
+                &issuer,
+                ports,
+                &self.oauth_redirects,
+                endpoint.owner,
+                open_url,
+            ) => granted?,
+            _ = self.oauth_cancel.notified() => {
+                return Err(CoreError::Auth("sign-in cancelled".into()));
+            }
+        };
+        token.set(granted.access_token.clone());
+        net::timeouts::scope(server_timeout, client.check_mailbox(email)).await?;
+        Ok((granted, issuer))
     }
 
     /// Store a completed sign-in for an existing account and resume its sync,
@@ -3996,6 +4233,7 @@ impl Core {
                 Err(error) => return Err(CoreError::Io(error)),
             }
         }
+        self.forget_damaged_stores().await?;
         self.db
             .write(move |conn| {
                 conn.execute(
@@ -4250,6 +4488,78 @@ impl Core {
         .collect()
     }
 
+    /// Remove the damaged files that rebuilds keep beside the stores
+    /// ([`db::repair`]): what the user removes from the app does not stay on
+    /// the device in them.
+    async fn forget_damaged_stores(&self) -> Result<()> {
+        let paths = self.paths.clone();
+        tokio::task::spawn_blocking(move || {
+            for store in [
+                paths.db_file(),
+                paths.calendar_db_file(),
+                paths.files_db_file(),
+            ] {
+                db::repair::forget_damaged(&store)?;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|error| CoreError::Other(error.to_string()))?
+    }
+
+    fn store(&self, store: db::StoreKind) -> &Db {
+        match store {
+            db::StoreKind::Mail => &self.db,
+            db::StoreKind::Calendar => &self.calendar_db,
+            db::StoreKind::Files => &self.files_db,
+        }
+    }
+
+    /// Rebuild the file of a store SQLite called damaged from what can be
+    /// read of it ([`db::repair`]): whole, with every row of every table, or
+    /// not at all. The store's work waits meanwhile and then goes on with
+    /// the store as the rebuild left it. A store that was rebuilt whole
+    /// tells of new damage as it told of the first
+    /// ([`CoreEvent::StoreDamaged`]).
+    pub async fn repair_store(&self, store: db::StoreKind) -> Result<db::repair::Rebuild> {
+        let outcome = self.store(store).rebuild().await?;
+        if let db::repair::Rebuild::Whole(rebuilt) = &outcome {
+            if rebuilt.attachment_text_lost {
+                let core = self.clone();
+                tokio::spawn(async move { core.take_attachment_text_again().await });
+            }
+            // What the screens could not read of the store, they read again.
+            match store {
+                db::StoreKind::Mail => {
+                    self.bus.emit(CoreEvent::MailUpdated { thread_ids: vec![] });
+                    self.bus.emit(CoreEvent::ContactsUpdated { account_id: 0 });
+                }
+                db::StoreKind::Calendar => {
+                    self.bus.emit(CoreEvent::CalendarUpdated { account_id: 0 });
+                }
+                // The files screens read their store as they open.
+                db::StoreKind::Files => {}
+            }
+        }
+        Ok(outcome)
+    }
+
+    /// How far [`Core::repair_store`] has got with `store`, from 0 to 1.
+    /// `None` while none runs.
+    pub fn repair_progress(&self, store: db::StoreKind) -> Option<f32> {
+        self.store(store).rebuild_progress()
+    }
+
+    /// Take the text of the attachment files on this device for the search
+    /// again, after a rebuild of the mail store that could not read it
+    /// ([`db::repair::Rebuilt::attachment_text_lost`]).
+    pub async fn take_attachment_text_again(&self) {
+        match self.index_cached_attachment_text(None).await {
+            Ok(files) => tracing::info!(files, "took the text of attachment files again"),
+            Err(error) => tracing::warn!(%error, "taking the text of attachment files again"),
+        }
+    }
+
     /// Remove every user-owned record and secret while keeping the live
     /// database connections usable. This is the in-app equivalent of a fresh
     /// profile; it deliberately does not touch anything on provider servers.
@@ -4313,6 +4623,7 @@ impl Core {
                 Ok(())
             })
             .await?;
+        self.forget_damaged_stores().await?;
         // Account id 0 owns app-level secrets such as the optional AI key.
         credentials::delete_all_async(self.credentials.clone(), 0).await?;
         // Connections go back to the default proxy setting.
@@ -4928,6 +5239,7 @@ impl Core {
             };
             mark_shown_attachments(m, &shown);
         }
+        self.show_draft_files(&mut detail.messages).await?;
         // A winmail.dat lists the files inside it, and an Outlook message
         // file the message it holds, the newest mail's first.
         self.unpack_on_open(
@@ -5163,6 +5475,8 @@ impl Core {
             }
         }
         mark_shown_attachments(&mut detail, &shown);
+        self.show_draft_files(std::slice::from_mut(&mut detail))
+            .await?;
         // A winmail.dat lists the files inside it, and an Outlook message
         // file the message it holds.
         self.unpack_on_open(detail.attachments.iter());
@@ -8815,8 +9129,13 @@ impl Core {
     /// their raw MIME; selectively-cached messages download only the requested
     /// IMAP section through the priority reader. A file inside a winmail.dat
     /// comes out of the winmail.dat's copy, and a winmail.dat lists the files
-    /// inside it in its place once it's here (#257).
+    /// inside it in its place once it's here (#257). A file of a draft gives
+    /// the file that the composer attached.
     pub async fn get_attachment(&self, attachment_id: i64) -> Result<String> {
+        // A file of a draft is already here, as the composer attached it.
+        if let Some(row_id) = draft_files::staged_row_id(attachment_id) {
+            return self.staged_file_path(row_id).await;
+        }
         let fetch_lock = self.attachment_lock(attachment_id).await;
         let _fetch_guard = fetch_lock.lock().await;
 

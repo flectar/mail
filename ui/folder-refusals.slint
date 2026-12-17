@@ -4,6 +4,7 @@
 import { AppTheme, LayoutMetrics } from "design-system.slint";
 import { TypeScale } from "typography.slint";
 import { Button } from "components/button.slint";
+import { Icons } from "look.slint";
 
 export global FolderRefusals {
     // What the server said when it last turned down the sync of the folder
@@ -44,7 +45,7 @@ export component FolderRefusalActivity inherits Rectangle {
         spacing: 10px;
         Image {
             width: 16px;
-            source: @image-url("icons/lucide/outline/alert-circle.svg");
+            source: Icons.alert-circle;
             colorize: AppTheme.destructive;
             image-fit: contain;
             accessible-role: none;

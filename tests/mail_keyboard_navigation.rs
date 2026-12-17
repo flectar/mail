@@ -11,11 +11,12 @@ use std::{
 
 slint::slint! {
     #[edition = "1.19"]
+    #[library_path(look) = "ui/looks/flectar"]
     import { Palette } from "std-widgets.slint";
     import { EmailRow, MailListEntry } from "../ui/models.slint";
     export { MailListNavigation, MailNavigationTarget, EmailReader, ReaderItem } from "../ui/models.slint";
     export { AppTheme, MotionSettings } from "../ui/design-system.slint";
-    export { Shortcuts } from "../ui/shortcuts.slint";
+    export { Shortcut, Shortcuts } from "../ui/shortcuts.slint";
     import { AppTheme } from "../ui/design-system.slint";
     import { MailListPane } from "../ui/views/mail-list-pane.slint";
     import { MailView } from "../ui/views/mail-view.slint";
@@ -722,6 +723,79 @@ fn mail_shortcuts_act_on_what_has_focus() {
     ui.set_query("".into());
     key(ui.window(), "d");
     assert_eq!(searched.borrow().as_str(), "d");
+}
+
+#[test]
+fn changed_keys_act_in_place_of_the_defaults() {
+    use slint::platform::Key;
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = MailViewKeyboardHarness::new().unwrap();
+    ui.global::<MailListNavigation>()
+        .on_target(mail_navigation::target);
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.window().set_size(slint::PhysicalSize::new(1200, 600));
+    ui.set_emails(ModelRc::new(VecModel::from(
+        (1..=3).map(|id| message(id).email).collect::<Vec<_>>(),
+    )));
+    ui.set_entries(ModelRc::new(VecModel::from(
+        (1..=3).map(message).collect::<Vec<_>>(),
+    )));
+    let acted = Rc::new(RefCell::new(Vec::<(i32, String)>::new()));
+    let log = acted.clone();
+    ui.on_acted(move |id, action| log.borrow_mut().push((id, action.into())));
+    let log = acted.clone();
+    ui.on_acted_on_open(move |action| log.borrow_mut().push((0, action.into())));
+    let searched = Rc::new(RefCell::new(String::new()));
+    let query = searched.clone();
+    ui.on_searched(move |text| *query.borrow_mut() = text.into());
+    let take = || std::mem::take(&mut *acted.borrow_mut());
+    ui.show().unwrap();
+    ui.invoke_focus_list();
+
+    // Settings gives each action its keys as a list, as Rust sets them.
+    let list = |keys: &[(&[&str], bool)]| {
+        ModelRc::new(VecModel::from(
+            keys.iter()
+                .map(|(parts, character)| Shortcut {
+                    keys: slint::Keys::from_parts(parts.iter().copied()).unwrap(),
+                    character: *character,
+                })
+                .collect::<Vec<_>>(),
+        ))
+    };
+    let shortcuts = ui.global::<Shortcuts>();
+    shortcuts.set_archive(list(&[(&["Alt", "e"], false), (&["e"], true)]));
+    shortcuts.set_spam(list(&[]));
+
+    // The old keys do nothing, and both new ones archive.
+    key(ui.window(), "a");
+    key(ui.window(), "j");
+    assert!(take().is_empty());
+    chord(ui.window(), Key::Alt, "e");
+    assert_eq!(take(), [(1, "archive".to_owned())]);
+    key(ui.window(), "e");
+    assert_eq!(take(), [(2, "archive".to_owned())]);
+
+    // A key of one character follows the Single-key switch, one with Alt
+    // doesn't.
+    shortcuts.set_single_keys(false);
+    key(ui.window(), "e");
+    assert!(take().is_empty());
+    chord(ui.window(), Key::Alt, "e");
+    assert_eq!(take(), [(3, "archive".to_owned())]);
+    key(ui.window(), Key::Return);
+    chord(ui.window(), Key::Alt, "e");
+    assert_eq!(take(), [(0, "archive".to_owned())]);
+    shortcuts.set_single_keys(true);
+
+    // While search has the keyboard, the keys go to it.
+    ui.invoke_focus_list();
+    chord(ui.window(), Key::Control, "k");
+    key(ui.window(), "e");
+    assert_eq!(searched.borrow().as_str(), "e");
+    chord(ui.window(), Key::Alt, "e");
+    assert!(take().is_empty());
 }
 
 #[test]
