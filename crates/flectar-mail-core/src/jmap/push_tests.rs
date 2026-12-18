@@ -307,7 +307,10 @@ async fn a_connection_that_ends_opens_again_and_says_so() {
     let mut server = server().await;
     let (core, owner) = owner(&directory, &server.origin).await;
     let mut ctx = core.sync_ctx();
-    ctx.push_hubs = Arc::new(PushHubs::with_times(None, Duration::ZERO));
+    ctx.push_hubs = Arc::new(PushHubs::with_times(Times {
+        lasted: Duration::ZERO,
+        ..Times::default()
+    }));
     let mut listener = ctx.push_hubs.listen(&ctx, owner);
     soon(server.opened.recv()).await.unwrap();
     let Some(Heard::Opened { at: first }) = soon(listener.next()).await else {
@@ -363,17 +366,19 @@ async fn a_connection_that_ends_at_once_opens_again_later() {
 
 /// RFC 8620 has a client ask the server to end each connection after a
 /// change when pings don't arrive, as behind a proxy that holds what the
-/// server sends until the end. Once pings arrive, it stays open again.
+/// server sends until the end. Once pings arrive as sent, it stays open
+/// again.
 #[tokio::test]
 async fn a_silent_connection_ends_after_each_change() {
     let directory = tempfile::tempdir().unwrap();
     let mut server = server().await;
     let (core, owner) = owner(&directory, &server.origin).await;
     let mut ctx = core.sync_ctx();
-    ctx.push_hubs = Arc::new(PushHubs::with_times(
-        Some(Duration::from_millis(500)),
-        Duration::ZERO,
-    ));
+    ctx.push_hubs = Arc::new(PushHubs::with_times(Times {
+        silence: Some(Duration::from_secs(1)),
+        lasted: Duration::ZERO,
+        held: Duration::from_millis(250),
+    }));
     let mut listener = ctx.push_hubs.listen(&ctx, owner);
     let head = soon(server.opened.recv()).await.unwrap();
     assert!(head.contains("closeafter=no"), "{head}");
@@ -402,13 +407,27 @@ async fn a_silent_connection_ends_after_each_change() {
     assert!(head.contains("closeafter=state"), "{head}");
     assert!(hears_nothing(&mut listener).await);
 
-    // Pings that arrive show nothing holds them back.
+    // Pings that come with the change, as a proxy that held them lets them
+    // through, show nothing.
+    let ping = "event: ping\ndata: {\"interval\": 30}\n\n";
     server
         .next
         .send(Next::Send(
-            "event: ping\ndata: {\"interval\": 30}\n\n".to_owned()
-                + &state(json!({"a1": {"Email": "s2"}}), None),
+            ping.to_owned() + &state(json!({"a1": {"Email": "s2"}}), None),
         ))
+        .unwrap();
+    server.next.send(Next::End).unwrap();
+    assert_eq!(changed_accounts(soon(listener.next()).await), ["a1"]);
+    let head = soon(server.opened.recv()).await.unwrap();
+    assert!(head.contains("closeafter=state"), "{head}");
+    assert!(hears_nothing(&mut listener).await);
+
+    // Pings that come a while before show nothing holds them back.
+    server.next.send(Next::Send(ping.to_owned())).unwrap();
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    server
+        .next
+        .send(Next::Send(state(json!({"a1": {"Email": "s3"}}), None)))
         .unwrap();
     server.next.send(Next::End).unwrap();
     assert_eq!(changed_accounts(soon(listener.next()).await), ["a1"]);

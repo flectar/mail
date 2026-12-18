@@ -39,6 +39,10 @@ const CHANGE_SILENCE: Duration = Duration::from_secs(30 * 60);
 /// sooner counts as a failure, so a server or proxy that ends each
 /// connection at once is asked again only after a wait that grows each time.
 const LASTED: Duration = Duration::from_secs(PING as u64);
+/// How long before a connection ended its last ping must have come to show
+/// that what the server sends comes at once. A proxy that holds it until the
+/// end lets the pings through together with the end.
+const HELD: Duration = Duration::from_secs(1);
 /// What a hub keeps for a listener that falls behind.
 const KEPT: usize = 64;
 
@@ -67,6 +71,8 @@ struct Times {
     silence: Option<Duration>,
     /// See [`LASTED`].
     lasted: Duration,
+    /// See [`HELD`].
+    held: Duration,
 }
 
 impl Default for Times {
@@ -74,6 +80,7 @@ impl Default for Times {
         Self {
             silence: None,
             lasted: LASTED,
+            held: HELD,
         }
     }
 }
@@ -106,12 +113,11 @@ impl Listener {
 }
 
 impl PushHubs {
-    /// Hubs whose connections may stay silent for `silence` at most, and
-    /// open again at once when they end after `lasted`.
+    /// Hubs whose connections wait as `times` says.
     #[cfg(test)]
-    pub(crate) fn with_times(silence: Option<Duration>, lasted: Duration) -> Self {
+    fn with_times(times: Times) -> Self {
         Self {
-            times: Times { silence, lasted },
+            times,
             ..Self::default()
         }
     }
@@ -323,15 +329,16 @@ impl Stream {
         let mut body = response.bytes_stream();
         let mut parser = EventParser::default();
         let mut heard_any = false;
-        let mut pinged = false;
+        // When the last ping came.
+        let mut pinged: Option<Instant> = None;
         let mut changed = false;
         // What can't be read may be anything: the connection opens again,
         // and its listeners check everything.
         let unreadable = |error: &dyn std::fmt::Display| {
             CoreError::Jmap(format!("the server pushed what couldn't be read: {error}"))
         };
-        loop {
-            let silence = if after_change && !pinged {
+        let ended = loop {
+            let silence = if after_change && pinged.is_none() {
                 CHANGE_SILENCE
             } else {
                 self.times.silence.unwrap_or_else(|| {
@@ -342,17 +349,16 @@ impl Stream {
             let bytes = match tokio::time::timeout(silence, body.next()).await {
                 Ok(Some(Ok(bytes))) => bytes,
                 Ok(None) if changed && after_change => {
-                    let ended = if soon() {
+                    self.connected = Some(connected);
+                    break if soon() {
                         Ended::Soon
                     } else {
                         Ended::AfterChange
                     };
-                    self.connected = Some(connected);
-                    return Ok(ended);
                 }
-                Ok(None | Some(Err(_))) if heard_any && soon() => return Ok(Ended::Soon),
-                Ok(None | Some(Err(_))) | Err(_) if heard_any => return Ok(Ended::Dropped),
-                Err(_) => return Ok(Ended::NeverHeard),
+                Ok(None | Some(Err(_))) if heard_any && soon() => break Ended::Soon,
+                Ok(None | Some(Err(_))) | Err(_) if heard_any => break Ended::Dropped,
+                Err(_) => break Ended::NeverHeard,
                 Ok(None) => {
                     return Err(CoreError::Jmap(
                         "the server ended push before it sent anything".into(),
@@ -379,10 +385,7 @@ impl Stream {
                         if let Some(interval) = interval {
                             self.pings = Some(Duration::from_secs(interval.clamp(1, 3600)));
                         }
-                        // Pings arrive as sent, so the next connection can
-                        // stay open.
-                        pinged = true;
-                        self.after_change = false;
+                        pinged = Some(Instant::now());
                     }
                     EventType::State => match serde_json::from_slice::<PushObject>(&data) {
                         Ok(PushObject::StateChange { changed: states }) => {
@@ -402,7 +405,13 @@ impl Stream {
                     EventType::CalendarAlert => {}
                 }
             }
+        };
+        // Pings that came a while before the end came as the server sent
+        // them, so the next connection can stay open.
+        if after_change && pinged.is_some_and(|at| at.elapsed() >= self.times.held) {
+            self.after_change = false;
         }
+        Ok(ended)
     }
 }
 
