@@ -508,7 +508,7 @@ impl FontFamily {
 
     /// The font with the family name `name`, or `None` for a name the composer can't write
     /// into a style attribute as it is: empty, padded with spaces, over 100 characters, a CSS
-    /// keyword, or with control characters or any of `"&'#\,;<>{}`.
+    /// keyword, or with control characters or any of `"&'\,;<>{}`.
     pub(crate) fn named(name: &str) -> Option<Self> {
         let usable = !name.is_empty()
             && name.trim() == name
@@ -517,7 +517,7 @@ impl FontFamily {
                 character.is_control()
                     || matches!(
                         character,
-                        '"' | '&' | '\'' | '#' | '\\' | ',' | ';' | '<' | '>' | '{' | '}'
+                        '"' | '&' | '\'' | '\\' | ',' | ';' | '<' | '>' | '{' | '}'
                     )
             })
             && !RESERVED_FONT_NAMES
@@ -5535,7 +5535,6 @@ mod tests {
             "Arial, Helvetica",
             "Bob's Font",
             "Q&A",
-            "Fira #2",
             "Quoted \"Font\"",
             "Back\\slash",
             "Semi;colon",
