@@ -147,9 +147,10 @@ pub(super) fn open<S: AsRef<str>>(
         );
     }
     if dropped > 0 {
-        app.set_render_status(UiMessage::plain(
-            "Too many email links are waiting to open.",
-        ));
+        crate::undo::warn(
+            app,
+            UiMessage::plain("Too many email links are waiting to open."),
+        );
     } else if unreadable > 0 {
         app.set_render_status(UiMessage::plain("This email link is too long to open."));
     }
