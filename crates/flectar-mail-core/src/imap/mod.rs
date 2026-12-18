@@ -2992,6 +2992,18 @@ mod tests {
     use base64::Engine as _;
     use std::time::Duration;
 
+    /// The headers fetched carry Reply-To, which a reply answers (#767),
+    /// also with the headers rules ask for after it.
+    #[test]
+    fn header_fetches_ask_for_reply_to() {
+        for section in [
+            super::header_section(&[]),
+            super::header_section(&["X-Spam".to_owned()]),
+        ] {
+            assert!(section.contains(" FROM REPLY-TO TO "), "{section}");
+        }
+    }
+
     #[test]
     fn idle_pushes_name_what_changed() {
         use super::MailboxChange;

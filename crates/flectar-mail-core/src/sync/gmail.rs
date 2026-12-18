@@ -7182,6 +7182,64 @@ mod tests {
         assert_eq!(queued().await, sorted_twice);
     }
 
+    /// Reply-To is kept with a new message, and with one stored before it
+    /// was kept when it is stored again (#767).
+    #[tokio::test]
+    async fn reply_to_is_kept_with_the_message() {
+        let (_dir, ctx, config) = gmail_account().await;
+        let resources = [json!({
+            "id": "ticket", "threadId": "thread-ticket",
+            "labelIds": ["INBOX", "UNREAD"], "internalDate": "1763434800000",
+            "sizeEstimate": 100, "snippet": "Ticket",
+            "payload": {"headers": [
+                {"name": "From", "value": "Support Bot <noreply@service.example>"},
+                {"name": "Reply-To", "value": "Support Team <support@service.example>"},
+                {"name": "To", "value": "me@test.dev"},
+                {"name": "Subject", "value": "Ticket"},
+                {"name": "Message-ID", "value": "<ticket@service.example>"},
+            ]}
+        })];
+        let store = || {
+            store_resources(
+                &ctx,
+                &config,
+                &resources,
+                None,
+                false,
+                false,
+                None,
+                Arrivals::None,
+            )
+        };
+        let stored = || async {
+            ctx.db
+                .read(|conn| {
+                    Ok(conn.query_row(
+                        "SELECT reply_to FROM messages WHERE gm_msgid = 'ticket'",
+                        [],
+                        |row| row.get::<_, Option<String>>(0),
+                    )?)
+                })
+                .await
+                .unwrap()
+        };
+        let kept =
+            Some(r#"[{"name":"Support Team","email":"support@service.example"}]"#.to_owned());
+
+        store().await.unwrap();
+        assert_eq!(stored().await, kept);
+
+        ctx.db
+            .write(|conn| {
+                conn.execute("UPDATE messages SET reply_to = NULL", [])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        store().await.unwrap();
+        assert_eq!(stored().await, kept);
+    }
+
     #[tokio::test]
     async fn rules_on_the_body_wait_for_the_whole_message() {
         use crate::models::{MailRule, RuleAction, RuleCondition, RuleField, RuleOp};
