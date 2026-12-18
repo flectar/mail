@@ -145,10 +145,10 @@ fn sanitize_html(html: &str) -> String {
         .to_string()
 }
 
-/// Sanitized `html` in the subset of HTML Google Calendar's own editor
-/// writes into DESCRIPTION and shows: bold, italic, underline, links, lists
-/// and line breaks. Any other element keeps only its text, and a block such
-/// as a paragraph ends its line with a break, so the text reads the same.
+/// Sanitized `html` for Google Calendar's DESCRIPTION, using only bold,
+/// italic, underline, links to web and mail addresses, lists and line
+/// breaks. Any other element keeps only its text, and a block such as a
+/// paragraph ends its line with a break, so the text reads the same.
 fn google_html(html: &str) -> String {
     use html5ever::local_name;
     use html5ever::tokenizer::{
@@ -172,6 +172,9 @@ fn google_html(html: &str) -> String {
                     '&' => self.html.push_str("&amp;"),
                     '<' => self.html.push_str("&lt;"),
                     '>' => self.html.push_str("&gt;"),
+                    // HTML reads a line break in text as a space, and one
+                    // written as is would show as a break in Google Calendar.
+                    '\n' | '\r' => self.html.push(' '),
                     c => self.html.push(c),
                 }
             }
@@ -638,10 +641,31 @@ fn index(parts: &CalendarParts, uid: &str, occurrence: Option<i64>) -> Option<us
     })
 }
 
+/// The event's DESCRIPTION as it reads, as [`super::parse_ics`] reads it.
 fn description(component: &Component) -> Option<String> {
+    let alternative = has_alternative(component);
     component.own_lines().find_map(|line| {
         let (key, _, value) = split_prop(line)?;
-        (key == "DESCRIPTION").then(|| super::description_text(unescape(value).trim().to_owned()))
+        (key == "DESCRIPTION").then(|| {
+            let value = unescape(value).trim().to_owned();
+            if alternative {
+                value
+            } else {
+                super::description_text(value)
+            }
+        })
+    })
+}
+
+/// Whether the event gives its description in another, formatted form too,
+/// which makes DESCRIPTION plain text (RFC 5545 section 3.2.1, RFC 9073
+/// section 6.5).
+fn has_alternative(component: &Component) -> bool {
+    component.own_lines().any(|line| {
+        property_is(line, &["X-ALT-DESC", "STYLED-DESCRIPTION"])
+            || split_prop(line).is_some_and(|(key, params, _)| {
+                key == "DESCRIPTION" && super::param(&params, "ALTREP").is_some()
+            })
     })
 }
 
@@ -653,9 +677,7 @@ fn html_in_description(raw: &str, uid: &str, occurrence: Option<i64>) -> bool {
         return false;
     };
     let component = &parts.components[index];
-    !component
-        .own_lines()
-        .any(|line| property_is(line, &["X-ALT-DESC", "STYLED-DESCRIPTION"]))
+    !has_alternative(component)
         && component.own_lines().any(|line| {
             split_prop(line).is_some_and(|(key, _, value)| {
                 key == "DESCRIPTION" && crate::mime::description_is_html(&unescape(value))
@@ -672,6 +694,7 @@ fn recurrence_rule(component: &Component) -> Option<&str> {
 
 fn values(component: &Component) -> EventEditorDetails {
     let mut result = EventEditorDetails::default();
+    let alternative = has_alternative(component);
     let mut html_description = None;
     for line in component.own_lines() {
         let Some((key, params, value)) = split_prop(line) else {
@@ -691,10 +714,10 @@ fn values(component: &Component) -> EventEditorDetails {
                 result.categories.push(unescape(&value[start..]));
             }
             "X-ALT-DESC" | "STYLED-DESCRIPTION" => result.html = Some(unescape(value)),
-            "DESCRIPTION" => {
+            "DESCRIPTION" if !alternative => {
                 let value = unescape(value);
                 if crate::mime::description_is_html(&value) {
-                    html_description = Some(value);
+                    html_description = Some(super::raw_breaks_as_html(&value));
                 }
             }
             "RRULE" => result.rrule = Some(value.to_owned()),
@@ -706,8 +729,6 @@ fn values(component: &Component) -> EventEditorDetails {
             _ => {}
         }
     }
-    // HTML in DESCRIPTION is the formatted description only when no
-    // alternative representation gives one.
     result.html = result.html.or(html_description);
     result
 }
@@ -856,20 +877,23 @@ pub(crate) fn detached_copy(raw: &str, uid: &str, new_uid: &str) -> String {
 /// Write only the requested properties, preserving other events, overrides,
 /// unknown properties, time zones and nested alarms. `raw` is the event
 /// `original` with the basic fields of the same edit written into it, which
-/// may have made its DESCRIPTION plain text. A description that `original`
-/// kept as HTML in DESCRIPTION goes back there.
+/// may have made its DESCRIPTION plain text. On a Google calendar
+/// (`google`), a description that `original` kept as HTML in DESCRIPTION
+/// goes back there. Every other server gets the standard form.
 pub(crate) fn apply_edited(
     original: &str,
     raw: &str,
     uid: &str,
     occurrence: Option<i64>,
     patch: &EventEditorPatch,
+    google: bool,
 ) -> Result<String> {
-    let keep_html = html_in_description(original, uid, occurrence);
+    let keep_html = google && html_in_description(original, uid, occurrence);
     apply_in_form(raw, uid, occurrence, patch, None, keep_html)
 }
 
-/// [`apply_edited`] to a copy whose basic fields the edit left as they were.
+/// [`apply_edited`] to a copy whose basic fields the edit left as they were,
+/// on a calendar other than Google's.
 #[cfg(test)]
 pub(crate) fn apply(
     raw: &str,
@@ -888,8 +912,7 @@ fn apply_with_local_zone(
     patch: &EventEditorPatch,
     local_zone: Option<&str>,
 ) -> Result<String> {
-    let keep_html = html_in_description(raw, uid, occurrence);
-    apply_in_form(raw, uid, occurrence, patch, local_zone, keep_html)
+    apply_in_form(raw, uid, occurrence, patch, local_zone, false)
 }
 
 /// `keep_html`: the edited description goes into DESCRIPTION as HTML,
@@ -1021,10 +1044,11 @@ fn apply_in_form(
                 .join(",")
         ));
     }
-    // Google Calendar shows DESCRIPTION as HTML and ignores X-ALT-DESC, so
-    // a description it formatted keeps its formatting there, in the subset
-    // its own editor writes. That HTML must read as the same text, or the
-    // description would be written again as plain text on the next save.
+    // Google Calendar's event description is one field that can hold HTML,
+    // and its copies carry a formatted description as HTML in DESCRIPTION,
+    // so one edited there goes back the same way. That HTML must read as the
+    // same text, or the description would be written again as plain text on
+    // the next save.
     let mut html_line = patch
         .html
         .as_deref()
@@ -1176,6 +1200,19 @@ fn validate_until(component: &Component, rule: Option<&str>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn google_html_keeps_web_and_mail_links_and_no_raw_line_breaks() {
+        assert_eq!(
+            google_html(
+                "<div><a href=\"javascript:alert(1)\">one</a> <a href=\"data:text/html,x\">two</a> \
+                 <a href=\"file:///etc/hosts\">three</a> <a href=\"HTTPS://example.com/?a=1&amp;b=&quot;\">four</a> \
+                 <a href=\"mailto:ana@example.com\">five</a></div><div>six\nseven</div>"
+            ),
+            "one two three <a href=\"HTTPS://example.com/?a=1&amp;b=&quot;\">four</a> \
+             <a href=\"mailto:ana@example.com\">five</a><br>six seven"
+        );
+    }
     const RAW: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:test\r\nDTSTART:20261210T090000Z\r\nDTEND:20261210T100000Z\r\nSUMMARY:Plan\r\nCATEGORIES:Old\r\nX-OTHER:keep\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
 
     #[test]

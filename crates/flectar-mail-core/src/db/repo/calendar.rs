@@ -2190,16 +2190,15 @@ pub(crate) fn reread_descriptions(conn: &Connection) -> Result<()> {
     loop {
         let rows = conn
             .prepare_cached(
-                "SELECT id, ical_raw, starts_at, description FROM calendar_events
+                "SELECT id, starts_at, description FROM calendar_events
                  WHERE id > ?1 AND description IS NOT NULL AND ical_raw IS NOT NULL
                  ORDER BY id LIMIT 200",
             )?
             .query_map(params![after], |row| {
                 Ok((
                     row.get::<_, i64>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, i64>(2)?,
-                    row.get::<_, String>(3)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -2207,10 +2206,14 @@ pub(crate) fn reread_descriptions(conn: &Connection) -> Result<()> {
             return Ok(());
         };
         after = last.0;
-        for (id, raw, starts_at, description) in rows {
+        for (id, starts_at, description) in rows {
+            // Only these need the server's copy read.
             if !crate::mime::description_is_html(&description) {
                 continue;
             }
+            let raw: String = conn
+                .prepare_cached("SELECT ical_raw FROM calendar_events WHERE id = ?1")?
+                .query_row(params![id], |row| row.get(0))?;
             let text = crate::calendar::description_text(description);
             // The row is the whole event, or the one occurrence it stands
             // for, and says what the server's copy says.
@@ -3563,17 +3566,18 @@ mod tests {
             .unwrap();
         }
 
+        let descriptions = || {
+            c.prepare("SELECT description FROM calendar_events ORDER BY id")
+                .unwrap()
+                .query_map([], |row| row.get::<_, String>(0))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap()
+        };
         reread_descriptions(&c).unwrap();
-
-        let descriptions: Vec<String> = c
-            .prepare("SELECT description FROM calendar_events ORDER BY id")
-            .unwrap()
-            .query_map([], |row| row.get(0))
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap();
+        let once = descriptions();
         assert_eq!(
-            descriptions,
+            once,
             [
                 "Agenda\nDeploy & verify",
                 "<b>My agenda</b>",
@@ -3581,6 +3585,9 @@ mod tests {
                 "<b>Agenda</b>"
             ]
         );
+        // Read again, nothing changes.
+        reread_descriptions(&c).unwrap();
+        assert_eq!(descriptions(), once);
     }
 
     #[test]

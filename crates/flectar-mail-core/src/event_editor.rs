@@ -36,6 +36,17 @@ impl Core {
     }
 }
 
+/// Whether the calendar `calendar_id` is on Google, whose copies keep a
+/// formatted description as HTML in DESCRIPTION (see
+/// [`calendar::editor::apply_edited`]).
+pub(crate) fn on_google(conn: &rusqlite::Connection, calendar_id: Option<i64>) -> Result<bool> {
+    Ok(calendar_id
+        .map(|id| repo::caldav::get_calendar(conn, id))
+        .transpose()?
+        .flatten()
+        .is_some_and(|calendar| caldav::google_calendar_id(&calendar.url).is_some()))
+}
+
 /// The real displayed instance plus its still-pending local changes. Reading
 /// or changing one Graph instance must not inherit stale master HTML/categories.
 pub(crate) fn occurrence_copy(
@@ -81,7 +92,7 @@ pub(crate) fn occurrence_copy(
             continue;
         }
         let queued: caldav::task::QueuedOccurrence = serde_json::from_value(payload)?;
-        if let Some(copy) = queued.applied(&raw, &master.ical_uid) {
+        if let Some(copy) = queued.applied(&raw, &master.ical_uid, false) {
             raw = copy;
         }
     }
@@ -183,12 +194,21 @@ pub(crate) fn apply_in(
         });
     }
     let patch = &checked;
+    let calendar = row
+        .event
+        .calendar_id
+        .map(|id| repo::caldav::get_calendar(conn, id))
+        .transpose()?
+        .flatten();
     let copy = calendar::editor::apply_edited(
         row.ical_raw.as_deref().unwrap_or(&raw),
         &raw,
         &row.ical_uid,
         occurrence,
         &checked,
+        calendar
+            .as_ref()
+            .is_some_and(|calendar| caldav::google_calendar_id(&calendar.url).is_some()),
     )?;
     // Imported rules need not include DTSTART. Retiming on the same
     // civil day (including an automatic UNTIL conversion) keeps them valid.
@@ -204,12 +224,6 @@ pub(crate) fn apply_in(
     {
         return Err(CoreError::Other(calendar::editor::START_DAY_ERROR.into()));
     }
-    let calendar = row
-        .event
-        .calendar_id
-        .map(|id| repo::caldav::get_calendar(conn, id))
-        .transpose()?
-        .flatten();
     validate_provider(
         patch,
         calendar.as_ref().map(|c| c.kind),

@@ -1457,8 +1457,8 @@ fn answers_taken_in_meanwhile_join_an_edit_and_other_changes_dont() {
     );
 }
 
-/// Google Calendar keeps a formatted description as HTML in DESCRIPTION and
-/// ignores X-ALT-DESC (#1015).
+/// Google Calendar's copies keep a formatted description as HTML in
+/// DESCRIPTION (#1015).
 #[test]
 fn a_description_google_formatted_keeps_its_html_in_description() {
     use crate::calendar::editor::{EventEditorPatch, apply_edited, html_plain_text, read};
@@ -1505,6 +1505,7 @@ fn a_description_google_formatted_keeps_its_html_in_description() {
             categories: Some(vec!["Work".into()]),
             ..Default::default()
         },
+        true,
     )
     .unwrap();
     assert_eq!(description(&categorized), description(&google));
@@ -1518,7 +1519,7 @@ fn a_description_google_formatted_keeps_its_html_in_description() {
     let mut edit = unchanged(&before);
     edit.description = Some(&text);
     let plain = edited(&google, &edit).unwrap();
-    let saved = apply_edited(&google, &plain, uid, None, &html_patch(html)).unwrap();
+    let saved = apply_edited(&google, &plain, uid, None, &html_patch(html), true).unwrap();
     let written = "DESCRIPTION:<b>Agenda</b> <i>now</i><br><br><ul><li>Deploy &amp\\; verify</li></ul>\
         Notes in <a href=\"https://example.com/doc\">the doc</a>";
     assert_eq!(description(&saved), [written]);
@@ -1532,7 +1533,7 @@ fn a_description_google_formatted_keeps_its_html_in_description() {
     // Bold taken off, the same text goes back as it reads.
     let bare = "<div>Agenda</div><ul><li>Deploy &amp; verify</li></ul>\
         <div>Notes in <a href=\"https://example.com/doc\">the doc</a></div>";
-    let saved = apply_edited(&google, &google, uid, None, &html_patch(bare)).unwrap();
+    let saved = apply_edited(&google, &google, uid, None, &html_patch(bare), true).unwrap();
     let written = "DESCRIPTION:Agenda<br><ul><li>Deploy &amp\\; verify</li></ul>\
         Notes in <a href=\"https://example.com/doc\">the doc</a>";
     assert_eq!(description(&saved), [written]);
@@ -1552,9 +1553,113 @@ fn a_description_google_formatted_keeps_its_html_in_description() {
         uid,
         None,
         &html_patch("<div><b>a</b> &lt; b</div>"),
+        true,
     )
     .unwrap();
     assert_eq!(description(&saved), ["DESCRIPTION:a < b"]);
     assert!(saved.contains("X-ALT-DESC;FMTTYPE=text/html:<div><b>a</b> &lt\\; b</div>"));
     assert_eq!(event_of(&saved).description.as_deref(), Some("a < b"));
+}
+
+/// HTML goes back into DESCRIPTION only on a Google calendar, and only when
+/// it reads as the same text. Anything else gets the standard form.
+#[test]
+fn a_description_goes_back_as_html_only_where_it_keeps_its_text() {
+    use crate::caldav::task::{OccurrenceChange, QueuedOccurrence};
+    use crate::calendar::editor::{EventEditorPatch, apply_edited, html_plain_text};
+    let uid = "a@example.com";
+    let description = |raw: &str| {
+        lines(raw)
+            .into_iter()
+            .filter(|line| line.starts_with("DESCRIPTION") || line.starts_with("X-ALT-DESC"))
+            .collect::<Vec<_>>()
+    };
+    let html_patch = |html: &str| EventEditorPatch {
+        html: Some(html.into()),
+        ..Default::default()
+    };
+    let html_copy = calendar(
+        "DTSTART:20261214T090000Z\r\nSUMMARY:Release\r\nDESCRIPTION:<b>Agenda</b><br>Deploy\r\n",
+        "",
+    );
+    // An edit with the text written into the copy, as the editor saves it.
+    let edited_with = |raw: &str, html: &str| {
+        let text = html_plain_text(html).trim().to_owned();
+        let before = event_of(raw);
+        let mut edit = unchanged(&before);
+        edit.description = Some(&text);
+        (edited(raw, &edit).unwrap(), text.clone())
+    };
+
+    // Another server keeps the standard form, whatever its copy held.
+    let html = "<div><b>Agenda</b></div><div>Deploy now</div>";
+    let (plain, text) = edited_with(&html_copy, html);
+    let saved = apply_edited(&html_copy, &plain, uid, None, &html_patch(html), false).unwrap();
+    assert_eq!(
+        description(&saved),
+        [
+            "DESCRIPTION:Agenda\\nDeploy now".to_owned(),
+            format!("X-ALT-DESC;FMTTYPE=text/html:{html}"),
+        ]
+    );
+    assert_eq!(event_of(&saved).description.as_deref(), Some(text.as_str()));
+
+    // HTML that wouldn't read the same in DESCRIPTION, as preformatted
+    // lines, goes the standard way on Google too.
+    let html = "<div>Agenda</div><pre>step one\nstep two</pre>";
+    let (plain, text) = edited_with(&html_copy, html);
+    assert_eq!(text, "Agenda\nstep one\nstep two");
+    let saved = apply_edited(&html_copy, &plain, uid, None, &html_patch(html), true).unwrap();
+    assert_eq!(
+        description(&saved),
+        [
+            "DESCRIPTION:Agenda\\nstep one\\nstep two".to_owned(),
+            "X-ALT-DESC;FMTTYPE=text/html:<div>Agenda</div><pre>step one\\nstep two</pre>"
+                .to_owned(),
+        ]
+    );
+
+    // One occurrence edited on its own keeps the series' HTML form on Google.
+    let series = calendar(
+        "DTSTART:20261214T090000Z\r\nDTEND:20261214T100000Z\r\nSUMMARY:Release\r\n\
+         RRULE:FREQ=WEEKLY;COUNT=4\r\nDESCRIPTION:<b>Agenda</b><br>Deploy\r\n",
+        "",
+    );
+    let occurrence = at(2026, 12, 21, 9, 0);
+    let html = "<div><b>Agenda</b> moved</div><div>Deploy</div>";
+    let queued = QueuedOccurrence {
+        event_id: 1,
+        occurrence,
+        at: at(2026, 12, 15, 0, 0),
+        change: Some(OccurrenceChange {
+            description: Some(html_plain_text(html).trim().to_owned()),
+            editor: Some(html_patch(html)),
+            ..Default::default()
+        }),
+    };
+    let override_description = |raw: &str| {
+        parse_ics(raw)
+            .into_iter()
+            .find(|event| event.recurrence_id_ms == Some(occurrence))
+            .and_then(|event| event.description)
+    };
+    let on_google = queued.applied(&series, uid, true).unwrap();
+    assert!(
+        on_google.contains("DESCRIPTION:<b>Agenda</b> moved<br>Deploy\r\n"),
+        "{on_google}"
+    );
+    assert!(!on_google.contains("X-ALT-DESC"));
+    assert_eq!(
+        override_description(&on_google).as_deref(),
+        Some("Agenda moved\nDeploy")
+    );
+    let elsewhere = queued.applied(&series, uid, false).unwrap();
+    assert!(
+        elsewhere.contains("X-ALT-DESC;FMTTYPE=text/html:"),
+        "{elsewhere}"
+    );
+    assert_eq!(
+        override_description(&elsewhere).as_deref(),
+        Some("Agenda moved\nDeploy")
+    );
 }

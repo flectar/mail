@@ -43,7 +43,9 @@ pub(crate) fn description_is_html(text: &str) -> bool {
 fn has_reference(text: &str) -> bool {
     text.match_indices('&').any(|(at, _)| {
         let rest = &text[at + 1..];
-        let Some(end) = rest.find(';').filter(|end| *end <= 8) else {
+        // The longest reference this looks for has 8 bytes before its `;`,
+        // so the search stops there, whatever follows.
+        let Some(end) = rest.bytes().take(9).position(|b| b == b';') else {
             return false;
         };
         let name = &rest[..end];
@@ -534,7 +536,15 @@ impl TokenSink for Sink {
 
 #[cfg(test)]
 mod tests {
-    use super::{description_is_html, html_to_text};
+    use super::{description_is_html, has_reference, html_to_text};
+
+    #[test]
+    fn a_reference_is_looked_for_only_just_after_its_ampersand() {
+        // A long run with no `;` is read once, not once for each `&`.
+        assert!(!has_reference(&"&".repeat(1 << 20)));
+        assert!(has_reference(&format!("{}&amp;", "&".repeat(1 << 20))));
+        assert!(!has_reference("&amp is not one; nor &verylongname;"));
+    }
 
     #[test]
     fn a_description_is_html_only_when_it_clearly_is() {

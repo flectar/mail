@@ -777,10 +777,21 @@ fn offer_join_link(best: &mut Option<(u8, String)>, rank: u8, url: &str) {
 /// [`editor::html_plain_text`]).
 pub(crate) fn description_text(value: String) -> String {
     if crate::mime::description_is_html(&value) {
-        editor::html_plain_text(&value).trim().to_owned()
+        editor::html_plain_text(&raw_breaks_as_html(&value))
+            .trim()
+            .to_owned()
     } else {
         value
     }
+}
+
+/// HTML that Google wrote into DESCRIPTION, with each line break written as
+/// is made a `<br>`. Google shows such a break as a line break, where HTML
+/// would read it as a space.
+pub(crate) fn raw_breaks_as_html(html: &str) -> String {
+    html.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .replace('\n', "<br>")
 }
 
 pub fn parse_ics(text: &str) -> Vec<IcsEvent> {
@@ -796,6 +807,11 @@ pub fn parse_ics(text: &str) -> Vec<IcsEvent> {
     // The best meeting link the event's properties give so far, and its
     // rank: lower is better.
     let mut join_link: Option<(u8, String)> = None;
+    // Whether the event also gives its description in another, formatted
+    // form, which makes DESCRIPTION the plain text RFC 5545 has it as
+    // (section 3.2.1, and RFC 9073 section 6.5). Such a property may come
+    // after DESCRIPTION.
+    let mut alternative = false;
 
     for line in &lines {
         let Some((key, params, value)) = split_prop(line) else {
@@ -807,12 +823,16 @@ pub fn parse_ics(text: &str) -> Vec<IcsEvent> {
                 nested = 0;
                 duration_ms = None;
                 join_link = None;
+                alternative = false;
             }
             "BEGIN" if current.is_some() => nested += 1,
             "END" if current.is_some() && nested > 0 => nested -= 1,
             "END" if value.eq_ignore_ascii_case("VEVENT") => {
                 if let Some(mut ev) = current.take() {
                     ev.method = method.clone();
+                    if !alternative {
+                        ev.description = ev.description.take().map(description_text);
+                    }
                     if ev.ends_at_ms.is_none()
                         && let Some(duration) = duration_ms
                     {
@@ -843,8 +863,10 @@ pub fn parse_ics(text: &str) -> Vec<IcsEvent> {
                     "SUMMARY" => ev.summary = Some(unescape(value.trim())),
                     "LOCATION" => ev.location = Some(unescape(value.trim())),
                     "DESCRIPTION" => {
-                        ev.description = Some(description_text(unescape(value.trim())))
+                        alternative |= param(&params, "ALTREP").is_some();
+                        ev.description = Some(unescape(value.trim()));
                     }
+                    "X-ALT-DESC" | "STYLED-DESCRIPTION" => alternative = true,
                     "STATUS" => ev.status = Some(value.trim().to_ascii_uppercase()),
                     "SEQUENCE" => ev.sequence = value.trim().parse().unwrap_or(0),
                     "RRULE" => ev.rrule = Some(value.trim().to_string()),
@@ -2342,6 +2364,59 @@ mod tests {
                 Some(unescape(text).as_str())
             );
         }
+    }
+
+    #[test]
+    fn line_breaks_written_as_is_stay_line_breaks() {
+        let read = |lines: &str| {
+            let raw = format!(
+                "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:a@example.com\r\n\
+                 DTSTART:20261214T090000Z\r\n{lines}END:VEVENT\r\nEND:VCALENDAR\r\n"
+            );
+            parse_ics(&raw).remove(0).description
+        };
+        // Google shows a line break written as is in its HTML as a break.
+        assert_eq!(
+            read("DESCRIPTION:<b>Agenda</b>\\nDeploy &amp\\; verify\r\n").as_deref(),
+            Some("Agenda\nDeploy & verify")
+        );
+        // Plain text with an escaped character in it keeps its lines too.
+        assert_eq!(
+            read("DESCRIPTION:Room 4 &amp\\; 5\\nSecond line\\n\\nIt&#39\\;s fine\r\n").as_deref(),
+            Some("Room 4 & 5\nSecond line\n\nIt's fine")
+        );
+    }
+
+    #[test]
+    fn a_description_with_a_formatted_copy_beside_it_is_plain_text() {
+        let read = |lines: &str| {
+            let raw = format!(
+                "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:a@example.com\r\n\
+                 DTSTART:20261214T090000Z\r\n{lines}END:VEVENT\r\nEND:VCALENDAR\r\n"
+            );
+            parse_ics(&raw).remove(0).description
+        };
+        let plain = Some("Close it with </b> &amp\\; done");
+        let text = plain.map(unescape);
+        // The formatted copy may come before or after DESCRIPTION.
+        for lines in [
+            "DESCRIPTION:Close it with </b> &amp\\; done\r\n\
+             X-ALT-DESC;FMTTYPE=text/html:<p>Close it</p>\r\n",
+            "STYLED-DESCRIPTION;VALUE=TEXT;FMTTYPE=text/html:<p>Close it</p>\r\n\
+             DESCRIPTION;DERIVED=TRUE:Close it with </b> &amp\\; done\r\n",
+            "DESCRIPTION;ALTREP=\"cid:part1@example.com\":Close it with </b> &amp\\; done\r\n",
+        ] {
+            assert_eq!(read(lines), text, "{lines}");
+        }
+        // An alarm's own properties are not the event's.
+        assert_eq!(
+            read(
+                "DESCRIPTION:<b>Agenda</b>\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\n\
+                 TRIGGER:-PT15M\r\nX-ALT-DESC;FMTTYPE=text/html:<b>Soon</b>\r\nEND:VALARM\r\n"
+            )
+            .as_deref(),
+            Some("Agenda")
+        );
     }
 
     #[test]

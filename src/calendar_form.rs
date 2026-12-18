@@ -1455,16 +1455,29 @@ mod tests {
 
     #[test]
     fn a_description_google_wrote_as_html_opens_formatted() {
-        // Google Calendar's own HTML, kept in DESCRIPTION (#1015), and the
-        // text it reads as.
-        let html = "<ul><li>Post the scope in <a href=\"https://example.com/release\">Release</a> \
-                    with <b>expected items</b></li><li>Deploy &amp; verify<br><ul><li>Smoke test</li>\
-                    </ul></li></ul><br>Schedule &amp; Sync:<br><u>Slides</u> and <i>notes</i>";
-        let text = flectar_mail_core::calendar::editor::html_plain_text(html)
-            .trim()
-            .to_owned();
+        // Google Calendar's own HTML, kept in DESCRIPTION (#1015), as the
+        // editor and the event read it.
+        let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:release@example.com\r\n\
+            DTSTART:20261214T090000Z\r\nSUMMARY:Release\r\n\
+            DESCRIPTION:<ul><li>Post the scope in <a href=\"https://example.com/release\">Release</a> \
+            with <b>expected items</b></li><li>Deploy &amp\\; verify<br><ul><li>Smoke test</li>\
+            </ul></li></ul><br>Schedule &amp\\; Sync:\\n<u>Slides</u> and <i>notes</i>\r\n\
+            END:VEVENT\r\nEND:VCALENDAR\r\n";
+        let details = flectar_mail_core::calendar::editor::read(raw, "release@example.com", None);
+        let text = flectar_mail_core::calendar::parse_ics(raw)
+            .remove(0)
+            .description
+            .unwrap();
+        assert!(
+            text.contains("Schedule & Sync:\nSlides and notes"),
+            "{text}"
+        );
         let mut document = RichComposeDocument::default();
-        assert!(load_description(&mut document, Some(html), &text));
+        assert!(load_description(
+            &mut document,
+            details.html.as_deref(),
+            &text
+        ));
         let saved = document.body_html().unwrap();
         for tag in ["<ul", "<strong>", "href=\"https://example.com/release\""] {
             assert!(saved.contains(tag), "{saved}");
