@@ -216,6 +216,7 @@ mod tests {
         let fingerprint = fingerprint(&"ab".repeat(32));
         let text = four_lines(&fingerprint);
         let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines, [["AB"; 8].join(":"); 4]);
+        let line = ["AB"; 8].join(":");
+        assert_eq!(lines, [line.as_str(); 4]);
     }
 }
