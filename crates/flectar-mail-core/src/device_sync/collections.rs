@@ -55,18 +55,24 @@ pub(crate) fn schema(collection: &str) -> Option<u32> {
     }
 }
 
-/// The schema of a shared mailbox's account record. It opens with another
-/// account's sign-in, which versions before it don't know of: they would add
-/// it as an account that signs in itself and never can, so they leave its
-/// record alone. Versions that know only Microsoft 365 shared mailboxes
-/// leave a JMAP one alone too, as it fails their validation.
+/// The schema of a Microsoft 365 shared mailbox's account record. It opens
+/// with another account's sign-in, which versions before it don't know of:
+/// they would add it as an account that signs in itself and never can, so
+/// they leave its record alone.
 const SHARED_MAILBOX_SCHEMA: u32 = 2;
 
+/// The schema of a JMAP shared mailbox's account record. It opens with the
+/// sign-in of a JMAP account, in that account's session, which versions that
+/// know only Microsoft 365 shared mailboxes don't know of. They leave its
+/// record alone until they update, and then take it on.
+const JMAP_SHARED_MAILBOX_SCHEMA: u32 = 3;
+const _: () = assert!(JMAP_SHARED_MAILBOX_SCHEMA > SHARED_MAILBOX_SCHEMA);
+
 /// The newest schema of `collection` this version reads, which for accounts
-/// is that of shared mailboxes.
+/// is that of JMAP shared mailboxes.
 fn newest_schema(collection: &str) -> Option<u32> {
     match collection {
-        ACCOUNT => Some(SHARED_MAILBOX_SCHEMA),
+        ACCOUNT => Some(JMAP_SHARED_MAILBOX_SCHEMA),
         _ => schema(collection),
     }
 }
@@ -75,7 +81,9 @@ fn newest_schema(collection: &str) -> Option<u32> {
 fn account_entry(config: &crate::models::AccountConfig, body: Value) -> Entry {
     Entry {
         collection: ACCOUNT.to_owned(),
-        schema: if config.is_shared_mailbox() {
+        schema: if config.jmap_shared_mailbox() {
+            JMAP_SHARED_MAILBOX_SCHEMA
+        } else if config.is_shared_mailbox() {
             SHARED_MAILBOX_SCHEMA
         } else {
             1
@@ -1881,8 +1889,18 @@ mod tests {
             "megan@contoso.test"
         );
         assert!(readable(&record));
+
+        // A JMAP one has a schema of its own, which versions that know only
+        // Microsoft 365 shared mailboxes leave alone.
+        config.mail_protocol = MailProtocol::Jmap;
+        config.jmap_account_id = Some("t1".into());
+        assert_eq!(
+            account_entry(&config, json!({})).schema,
+            JMAP_SHARED_MAILBOX_SCHEMA
+        );
+        assert!(readable(&account_entry(&config, json!({}))));
         assert!(!readable(&Entry {
-            schema: SHARED_MAILBOX_SCHEMA + 1,
+            schema: JMAP_SHARED_MAILBOX_SCHEMA + 1,
             ..record
         }));
     }
