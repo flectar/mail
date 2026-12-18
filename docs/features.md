@@ -463,6 +463,13 @@ all when every account is collapsed. Its tooltip reads **Collapse all accounts**
 or **Expand all accounts**. Expanding brings back each account's previous labels
 and **More** rows; accounts still start expanded.
 
+A collapsed account's unread badge adds up the unread mail in its folders,
+leaving out Starred and Drafts. **Leave Spam and Trash out of account unread
+counts** in Settings → General → Appearance → Sidebar also leaves those out of
+that total; it is off by default. Their own rows still show their counts, and
+an open account shows each folder's count on its own. The choice syncs with your
+other devices and travels with account backups.
+
 Mail dragged from the list to a mailbox, folder or label in the sidebar goes
 there. Held for a second over a closed row, such as **More**, an account, or a
 folder or label with others in it, the mail opens the row, so it can go to one
