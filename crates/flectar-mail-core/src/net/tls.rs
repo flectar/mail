@@ -500,13 +500,11 @@ mod tests {
         failed(rustls::Error::InvalidCertificate(error))
     }
 
-    /// Serve `certificate`, issued for localhost by a root only the test
-    /// trusts, on a local port, and connect to it as the account's
-    /// IMAP server `imap.school.example` with `exceptions`.
-    async fn connect_to_school(exceptions: &[CertificateException]) -> Result<()> {
+    /// Serve a certificate issued for localhost by a root only the test
+    /// trusts on a local port, for as many connections as come.
+    async fn serve_school() -> u16 {
         use rustls::pki_types::PrivateKeyDer;
         use rustls::pki_types::pem::PemObject;
-        const ROOT: &str = include_str!("../../tests/fixtures/tls/inspection-ca.pem");
         const LEAF: &str = include_str!("../../tests/fixtures/tls/inspected-server.pem");
         const KEY: &str = include_str!("../../tests/fixtures/tls/server-key.pem");
         let config = rustls::ServerConfig::builder_with_provider(provider())
@@ -521,24 +519,31 @@ mod tests {
         let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let server = tokio::spawn(async move {
-            let (tcp, _) = listener.accept().await.unwrap();
-            let _ = acceptor.accept(tcp).await;
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let _ = acceptor.accept(tcp).await;
+            }
         });
+        port
+    }
+
+    /// Connect to the server on `port` as the account's IMAP server
+    /// `imap.school.example` with `exceptions`.
+    async fn connect_to_school(port: u16, exceptions: &[CertificateException]) -> Result<()> {
+        const ROOT: &str = include_str!("../../tests/fixtures/tls/inspection-ca.pem");
         let host = "imap.school.example";
         let connector = connector(ROOT, exceptions, host, port)?;
         let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-        let result = handshake(&connector, tcp, host)
+        handshake(&connector, tcp, host)
             .await
             .map(drop)
-            .map_err(|error| handshake_error("IMAP", host, port, &error));
-        server.await.unwrap();
-        result
+            .map_err(|error| handshake_error("IMAP", host, port, &error))
     }
 
     #[tokio::test]
     async fn a_certificate_for_other_names_can_be_accepted_for_its_server() {
-        let error = connect_to_school(&[]).await.unwrap_err();
+        let port = serve_school().await;
+        let error = connect_to_school(port, &[]).await.unwrap_err();
         let CoreError::CertificateNameMismatch(mismatch) = &error else {
             panic!("{error}");
         };
@@ -556,7 +561,7 @@ mod tests {
         );
         let accepted = mismatch.exception();
         assert_eq!(accepted.port, mismatch.port);
-        connect_to_school(std::slice::from_ref(&accepted))
+        connect_to_school(port, std::slice::from_ref(&accepted))
             .await
             .unwrap();
         // With another certificate accepted for this server, the server's
@@ -565,7 +570,7 @@ mod tests {
             sha256: "0".repeat(64),
             ..accepted
         };
-        let error = connect_to_school(&[replaced]).await.unwrap_err();
+        let error = connect_to_school(port, &[replaced]).await.unwrap_err();
         let CoreError::CertificateNameMismatch(mismatch) = &error else {
             panic!("{error}");
         };
