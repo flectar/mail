@@ -1,10 +1,12 @@
 //! Native Gmail REST provider.
 //!
-//! Gmail accounts never open IMAP or SMTP connections. Metadata backfill uses
-//! messages.list plus 50-call multipart batches, live reconciliation uses the
-//! History API, reads hydrate complete Gmail threads, mutations use native
-//! labels, and drafts/sending use the Gmail API. The existing SQLite cache and
-//! pending-action queue remain provider-neutral and fully offline-first.
+//! Gmail accounts read and change mail only through the Gmail API, never IMAP
+//! or SMTP. Metadata backfill uses messages.list plus 50-call multipart
+//! batches, live reconciliation uses the History API, reads hydrate complete
+//! Gmail threads, mutations use native labels, and drafts/sending use the
+//! Gmail API. The existing SQLite cache and pending-action queue remain
+//! provider-neutral and fully offline-first. The one IMAP connection, in
+//! [`idle`], only waits in IDLE to tell the sync of new mail at once.
 
 use super::engine::{
     PauseEnd, PriorityFetchCmd, SERVER_SEARCH_PAGES, ServerHits, SyncCmd, SyncCtx, caught_up,
@@ -28,6 +30,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, watch};
 
+mod idle;
 mod prefetch;
 
 const GMAIL_API: &str = "https://gmail.googleapis.com/gmail/v1/users/me";
@@ -5523,6 +5526,9 @@ pub(super) fn spawn(
     let actor_config = config.clone();
     // One waiting wake-up stands for every newer one.
     let (prefetch_tx, prefetch_rx) = mpsc::channel(1);
+    let (signed_in_tx, signed_in_rx) = watch::channel(false);
+    // One waiting signal stands for every newer one.
+    let (signal_tx, signal_rx) = mpsc::channel(1);
     vec![
         // Bodies downloaded ahead of time, so opening mail doesn't wait.
         crate::net::timeouts::spawn(prefetch::run(
@@ -5531,30 +5537,68 @@ pub(super) fn spawn(
             settings_rx.clone(),
             prefetch_rx,
         )),
+        // New mail in seconds: Gmail's IMAP IDLE wakes the sync (#677).
+        crate::net::timeouts::spawn(idle::run(
+            ctx.clone(),
+            config.clone(),
+            settings_rx.clone(),
+            signed_in_rx,
+            signal_tx,
+        )),
         crate::net::timeouts::spawn(async move {
-            run_actor(
-                actor_ctx,
-                actor_config,
-                rx,
-                settings_rx,
-                prefetch_tx,
-                send_rx,
-            )
-            .await
+            let wakes = Wakes {
+                prefetch: prefetch_tx,
+                signed_in: signed_in_tx,
+                signal: signal_rx,
+                send: send_rx,
+            };
+            run_actor(actor_ctx, actor_config, rx, settings_rx, wakes).await
         }),
         crate::net::timeouts::spawn(async move { run_reader(ctx, config, body_rx).await }),
     ]
 }
 
-/// `prefetch` wakes the walk of bodies to download ahead of time once a pass
-/// reached Gmail.
+/// How the sync and the account's other tasks wake each other.
+struct Wakes {
+    /// Wakes the walk of bodies to download ahead of time once a pass
+    /// reached Gmail.
+    prefetch: mpsc::Sender<()>,
+    /// Tells the IDLE signal, which needs a token that works, that a pass
+    /// reached Gmail (true) or that the account needs a new sign-in (false).
+    signed_in: watch::Sender<bool>,
+    /// The IDLE signal: Gmail told of a change to the Inbox. Starts the pass
+    /// that the timer starts, which a wait Gmail asked for still holds back.
+    signal: mpsc::Receiver<()>,
+    /// Mail waits to go out: a pass with a long upload sends it meanwhile.
+    send: mpsc::Receiver<()>,
+}
+
+/// How a wait between passes ended.
+enum Woke {
+    Command(Option<SyncCmd>),
+    Signal,
+}
+
+/// After a pass that the IDLE signal started and that found nothing new,
+/// the next pass starts this soon: Gmail's History API can tell of a change
+/// a moment after its IMAP server does (#677).
+const SIGNAL_RETRY: Duration = Duration::from_secs(5);
+
+/// The point in the account's Gmail history that the sync reached.
+async fn history_point(ctx: &SyncCtx, account_id: i64) -> Option<String> {
+    ctx.db
+        .read(move |conn| repo::gmail::state(conn, account_id))
+        .await
+        .ok()
+        .and_then(|state| state.history_id)
+}
+
 async fn run_actor(
     ctx: SyncCtx,
     config: AccountConfig,
     mut rx: mpsc::Receiver<SyncCmd>,
     mut settings_rx: watch::Receiver<AccountSettings>,
-    prefetch: mpsc::Sender<()>,
-    mut send_rx: mpsc::Receiver<()>,
+    mut wakes: Wakes,
 ) {
     let account_id = config.id;
     debug_assert_eq!(config.provider, Provider::Gmail);
@@ -5576,6 +5620,8 @@ async fn run_actor(
     let live_since = crate::sync::ingest::live_since(now_ms());
     // Pages of history read on with at once, since the last wait.
     let mut pages_read_on = 0;
+    // The IDLE signal woke the coming pass.
+    let mut signal_woke = false;
 
     // Accounts that start together take turns.
     if !wait_for_turn(&ctx, account_id, &mut rx, &mut waiters).await {
@@ -5601,6 +5647,17 @@ async fn run_actor(
                 SyncCmd::RunActions | SyncCmd::FetchBody { .. } => {}
             }
         }
+        // A signal that came before this pass reads Gmail's history is
+        // answered by it.
+        while wakes.signal.try_recv().is_ok() {
+            signal_woke = true;
+        }
+        let signalled = std::mem::take(&mut signal_woke);
+        let history_before = if signalled {
+            history_point(&ctx, account_id).await
+        } else {
+            None
+        };
 
         set_state(&ctx, account_id, "syncing").await;
         let settings = settings_rx.borrow_and_update().clone();
@@ -5620,20 +5677,27 @@ async fn run_actor(
             // history tells of no change to a label itself, such as a rename
             // or how its label list shows it (#253).
             sync_labels(&ctx, &config, &api).await?;
-            let mut actions_remaining = execute_actions(&api, &mut send_rx).await?;
+            let mut actions_remaining = execute_actions(&api, &mut wakes.send).await?;
             // New mail's metadata brings the headers rules test.
             api.set_rule_headers(
                 ctx.db
                     .read(move |conn| crate::rules::header_names(conn, account_id))
                     .await?,
             );
-            let reached =
-                sync_once(&ctx, &config, &api, &mut send_rx, mail_history, live_since).await?;
+            let reached = sync_once(
+                &ctx,
+                &config,
+                &api,
+                &mut wakes.send,
+                mail_history,
+                live_since,
+            )
+            .await?;
             super::engine::settle_waiting_rules(&ctx, account_id).await;
             // Rules and blocked senders file away mail that just arrived.
             // Change it on Gmail in this pass, not after the next wait.
             if !actions_remaining {
-                actions_remaining = execute_actions(&api, &mut send_rx).await?;
+                actions_remaining = execute_actions(&api, &mut wakes.send).await?;
             }
             // The count only explains the Inbox's end, so it never fails a sync.
             if let Err(error) = sync_inbox_count(&ctx, account_id, &api).await {
@@ -5657,6 +5721,9 @@ async fn run_actor(
             Ok((actions_remaining, reached)) => {
                 backoff.reset();
                 ctx.pace.account(account_id).reached();
+                wakes
+                    .signed_in
+                    .send_if_modified(|signed_in| !std::mem::replace(signed_in, true));
                 if reached == Reached::MoreChanges && pages_read_on < HISTORY_PAGES_AT_ONCE {
                     // The check reached Gmail, which answers whoever waits
                     // for it. It reads on at once: the rest of what changed
@@ -5671,7 +5738,7 @@ async fn run_actor(
                 pages_read_on = 0;
                 set_state(&ctx, account_id, "idle").await;
                 // New mail's bodies follow it in.
-                let _ = prefetch.try_send(());
+                let _ = wakes.prefetch.try_send(());
                 ctx.bus.emit(CoreEvent::NetworkState { online: true });
                 for waiter in waiters.drain(..) {
                     let _ = waiter.send(Ok(()));
@@ -5679,15 +5746,22 @@ async fn run_actor(
                 // Older mail keeps downloading at its own pace; then the
                 // account checks as its settings say, varied a little so
                 // accounts don't check together.
-                let delay = if reached == Reached::End {
-                    check_interval(&ctx.db, &settings).await.map(pacing::varied)
-                } else {
+                let delay = if reached != Reached::End {
                     Some(BACKFILL_INTERVAL)
+                } else if signalled && history_point(&ctx, account_id).await == history_before {
+                    tracing::debug!(account_id, "Gmail IDLE: nothing new yet, trying again");
+                    Some(SIGNAL_RETRY)
+                } else {
+                    check_interval(&ctx.db, &settings).await.map(pacing::varied)
                 };
                 (delay, actions_remaining)
             }
             Err(CoreError::NeedsReauth) | Err(CoreError::Auth(_)) => {
                 set_state(&ctx, account_id, "needs_reauth").await;
+                // The IDLE connection closes until the account signs in again.
+                wakes
+                    .signed_in
+                    .send_if_modified(|signed_in| std::mem::replace(signed_in, false));
                 for waiter in waiters.drain(..) {
                     let _ = waiter.send(Err("authentication required".into()));
                 }
@@ -5734,22 +5808,29 @@ async fn run_actor(
             continue;
         }
         let next = async {
+            let woke = async {
+                tokio::select! {
+                    command = rx.recv() => Woke::Command(command),
+                    Some(()) = wakes.signal.recv() => Woke::Signal,
+                }
+            };
             match delay {
-                Some(delay) => tokio::time::timeout(delay, rx.recv()).await,
+                Some(delay) => tokio::time::timeout(delay, woke).await,
                 // Only when asked.
-                None => Ok(rx.recv().await),
+                None => Ok(woke.await),
             }
         };
         match next.await {
-            Ok(None) | Ok(Some(SyncCmd::Shutdown)) => return,
-            Ok(Some(SyncCmd::SyncNow { complete })) => {
+            Ok(Woke::Command(None | Some(SyncCmd::Shutdown))) => return,
+            Ok(Woke::Command(Some(SyncCmd::SyncNow { complete }))) => {
                 refresh_settings = true;
                 if let Some(complete) = complete {
                     waiters.push(complete);
                 }
             }
-            Ok(Some(SyncCmd::RunActions)) | Err(_) => {}
-            Ok(Some(SyncCmd::FetchBody { .. })) => {}
+            Ok(Woke::Signal) => signal_woke = true,
+            Ok(Woke::Command(Some(SyncCmd::RunActions))) | Err(_) => {}
+            Ok(Woke::Command(Some(SyncCmd::FetchBody { .. }))) => {}
         }
     }
 }

@@ -1175,6 +1175,19 @@ async fn select_inner(session: &mut Session, folder: &str) -> Result<SelectedFol
     })
 }
 
+/// Open `folder` read-only (EXAMINE, RFC 9051 6.3.3): nothing done on the
+/// connection can change the mailbox, and opening it marks nothing as seen.
+pub async fn examine(session: &mut Session, folder: &str) -> Result<()> {
+    with_deadline("EXAMINE", METADATA_TIMEOUT, async {
+        session
+            .examine(folder)
+            .await
+            .map(drop)
+            .map_err(command_error)
+    })
+    .await
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct FetchedFlags {
     pub seen: bool,

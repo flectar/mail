@@ -25,6 +25,7 @@ pub mod events;
 pub mod exchange;
 mod file_io;
 pub mod files;
+pub mod foreground;
 pub mod googlecal;
 pub mod graph;
 pub mod graphcal;
@@ -2363,9 +2364,9 @@ impl Core {
         .await
     }
 
-    /// Choose whether an IMAP or JMAP account's server tells of new mail as
-    /// it arrives (IMAP IDLE, JMAP's event source), or the account checks at
-    /// its interval instead (#251).
+    /// Choose whether an IMAP, JMAP or Gmail account's server tells of new
+    /// mail as it arrives (IMAP IDLE, JMAP's event source; #677 for Gmail),
+    /// or the account checks at its interval instead (#251).
     pub async fn set_account_push(&self, account_id: i64, push: bool) -> Result<()> {
         self.update_sync_settings(account_id, move |settings| settings.push = push)
             .await
