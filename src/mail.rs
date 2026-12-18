@@ -3632,14 +3632,13 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    /// Adds or edits a password account. The error stays whole, so that a
+    /// certificate issued for other names can be shown (#891).
     pub async fn add_password_account(
         &self,
         args: AddPasswordAccountArgs,
-    ) -> Result<Account, String> {
-        self.core
-            .add_account_password(args)
-            .await
-            .map_err(|error| error.to_string())
+    ) -> Result<Account, flectar_mail_core::error::CoreError> {
+        self.core.add_account_password(args).await
     }
 
     pub async fn start_oauth_with_calendar<F>(

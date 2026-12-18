@@ -341,6 +341,28 @@ it is, because another address is another account. Other addresses an account
 sends from go on its **Signatures** tab, as
 [Sender addresses](#sender-addresses) describes.
 
+## Certificates issued for other names
+
+Some providers serve their own certificate for every domain they host, so a
+school's or company's mail server presents a certificate for the provider's
+name instead of its own. Flectar Mail refuses such a server by default, as
+someone impersonating it would look the same. When connecting fails only for
+that reason, the account form shows the certificate: the names it's issued
+for, the organization, the issuer, its validity, its SHA-256 fingerprint and
+its certification path, with a warning. **Trust this certificate** accepts it
+for that server alone, and **Cancel** leaves it untrusted. The rest of the
+checks still apply: the certificate has to come from an authority the device
+trusts and be within its validity period.
+
+Each trusted certificate is listed in the account's form, where **Remove**
+takes it back. A trusted certificate covers one server and port, so the IMAP
+and SMTP servers are asked about one by one. When the server presents another
+certificate later, such as a renewed one, the account stops connecting and
+says the certificate changed. Saving the account's form then shows the new
+certificate beside the trusted one, with any difference in names,
+organization or issuer marked, and it's trusted only from there. Flectar Mail
+Sync takes trusted certificates to your other devices.
+
 ## Advanced account settings
 
 When you add or edit an IMAP or POP3 account, **Advanced settings** at the end

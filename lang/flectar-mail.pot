@@ -333,6 +333,7 @@ msgid ""
 msgstr ""
 
 #: ui/ai.slint
+#: ui/certificate-trust.slint
 #: ui/network.slint
 msgid "Server"
 msgstr ""
@@ -432,6 +433,7 @@ msgid "Make it shorter, keeping what matters."
 msgstr ""
 
 #: ui/ai.slint
+#: ui/certificate-trust.slint
 #: ui/components/account-mail-preferences.slint
 #: ui/components/composer-actions.slint
 #: ui/components/composer-controls.slint
@@ -4264,6 +4266,121 @@ msgstr ""
 msgid "Turn off"
 msgstr ""
 
+#: ui/certificate-trust.slint
+msgid "The certificate of {}:{} changed"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "The certificate of {} is issued for other names"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid ""
+"The server presents another certificate than the one you trusted, and it "
+"isn't issued for {}. Your provider may have renewed it, or someone may be "
+"impersonating the server to read your mail and password. Trust it only if "
+"your provider confirms that its servers use it."
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid ""
+"The server presents a certificate issued for other names. It may belong to "
+"the company that hosts your mail, or someone may be impersonating the server "
+"to read your mail and password. Trust it only if your provider confirms that "
+"its servers use this certificate."
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "Trusted"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "New"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "Issued for"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "Organization"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "Issued by"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "Valid until"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "{} to {}"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "SHA-256"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "Certification path"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "{0}, issued by {1}"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "Trust this certificate"
+msgstr ""
+
+#: ui/certificate-trust.slint
+#: ui/components/account-mail-preferences.slint
+#: ui/components/composer-actions.slint
+#: ui/components/confirmation-dialog.slint
+#: ui/components/email-composer.slint
+#: ui/components/email-templates.slint
+#: ui/components/rule-editor.slint
+#: ui/device-sync.slint
+#: ui/dialogs/block-sender-dialog.slint
+#: ui/dialogs/calendar-details-dialog.slint
+#: ui/dialogs/calendar-event-dialog.slint
+#: ui/dialogs/contact-import-dialog.slint
+#: ui/dialogs/folder-dialog.slint
+#: ui/dialogs/import-dialog.slint
+#: ui/dialogs/oauth-setup-dialog.slint
+#: ui/dialogs/saved-search-dialog.slint
+#: ui/dialogs/settings-dialog.slint
+#: ui/dialogs/shortcut-editor.slint
+#: ui/dialogs/unsubscribe-dialog.slint
+#: ui/link-services.slint
+#: ui/network.slint
+#: ui/shared-mailboxes.slint
+#: ui/views/contacts-view.slint
+#: ui/views/files-view.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Cancel"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "Trusted certificates for other names"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid ""
+"These servers' connections are encrypted, but their certificates are issued "
+"for other names, so their identity rests on your decision. A new certificate "
+"has to be trusted again here."
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "Issued for {}"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "Issued for {0}, valid until {1}"
+msgstr ""
+
 #: ui/components/account-calendars.slint
 msgid "Reconnect calendar"
 msgstr ""
@@ -4548,33 +4665,6 @@ msgstr ""
 
 #: ui/components/account-mail-preferences.slint
 msgid "Add sender address"
-msgstr ""
-
-#: ui/components/account-mail-preferences.slint
-#: ui/components/composer-actions.slint
-#: ui/components/confirmation-dialog.slint
-#: ui/components/email-composer.slint
-#: ui/components/email-templates.slint
-#: ui/components/rule-editor.slint
-#: ui/device-sync.slint
-#: ui/dialogs/block-sender-dialog.slint
-#: ui/dialogs/calendar-details-dialog.slint
-#: ui/dialogs/calendar-event-dialog.slint
-#: ui/dialogs/contact-import-dialog.slint
-#: ui/dialogs/folder-dialog.slint
-#: ui/dialogs/import-dialog.slint
-#: ui/dialogs/oauth-setup-dialog.slint
-#: ui/dialogs/saved-search-dialog.slint
-#: ui/dialogs/settings-dialog.slint
-#: ui/dialogs/shortcut-editor.slint
-#: ui/dialogs/unsubscribe-dialog.slint
-#: ui/link-services.slint
-#: ui/network.slint
-#: ui/shared-mailboxes.slint
-#: ui/views/contacts-view.slint
-#: ui/views/files-view.slint
-#: ui/views/mail-reading-pane.slint
-msgid "Cancel"
 msgstr ""
 
 #: ui/components/account-mail-preferences.slint
