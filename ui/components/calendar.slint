@@ -817,7 +817,8 @@ export component FunctionalCalendarView inherits Rectangle {
                 Text { visible: root.view-mode == "week" && root.toolbar-roomy; width: self.visible ? max(42px, self.preferred-width) : 0px; text: root.week-label; color: root.muted-color; font-size: TypeScale.caption; font-weight: 700; vertical-alignment: center; }
                 ToolbarIconButton { icon: Icons.chevron-left; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Previous period"); clicked => { root.navigate("period", -1); } }
                 ToolbarIconButton { icon: Icons.chevron-right; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Next period"); clicked => { root.navigate("period", 1); } }
-                Tabs {
+                view-tabs := Tabs {
+                    accessible-label: @tr("Calendar");
                     labels: [@tr("Week"), @tr("Month"), @tr("Agenda")];
                     current: root.view-mode == "month" ? 1 : root.view-mode == "agenda" ? 2 : 0;
                     view-switch: true;
@@ -854,6 +855,8 @@ export component FunctionalCalendarView inherits Rectangle {
             width: parent.width;
             height: parent.height - LayoutMetrics.desktop-mail-toolbar-height;
             background: root.surface-color;
+            accessible-role: tab-panel;
+            accessible-label: view-tabs.labels[0];
 
             Rectangle {
                 x: 0px;
@@ -974,6 +977,8 @@ export component FunctionalCalendarView inherits Rectangle {
             width: parent.width;
             height: parent.height - LayoutMetrics.desktop-mail-toolbar-height;
             background: root.surface-color;
+            accessible-role: tab-panel;
+            accessible-label: view-tabs.labels[1];
             // Bars that go on into another week run past the grid's sides.
             clip: true;
             for name[index] in root.weekday-names : Text {
@@ -1096,7 +1101,8 @@ export component FunctionalCalendarView inherits Rectangle {
             spacing: 8px;
             cross-axis-alignment: center;
             // As wide as the two buttons it replaced.
-            Tabs {
+            compact-view-tabs := Tabs {
+                accessible-label: @tr("Calendar");
                 horizontal-stretch: 2;
                 labels: [@tr("Month"), @tr("Agenda")];
                 current: root.view-mode == "agenda" ? 1 : 0;
@@ -1131,6 +1137,8 @@ export component FunctionalCalendarView inherits Rectangle {
         // Above the navigation. Pulling the month down from the top of its
         // agenda checks the calendars.
         if root.view-mode != "agenda": PullToRefresh {
+            accessible-role: tab-panel;
+            accessible-label: compact-view-tabs.labels[0];
             y: 116px;
             width: parent.width;
             height: max(0px, parent.height - 116px - root.navigation-cover);
@@ -1230,6 +1238,8 @@ export component FunctionalCalendarView inherits Rectangle {
     // The agenda shows from below the bars. On phones its scroll keeps its
     // place and size while they slide over it, so the rows don't move.
     if root.view-mode == "agenda": Rectangle {
+        accessible-role: tab-panel;
+        accessible-label: view-tabs.labels[2];
         x: root.main-x;
         y: root.compact ? bars-scroll.bars-cover : LayoutMetrics.desktop-mail-toolbar-height + 44px;
         width: root.main-width;

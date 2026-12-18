@@ -3952,6 +3952,8 @@ export component SettingsDialog inherits Rectangle {
                                         // Below the header, or the actions on a phone. They stack
                                         // where their labels don't fit side by side.
                                         account-tabs := Tabs {
+                                            // Named by the card's heading.
+                                            accessible-label: account.name;
                                             x: drop-target.content-x;
                                             y: drop-target.collapsed-height + (root.compact ? 56px : 16px);
                                             width: min(self.preferred-width, parent.width - self.x - 16px);
@@ -3961,8 +3963,12 @@ export component SettingsDialog inherits Rectangle {
                                             current: root.account-tab;
                                             chosen(index) => { root.account-tab = index; }
                                         }
+                                        // The panel of every tab but General.
                                         // Placed as switch rows are; the section lines up the rest.
                                         mail-settings := AccountMailSection {
+                                            visible: root.account-tab > 0;
+                                            accessible-role: tab-panel;
+                                            accessible-label: account-tabs.labels[root.account-tab];
                                             x: drop-target.content-x - 16px;
                                             y: drop-target.tabs-end + (root.compact ? 10px : 12px);
                                             width: parent.width - self.x - 8px;
@@ -3984,6 +3990,8 @@ export component SettingsDialog inherits Rectangle {
                                             width: parent.width;
                                             height: parent.height;
                                             visible: root.account-tab == 0;
+                                            accessible-role: tab-panel;
+                                            accessible-label: account-tabs.labels[0];
                                             // Select rows pad their texts by `select-top` and 8px on
                                             // a phone, 16px on a desktop; switch rows by 16px. Each
                                             // row is placed so its texts start at `content-x` and its
