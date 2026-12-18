@@ -5,6 +5,7 @@
 //! iOS' Reduce Motion, and HarmonyOS' animation reduction.
 
 use crate::{AppWindow, MotionSettings};
+use i_slint_core::{MotionPreference, window::WindowInner};
 use slint::ComponentHandle;
 #[cfg(any(target_os = "windows", mobile))]
 use std::cell::RefCell;
@@ -41,29 +42,15 @@ pub(crate) fn watch(app: &AppWindow, runtime: &tokio::runtime::Handle) {
     let _ = (app, runtime);
 }
 
-thread_local! {
-    /// The motion preference the backend reported, while No animations
-    /// overrides it.
-    static REPORTED_PREFERENCE: std::cell::Cell<Option<i_slint_core::MotionPreference>> =
-        const { std::cell::Cell::new(None) };
-}
-
 /// No animations reaches the scrolling Slint does itself: while less motion is
-/// asked for, a wheel step lands at once instead of easing over 180 ms. With
-/// animations on again, the preference goes back to what the backend reported.
+/// asked for, a wheel step lands at once instead of easing over 180 ms. The
+/// choice holds over the system's preference, which the backend reports again
+/// on Windows and Android whenever the window gains focus, and with animations
+/// on again the system's current preference applies.
 fn follow_animations(app: &AppWindow, enabled: bool) {
-    use i_slint_core::MotionPreference;
-    let context = i_slint_core::window::WindowInner::from_pub(app.window()).context();
-    REPORTED_PREFERENCE.with(|reported| {
-        if !enabled {
-            if reported.get().is_none() {
-                reported.set(Some(context.motion_preference()));
-            }
-            context.set_motion_preference(MotionPreference::Reduced);
-        } else if let Some(preference) = reported.take() {
-            context.set_motion_preference(preference);
-        }
-    });
+    WindowInner::from_pub(app.window())
+        .context()
+        .set_motion_preference_override((!enabled).then_some(MotionPreference::Reduced));
 }
 
 fn publish(app: &AppWindow, reduced: bool) {
@@ -245,5 +232,45 @@ mod linux {
 
     fn publish(weak: &slint::Weak<AppWindow>, reduced: bool) {
         let _ = weak.upgrade_in_event_loop(move |app| super::publish(&app, reduced));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+    use std::rc::Rc;
+
+    struct Headless(Rc<MinimalSoftwareWindow>);
+
+    impl slint::platform::Platform for Headless {
+        fn create_window_adapter(
+            &self,
+        ) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
+            Ok(self.0.clone())
+        }
+    }
+
+    #[test]
+    fn no_animations_holds_over_the_systems_reports() {
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(window))).unwrap();
+        let app = AppWindow::new().unwrap();
+        let context = WindowInner::from_pub(app.window()).context();
+        follow_animations(&app, false);
+        assert_eq!(context.motion_preference(), MotionPreference::Reduced);
+
+        // Windows and Android report the system's preference again whenever
+        // the window gains focus.
+        context.set_motion_preference(MotionPreference::NoPreference);
+        assert_eq!(context.motion_preference(), MotionPreference::Reduced);
+
+        // With animations on again, the system's latest report applies, also
+        // one made while No animations held.
+        context.set_motion_preference(MotionPreference::Reduced);
+        follow_animations(&app, true);
+        assert_eq!(context.motion_preference(), MotionPreference::Reduced);
+        context.set_motion_preference(MotionPreference::NoPreference);
+        assert_eq!(context.motion_preference(), MotionPreference::NoPreference);
     }
 }
