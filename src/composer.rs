@@ -3781,12 +3781,8 @@ impl ComposeSession {
         for path in paths {
             // Plain text holds no pictures, so they're attached.
             let image = (is_image_name(&path) && !self.plain_text.get())
-                .then(|| std::fs::metadata(&path).ok())
+                .then(|| read_image_file(&path, self.remaining_image_budget()))
                 .flatten()
-                .filter(|metadata| {
-                    metadata.is_file() && metadata.len() <= MAX_COMPOSE_ATTACHMENT_BYTES
-                })
-                .and_then(|_| std::fs::read(&path).ok())
                 .and_then(|bytes| crate::rich_compose::InlineImage::from_file_bytes(bytes, ""));
             match image {
                 Some(image) => {
@@ -3795,9 +3791,7 @@ impl ComposeSession {
                     }
                 }
                 None => attachments.push(NewAttachment {
-                    filename: path
-                        .file_name()
-                        .map(|name| name.to_string_lossy().into_owned()),
+                    filename: dropped_attachment_name(&path),
                     path,
                     import: None,
                 }),
@@ -3855,10 +3849,7 @@ impl ComposeSession {
             };
             for document in documents {
                 let name = document.name().unwrap_or_default();
-                let image = std::fs::metadata(document.path())
-                    .ok()
-                    .filter(|metadata| metadata.len() <= MAX_COMPOSE_ATTACHMENT_BYTES)
-                    .and_then(|_| std::fs::read(document.path()).ok())
+                let image = read_image_file(document.path(), session.remaining_image_budget())
                     .map(|bytes| crate::rich_compose::InlineImage::from_file_bytes(bytes, ""));
                 match image {
                     Some(Some(image)) => {
@@ -3882,25 +3873,25 @@ impl ComposeSession {
         });
     }
 
+    /// How many more bytes of pictures and attachments the message can carry.
+    fn remaining_image_budget(&self) -> u64 {
+        let files = self
+            .files
+            .borrow()
+            .iter()
+            .map(|file| file.size)
+            .sum::<u64>();
+        MAX_COMPOSE_ATTACHMENT_BYTES
+            .saturating_sub(files.saturating_add(self.photos.image_bytes(&self.document.borrow())))
+    }
+
     /// Puts an image in the text at the caret, unless it would take the message's images and
     /// attachments past what a message carries. Returns whether it went in.
     fn insert_image(&self, image: crate::rich_compose::InlineImage) -> bool {
         let Some(host) = self.host() else {
             return false;
         };
-        let fits = {
-            let files = self
-                .files
-                .borrow()
-                .iter()
-                .map(|file| file.size)
-                .sum::<u64>();
-            files
-                .saturating_add(self.photos.image_bytes(&self.document.borrow()))
-                .saturating_add(image.data.len() as u64)
-                <= MAX_COMPOSE_ATTACHMENT_BYTES
-        };
-        if !fits {
+        if image.data.len() as u64 > self.remaining_image_budget() {
             host.ui().set_notice(
                 UiMessage::plain("Images and attachments can take up to 25 MB in all."),
                 true,
@@ -5141,6 +5132,32 @@ struct NewAttachment {
     import: Option<documents::ImportedDocument>,
 }
 
+/// Reads the picture at `path` into memory only when it is a regular file whose size, and
+/// the bytes actually read, fit in the message's remaining `max_bytes`.
+fn read_image_file(path: &std::path::Path, max_bytes: u64) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > max_bytes {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    let mut limited = file.take(max_bytes.saturating_add(1));
+    limited.read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= max_bytes).then_some(bytes)
+}
+
+/// The name a dropped file is shown under, without bidi controls or other control characters.
+#[cfg(desktop)]
+fn dropped_attachment_name(path: &std::path::Path) -> Option<String> {
+    let name = path.file_name()?.to_string_lossy();
+    let cleaned: String = flectar_mail_core::mime::without_bidi_controls(&name)
+        .chars()
+        .filter(|character| !character.is_control())
+        .collect();
+    (!cleaned.is_empty()).then_some(cleaned)
+}
+
 /// What adding files did, and whether that's an error: none of them went in.
 fn attachments_notice(added: usize, skipped: usize) -> (UiMessage, bool) {
     if skipped == 0 {
@@ -5608,6 +5625,30 @@ mod tests {
         assert_eq!(review.reviewing.get(), None);
         assert_eq!(open_windows(), 0);
         assert_eq!(main.get_subject(), "Mine");
+    }
+
+    #[test]
+    fn inline_images_are_read_only_within_the_remaining_budget() {
+        let files = tempfile::tempdir().unwrap();
+        let image = files.path().join("image.png");
+        std::fs::write(&image, b"data").unwrap();
+        assert_eq!(read_image_file(&image, 4), Some(b"data".to_vec()));
+        assert_eq!(read_image_file(&image, 3), None);
+        assert_eq!(read_image_file(files.path(), 64), None);
+        assert_eq!(read_image_file(&files.path().join("missing"), 64), None);
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn dropped_attachment_names_have_no_controls() {
+        assert_eq!(
+            dropped_attachment_name(std::path::Path::new("a\u{202E}b\u{0007}.txt")).as_deref(),
+            Some("ab.txt")
+        );
+        assert_eq!(
+            dropped_attachment_name(std::path::Path::new("\u{202E}")).as_deref(),
+            None
+        );
     }
 
     #[cfg(desktop)]
