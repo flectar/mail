@@ -28,6 +28,8 @@ struct Seen {
     /// Every line each client sent, without its tag, in order.
     commands: Vec<String>,
     connections: usize,
+    /// The server closes this many of the first connections at once.
+    turn_away: usize,
 }
 
 /// A local IMAP server with Gmail's Inbox. Lines sent on the returned
@@ -61,7 +63,13 @@ impl Server {
         let kept = seen.clone();
         tokio::spawn(async move {
             while let Ok((tcp, _)) = listener.accept().await {
-                kept.lock().unwrap().connections += 1;
+                {
+                    let mut seen = kept.lock().unwrap();
+                    seen.connections += 1;
+                    if seen.connections <= seen.turn_away {
+                        continue;
+                    }
+                }
                 let (acceptor, seen, pushes) = (acceptor.clone(), kept.clone(), pushes.clone());
                 tokio::spawn(async move {
                     let Ok(tls) = acceptor.accept(tcp).await else {
@@ -248,6 +256,7 @@ impl Signal {
             wake,
             signed_in: signed_in_rx,
             in_front: in_front_rx,
+            catch_up: false,
         };
         let task = tokio::spawn(run_with(
             ctx.clone(),
@@ -474,10 +483,64 @@ async fn a_return_to_the_front_does_not_try_a_refused_sign_in_again() {
     signal.task.abort();
 }
 
-#[cfg(desktop)]
-#[test]
-fn a_desktop_build_counts_as_in_front() {
-    assert!(*crate::foreground::watch().borrow());
+#[tokio::test]
+async fn a_return_during_the_wait_after_a_failure_catches_up() {
+    let server = Server::start(false).await;
+    server.seen.lock().unwrap().turn_away = 1;
+    let timing = Timing {
+        failed_first: Duration::from_secs(3),
+        failed_most: Duration::from_secs(3),
+        ..FAST
+    };
+    let mut signal = Signal::start_with(&server, |_| {}, true, timing).await;
+    let failed = tokio::time::timeout(Duration::from_secs(5), async {
+        while server.connections() == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+    failed.await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // The app leaves and returns while the task waits to connect again.
+    for in_front in [false, true] {
+        signal.in_front.send_replace(in_front);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(server.connections(), 1);
+    server.idling(1).await;
+    assert_eq!(signal.wakes_in(Duration::from_millis(500)).await, 1);
+    signal.task.abort();
+}
+
+#[tokio::test]
+async fn a_return_before_the_first_connection_catches_up() {
+    let server = Server::start(false).await;
+    let mut signal = Signal::start_with(&server, |_| {}, false, FAST).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    // The first pass reaches Gmail while the app is away.
+    signal.in_front.send_replace(false);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    signal.signed_in.send_replace(true);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(server.connections(), 0);
+    signal.in_front.send_replace(true);
+    server.idling(1).await;
+    assert_eq!(signal.wakes_in(Duration::from_millis(500)).await, 1);
+    signal.task.abort();
+}
+
+#[tokio::test]
+async fn an_absence_that_ends_before_the_task_sees_it_catches_up() {
+    let server = Server::start(false).await;
+    let mut signal = Signal::start(&server, |_| {}).await;
+    server.idling(1).await;
+    // Both changes come before the task runs again, as when the app returns
+    // while the task still signs out.
+    signal.in_front.send_replace(false);
+    signal.in_front.send_replace(true);
+    server.idling(2).await;
+    assert_eq!(signal.wakes_in(Duration::from_millis(500)).await, 1);
+    assert_eq!(server.connections(), 1);
+    signal.task.abort();
 }
 
 #[tokio::test]

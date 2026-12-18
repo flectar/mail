@@ -119,6 +119,10 @@ struct Actor {
     signed_in: watch::Receiver<bool>,
     /// Whether the app is in front of the user ([`crate::foreground`]).
     in_front: watch::Receiver<bool>,
+    /// Mail can have come in while no connection waited for it: the
+    /// connection broke, or the app left the front. The next wait in IDLE
+    /// starts with a pass.
+    catch_up: bool,
 }
 
 impl Actor {
@@ -138,9 +142,16 @@ fn wanted(settings: &mut watch::Receiver<AccountSettings>, actor: &mut Actor) ->
 }
 
 /// Whether the signal may wait in IDLE now: the account wants it, and the
-/// app is in front. Marks all it reads as seen.
+/// app is in front. Marks all it reads as seen. A change of the front that
+/// nothing saw yet tells of an absence, also when the app is back already.
 fn on(settings: &mut watch::Receiver<AccountSettings>, actor: &mut Actor) -> bool {
-    let in_front = *actor.in_front.borrow_and_update();
+    let (in_front, moved) = {
+        let seen = actor.in_front.borrow_and_update();
+        (*seen, seen.has_changed())
+    };
+    if moved || !in_front {
+        actor.catch_up = true;
+    }
     wanted(settings, actor) && in_front
 }
 
@@ -150,7 +161,10 @@ async fn changed(settings: &mut watch::Receiver<AccountSettings>, actor: &mut Ac
     tokio::select! {
         changed = settings.changed() => changed.is_ok(),
         changed = actor.signed_in.changed() => changed.is_ok(),
-        changed = actor.in_front.changed() => changed.is_ok(),
+        changed = actor.in_front.changed() => {
+            actor.catch_up = true;
+            changed.is_ok()
+        }
     }
 }
 
@@ -171,6 +185,7 @@ pub(super) async fn run(
         wake,
         signed_in,
         in_front: crate::foreground::watch(),
+        catch_up: false,
     };
     run_with(ctx, config, settings, actor, GMAIL, TIMING).await
 }
@@ -186,12 +201,7 @@ async fn run_with(
     let account_id = config.id;
     let mut failures = 0u32;
     let mut refusals = 0u32;
-    // Mail can come in while no connection waits for it.
-    let mut catch_up = false;
     loop {
-        if !*actor.in_front.borrow() {
-            catch_up = true;
-        }
         if !wait_until_on(&mut settings, &mut actor).await {
             return;
         }
@@ -199,9 +209,6 @@ async fn run_with(
         let end = match open(&ctx, &config, server).await {
             Ok(session) => {
                 tracing::debug!(account_id, "Gmail IDLE: waiting for new mail");
-                if std::mem::take(&mut catch_up) {
-                    actor.tell(account_id);
-                }
                 listen(session, &mut settings, &mut actor, timing, account_id).await
             }
             Err(error) => End::Failed(error),
@@ -215,7 +222,7 @@ async fn run_with(
             }
             End::Dropped(error) => {
                 tracing::debug!(account_id, %error, "Gmail IDLE: the connection dropped");
-                catch_up = true;
+                actor.catch_up = true;
                 if started.elapsed() >= timing.steady {
                     failures = 0;
                     refusals = 0;
@@ -355,6 +362,10 @@ async fn listen(
             }
             imap::logout(session).await;
             return End::Off;
+        }
+        if std::mem::take(&mut actor.catch_up) {
+            tracing::debug!(account_id, "Gmail IDLE: checking for mail missed meanwhile");
+            let _ = actor.wake.try_send(());
         }
         let due = pending.unwrap_or_else(|| Instant::now() + timing.renew);
         let (interrupt_tx, mut interrupts) = mpsc::channel(1);

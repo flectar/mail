@@ -21,3 +21,28 @@ pub fn set_in_front(in_front: bool) {
 pub(crate) fn watch() -> watch::Receiver<bool> {
     IN_FRONT.subscribe()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One test for all of it: the state is one for the process.
+    #[test]
+    fn the_host_moves_the_app_to_and_from_the_front() {
+        let mut front = watch();
+        assert_eq!(*front.borrow_and_update(), cfg!(not(background_checks)));
+        set_in_front(true);
+        front.mark_unchanged();
+
+        set_in_front(false);
+        assert!(front.has_changed().unwrap());
+        assert!(!*front.borrow_and_update());
+        // The same state again wakes nothing.
+        set_in_front(false);
+        assert!(!front.has_changed().unwrap());
+
+        set_in_front(true);
+        assert!(front.has_changed().unwrap());
+        assert!(*front.borrow_and_update());
+    }
+}
