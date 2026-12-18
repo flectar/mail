@@ -1,0 +1,35 @@
+name: macOS signing
+
+on:
+  # Checks the Developer ID signing scripts with a throwaway identity when a
+  # pull request changes them. It builds no Rust, so it takes a few minutes
+  # of one macOS machine. native-platforms.yml runs the same check on the
+  # real app whenever it packages macOS.
+  pull_request:
+    paths:
+      - ".github/workflows/macos-signing.yml"
+      - "platform/macos/developer-id-g2-ca.pem"
+      - "platform/macos/flectar-mail.entitlements"
+      - "scripts/macos-disk-image.sh"
+      - "scripts/macos-signing-keychain.sh"
+      - "scripts/sign-macos-app.sh"
+      - "scripts/sign-macos-release.sh"
+      - "scripts/test-macos-signing.sh"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-signing-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  throwaway-identity:
+    name: Sign a test app with a throwaway identity
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Import, sign nested code first, verify and remove the keychain
+        run: bash scripts/test-macos-signing.sh
