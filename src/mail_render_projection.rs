@@ -269,7 +269,7 @@ pub(super) fn apply_email(
     reader.set_body_pending(email.body_pending);
     reader.set_authored_text(email.text.clone().unwrap_or_default().into());
     let same_message = reader.get_message_id() == email.id;
-    let mut scroll = if same_message {
+    let scroll = if same_message {
         ui.get_email_scroll_y()
     } else {
         0.0
@@ -289,6 +289,70 @@ pub(super) fn apply_email(
     crate::attachment_controller::project(host, &email, same_message);
     ui.set_email_scroll_y(scroll);
 
+    // A newly selected message shows its header and the list's new selection
+    // in the next frame, and its body right after (#1066). The selection is
+    // what answers the key press, so it doesn't wait for the body. A newer
+    // selection drops the pending body, so messages passed on the way aren't
+    // laid out or painted.
+    if !same_message
+        && host.key() == crate::reader_host::ReaderKey::Main
+        && crate::next_frame::is_reported()
+    {
+        email_renderer.borrow_mut().clear();
+        ui.set_email_tiles(ModelRc::default());
+        ui.set_email_links(ModelRc::default());
+        reader.set_items(ModelRc::default());
+        reader.set_images(ModelRc::default());
+        let generation = next_main_body_generation();
+        let weak_host = host.host();
+        let renderer = Rc::clone(email_renderer);
+        crate::next_frame::after_next_frame(move || {
+            if MAIN_BODY_GENERATION.get() != generation {
+                return;
+            }
+            let Some(host) = weak_host.upgrade() else {
+                return;
+            };
+            if host.email().get_message_id() != email.id {
+                return;
+            }
+            if let Err(error) =
+                apply_email_body(&host, email, &renderer, use_wgpu, allow_remote_images, false, 0.0)
+            {
+                eprintln!("message body: {error}");
+            }
+        });
+        return Ok(());
+    }
+    apply_email_body(host, email, email_renderer, use_wgpu, allow_remote_images, same_message, scroll)
+}
+
+thread_local! {
+    /// Counts the main reader's body renders, so a body deferred to after
+    /// the next frame is dropped once another one was shown or asked for.
+    static MAIN_BODY_GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn next_main_body_generation() -> u64 {
+    let generation = MAIN_BODY_GENERATION.get().wrapping_add(1);
+    MAIN_BODY_GENERATION.set(generation);
+    generation
+}
+
+fn apply_email_body(
+    host: &ReaderRef,
+    email: MailMessage,
+    email_renderer: &Rc<RefCell<GpuEmailRenderer>>,
+    use_wgpu: bool,
+    allow_remote_images: bool,
+    same_message: bool,
+    mut scroll: f32,
+) -> Result<(), String> {
+    if host.key() == crate::reader_host::ReaderKey::Main {
+        next_main_body_generation();
+    }
+    let ui = host.ui();
+    let reader = host.email();
     let fallback_html = preview_document(&email.preview);
     // A message the user translated shows its translation (#240), and plain
     // text shows laid out for reading (#544).
