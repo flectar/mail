@@ -470,6 +470,11 @@ impl AccountHandle {
             ..Self::for_test(account_id, tx)
         }
     }
+
+    /// Whether `other` is a handle of this same worker.
+    pub(crate) fn same_worker(&self, other: &AccountHandle) -> bool {
+        self.tx.same_channel(&other.tx)
+    }
 }
 
 #[cfg(test)]
