@@ -19,6 +19,8 @@ use super::{
     Script, scan,
 };
 
+mod android_locale;
+
 // TODO: Use actual generic families here, where available, when fonts.xml is properly parsed.
 //       system-ui should map to `variant="compact"` in some scripts during fallback resolution.
 const DEFAULT_GENERIC_FAMILIES: &[(GenericFamily, &[&str])] = &[
@@ -195,13 +197,7 @@ impl SystemFonts {
         let key: FallbackKey = key.into();
         let script = key.script();
 
-        key.locale()
-            .and_then(|locale| {
-                self.locale_fallback
-                    .iter()
-                    .find(|(other, _)| locale == *other)
-                    .map(|(_, fid)| *fid)
-            })
+        android_locale::fallback(key, &self.locale_fallback)
             .or_else(|| {
                 self.script_fallback
                     .iter()

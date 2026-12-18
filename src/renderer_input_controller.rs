@@ -167,6 +167,9 @@ pub(super) fn register_renderer_input_callbacks(
     host.email()
         .on_link_text_at(move |x, y| r.borrow().link_text_at(x, y).into());
     let r = renderer.clone();
+    host.email()
+        .on_text_at(move |x, y| r.borrow().text_at(x, y));
+    let r = renderer.clone();
     host.email().on_link_at(move |x, y| {
         r.borrow()
             .link_at(x, y)

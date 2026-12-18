@@ -40,6 +40,8 @@ mod frame_throttle;
 mod ios;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "macos")]
+mod macos_ime;
 mod touch_finger_id;
 #[cfg(target_os = "windows")]
 mod windows_settings;
@@ -451,6 +453,8 @@ fn dispatch_mouse_move(window: &Weak<WinitWindowAdapter>, position: LogicalPoint
 
 pub(crate) struct SharedBackendData {
     context: OnceCell<i_slint_core::SlintContextWeak>,
+    #[cfg(all(muda, target_os = "macos"))]
+    default_menu_bar: muda::DefaultMenuBar,
     /// Allow fallback if the desired renderer is not found
     allow_fallback: bool,
     renderer_name: Option<String>,
@@ -569,6 +573,8 @@ impl SharedBackendData {
         );
         Ok(Self {
             context: Default::default(),
+            #[cfg(all(muda, target_os = "macos"))]
+            default_menu_bar: Default::default(),
             allow_fallback,
             renderer_name,
             requested_graphics_api,

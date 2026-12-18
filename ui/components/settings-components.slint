@@ -4,13 +4,14 @@ import { MailboxWords } from "../mailbox-words.slint";
 import { MailboxRole, SidebarViewChoice, SidebarVisibility } from "../models.slint";
 import { SidebarViewsUi } from "../sidebar-views.slint";
 import { Select } from "select.slint";
-import { LineEdit } from "controls.slint";
+import { IconButton, LineEdit } from "controls.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { TypeScale } from "../typography.slint";
 import { SidebarRowSurface, SidebarStyle } from "sidebar-row.slint";
 import { KbdShortcut, KeyboardKeys } from "kbd.slint";
 import { CardSurface, Icons } from "../look.slint";
 import { SettingsSwitch } from "../look-parts.slint";
+import { Shortcut, Shortcuts } from "../shortcuts.slint";
 
 // A Settings page in the Settings sidebar: a sidebar row with SidebarItem's
 // measures, colors and states, without a mail folder's menu and drop target.
@@ -538,7 +539,8 @@ export component SettingsLinkRow inherits Rectangle {
     }
 }
 
-// A card of shortcut rows under a small heading.
+// A card of shortcut rows under a small heading. The rows draw their own
+// room on each side, for the color they take under the pointer.
 export component ShortcutSection inherits Rectangle {
     in property <string> title;
     in property <color> surface;
@@ -551,45 +553,240 @@ export component ShortcutSection inherits Rectangle {
     border-color: root.card-border-color;
     VerticalBox {
         padding-top: 12px;
-        padding-right: 18px;
+        padding-right: 10px;
         padding-bottom: 12px;
-        padding-left: 18px;
+        padding-left: 10px;
         spacing: 0px;
-        Text {
-            height: max(20px, self.preferred-height);
-            text: root.title;
-            color: root.heading;
-            font-size: TypeScale.caption;
-            font-weight: SettingsMetrics.heading-weight;
-            vertical-alignment: center;
+        HorizontalLayout {
+            padding-left: 8px;
+            Text {
+                height: max(20px, self.preferred-height);
+                text: root.title;
+                color: root.heading;
+                font-size: TypeScale.caption;
+                font-weight: SettingsMetrics.heading-weight;
+                vertical-alignment: center;
+            }
         }
         @children
     }
 }
 
-// One shortcut with its keys; a second binding is shown as an alternative.
+// Keys as caps, with a word between them. Keys that type a character show
+// faint while the Single-key switch is off, as they do nothing then.
+component ShortcutKeys inherits HorizontalLayout {
+    in property <[Shortcut]> shortcuts;
+    in property <string> separator: @tr("or");
+    in property <color> separator-color;
+
+    spacing: 6px;
+    alignment: end;
+    cross-axis-alignment: center;
+    for shortcut[index] in root.shortcuts : HorizontalLayout {
+        spacing: 6px;
+        cross-axis-alignment: center;
+        if index > 0 : Text {
+            text: root.separator;
+            color: root.separator-color;
+            font-size: TypeScale.caption;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        KbdShortcut {
+            keys: shortcut.keys;
+            dimmed: !Shortcuts.on(shortcut);
+        }
+    }
+}
+
+// Keys one to a line, for a row too narrow to show them side by side.
+component ShortcutKeyLines inherits VerticalLayout {
+    in property <[Shortcut]> shortcuts;
+
+    spacing: 4px;
+    alignment: center;
+    for shortcut in root.shortcuts : HorizontalLayout {
+        alignment: end;
+        KbdShortcut {
+            keys: shortcut.keys;
+            dimmed: !Shortcuts.on(shortcut);
+        }
+    }
+}
+
+// An action with its keys. Choosing the row opens the editor that changes
+// them; a row whose keys differ from the defaults offers to put them back.
 export component ShortcutRow inherits Rectangle {
+    in property <string> action;
+    // Phones get rows and buttons as tall as a fingertip.
+    in property <bool> compact;
+    in property <color> title-color;
+    in property <color> separator-color;
+    in property <color> accent;
+    in property <color> hover-background;
+    // Set as the editor this row opened closes, so the keyboard comes back
+    // here; `quiet-focus` when it closed by pointer, with no focus ring.
+    in property <bool> refocus;
+    in property <bool> quiet-focus;
+    // `pointer` when a pointer chose the row rather than the keyboard.
+    callback clicked(pointer: bool);
+
+    changed refocus => {
+        if root.refocus {
+            keyboard.focus();
+            if root.quiet-focus { keyboard.pointer-activated(); }
+        }
+    }
+
+    private property <[Shortcut]> shortcuts: Shortcuts.keys-of(root.action);
+    private property <string> title: Shortcuts.title(root.action);
+    private property <bool> changed: Shortcuts.changed(root.action, Shortcuts.revision);
+    // Kept on every row for the reset button, so the keys line up.
+    private property <length> reset-width: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
+    // The width the title and the keys share, past the padding and the gaps.
+    private property <length> room: root.width - 12px - root.reset-width - 24px;
+    // Keys side by side that would leave the title too little of the row
+    // go one to a line, as four of them can be wider than a phone.
+    private property <bool> stacked: root.shortcuts.length > 1
+        && inline-keys.preferred-width > root.room - min(title.preferred-width, root.room * 0.4);
+
+    // The keys that work now as one line, for screen readers. An action
+    // has `Shortcuts.most-keys` (four) keys at most.
+    pure function spoken-keys() -> string {
+        let separator = " " + @tr("or") + " ";
+        let first = root.shortcuts.length > 0 && Shortcuts.on(root.shortcuts[0]) ? KeyboardKeys.text(root.shortcuts[0].keys) : "";
+        let second = root.shortcuts.length > 1 && Shortcuts.on(root.shortcuts[1]) ? KeyboardKeys.text(root.shortcuts[1].keys) : "";
+        let third = root.shortcuts.length > 2 && Shortcuts.on(root.shortcuts[2]) ? KeyboardKeys.text(root.shortcuts[2].keys) : "";
+        let fourth = root.shortcuts.length > 3 && Shortcuts.on(root.shortcuts[3]) ? KeyboardKeys.text(root.shortcuts[3].keys) : "";
+        let two = first != "" && second != "" ? first + separator + second : first + second;
+        let three = two != "" && third != "" ? two + separator + third : two + third;
+        return three != "" && fourth != "" ? three + separator + fourth : three + fourth;
+    }
+
+    height: max(root.compact ? LayoutMetrics.touch-target : 40px, layout.preferred-height);
+    border-radius: LayoutMetrics.small-radius;
+    background: row-hit.has-hover ? root.hover-background : transparent;
+    border-width: keyboard.focus-visible ? 2px : 0px;
+    border-color: root.accent;
+    forward-focus: keyboard;
+    accessible-role: button;
+    accessible-label: root.spoken-keys() == "" ? @tr("{0}, no shortcut", root.title)
+        : @tr("{}, {}", root.title, root.spoken-keys());
+    accessible-description: @tr("Change shortcut");
+    accessible-action-default => { root.clicked(false); }
+
+    keyboard := FocusVisibleScope {
+        accessible-role: none;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space { root.clicked(false); return accept; }
+            reject
+        }
+    }
+    row-hit := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { keyboard.focus(); keyboard.pointer-activated(); root.clicked(true); }
+    }
+    layout := HorizontalLayout {
+        padding-top: 6px;
+        padding-bottom: 6px;
+        padding-left: 8px;
+        padding-right: 4px;
+        spacing: 12px;
+        title := Text {
+            horizontal-stretch: 1;
+            text: root.title;
+            color: root.title-color;
+            font-size: TypeScale.body;
+            vertical-alignment: center;
+            wrap: word-wrap;
+            accessible-role: none;
+        }
+        // The keys side by side or one to a line. The side-by-side ones are
+        // always built, as their width decides which.
+        Rectangle {
+            width: root.shortcuts.length == 0 ? no-keys.preferred-width
+                : root.stacked ? key-lines.preferred-width : inline-keys.preferred-width;
+            min-height: root.shortcuts.length == 0 ? no-keys.preferred-height
+                : root.stacked ? key-lines.preferred-height : inline-keys.preferred-height;
+            preferred-height: self.min-height;
+            no-keys := Text {
+                width: parent.width;
+                height: parent.height;
+                visible: root.shortcuts.length == 0;
+                text: @tr("No shortcut");
+                color: root.separator-color;
+                font-size: TypeScale.caption;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+            inline-keys := ShortcutKeys {
+                width: parent.width;
+                height: parent.height;
+                visible: !root.stacked;
+                shortcuts: root.shortcuts;
+                separator-color: root.separator-color;
+            }
+            key-lines := ShortcutKeyLines {
+                width: parent.width;
+                height: parent.height;
+                shortcuts: root.stacked ? root.shortcuts : [];
+            }
+        }
+        Rectangle {
+            width: root.reset-width;
+            if root.changed : IconButton {
+                y: (parent.height - self.height) / 2;
+                width: parent.width;
+                height: parent.width;
+                icon: Icons.undo;
+                icon-size: LayoutMetrics.small-icon-size;
+                icon-color: AppTheme.secondary;
+                ghost: true;
+                hover-background: AppTheme.fill-hover;
+                tooltip-text: @tr("Reset to default");
+                accessible-label: @tr("Reset {} to default", root.title);
+                // The button goes once the keys are back, so the row
+                // keeps the keyboard.
+                clicked => {
+                    let pointer = !self.focus-visible;
+                    keyboard.focus();
+                    if pointer { keyboard.pointer-activated(); }
+                    Shortcuts.reset(root.action);
+                }
+            }
+        }
+    }
+}
+
+// Keys that can't change, such as those for a tab by its place.
+export component FixedShortcutRow inherits Rectangle {
     in property <string> title;
+    in property <bool> compact;
     in property <[keys]> keys;
     in property <string> separator: @tr("or");
     in property <color> title-color;
     in property <color> separator-color;
 
-    height: max(40px, keys-row.preferred-height + 12px);
+    // As tall as a title that wraps, like the rows whose keys can change.
+    height: max(root.compact ? LayoutMetrics.touch-target : 40px, layout.preferred-height);
     accessible-role: text;
     accessible-label: @tr("{}, {}", root.title, root.keys.length > 1
         ? KeyboardKeys.text(root.keys[0]) + " " + root.separator + " " + KeyboardKeys.text(root.keys[1])
         : KeyboardKeys.text(root.keys[0]));
 
-    HorizontalLayout {
-        spacing: 16px;
+    layout := HorizontalLayout {
+        padding-top: 6px;
+        padding-bottom: 6px;
+        padding-left: 8px;
+        padding-right: 4px + (root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height) + 12px;
+        spacing: 12px;
         Text {
             horizontal-stretch: 1;
             text: root.title;
             color: root.title-color;
             font-size: TypeScale.body;
             vertical-alignment: center;
-            overflow: elide;
+            wrap: word-wrap;
             accessible-role: none;
         }
         keys-row := HorizontalLayout {

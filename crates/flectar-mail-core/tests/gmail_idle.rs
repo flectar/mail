@@ -28,12 +28,16 @@ fn requests(gmail: &Mutex<Gmail>) -> Vec<String> {
     gmail.lock().unwrap().requests.clone()
 }
 
+fn is_history_read(request: &str) -> bool {
+    request.starts_with("GET /gmail/v1/users/me/history?")
+}
+
 /// How many times the account read Gmail's history.
 fn history_reads(gmail: &Mutex<Gmail>) -> usize {
     let requests = requests(gmail);
     requests
         .iter()
-        .filter(|request| *request == "GET history")
+        .filter(|request| is_history_read(request))
         .count()
 }
 
@@ -96,7 +100,10 @@ fn an_idle_push_brings_new_gmail_mail_without_a_check() {
         // The pass the timer starts: it does not read the sender addresses
         // and automatic replies again, as "Sync now" does.
         let since = requests(&gmail).split_off(before);
-        assert!(since.contains(&"GET history".to_owned()), "{since:?}");
+        assert!(
+            since.iter().any(|request| is_history_read(request)),
+            "{since:?}"
+        );
         assert!(
             !since.iter().any(|request| request.contains("settings")),
             "{since:?}"

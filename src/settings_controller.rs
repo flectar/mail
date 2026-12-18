@@ -188,6 +188,7 @@ pub(super) fn register_settings_preference_callbacks(
                 )),
             }
         });
+    crate::shortcuts::install(app, state, runtime);
 
     let app_weak = app.as_weak();
     let state_for_badge = Rc::clone(state);
@@ -736,7 +737,9 @@ pub(super) fn register_settings_preference_callbacks(
                 core.load_settings().await
             });
             match saved {
-                Ok(settings) => crate::startup::apply_look(&app, &settings, settings.look),
+                Ok(settings) => {
+                    crate::startup::apply_look(&app, &settings, SettingsChange::LookChanged)
+                }
                 Err(error) => crate::undo::tell(
                     &app,
                     UiMessage::detail("Could not save the look: {}", error),

@@ -14,6 +14,7 @@ mod cleanup;
 pub mod config;
 pub mod db;
 pub mod device_sync;
+mod draft_files;
 pub mod embed;
 pub mod error;
 mod event_categories;
@@ -198,6 +199,21 @@ const STALE_DRAFT_ATTACHMENTS_SQL: &str = "
         WHERE m.id = draft_attachments.draft_id AND m.is_draft = 0
     )
     RETURNING file_path";
+/// The accounts that own rows of the calendar store. Launch waits for it, and
+/// each part is read from an index that holds the account.
+const CALENDAR_ROW_ACCOUNTS_SQL: &str = "
+    SELECT account_id FROM calendar_events WHERE account_id != 0
+    UNION SELECT account_id FROM calendars WHERE account_id != 0
+    UNION SELECT account_id FROM calendar_connections WHERE account_id != 0
+    UNION SELECT account_id FROM pending_actions WHERE account_id != 0
+    UNION SELECT account_id FROM message_calendars WHERE account_id != 0";
+/// The messages that rows of the calendar store name, some of them twice.
+/// Launch waits for it. SQLite merges a union from parts in the order of
+/// their values, and the kept calendars come in the order of their messages
+/// only from the rows that hold their text, so it would read them all.
+const CALENDAR_ROW_MESSAGES_SQL: &str = "
+    SELECT message_id FROM calendar_events WHERE message_id IS NOT NULL
+    UNION ALL SELECT message_id FROM message_calendars";
 const MAX_CACHED_HEADER_BYTES: usize = 256 * 1024;
 const SEND_START_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 const SEND_STATUS_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
@@ -4098,14 +4114,11 @@ impl Core {
         let referenced_message_ids = self
             .calendar_db
             .read(|conn| {
-                let mut statement = conn.prepare(
-                    "SELECT message_id FROM calendar_events WHERE message_id IS NOT NULL
-                     UNION SELECT message_id FROM message_calendars
-                     ORDER BY message_id",
-                )?;
-                Ok(statement
+                let mut statement = conn.prepare(CALENDAR_ROW_MESSAGES_SQL)?;
+                let named = statement
                     .query_map([], |row| row.get::<_, i64>(0))?
-                    .collect::<rusqlite::Result<Vec<_>>>()?)
+                    .collect::<rusqlite::Result<std::collections::BTreeSet<_>>>()?;
+                Ok(named.into_iter().collect::<Vec<_>>())
             })
             .await?;
         if referenced_message_ids.is_empty() {
@@ -4280,13 +4293,7 @@ impl Core {
         let calendar_accounts = self
             .calendar_db
             .read(|conn| {
-                let mut statement = conn.prepare(
-                    "SELECT account_id FROM calendar_events WHERE account_id != 0
-                     UNION SELECT account_id FROM calendars WHERE account_id != 0
-                     UNION SELECT account_id FROM calendar_connections WHERE account_id != 0
-                     UNION SELECT account_id FROM pending_actions WHERE account_id != 0
-                     UNION SELECT account_id FROM message_calendars WHERE account_id != 0",
-                )?;
+                let mut statement = conn.prepare(CALENDAR_ROW_ACCOUNTS_SQL)?;
                 Ok(statement
                     .query_map([], |row| row.get::<_, i64>(0))?
                     .collect::<rusqlite::Result<Vec<_>>>()?)
@@ -5238,6 +5245,7 @@ impl Core {
             };
             mark_shown_attachments(m, &shown);
         }
+        self.show_draft_files(&mut detail.messages).await?;
         // A winmail.dat lists the files inside it, and an Outlook message
         // file the message it holds, the newest mail's first.
         self.unpack_on_open(
@@ -5470,6 +5478,8 @@ impl Core {
             }
         }
         mark_shown_attachments(&mut detail, &shown);
+        self.show_draft_files(std::slice::from_mut(&mut detail))
+            .await?;
         // A winmail.dat lists the files inside it, and an Outlook message
         // file the message it holds.
         self.unpack_on_open(detail.attachments.iter());
@@ -8452,6 +8462,13 @@ impl Core {
         if let Some(account_id) = sync_remote_account {
             self.nudge(Some(account_id), || SyncCmd::RunActions).await;
         }
+        // The composer still uses the files that it opened for the earlier
+        // draft, thus the new draft owns them now, and they stay.
+        if let Some(earlier) = args.draft_id.filter(|&earlier| earlier != draft_id)
+            && let Err(error) = pass_on_draft_files(&self.paths, earlier, draft_id).await
+        {
+            tracing::warn!(%error, draft_id, earlier, "could not pass on the files of a draft");
+        }
         if let Some(previous) = replaced {
             // The new copy is saved, so a failure here leaves a duplicate in
             // the previous account rather than losing the message.
@@ -8606,7 +8623,7 @@ impl Core {
         }
         self.forget_reply_reminder(draft_id).await;
         let group = self.group_view().await;
-        let (thread_id, nudge_account, staged_paths, stopped, shared) = self
+        let (thread_id, nudge_account, staged_paths, original, stopped, shared) = self
             .db
             .write(move |conn| {
                 let row = conn
@@ -8683,6 +8700,8 @@ impl Core {
                     }
                 }
 
+                let mut original =
+                    repo::messages::get_row(conn, draft_id)?.and_then(|row| row.raw_path);
                 let mut nudge_account = None;
                 let mut staged_paths = Vec::new();
                 match row.8 {
@@ -8751,6 +8770,8 @@ impl Core {
                             "targetFolderId": trash.id,
                         });
                         repo::messages::set_uid_and_folder(conn, draft_id, trash.id, None)?;
+                        // The draft stays, in Trash, and so does its original.
+                        original = None;
                         repo::actions::enqueue(
                             conn,
                             row.0,
@@ -8774,11 +8795,24 @@ impl Core {
                 if let Some(tid) = row.1 {
                     repo::threads::recompute(conn, tid)?;
                 }
-                Ok((row.1, nudge_account, staged_paths, stopped, shared))
+                Ok((
+                    row.1,
+                    nudge_account,
+                    staged_paths,
+                    original,
+                    stopped,
+                    shared,
+                ))
             })
             .await?;
         for path in staged_paths {
             remove_staged_attachment(&self.paths.draft_attachments_dir(), &path).await;
+        }
+        if let Some(original) = original
+            && let Err(error) = tokio::fs::remove_file(&original).await
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(%error, draft_id, "could not remove the original of a draft");
         }
         if let Some(thread_id) = thread_id {
             self.bus.emit(CoreEvent::MailUpdated {
@@ -9122,8 +9156,13 @@ impl Core {
     /// their raw MIME; selectively-cached messages download only the requested
     /// IMAP section through the priority reader. A file inside a winmail.dat
     /// comes out of the winmail.dat's copy, and a winmail.dat lists the files
-    /// inside it in its place once it's here (#257).
+    /// inside it in its place once it's here (#257). A file of a draft gives
+    /// the file that the composer attached.
     pub async fn get_attachment(&self, attachment_id: i64) -> Result<String> {
+        // A file of a draft is already here, as the composer attached it.
+        if let Some(row_id) = draft_files::staged_row_id(attachment_id) {
+            return self.staged_file_path(row_id).await;
+        }
         let fetch_lock = self.attachment_lock(attachment_id).await;
         let _fetch_guard = fetch_lock.lock().await;
 
@@ -9269,6 +9308,7 @@ impl Core {
         };
         self.store_attachment_file(
             attachment_id,
+            message_id,
             row.account_id,
             filename.or(parsed_name),
             mime_type.as_deref(),
@@ -9320,6 +9360,7 @@ impl Core {
                 .ok_or_else(|| CoreError::NotFound("attachment part".into()))?;
         self.store_attachment_file(
             attachment_id,
+            message_id,
             account_id,
             filename,
             mime_type.as_deref(),
@@ -9328,11 +9369,13 @@ impl Core {
         .await
     }
 
-    /// Writes `bytes`, attachment `attachment_id` of account `account_id`,
-    /// named `name`, to its stable place in the cache, and records it there.
+    /// Writes `bytes`, attachment `attachment_id` of message `message_id` in
+    /// account `account_id`, named `name`, to its stable place in the cache,
+    /// and records it there.
     async fn store_attachment_file(
         &self,
         attachment_id: i64,
+        message_id: i64,
         account_id: i64,
         name: Option<String>,
         mime_type: Option<&str>,
@@ -9353,10 +9396,9 @@ impl Core {
             safe_name.push('.');
             safe_name.push_str(ext);
         }
-        let dir = self
-            .paths
-            .attachments_dir(account_id)
-            .join(attachment_id.to_string());
+        let dir =
+            attachment_cache_dir(&self.db, &self.paths, account_id, message_id, attachment_id)
+                .await?;
         tokio::fs::create_dir_all(&dir).await?;
         let path = dir.join(&safe_name);
         // Defense in depth: `safe_filename` guarantees a single path component,
@@ -10099,22 +10141,12 @@ impl Core {
                         schedulings.insert(calendar.connection_id, scheduling);
                     }
                 }
-                let expanded_graph_series = conn
-                    .prepare(
-                        "SELECT DISTINCT master.id FROM calendar_events master
-                     JOIN calendar_events occurrence ON occurrence.calendar_id = master.calendar_id
-                       AND occurrence.series_master_id = master.caldav_href
-                      WHERE master.rrule IS NOT NULL AND occurrence.deleted = 0
-                        AND NOT (master.is_local = 1 AND (master.dirty = 1 OR master.deleted = 1))",
-                    )?
-                    .query_map([], |row| row.get::<_, i64>(0))?
-                    .collect::<rusqlite::Result<HashSet<_>>>()?;
                 Ok((
                     repo::calendar::list_range(conn, start_ms, end_ms)?,
                     repo::calendar::recurring_masters(conn, end_ms)?,
                     calendars,
                     schedulings,
-                    expanded_graph_series,
+                    repo::calendar::series_with_listed_occurrences(conn)?,
                 ))
             })
             .await?;
@@ -15490,6 +15522,63 @@ async fn remove_unreferenced_originals(
     Ok(removed)
 }
 
+/// The directory in the cache for attachment `attachment_id` of message
+/// `message_id`: in [`Paths::draft_cache_dir`] while the message is a draft.
+pub(crate) async fn attachment_cache_dir(
+    db: &Db,
+    paths: &Paths,
+    account_id: i64,
+    message_id: i64,
+    attachment_id: i64,
+) -> Result<std::path::PathBuf> {
+    let is_draft = db
+        .read(move |conn| {
+            Ok(conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM messages WHERE id = ?1 AND is_draft = 1)",
+                rusqlite::params![message_id],
+                |row| row.get::<_, bool>(0),
+            )?)
+        })
+        .await?;
+    let root = if is_draft {
+        paths.draft_cache_dir(account_id, message_id)
+    } else {
+        paths.attachments_dir(account_id)
+    };
+    Ok(root.join(attachment_id.to_string()))
+}
+
+/// The file in a [`Paths::draft_cache_dir`] that names the draft that owns
+/// the directory, after a save made a new draft of the one it is for.
+const DRAFT_FILES_OWNER: &str = "owner";
+
+/// The directories in the caches of all accounts that draft `draft_id` owns:
+/// its own, and those of the drafts that saves replaced with it.
+pub(crate) async fn draft_file_dirs(paths: &Paths, draft_id: i64) -> Vec<std::path::PathBuf> {
+    let root = paths.attachments_root();
+    let id = draft_id.to_string();
+    let entries = |dir| std::fs::read_dir(dir).into_iter().flatten().flatten();
+    let owned = tokio::task::spawn_blocking(move || {
+        entries(root)
+            .flat_map(|account| entries(account.path().join("drafts")))
+            .map(|draft| draft.path())
+            .filter(|dir| {
+                let owner = std::fs::read_to_string(dir.join(DRAFT_FILES_OWNER));
+                dir.ends_with(&id) || owner.is_ok_and(|owner| owner == id)
+            })
+            .collect()
+    });
+    owned.await.unwrap_or_default()
+}
+
+/// Make draft `draft_id` the owner of the files that draft `earlier` owns.
+async fn pass_on_draft_files(paths: &Paths, earlier: i64, draft_id: i64) -> std::io::Result<()> {
+    for dir in draft_file_dirs(paths, earlier).await {
+        tokio::fs::write(dir.join(DRAFT_FILES_OWNER), draft_id.to_string()).await?;
+    }
+    Ok(())
+}
+
 pub(crate) async fn remove_staged_attachment(root: &std::path::Path, path: &str) {
     let (Ok(root), Ok(path)) = (
         tokio::fs::canonicalize(root).await,
@@ -18882,6 +18971,21 @@ mod draft_staging_tests {
             .await
             .unwrap();
         let first_staged = staged_path(&core, first).await;
+        // Sync kept the whole message of a draft from another app.
+        let original = core.paths.mail_dir(1).join("gmail-first.eml");
+        std::fs::create_dir_all(original.parent().unwrap()).unwrap();
+        std::fs::write(&original, b"notes").unwrap();
+        let raw_path = original.to_str().unwrap().to_owned();
+        core.db
+            .write(move |conn| {
+                conn.execute(
+                    "UPDATE messages SET raw_path = ?2 WHERE id = ?1",
+                    rusqlite::params![first, raw_path],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
 
         // Reopened, the draft lists its staged copy; From now names account 2.
         let mut moved = draft_args(
@@ -18915,6 +19019,7 @@ mod draft_staging_tests {
         assert_ne!(second_staged, first_staged);
         assert_eq!(std::fs::read(second_staged).unwrap(), b"notes");
         assert!(!std::path::Path::new(&first_staged).exists());
+        assert!(!original.exists());
     }
 
     #[tokio::test]
@@ -20578,6 +20683,46 @@ mod local_data_reset_tests {
             .unwrap();
         assert_eq!(kept, vec![existing_message_id]);
     }
+
+    #[test]
+    fn launch_asks_the_calendar_store_only_what_its_indexes_hold() {
+        let conn = db::testutil::calendar_conn();
+        // A thousand events of two accounts, each tenth of them from a mail,
+        // and the calendars that a hundred messages carried.
+        conn.execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000)
+             INSERT INTO calendar_events (account_id, message_id, ical_uid, starts_at)
+             SELECT 1 + i % 2, CASE WHEN i % 10 = 0 THEN i END, 'uid-' || i, i * 1000 FROM n;
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100)
+             INSERT INTO message_calendars (message_id, account_id, calendar)
+             SELECT i * 5, 1 + i % 2, 'BEGIN:VCALENDAR' FROM n;
+             -- A store's open takes the planner's statistics.
+             ANALYZE;",
+        )
+        .unwrap();
+        for sql in [CALENDAR_ROW_ACCOUNTS_SQL, CALENDAR_ROW_MESSAGES_SQL] {
+            let plan = conn
+                .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .unwrap()
+                .query_map([], |row| row.get::<_, String>(3))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap()
+                .join("\n");
+            // No table is read row by row, with the text of each row.
+            let reads = plan
+                .lines()
+                .filter(|step| step.starts_with("SCAN") || step.starts_with("SEARCH"))
+                .collect::<Vec<_>>();
+            assert!(!reads.is_empty(), "{plan}");
+            assert!(
+                reads
+                    .iter()
+                    .all(|step| step.contains("USING COVERING INDEX")),
+                "{plan}"
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -20709,13 +20854,15 @@ mod calendar_connection_tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     /// A loopback CalDAV server with one calendar collection per path, each
-    /// accepting only its own credentials. It stores uploaded events and
-    /// records every request as (method, path, credentials).
+    /// accepting only its own credentials. A stable ctag lets us test
+    /// uploads without serving the events back in a REPORT. Records every
+    /// request as (method, path, credentials).
     #[derive(Default)]
     struct DavServer {
         // (collection path, display name, "user:password")
         collections: Mutex<Vec<(String, String, String)>>,
         requests: Mutex<Vec<(String, String, Option<String>)>>,
+        reject_uploads: Mutex<bool>,
     }
 
     impl DavServer {
@@ -20759,12 +20906,15 @@ mod calendar_connection_tests {
                 return "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n".into();
             }
             let body = match method {
+                "PUT" if *self.reject_uploads.lock().unwrap() => {
+                    return "HTTP/1.1 501 Not Implemented\r\nContent-Length: 0\r\n\r\n".into();
+                }
                 "PUT" => {
                     return "HTTP/1.1 201 Created\r\nETag: \"1\"\r\nContent-Length: 0\r\n\r\n"
                         .into();
                 }
                 "PROPFIND" => format!(
-                    r#"<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:response><d:href>{collection}</d:href><d:propstat><d:prop><d:resourcetype><d:collection/><c:calendar/></d:resourcetype><d:displayname>{name}</d:displayname></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#
+                    r#"<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:response><d:href>{collection}</d:href><d:propstat><d:prop><d:resourcetype><d:collection/><c:calendar/></d:resourcetype><d:displayname>{name}</d:displayname><cs:getctag xmlns:cs="http://calendarserver.org/ns/">1</cs:getctag></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#
                 ),
                 _ => r#"<d:multistatus xmlns:d="DAV:"></d:multistatus>"#.to_owned(),
             };
@@ -20884,6 +21034,64 @@ mod calendar_connection_tests {
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
         panic!("the calendar task never reached the expected state");
+    }
+
+    #[tokio::test]
+    async fn a_rejected_caldav_upload_shows_in_settings_until_it_succeeds() {
+        let (server, dav) = dav_server(&[("/work/", "Work", "me:password")]).await;
+        let temp = tempfile::tempdir().unwrap();
+        let core = start_test_core(&Paths::for_tests(temp.path())).await;
+        core.connect_caldav(caldav(None, &format!("{server}/work/"), Some("password")))
+            .await
+            .unwrap();
+        *dav.reject_uploads.lock().unwrap() = true;
+        let event = core
+            .create_event(CreateEventArgs {
+                account_id: 1,
+                calendar_id: None,
+                summary: "Private appointment".into(),
+                description: None,
+                location: None,
+                join_url: None,
+                starts_at: 1_800_000_000_000,
+                ends_at: 1_800_003_600_000,
+                all_day: false,
+                attendees: Vec::new(),
+                url: None,
+            })
+            .await
+            .unwrap();
+
+        core.sync_calendars_now().await;
+        let connections = core.list_calendar_connections().await.unwrap();
+        assert_eq!(
+            connections[0].last_error.as_deref(),
+            Some("Could not upload an event to Work (HTTP 501)")
+        );
+        let pending = core
+            .calendar_db
+            .read(|c| repo::calendar::dirty_rows(c, 1))
+            .await
+            .unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].event.id, event.id);
+        assert!(pending[0].caldav_href.is_none());
+
+        *dav.reject_uploads.lock().unwrap() = false;
+        core.sync_calendars_now().await;
+        assert_eq!(
+            core.list_calendar_connections().await.unwrap()[0].last_error,
+            None
+        );
+        core.calendar_db
+            .read(move |c| {
+                assert!(repo::calendar::dirty_rows(c, 1)?.is_empty());
+                let row = repo::calendar::sync_row_for(c, event.id)?.unwrap();
+                assert_eq!(row.etag.as_deref(), Some("\"1\""));
+                Ok(())
+            })
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

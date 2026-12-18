@@ -167,7 +167,7 @@ fn check_attachment(message: &MessageDetail, attachment_id: i64) -> Result<(), F
                 .to_owned(),
         ));
     }
-    // The files of a draft have ids of a different kind.
+    // #604 left the files of drafts out of scope.
     if message.is_draft {
         return Err(Failure::Failed(
             "This message is a draft. Agents can save only the attachments of other messages."
