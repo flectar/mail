@@ -7,6 +7,7 @@ import { IconButton, ToolbarIconButton } from "controls.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { TabRow, TabsUi, WorkspaceIcon } from "tabs-ui.slint";
 import { MailboxWords } from "../mailbox-words.slint";
+import { Icons } from "../look.slint";
 
 // Opens the tab overview. The number of open tabs sits in a rounded square,
 // as in mobile browsers.
@@ -136,7 +137,7 @@ component TabCard inherits Rectangle {
                 y: (TabCardMetrics.header - self.height) / 2;
                 width: LayoutMetrics.desktop-icon-button-size;
                 height: LayoutMetrics.desktop-icon-button-size;
-                icon: @image-url("../icons/lucide/outline/x.svg");
+                icon: Icons.x;
                 icon-size: 14px;
                 icon-color: AppTheme.secondary;
                 ghost: true;
@@ -255,7 +256,7 @@ export component TabOverview inherits Rectangle {
             y: (parent.height - self.height) / 2;
             width: LayoutMetrics.touch-target;
             height: LayoutMetrics.touch-target;
-            icon: @image-url("../icons/lucide/outline/arrow-left.svg");
+            icon: Icons.arrow-left;
             icon-color: AppTheme.secondary;
             ghost: true;
             hover-background: AppTheme.muted-control-bg;
@@ -287,7 +288,7 @@ export component TabOverview inherits Rectangle {
             if TabsUi.can-reopen : IconButton {
                 width: LayoutMetrics.touch-target;
                 height: LayoutMetrics.touch-target;
-                icon: @image-url("../icons/lucide/outline/history.svg");
+                icon: Icons.history;
                 icon-color: AppTheme.secondary;
                 ghost: true;
                 hover-background: AppTheme.muted-control-bg;
@@ -299,7 +300,7 @@ export component TabOverview inherits Rectangle {
             IconButton {
                 width: LayoutMetrics.touch-target;
                 height: LayoutMetrics.touch-target;
-                icon: @image-url("../icons/lucide/outline/plus.svg");
+                icon: Icons.plus;
                 primary: true;
                 tooltip-text: @tr("New tab");
                 accessible-id: "tab-overview-new";

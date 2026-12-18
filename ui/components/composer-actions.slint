@@ -9,6 +9,7 @@ import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { SettingsSelect } from "settings-components.slint";
 import { TranslationWords } from "../translation.slint";
 import { PopupMenu, PopupMenuSpace } from "popup-menu.slint";
+import { Icons } from "../look.slint";
 
 // A color the composer offers, with its name for screen readers.
 struct ComposerSwatch {
@@ -262,7 +263,7 @@ component ColorPicker inherits Rectangle {
                     y: (parent.height - self.height) / 2;
                     width: LayoutMetrics.icon-size;
                     height: LayoutMetrics.icon-size;
-                    source: @image-url("../icons/lucide/outline/check.svg");
+                    source: Icons.check;
                     colorize: root.accent-color;
                     accessible-role: none;
                 }
@@ -354,7 +355,7 @@ component BarButton inherits Rectangle {
         y: (parent.height - self.height) / 2;
         width: 14px;
         height: 14px;
-        source: @image-url("../icons/lucide/outline/chevron-down.svg");
+        source: Icons.chevron-down;
         colorize: root.text-color;
         accessible-role: none;
     }
@@ -464,7 +465,7 @@ export component ComposerToolbar inherits Rectangle {
                 ToolbarButton {
                     width: parent.width;
                     height: parent.height;
-                    icon: @image-url("../icons/lucide/outline/sparkles.svg");
+                    icon: Icons.sparkles;
                     icon-color: root.improving ? root.accent-color : root.secondary-color;
                     hover-background: root.control-hover-color;
                     tooltip-text: root.improving ? @tr("Improving the text…") : @tr("Writing tools");
@@ -503,7 +504,7 @@ export component ComposerToolbar inherits Rectangle {
                     height: 32px;
 
                     ToolbarButton {
-                        icon: @image-url("../icons/lucide/outline/font.svg");
+                        icon: Icons.font;
                         icon-color: root.secondary-color;
                         hover-background: root.control-hover-color;
                         tooltip-text: @tr("Font");
@@ -547,7 +548,7 @@ export component ComposerToolbar inherits Rectangle {
                     height: 32px;
 
                     ToolbarButton {
-                        icon: @image-url("../icons/lucide/outline/text-size.svg");
+                        icon: Icons.text-size;
                         icon-color: root.secondary-color;
                         hover-background: root.control-hover-color;
                         tooltip-text: @tr("Text size");
@@ -568,15 +569,15 @@ export component ComposerToolbar inherits Rectangle {
 
                 if root.font-tools-shown : Rectangle { width: 1px; height: 18px; background: root.subtle-border-color; }
 
-                ToolbarButton { icon: root.bold-active ? @image-url("../icons/lucide/filled/bold.svg") : @image-url("../icons/lucide/outline/bold.svg"); icon-color: root.bold-active ? root.accent-color : root.secondary-color; active: root.bold-active; hover-background: root.control-hover-color; active-background: root.accent-background; tooltip-text: @tr("Bold · Ctrl+B"); clicked => { root.apply-format("bold"); } }
-                ToolbarButton { icon: root.italic-active ? @image-url("../icons/lucide/filled/italic.svg") : @image-url("../icons/lucide/outline/italic.svg"); icon-color: root.italic-active ? root.accent-color : root.secondary-color; active: root.italic-active; hover-background: root.control-hover-color; active-background: root.accent-background; tooltip-text: @tr("Italic · Ctrl+I"); clicked => { root.apply-format("italic"); } }
-                ToolbarButton { icon: root.underline-active ? @image-url("../icons/lucide/filled/typography.svg") : @image-url("../icons/lucide/outline/typography.svg"); icon-color: root.underline-active ? root.accent-color : root.secondary-color; active: root.underline-active; hover-background: root.control-hover-color; active-background: root.accent-background; tooltip-text: @tr("Underline · Ctrl+U"); clicked => { root.apply-format("underline"); } }
-                ToolbarButton { icon: root.strike-active ? @image-url("../icons/lucide/filled/strikethrough.svg") : @image-url("../icons/lucide/outline/strikethrough.svg"); icon-color: root.strike-active ? root.accent-color : root.secondary-color; active: root.strike-active; hover-background: root.control-hover-color; active-background: root.accent-background; tooltip-text: @tr("Strikethrough"); clicked => { root.apply-format("strike"); } }
+                ToolbarButton { icon: root.bold-active ? Icons.bold-filled : Icons.bold; icon-color: root.bold-active ? root.accent-color : root.secondary-color; active: root.bold-active; hover-background: root.control-hover-color; active-background: root.accent-background; tooltip-text: @tr("Bold · Ctrl+B"); clicked => { root.apply-format("bold"); } }
+                ToolbarButton { icon: root.italic-active ? Icons.italic-filled : Icons.italic; icon-color: root.italic-active ? root.accent-color : root.secondary-color; active: root.italic-active; hover-background: root.control-hover-color; active-background: root.accent-background; tooltip-text: @tr("Italic · Ctrl+I"); clicked => { root.apply-format("italic"); } }
+                ToolbarButton { icon: root.underline-active ? Icons.typography-filled : Icons.typography; icon-color: root.underline-active ? root.accent-color : root.secondary-color; active: root.underline-active; hover-background: root.control-hover-color; active-background: root.accent-background; tooltip-text: @tr("Underline · Ctrl+U"); clicked => { root.apply-format("underline"); } }
+                ToolbarButton { icon: root.strike-active ? Icons.strikethrough-filled : Icons.strikethrough; icon-color: root.strike-active ? root.accent-color : root.secondary-color; active: root.strike-active; hover-background: root.control-hover-color; active-background: root.accent-background; tooltip-text: @tr("Strikethrough"); clicked => { root.apply-format("strike"); } }
 
                 ColorPicker {
                     compact: root.compact;
                     fit-popup-to-window: root.fit-popups-to-window;
-                    icon: @image-url("../icons/lucide/outline/text-color.svg");
+                    icon: Icons.text-color;
                     tooltip-text: @tr("Text color");
                     none-title: @tr("text color" => "Automatic");
                     current: root.active-color;
@@ -592,7 +593,7 @@ export component ComposerToolbar inherits Rectangle {
                 ColorPicker {
                     compact: root.compact;
                     fit-popup-to-window: root.fit-popups-to-window;
-                    icon: @image-url("../icons/lucide/outline/highlight.svg");
+                    icon: Icons.highlight;
                     tooltip-text: @tr("Highlight");
                     none-title: @tr("No highlight");
                     current: root.active-highlight;
@@ -605,7 +606,7 @@ export component ComposerToolbar inherits Rectangle {
                     chosen(value) => { root.apply-format("highlight:" + value); }
                 }
 
-                ToolbarButton { icon: @image-url("../icons/lucide/outline/remove-formatting.svg"); icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Remove formatting · Ctrl+\\"); clicked => { root.apply-format("clear"); } }
+                ToolbarButton { icon: Icons.remove-formatting; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Remove formatting · Ctrl+\\"); clicked => { root.apply-format("clear"); } }
 
                 Rectangle { width: 1px; height: 18px; background: root.subtle-border-color; }
 
@@ -614,9 +615,9 @@ export component ComposerToolbar inherits Rectangle {
                     height: 32px;
 
                     ToolbarButton {
-                        icon: root.active-align == "center" ? @image-url("../icons/lucide/outline/align-center.svg")
-                            : root.active-align == "right" ? @image-url("../icons/lucide/outline/align-right.svg")
-                            : @image-url("../icons/lucide/outline/align-left.svg");
+                        icon: root.active-align == "center" ? Icons.align-center
+                            : root.active-align == "right" ? Icons.align-right
+                            : Icons.align-left;
                         icon-color: root.secondary-color;
                         hover-background: root.control-hover-color;
                         tooltip-text: @tr("Align");
@@ -634,20 +635,20 @@ export component ComposerToolbar inherits Rectangle {
                     }
                 }
 
-                ToolbarButton { icon: @image-url("../icons/lucide/outline/list-unordered.svg"); icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Bulleted list"); clicked => { root.apply-format("bullet"); } }
-                ToolbarButton { icon: @image-url("../icons/lucide/outline/list-ordered.svg"); icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Numbered list"); clicked => { root.apply-format("number"); } }
-                ToolbarButton { icon: @image-url("../icons/lucide/outline/quote.svg"); icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Quote"); clicked => { root.apply-format("quote"); } }
-                if root.code-shown : ToolbarButton { icon: root.code-active ? @image-url("../icons/lucide/filled/code.svg") : @image-url("../icons/lucide/outline/code.svg"); icon-color: root.code-active ? root.accent-color : root.secondary-color; active: root.code-active; hover-background: root.control-hover-color; active-background: root.accent-background; tooltip-text: @tr("Inline code"); clicked => { root.apply-format("code"); } }
-                ToolbarButton { icon: root.link-active ? @image-url("../icons/lucide/filled/link.svg") : @image-url("../icons/lucide/outline/link.svg"); icon-color: root.link-active ? root.accent-color : root.secondary-color; active: root.link-active; active-background: root.accent-background; interactive: root.can-link; hover-background: root.control-hover-color; tooltip-text: root.can-link ? @tr("Add or edit link") : @tr("Select text to add a link"); clicked => { root.apply-format("link"); } }
-                if root.image-insertion-shown : ToolbarButton { icon: @image-url("../icons/lucide/outline/insert-image.svg"); icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Insert image"); clicked => { root.insert-image(); } }
+                ToolbarButton { icon: Icons.list-unordered; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Bulleted list"); clicked => { root.apply-format("bullet"); } }
+                ToolbarButton { icon: Icons.list-ordered; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Numbered list"); clicked => { root.apply-format("number"); } }
+                ToolbarButton { icon: Icons.quote; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Quote"); clicked => { root.apply-format("quote"); } }
+                if root.code-shown : ToolbarButton { icon: root.code-active ? Icons.code-filled : Icons.code; icon-color: root.code-active ? root.accent-color : root.secondary-color; active: root.code-active; hover-background: root.control-hover-color; active-background: root.accent-background; tooltip-text: @tr("Inline code"); clicked => { root.apply-format("code"); } }
+                ToolbarButton { icon: root.link-active ? Icons.link-filled : Icons.link; icon-color: root.link-active ? root.accent-color : root.secondary-color; active: root.link-active; active-background: root.accent-background; interactive: root.can-link; hover-background: root.control-hover-color; tooltip-text: root.can-link ? @tr("Add or edit link") : @tr("Select text to add a link"); clicked => { root.apply-format("link"); } }
+                if root.image-insertion-shown : ToolbarButton { icon: Icons.insert-image; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Insert image"); clicked => { root.insert-image(); } }
             }
 
             if root.templates-shown && !root.plain-text : Rectangle { width: 1px; height: 18px; background: root.subtle-border-color; }
 
-            if root.templates-shown : ToolbarButton { icon: @image-url("../icons/lucide/outline/book.svg"); icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Email templates"); clicked => { root.open-templates(); } }
+            if root.templates-shown : ToolbarButton { icon: Icons.book; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Email templates"); clicked => { root.open-templates(); } }
             // "Remind me if no reply", for the message being written.
             if root.reminder-shown : ToolbarButton {
-                icon: root.remind-time != "" ? @image-url("../icons/lucide/filled/bell.svg") : @image-url("../icons/lucide/outline/bell.svg");
+                icon: root.remind-time != "" ? Icons.bell-filled : Icons.bell;
                 icon-color: root.remind-time != "" ? root.accent-color : root.secondary-color;
                 active: root.remind-time != "";
                 hover-background: root.control-hover-color;
@@ -657,7 +658,7 @@ export component ComposerToolbar inherits Rectangle {
                     : @tr("Remind me if no reply");
                 clicked => { root.remind(); }
             }
-            if root.translate-shown && !root.improve-shown : ToolbarButton { icon: @image-url("../icons/lucide/outline/languages.svg"); icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Translate"); clicked => { root.open-translate(); } }
+            if root.translate-shown && !root.improve-shown : ToolbarButton { icon: Icons.languages; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Translate"); clicked => { root.open-translate(); } }
         }
     }
 
@@ -679,8 +680,8 @@ export component ComposerToolbar inherits Rectangle {
             clicked => { root.plain-text-chosen(!root.plain-text); }
         }
 
-        ToolbarButton { icon: @image-url("../icons/lucide/outline/undo.svg"); icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Undo · Ctrl+Z"); clicked => { root.undo(); } }
-        ToolbarButton { icon: @image-url("../icons/lucide/outline/redo.svg"); icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Redo · Ctrl+Shift+Z"); clicked => { root.redo(); } }
+        ToolbarButton { icon: Icons.undo; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Undo · Ctrl+Z"); clicked => { root.undo(); } }
+        ToolbarButton { icon: Icons.redo; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Redo · Ctrl+Shift+Z"); clicked => { root.redo(); } }
     }
 }
 
@@ -745,7 +746,7 @@ export component ComposerAttachments inherits Rectangle {
                             y: (parent.height - self.height) / 2;
                             width: LayoutMetrics.icon-size;
                             height: LayoutMetrics.icon-size;
-                            source: @image-url("../icons/lucide/outline/file-added.svg");
+                            source: Icons.file-added;
                             colorize: root.accent-color;
                             image-fit: contain;
                             accessible-role: none;
@@ -779,7 +780,7 @@ export component ComposerAttachments inherits Rectangle {
                             y: (parent.height - self.height) / 2;
                             width: 28px;
                             height: 28px;
-                            icon: @image-url("../icons/lucide/outline/x.svg");
+                            icon: Icons.x;
                             icon-color: root.muted-color;
                             hover-background: root.control-hover-color;
                             tooltip-text: @tr("Remove attachment");
@@ -800,7 +801,7 @@ export component ComposerAttachments inherits Rectangle {
                             y: (parent.height - self.height) / 2;
                             width: LayoutMetrics.icon-size;
                             height: LayoutMetrics.icon-size;
-                            source: @image-url("../icons/lucide/outline/link.svg");
+                            source: Icons.link;
                             colorize: link.failed ? #d73a49 : root.accent-color;
                             image-fit: contain;
                             accessible-role: none;
@@ -834,7 +835,7 @@ export component ComposerAttachments inherits Rectangle {
                             y: (parent.height - self.height) / 2;
                             width: 28px;
                             height: 28px;
-                            icon: @image-url("../icons/lucide/outline/x.svg");
+                            icon: Icons.x;
                             icon-color: root.muted-color;
                             hover-background: root.control-hover-color;
                             tooltip-text: @tr("Remove link");
@@ -1002,7 +1003,7 @@ export component ComposerFooter inherits Rectangle {
                 width: max(root.compact ? 84px : 106px, self.content-width);
                 height: LayoutMetrics.medium-control-height;
                 text: root.sending ? @tr("Sending…") : @tr("Send");
-                icon: @image-url("../icons/lucide/filled/paper-airplane.svg");
+                icon: Icons.paper-airplane-filled;
                 has-icon: true;
                 primary: true;
                 enabled: root.can-send && !root.sending;
@@ -1016,7 +1017,7 @@ export component ComposerFooter inherits Rectangle {
                 y: root.compact ? 5px : 11px;
                 width: root.compact ? 44px : 32px;
                 height: root.compact ? 44px : 32px;
-                icon: @image-url("../icons/lucide/outline/clock.svg");
+                icon: Icons.clock;
                 icon-color: root.secondary-color;
                 hover-background: root.control-hover-color;
                 interactive: root.can-send && !root.sending;
@@ -1030,7 +1031,7 @@ export component ComposerFooter inherits Rectangle {
                 y: root.compact ? 5px : 11px;
                 width: root.compact ? 44px : 32px;
                 height: root.compact ? 44px : 32px;
-                icon: @image-url("../icons/lucide/outline/paperclip.svg");
+                icon: Icons.paperclip;
                 icon-color: root.secondary-color;
                 hover-background: root.control-hover-color;
                 tooltip-text: @tr("Attach files");
@@ -1043,7 +1044,7 @@ export component ComposerFooter inherits Rectangle {
                 y: attach-button.y;
                 width: attach-button.width;
                 height: attach-button.height;
-                icon: @image-url("../icons/lucide/outline/link.svg");
+                icon: Icons.link;
                 icon-color: root.secondary-color;
                 hover-background: root.control-hover-color;
                 tooltip-text: @tr("Share files by link");
@@ -1085,7 +1086,7 @@ export component ComposerFooter inherits Rectangle {
                 IconButton {
                     width: parent.width;
                     height: parent.height;
-                    icon: @image-url("../icons/lucide/outline/kebab-horizontal.svg");
+                    icon: Icons.kebab-horizontal;
                     icon-color: root.secondary-color;
                     hover-background: root.control-hover-color;
                     tooltip-text: @tr("More options");
@@ -1125,7 +1126,7 @@ export component ComposerFooter inherits Rectangle {
                 y: root.compact ? 5px : 11px;
                 width: root.compact ? 44px : 32px;
                 height: root.compact ? 44px : 32px;
-                icon: @image-url("../icons/lucide/outline/trash.svg");
+                icon: Icons.trash;
                 icon-color: root.secondary-color;
                 hover-background: root.control-hover-color;
                 tooltip-text: @tr("Discard");
@@ -1203,7 +1204,7 @@ export component ImageBar inherits Rectangle {
         }
 
         ToolbarButton {
-            icon: @image-url("../icons/lucide/outline/trash.svg");
+            icon: Icons.trash;
             icon-color: root.secondary-color;
             hover-background: root.control-hover-color;
             tooltip-text: @tr("Remove image");
@@ -1267,7 +1268,7 @@ export component LayoutBar inherits Rectangle {
         }
 
         ToolbarButton {
-            icon: @image-url("../icons/lucide/outline/trash.svg");
+            icon: Icons.trash;
             icon-color: root.secondary-color;
             hover-background: root.control-hover-color;
             tooltip-text: @tr("Remove");

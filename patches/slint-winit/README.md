@@ -120,13 +120,23 @@ text, so the patched winit (see `patches/winit/README.md`) takes the text
 around the cursor from the application and reports the range as
 `Ime::DeleteSurrounding`, as winit 0.31 does.
 
+## The material behind a window on Windows
+
+Windows 11 draws a material behind a window that asks for one, Mica for a
+window that stays open, and shows it where the window's own pixels are clear.
+The Windows-style look stands on it (`docs/design-system.md`, Choosing a
+look). Slint makes its windows on Windows transparent, and a GPU renderer
+presents their frames with their alpha, through a swap chain made for
+composition. In CPU mode a frame's clear pixels came out black: the window's
+own swap chain has no alpha, and neither have GDI's blits.
+
 ## Sources and adaptation
 
 `crates/i-slint-backend-winit` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus twelve patches.
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus thirteen patches.
 `0001-dependency-scanner.patch` lists five dependencies that the release
 declares but does not import, so `cargo machete` can scan the crate. The other
-eleven are ours.
+twelve are ours.
 
 `0002-wayland-file-drops.patch` gives the clipboard a drop handler that sends
 each drag to the event loop, which finds the window by its Wayland surface and
@@ -238,6 +248,27 @@ cursor and selection, and turns `Ime::DeleteSurrounding` into an empty
 composition commit whose replacement range covers those bytes and the
 selection.
 
+`0013-windows-software-frames-with-their-alpha.patch` adds the Cargo feature
+`renderer-software-transparency`, which a build with the Windows-style look
+turns on and no other. With it a window whose background isn't opaque as the
+window is made presents its software frames through a swap chain made for
+composition, with premultiplied alpha, and DirectComposition shows that swap
+chain over the window. The background decides, as it does on macOS, because
+every Slint window on Windows is made a transparent one and the window's
+attributes can't. Qt's Direct3D backend and Chromium's software output
+present this way, as does wgpu for Slint's GPU renderers. The presenter is
+patch 0004's, with its staging texture, its damage and its pacing. It
+presents a clear frame as it is made, so a swap chain that can't present is
+found out while the window's own swap chain can still take its place. The
+window counts on the alpha from then on, so a present that fails later gets a
+new swap chain of the same kind.
+`WinitWindowAccessor::presentation_may_use_transparency()` tells the
+application whether a window presents this way. A window whose background is
+opaque is presented as before, as is every window where DirectComposition
+isn't available and when `SLINT_SOFTWARE_GDI` is set. Every line the patch
+adds is behind the feature, so a build without it compiles the crate it
+compiled before.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched manifest.
 
@@ -275,4 +306,6 @@ SVG icon at the size window switchers show. The scale change patch stays until
 a Slint release announces the size of a window that keeps its size in pixels
 through a scale change.
 Patch 0012 goes together with the patched winit, as
-`patches/winit/README.md` lists. Remove the vendored crate when none is left.
+`patches/winit/README.md` lists. Patch 0013 stays until a Slint release
+presents a transparent window's software frames with their alpha on Windows.
+Remove the vendored crate when none is left.

@@ -5,7 +5,7 @@
 //! Windows a named pipe only this user can open. A later launch asks that
 //! process to show its window, passing on any mail links it was opened with,
 //! and exits. So opening Flectar Mail from a launcher or a `mailto:` link while
-//! it runs in the tray uses the existing window instead of starting a second
+//! it runs in the background uses the existing window instead of starting a second
 //! sync engine on the same database. A sign-in launch that finds the
 //! application already running exits without disturbing it.
 //!
@@ -96,6 +96,14 @@ impl Primary {
         if let Some(task) = self.endpoint.serve(show) {
             self.server = Some((runtime.clone(), task));
         }
+    }
+
+    /// A profile lock alone does not let a later launch show the window.
+    /// For example, a Unix socket path may be too long to bind.
+    pub(crate) fn can_reopen(&self) -> bool {
+        self.server
+            .as_ref()
+            .is_some_and(|(_, task)| !task.is_finished())
     }
 }
 
@@ -553,10 +561,12 @@ mod tests {
         else {
             panic!("the first launch must own the profile");
         };
+        assert!(!primary.can_reopen());
         let (shown_tx, shown_rx) = std::sync::mpsc::channel();
         primary.serve(runtime.handle(), move |activation| {
             shown_tx.send(activation).unwrap()
         });
+        assert!(primary.can_reopen());
 
         assert!(matches!(
             acquire(

@@ -23,6 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::oneshot;
 use tokio_rustls::TlsAcceptor;
 
 const CERT: &str = include_str!("../fixtures/tls/gmail.pem");
@@ -68,6 +69,8 @@ pub struct Gmail {
     pub requests: Vec<String>,
     pub discarding: Option<String>,
     pub history_page: Option<usize>,
+    /// Signal when the next draft upload arrives and wait for permission to finish it.
+    pub hold_upload: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
 }
 
 impl Gmail {
@@ -175,15 +178,31 @@ impl Gmail {
     }
 
     /// The status and JSON of the answer to one request.
-    fn answer(&mut self, method: &str, target: &str, body: &str) -> (u16, Value) {
+    fn answer(
+        &mut self,
+        method: &str,
+        target: &str,
+        content_type: &str,
+        body: &str,
+    ) -> (u16, Value) {
         self.requests.push(format!("{method} {target}"));
         if target == "/token" {
             return (200, json!({"access_token": "access", "expires_in": 3600}));
         }
         let (path, query) = target.split_once('?').unwrap_or((target, ""));
-        let path = path.strip_prefix("/gmail/v1/users/me/").unwrap_or(path);
+        let upload = path.strip_prefix("/upload/gmail/v1/users/me/");
+        let path = upload
+            .or_else(|| path.strip_prefix("/gmail/v1/users/me/"))
+            .unwrap_or(path);
         let parts = path.split('/').collect::<Vec<_>>();
         let missing = (404, json!({"error": {"code": 404, "message": target}}));
+        let draft_write = matches!(
+            (method, parts.as_slice()),
+            ("POST", ["drafts"]) | ("PUT", ["drafts", _])
+        );
+        if draft_write != upload.is_some() || (draft_write && query != "uploadType=multipart") {
+            return missing;
+        }
         // A request names a message by its id, which a new version changes.
         let full = query.split('&').any(|pair| pair == "format=full");
         let draft = match parts.as_slice() {
@@ -268,15 +287,18 @@ impl Gmail {
                 json!({"id": draft, "message": message})
             }
             ("POST", ["drafts"]) | ("PUT", ["drafts", _]) => {
-                let body: Value = serde_json::from_str(body).unwrap();
-                let raw = body["message"]["raw"].as_str().unwrap();
-                let mime = String::from_utf8(URL_SAFE_NO_PAD.decode(raw).unwrap()).unwrap();
+                let Some(mime) = draft_mime(content_type, body) else {
+                    return (
+                        400,
+                        json!({"error": {"code": 400, "message": "Invalid draft upload"}}),
+                    );
+                };
                 let (call, id) = match method {
                     "PUT" => ("update", draft),
-                    _ => ("create", self.new_id(&mime)),
+                    _ => ("create", self.new_id(mime)),
                 };
                 self.calls.push(format!("{call} {id}"));
-                self.write(&id, &mime);
+                self.write(&id, mime);
                 let draft = &self.drafts[&id];
                 json!({
                     "id": id,
@@ -433,6 +455,28 @@ fn part(mail: &Message, id: u32, part_id: &str, files: &mut Vec<(String, Vec<u8>
     value
 }
 
+/// Remove only the multipart framing, including the CRLF before the closing boundary.
+fn draft_mime<'a>(content_type: &str, body: &'a str) -> Option<&'a str> {
+    let mut parts = content_type.split(';');
+    if parts.next()?.trim() != "multipart/related" {
+        return None;
+    }
+    let boundary = parts
+        .find_map(|part| part.trim().strip_prefix("boundary="))?
+        .trim_matches('"');
+    let body = body.strip_prefix(&format!(
+        "--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n"
+    ))?;
+    let (metadata, mime) = body.split_once(&format!(
+        "\r\n--{boundary}\r\nContent-Type: message/rfc822\r\n\r\n"
+    ))?;
+    let metadata: Value = serde_json::from_str(metadata).ok()?;
+    if metadata["message"].get("raw").is_some() {
+        return None;
+    }
+    mime.strip_suffix(&format!("\r\n--{boundary}--\r\n"))
+}
+
 /// The lines of an HTTP head, without the blank one, and its body.
 async fn read_request(
     stream: &mut BufReader<impl AsyncRead + Unpin>,
@@ -473,11 +517,18 @@ async fn serve(
         return Ok(());
     };
     let target = rest.split(' ').next().unwrap();
+    if target.starts_with("/upload/gmail/v1/users/me/drafts") {
+        let hold = gmail.lock().unwrap().hold_upload.take();
+        if let Some((started, resume)) = hold {
+            let _ = started.send(());
+            let _ = resume.await;
+        }
+    }
     let (status, kind, answer) = if target == "/batch/gmail/v1" {
         let mut parts = String::new();
         for line in body.lines().filter(|line| line.starts_with("GET ")) {
             let target = line.split(' ').nth(1).unwrap();
-            let (status, answer) = gmail.lock().unwrap().answer("GET", target, "");
+            let (status, answer) = gmail.lock().unwrap().answer("GET", target, "", "");
             parts += &format!(
                 "--part\r\nContent-Type: application/http\r\n\r\n\
                  HTTP/1.1 {status} Status\r\nContent-Type: application/json\r\n\r\n{answer}\r\n"
@@ -489,7 +540,15 @@ async fn serve(
             parts + "--part--\r\n",
         )
     } else {
-        let (status, answer) = gmail.lock().unwrap().answer(method, target, &body);
+        let content_type = head
+            .iter()
+            .filter_map(|line| line.split_once(':'))
+            .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+            .map_or("", |(_, value)| value.trim());
+        let (status, answer) = gmail
+            .lock()
+            .unwrap()
+            .answer(method, target, content_type, &body);
         (status, "application/json", answer.to_string())
     };
     let head = format!(

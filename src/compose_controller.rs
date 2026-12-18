@@ -705,6 +705,7 @@ mod tests {
             text_body: "First line\nSecond line".to_owned(),
             html_body: None,
             attachments: Vec::new(),
+            shows_messages: false,
         }
     }
 

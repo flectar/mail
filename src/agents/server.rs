@@ -571,7 +571,7 @@ impl<'a> Arguments<'a> {
                 if text.chars().any(char::is_control) {
                     return Err(Failure::Failed(format!("{text} isn't an address.")));
                 }
-                crate::mail::parse_address(text.trim())
+                crate::recipient_field::parse_address(text.trim())
                     .map_err(|_| Failure::Failed(format!("{text} isn't an address.")))
             })
             .collect::<Result<Vec<_>, _>>()
@@ -2316,6 +2316,7 @@ mod tests {
             is_inline: false,
             in_body: false,
             holds_files: false,
+            inside_message: false,
         }];
         let rendered = render_message(&mail, &["Inbox\nTrash".into()], 100);
         let (inside, after) = between_markers(&rendered.text);
@@ -2384,6 +2385,7 @@ mod tests {
             is_inline: false,
             in_body: false,
             holds_files: false,
+            inside_message: false,
         }];
         assert!(
             render_message(&encrypted, &[], 100)

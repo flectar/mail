@@ -1,5 +1,5 @@
 import { HorizontalBox, VerticalBox } from "std-widgets.slint";
-import { AppTheme, ThemeUtilities, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, ThemeUtilities, LayoutMetrics, SettingsMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Button } from "button.slint";
 import { LineEdit, RadioButton } from "controls.slint";
@@ -184,7 +184,7 @@ component ThemeColorChip inherits FocusVisibleScope {
 }
 
 export component RuntimeColorPicker inherits Rectangle {
-    in-out property <color> value;
+    in property <color> value;
     callback edited(color);
     private property <float> hue: root.value.to-hsv().hue;
     private property <float> saturation: root.value.to-hsv().saturation;
@@ -211,14 +211,12 @@ export component RuntimeColorPicker inherits Rectangle {
     function update-saturation-value(x: length, y: length) {
         let saturation = (x / sv-map.width).clamp(0, 1);
         let brightness = (1 - y / sv-map.height).clamp(0, 1);
-        root.value = hsv(root.hue, saturation, brightness);
-        root.edited(root.value);
+        root.edited(hsv(root.hue, saturation, brightness));
     }
 
     function update-hue(x: length) {
         let hue = (x / hue-strip.width * 360).clamp(0, 360);
-        root.value = hsv(hue, root.saturation, root.brightness);
-        root.edited(root.value);
+        root.edited(hsv(hue, root.saturation, root.brightness));
     }
 
     VerticalBox {
@@ -233,17 +231,16 @@ export component RuntimeColorPicker inherits Rectangle {
             accessible-value: @tr("Saturation {}%, brightness {}%", (root.saturation * 100).round(), (root.brightness * 100).round());
             key-pressed(event) => {
                 if event.text == Key.LeftArrow {
-                    root.value = hsv(root.hue, (root.saturation - 0.02).clamp(0, 1), root.brightness);
+                    root.edited(hsv(root.hue, (root.saturation - 0.02).clamp(0, 1), root.brightness));
                 } else if event.text == Key.RightArrow {
-                    root.value = hsv(root.hue, (root.saturation + 0.02).clamp(0, 1), root.brightness);
+                    root.edited(hsv(root.hue, (root.saturation + 0.02).clamp(0, 1), root.brightness));
                 } else if event.text == Key.UpArrow {
-                    root.value = hsv(root.hue, root.saturation, (root.brightness + 0.02).clamp(0, 1));
+                    root.edited(hsv(root.hue, root.saturation, (root.brightness + 0.02).clamp(0, 1)));
                 } else if event.text == Key.DownArrow {
-                    root.value = hsv(root.hue, root.saturation, (root.brightness - 0.02).clamp(0, 1));
+                    root.edited(hsv(root.hue, root.saturation, (root.brightness - 0.02).clamp(0, 1)));
                 } else {
                     return reject;
                 }
-                root.edited(root.value);
                 return accept;
             }
 
@@ -292,13 +289,12 @@ export component RuntimeColorPicker inherits Rectangle {
             accessible-value: @tr("{} degrees", root.hue.round());
             key-pressed(event) => {
                 if event.text == Key.LeftArrow {
-                    root.value = hsv(root.hue - 3, root.saturation, root.brightness);
+                    root.edited(hsv(root.hue - 3, root.saturation, root.brightness));
                 } else if event.text == Key.RightArrow {
-                    root.value = hsv(root.hue + 3, root.saturation, root.brightness);
+                    root.edited(hsv(root.hue + 3, root.saturation, root.brightness));
                 } else {
                     return reject;
                 }
-                root.edited(root.value);
                 return accept;
             }
             Rectangle {
@@ -366,14 +362,12 @@ export component RuntimeColorPicker inherits Rectangle {
                 placeholder-text: "#RRGGBB";
                 edited(value) => {
                     if ThemeUtilities.valid-color(value) {
-                        root.value = ThemeUtilities.parse-color(value, root.value);
-                        root.edited(root.value);
+                        root.edited(ThemeUtilities.parse-color(value, root.value));
                     }
                 }
                 accepted(value) => {
                     if ThemeUtilities.valid-color(value) {
-                        root.value = ThemeUtilities.parse-color(value, root.value);
-                        root.edited(root.value);
+                        root.edited(ThemeUtilities.parse-color(value, root.value));
                     }
                 }
             }
@@ -498,14 +492,17 @@ export component ThemeEditor inherits Rectangle {
 
     vertical-stretch: 0;
     height: max(
-        AppTheme.preset == "custom"
+        !SettingsMetrics.offers-palette ? 0px
+            : AppTheme.preset == "custom"
             ? (root.compact ? 970px : 690px)
             : (root.compact ? 420px : 272px),
         editor-content.preferred-height);
     border-radius: LayoutMetrics.corner-radius;
-    border-width: 1px;
-    border-color: AppTheme.border-subtle;
-    background: AppTheme.surface;
+    border-width: SettingsMetrics.card-edge-width;
+    // A box on the page where the look's cards are boxes, as the cards
+    // beside it are, with the full line color around the darker ground.
+    border-color: SettingsMetrics.boxed-cards ? AppTheme.border : AppTheme.border-subtle;
+    background: SettingsMetrics.boxed-cards ? AppTheme.surface-raised : AppTheme.surface;
 
     function begin-edit() {
         ThemeDraft.begin();
@@ -529,6 +526,7 @@ export component ThemeEditor inherits Rectangle {
     }
 
     function set-current-value(value: color) {
+        if value == root.current-value { return; }
         root.begin-edit();
         if root.selected-token == "primary" {
             if root.editing-dark { AppTheme.custom-dark-primary = value; }
@@ -590,16 +588,16 @@ export component ThemeEditor inherits Rectangle {
     editor-content := VerticalBox {
         padding-top: 16px;
         padding-right: 18px;
-        padding-bottom: 16px;
+        padding-bottom: SettingsMetrics.offers-palette ? 16px : 0px;
         padding-left: 18px;
         spacing: 10px;
 
         Text {
             height: max(22px, self.preferred-height);
             text: @tr("Theme");
-            color: AppTheme.heading;
+            color: SettingsMetrics.accent-headings ? AppTheme.accent : AppTheme.heading;
             font-size: TypeScale.subtitle;
-            font-weight: 700;
+            font-weight: SettingsMetrics.heading-weight;
             vertical-alignment: center;
         }
 
@@ -612,10 +610,14 @@ export component ThemeEditor inherits Rectangle {
             ThemeModeCard { horizontal-stretch: 1; min-width: 0px; name: @tr("Light"); mode: "light"; selected: root.theme-mode == "light"; chosen => { root.choose-mode("light"); } }
         }
 
-        Rectangle { height: 1px; background: AppTheme.border-subtle; }
-        Text { height: max(18px, self.preferred-height); text: @tr("Palette"); color: AppTheme.secondary; font-size: TypeScale.caption; font-weight: 700; vertical-alignment: center; }
+        // A look that takes its colors from the system leaves the palettes
+        // out. The rule and the caption stay, with no height, so the default
+        // look's box is what it was; the gaps around them make up the room
+        // under the color scheme.
+        Rectangle { height: SettingsMetrics.offers-palette ? 1px : 0px; background: AppTheme.border-subtle; }
+        Text { height: SettingsMetrics.offers-palette ? max(18px, self.preferred-height) : 0px; text: SettingsMetrics.offers-palette ? @tr("Palette") : ""; color: AppTheme.secondary; font-size: TypeScale.caption; font-weight: 700; vertical-alignment: center; }
 
-        if !root.compact : HorizontalBox {
+        if SettingsMetrics.offers-palette && !root.compact : HorizontalBox {
             padding: 0px;
             spacing: 8px;
             ThemePresetCard { horizontal-stretch: 1; name: @tr("Default"); preview-primary: #0969da; preview-page: AppTheme.dark ? #111213 : #f2f2f0; preview-surface: AppTheme.dark ? #18191a : white; preview-text: AppTheme.dark ? #f3f3f2 : #202120; selected: AppTheme.preset == "default"; chosen => { root.choose-preset("default"); } }
@@ -624,7 +626,7 @@ export component ThemeEditor inherits Rectangle {
             ThemePresetCard { horizontal-stretch: 1; name: @tr("Purple"); preview-primary: #78418a; preview-page: AppTheme.dark ? #171119 : #f6f1f7; preview-surface: AppTheme.dark ? #201722 : #fdfbfe; preview-text: AppTheme.dark ? #f1e8f3 : #332537; selected: AppTheme.preset == "purple"; chosen => { root.choose-preset("purple"); } }
             ThemePresetCard { horizontal-stretch: 1; name: @tr("Custom"); preview-primary: root.current-primary; preview-page: root.current-page-bg; preview-surface: root.current-surface; preview-text: root.current-text; selected: AppTheme.preset == "custom"; chosen => { root.choose-preset("custom"); } }
         }
-        if root.compact : VerticalBox {
+        if SettingsMetrics.offers-palette && root.compact : VerticalBox {
             padding: 0px;
             spacing: 8px;
             HorizontalBox {
@@ -648,10 +650,10 @@ export component ThemeEditor inherits Rectangle {
             }
         }
 
-        if AppTheme.preset == "custom" : Rectangle { height: 1px; background: AppTheme.border-subtle; }
+        if SettingsMetrics.offers-palette && AppTheme.preset == "custom" : Rectangle { height: 1px; background: AppTheme.border-subtle; }
         // A phone row only fits the mode choice, so the heading and the save
         // state get their own lines there.
-        if AppTheme.preset == "custom" && root.compact : Text {
+        if SettingsMetrics.offers-palette && AppTheme.preset == "custom" && root.compact : Text {
             text: @tr("Custom palette");
             color: AppTheme.heading;
             font-size: TypeScale.body;
@@ -660,7 +662,7 @@ export component ThemeEditor inherits Rectangle {
         }
         // The radio buttons set the row height; vertical padding would leave
         // the texts beside them too short to show.
-        if AppTheme.preset == "custom" : HorizontalBox {
+        if SettingsMetrics.offers-palette && AppTheme.preset == "custom" : HorizontalBox {
             height: max(26px, self.preferred-height);
             padding-top: 0px;
             padding-bottom: 0px;
@@ -691,14 +693,14 @@ export component ThemeEditor inherits Rectangle {
                 vertical-alignment: center;
             }
         }
-        if AppTheme.preset == "custom" && root.compact : Text {
+        if SettingsMetrics.offers-palette && AppTheme.preset == "custom" && root.compact : Text {
             text: ThemeDraft.dirty ? @tr("Unsaved changes") : @tr("Saved");
             color: ThemeDraft.dirty ? AppTheme.accent : AppTheme.secondary;
             font-size: TypeScale.caption;
             wrap: word-wrap;
         }
 
-        if AppTheme.preset == "custom" && !root.compact : HorizontalBox {
+        if SettingsMetrics.offers-palette && AppTheme.preset == "custom" && !root.compact : HorizontalBox {
             height: 48px;
             spacing: 8px;
             ThemeColorChip { horizontal-stretch: 1; name: @tr("Primary"); value: root.current-primary; selected: root.selected-token == "primary"; chosen => { root.selected-token = "primary"; } }
@@ -707,7 +709,7 @@ export component ThemeEditor inherits Rectangle {
             ThemeColorChip { horizontal-stretch: 1; name: @tr("Text"); value: root.current-text; selected: root.selected-token == "text"; chosen => { root.selected-token = "text"; } }
             ThemeColorChip { horizontal-stretch: 1; name: @tr("Border"); value: root.current-border; selected: root.selected-token == "border"; chosen => { root.selected-token = "border"; } }
         }
-        if AppTheme.preset == "custom" && root.compact : VerticalBox {
+        if SettingsMetrics.offers-palette && AppTheme.preset == "custom" && root.compact : VerticalBox {
             height: 160px;
             padding: 0px;
             spacing: 8px;
@@ -735,13 +737,13 @@ export component ThemeEditor inherits Rectangle {
             }
         }
 
-        if AppTheme.preset == "custom" : RuntimeColorPicker {
+        if SettingsMetrics.offers-palette && AppTheme.preset == "custom" : RuntimeColorPicker {
             height: 222px;
             value: root.current-value;
             edited(value) => { root.set-current-value(value); }
         }
 
-        if AppTheme.preset == "custom" : contrast-status := Rectangle {
+        if SettingsMetrics.offers-palette && AppTheme.preset == "custom" : contrast-status := Rectangle {
             height: max(root.compact ? 54px : 34px, warning-layout.preferred-height);
             border-radius: LayoutMetrics.small-radius;
             private property <color> fill-color: root.contrast-valid ? AppTheme.accent-soft : AppTheme.destructive.mix(AppTheme.surface, 0.12);
@@ -776,7 +778,7 @@ export component ThemeEditor inherits Rectangle {
         }
 
         // A phone row may be too narrow for three long translated labels.
-        if AppTheme.preset == "custom" : HorizontalBox {
+        if SettingsMetrics.offers-palette && AppTheme.preset == "custom" : HorizontalBox {
             height: 32px;
             spacing: 8px;
             Button { text: root.compact ? @tr("Reset") : @tr("Reset this palette"); label-overflow: elide; clicked => { root.reset-current-palette(); } }

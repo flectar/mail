@@ -1,0 +1,16 @@
+import { LayoutMetrics } from "../../design-system.slint";
+
+// What a card looks like in the default look (docs/design-system.md, Looks):
+// the box that groups a few settings, in the color its page gives it inside a
+// faint edge. Whoever uses it puts the contents in.
+export component CardSurface inherits Rectangle {
+    // The colors the page asks for.
+    in property <color> fill;
+    in property <color> edge;
+
+    border-radius: LayoutMetrics.corner-radius;
+    border-width: 1px;
+    border-color: root.edge;
+    background: root.fill;
+    @children
+}

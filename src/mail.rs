@@ -1,5 +1,6 @@
 use crate::favicon::domain_from_address;
 use crate::mail_scope::{LabelKind, Scope, StandardMailbox};
+use crate::recipient_field::{parse_address, recipient_entries};
 use flectar_mail_core::{
     Core, ReminderChoice,
     config::Paths,
@@ -292,6 +293,9 @@ pub struct ComposeSource {
     pub html_body: Option<String>,
     /// The message's files, for a forward or an edited copy to carry along.
     pub attachments: Vec<flectar_mail_core::models::AttachmentMeta>,
+    /// The reader shows messages it carries below what was written, which a
+    /// reply, a forward and an edited copy take without them (#257).
+    pub shows_messages: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -1659,22 +1663,39 @@ impl CoreMailSource {
             self.answering_account(message).await?;
         // The original's own images come inline, fetched now if they weren't
         // yet: the thread leaves those still downloading as cid: links, which
-        // a reply or forward could not carry. Its files are those the HTML
-        // it carries doesn't show, whatever their disposition says.
-        let (html_body, attachments) = match tokio::time::timeout(
+        // a reply or forward could not carry. Its body is as it was written,
+        // without the messages the reader shows below it (#257). Should that
+        // take too long, it's what the reader shows.
+        let (text_body, html_body, attachments, shows_messages) = match tokio::time::timeout(
             COMPOSE_IMAGES_WAIT,
             self.core.get_body_for_compose(message.id),
         )
         .await
         {
-            Ok(Ok(detail)) if detail.html_body.is_some() => (detail.html_body, detail.attachments),
-            _ => (message.html_body.clone(), message.attachments.clone()),
+            Ok(Ok(detail))
+                if detail.body_state == "cached"
+                    || detail.html_body.is_some()
+                    || detail.text_body.is_some() =>
+            {
+                // The text written differs from the reader's when the
+                // reader shows messages below it.
+                let shows_messages = detail.text_body != message.text_body;
+                (
+                    detail.text_body,
+                    detail.html_body,
+                    detail.attachments,
+                    shows_messages,
+                )
+            }
+            _ => (
+                message.text_body.clone(),
+                message.html_body.clone(),
+                message.attachments.clone(),
+                false,
+            ),
         };
         let html_body = html_body.filter(|html| !html.trim().is_empty());
-        let attachments = attachments
-            .into_iter()
-            .filter(|attachment| html_body.is_none() || !attachment.in_body)
-            .collect();
+        let attachments = files_to_carry(attachments, html_body.is_some());
 
         Ok(ComposeSource {
             message_id: message.id,
@@ -1687,13 +1708,15 @@ impl CoreMailSource {
             cc: message.cc.clone(),
             subject: message.subject.clone(),
             date: message.date,
-            text_body: message
-                .text_body
-                .clone()
+            // A message not read yet is answered with its preview, but not
+            // one whose text is all the messages it carries.
+            text_body: text_body
                 .filter(|body| !body.trim().is_empty())
-                .unwrap_or_else(|| message.snippet.clone()),
+                .or_else(|| (!shows_messages).then(|| message.snippet.clone()))
+                .unwrap_or_default(),
             html_body,
             attachments,
+            shows_messages,
         })
     }
 
@@ -2274,6 +2297,33 @@ impl CoreMailSource {
             .await
     }
 
+    /// Give actions new keys on one operating system: `None` puts an action
+    /// back to its default keys, and an empty list leaves it with none. The
+    /// other actions and systems keep theirs, so a change synced from
+    /// another device meanwhile stays.
+    pub async fn set_keyboard_shortcuts(
+        &self,
+        system: &'static str,
+        changes: Vec<(String, Option<Vec<Vec<String>>>)>,
+    ) -> Result<(), String> {
+        self.update_settings(move |settings| {
+            let keys = settings
+                .keyboard_shortcuts
+                .entry(system.to_owned())
+                .or_default();
+            for (action, change) in changes {
+                match change {
+                    Some(list) => keys.insert(action, list),
+                    None => keys.remove(&action),
+                };
+            }
+            if keys.is_empty() {
+                settings.keyboard_shortcuts.remove(system);
+            }
+        })
+        .await
+    }
+
     pub async fn set_check_for_updates(&self, enabled: bool) -> Result<(), String> {
         self.update_settings(move |settings| settings.check_for_updates = enabled)
             .await
@@ -2517,6 +2567,11 @@ impl CoreMailSource {
             .await
     }
 
+    pub async fn set_look(&self, look: flectar_mail_core::models::Look) -> Result<(), String> {
+        self.update_settings(move |settings| settings.look = look)
+            .await
+    }
+
     pub async fn set_reduce_motion(&self, preference: &str) -> Result<(), String> {
         let preference = flectar_mail_core::models::ReduceMotion::parse(preference)
             .ok_or("Unknown reduce motion preference")?;
@@ -2737,20 +2792,6 @@ impl CoreMailSource {
             .set_account_color(account_id, color)
             .await
             .map_err(|error| error.to_string())
-    }
-
-    pub async fn set_tray_settings(
-        &self,
-        show_icon: bool,
-        close_to_tray: bool,
-        start_minimized: bool,
-    ) -> Result<(), String> {
-        self.update_settings(move |settings| {
-            settings.show_tray_icon = show_icon;
-            settings.close_to_tray = close_to_tray;
-            settings.start_minimized = Some(start_minimized);
-        })
-        .await
     }
 
     pub async fn set_window_frame(&self, frame: &str) -> Result<(), String> {
@@ -4084,72 +4125,6 @@ fn parse_recipients(value: &str) -> Result<Vec<Address>, String> {
     recipient_entries(value).map(parse_address).collect()
 }
 
-/// The entries of a recipient field. Commas, semicolons and line breaks
-/// separate them: rows wrap onto several lines, and pasted lists often put
-/// one address per line. A separator inside a quoted name, as in
-/// `"Doe, Jane" <jane@example.com>` (RFC 5322 section 3.2.4), doesn't.
-pub(crate) fn recipient_entries(field: &str) -> impl Iterator<Item = &str> {
-    let mut entries = Vec::new();
-    let (mut start, mut quoted, mut escaped) = (0, false, false);
-    for (index, character) in field.char_indices() {
-        match character {
-            _ if escaped => escaped = false,
-            '\\' if quoted => escaped = true,
-            '"' => quoted = !quoted,
-            ',' | ';' | '\n' if !quoted => {
-                entries.push(&field[start..index]);
-                start = index + character.len_utf8();
-            }
-            _ => {}
-        }
-    }
-    entries.push(&field[start..]);
-    entries
-        .into_iter()
-        .map(str::trim)
-        .filter(|entry| !entry.is_empty())
-}
-
-pub(crate) fn parse_address(value: &str) -> Result<Address, String> {
-    let (name, email) = value
-        .rsplit_once('<')
-        .and_then(|(name, email)| email.strip_suffix('>').map(|email| (Some(name), email)))
-        .unwrap_or((None, value));
-    let email = email.trim();
-    // Multiline/pasted input must never smuggle a header break into an
-    // address: reject any surviving control characters.
-    if email.contains(['\r', '\n']) || !email.contains('@') {
-        return Err(format!("invalid recipient: {value}"));
-    }
-    Ok(Address {
-        name: name
-            .map(str::trim)
-            .map(unquoted_name)
-            .filter(|name| !name.is_empty()),
-        email: email.to_owned(),
-    })
-}
-
-/// A display name without the quotes and backslashes a header puts around
-/// it, as copied from a message: `"Doe, Jane"` is `Doe, Jane`.
-fn unquoted_name(name: &str) -> String {
-    let Some(inner) = name
-        .strip_prefix('"')
-        .and_then(|name| name.strip_suffix('"'))
-    else {
-        return name.to_owned();
-    };
-    let mut unquoted = String::with_capacity(inner.len());
-    let mut characters = inner.chars();
-    while let Some(character) = characters.next() {
-        match character {
-            '\\' => unquoted.extend(characters.next()),
-            _ => unquoted.push(character),
-        }
-    }
-    unquoted.trim().to_owned()
-}
-
 const fn standard_mailbox_view(mailbox: StandardMailbox) -> View {
     match mailbox {
         StandardMailbox::Inbox => View::Inbox,
@@ -5367,6 +5342,19 @@ fn markdown_options() -> Options {
     Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_SMART_PUNCTUATION
 }
 
+/// The files of a message that a forward, or a copy edited as new, carries:
+/// those the HTML it carries doesn't show, whatever their disposition says,
+/// and none inside a message among them, which that message carries (#257).
+fn files_to_carry(
+    attachments: Vec<flectar_mail_core::models::AttachmentMeta>,
+    carries_html: bool,
+) -> Vec<flectar_mail_core::models::AttachmentMeta> {
+    attachments
+        .into_iter()
+        .filter(|attachment| !(carries_html && attachment.in_body) && !attachment.inside_message)
+        .collect()
+}
+
 /// Render the compose document to safe email HTML. CommonMark is the native
 /// editor format; sanitizing the generated fragment keeps manually typed HTML
 /// inert while retaining email-safe links, underline tags, and formatting.
@@ -5469,9 +5457,9 @@ pub fn fixtures() -> Vec<EmailFixture> {
 mod tests {
     use super::{
         ComposeMessage, MailTarget, SidebarBadges, compose_args, display_thread_subject,
-        mailbox_entries, mailbox_entries_with_counts, markdown_to_html, markdown_to_plain_text,
-        message_summary_to_message, readable_message_html, recipients_line, resolve_scope,
-        server_only_folders, shown_times, sidebar_badges, summary_to_message,
+        files_to_carry, mailbox_entries, mailbox_entries_with_counts, markdown_to_html,
+        markdown_to_plain_text, message_summary_to_message, readable_message_html, recipients_line,
+        resolve_scope, server_only_folders, shown_times, sidebar_badges, summary_to_message,
         unified_mailbox_entries, validated_startup_scope, with_local_mail,
     };
     use crate::mail_scope::{LabelKind, Scope, StandardMailbox};
@@ -6023,6 +6011,7 @@ mod tests {
                 is_inline: false,
                 in_body: false,
                 holds_files: false,
+                inside_message: false,
             }),
             attachment_total: 2,
         };
@@ -6099,6 +6088,38 @@ mod tests {
         assert!(!html.contains("<script"));
         assert!(!html.contains("alert('no')"));
         assert!(html.contains("Safe"));
+    }
+
+    /// A forward carries a message among the files whole, and not the files
+    /// listed after it as that message's again (#257). An image the HTML it
+    /// carries shows goes with that HTML.
+    #[test]
+    fn a_forward_carries_the_files_of_a_message_inside_it_once() {
+        let file = |id, in_body, inside_message| flectar_mail_core::models::AttachmentMeta {
+            id,
+            filename: None,
+            mime_type: None,
+            size: None,
+            is_inline: in_body,
+            in_body,
+            holds_files: false,
+            inside_message,
+        };
+        let files = || {
+            vec![
+                file(1, false, false),
+                file(2, true, false),
+                file(3, false, false),
+                // The files of the message that file 3 is.
+                file(4, true, true),
+                file(5, false, true),
+            ]
+        };
+        let ids = |files: Vec<flectar_mail_core::models::AttachmentMeta>| {
+            files.iter().map(|file| file.id).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(files_to_carry(files(), true)), [1, 3]);
+        assert_eq!(ids(files_to_carry(files(), false)), [1, 2, 3]);
     }
 
     #[test]

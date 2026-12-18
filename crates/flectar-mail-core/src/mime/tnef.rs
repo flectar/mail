@@ -288,13 +288,13 @@ impl Attachment {
 }
 
 /// A name without the folders a sender's path put before it.
-fn without_folders(name: &str) -> &str {
+pub(super) fn without_folders(name: &str) -> &str {
     name.rsplit(['/', '\\']).next().unwrap_or(name).trim()
 }
 
 /// `value` as a media type, lowercase and without parameters, when it's one
 /// ([RFC 6838] 4.2).
-fn media_type(value: &str) -> Option<String> {
+pub(super) fn media_type(value: &str) -> Option<String> {
     let value = value.split(';').next()?.trim().to_ascii_lowercase();
     let (kind, subtype) = value.split_once('/')?;
     let name = |part: &str| {
@@ -483,7 +483,7 @@ fn decode(bytes: &[u8], text: &Text, code_page: Option<u32>) -> String {
 }
 
 /// The encoding of Windows code page `code_page`, if it has one.
-fn encoding_for(code_page: u32) -> Option<&'static encoding_rs::Encoding> {
+pub(super) fn encoding_for(code_page: u32) -> Option<&'static encoding_rs::Encoding> {
     let label = match code_page {
         65001 => "utf-8",
         874 => "windows-874",

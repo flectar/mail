@@ -9,6 +9,7 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 
 slint::slint! {
     #[edition = "1.19"]
+    #[library_path(look) = "ui/looks/flectar"]
     import { TabOverview, TabSwitcherButton } from "../ui/components/tab-overview.slint";
     import { MotionSettings } from "../ui/design-system.slint";
     import { TabsUi } from "../ui/components/tabs-ui.slint";
