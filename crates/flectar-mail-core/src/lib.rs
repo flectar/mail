@@ -20754,13 +20754,15 @@ mod calendar_connection_tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     /// A loopback CalDAV server with one calendar collection per path, each
-    /// accepting only its own credentials. It stores uploaded events and
-    /// records every request as (method, path, credentials).
+    /// accepting only its own credentials. A stable ctag lets us test
+    /// uploads without serving the events back in a REPORT. Records every
+    /// request as (method, path, credentials).
     #[derive(Default)]
     struct DavServer {
         // (collection path, display name, "user:password")
         collections: Mutex<Vec<(String, String, String)>>,
         requests: Mutex<Vec<(String, String, Option<String>)>>,
+        reject_uploads: Mutex<bool>,
     }
 
     impl DavServer {
@@ -20804,12 +20806,15 @@ mod calendar_connection_tests {
                 return "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n".into();
             }
             let body = match method {
+                "PUT" if *self.reject_uploads.lock().unwrap() => {
+                    return "HTTP/1.1 501 Not Implemented\r\nContent-Length: 0\r\n\r\n".into();
+                }
                 "PUT" => {
                     return "HTTP/1.1 201 Created\r\nETag: \"1\"\r\nContent-Length: 0\r\n\r\n"
                         .into();
                 }
                 "PROPFIND" => format!(
-                    r#"<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:response><d:href>{collection}</d:href><d:propstat><d:prop><d:resourcetype><d:collection/><c:calendar/></d:resourcetype><d:displayname>{name}</d:displayname></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#
+                    r#"<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:response><d:href>{collection}</d:href><d:propstat><d:prop><d:resourcetype><d:collection/><c:calendar/></d:resourcetype><d:displayname>{name}</d:displayname><cs:getctag xmlns:cs="http://calendarserver.org/ns/">1</cs:getctag></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#
                 ),
                 _ => r#"<d:multistatus xmlns:d="DAV:"></d:multistatus>"#.to_owned(),
             };
@@ -20929,6 +20934,64 @@ mod calendar_connection_tests {
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
         panic!("the calendar task never reached the expected state");
+    }
+
+    #[tokio::test]
+    async fn a_rejected_caldav_upload_shows_in_settings_until_it_succeeds() {
+        let (server, dav) = dav_server(&[("/work/", "Work", "me:password")]).await;
+        let temp = tempfile::tempdir().unwrap();
+        let core = start_test_core(&Paths::for_tests(temp.path())).await;
+        core.connect_caldav(caldav(None, &format!("{server}/work/"), Some("password")))
+            .await
+            .unwrap();
+        *dav.reject_uploads.lock().unwrap() = true;
+        let event = core
+            .create_event(CreateEventArgs {
+                account_id: 1,
+                calendar_id: None,
+                summary: "Private appointment".into(),
+                description: None,
+                location: None,
+                join_url: None,
+                starts_at: 1_800_000_000_000,
+                ends_at: 1_800_003_600_000,
+                all_day: false,
+                attendees: Vec::new(),
+                url: None,
+            })
+            .await
+            .unwrap();
+
+        core.sync_calendars_now().await;
+        let connections = core.list_calendar_connections().await.unwrap();
+        assert_eq!(
+            connections[0].last_error.as_deref(),
+            Some("Could not upload an event to Work (HTTP 501)")
+        );
+        let pending = core
+            .calendar_db
+            .read(|c| repo::calendar::dirty_rows(c, 1))
+            .await
+            .unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].event.id, event.id);
+        assert!(pending[0].caldav_href.is_none());
+
+        *dav.reject_uploads.lock().unwrap() = false;
+        core.sync_calendars_now().await;
+        assert_eq!(
+            core.list_calendar_connections().await.unwrap()[0].last_error,
+            None
+        );
+        core.calendar_db
+            .read(move |c| {
+                assert!(repo::calendar::dirty_rows(c, 1)?.is_empty());
+                let row = repo::calendar::sync_row_for(c, event.id)?.unwrap();
+                assert_eq!(row.etag.as_deref(), Some("\"1\""));
+                Ok(())
+            })
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
