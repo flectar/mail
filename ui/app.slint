@@ -1251,6 +1251,9 @@ export component AppWindow inherits Window {
     callback select_scope(string);
     callback toggle_folder(int, bool);
     callback toggle_sidebar_section(string, bool);
+    // Collapse every account while any is open, or expand them all when every
+    // account is collapsed.
+    callback toggle_all_accounts();
     callback filter_folders(string);
     callback create_folder(int, int, string);
     // Create a folder at the top of the mail kept on this device, which
@@ -2589,6 +2592,7 @@ export component AppWindow inherits Window {
             set_mail_oldest_first(oldest) => { root.set_mail_oldest_first(oldest); }
             select_scope(scope) => { root.select_scope(scope); }
             toggle_sidebar_section(key, open) => { root.toggle_sidebar_section(key, open); }
+            toggle_all_accounts => { root.toggle_all_accounts(); }
             toggle_folder(id, expanded) => { root.toggle_folder(id, expanded); }
             filter_folders(query) => { root.filter_folders(query); }
             request_folder_create(account-id, parent-id, parent-name, account-name) => {
