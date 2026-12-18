@@ -33,6 +33,11 @@ const SPARE: Duration = Duration::from_secs(30);
 /// silent. Behind a proxy that holds what the server sends until the end,
 /// pings don't arrive either, so only a long silence opens it again.
 const CHANGE_SILENCE: Duration = Duration::from_secs(30 * 60);
+/// How long a connection must have stayed open for the next to open at
+/// once when it ends: as long as its first ping takes to come. One that ends
+/// sooner counts as a failure, so a server or proxy that ends each
+/// connection at once is asked again only after a wait that grows each time.
+const LASTED: Duration = Duration::from_secs(PING as u64);
 /// What a hub keeps for a listener that falls behind.
 const KEPT: usize = 64;
 
@@ -51,9 +56,25 @@ pub(crate) enum Heard {
 #[derive(Default)]
 pub(crate) struct PushHubs {
     hubs: Mutex<HashMap<i64, Weak<Hub>>>,
-    /// How long a connection may stay silent, whatever its pings say; tests
-    /// shorten it.
+    times: Times,
+}
+
+/// How long connections wait, which tests shorten.
+#[derive(Debug, Clone, Copy)]
+struct Times {
+    /// How long a connection may stay silent, whatever its pings say.
     silence: Option<Duration>,
+    /// See [`LASTED`].
+    lasted: Duration,
+}
+
+impl Default for Times {
+    fn default() -> Self {
+        Self {
+            silence: None,
+            lasted: LASTED,
+        }
+    }
 }
 
 /// The connection of one sign-in, held while it has listeners.
@@ -84,10 +105,12 @@ impl Listener {
 }
 
 impl PushHubs {
+    /// Hubs whose connections may stay silent for `silence` at most, and
+    /// open again at once when they end after `lasted`.
     #[cfg(test)]
-    pub(crate) fn with_silence(silence: Duration) -> Self {
+    pub(crate) fn with_times(silence: Option<Duration>, lasted: Duration) -> Self {
         Self {
-            silence: Some(silence),
+            times: Times { silence, lasted },
             ..Self::default()
         }
     }
@@ -110,7 +133,7 @@ impl PushHubs {
             _stop: stop,
         });
         hubs.insert(owner, Arc::downgrade(&hub));
-        tokio::spawn(run(ctx.clone(), owner, heard, stopped, self.silence));
+        tokio::spawn(run(ctx.clone(), owner, heard, stopped, self.times));
         Listener {
             heard: listening,
             _hub: hub,
@@ -142,11 +165,11 @@ async fn run(
     owner: i64,
     heard: broadcast::Sender<Heard>,
     stopped: oneshot::Receiver<()>,
-    silence: Option<Duration>,
+    times: Times,
 ) {
     tokio::select! {
         _ = stopped => {}
-        () = hold(&ctx, owner, &heard, silence) => {}
+        () = hold(&ctx, owner, &heard, times) => {}
     }
 }
 
@@ -161,23 +184,21 @@ enum Ended {
     /// It stayed silent from the start, as a proxy that holds what the
     /// server sends until the end makes it, or a server that sends no pings.
     NeverHeard,
+    /// The server ended it before it lasted [`LASTED`], after a change or
+    /// not.
+    Soon,
 }
 
 /// Keep a connection of `owner`'s sign-in open, opening it again whenever
 /// it ends.
-async fn hold(
-    ctx: &SyncCtx,
-    owner: i64,
-    heard: &broadcast::Sender<Heard>,
-    silence: Option<Duration>,
-) {
+async fn hold(ctx: &SyncCtx, owner: i64, heard: &broadcast::Sender<Heard>, times: Times) {
     let mut backoff = pacing::Backoff::default();
     let mut stream = Stream {
         connected: None,
         after_change: false,
         last_event_id: None,
         pings: None,
-        silence,
+        times,
     };
     let mut announce = true;
     loop {
@@ -214,6 +235,21 @@ async fn hold(
                 continue;
             }
             Ok(Ended::NeverHeard) => continue,
+            // Waits as after a failure. What changes meanwhile goes unheard,
+            // so the next connection tells its listeners.
+            Ok(Ended::Soon) => {
+                let wait = backoff
+                    .after(&CoreError::Network(
+                        "JMAP push ended soon after it opened".into(),
+                    ))
+                    .duration;
+                tracing::debug!(
+                    owner,
+                    ?wait,
+                    "JMAP push ended soon after it opened; opening it again later"
+                );
+                wait
+            }
             Err(error) => {
                 match &error {
                     CoreError::Auth(_) | CoreError::NeedsReauth if !pace.waits_to_sign_in() => {
@@ -247,7 +283,7 @@ struct Stream {
     last_event_id: Option<String>,
     /// How often the server said it pings.
     pings: Option<Duration>,
-    silence: Option<Duration>,
+    times: Times,
 }
 
 impl Stream {
@@ -277,9 +313,12 @@ impl Stream {
             .event_source(&types, after_change, PING, self.last_event_id.as_deref())
             .await
             .map_err(super::client::map_error)?;
+        let opened = Instant::now();
         if announce {
-            let _ = heard.send(Heard::Opened { at: Instant::now() });
+            let _ = heard.send(Heard::Opened { at: opened });
         }
+        let lasted = self.times.lasted;
+        let soon = || opened.elapsed() < lasted;
         let mut body = response.bytes_stream();
         let mut parser = EventParser::default();
         let mut heard_any = false;
@@ -294,7 +333,7 @@ impl Stream {
             let silence = if after_change && !pinged {
                 CHANGE_SILENCE
             } else {
-                self.silence.unwrap_or_else(|| {
+                self.times.silence.unwrap_or_else(|| {
                     self.pings
                         .map_or(FIRST_SILENCE, |pings| pings.saturating_mul(2) + SPARE)
                 })
@@ -302,9 +341,15 @@ impl Stream {
             let bytes = match tokio::time::timeout(silence, body.next()).await {
                 Ok(Some(Ok(bytes))) => bytes,
                 Ok(None) if changed && after_change => {
+                    let ended = if soon() {
+                        Ended::Soon
+                    } else {
+                        Ended::AfterChange
+                    };
                     self.connected = Some(connected);
-                    return Ok(Ended::AfterChange);
+                    return Ok(ended);
                 }
+                Ok(None | Some(Err(_))) if heard_any && soon() => return Ok(Ended::Soon),
                 Ok(None | Some(Err(_))) | Err(_) if heard_any => return Ok(Ended::Dropped),
                 Err(_) => return Ok(Ended::NeverHeard),
                 Ok(None) => {

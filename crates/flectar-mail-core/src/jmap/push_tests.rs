@@ -299,14 +299,15 @@ async fn one_connection_carries_the_pushes_of_a_sign_in() {
     assert!(server.opened.try_recv().is_err());
 }
 
-/// A connection that ends opens again at once, and tells its listeners,
-/// which may have missed changes meanwhile.
+/// A connection that ends after it lasted opens again at once, and tells its
+/// listeners, which may have missed changes meanwhile.
 #[tokio::test]
 async fn a_connection_that_ends_opens_again_and_says_so() {
     let directory = tempfile::tempdir().unwrap();
     let mut server = server().await;
     let (core, owner) = owner(&directory, &server.origin).await;
-    let ctx = core.sync_ctx();
+    let mut ctx = core.sync_ctx();
+    ctx.push_hubs = Arc::new(PushHubs::with_times(None, Duration::ZERO));
     let mut listener = ctx.push_hubs.listen(&ctx, owner);
     soon(server.opened.recv()).await.unwrap();
     let Some(Heard::Opened { at: first }) = soon(listener.next()).await else {
@@ -331,6 +332,35 @@ async fn a_connection_that_ends_opens_again_and_says_so() {
     assert!(again > first);
 }
 
+/// A connection that the server ends soon after it opened, after a change or
+/// not, opens again only after a wait, as after a failure, and tells its
+/// listeners.
+#[tokio::test]
+async fn a_connection_that_ends_at_once_opens_again_later() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut server = server().await;
+    let (core, owner) = owner(&directory, &server.origin).await;
+    let ctx = core.sync_ctx();
+    let mut listener = ctx.push_hubs.listen(&ctx, owner);
+    soon(server.opened.recv()).await.unwrap();
+    let Some(Heard::Opened { at: first }) = soon(listener.next()).await else {
+        panic!("not opened");
+    };
+
+    server
+        .next
+        .send(Next::Send(state(json!({"a1": {"Email": "s1"}}), None)))
+        .unwrap();
+    server.next.send(Next::End).unwrap();
+    assert_eq!(changed_accounts(soon(listener.next()).await), ["a1"]);
+    soon(server.opened.recv()).await.unwrap();
+    let Some(Heard::Opened { at: again }) = soon(listener.next()).await else {
+        panic!("not opened again");
+    };
+    // The first wait after a failure, less a quarter at most.
+    assert!(again.duration_since(first) >= Duration::from_millis(750));
+}
+
 /// RFC 8620 has a client ask the server to end each connection after a
 /// change when pings don't arrive, as behind a proxy that holds what the
 /// server sends until the end. Once pings arrive, it stays open again.
@@ -340,7 +370,10 @@ async fn a_silent_connection_ends_after_each_change() {
     let mut server = server().await;
     let (core, owner) = owner(&directory, &server.origin).await;
     let mut ctx = core.sync_ctx();
-    ctx.push_hubs = Arc::new(PushHubs::with_silence(Duration::from_millis(500)));
+    ctx.push_hubs = Arc::new(PushHubs::with_times(
+        Some(Duration::from_millis(500)),
+        Duration::ZERO,
+    ));
     let mut listener = ctx.push_hubs.listen(&ctx, owner);
     let head = soon(server.opened.recv()).await.unwrap();
     assert!(head.contains("closeafter=no"), "{head}");
