@@ -1949,6 +1949,7 @@ dependencies = [
  "html5ever",
  "i-slint-core",
  "image",
+ "image-webp",
  "jpeg-decoder",
  "keyboard-types",
  "kurbo",

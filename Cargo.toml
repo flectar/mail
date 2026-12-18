@@ -181,6 +181,8 @@ cosmic-text = { version = "0.19", default-features = false, features = ["std", "
 # The script type of cosmic-text's font fallback lists (src/han_fallback.rs).
 unicode-script = "0.5"
 image = { version = "0.25", default-features = false, features = ["gif", "ico", "jpeg", "png", "webp"] }
+# Use image's WebP decoder directly to limit the size of EXIF reads.
+image-webp = "0.2.4"
 # Reads photos at a half, a quarter or an eighth of their size, to shrink them and to show
 # them in the composer (src/photo_shrink.rs).
 jpeg-decoder = { version = "0.3.2", default-features = false }
