@@ -102,6 +102,11 @@ every build:
   declaration in App Store Connect. Once it has accepted it, set the key to
   `true` and add the `ITSEncryptionExportComplianceCode` Apple gives
   ([Apple's guide](https://developer.apple.com/help/app-store-connect/reference/app-information/export-compliance-documentation-for-encryption)).
+- **Languages.** The app translates itself from its own catalogs, without
+  the `.lproj` folders iOS looks for, so `CFBundleLocalizations` names the
+  languages it is in. The App Store lists them, and iOS shows its own parts
+  of the app, such as the file picker, in them. A test in
+  `src/ui_language.rs` keeps the list in step with `UI_LANGUAGES`.
 
 ## Known limitations
 
