@@ -1325,6 +1325,7 @@ fn header_properties(rule_headers: &[String]) -> Vec<EmailProperty> {
         EmailProperty::InReplyTo,
         EmailProperty::References,
         EmailProperty::From,
+        EmailProperty::ReplyTo,
         EmailProperty::To,
         EmailProperty::Cc,
         EmailProperty::Bcc,
@@ -1907,6 +1908,7 @@ async fn persist_emails(
                 let to = addresses(email.to());
                 let cc = addresses(email.cc());
                 let bcc = addresses(email.bcc());
+                let reply_to = addresses(email.reply_to());
                 // Servers may keep the body's line breaks in `preview`, which
                 // the single-line mail list would stack over the row above.
                 let snippet = crate::mime::make_snippet(email.preview().unwrap_or_default());
@@ -2012,7 +2014,8 @@ async fn persist_emails(
                            size=?18, snippet=?19, jmap_blob_id=?20,
                            verification_code=CASE WHEN jmap_blob_id IS NOT ?20 THEN ?23 ELSE verification_code END,
                            body_state=CASE WHEN jmap_blob_id IS NOT ?20 THEN 'none' ELSE body_state END,
-                           raw_path=CASE WHEN jmap_blob_id IS NOT ?20 THEN NULL ELSE raw_path END
+                           raw_path=CASE WHEN jmap_blob_id IS NOT ?20 THEN NULL ELSE raw_path END,
+                           reply_to=?24
                          WHERE id=?1",
                         params![
                             existing.id,
@@ -2038,6 +2041,7 @@ async fn persist_emails(
                             pending_mailboxes as i64,
                             pending_keywords as i64,
                             verification_code,
+                            repo::messages::addresses_or_null(&reply_to)?,
                         ],
                     )?;
                     local_id = existing.id;
@@ -2081,6 +2085,7 @@ async fn persist_emails(
                         to,
                         cc,
                         bcc,
+                        reply_to,
                         date,
                         internal_date: Some(date),
                         is_read,

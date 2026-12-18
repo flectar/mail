@@ -285,6 +285,8 @@ pub struct ComposeSource {
     pub from: Address,
     pub to: Vec<Address>,
     pub cc: Vec<Address>,
+    /// Where the author asks replies to go, in place of `from`.
+    pub reply_to: Vec<Address>,
     pub subject: String,
     pub date: i64,
     pub text_body: String,
@@ -1703,12 +1705,12 @@ impl CoreMailSource {
         // a reply or forward could not carry. Its body is as it was written,
         // without the messages the reader shows below it (#257). Should that
         // take too long, it's what the reader shows.
-        let (text_body, html_body, attachments, shows_messages) = match tokio::time::timeout(
+        let for_compose = tokio::time::timeout(
             COMPOSE_IMAGES_WAIT,
             self.core.get_body_for_compose(message.id),
         )
-        .await
-        {
+        .await;
+        let (text_body, html_body, attachments, shows_messages, reply_to) = match for_compose {
             Ok(Ok(detail))
                 if detail.body_state == "cached"
                     || detail.html_body.is_some()
@@ -1722,6 +1724,8 @@ impl CoreMailSource {
                     detail.html_body,
                     detail.attachments,
                     shows_messages,
+                    // Read from the original for mail stored without it.
+                    detail.reply_to,
                 )
             }
             _ => (
@@ -1729,6 +1733,7 @@ impl CoreMailSource {
                 message.html_body.clone(),
                 message.attachments.clone(),
                 false,
+                message.reply_to.clone(),
             ),
         };
         let html_body = html_body.filter(|html| !html.trim().is_empty());
@@ -1743,6 +1748,7 @@ impl CoreMailSource {
             from: message.from.clone(),
             to: message.to.clone(),
             cc: message.cc.clone(),
+            reply_to,
             subject: message.subject.clone(),
             date: message.date,
             // A message not read yet is answered with its preview, but not
