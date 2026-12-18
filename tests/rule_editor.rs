@@ -4,6 +4,7 @@
 
 use i_slint_core::accessibility::AccessibleStringProperty;
 use i_slint_core::item_tree::ItemRc;
+use i_slint_core::items::AccessibleRole;
 use i_slint_core::lengths::LogicalLength;
 use i_slint_core::window::WindowInner;
 use slint::platform::{
@@ -49,6 +50,38 @@ fn labelled(ui: &RuleEditorHarness, label: &str) -> Option<ItemRc> {
             .accessible_string_property(AccessibleStringProperty::Label)
             .as_deref()
             == Some(label)
+        {
+            ControlFlow::Break(item.clone())
+        } else {
+            ControlFlow::Continue(())
+        }
+    })
+}
+
+/// The element inside `root` whose accessible label is exactly `label`,
+/// scrolled into view or not. Settings behind the editor has buttons of the
+/// same names.
+fn labelled_in(root: &ItemRc, label: &str) -> Option<ItemRc> {
+    root.visit_descendants(|item| {
+        if item
+            .accessible_string_property(AccessibleStringProperty::Label)
+            .as_deref()
+            == Some(label)
+        {
+            ControlFlow::Break(item.clone())
+        } else {
+            ControlFlow::Continue(())
+        }
+    })
+}
+
+/// The open editor, the group Settings labels with its title.
+fn open_editor(ui: &RuleEditorHarness) -> Option<ItemRc> {
+    let inner = WindowInner::from_pub(ui.window());
+    ItemRc::new_root(inner.component()).visit_descendants(|item| {
+        let title = item.accessible_string_property(AccessibleStringProperty::Label);
+        if item.accessible_role() == AccessibleRole::Groupbox
+            && matches!(title.as_deref(), Some("New rule" | "Edit rule"))
         {
             ControlFlow::Break(item.clone())
         } else {
@@ -129,8 +162,10 @@ fn editor_opens_for_every_place_with_its_buttons_inside() {
                 let heading = labelled(&ui, "When new mail meets")
                     .unwrap_or_else(|| panic!("the editor opens at {case}"));
                 assert!(heading.is_visible(), "the editor shows at {case}");
+                let editor =
+                    open_editor(&ui).unwrap_or_else(|| panic!("the editor opens at {case}"));
                 for label in buttons {
-                    let button = labelled(&ui, label)
+                    let button = labelled_in(&editor, label)
                         .unwrap_or_else(|| panic!("{label} is in the editor at {case}"));
                     let geometry = button.geometry();
                     let origin = button.map_to_window(geometry.origin);
@@ -161,9 +196,10 @@ fn editor_opens_for_every_place_with_its_buttons_inside() {
     rules.set_place_why("".into());
     rules.set_editing(true);
     draw();
+    let editor = open_editor(&ui).expect("the editor opens with large text");
     let mut tops = Vec::new();
     for label in ["Save rule", "Cancel", "Run on Inbox…", "Delete rule"] {
-        let button = labelled(&ui, label)
+        let button = labelled_in(&editor, label)
             .unwrap_or_else(|| panic!("{label} is in the editor with large text"));
         let geometry = button.geometry();
         let origin = button.map_to_window(geometry.origin);
