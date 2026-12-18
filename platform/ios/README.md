@@ -11,7 +11,7 @@ Releases include an unsigned IPA that people sideload with their own Apple ID;
 
 ## Building
 
-On a Mac with Xcode:
+On a Mac with Xcode 26 or later, as App Store Connect requires:
 
 ```sh
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim
@@ -75,12 +75,39 @@ permissions, which both apps check before installing. People add it once from
 and the apps read it again from there to find updates. Every release is
 published as the latest one, so that address always reaches the newest IPA.
 
+## App Store requirements
+
+The same app goes to the App Store, so it meets the App Store's rules in
+every build:
+
+- **Purchases.** The App Store requires its own in-app purchases for what an
+  app sells, so a copy the App Store or TestFlight installed doesn't offer
+  Flectar Mail Sync's web checkout. The Sync page then shows only where the
+  subscription stands, without prices, the checkout, the subscription page or
+  codes to redeem. Apple signs those copies and leaves out the provisioning
+  profile that sideloaded copies and copies run from Xcode carry, which
+  `sells_sync()` in `src/platform/ios.rs` looks for.
+- **Privacy manifests.** The App Store asks why an app uses certain APIs,
+  such as reading file dates or free disk space. `PrivacyInfo.xcprivacy`
+  gives the app's reasons and `PDFium.xcprivacy` PDFium's, which the build
+  copies into its framework. `scripts/package-ios.sh` runs
+  `scripts/check-ios-privacy-manifest.py`, which reads the binaries and fails
+  when they use such an API without its category in the manifest. Add the
+  category with the reason that applies, from
+  [Apple's list](https://developer.apple.com/documentation/bundleresources/describing-use-of-required-reason-api).
+- **Encryption.** The app brings its own TLS and Flectar Mail Sync's
+  encryption, both standard algorithms, which need no export documents
+  outside France, so `ITSAppUsesNonExemptEncryption` is `false`. Before the
+  App Store offers the app in France, Apple needs the French encryption
+  declaration in App Store Connect. Once it has accepted it, set the key to
+  `true` and add the `ITSEncryptionExportComplianceCode` Apple gives
+  ([Apple's guide](https://developer.apple.com/help/app-store-connect/reference/app-information/export-compliance-documentation-for-encryption)).
+
 ## Known limitations
 
-- Mail syncs while the app is open. There is no background refresh or
-  notification support yet.
-- Without an Apple Developer Program membership there is no App Store or
-  TestFlight build, and copies signed with a free Apple ID expire after 7
-  days unless they are refreshed.
+- Without a push server, new mail arrives when iOS runs a background app
+  refresh, at times it picks from how the app is used.
+- There is no App Store or TestFlight build yet, and copies signed with a free
+  Apple ID expire after 7 days unless they are refreshed.
 - Mobile document transfers are capped at 512 MiB, as
   [platform/README.md](../README.md#known-gaps) describes.
