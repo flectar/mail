@@ -16,6 +16,7 @@ import { SyncUi } from "../device-sync.slint";
 import { Icons } from "../look.slint";
 import { ExchangeSetup } from "../exchange-setup.slint";
 import { CertificateExceptionList, CertificateTrust, CertificateTrustPanel } from "../certificate-trust.slint";
+import { OlderEncryption, OlderEncryptionList, OlderEncryptionPanel } from "../older-encryption.slint";
 
 export component OnboardingView inherits Rectangle {
     in property <bool> compact: false;
@@ -112,6 +113,8 @@ export component OnboardingView inherits Rectangle {
         root.trusted-certificate-pem = "";
         CertificateTrust.exceptions = [];
         CertificateTrust.pending = false;
+        OlderEncryption.servers = [];
+        OlderEncryption.pending = false;
         root.incoming-host = "";
         root.incoming-port = "993";
         root.smtp-host = "";
@@ -523,6 +526,9 @@ export component OnboardingView inherits Rectangle {
                 if root.has-servers && CertificateTrust.exceptions.length > 0 : CertificateExceptionList {
                     enabled: !root.account-setup-in-progress;
                 }
+                if root.has-servers && OlderEncryption.servers.length > 0 : OlderEncryptionList {
+                    enabled: !root.account-setup-in-progress;
+                }
                 if root.has-servers : MailAdvancedFields {
                     incoming-protocol: root.account-protocol;
                     expanded <=> root.advanced-open;
@@ -538,6 +544,22 @@ export component OnboardingView inherits Rectangle {
                     compact: root.width < 520px;
                     enabled: !root.account-setup-in-progress;
                     trusted => {
+                        root.add-password-account(
+                            root.account-protocol,
+                            root.account-email,
+                            root.account-username,
+                            root.account-password,
+                            root.jmap-url,
+                            root.incoming-host,
+                            root.incoming-port,
+                            root.smtp-host,
+                            root.smtp-port
+                        );
+                    }
+                }
+                if root.show-account-status && OlderEncryption.pending : OlderEncryptionPanel {
+                    enabled: !root.account-setup-in-progress;
+                    allowed => {
                         root.add-password-account(
                             root.account-protocol,
                             root.account-email,

@@ -387,6 +387,12 @@ export struct CalendarConnectionRow {
     error: string,
 }
 
+// A server an account allows older encryption, DHE key exchange (#721).
+export struct OlderEncryptionRow {
+    host: string,
+    port: int,
+}
+
 // A server certificate an account accepts although it is issued for other
 // names (#891), as the account's form shows and saves it.
 export struct CertificateExceptionRow {
@@ -448,6 +454,8 @@ export struct AccountRow {
     smtp_security: string,
     trusted_certificate_pem: string,
     certificate_exceptions: [CertificateExceptionRow],
+    // The servers the account allows older encryption (#721).
+    dhe_servers: [OlderEncryptionRow],
     incoming_host: string,
     incoming_port: string,
     smtp_host: string,

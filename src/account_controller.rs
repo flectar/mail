@@ -463,6 +463,7 @@ pub(super) fn apply_connected_accounts(
                 certificate_exceptions: certificate_trust::rows(
                     &config.settings.connection.certificate_exceptions,
                 ),
+                dhe_servers: older_encryption::rows(&config.settings.connection.dhe_servers),
                 incoming_host: config.incoming_host.clone().into(),
                 incoming_port: config.incoming_port.to_string().into(),
                 smtp_host: config.smtp_host.clone().into(),

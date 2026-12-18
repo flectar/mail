@@ -113,6 +113,7 @@ mod number_format;
 mod privacy_consent;
 pub use privacy_consent::PrivacyConsent;
 mod oauth_browser;
+mod older_encryption;
 mod open_messages;
 pub mod pdf_preview;
 mod photo_shrink;
@@ -6250,6 +6251,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 app.global::<CertificateTrust>()
                     .set_exceptions(ModelRc::default());
                 certificate_trust::dismiss(&app);
+                app.global::<OlderEncryption>()
+                    .set_servers(ModelRc::default());
+                older_encryption::dismiss(&app);
                 app.set_account_email("".into());
                 app.set_account_username("".into());
                 app.set_account_password("".into());
@@ -7675,6 +7679,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     );
     mail_setup::register(&app, &runtime, &platform.documents);
     certificate_trust::register(&app);
+    older_encryption::register(&app);
     contact_import::install(
         &app,
         &state,
@@ -7851,6 +7856,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 connection: MailConnectionSettings {
                     trusted_certificate_pem: app.get_trusted_certificate_pem().to_string(),
                     certificate_exceptions: certificate_trust::form_exceptions(&app),
+                    dhe_servers: older_encryption::form_servers(&app),
                     incoming_login,
                     smtp_login,
                     smtp_username: Some(app.get_smtp_username().trim().to_owned())
@@ -7860,6 +7866,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             };
             app.set_account_setup_in_progress(true);
             certificate_trust::dismiss(&app);
+            older_encryption::dismiss(&app);
             let updates = ui_task_tx_for_account.clone();
             let window = app.as_weak();
             runtime_for_account.spawn(async move {
@@ -7874,6 +7881,18 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                             let mismatch = (**mismatch).clone();
                             let _ = window.upgrade_in_event_loop(move |app| {
                                 certificate_trust::show(&app, mismatch);
+                            });
+                        }
+                        // So is a server that offers only older encryption
+                        // with parameters checked in advance, which the form
+                        // may allow (#721).
+                        if let flectar_mail_core::error::CoreError::KeyExchange(mismatch) = &error
+                            && mismatch.failure
+                                == flectar_mail_core::net::tls::KeyExchangeFailure::DheAvailable
+                        {
+                            let server = mismatch.allowed();
+                            let _ = window.upgrade_in_event_loop(move |app| {
+                                older_encryption::show(&app, server);
                             });
                         }
                         UiMessage::detail("Account setup failed: {}", error)
