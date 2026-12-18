@@ -44,9 +44,7 @@ pub(super) fn install(
             let weak = app.as_weak();
             let updates = ui_tasks.clone();
             runtime.spawn(async move {
-                let result = core
-                    .add_shared_mailbox(i64::from(owner_id), &address)
-                    .await;
+                let result = core.add_shared_mailbox(i64::from(owner_id), &address).await;
                 if let Ok(Ok(account)) = &result {
                     let _ = updates
                         .send(UiTaskUpdate {
@@ -172,8 +170,9 @@ mod tests {
             "The server doesn't share a mailbox at sales@contoso.test with this account. It shares team@contoso.test, help@contoso.test."
         );
         assert!(
-            english(SharedMailboxRefusal::NotShared(Vec::new()))
-                .starts_with("The server doesn't share a mailbox at sales@contoso.test with megan@contoso.test.")
+            english(SharedMailboxRefusal::NotShared(Vec::new())).starts_with(
+                "The server doesn't share a mailbox at sales@contoso.test with megan@contoso.test."
+            )
         );
         assert!(english(SharedMailboxRefusal::ReadOnly).contains("sales@contoso.test"));
     }
