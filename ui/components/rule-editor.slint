@@ -297,6 +297,7 @@ export component RuleEditor inherits Rectangle {
     callback close;
     // A phone, or a window too narrow for a condition on one line.
     private property <bool> narrow: root.compact || root.width < 520px;
+    private property <length> button-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
     private property <string> meets: @tr("When new mail meets");
     private property <[string]> match-choices: [@tr("all of these conditions"), @tr("any of these conditions")];
 
@@ -496,18 +497,21 @@ export component RuleEditor inherits Rectangle {
                     font-size: TypeScale.caption;
                     wrap: word-wrap;
                 }
-                HorizontalLayout {
+                // Four buttons don't fit beside each other where the
+                // conditions stack, so they stack too, as full-width buttons
+                // whose labels wrap, the one that saves first.
+                if !root.narrow : HorizontalLayout {
                     spacing: 8px;
                     padding-top: 2px;
                     Button {
-                        height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+                        height: LayoutMetrics.medium-control-height;
                         width: self.content-width;
                         text: @tr("Run on Inbox…");
                         enabled: !MailRules.busy;
                         clicked => { MailRules.run(); }
                     }
                     if MailRules.editing-id != 0 : Button {
-                        height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+                        height: LayoutMetrics.medium-control-height;
                         width: self.content-width;
                         text: @tr("Delete rule");
                         destructive: true;
@@ -516,18 +520,51 @@ export component RuleEditor inherits Rectangle {
                     }
                     Rectangle { horizontal-stretch: 1; }
                     Button {
-                        height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+                        height: LayoutMetrics.medium-control-height;
                         width: self.content-width;
                         text: @tr("Cancel");
                         clicked => { root.close(); }
                     }
                     Button {
-                        height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+                        height: LayoutMetrics.medium-control-height;
                         width: self.content-width;
                         text: @tr("Save rule");
                         primary: true;
                         enabled: !MailRules.busy && MailRules.name != "";
                         clicked => { MailRules.save(); }
+                    }
+                }
+                if root.narrow : VerticalLayout {
+                    spacing: 8px;
+                    padding-top: 2px;
+                    Button {
+                        height: max(root.button-height, self.label-height);
+                        wrap-label: true;
+                        text: @tr("Save rule");
+                        primary: true;
+                        enabled: !MailRules.busy && MailRules.name != "";
+                        clicked => { MailRules.save(); }
+                    }
+                    Button {
+                        height: max(root.button-height, self.label-height);
+                        wrap-label: true;
+                        text: @tr("Cancel");
+                        clicked => { root.close(); }
+                    }
+                    Button {
+                        height: max(root.button-height, self.label-height);
+                        wrap-label: true;
+                        text: @tr("Run on Inbox…");
+                        enabled: !MailRules.busy;
+                        clicked => { MailRules.run(); }
+                    }
+                    if MailRules.editing-id != 0 : Button {
+                        height: max(root.button-height, self.label-height);
+                        wrap-label: true;
+                        text: @tr("Delete rule");
+                        destructive: true;
+                        enabled: !MailRules.busy;
+                        clicked => { MailRules.delete(); }
                     }
                 }
             }
