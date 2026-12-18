@@ -28,6 +28,7 @@ these aliases with [`cfg_aliases`](https://crates.io/crates/cfg_aliases):
 | `user_notifications` | New-mail notifications through Apple's User Notifications framework (macOS, iOS). |
 | `background_checks` | The system suspends the app in the background and wakes it to check for new mail (iOS, Android). |
 | `background_engine` | The system may start the app without its window, for a check for new mail or a button on a notification (Android). |
+| `app_executable` | The system starts the app by running the `flectar-mail` binary, `src/desktop.rs` (desktop, iOS). Android and OpenHarmony load the library into a host of their own. |
 | `system_symbols` | The build's look shows the system's own symbols as its icons: the Apple-style look, `look-apple`, on macOS and iOS. |
 | `system_material` | The build's look stands on a material the system draws behind the window: the Windows-style look, `look-windows`, on Windows. |
 | `look_flectar` | The build's look is Flectar Mail's own, `ui/looks/flectar`: no `look-*` feature names another. |
@@ -100,8 +101,8 @@ provides these crate-internal items, which shared code calls without a `cfg`:
 | `email_fonts()` | Platform font directory and fallback policy for the email (Blitz/Parley) renderer and the composer on hosts without Fontconfig; `None` when the fontique system backend provides the fonts. The OpenHarmony host supplies its backend's policy with `configure_email_fonts`. |
 | `clipboard_html()` | The HTML on the clipboard, which a formatted paste in the composer uses. It is called only when the user pastes, and returns `None` where the host has no reader, so the paste is plain text. The OpenHarmony host supplies its reader with `configure_clipboard_html`, which leaves out HTML longer than `platform::MAX_CLIPBOARD_HTML_BYTES`, since a paste doesn't use it. |
 
-Hosts that launch through `src/desktop.rs` (desktop and iOS) also provide
-`platform::launch_context()`.
+Hosts that launch through `src/desktop.rs` (`app_executable`: desktop and
+iOS) also provide `platform::launch_context()`.
 
 `DocumentProvider::export()` receives files from two app-private places:
 generated files below the cache directory, and database snapshots, which are

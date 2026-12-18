@@ -1,6 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-#[cfg(desktop)]
+#[cfg(app_executable)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(all(glibc, target_arch = "aarch64"))]
     flectar_mail::allocator_restart::restart_with_small_heap_steps();
@@ -37,9 +37,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     flectar_mail::run_desktop(flectar_mail::platform::launch_context()?)
 }
 
-#[cfg(not(desktop))]
+/// The platform starts the app from a host of its own and never runs this
+/// binary. Cargo still builds it there for the tests.
+#[cfg(not(app_executable))]
 fn main() {
-    eprintln!("Flectar Mail's desktop binary does not run on mobile hosts.");
+    eprintln!("On this platform Flectar Mail starts from its host app, not from this binary.");
     std::process::exit(2);
 }
 
