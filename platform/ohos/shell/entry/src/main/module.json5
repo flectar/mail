@@ -24,6 +24,16 @@
         skills: [{ entities: ['entity.system.home'], actions: ['ohos.want.action.home'] }],
       },
     ],
+    // The periodic new-mail check the host schedules while the app is not
+    // running. Only the system starts it.
+    extensionAbilities: [
+      {
+        name: 'WorkSchedulerAbility',
+        srcEntry: './ets/workscheduler/WorkSchedulerAbility.ets',
+        type: 'workScheduler',
+        exported: false,
+      },
+    ],
     // Socket access for IMAP/SMTP/OAuth, whether the network is metered,
     // plus the ACL permission that lets the app read the clipboard for paste.
     // The packaging step in scripts/build-hap.sh re-asserts this list
@@ -32,6 +42,9 @@
       { name: 'ohos.permission.INTERNET' },
       // A normal permission the system grants at install, without asking.
       { name: 'ohos.permission.GET_NETWORK_INFO' },
+      // Lets the host hand calendar reminders to the system's Reminder Agent,
+      // which shows them while the app isn't running.
+      { name: 'ohos.permission.PUBLISH_AGENT_REMINDER' },
       {
         name: 'ohos.permission.READ_PASTEBOARD',
         reason: '$string:pasteboard_permission_reason',
