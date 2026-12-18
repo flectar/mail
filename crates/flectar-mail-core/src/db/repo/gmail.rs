@@ -124,8 +124,8 @@ pub fn queue_history_page<'a>(
     Ok(())
 }
 
-/// The conversations still to read of the history's pages, in order, and
-/// the messages the history added to them.
+/// The conversations still to read of the history's pages, by conversation
+/// id, and the messages the history added to them.
 pub fn history_threads(conn: &Connection, account_id: i64) -> Result<Vec<(String, Vec<String>)>> {
     let mut stmt = conn.prepare(
         "SELECT thread_id, added FROM gmail_history_threads
