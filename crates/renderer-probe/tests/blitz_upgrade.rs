@@ -2680,3 +2680,28 @@ fn a_details_closed_again_frees_no_parent_of_a_split_elements_content() {
          <div>b</div></span></details>",
     );
 }
+
+#[test]
+fn a_details_closed_again_frees_no_parent_of_a_split_elements_pseudo() {
+    // A split element's `::before` is one of its boxes in the first part (0026).
+    let mut doc = document(
+        "<style>#s::before{content:'x';background-image:url(x.png)}</style>
+         <details id=d><summary>s</summary><span id=s>a<div>b</div></span></details>",
+    );
+    let details = doc.query_selector("#d").unwrap().unwrap();
+    doc.mutate()
+        .set_attribute(details, blitz_dom::qual_name!("open"), "");
+    doc.resolve(0.0);
+    doc.mutate()
+        .clear_attribute(details, blitz_dom::qual_name!("open"));
+    doc.resolve(0.0);
+    let before = node(&doc, "#s").before().expect("#s has a ::before");
+    let before = doc.get_node(before).unwrap();
+    if let Some(parent) = before.layout_parent.get() {
+        assert!(
+            doc.get_node(parent).is_some(),
+            "::before points at freed {parent:?}"
+        );
+    }
+    before.absolute_position(0.0, 0.0);
+}

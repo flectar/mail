@@ -982,10 +982,10 @@ impl BaseDocument {
             })
             .unwrap_or_default();
         // An anonymous inline root also lays out, directly, the children of a
-        // `display: contents` element and the content of an element a block
-        // splits, which outlive it in a `<details>` closed again. Look through
-        // the elements without boxes of their own that it holds too. A removed
-        // element takes its subtree with it.
+        // `display: contents` element and the content, `::before` and `::after`
+        // of an element a block splits, which outlive it in a `<details>`
+        // closed again. Look through the elements without boxes of their own
+        // that it holds too. A removed element takes its subtree with it.
         let anonymous = self.nodes.get(node_id).is_some_and(|node| node.is_anonymous());
         let mut pending = laid_out;
         while let Some(child_id) = pending.pop() {
@@ -996,7 +996,13 @@ impl BaseDocument {
                 child.layout_parent.set(None);
             }
             if anonymous && child.layout_children.borrow().is_none() {
-                pending.extend(child.children.iter().copied());
+                pending.extend(
+                    child
+                        .before()
+                        .into_iter()
+                        .chain(child.children.iter().copied())
+                        .chain(child.after()),
+                );
             }
         }
         self.nodes.remove(node_id)
