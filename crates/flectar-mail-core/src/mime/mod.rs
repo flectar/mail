@@ -3717,8 +3717,10 @@ fn dkim_domain<'a>(result: &AuthenticationResult<'a>) -> Option<&'a str> {
 
 /// Classify only strong, receiver-reported authentication. SPF alone never
 /// qualifies: it authenticates the envelope sender and survives neither From
-/// spoofing nor many forwarding paths. Standard domain authentication needs
-/// both DMARC and a DKIM signature aligned with the visible From domain.
+/// spoofing nor many forwarding paths. Every result needs both DMARC and a
+/// DKIM signature aligned with the visible From domain, a logo too: DMARC
+/// also passes on an aligned SPF result alone (RFC 7489 section 4.2), which
+/// anyone sending through the same servers may get.
 fn sender_verification(
     results: &[AuthenticationResult<'_>],
     from: Option<&Address>,
@@ -3736,10 +3738,16 @@ fn sender_verification(
             && auth_property(result, "header.from")
                 .is_some_and(|domain| domains_aligned(domain, from_domain))
     });
+    let aligned_dkim_pass = results.iter().any(|result| {
+        result.method.eq_ignore_ascii_case("dkim")
+            && result.result.eq_ignore_ascii_case("pass")
+            && dkim_domain(result).is_some_and(|domain| domains_aligned(domain, from_domain))
+    });
     // A logo means something only for mail that passed DMARC for its From
     // domain, which BIMI asks receivers to check before they look for one.
     // A bimi=pass on its own is anyone's claim.
     if dmarc_pass
+        && aligned_dkim_pass
         && let Some(bimi) = results.iter().find(|result| {
             result.method.eq_ignore_ascii_case("bimi")
                 && result.result.eq_ignore_ascii_case("pass")
@@ -3755,11 +3763,6 @@ fn sender_verification(
             SenderVerification::Bimi
         };
     }
-    let aligned_dkim_pass = results.iter().any(|result| {
-        result.method.eq_ignore_ascii_case("dkim")
-            && result.result.eq_ignore_ascii_case("pass")
-            && dkim_domain(result).is_some_and(|domain| domains_aligned(domain, from_domain))
-    });
     if dmarc_pass && aligned_dkim_pass {
         return SenderVerification::Domain;
     }
@@ -6330,12 +6333,36 @@ mod tests {
     #[test]
     fn bimi_authority_pass_is_a_verified_brand() {
         let raw = concat!(
-            "Authentication-Results: mx.example; dmarc=pass header.from=brand.example; ",
+            "Authentication-Results: mx.example; dkim=pass header.d=brand.example; ",
+            "dmarc=pass header.from=brand.example; ",
             "bimi=pass header.d=brand.example header.selector=default policy.authority=pass\r\n",
             "From: Brand <hello@brand.example>\r\nSubject: hi\r\n\r\nbody"
         );
         let headers = parse_message(raw.as_bytes()).unwrap().headers;
         assert_eq!(headers.sender_verification, SenderVerification::Brand);
+    }
+
+    /// DMARC passes on an aligned SPF result too, which a sender using the
+    /// same servers as the brand may get. A logo needs the brand's DKIM
+    /// signature as well.
+    #[test]
+    fn bimi_without_an_aligned_dkim_pass_verifies_nothing() {
+        for dkim in ["", "dkim=none; ", "dkim=pass header.d=attacker.example; "] {
+            let raw = format!(
+                "Authentication-Results: mx.example; {dkim}spf=pass smtp.mailfrom=brand.example; \
+                 dmarc=pass header.from=brand.example; \
+                 bimi=pass header.d=brand.example policy.authority=pass\r\n\
+                 From: Brand <hello@brand.example>\r\nSubject: hi\r\n\r\nbody"
+            );
+            assert_eq!(
+                parse_message(raw.as_bytes())
+                    .unwrap()
+                    .headers
+                    .sender_verification,
+                SenderVerification::None,
+                "{dkim}"
+            );
+        }
     }
 
     #[test]
