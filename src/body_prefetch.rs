@@ -6,15 +6,19 @@
 //! is laid out and painted twice. Only what is stored on this device is read
 //! ahead: a body that isn't stored waits until its message is opened, and no
 //! remote images are loaded, so a sender can't see a message as opened before
-//! it is. The cache loses a thread whenever the core reports it changed, and
-//! a row opened from it is loaded again in the background as before.
+//! it is. The cache holds only the two rows next to the open one, and no
+//! conversation over [`BUDGET`]. It loses a thread whenever the core reports
+//! it changed, and a row opened from it is loaded again in the background as
+//! before.
 
 use crate::mail::{CoreMailSource, MailConversation, MailMessage};
 use crate::renderer::render_timings_enabled;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
-const CAPACITY: usize = 8;
+/// The most a conversation read ahead may hold, in bytes of text and HTML
+/// with its inline images. A bigger one loads the usual way when opened.
+const BUDGET: usize = 4 * 1024 * 1024;
 
 struct Entry {
     row_id: i32,
@@ -34,6 +38,14 @@ struct Cache {
 
 thread_local! {
     static CACHE: RefCell<Cache> = RefCell::new(Cache::default());
+}
+
+/// Drops everything read ahead, as when no message is open.
+pub(crate) fn clear() {
+    CACHE.with_borrow_mut(|cache| {
+        cache.entries.clear();
+        cache.in_flight.clear();
+    });
 }
 
 /// Drops what was read ahead for the threads the core reports changed, or
@@ -89,9 +101,33 @@ fn take_row(
     })
 }
 
-/// Starts reading the stored conversations of `rows` that are neither cached
-/// nor being read. Results arrive on the UI thread.
+/// Keeps what was read ahead for `rows`, the neighbours of the open message,
+/// and drops the rest, so moving on leaves nothing behind.
+fn keep_only(rows: &[MailMessage]) {
+    let wanted = |row_id: i32| rows.iter().any(|row| row.id == row_id);
+    CACHE.with_borrow_mut(|cache| {
+        cache.entries.retain(|entry| wanted(entry.row_id));
+        cache.in_flight.retain(|row_id, _| wanted(*row_id));
+    });
+}
+
+/// The bytes a conversation holds in memory, near enough.
+fn size(conversation: &MailConversation) -> usize {
+    conversation
+        .messages
+        .iter()
+        .map(|message| {
+            message.html.as_ref().map_or(0, String::len)
+                + message.text.as_ref().map_or(0, String::len)
+        })
+        .sum()
+}
+
+/// Reads ahead the stored conversations of `rows`, the neighbours of the
+/// open message, that are neither cached nor being read, and drops what was
+/// read for any other row. Results arrive on the UI thread.
 pub(crate) fn load(core: &CoreMailSource, runtime: &tokio::runtime::Handle, rows: Vec<MailMessage>) {
+    keep_only(&rows);
     for row in rows {
         if row.thread_id.is_none() && row.message_id.is_none() {
             continue;
@@ -137,8 +173,11 @@ pub(crate) fn load(core: &CoreMailSource, runtime: &tokio::runtime::Handle, rows
                             conversation.messages.len()
                         );
                     }
-                    if cache.entries.len() >= CAPACITY {
-                        cache.entries.remove(0);
+                    if size(&conversation) > BUDGET {
+                        if render_timings_enabled() {
+                            eprintln!("body prefetch over budget row={}", row.id);
+                        }
+                        return;
                     }
                     cache.entries.push(Entry {
                         row_id: row.id,
@@ -174,6 +213,39 @@ mod tests {
         keep(1, 10);
         assert!(take_row(1, Some(10), None).is_some());
         assert!(take_row(1, Some(10), None).is_none(), "taken once");
+    }
+
+    fn row(id: i32) -> MailMessage {
+        let mut row = crate::mail::fixture_messages().remove(0);
+        row.id = id;
+        row.thread_id = Some(i64::from(id) * 10);
+        row
+    }
+
+    #[test]
+    fn only_the_neighbours_of_the_open_message_are_kept() {
+        clear();
+        keep(1, 10);
+        keep(2, 20);
+        keep(3, 30);
+        keep_only(&[row(2), row(4)]);
+        assert!(take_row(1, Some(10), None).is_none());
+        assert!(take_row(3, Some(30), None).is_none());
+        assert!(take_row(2, Some(20), None).is_some());
+        keep(5, 50);
+        clear();
+        assert!(take_row(5, Some(50), None).is_none());
+    }
+
+    #[test]
+    fn a_conversation_is_measured_by_what_it_holds() {
+        let mut message = row(1);
+        message.html = Some("a".repeat(10));
+        message.text = Some("b".repeat(5));
+        let conversation = MailConversation {
+            messages: vec![message.clone(), message],
+        };
+        assert_eq!(size(&conversation), 30);
     }
 
     #[test]

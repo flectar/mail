@@ -591,6 +591,7 @@ pub(super) fn render_current(
     runtime: &tokio::runtime::Handle,
 ) -> Result<(), String> {
     if app.get_active_view() != "mail" {
+        crate::body_prefetch::clear();
         let mut state = state.borrow_mut();
         state.email_renderer.borrow_mut().clear();
         release_unselected_bodies(&mut state.messages, None);
@@ -959,6 +960,7 @@ pub(super) fn render_current(
         }
         applied
     } else {
+        crate::body_prefetch::clear();
         app.global::<EmailReader>().invoke_ensure_body(-1);
         email_renderer.borrow_mut().clear();
         state.borrow_mut().kept.clear();

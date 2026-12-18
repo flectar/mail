@@ -95,6 +95,15 @@ const MAX_INLINE_CID_BYTES_PER_MESSAGE: usize = 16 * 1024 * 1024;
 const MAX_INLINE_CID_BYTES_PER_THREAD: usize = 32 * 1024 * 1024;
 const MAX_INLINE_CID_IMAGES_PER_MESSAGE: usize = 32;
 
+/// Where a message's raw headers are stored, while its sender isn't shown
+/// verified, so the check can be read from them.
+fn unverified_raw_path(conn: &rusqlite::Connection, detail: &MessageDetail) -> Result<Option<String>> {
+    if detail.sender_verification.is_verified() {
+        return Ok(None);
+    }
+    Ok(repo::messages::get_row(conn, detail.id)?.and_then(|row| row.raw_path))
+}
+
 /// How much of a message's inline images go into its HTML at most, and
 /// whether each image names its attachment for the reader's menu.
 #[derive(Clone, Copy)]
@@ -5230,7 +5239,7 @@ impl Core {
             .iter_mut()
             .filter_map(|m| m.html_body.take().map(|h| (m.id, h)))
             .collect();
-        let mut resolved = self.inline_cid_images_batch(thread_id, pairs, true).await;
+        let mut resolved = self.inline_cid_images_batch(thread_id, pairs).await;
         for m in &mut detail.messages {
             let shown = match resolved.remove(&m.id) {
                 Some(drawn) => {
@@ -5336,31 +5345,31 @@ impl Core {
     /// be read again. It asks the server for nothing, so a body that isn't
     /// stored waits until the message is opened, and inline images not on
     /// this device are left out until then. Remote images are never loaded
-    /// here; the reader loads those when the message shows (#1066).
+    /// here; the reader loads those when the message shows (#1066). A message
+    /// stored whole comes back as [`Self::get_body`] gives it.
     pub async fn get_stored_body(&self, message_id: i64) -> Result<Option<MessageDetail>> {
-        let (mut detail, to_read_again) = self
+        let (mut detail, cached_raw_path, to_read_again) = self
             .db
             .read(move |conn| {
                 let to_read_again = repo::messages::body_to_read_again(conn, message_id)?.is_some();
                 let mut detail = repo::messages::detail(conn, message_id)?;
                 repo::messages::show_messages_inside(conn, std::slice::from_mut(&mut detail))?;
-                Ok((detail, to_read_again))
+                let cached_raw_path = unverified_raw_path(conn, &detail)?;
+                Ok((detail, cached_raw_path, to_read_again))
             })
             .await?;
         if to_read_again || detail.body_state != "cached" {
             return Ok(None);
         }
+        self.recover_sender_verification(&mut detail, cached_raw_path)
+            .await?;
         let mut shown = HashSet::new();
         if let Some(html) = detail.html_body.take() {
-            let thread_id = detail.thread_id;
-            if let Some(drawn) = self
-                .inline_cid_images_batch(thread_id, vec![(message_id, html)], false)
-                .await
-                .remove(&message_id)
-            {
-                detail.html_body = Some(drawn.html);
-                shown = drawn.shown;
-            }
+            let drawn = self
+                .draw_cid_images(message_id, html, InlineImageLimits::READER, false)
+                .await;
+            detail.html_body = Some(drawn.html);
+            shown = drawn.shown;
         }
         mark_shown_attachments(&mut detail, &shown);
         self.show_draft_files(std::slice::from_mut(&mut detail))
@@ -5455,35 +5464,15 @@ impl Core {
     /// `as_shown` is whether its body is as the reader shows it, with the
     /// messages it carries and those inside its Outlook message files below
     /// its text, or as it was written (#257).
-    async fn load_body(
+    /// Previously downloaded messages may already have raw headers on disk.
+    /// Recover receiver-stamped sender authentication lazily when shown
+    /// instead of forcing a mailbox-wide header re-download.
+    async fn recover_sender_verification(
         &self,
-        message_id: i64,
-        preview_thread: Option<i64>,
-        limits: InlineImageLimits,
-        as_shown: bool,
-    ) -> Result<MessageDetail> {
-        self.read_body_again(message_id).await;
-        let (mut detail, cached_raw_path) = self
-            .db
-            .read(move |conn| {
-                let mut detail = repo::messages::detail(conn, message_id)?;
-                if as_shown {
-                    repo::messages::show_messages_inside(conn, std::slice::from_mut(&mut detail))?;
-                } else if let Some(written) = repo::messages::written_body(conn, message_id)? {
-                    detail.text_body = written.text;
-                    detail.html_body = written.html;
-                }
-                let cached_raw_path = if detail.sender_verification.is_verified() {
-                    None
-                } else {
-                    repo::messages::get_row(conn, message_id)?.and_then(|row| row.raw_path)
-                };
-                Ok((detail, cached_raw_path))
-            })
-            .await?;
-        // Previously downloaded messages may already have raw headers on disk.
-        // Recover receiver-stamped sender authentication lazily when opened
-        // instead of forcing a mailbox-wide header re-download.
+        detail: &mut MessageDetail,
+        cached_raw_path: Option<String>,
+    ) -> Result<()> {
+        let message_id = detail.id;
         if let Some(raw_path) = cached_raw_path
             && let Ok(raw) =
                 crate::file_io::read_headers(raw_path, MAX_CACHED_HEADER_BYTES, "cached headers")
@@ -5505,6 +5494,33 @@ impl Core {
                 .await?;
             detail.sender_verification = verification;
         }
+        Ok(())
+    }
+
+    async fn load_body(
+        &self,
+        message_id: i64,
+        preview_thread: Option<i64>,
+        limits: InlineImageLimits,
+        as_shown: bool,
+    ) -> Result<MessageDetail> {
+        self.read_body_again(message_id).await;
+        let (mut detail, cached_raw_path) = self
+            .db
+            .read(move |conn| {
+                let mut detail = repo::messages::detail(conn, message_id)?;
+                if as_shown {
+                    repo::messages::show_messages_inside(conn, std::slice::from_mut(&mut detail))?;
+                } else if let Some(written) = repo::messages::written_body(conn, message_id)? {
+                    detail.text_body = written.text;
+                    detail.html_body = written.html;
+                }
+                let cached_raw_path = unverified_raw_path(conn, &detail)?;
+                Ok((detail, cached_raw_path))
+            })
+            .await?;
+        self.recover_sender_verification(&mut detail, cached_raw_path)
+            .await?;
         if detail.body_state == "none" {
             self.request_body(detail.account_id, message_id).await;
         }
@@ -5513,7 +5529,7 @@ impl Core {
             let drawn = if let Some(thread_id) = preview_thread {
                 // Render cached content immediately; missing inline attachments
                 // arrive through MailUpdated instead of delaying text on network I/O.
-                self.inline_cid_images_batch(thread_id, vec![(message_id, html)], true)
+                self.inline_cid_images_batch(thread_id, vec![(message_id, html)])
                     .await
                     .remove(&message_id)
             } else {
@@ -6152,6 +6168,18 @@ impl Core {
         html: String,
         limits: InlineImageLimits,
     ) -> DrawnBody {
+        self.draw_cid_images(message_id, html, limits, true).await
+    }
+
+    /// As [`Self::inline_cid_images`], fetching the images not on this device only when
+    /// `fetch_missing`, and otherwise leaving them out.
+    async fn draw_cid_images(
+        &self,
+        message_id: i64,
+        html: String,
+        limits: InlineImageLimits,
+        fetch_missing: bool,
+    ) -> DrawnBody {
         if !html.contains("cid:") {
             return DrawnBody::unchanged(html);
         }
@@ -6207,7 +6235,12 @@ impl Core {
             {
                 continue;
             }
-            let Ok(path) = self.get_attachment(attachment_id).await else {
+            let path = if fetch_missing {
+                self.get_attachment(attachment_id).await.ok()
+            } else {
+                self.still_cached(attachment_id, file_path).await
+            };
+            let Some(path) = path else {
                 continue;
             };
             let Ok(bytes) = crate::file_io::read(path, max_bytes, "inline image").await else {
@@ -6253,7 +6286,6 @@ impl Core {
         &self,
         thread_id: i64,
         pairs: Vec<(i64, String)>,
-        fetch_missing: bool,
     ) -> std::collections::HashMap<i64, DrawnBody> {
         use std::collections::HashMap;
         let unchanged = |(id, html): (i64, String)| (id, DrawnBody::unchanged(html));
@@ -6371,7 +6403,7 @@ impl Core {
                 }
             }
         }
-        if fetch_missing && !missing.is_empty() {
+        if !missing.is_empty() {
             let core = self.clone();
             tokio::spawn(async move {
                 let mut any = false;
@@ -24352,6 +24384,42 @@ mod body_image_tests {
         );
         let shown = quoted.attachments.iter().filter(|file| file.in_body);
         assert_eq!(shown.map(|file| file.id).collect::<Vec<_>>(), [logo]);
+    }
+
+    /// A message read ahead from what is stored (#1066) comes back as the
+    /// reader gets it when opened, so opening it lays it out only once. An
+    /// image not on this device is left as it was, not fetched.
+    #[tokio::test]
+    async fn a_stored_read_draws_stored_images_as_the_reader_does() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let (id, [logo, ..]) = seeded(&core, temp.path(), false).await;
+
+        let stored = core.get_stored_body(id).await.unwrap().unwrap();
+        let opened = core.get_body(id).await.unwrap();
+        assert_eq!(stored.html_body, opened.html_body);
+        let shown = |detail: &MessageDetail| {
+            detail
+                .attachments
+                .iter()
+                .map(|file| (file.id, file.in_body))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(shown(&stored), shown(&opened));
+
+        core.db
+            .write(move |conn| {
+                conn.execute("UPDATE attachments SET file_path = NULL WHERE id = ?1", [logo])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let stored = core.get_stored_body(id).await.unwrap().unwrap();
+        let html = stored.html_body.unwrap();
+        assert!(html.contains("src=\"cid:logo@x\""), "{html}");
+        assert!(stored.attachments.iter().all(|file| !file.in_body));
     }
 
     #[tokio::test]
