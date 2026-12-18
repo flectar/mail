@@ -2231,22 +2231,40 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // the system picker on mobile. The document entry points (compose
     // attachments, account backups, database snapshots) stay available.
     app.set_document_apis_supported(true);
-    // A sign-in launch or a notification can leave the window in the tray.
-    // Without a tray, a launch for a notification can still start directly
-    // in the reader. The click itself arrives through the platform later.
+    // Accept a second launch before deciding whether the window can stay
+    // hidden. A forwarded launch runs on the UI thread once the loop starts.
     #[cfg(desktop)]
-    let (start_in_tray, start_for_reader) = {
+    if let Some(instance) = instance.as_mut() {
+        let app = app.as_weak();
+        instance.serve(&runtime, move |activation| {
+            let _ = app.upgrade_in_event_loop(move |app| {
+                window_controller::activate(&app, activation.activation_token);
+                mailto_links::open(&app, "forwarded", activation.links);
+            });
+        });
+    }
+    #[cfg(desktop)]
+    let instance = instance.map(Rc::new);
+    // Seed the switches before the tray is created, even if the full settings
+    // were consumed for the first frame or could not be read.
+    window_controller::apply_background_settings(&app, startup_presentation.background);
+    // A sign-in launch or a notification can leave the app in the background.
+    // Otherwise a notification can still start directly in the reader. The
+    // click itself arrives through the platform later.
+    #[cfg(desktop)]
+    let (start_in_background, start_for_reader) = {
+        let settings = startup_presentation.background;
         let notification = launch_links.is_none() && notifications::launched_for_click();
-        let tray = ((background_launch && startup_presentation.start_minimized)
-            || (notification && startup_presentation.close_to_tray))
-            && window_controller::can_start_hidden(&runtime);
-        let reader = !tray && notification && app.get_notification_open_in_window();
-        (tray, reader)
+        let background = ((background_launch && settings.start_in_background)
+            || (notification && settings.keep_running_on_close))
+            && window_controller::can_reopen(instance.as_deref());
+        let reader = !background && notification && app.get_notification_open_in_window();
+        (background, reader)
     };
     #[cfg(mobile)]
-    let (start_in_tray, start_for_reader) = (false, false);
-    let start_hidden = start_in_tray || start_for_reader;
-    if start_in_tray {
+    let (start_in_background, start_for_reader) = (false, false);
+    let start_hidden = start_in_background || start_for_reader;
+    if start_in_background {
         startup_metrics.emit("started_in_tray", serde_json::Value::Null);
     } else if !start_for_reader {
         renderer_preferences::initialize_step(use_wgpu, || app.show())?;
@@ -2335,24 +2353,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         flectar_mail_core::oauth::providers::has_bundled_credentials(Provider::Microsoft),
     );
     startup::show_app_signing(&app);
-    // A start in the tray needs its icon now; a visible start registers it
-    // once full settings are applied, after the first frame.
-    if start_in_tray {
-        app.set_close_to_tray(startup_presentation.close_to_tray);
-        app.set_show_tray_icon(true);
-    }
     // Held until the app quits: the icon goes with it.
-    let _tray = create_and_register_window_lifecycle(&app, &runtime)?;
-    #[cfg(desktop)]
-    if let Some(instance) = instance.as_mut() {
-        let app = app.as_weak();
-        instance.serve(&runtime, move |activation| {
-            let _ = app.upgrade_in_event_loop(move |app| {
-                window_controller::activate(&app, activation.activation_token);
-                mailto_links::open(&app, "forwarded", activation.links);
-            });
-        });
-    }
+    let _tray = create_and_register_window_lifecycle(
+        &app,
+        &runtime,
+        #[cfg(desktop)]
+        instance.clone(),
+    )?;
     // They open once the mail store is ready and the composer connected.
     #[cfg(desktop)]
     mailto_links::open(&app, "launch", launch_links.unwrap_or_default());
@@ -9097,7 +9104,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         // Slint can retain a deferred window-surface error without
         // immediately exiting its event loop. Bound that otherwise blank-window
         // startup; normal GPU rendering marks completion in the notifier above.
-        // A start in the tray creates the surface when the window first opens.
+        // A background start creates the surface when the window first opens.
         let completed = gpu_startup_completed.clone();
         let error = gpu_startup_error.clone();
         window_controller::when_first_shown(&app, move || {
@@ -9242,15 +9249,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         app.invoke_suspend_rendering(true);
     }
 
-    // The main window is already shown above and the independently compiled
-    // tray participates in the same process-wide event loop. This is Slint's
-    // documented multi-component pattern; calling AppWindow::run() here would
-    // redundantly show the main window a second time. A start in the tray has
-    // no visible window, so only an explicit quit may end the loop. Neither
-    // does the Flatpak's closed window, with no tray icon to keep the loop
-    // running in the background; every way out of the app quits explicitly.
+    // On desktop the last window can close without ending the app, even
+    // without a tray icon. The close and quit handlers end the loop.
     startup_metrics.emit("event_loop_entered", serde_json::Value::Null);
-    let event_loop_result = if benchmark_tray || start_hidden || cfg!(feature = "flatpak") {
+    let event_loop_result = if benchmark_tray || cfg!(desktop) {
         slint::run_event_loop_until_quit()
     } else {
         slint::run_event_loop()

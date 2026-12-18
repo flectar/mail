@@ -591,24 +591,7 @@ fn restore_preferences(
     {
         settings.sync_interval_minutes = minutes;
     }
-    if let Some(enabled) = preferences
-        .get("closeToTray")
-        .and_then(|value| value.as_bool())
-    {
-        settings.close_to_tray = enabled;
-    }
-    if let Some(enabled) = preferences
-        .get("showTrayIcon")
-        .and_then(|value| value.as_bool())
-    {
-        settings.show_tray_icon = enabled;
-    }
-    if let Some(enabled) = preferences
-        .get("startMinimized")
-        .and_then(|value| value.as_bool())
-    {
-        settings.start_minimized = Some(enabled);
-    }
+    settings.background.restore(preferences);
     if let Some(enabled) = preferences
         .get("showAccountMarkers")
         .and_then(|value| value.as_bool())
@@ -1423,9 +1406,9 @@ pub(super) fn register_data_management_callbacks(
                     "notificationOpenInWindow": settings.notification_open_in_window,
                     "soundEnabled": settings.sound_enabled,
                     "syncIntervalMinutes": settings.sync_interval_minutes,
-                    "closeToTray": settings.close_to_tray,
-                    "showTrayIcon": settings.show_tray_icon,
-                    "startMinimized": settings.starts_minimized(),
+                    "showTrayIcon": settings.background.show_tray_icon,
+                    "keepRunningOnClose": settings.background.keep_running_on_close,
+                    "startInBackground": settings.background.start_in_background,
                     "windowFrame": settings.window_frame,
                     "showAccountMarkers": settings.show_account_badges,
                     "accountColors": account_colors,
@@ -1928,6 +1911,36 @@ mod tests {
             .collect::<serde_json::Map<_, _>>();
         restore_preferences(&mut settings, &everything_on.into());
         assert_eq!(switches(&settings), switches(&Settings::default()));
+    }
+
+    #[test]
+    fn restoring_background_choices_replaces_legacy_defaults_and_keeps_unrelated_choices() {
+        use flectar_mail_core::models::{BackgroundSettings, Settings};
+        use serde_json::json;
+
+        let mut settings = Settings::default();
+        restore_preferences(
+            &mut settings,
+            &json!({"closeToTray": true, "showTrayIcon": false}),
+        );
+        assert!(settings.background.show_tray_icon);
+        assert!(settings.background.start_in_background);
+        restore_preferences(&mut settings, &json!({"showTrayIcon": false}));
+        let hidden = BackgroundSettings {
+            show_tray_icon: false,
+            keep_running_on_close: true,
+            start_in_background: true,
+        };
+        assert_eq!(settings.background, hidden);
+        restore_preferences(&mut settings, &json!({"theme": "light"}));
+        assert_eq!(settings.background, hidden);
+        restore_preferences(
+            &mut settings,
+            &json!({"showTrayIcon": true, "closeToTray": false}),
+        );
+        assert!(settings.background.show_tray_icon);
+        assert!(!settings.background.keep_running_on_close);
+        assert!(!settings.background.start_in_background);
     }
 
     #[test]

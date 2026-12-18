@@ -228,10 +228,8 @@ pub(crate) fn is_quit(
 
 /// Quit for Control+Q, or the key Settings gives Quit, pressed in any of
 /// the app's windows, as GNOME and KDE have it. Messages being written go to
-/// Drafts as the app ends; only the calendar editor's unsaved changes keep it
-/// from quitting. Control+Q is the only way out of a Flatpak running in the
-/// background where the desktop lists no background apps. Returns whether it
-/// quit.
+/// Drafts as the app ends. As in Settings, the calendar editor's unsaved
+/// changes keep the app from quitting. Returns whether it quit.
 #[cfg(linux_desktop)]
 pub(crate) fn quit_key(
     app: &AppWindow,

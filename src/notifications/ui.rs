@@ -503,7 +503,7 @@ pub(crate) fn core_ready(start_for_reader: bool) {
             return;
         };
         // Windows also starts the app for buttons. If no click arrived and
-        // there is no tray, show the main window as on an ordinary launch.
+        // the app can't stay in the background, show the main window.
         if start_for_reader && waiting.is_empty() && !app.window().is_visible() {
             crate::window_controller::activate(&app, None);
         }
