@@ -152,7 +152,10 @@ pub(super) fn open<S: AsRef<str>>(
             UiMessage::plain("Too many email links are waiting to open."),
         );
     } else if unreadable > 0 {
-        app.set_render_status(UiMessage::plain("This email link is too long to open."));
+        crate::undo::warn(
+            app,
+            UiMessage::plain("This email link is too long to open."),
+        );
     }
     open_pending_soon(app);
 }
@@ -288,7 +291,10 @@ fn compose(
 #[cfg(desktop)]
 pub(super) fn open_from_window(app: &AppWindow, uri: &str) {
     let Some(message) = mailto::parse(uri) else {
-        app.set_render_status(UiMessage::plain("This email link is too long to open."));
+        crate::undo::warn(
+            app,
+            UiMessage::plain("This email link is too long to open."),
+        );
         return;
     };
     let Some(composers) = LINKS.with(|links| links.borrow().composers.clone()) else {
