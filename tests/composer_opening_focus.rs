@@ -87,11 +87,24 @@ macro_rules! shown {
     }};
 }
 
+/// A message as the app opens it, with the caret at a byte offset in its
+/// body.
+#[derive(Clone, Copy)]
+struct Message {
+    mode: &'static str,
+    to: &'static str,
+    body: &'static str,
+    caret: usize,
+}
+
 /// Opens a message as the app does: its fields first, then `open`.
-fn open(composer: &ComposerUi<'_>, mode: &str, to: &str) {
-    composer.set_mode(mode.into());
-    composer.set_to(to.into());
+fn open(composer: &ComposerUi<'_>, message: Message) {
+    composer.set_mode(message.mode.into());
+    composer.set_to(message.to.into());
     composer.set_subject("Lunch".into());
+    composer.set_body(message.body.into());
+    composer.set_selection_start(message.caret as i32);
+    composer.set_selection_end(message.caret as i32);
     composer.set_open(true);
 }
 
@@ -103,21 +116,21 @@ fn type_key(window: &slint::Window, draw: &impl Fn(), text: &str) {
     draw();
 }
 
-/// Where typing goes in a message opened in `mode`: "body", "to" or
-/// "nowhere". The message closes again afterwards.
+/// Where typing goes in `message`: "body" at its caret, "to", or "nowhere".
+/// The message closes again afterwards.
 fn typing_goes_to(
     composer: &ComposerUi<'_>,
     window: &slint::Window,
     draw: &impl Fn(),
-    mode: &str,
-    to: &str,
+    message: Message,
 ) -> &'static str {
-    open(composer, mode, to);
+    open(composer, message);
     draw();
     type_key(window, draw, "H");
-    let goes_to = if composer.get_body() == "H" {
+    let (before, after) = message.body.split_at(message.caret);
+    let goes_to = if composer.get_body() == format!("{before}H{after}") {
         "body"
-    } else if composer.get_to() == format!("{to}H") {
+    } else if composer.get_to() == format!("{}H", message.to) {
         "to"
     } else {
         "nowhere"
@@ -125,68 +138,89 @@ fn typing_goes_to(
     composer.set_open(false);
     composer.set_to("".into());
     composer.set_body("".into());
+    composer.set_selection_start(0);
+    composer.set_selection_end(0);
     draw();
     goes_to
 }
 
 const ANN: &str = "Ann <ann@example.com>";
 
-/// Replies are written in their body, and a forward or a new message starts
-/// in To.
-const CASES: [(&str, &str, &str); 4] = [
-    ("reply", ANN, "body"),
-    ("reply_all", ANN, "body"),
-    ("forward", "", "to"),
-    ("new", "", "to"),
+const fn message(mode: &'static str, to: &'static str) -> Message {
+    Message {
+        mode,
+        to,
+        body: "",
+        caret: 0,
+    }
+}
+
+/// Replies and drafts with recipients are written in their body, at the
+/// caret the message shows, and a forward or a new message starts in To. A
+/// signature has no recipients and is written in its body.
+const CASES: [(Message, &str); 7] = [
+    (message("reply", ANN), "body"),
+    (message("reply_all", ANN), "body"),
+    (message("forward", ""), "to"),
+    (message("new", ""), "to"),
+    (message("draft", ANN), "body"),
+    (message("signature", ""), "body"),
+    (
+        Message {
+            mode: "draft",
+            to: ANN,
+            body: "Hello\n\n-- \nAnn",
+            caret: 5,
+        },
+        "body",
+    ),
 ];
 
 /// Where typing goes in the first message of its kind a window opens, and
 /// in the next one. Each runs in a thread of its own, with a new platform
 /// and window, so no message opened before it decides where the focus is.
 fn opened_twice(
-    open_in: impl Fn(&str, &str) -> [&'static str; 2] + Send + Sync + 'static,
-) -> impl Iterator<Item = (&'static str, [&'static str; 2], [&'static str; 2])> {
+    open_in: impl Fn(Message) -> [&'static str; 2] + Send + Sync + 'static,
+) -> impl Iterator<Item = (Message, [&'static str; 2], [&'static str; 2])> {
     let open_in = std::sync::Arc::new(open_in);
-    CASES.into_iter().map(move |(mode, to, expected)| {
+    CASES.into_iter().map(move |(message, expected)| {
         let open_in = open_in.clone();
-        let goes_to = std::thread::spawn(move || open_in(mode, to))
-            .join()
-            .unwrap();
-        (mode, goes_to, [expected; 2])
+        let goes_to = std::thread::spawn(move || open_in(message)).join().unwrap();
+        (message, goes_to, [expected; 2])
     })
 }
 
-fn main_window(compact: bool, mode: &str, to: &str) -> [&'static str; 2] {
+fn main_window(compact: bool, message: Message) -> [&'static str; 2] {
     let (width, height) = if compact { (390, 844) } else { (1320, 800) };
     let (ui, draw) = shown!(MainWindowComposer, width, height);
     ui.set_compact(compact);
     draw();
     let composer = ui.global::<ComposerUi>();
-    [(); 2].map(|()| typing_goes_to(&composer, ui.window(), &draw, mode, to))
+    [(); 2].map(|()| typing_goes_to(&composer, ui.window(), &draw, message))
 }
 
 #[test]
 fn a_message_in_the_main_window_starts_where_it_is_written() {
-    for (mode, goes_to, expected) in opened_twice(|mode, to| main_window(false, mode, to)) {
-        assert_eq!(goes_to, expected, "{mode}");
+    for (message, goes_to, expected) in opened_twice(|message| main_window(false, message)) {
+        assert_eq!(goes_to, expected, "{} at {}", message.mode, message.caret);
     }
 }
 
 #[test]
 fn a_message_on_a_phone_starts_where_it_is_written() {
-    for (mode, goes_to, expected) in opened_twice(|mode, to| main_window(true, mode, to)) {
-        assert_eq!(goes_to, expected, "{mode}");
+    for (message, goes_to, expected) in opened_twice(|message| main_window(true, message)) {
+        assert_eq!(goes_to, expected, "{} at {}", message.mode, message.caret);
     }
 }
 
 #[test]
 fn a_message_in_its_own_window_starts_where_it_is_written() {
-    let own_window = |mode: &str, to: &str| {
+    let own_window = |message: Message| {
         let (ui, draw) = shown!(OwnWindowComposer, 820, 700);
         let composer = ui.global::<ComposerUi>();
-        [(); 2].map(|()| typing_goes_to(&composer, ui.window(), &draw, mode, to))
+        [(); 2].map(|()| typing_goes_to(&composer, ui.window(), &draw, message))
     };
-    for (mode, goes_to, expected) in opened_twice(own_window) {
-        assert_eq!(goes_to, expected, "{mode}");
+    for (message, goes_to, expected) in opened_twice(own_window) {
+        assert_eq!(goes_to, expected, "{} at {}", message.mode, message.caret);
     }
 }
