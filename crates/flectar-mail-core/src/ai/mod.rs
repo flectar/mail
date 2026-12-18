@@ -1656,6 +1656,7 @@ mod tests {
             sender_blocked: false,
             receipt_request: None,
             returned_receipts: Vec::new(),
+            shows_messages_inside: false,
         }
     }
 

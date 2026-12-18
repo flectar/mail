@@ -2077,6 +2077,10 @@ pub struct MessageDetail {
     /// For a message one sent, the read receipts that came back for it,
     /// earliest first.
     pub returned_receipts: Vec<ReturnedReceipt>,
+    /// Its body shows messages it carries below its own text, such as a
+    /// forward sent as an attachment or the messages of a digest (#455,
+    /// #257). Their senders wrote those, not its own.
+    pub shows_messages_inside: bool,
 }
 
 /// A read receipt a received message asks for (RFC 8098), which this client

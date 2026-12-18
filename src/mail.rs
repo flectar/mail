@@ -5189,7 +5189,13 @@ fn detail_to_message(row: &MailMessage, message: &MessageDetail, body_loaded: bo
         },
         body_pending: message.body_state != "cached",
         sender_verification: message.sender_verification.as_str().to_owned(),
-        remote_image_sender: if message.is_draft || message.is_outgoing || message.in_spam {
+        // The messages a body carries come from their own senders, whom an
+        // exception for this one doesn't cover.
+        remote_image_sender: if message.is_draft
+            || message.is_outgoing
+            || message.in_spam
+            || message.shows_messages_inside
+        {
             None
         } else {
             flectar_mail_core::remote_images::RemoteImageRule::for_sender(

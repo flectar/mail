@@ -1223,6 +1223,7 @@ pub fn show_messages_inside(conn: &Connection, details: &mut [MessageDetail]) ->
             crate::mime::with_messages(detail.text_body.take(), detail.html_body.take(), &messages);
         detail.text_body = text;
         detail.html_body = html;
+        detail.shows_messages_inside = true;
     }
     Ok(())
 }
@@ -1961,6 +1962,7 @@ fn detail_from_row(row: &rusqlite::Row) -> rusqlite::Result<MessageDetail> {
         sender_blocked: row.get("sender_blocked")?,
         receipt_request: receipt_request_from_row(row)?,
         returned_receipts: Vec::new(),
+        shows_messages_inside: row.get("shows_messages_inside")?,
     })
 }
 
@@ -2093,7 +2095,9 @@ const DETAIL_MESSAGE_COLS: &str = "
         OR EXISTS (SELECT 1 FROM message_folders mf JOIN folders f ON f.id = mf.folder_id
                    WHERE mf.message_id = m.id AND f.role = 'trash') AS in_trash,
     EXISTS (SELECT 1 FROM blocked_senders b WHERE b.address = LOWER(m.from_addr))
-        AS sender_blocked";
+        AS sender_blocked,
+    EXISTS (SELECT 1 FROM written_bodies w WHERE w.message_id = m.id)
+        AS shows_messages_inside";
 
 /// The columns [`attachment_meta_from_row`] reads, of the attachments
 /// table as `a`, and what the reader leaves out and in which order it lists
@@ -2644,6 +2648,34 @@ mod tests {
                 "parent@mail.test"
             ])
         );
+    }
+
+    /// A body that shows the messages its mail carries says so: their
+    /// senders aren't the one the user may have allowed remote images from.
+    #[test]
+    fn a_detail_says_whether_its_body_shows_messages_inside() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        conn.execute(
+            "INSERT INTO messages (account_id, folder_id, subject, from_addr, date,
+                                   is_read, is_draft, is_outgoing)
+             VALUES (1, 1, 'Fwd: Offer', 'news@shop.example', 1, 1, 0, 0)",
+            [],
+        )
+        .unwrap();
+        let id = conn.last_insert_rowid();
+        store_body(&conn, id, Some("See below"), None, None, false, None).unwrap();
+        assert!(!detail(&conn, id).unwrap().shows_messages_inside);
+        store_written_body(
+            &conn,
+            id,
+            &crate::mime::WrittenBody {
+                text: Some("See below".into()),
+                html: None,
+            },
+        )
+        .unwrap();
+        assert!(detail(&conn, id).unwrap().shows_messages_inside);
     }
 
     #[test]
