@@ -26,7 +26,7 @@ export component SwitchFace inherits Rectangle {
         : root.pressed ? Win.alt-pressed : root.hovered ? Win.alt-hover : Win.alt-fill;
     border-width: root.checked ? 0px : 1px;
     border-color: root.enabled ? Win.strong-stroke : Win.strong-stroke-disabled;
-    animate background { duration: 83ms; }
+    animate background { duration: 83ms; enabled: MotionSettings.enabled; }
 
     Rectangle {
         // 12 px at rest and 14 under the pointer, centered 10 px from the

@@ -1,4 +1,4 @@
-import { LayoutMetrics } from "../../design-system.slint";
+import { LayoutMetrics, MotionSettings } from "../../design-system.slint";
 
 // What a sidebar row looks like under its icon and label in the default look
 // (docs/design-system.md, Looks): a box with the control corners in the color
@@ -16,5 +16,5 @@ export component SidebarRowFace inherits Rectangle {
 
     border-radius: LayoutMetrics.corner-radius;
     background: root.fill;
-    animate background { duration: 120ms; }
+    animate background { duration: 120ms; enabled: MotionSettings.enabled; }
 }

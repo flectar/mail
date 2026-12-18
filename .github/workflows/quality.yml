@@ -97,7 +97,7 @@ jobs:
         run: python3 scripts/verify-slint-renderer-software.py
       - name: Verify the Slint core fling fix
         run: python3 scripts/verify-slint-core.py
-      - name: Verify the fontique slant fix
+      - name: Verify the fontique patches
         run: python3 scripts/verify-fontique.py
       - name: Verify the Vello bitmap strike fix
         run: python3 scripts/verify-vello.py

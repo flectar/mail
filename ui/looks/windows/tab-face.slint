@@ -1,4 +1,4 @@
-import { AppTheme, LayoutMetrics } from "../../design-system.slint";
+import { AppTheme, LayoutMetrics, MotionSettings } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
 
 // What one tab of a Tabs looks like in the Windows look
@@ -29,7 +29,7 @@ export component TabFace inherits Rectangle {
     background: !root.stacked ? transparent
         : root.current ? (root.hovered && !root.pressed ? AppTheme.fill-subtle : AppTheme.fill-hover)
         : root.pressed ? AppTheme.fill-subtle : root.hovered ? AppTheme.fill-hover : transparent;
-    animate background { duration: 83ms; }
+    animate background { duration: 83ms; enabled: MotionSettings.enabled; }
 
     label := Text {
         x: root.padding-x;
@@ -47,7 +47,7 @@ export component TabFace inherits Rectangle {
         vertical-alignment: center;
         wrap: root.stacked ? word-wrap : no-wrap;
         accessible-role: none;
-        animate color { duration: 83ms; }
+        animate color { duration: 83ms; enabled: MotionSettings.enabled; }
     }
 
     Rectangle {

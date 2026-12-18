@@ -1,4 +1,4 @@
-import { AppTheme, LayoutMetrics } from "../../design-system.slint";
+import { AppTheme, LayoutMetrics, MotionSettings } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
 import { Apple } from "apple.slint";
 
@@ -28,7 +28,7 @@ export component TabFace inherits Rectangle {
     border-radius: root.stacked ? LayoutMetrics.corner-radius : min(self.width, self.height) / 2;
     background: root.current ? (root.pressed ? AppTheme.accent-pressed : AppTheme.accent)
         : root.pressed ? Apple.tertiary-fill : transparent;
-    animate background { duration: 100ms; easing: ease-out; }
+    animate background { duration: 100ms; easing: ease-out; enabled: MotionSettings.enabled; }
 
     measure := Text {
         visible: false;

@@ -215,6 +215,31 @@ pub(super) fn register_settings_preference_callbacks(
     });
 
     let app_weak = app.as_weak();
+    let state_for_notification_window = Rc::clone(state);
+    let runtime_for_notification_window = runtime.clone();
+    app.on_save_notification_open_in_window(move |enabled| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        let Some(core) = state_for_notification_window.borrow().core.clone() else {
+            app.set_sync_status(UiMessage::plain(
+                "Notification preferences are active for this session.",
+            ));
+            return;
+        };
+        match runtime_for_notification_window.block_on(core.set_notification_open_in_window(enabled))
+        {
+            Ok(()) => {
+                crate::notifications::preferences_changed();
+                app.set_sync_status(UiMessage::plain("Notification preferences saved."));
+            }
+            Err(error) => {
+                app.set_sync_status(UiMessage::detail("Could not save notifications: {}", error))
+            }
+        }
+    });
+
+    let app_weak = app.as_weak();
     let state_for_sync_interval = Rc::clone(state);
     let runtime_for_sync_interval = runtime.clone();
     app.on_save_sync_interval(move |minutes| {

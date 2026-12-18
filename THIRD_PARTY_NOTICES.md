@@ -17,13 +17,13 @@ documented in [`patches/slint-winit/README.md`](patches/slint-winit/README.md).
 The locally patched `i-slint-backend-android-activity` 1.19.1 crate likewise
 retains its upstream license texts in
 [`crates/i-slint-backend-android-activity/LICENSES`](crates/i-slint-backend-android-activity/LICENSES),
-and its patches, Back as a close request and the text menu of read-only text,
-are documented in
+and its patches, Back as a close request, the text menu of read-only text, and
+a touch held back outside an open popup, are documented in
 [`patches/slint-android-activity/README.md`](patches/slint-android-activity/README.md).
 The locally patched `i-slint-renderer-software` 1.19.1 crate retains its
 upstream license texts in
 [`crates/i-slint-renderer-software/LICENSES`](crates/i-slint-renderer-software/LICENSES),
-and its local patch is documented in
+and its local patches are documented in
 [`patches/slint-renderer-software/README.md`](patches/slint-renderer-software/README.md).
 The locally patched `i-slint-core` 1.19.1 crate retains its upstream license
 texts in [`crates/i-slint-core/LICENSES`](crates/i-slint-core/LICENSES), and its
@@ -112,7 +112,7 @@ crate, which finds and matches fonts. It is copyright © the Parley Authors and,
 like Parley, used under the Apache-2.0 option, whose text it retains in
 [`crates/fontique/LICENSE-APACHE`](crates/fontique/LICENSE-APACHE). The upstream
 source is <https://github.com/linebender/parley>. The source checksum, the
-patch, and its removal condition are documented in
+patches, and their removal conditions are documented in
 [`patches/fontique/README.md`](patches/fontique/README.md).
 
 ## Candle

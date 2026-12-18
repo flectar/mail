@@ -11,14 +11,19 @@ method updates, which read-only text never sends. A long press on a focused
 read-only `TextInput` selected a word without handles, and its menu opened in
 the top left corner of the screen without Copy.
 
+Android's back gesture begins as a touch at the edge of the screen, which
+Android cancels once it takes the swipe for Back. Slint passed the touch on at
+once, and its press outside an open menu or list closed it, as a tap outside
+does, so the Back that followed found nothing open and stepped back past it.
+
 ## Sources and adaptation
 
 `crates/i-slint-backend-android-activity` is the published 1.19.1 archive,
-revision `5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus two patches, which
-are ours. `0001-back-as-close-request.patch` sends a Back that no element takes
-to the app as a close request, whether it comes as `KEYCODE_BACK` or through
-`OnBackInvokedCallback`, and the activity finishes only when the app lets the
-window close.
+revision `5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus three patches,
+which are ours. `0001-back-as-close-request.patch` sends a Back that no
+element takes to the app as a close request, whether it comes as
+`KEYCODE_BACK` or through `OnBackInvokedCallback`, and the activity finishes
+only when the app lets the window close.
 
 Android 16 turns `OnBackInvokedCallback` on for apps that target it. It then
 gives a Back key to the callback when it's released, and hands both halves of
@@ -50,6 +55,12 @@ directory carried for 1.19.0 is gone.
 omitted, and the Android lockfile resolves the patched crate. Only the Android
 app links this backend, so only `platform/android/Cargo.toml` patches it.
 
+`0003-held-touch-outside-popup.patch` holds back a touch that goes down
+outside the open popup, where its press would close the popup, until it ends.
+Lifted, it comes as the tap it was and closes the popup then, if the popup is
+still open. Cancelled, as the back gesture's touch is, it never comes, and the
+Back that follows closes the popup. A second finger lets it through at once.
+
 ## Verification and removal
 
 ```sh
@@ -63,7 +74,8 @@ local crate for Slint 1.19.1.
 
 Drop `0002-read-only-text-menu.patch` together with the core's
 `0006-read-only-selection-updates.patch` when a Slint release places the text
-menu of read-only text. When no patch is left, because Flectar Mail also takes
+menu of read-only text. Drop `0003-held-touch-outside-popup.patch` when a Slint
+release leaves a popup open for a touch that Android cancels. When no patch is left, because Flectar Mail also takes
 Back as a key itself, remove the vendored crate, this directory, the manifest
 patch, the root workspace exclusion, the `.gitignore` and `.gitattributes`
 entries, the verifier, its CI step, and its paragraph in

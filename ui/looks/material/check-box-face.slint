@@ -1,3 +1,4 @@
+import { MotionSettings } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
 import { FocusRing } from "focus-ring.slint";
 import { Icons } from "icons.slint";
@@ -48,7 +49,7 @@ export component CheckBoxFace inherits Rectangle {
         border-color: !root.enabled ? M3.disabled-content
             : root.hovered || root.held ? M3.on-surface : M3.on-surface-variant;
         background: !root.checked ? transparent : root.enabled ? M3.primary : M3.disabled-content;
-        animate background { duration: 100ms; }
+        animate background { duration: 100ms; enabled: MotionSettings.enabled; }
 
         Image {
             visible: root.checked;
