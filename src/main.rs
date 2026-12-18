@@ -115,6 +115,7 @@ pub mod pdf_preview;
 mod photo_shrink;
 mod plain_text_view;
 pub mod platform;
+mod popup_back;
 mod preview_controls;
 pub mod qr_scanner;
 pub use qr_scanner::{QrScannerHost, ScanError, ScanFuture, ScanResult, ScanTexts};
