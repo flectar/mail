@@ -1569,37 +1569,41 @@ impl CoreMailSource {
         ))
     }
 
-    /// A mail-list row for the conversation a notification names, built from
-    /// its thread: a click on a notification names the account, thread and
-    /// message, not the list row it was shown in.
-    ///
-    /// The row is the one the list shows for the conversation, so a window
-    /// opened from a notification behaves as one opened from the list. It
-    /// carries no message of its own, so it opens the whole conversation, as
-    /// a list of conversations does.
-    pub async fn row_for_thread(
+    /// Match the list's grouping even when the notified mail isn't in the
+    /// list. The row determines what marking read, archiving and deleting do.
+    #[cfg(desktop)]
+    pub async fn notification_row(
         &self,
         account_id: i64,
         thread_id: i64,
-        folder: &str,
-    ) -> Result<MailMessage, String> {
-        let thread = self
+        message_id: i64,
+    ) -> Result<Option<MailMessage>, String> {
+        let Some(message) = self
             .core
-            .get_thread_outline(thread_id)
+            .get_message_summary(message_id)
             .await
-            .map_err(|error| error.to_string())?;
-        if thread.thread.account_id != account_id {
-            return Err(format!(
-                "thread {thread_id} is not in account {account_id}"
-            ));
-        }
+            .map_err(|error| error.to_string())?
+            .filter(|message| message.account_id == account_id && message.thread_id == thread_id)
+        else {
+            // The notification may have outlived its message or its account.
+            return Ok(None);
+        };
         let accounts = self
             .core
             .list_accounts()
             .await
             .map_err(|error| error.to_string())?;
-        summary_to_message(thread.thread, &accounts, folder)
-            .ok_or_else(|| "thread id is out of range".to_owned())
+        let folder = StandardMailbox::Inbox.label();
+        Ok(match self.grouping() {
+            MailGrouping::Messages => message_summary_to_message(message, &accounts, folder),
+            MailGrouping::Conversations => self
+                .core
+                .get_thread_summary(thread_id)
+                .await
+                .map_err(|error| error.to_string())?
+                .filter(|thread| thread.account_id == account_id)
+                .and_then(|thread| summary_to_message(thread, &accounts, folder)),
+        })
     }
 
     /// Load the selected thread as independent messages. Bodies are still

@@ -5271,6 +5271,20 @@ impl Core {
         Ok(detail)
     }
 
+    /// One conversation's list row without loading its messages.
+    pub async fn get_thread_summary(&self, thread_id: i64) -> Result<Option<ThreadSummary>> {
+        self.db
+            .read(move |conn| repo::threads::get_summary(conn, thread_id))
+            .await
+    }
+
+    /// One message's list row, even when it is outside the current mailbox.
+    pub async fn get_message_summary(&self, message_id: i64) -> Result<Option<MessageSummary>> {
+        self.db
+            .read(move |conn| Ok(repo::threads::get_message_summaries(conn, &[message_id])?.pop()))
+            .await
+    }
+
     /// Load the lightweight message sequence for a conversation. Bodies,
     /// inline images, and attachment rows are deliberately omitted so a long
     /// thread can be opened without materializing every rich message.

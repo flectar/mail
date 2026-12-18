@@ -74,8 +74,15 @@ fn window(id: u64) -> ReaderWindow {
     }
 }
 
-#[test]
-fn conversations_open_in_windows_of_their_own_and_close_once_they_leave() {
+pub(crate) struct Inbox {
+    pub(crate) app: AppWindow,
+    pub(crate) state: Rc<RefCell<InboxState>>,
+    core: CoreMailSource,
+    pub(crate) runtime: tokio::runtime::Runtime,
+    _dir: tempfile::TempDir,
+}
+
+pub(crate) fn inbox() -> Inbox {
     slint::platform::set_platform(Box::new(Headless)).unwrap();
     let app = AppWindow::new().unwrap();
     app.set_startup_ready(true);
@@ -113,9 +120,6 @@ fn conversations_open_in_windows_of_their_own_and_close_once_they_leave() {
     mail_work::register(&app, &state, runtime.handle());
     mail_work::refresh(&app, &state, runtime.handle(), false, &[]).unwrap();
     settle(&app, &runtime, &state);
-    let rows = state.borrow().messages.clone();
-    assert_eq!(rows.len(), 2);
-
     reader_window::install(
         &app,
         &state,
@@ -123,6 +127,22 @@ fn conversations_open_in_windows_of_their_own_and_close_once_they_leave() {
         documents::default_provider(),
         ExternalUrlOpener::new(|_| Ok(())),
     );
+    Inbox {
+        app,
+        state,
+        core,
+        runtime,
+        _dir: dir,
+    }
+}
+
+#[test]
+fn conversations_open_in_windows_of_their_own_and_close_once_they_leave() {
+    let inbox = inbox();
+    let app = &inbox.app;
+    let state = &inbox.state;
+    let rows = state.borrow().messages.clone();
+    assert_eq!(rows.len(), 2);
     let windows = app.global::<ReaderWindows>();
     assert!(windows.get_available());
 
@@ -170,4 +190,70 @@ fn conversations_open_in_windows_of_their_own_and_close_once_they_leave() {
     // The window's own close button closes it too.
     second.invoke_request_close();
     assert_eq!(reader_window::open_windows(), 0);
+}
+
+#[test]
+fn a_notification_selects_its_message_and_follows_the_lists_grouping() {
+    let inbox = inbox();
+    let core = &inbox.core;
+    let runtime = &inbox.runtime;
+    runtime.block_on(core.file_core().db.write(|conn| {
+        conn.execute(
+            "INSERT INTO messages (id,account_id,thread_id,folder_id,uid,subject,from_addr,date,is_read,body_state)
+             VALUES (3,1,1,1,3,'Re: Quarterly plan','sender@example.test',3,0,'cached')",
+            [],
+        )?;
+        conn.execute(
+            "UPDATE threads SET message_count=2, unread_count=2, last_message_at=3 WHERE id=1",
+            [],
+        )?;
+        Ok(())
+    })).unwrap();
+    let row = |account, thread, message| {
+        runtime
+            .block_on(core.notification_row(account, thread, message))
+            .unwrap()
+    };
+    assert!(row(2, 1, 3).is_none());
+    assert!(row(1, 2, 3).is_none());
+    assert!(row(1, 1, 4).is_none());
+
+    let conversation = row(1, 1, 3).unwrap();
+    assert_eq!(MailTarget::of(&conversation), Some(MailTarget::Thread(1)));
+    inbox.app.global::<ReaderWindows>().invoke_open(1);
+    // Stand in for the asynchronous load on this headless platform.
+    let loaded = runtime
+        .block_on(core.load_conversation(&conversation, Some(1)))
+        .unwrap();
+    reader_window::with_messages(1, |messages| *messages = loaded.messages).unwrap();
+    assert_eq!(reader_window::shown_conversation_message(1), Some(1));
+    assert!(reader_window::open_notified(conversation, 3, None));
+    assert_eq!(reader_window::open_windows(), 1);
+    assert_eq!(reader_window::shown_conversation_message(1), Some(3));
+    assert!(!inbox.app.window().is_visible());
+
+    // A single-message window for the first message mustn't claim a click
+    // on its reply, or mark both as read.
+    core.set_grouping(MailGrouping::Messages);
+    inbox.state.borrow_mut().grouping = MailGrouping::Messages;
+    assert!(reader_window::open_notified(row(1, 1, 1).unwrap(), 1, None));
+    assert!(reader_window::open_notified(row(1, 1, 3).unwrap(), 3, None));
+    assert!(reader_window::open_notified(row(1, 1, 3).unwrap(), 3, None));
+    assert_eq!(reader_window::open_windows(), 3);
+    let target = MailTarget::of(&reader_window::row(3).unwrap()).unwrap();
+    assert_eq!(
+        target,
+        MailTarget::Message {
+            id: 3,
+            thread_id: 1
+        }
+    );
+    runtime
+        .block_on(core.perform_message_action(target, "mark_read"))
+        .unwrap();
+    assert!(row(1, 1, 1).unwrap().unread);
+    assert!(!row(1, 1, 3).unwrap().unread);
+    for id in 1..=3 {
+        window(id).invoke_request_close();
+    }
 }

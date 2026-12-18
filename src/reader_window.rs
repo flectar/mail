@@ -65,7 +65,8 @@ impl WindowReader {
     /// Whether `row` is the conversation this window shows.
     fn shows(&self, row: &MailMessage) -> bool {
         let own = self.row.borrow();
-        (own.thread_id, own.message_id) == (row.thread_id, row.message_id)
+        (own.account_id, own.thread_id, own.message_id)
+            == (row.account_id, row.thread_id, row.message_id)
     }
 }
 
@@ -223,97 +224,34 @@ fn open(row_id: i32) {
         };
         (row, state.scope)
     };
-    open_row(&windows, row, None, scope);
+    open_row(&windows, row, scope, None, None);
 }
 
-/// Open the conversation of a notification, which names its message rather
-/// than a row of the list the window shows. The row comes from the mail, so
-/// the window opens the conversation even where the list doesn't show it.
-///
-/// When the conversation cannot be opened, the main window comes up instead:
-/// the user clicked a notification and must see the mail it is about, even if
-/// it is in the main window rather than a window of its own.
-pub(crate) fn open_notified(account_id: i64, thread_id: i64, message_id: Option<i64>) {
+/// A notification can name mail outside the list. Use its account's Inbox
+/// for the window's actions, leaving the main window's scope alone.
+pub(crate) fn open_notified(
+    row: MailMessage,
+    message_id: i64,
+    activation_token: Option<String>,
+) -> bool {
     let Some(windows) = registry() else {
-        fall_back_to_main_window();
-        return;
+        return false;
     };
-    // A window that already shows the conversation comes forward instead of
-    // a second one opening on the same mail.
-    if let Some(open) = windows
-        .open
-        .borrow()
-        .iter()
-        .find(|reader| {
-            let row = reader.row.borrow();
-            row.account_id == account_id && row.thread_id == Some(thread_id)
-        })
-        .cloned()
-    {
-        bring_forward(&open.window);
-        return;
-    }
-    let Some(core) = windows.state.borrow().core.clone() else {
-        fall_back_to_main_window();
-        return;
+    let scope = Scope::Account {
+        account_id: row.account_id,
+        mailbox: StandardMailbox::Inbox,
     };
-    let runtime = windows.runtime.clone();
-    runtime.spawn(async move {
-        let folder = StandardMailbox::Inbox.label();
-        match core.row_for_thread(account_id, thread_id, folder).await {
-            Ok(row) => {
-                let _ = slint::invoke_from_event_loop(move || {
-                    let Some(windows) = registry() else {
-                        fall_back_to_main_window();
-                        return;
-                    };
-                    let opened = open_row(
-                        &windows,
-                        row,
-                        message_id,
-                        Scope::Account {
-                            account_id,
-                            mailbox: StandardMailbox::Inbox,
-                        },
-                    );
-                    if !opened {
-                        fall_back_to_main_window();
-                    }
-                });
-            }
-            Err(error) => {
-                tracing::warn!(%error, "notifications: could not open the conversation");
-                fall_back_to_main_window();
-            }
-        }
-    });
+    open_row(&windows, row, scope, Some(message_id), activation_token)
 }
 
-/// The conversation could not be opened in a window of its own: the main
-/// window comes up instead, with the mail the notification is about.
-fn fall_back_to_main_window() {
-    // The window handle is not `Send`, so only the weak one crosses into the
-    // event loop.
-    let Some(app) = registry().map(|windows| windows.app.clone()) else {
-        return;
-    };
-    let _ = app.upgrade_in_event_loop(move |app| {
-        crate::window_controller::activate(&app, None);
-    });
-}
-
-/// Open `row`'s conversation in a window of its own, or bring forward the
-/// window that shows it, on the message `message_id` where the conversation
-/// holds it.
-///
-/// Returns whether the conversation is now on screen. A window that could
-/// not be made leaves the user looking at nothing, so the caller falls back
-/// to the main window.
+/// A second click in the list preserves the reader's selection. A notification
+/// selects its message, including a reply the reader hasn't loaded yet.
 fn open_row(
     windows: &Rc<Windows>,
     row: MailMessage,
-    message_id: Option<i64>,
     scope: Scope,
+    message_id: Option<i64>,
+    activation_token: Option<String>,
 ) -> bool {
     let Some(app) = windows.app.upgrade() else {
         return false;
@@ -328,7 +266,30 @@ fn open_row(
         .find(|reader| reader.shows(&row))
         .cloned();
     if let Some(open) = open {
-        bring_forward(&open.window);
+        let native = open.window.window();
+        if native.is_minimized() {
+            native.set_minimized(false);
+        }
+        if open.window.show().is_err() {
+            return false;
+        }
+        crate::window_chrome::focus(&open.window, activation_token);
+        if let Some(message_id) = message_id {
+            *open.row.borrow_mut() = row;
+            open.read_wait.stop();
+            let index = open
+                .messages
+                .borrow()
+                .iter()
+                .position(|message| i64::from(message.id) == message_id);
+            if let Some(index) = index {
+                select_message(windows, &open, index);
+            } else {
+                reset_message_view(&open.reader(&app));
+                load(windows, &open, Some(message_id));
+            }
+            mark_read(windows, &open);
+        }
         return true;
     }
     let window = match crate::window_chrome::secondary_window(ReaderWindow::new) {
@@ -383,6 +344,9 @@ fn open_row(
         return false;
     }
     crate::window_places::shown(crate::window_places::Kind::Reader, &reader.window);
+    if activation_token.is_some() {
+        crate::window_chrome::focus(&reader.window, activation_token);
+    }
     load(windows, &reader, message_id);
     mark_read(windows, &reader);
     true
@@ -459,16 +423,6 @@ fn resources_ready(id: u64) {
     host.window().request_redraw();
 }
 
-/// Show `window` to the user again: restore it and give it focus.
-fn bring_forward(window: &ReaderWindow) {
-    let native = window.window();
-    if native.is_minimized() {
-        native.set_minimized(false);
-    }
-    let _ = window.show();
-    let _ = native.with_winit_window(|window| window.focus_window());
-}
-
 /// Whether window `id` waits to mark its conversation read.
 #[cfg(test)]
 pub(crate) fn waits_to_mark_read(id: u64) -> bool {
@@ -519,7 +473,10 @@ fn load(windows: &Rc<Windows>, reader: &Rc<WindowReader>, selected: Option<i64>)
         return;
     };
     let row = reader.row.borrow().clone();
-    let shown = selected.or_else(|| shown_conversation_message(reader.id));
+    // A mail update can restart the load before the requested message arrives.
+    let shown = selected
+        .or_else(|| reader.loading.get().map(i64::from))
+        .or_else(|| shown_conversation_message(reader.id));
     let load = reader.loads.get() + 1;
     reader.loads.set(load);
     reader
@@ -998,26 +955,37 @@ fn select_thread_message(id: u64, index: i32) {
     let Ok(index) = usize::try_from(index) else {
         return;
     };
+    select_message(&windows, &reader, index);
+}
+
+fn select_message(windows: &Rc<Windows>, reader: &Rc<WindowReader>, index: usize) {
     let message = reader.messages.borrow().get(index).cloned();
     let Some(message) = message else {
         return;
     };
-    if index == reader.selected.get() {
+    if index == reader.selected.get() && reader.loading.get().is_none_or(|id| id == message.id) {
         return;
+    }
+    // A pending load mustn't move the selection back after a manual choice.
+    if reader.loading.take().is_some() {
+        reader.loads.set(reader.loads.get() + 1);
     }
     reader.selected.set(index);
     if let Some(app) = windows.app.upgrade() {
-        let host = reader.reader(&app);
-        let ui = host.ui();
-        ui.set_text_mode(false);
-        ui.set_source_mode(false);
-        crate::message_source::hide(&host);
-        ui.set_rendering_info_open(false);
+        reset_message_view(&reader.reader(&app));
     }
-    render(&windows, &reader);
+    render(windows, reader);
     if message.body_pending || message.html.is_none() {
-        load(&windows, &reader, Some(i64::from(message.id)));
+        load(windows, reader, Some(i64::from(message.id)));
     }
+}
+
+fn reset_message_view(host: &ReaderRef) {
+    let ui = host.ui();
+    ui.set_text_mode(false);
+    ui.set_source_mode(false);
+    crate::message_source::hide(host);
+    ui.set_rendering_info_open(false);
 }
 
 /// Archive, delete, star, mark or report the window's conversation. What

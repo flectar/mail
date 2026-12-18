@@ -5588,6 +5588,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                             ));
                             app.set_startup_failed(true);
                             app.set_startup_ready(false);
+                            #[cfg(desktop)]
+                            notifications::ui::startup_failed(&app);
                             continue;
                         }
                     };
