@@ -35,6 +35,7 @@ use slint::wgpu_30::wgpu;
 use std::{
     cell::RefCell,
     collections::BTreeMap,
+    hash::{DefaultHasher, Hash, Hasher},
     rc::Rc,
     sync::{
         Arc, LazyLock,
@@ -1033,14 +1034,7 @@ impl GpuEmailRenderer {
             &mut self.metadata_revision,
             self.tile_height,
         );
-        // The fit depends on the width. A small change of height, such as a
-        // notice row above the next message's body, keeps it, as it keeps the
-        // layout (`layout_size_changed`).
-        if !self.dirty
-            && self.fit_viewport.is_some_and(|(fit_width, fit_height)| {
-                fit_width == width && !height_changed_much(fit_height, height)
-            })
-        {
+        if !self.dirty && self.fit_viewport == Some((width, height)) {
             return;
         }
         // Measure authored overflow at 100%, then lay out the final viewport
@@ -1064,6 +1058,94 @@ impl GpuEmailRenderer {
         self.dirty = true;
     }
 
+    /// Follow a change of the reader's height alone, as a notice row above the
+    /// body makes from one message to the next, the way a browser follows a
+    /// resize: Blitz styles again only what depends on the viewport, and lays
+    /// out again only the boxes whose size depends on it. When it styled
+    /// nothing again and moved no box, the tiles, links and fit stay. When it
+    /// only moved boxes, the appearance still fits the styles, and this
+    /// returns `size`, at which the next layout only measures the message.
+    /// Anything else is left to the full layout, at `size` and for the reader
+    /// size `fit`.
+    fn follow_height(
+        &mut self,
+        size: (u32, u32, u32, u32, u32),
+        fit: (u32, u32),
+    ) -> Option<(u32, u32, u32, u32, u32)> {
+        let _runtime = self
+            .resource_runtime
+            .as_ref()
+            .map(tokio::runtime::Handle::enter);
+        let last = self.last_size?;
+        if self.dirty || last == size || (last.0, last.2, last.3) != (size.0, size.2, size.3) {
+            return None;
+        }
+        // The fit measures the message at 100%, which only a layout at 100%
+        // stands in for.
+        if self.auto_fit
+            && (self.zoom != 1.0 || self.fit_viewport.map(|(width, _)| width) != Some(fit.0))
+        {
+            return None;
+        }
+        let email = self.email.as_mut()?;
+        drain_email_updates(
+            email,
+            &self.resources,
+            &mut self.dirty,
+            &mut self.region_dirty,
+            &mut self.tiles,
+            &mut self.metadata_revision,
+            self.tile_height,
+        );
+        if self.dirty || email.document.has_pending_critical_resources() {
+            return None;
+        }
+        let start = render_timings_enabled().then(Instant::now);
+        let styles = style_identity(&email.document);
+        let boxes = layout_geometry(&email.document);
+        email.document.set_viewport(Viewport::new(
+            size.0,
+            size.1,
+            f32::from_bits(size.2),
+            email.appearance.colors.scheme(),
+        ));
+        email.document.resolve(0.0);
+        // The appearance is worked out from the message's own styles, which
+        // its colors may hide, so any style made again calls for it again.
+        let restyled = style_identity(&email.document) != styles;
+        let moved = restyled || layout_geometry(&email.document) != boxes;
+        if let Some(start) = start {
+            eprintln!(
+                "email height change: {} in {:.2}ms",
+                if restyled {
+                    "restyled"
+                } else if moved {
+                    "moved"
+                } else {
+                    "kept"
+                },
+                start.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+        // A fit at 100% holds while the message still fits the width.
+        let logical_width = f32::from_bits(size.3);
+        if restyled
+            || (moved
+                && self.auto_fit
+                && content_surface_width(&email.document, logical_width) > logical_width)
+        {
+            return None;
+        }
+        if self.auto_fit {
+            self.fit_viewport = Some(fit);
+        }
+        if moved {
+            return Some(size);
+        }
+        self.last_size = Some(size);
+        None
+    }
+
     pub fn render_cpu_if_needed(
         &mut self,
         width: u32,
@@ -1078,8 +1160,10 @@ impl GpuEmailRenderer {
         let layouts = self.layout_count;
         let tiles = self.tile_count;
         let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let size = cpu_layout_size(width, height, scale, self.zoom);
+            let measured = self.follow_height(size, (width, height));
             self.fit_to_viewport(width, height);
-            self.render_cpu_inner(width, height, scale)
+            self.render_cpu_inner(width, height, scale, measured)
         })) {
             Ok(result) => result,
             Err(_) => {
@@ -1134,6 +1218,7 @@ impl GpuEmailRenderer {
         logical_width: u32,
         logical_height: u32,
         scale_factor: f32,
+        measured: Option<(u32, u32, u32, u32, u32)>,
     ) -> Result<Option<RenderedEmail>, String> {
         let overscan = self.overscan();
         let _runtime = self
@@ -1153,25 +1238,17 @@ impl GpuEmailRenderer {
             self.tile_height,
         );
 
-        let logical_width = ((logical_width as f32 / self.zoom).max(1.0)).ceil() as u32;
-        let logical_height = ((logical_height as f32 / self.zoom).max(1.0)).ceil() as u32;
-        let scale_factor = scale_factor.clamp(0.5, 4.0) * self.zoom;
+        let size = cpu_layout_size(logical_width, logical_height, scale_factor, self.zoom);
+        let scale_factor = f32::from_bits(size.2);
+        let logical_width = f32::from_bits(size.3) as u32;
+        let logical_height = f32::from_bits(size.4) as u32;
         set_tile_height(
             &mut self.tile_height,
             &mut self.tiles,
             &mut self.region_dirty,
             email_tile_height(scale_factor),
         );
-        let mut physical_width = ((logical_width.max(1) as f32) * scale_factor).ceil() as u32;
-        let physical_height = ((logical_height.max(1) as f32) * scale_factor).ceil() as u32;
-        let size = (
-            physical_width,
-            physical_height,
-            scale_factor.to_bits(),
-            (logical_width as f32).to_bits(),
-            (logical_height as f32).to_bits(),
-        );
-        let needs_layout = self.dirty || layout_size_changed(self.last_size, size);
+        let needs_layout = self.dirty || self.last_size != Some(size);
         if !needs_layout && !self.paint_dirty && !self.region_dirty {
             return Ok(None);
         }
@@ -1197,7 +1274,11 @@ impl GpuEmailRenderer {
         }
         if needs_layout {
             let start = render_timings_enabled().then(Instant::now);
-            let layout = lay_out_email(email, size, self.zoom);
+            let layout = if !self.dirty && measured == Some(size) {
+                measure_email(email, size, self.zoom)
+            } else {
+                lay_out_email(email, size, self.zoom)
+            };
             self.unit_order = details::inline_roots(&email.document);
             self.layout_count += 1;
             self.metadata_revision += 1;
@@ -1216,7 +1297,7 @@ impl GpuEmailRenderer {
         }
 
         let canvas_width = (self.layout_width / self.zoom).max(logical_width as f32);
-        physical_width = (canvas_width * scale_factor).ceil() as u32;
+        let physical_width = (canvas_width * scale_factor).ceil() as u32;
         let wanted = desired_tile_range(
             self.visible_scroll_y,
             self.visible_height.min(logical_height.max(1) as f32),
@@ -1259,7 +1340,7 @@ impl GpuEmailRenderer {
             self.tiles.insert(index, tile);
         }
 
-        self.last_size = Some(laid_out_size(self.last_size, size, needs_layout));
+        self.last_size = Some(size);
         self.dirty = false;
         self.paint_dirty = false;
         self.painted_marks = PaintedMarks::of(&email.document);
@@ -1296,8 +1377,11 @@ impl GpuEmailRenderer {
         let tiles = self.tile_count;
         let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.initialize_gpu(device, queue)?;
-            self.fit_to_viewport(width.max(1.0) as u32, height.max(1.0) as u32);
-            self.render_gpu_inner(device, queue, width, height, scale)
+            let size = gpu_layout_size(width, height, scale, self.zoom);
+            let fit = (width.max(1.0) as u32, height.max(1.0) as u32);
+            let measured = self.follow_height(size, fit);
+            self.fit_to_viewport(fit.0, fit.1);
+            self.render_gpu_inner(device, queue, width, height, scale, measured)
         })) {
             Ok(result) => result,
             Err(_) => {
@@ -1335,29 +1419,22 @@ impl GpuEmailRenderer {
         logical_width: f32,
         logical_height: f32,
         scale_factor: f32,
+        measured: Option<(u32, u32, u32, u32, u32)>,
     ) -> Result<Option<RenderedEmail>, String> {
         let overscan = self.overscan();
         let Some(email) = self.email.as_mut() else {
             return Ok(None);
         };
 
-        let logical_width = (logical_width / self.zoom).max(1.0);
-        let logical_height = (logical_height / self.zoom).max(1.0);
-        let scale_factor = scale_factor.clamp(0.5, 4.0) * self.zoom;
+        let size = gpu_layout_size(logical_width, logical_height, scale_factor, self.zoom);
+        let scale_factor = f32::from_bits(size.2);
+        let logical_width = f32::from_bits(size.3);
+        let logical_height = f32::from_bits(size.4);
         set_tile_height(
             &mut self.tile_height,
             &mut self.tiles,
             &mut self.region_dirty,
             email_tile_height(scale_factor),
-        );
-        let mut physical_width = (logical_width * scale_factor).ceil() as u32;
-        let physical_height = (logical_height * scale_factor).ceil() as u32;
-        let size = (
-            physical_width,
-            physical_height,
-            scale_factor.to_bits(),
-            logical_width.to_bits(),
-            logical_height.to_bits(),
         );
 
         drain_email_updates(
@@ -1369,7 +1446,7 @@ impl GpuEmailRenderer {
             &mut self.metadata_revision,
             self.tile_height,
         );
-        let needs_layout = self.dirty || layout_size_changed(self.last_size, size);
+        let needs_layout = self.dirty || self.last_size != Some(size);
         if !needs_layout && !self.paint_dirty && !self.region_dirty {
             return Ok(None);
         }
@@ -1386,7 +1463,11 @@ impl GpuEmailRenderer {
             );
         }
         if needs_layout {
-            let layout = lay_out_email(email, size, self.zoom);
+            let layout = if !self.dirty && measured == Some(size) {
+                measure_email(email, size, self.zoom)
+            } else {
+                lay_out_email(email, size, self.zoom)
+            };
             self.unit_order = details::inline_roots(&email.document);
             self.layout_count += 1;
             self.metadata_revision += 1;
@@ -1399,7 +1480,7 @@ impl GpuEmailRenderer {
         }
 
         let logical_width = (self.layout_width / self.zoom).max(logical_width);
-        physical_width = (logical_width * scale_factor).ceil() as u32;
+        let physical_width = (logical_width * scale_factor).ceil() as u32;
 
         let wanted = desired_tile_range(
             self.visible_scroll_y,
@@ -1504,7 +1585,7 @@ impl GpuEmailRenderer {
                 },
             );
         }
-        self.last_size = Some(laid_out_size(self.last_size, size, needs_layout));
+        self.last_size = Some(size);
         self.dirty = false;
         self.paint_dirty = false;
         self.painted_marks = PaintedMarks::of(&email.document);
@@ -1927,50 +2008,42 @@ struct LaidOut {
     limited: bool,
 }
 
-/// Whether a message laid out at `last`, the renderer's `last_size`, must be
-/// laid out again at `size`. The reader's height changes by the height of a
-/// notice or banner above the body from one message to the next, which laid
-/// the whole message out and painted it again a frame after it opened (up to
-/// 110 ms for a long message). The body depends on the height only through
-/// `vh` units and percentage heights, so a change of height smaller than
-/// `SMALL_HEIGHT_CHANGE` keeps the layout. A change of width or scale doesn't.
-fn layout_size_changed(
-    last: Option<(u32, u32, u32, u32, u32)>,
-    size: (u32, u32, u32, u32, u32),
-) -> bool {
-    let Some(last) = last else {
-        return true;
-    };
-    last.0 != size.0 || last.2 != size.2 || last.3 != size.3 || height_changed_much(last.1, size.1)
+/// The size the CPU path lays a message out at for a reader `width` by
+/// `height` logical pixels at `scale`: its physical width and height, the
+/// scale with the zoom, and its logical width and height, as bits.
+fn cpu_layout_size(width: u32, height: u32, scale: f32, zoom: f32) -> (u32, u32, u32, u32, u32) {
+    let logical_width = ((width as f32 / zoom).max(1.0)).ceil() as u32;
+    let logical_height = ((height as f32 / zoom).max(1.0)).ceil() as u32;
+    let scale = scale.clamp(0.5, 4.0) * zoom;
+    (
+        ((logical_width.max(1) as f32) * scale).ceil() as u32,
+        ((logical_height.max(1) as f32) * scale).ceil() as u32,
+        scale.to_bits(),
+        (logical_width as f32).to_bits(),
+        (logical_height as f32).to_bits(),
+    )
 }
 
-/// The share of the height a change of height has to reach before a message
-/// is laid out or fitted again.
-const SMALL_HEIGHT_CHANGE: f32 = 0.15;
-
-fn height_changed_much(laid_out: u32, height: u32) -> bool {
-    (height as f32 - laid_out as f32).abs() > laid_out as f32 * SMALL_HEIGHT_CHANGE
-}
-
-/// The `last_size` after a render at `size`: a render that kept the layout
-/// keeps the height it was laid out for, so small changes can't add up
-/// unnoticed.
-fn laid_out_size(
-    last: Option<(u32, u32, u32, u32, u32)>,
-    size: (u32, u32, u32, u32, u32),
-    laid_out: bool,
-) -> (u32, u32, u32, u32, u32) {
-    match last {
-        Some(last) if !laid_out => (size.0, last.1, size.2, size.3, last.4),
-        _ => size,
-    }
+/// The size the GPU path lays a message out at, as `cpu_layout_size` gives
+/// it, from a reader size in fractional pixels.
+#[cfg(feature = "gpu-renderer")]
+fn gpu_layout_size(width: f32, height: f32, scale: f32, zoom: f32) -> (u32, u32, u32, u32, u32) {
+    let logical_width = (width / zoom).max(1.0);
+    let logical_height = (height / zoom).max(1.0);
+    let scale = scale.clamp(0.5, 4.0) * zoom;
+    (
+        (logical_width * scale).ceil() as u32,
+        (logical_height * scale).ceil() as u32,
+        scale.to_bits(),
+        logical_width.to_bits(),
+        logical_height.to_bits(),
+    )
 }
 
 /// Lay a message out again at `size`, the renderer's `last_size`, after the
 /// viewport, the appearance or the message's own content changed.
 fn lay_out_email(email: &mut PreparedEmail, size: (u32, u32, u32, u32, u32), zoom: f32) -> LaidOut {
-    let (physical_width, physical_height, scale_factor, logical_width, _) = size;
-    let logical_width = f32::from_bits(logical_width);
+    let (physical_width, physical_height, scale_factor, _, _) = size;
     email.document.set_viewport(Viewport::new(
         physical_width,
         physical_height,
@@ -1978,6 +2051,13 @@ fn lay_out_email(email: &mut PreparedEmail, size: (u32, u32, u32, u32, u32), zoo
         email.appearance.colors.scheme(),
     ));
     email.appearance.resolve(&mut email.document);
+    measure_email(email, size, zoom)
+}
+
+/// Measure a message Blitz has laid out at `size`: its links, its text and
+/// the surface it takes.
+fn measure_email(email: &mut PreparedEmail, size: (u32, u32, u32, u32, u32), zoom: f32) -> LaidOut {
+    let logical_width = f32::from_bits(size.3);
     email.paint_cache.clear();
     email.links = collect_email_links(&email.document, logical_width.max(1.0));
     email.plain_text = collect_plain_text(&email.document);
@@ -2022,6 +2102,66 @@ fn layout_nodes(document: &BaseDocument) -> Vec<NodeId> {
         }
     }
     nodes
+}
+
+/// Which computed style each element has. Blitz gives an element a new style
+/// object whenever it styles it again.
+fn style_identity(document: &HtmlDocument) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    document.visit(|id, node| {
+        if let Some(style) = node.primary_styles() {
+            id.hash(&mut hasher);
+            std::ptr::from_ref(&**style).hash(&mut hasher);
+        }
+    });
+    hasher.finish()
+}
+
+/// Where each box of a laid-out message is, and how its lines break.
+fn layout_geometry(document: &HtmlDocument) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    for node in layout_nodes(document)
+        .into_iter()
+        .filter_map(|id| document.get_node(id))
+    {
+        node.id.hash(&mut hasher);
+        // As in `content_bottom`, only these nodes have boxes of their own.
+        if node.try_stylo_element_data().is_none() {
+            continue;
+        }
+        let layout = node.final_layout();
+        for value in [
+            layout.location.x,
+            layout.location.y,
+            layout.size.width,
+            layout.size.height,
+            layout.scrollable_overflow_rect.left,
+            layout.scrollable_overflow_rect.right,
+            layout.scrollable_overflow_rect.top,
+            layout.scrollable_overflow_rect.bottom,
+            layout.scrollbar_size.width,
+            layout.scrollbar_size.height,
+            layout.border.left,
+            layout.border.right,
+            layout.border.top,
+            layout.border.bottom,
+            layout.padding.left,
+            layout.padding.right,
+            layout.padding.top,
+            layout.padding.bottom,
+        ] {
+            value.to_bits().hash(&mut hasher);
+        }
+        if let Some(text) = node
+            .element_data()
+            .and_then(|element| element.inline_layout_data.as_deref())
+        {
+            text.layout.width().to_bits().hash(&mut hasher);
+            text.layout.height().to_bits().hash(&mut hasher);
+            text.layout.len().hash(&mut hasher);
+        }
+    }
+    hasher.finish()
 }
 
 fn content_surface_height(document: &HtmlDocument) -> f32 {
@@ -3006,31 +3146,6 @@ mod tests {
             .expect("scrolled frame should exist");
         assert!(renderer.tiles.len() <= 4);
         assert!(!renderer.tiles.contains_key(&0));
-    }
-
-    #[test]
-    fn a_small_change_of_height_keeps_the_layout() {
-        // A notice row above the next message's body makes the reader a
-        // little shorter. That keeps the layout and the fit; a larger change
-        // of height, or any change of width, lays the message out again.
-        let mut renderer = GpuEmailRenderer::default();
-        renderer.set_email(
-            prepare_email_html("<body><p>A message</p><div style='height:900px'></div></body>")
-                .unwrap(),
-        );
-        renderer.render_cpu_if_needed(520, 400, 1.0).unwrap();
-        let layouts = renderer.layout_count;
-        renderer.render_cpu_if_needed(520, 361, 1.0).unwrap();
-        assert_eq!(renderer.layout_count, layouts);
-        renderer.render_cpu_if_needed(520, 400, 1.0).unwrap();
-        assert_eq!(renderer.layout_count, layouts);
-        // Steps that are small one by one still add up to a new layout.
-        renderer.render_cpu_if_needed(520, 450, 1.0).unwrap();
-        renderer.render_cpu_if_needed(520, 500, 1.0).unwrap();
-        assert!(renderer.layout_count > layouts);
-        let layouts = renderer.layout_count;
-        renderer.render_cpu_if_needed(500, 500, 1.0).unwrap();
-        assert!(renderer.layout_count > layouts);
     }
 
     #[test]
