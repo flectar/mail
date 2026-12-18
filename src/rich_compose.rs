@@ -3094,15 +3094,7 @@ fn append_html_run(
     let css = run_css(style);
     if let Some(css) = &css {
         output.push_str("<span style=\"");
-        for character in css.chars() {
-            match character {
-                '&' => output.push_str("&amp;"),
-                '"' => output.push_str("&quot;"),
-                '<' => output.push_str("&lt;"),
-                '>' => output.push_str("&gt;"),
-                _ => output.push(character),
-            }
-        }
+        crate::email_document::append_escaped(output, css);
         output.push_str("\">");
     }
     let tags = [
