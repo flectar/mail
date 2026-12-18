@@ -101,16 +101,16 @@ fn available(action: &str) -> bool {
     if action == "quit" {
         return cfg!(linux_desktop);
     }
-    let desktop_only = matches!(
-        action,
-        "new-tab"
-            | "close-tab"
-            | "reopen-tab"
-            | "next-tab"
-            | "previous-tab"
-            | "open-message-in-window"
-    );
-    !desktop_only || cfg!(desktop)
+    cfg!(desktop)
+        || !matches!(
+            action,
+            "new-tab"
+                | "close-tab"
+                | "reopen-tab"
+                | "next-tab"
+                | "previous-tab"
+                | "open-message-in-window"
+        )
 }
 
 #[cfg(mobile)]
