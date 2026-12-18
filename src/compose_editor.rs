@@ -168,7 +168,7 @@ impl Default for CosmicComposeEditor {
         // FontSystem::new with the UI's Han fallback ahead of cosmic-text's,
         // which picks a single family by the system language.
         let mut db = cosmic_text::fontdb::Database::new();
-        db.load_system_fonts();
+        crate::installed_fonts::load_system_fonts(&mut db);
         db.set_monospace_family("Noto Sans Mono");
         db.set_sans_serif_family("Open Sans");
         db.set_serif_family("DejaVu Serif");
