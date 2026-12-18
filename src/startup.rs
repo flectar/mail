@@ -1144,6 +1144,8 @@ pub(crate) fn apply_presentation(app: &AppWindow, settings: &Settings, change: S
     app.global::<MessageColors>()
         .set_preference(settings.message_appearance.as_str().into());
     if change.includes_device_choices() {
+        // A notification can reopen the app before the mail store is ready.
+        app.set_notification_open_in_window(settings.notification_open_in_window);
         app.global::<crate::MotionSettings>()
             .set_preference(settings.reduce_motion.as_str().into());
         crate::text_size::apply(app, settings.interface_text_size);
@@ -1959,6 +1961,18 @@ mod warm_start_tests {
         harness.apply(&settings, SettingsChange::Startup);
 
         assert_eq!(app.global::<crate::MotionSettings>().get_preference(), "on");
+        assert!(app.global::<crate::MotionSettings>().get_enabled());
+
+        let settings = Settings {
+            reduce_motion: flectar_mail_core::models::ReduceMotion::NoAnimations,
+            ..Settings::default()
+        };
+        harness.apply(&settings, SettingsChange::Startup);
+
+        let motion = app.global::<crate::MotionSettings>();
+        assert_eq!(motion.get_preference(), "none");
+        assert!(!motion.get_enabled());
+        assert!(motion.get_reduced());
     }
 
     #[test]
@@ -2021,6 +2035,7 @@ mod warm_start_tests {
             sync_sign_ins: false,
             reduce_motion: ReduceMotion::On,
             notifications_enabled: false,
+            notification_open_in_window: true,
             single_key_shortcuts: false,
             sync_interval_minutes: 15,
             background: BackgroundSettings {
@@ -2047,6 +2062,7 @@ mod warm_start_tests {
         assert!(!app.global::<SyncUi>().get_sync_sign_ins());
         assert_eq!(app.global::<crate::MotionSettings>().get_preference(), "on");
         assert!(!app.get_notifications_enabled());
+        assert!(app.get_notification_open_in_window());
         assert!(!app.global::<crate::Shortcuts>().get_single_keys());
         assert_eq!(app.get_sync_interval_minutes(), 15);
         assert!(!app.get_show_tray_icon());
@@ -2072,6 +2088,7 @@ mod warm_start_tests {
             "system"
         );
         assert!(app.get_notifications_enabled());
+        assert!(!app.get_notification_open_in_window());
         assert!(app.global::<crate::Shortcuts>().get_single_keys());
         assert_eq!(app.get_sync_interval_minutes(), 5);
         assert!(!app.get_show_tray_icon());
@@ -2090,6 +2107,7 @@ mod warm_start_tests {
             reduce_motion: ReduceMotion::On,
             interface_text_size: InterfaceTextSize::Large,
             notifications_enabled: false,
+            notification_open_in_window: true,
             single_key_shortcuts: false,
             plain_text_fixed_width: !Settings::default().plain_text_fixed_width,
             workspace_list_pane_width: 500,
@@ -2113,6 +2131,7 @@ mod warm_start_tests {
         assert_eq!(app.global::<crate::MotionSettings>().get_preference(), "on");
         assert_eq!(app.global::<crate::InterfaceText>().get_size(), "large");
         assert!(!app.get_notifications_enabled());
+        assert!(app.get_notification_open_in_window());
         assert!(!app.global::<crate::Shortcuts>().get_single_keys());
         assert_eq!(
             app.get_plain_text_fixed_width(),
@@ -2297,6 +2316,7 @@ mod warm_start_tests {
             group_mail_by_date: false,
             show_tabs: false,
             conversation_view: false,
+            notification_open_in_window: true,
             show_account_badges: true,
             workspace_layout: "minimal".into(),
             ..Settings::default()
@@ -2304,6 +2324,7 @@ mod warm_start_tests {
 
         // As startup does, before the window is first shown.
         apply_presentation(&app, &settings, SettingsChange::Startup);
+        assert!(app.get_notification_open_in_window());
         app.show().unwrap();
 
         assert_eq!(app.get_theme_mode(), "dark");

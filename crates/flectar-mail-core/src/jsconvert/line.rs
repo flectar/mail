@@ -1,13 +1,13 @@
-//! vCard content lines (RFC 6350 section 3.3): reading them with their
-//! parameters decoded per RFC 6868, and writing vCard 4.0 lines.
+//! Content lines, which vCard (RFC 6350 section 3.3) and iCalendar (RFC
+//! 5545 section 3.1) write alike: reading them with their parameters
+//! decoded per RFC 6868, and writing them.
 
-use std::borrow::Cow;
+use crate::carddav::vcard::{decoded_value, escape};
 
-use crate::carddav::vcard::{decoded_value, escape, render, unfold};
-
-/// One content line. Names are uppercase; the group keeps its case.
+/// One content line. Names are uppercase; the group, which only vCard
+/// has, keeps its case.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct Line {
+pub(crate) struct Line {
     pub group: Option<String>,
     pub name: String,
     pub params: Vec<Param>,
@@ -17,7 +17,7 @@ pub(super) struct Line {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct Param {
+pub(crate) struct Param {
     pub name: String,
     /// The values between unquoted commas, quotes removed and RFC 6868
     /// escapes decoded. A quoted value keeps its commas.
@@ -80,47 +80,9 @@ impl Line {
     }
 }
 
-/// The properties of the one vCard in `input`, without BEGIN and END.
-/// Fails unless the input holds exactly one card.
-pub(super) fn parse_card(input: &str) -> Result<Vec<Line>, super::Error> {
-    let mut lines = Vec::new();
-    let mut depth = 0usize;
-    let mut cards = 0usize;
-    for raw in unfold(input) {
-        if raw.trim().is_empty() {
-            continue;
-        }
-        let Some(line) = parse_line(&raw) else {
-            continue;
-        };
-        if line.name == "BEGIN" && line.value.trim().eq_ignore_ascii_case("VCARD") {
-            depth += 1;
-            cards += 1;
-            if depth > 1 {
-                return Err(super::Error::new("nested vCard"));
-            }
-            continue;
-        }
-        if line.name == "END" && line.value.trim().eq_ignore_ascii_case("VCARD") {
-            if depth == 0 {
-                return Err(super::Error::new("END:VCARD without BEGIN"));
-            }
-            depth -= 1;
-            continue;
-        }
-        if depth == 1 {
-            lines.push(line);
-        }
-    }
-    if cards != 1 || depth != 0 {
-        return Err(super::Error::new("input is not exactly one vCard"));
-    }
-    Ok(lines)
-}
-
 /// Splits one unfolded content line. Lines without a colon are not
 /// content lines and yield `None`.
-pub(super) fn parse_line(line: &str) -> Option<Line> {
+pub(crate) fn parse_line(line: &str) -> Option<Line> {
     let bytes = line.as_bytes();
     let name_end = line.find([';', ':'])?;
     let full_name = line[..name_end].trim();
@@ -275,7 +237,7 @@ fn param_value(value: &str, always_quote: bool) -> String {
 
 /// Writes one line: group, name, parameters and the value, which the
 /// caller has already escaped for its value type.
-pub(super) fn write_line(line: &Line) -> String {
+pub(crate) fn write_line(line: &Line) -> String {
     let mut out = String::new();
     if let Some(group) = &line.group {
         out.push_str(group);
@@ -299,25 +261,14 @@ pub(super) fn write_line(line: &Line) -> String {
     out
 }
 
-/// A complete vCard 4.0 document with CRLF line ends, folded at 75
-/// octets.
-pub(super) fn write_card(lines: &[Line]) -> String {
-    let mut out: Vec<Cow<'_, str>> = Vec::with_capacity(lines.len() + 3);
-    out.push("BEGIN:VCARD".into());
-    out.push("VERSION:4.0".into());
-    out.extend(lines.iter().map(|line| Cow::Owned(write_line(line))));
-    out.push("END:VCARD".into());
-    render(out)
-}
-
 /// Escapes a TEXT value, or one component value of a structured value.
-pub(super) fn text(value: &str) -> String {
+pub(crate) fn text(value: &str) -> String {
     escape(value)
 }
 
 /// A structured value: components joined by `;`, the values inside a
 /// component joined by `,`.
-pub(super) fn structured<S: AsRef<str>>(components: &[Vec<S>]) -> String {
+pub(crate) fn structured<S: AsRef<str>>(components: &[Vec<S>]) -> String {
     components
         .iter()
         .map(|values| {

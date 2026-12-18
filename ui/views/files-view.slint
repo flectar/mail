@@ -761,7 +761,7 @@ export component FilesView inherits Rectangle {
             height: parent.height;
             background: #00000060;
             opacity: root.navigation-open ? 1 : 0;
-            animate opacity { duration: 180ms; easing: ease-out; }
+            animate opacity { duration: 180ms; easing: ease-out; enabled: MotionSettings.enabled; }
             TouchArea {
                 enabled: root.navigation-open;
                 clicked => { root.navigation-open = false; }
@@ -779,7 +779,7 @@ export component FilesView inherits Rectangle {
             drop-shadow-offset-x: 6px;
             drop-shadow-color: #00000035;
             animate x { duration: 260ms; easing: spring(0.08); enabled: MotionSettings.movement; }
-            animate opacity { duration: 180ms; easing: ease-out; }
+            animate opacity { duration: 180ms; easing: ease-out; enabled: MotionSettings.enabled; }
             animate drop-shadow-blur { duration: 180ms; easing: ease-out; enabled: MotionSettings.movement; }
             VerticalBox {
                 padding: 0px; spacing: 0px;

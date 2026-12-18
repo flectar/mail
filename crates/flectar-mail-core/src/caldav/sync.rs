@@ -31,8 +31,8 @@ fn href_path(href: &str) -> String {
 pub struct Synced {
     pub changed: bool,
     pub new_events: Vec<NewEventInfo>,
-    /// The first calendar that could not sync, named; the connection's other
-    /// calendars still did.
+    /// The first failed push or pull on this connection, even if other
+    /// changes synced successfully.
     pub calendar_error: Option<String>,
 }
 
@@ -55,7 +55,7 @@ pub async fn sync_connection(
     self_email: &str,
     pushes: &[PendingPush],
 ) -> Result<Synced> {
-    let pushed = push::push_routed(db, bus, t, account_id, self_email, pushes).await?;
+    let mut synced = push::push_routed(db, bus, t, account_id, self_email, pushes).await?;
 
     let (calendars, principal) = db
         .read(move |conn| {
@@ -66,10 +66,6 @@ pub async fn sync_connection(
             ))
         })
         .await?;
-    let mut synced = Synced {
-        changed: pushed,
-        ..Synced::default()
-    };
     for cal in calendars.into_iter().filter(|c| c.enabled) {
         match sync_calendar(db, t, account_id, &cal, principal.as_deref()).await {
             Ok((changed, fresh)) => {

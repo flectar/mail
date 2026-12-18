@@ -376,6 +376,17 @@ pub struct Response {
     pub activation_token: Option<String>,
 }
 
+#[cfg(desktop)]
+impl Response {
+    /// Only a click on an individual mail has a message for a reader window.
+    fn mail_to_open(&self) -> Option<(i64, i64)> {
+        if self.act != Act::Open || self.route.event.is_some() {
+            return None;
+        }
+        self.route.thread_id.zip(self.route.message_id)
+    }
+}
+
 const PAYLOAD_PREFIX: &str = "flectar-mail-notification:1";
 
 /// The text a notification carries back to the app when clicked: what it
@@ -1542,6 +1553,35 @@ pub mod engine;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(desktop)]
+    #[test]
+    fn only_a_click_on_individual_mail_opens_a_reader() {
+        let mut response = Response {
+            route: Route {
+                account_id: 1,
+                thread_id: Some(2),
+                message_id: Some(3),
+                event: None,
+            },
+            act: Act::Open,
+            activation_token: None,
+        };
+        assert_eq!(response.mail_to_open(), Some((2, 3)));
+        response.act = Act::Archive;
+        assert_eq!(response.mail_to_open(), None);
+        response.act = Act::Open;
+        response.route.message_id = None;
+        assert_eq!(response.mail_to_open(), None);
+        response.route.thread_id = None;
+        assert_eq!(response.mail_to_open(), None);
+        response.route.event = Some(EventRoute {
+            event_id: 1,
+            occurrence: 0,
+            starts_at: 10,
+        });
+        assert_eq!(response.mail_to_open(), None);
+    }
 
     #[test]
     fn payloads_round_trip() {

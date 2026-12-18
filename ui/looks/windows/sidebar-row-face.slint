@@ -17,7 +17,7 @@ export component SidebarRowFace inherits Rectangle {
     border-radius: LayoutMetrics.corner-radius;
     background: root.active ? (root.hovered ? AppTheme.fill-subtle : AppTheme.fill-hover)
         : root.hovered ? AppTheme.fill-hover : transparent;
-    animate background { duration: 83ms; }
+    animate background { duration: 83ms; enabled: MotionSettings.enabled; }
 
     Rectangle {
         x: 0px;

@@ -1,4 +1,4 @@
-import { ThemeUtilities } from "../../design-system.slint";
+import { ThemeUtilities, MotionSettings } from "../../design-system.slint";
 
 // What an IconButton looks like in the Windows look (docs/design-system.md,
 // Looks): a fill that follows the pointer, with the icon centered on it. The
@@ -41,7 +41,7 @@ export component IconButtonFace inherits Rectangle {
     drop-shadow-offset-y: root.shadow-offset-y;
     drop-shadow-color: root.shadow-color;
     opacity: root.enabled ? 1 : 0.42;
-    animate background { duration: 83ms; }
+    animate background { duration: 83ms; enabled: MotionSettings.enabled; }
 
     Image {
         x: (parent.width - root.icon-size) / 2;

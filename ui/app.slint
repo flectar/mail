@@ -1221,6 +1221,11 @@ export component ComposerWindow inherits Window {
 
 export component AppWindow inherits Window {
     title: @tr("Flectar Mail");
+    // Whether animations play, for the scrolling Slint does itself
+    // (src/motion.rs).
+    callback animations-changed(bool);
+    private property <bool> animations: MotionSettings.enabled;
+    changed animations => { root.animations-changed(self.animations); }
     icon: AppIcon.logo(AppIcon.variant);
     // Windows keeps its native frame and macOS its traffic lights in the
     // integrated frame; only Linux removes the window manager's decorations.
@@ -1333,6 +1338,7 @@ export component AppWindow inherits Window {
     callback save_sidebar_icon_style(bool);
     callback save_notification_settings(bool, bool, string);
     callback save_unread_badge(bool);
+    callback save_notification_open_in_window(bool);
     callback save_sync_interval(int);
     callback save_undo_send(int);
     callback save_compose_text_style(string, string);
@@ -1799,6 +1805,9 @@ export component AppWindow inherits Window {
     in-out property <bool> notification_sound_enabled: true;
     in-out property <bool> unread_badge_enabled: true;
     in-out property <string> notification_scope: "important";
+    // On the desktop, a click on a new-mail notification opens the
+    // conversation in a window of its own instead of the main window.
+    in-out property <bool> notification_open_in_window: false;
     in-out property <int> sync_interval_minutes: 5;
     in-out property <int> undo_send_seconds: 10;
     // The font and size new messages start in.
@@ -2048,7 +2057,7 @@ export component AppWindow inherits Window {
     private property <bool> compact-nav-shown: root.compact-primary-nav-visible
         && root.bars-hidden-view != root.active_view;
     private property <float> compact-nav-opacity: root.compact-nav-shown ? 1 : 0;
-    animate compact-nav-opacity { duration: 160ms; easing: ease-out; }
+    animate compact-nav-opacity { duration: 160ms; easing: ease-out; enabled: MotionSettings.enabled; }
     // How far below its place the navigation is. Reduce motion fades it out
     // in place for the list instead, and drops it once it's gone.
     private property <length> compact-nav-drop: root.compact-nav-shown
@@ -3003,6 +3012,7 @@ export component AppWindow inherits Window {
             notification_sound_enabled <=> root.notification_sound_enabled;
             unread_badge_enabled <=> root.unread_badge_enabled;
             notification_scope <=> root.notification_scope;
+            notification_open_in_window <=> root.notification_open_in_window;
             sync_interval_minutes <=> root.sync_interval_minutes;
             undo_send_seconds <=> root.undo_send_seconds;
             compose_font <=> root.compose_font;
@@ -3130,6 +3140,7 @@ export component AppWindow inherits Window {
                 root.save_notification_settings(enabled, sound-enabled, scope);
             }
             save_unread_badge(enabled) => { root.save_unread_badge(enabled); }
+            save_notification_open_in_window(enabled) => { root.save_notification_open_in_window(enabled); }
             save_sync_interval(minutes) => { root.save_sync_interval(minutes); }
             save_undo_send(seconds) => { root.save_undo_send(seconds); }
             save_compose_text_style(font, size) => { root.save_compose_text_style(font, size); }

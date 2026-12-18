@@ -1,4 +1,4 @@
-import { AppTheme, LayoutMetrics } from "../../design-system.slint";
+import { AppTheme, LayoutMetrics, MotionSettings } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
 import { Icons } from "icons.slint";
 import { EdgeLine, Win } from "win.slint";
@@ -25,7 +25,7 @@ export component SelectFace inherits Rectangle {
     background: !root.enabled ? AppTheme.disabled-bg
         : root.held ? AppTheme.control-on
         : root.hovered ? AppTheme.control-hover-bottom : AppTheme.control-face-bottom;
-    animate background { duration: 83ms; }
+    animate background { duration: 83ms; enabled: MotionSettings.enabled; }
 
     // ControlElevationBorderBrush, until the select is pressed or disabled.
     EdgeLine {

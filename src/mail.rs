@@ -1582,6 +1582,43 @@ impl CoreMailSource {
         ))
     }
 
+    /// Match the list's grouping even when the notified mail isn't in the
+    /// list. The row determines what marking read, archiving and deleting do.
+    #[cfg(desktop)]
+    pub async fn notification_row(
+        &self,
+        account_id: i64,
+        thread_id: i64,
+        message_id: i64,
+    ) -> Result<Option<MailMessage>, String> {
+        let Some(message) = self
+            .core
+            .get_message_summary(message_id)
+            .await
+            .map_err(|error| error.to_string())?
+            .filter(|message| message.account_id == account_id && message.thread_id == thread_id)
+        else {
+            // The notification may have outlived its message or its account.
+            return Ok(None);
+        };
+        let accounts = self
+            .core
+            .list_accounts()
+            .await
+            .map_err(|error| error.to_string())?;
+        let folder = StandardMailbox::Inbox.label();
+        Ok(match self.grouping() {
+            MailGrouping::Messages => message_summary_to_message(message, &accounts, folder),
+            MailGrouping::Conversations => self
+                .core
+                .get_thread_summary(thread_id)
+                .await
+                .map_err(|error| error.to_string())?
+                .filter(|thread| thread.account_id == account_id)
+                .and_then(|thread| summary_to_message(thread, &accounts, folder)),
+        })
+    }
+
     /// Load the selected thread as independent messages. Bodies are still
     /// fetched lazily by the core and the UI expands only one message at a
     /// time, so opening a long conversation does not create a renderer per
@@ -2297,6 +2334,11 @@ impl CoreMailSource {
 
     pub async fn set_unread_badge(&self, enabled: bool) -> Result<(), String> {
         self.update_settings(move |settings| settings.unread_badge_enabled = enabled)
+            .await
+    }
+
+    pub async fn set_notification_open_in_window(&self, enabled: bool) -> Result<(), String> {
+        self.update_settings(move |settings| settings.notification_open_in_window = enabled)
             .await
     }
 

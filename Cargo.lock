@@ -2343,6 +2343,7 @@ dependencies = [
  "i-slint-backend-winit",
  "i-slint-core",
  "image",
+ "image-webp",
  "jpeg-decoder",
  "keyboard-types",
  "kurbo",

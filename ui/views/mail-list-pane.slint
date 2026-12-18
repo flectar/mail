@@ -1155,7 +1155,7 @@ export component MailListPane inherits FocusScope {
                             checked: root.emails.length > 0 && root.selection-count == root.emails.length;
                             indeterminate: root.selection-count > 0 && root.selection-count < root.emails.length;
                             accessible-label: self.checked ? @tr("Clear selection") : @tr("Select all messages on this page");
-                            animate opacity { duration: 120ms; }
+                            animate opacity { duration: 120ms; enabled: MotionSettings.enabled; }
                             toggled(checked) => { root.set_all_emails_checked(checked); }
                         }
 
@@ -1169,7 +1169,7 @@ export component MailListPane inherits FocusScope {
                             height: LayoutMetrics.desktop-icon-button-size;
                             background: transparent;
                             opacity: root.selection-mode ? 1 : 0;
-                            animate opacity { duration: 120ms; }
+                            animate opacity { duration: 120ms; enabled: MotionSettings.enabled; }
 
                             ToolbarIconButton {
                                 x: 0px;
@@ -1429,7 +1429,7 @@ export component MailListPane inherits FocusScope {
                                 border-width: !entry.is_header && list-keyboard.focus-visible && root.keyboard-email-id == mail-data.id ? 2px : 0px;
                                 border-color: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
                                     ? MailListMetrics.selected-soft-ink : root.accent;
-                                animate opacity { duration: 120ms; }
+                                animate opacity { duration: 120ms; enabled: MotionSettings.enabled; }
                                 accessible-role: none;
 
                                 Rectangle {
@@ -2102,7 +2102,7 @@ export component MailListPane inherits FocusScope {
                                                 accessible-label: mail-data.checked
                                                     ? @tr("Deselect {}", mail-data.sender)
                                                     : @tr("Select {}", mail-data.sender);
-                                                animate opacity { duration: 120ms; }
+                                                animate opacity { duration: 120ms; enabled: MotionSettings.enabled; }
                                                 toggled(checked) => { root.set_email_checked(mail-data.id, checked); }
                                             }
                                         }

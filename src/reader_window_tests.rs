@@ -74,18 +74,15 @@ fn window(id: u64) -> ReaderWindow {
     }
 }
 
-/// The main window with the two conversations in its list, which opens
-/// conversations in windows of their own. What the list's mail is in goes
-/// before the window does.
-struct Main {
-    state: Rc<RefCell<InboxState>>,
-    rows: Vec<MailMessage>,
-    _profile: tempfile::TempDir,
-    _runtime: tokio::runtime::Runtime,
-    app: AppWindow,
+pub(crate) struct Inbox {
+    pub(crate) app: AppWindow,
+    pub(crate) state: Rc<RefCell<InboxState>>,
+    core: CoreMailSource,
+    pub(crate) runtime: tokio::runtime::Runtime,
+    _dir: tempfile::TempDir,
 }
 
-fn main_window() -> Main {
+pub(crate) fn inbox() -> Inbox {
     slint::platform::set_platform(Box::new(Headless)).unwrap();
     let app = AppWindow::new().unwrap();
     app.set_startup_ready(true);
@@ -115,7 +112,7 @@ fn main_window() -> Main {
         false,
         WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
     );
-    state.core = Some(core);
+    state.core = Some(core.clone());
     state.using_core = true;
     state.scope = Scope::UNIFIED_INBOX;
     state.mark_read = flectar_mail_core::models::MarkRead::AfterFiveSeconds;
@@ -123,9 +120,6 @@ fn main_window() -> Main {
     mail_work::register(&app, &state, runtime.handle());
     mail_work::refresh(&app, &state, runtime.handle(), false, &[]).unwrap();
     settle(&app, &runtime, &state);
-    let rows = state.borrow().messages.clone();
-    assert_eq!(rows.len(), 2);
-
     reader_window::install(
         &app,
         &state,
@@ -133,22 +127,24 @@ fn main_window() -> Main {
         documents::default_provider(),
         ExternalUrlOpener::new(|_| Ok(())),
     );
-    assert!(app.global::<ReaderWindows>().get_available());
-    Main {
-        state,
-        rows,
-        _profile: dir,
-        _runtime: runtime,
+    Inbox {
         app,
+        state,
+        core,
+        runtime,
+        _dir: dir,
     }
 }
 
 #[test]
 fn conversations_open_in_windows_of_their_own_and_close_once_they_leave() {
-    let Main {
-        state, rows, app, ..
-    } = &main_window();
+    let inbox = inbox();
+    let app = &inbox.app;
+    let state = &inbox.state;
+    let rows = state.borrow().messages.clone();
+    assert_eq!(rows.len(), 2);
     let windows = app.global::<ReaderWindows>();
+    assert!(windows.get_available());
 
     // A conversation opens in a window that shows it, and opening it again
     // brings that window forward rather than opening another.
@@ -196,15 +192,82 @@ fn conversations_open_in_windows_of_their_own_and_close_once_they_leave() {
     assert_eq!(reader_window::open_windows(), 0);
 }
 
+#[test]
+fn a_notification_selects_its_message_and_follows_the_lists_grouping() {
+    let inbox = inbox();
+    let core = &inbox.core;
+    let runtime = &inbox.runtime;
+    runtime.block_on(core.file_core().db.write(|conn| {
+        conn.execute(
+            "INSERT INTO messages (id,account_id,thread_id,folder_id,uid,subject,from_addr,date,is_read,body_state)
+             VALUES (3,1,1,1,3,'Re: Quarterly plan','sender@example.test',3,0,'cached')",
+            [],
+        )?;
+        conn.execute(
+            "UPDATE threads SET message_count=2, unread_count=2, last_message_at=3 WHERE id=1",
+            [],
+        )?;
+        Ok(())
+    })).unwrap();
+    let row = |account, thread, message| {
+        runtime
+            .block_on(core.notification_row(account, thread, message))
+            .unwrap()
+    };
+    assert!(row(2, 1, 3).is_none());
+    assert!(row(1, 2, 3).is_none());
+    assert!(row(1, 1, 4).is_none());
+
+    let conversation = row(1, 1, 3).unwrap();
+    assert_eq!(MailTarget::of(&conversation), Some(MailTarget::Thread(1)));
+    inbox.app.global::<ReaderWindows>().invoke_open(1);
+    // Stand in for the asynchronous load on this headless platform.
+    let loaded = runtime
+        .block_on(core.load_conversation(&conversation, Some(1)))
+        .unwrap();
+    reader_window::with_messages(1, |messages| *messages = loaded.messages).unwrap();
+    assert_eq!(reader_window::shown_conversation_message(1), Some(1));
+    assert!(reader_window::open_notified(conversation, 3, None));
+    assert_eq!(reader_window::open_windows(), 1);
+    assert_eq!(reader_window::shown_conversation_message(1), Some(3));
+    assert!(!inbox.app.window().is_visible());
+
+    // A single-message window for the first message mustn't claim a click
+    // on its reply, or mark both as read.
+    core.set_grouping(MailGrouping::Messages);
+    inbox.state.borrow_mut().grouping = MailGrouping::Messages;
+    assert!(reader_window::open_notified(row(1, 1, 1).unwrap(), 1, None));
+    assert!(reader_window::open_notified(row(1, 1, 3).unwrap(), 3, None));
+    assert!(reader_window::open_notified(row(1, 1, 3).unwrap(), 3, None));
+    assert_eq!(reader_window::open_windows(), 3);
+    let target = MailTarget::of(&reader_window::row(3).unwrap()).unwrap();
+    assert_eq!(
+        target,
+        MailTarget::Message {
+            id: 3,
+            thread_id: 1
+        }
+    );
+    runtime
+        .block_on(core.perform_message_action(target, "mark_read"))
+        .unwrap();
+    assert!(row(1, 1, 1).unwrap().unread);
+    assert!(!row(1, 1, 3).unwrap().unread);
+    for id in 1..=3 {
+        window(id).invoke_request_close();
+    }
+}
+
 /// The rows of a mail database that starts over (#948) are other rows' in
 /// the new one, so no window names a conversation by a number from before:
 /// none opens from the rows that show before the launch has the mail open,
 /// and the ones that are open close.
 #[test]
 fn no_window_names_a_conversation_by_a_number_from_before_a_start_over() {
-    let Main {
-        state, rows, app, ..
-    } = &main_window();
+    let inbox = inbox();
+    let app = &inbox.app;
+    let state = &inbox.state;
+    let rows = state.borrow().messages.clone();
     let windows = app.global::<ReaderWindows>();
 
     // The launch has not opened the mail: the rows are the ones the last run

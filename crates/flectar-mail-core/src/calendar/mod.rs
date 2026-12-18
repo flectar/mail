@@ -12,8 +12,9 @@ pub mod alarms;
 pub(crate) mod edit;
 pub mod editor;
 mod timezones;
+pub(crate) use timezones::vtimezone;
 pub use timezones::{WrittenZone, written_zone};
-mod windows_zones;
+pub(crate) mod windows_zones;
 
 #[cfg(test)]
 pub(crate) use timezones::test_zone;
@@ -505,6 +506,35 @@ fn offset_at(obs: &[TzObservance], utc: NaiveDateTime) -> Option<i32> {
         .or(earliest)
         .map(|(_, offset)| offset)
         .or_else(|| obs.first().map(|o| o.offset_to))
+}
+
+/// The clock that a VTIMEZONE of an iCalendar object defines, for a TZID
+/// that no time zone database names.
+#[derive(Debug)]
+pub(crate) struct DefinedZone(Vec<TzObservance>);
+
+impl DefinedZone {
+    /// The VTIMEZONE of `calendar` whose TZID is `tzid`, if it has
+    /// observances.
+    pub(crate) fn of(calendar: &str, tzid: &str) -> Option<Self> {
+        let lines = unfold(calendar);
+        parse_vtimezones(&lines)
+            .remove(tzid)
+            .filter(|observances| !observances.is_empty())
+            .map(Self)
+    }
+
+    /// The offset from UTC, in seconds, at the instant whose UTC wall
+    /// clock is `utc`.
+    pub(crate) fn offset_at(&self, utc: NaiveDateTime) -> Option<i32> {
+        offset_at(&self.0, utc)
+    }
+
+    /// The offset from UTC, in seconds, of the wall clock `local`, with
+    /// RFC 5545's rules for times that occur twice or not at all.
+    pub(crate) fn offset_for(&self, local: NaiveDateTime) -> Option<i32> {
+        offset_for(&self.0, local)
+    }
 }
 
 /// Resolve a wall clock against actual UTC transitions, with RFC 5545's

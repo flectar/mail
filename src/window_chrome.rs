@@ -313,14 +313,15 @@ fn register_desktop_events(app: &AppWindow) {
                     return EventResult::PreventDefault;
                 }
             }
-            // A mouse's back button steps back through the app's screens, and
-            // forward opens again the message back closed, as in a browser.
+            // A mouse's back button closes an open menu first, as a click
+            // outside it does, and then steps back through the app's screens.
+            // Forward opens again the message back closed, as in a browser.
             winit::event::WindowEvent::MouseInput {
                 state: winit::event::ElementState::Pressed,
                 button: winit::event::MouseButton::Back,
                 ..
             } => {
-                if app.invoke_navigate_back() {
+                if crate::popup_back::close_top_popup(app.window()) || app.invoke_navigate_back() {
                     return EventResult::PreventDefault;
                 }
             }
@@ -494,11 +495,14 @@ pub(crate) fn launch_activation_variable() -> Option<(&'static str, String)> {
     None
 }
 
-/// Ask the platform to focus the main window, using a launcher's activation
+/// Ask the platform to focus a window, using a launcher's activation
 /// token where the desktop requires one. A window shown from the tray is
 /// created again first, so this waits for the native window.
 #[cfg(desktop)]
-pub(crate) fn focus(app: &AppWindow, activation_token: Option<String>) {
+pub(crate) fn focus(
+    app: &(impl slint::ComponentHandle + 'static),
+    activation_token: Option<String>,
+) {
     let app = app.as_weak();
     let _ = slint::spawn_local(async move {
         let Some(app) = app.upgrade() else {
