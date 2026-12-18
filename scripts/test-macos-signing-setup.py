@@ -40,7 +40,7 @@ class CertificateTests(unittest.TestCase):
             "-keyout", str(self.ca_key), "-out", str(self.ca),
             "-subj", "/C=US/O=Apple Inc./OU=G2/CN=Developer ID Certification Authority")
 
-    def identity(self, subject, days=400, ca=True):
+    def identity(self, subject, days=400, ca=True, encryption=()):
         key = self.root / "leaf.key"
         request = self.root / "leaf.csr"
         leaf = self.root / "leaf.pem"
@@ -50,14 +50,19 @@ class CertificateTests(unittest.TestCase):
         run("openssl", "x509", "-req", "-in", str(request), "-out", str(leaf), "-days", str(days), *signer)
         p12 = self.root / "identity.p12"
         run("openssl", "pkcs12", "-export", "-inkey", str(key), "-in", str(leaf), "-out", str(p12),
-            "-passout", "env:FIXTURE", FIXTURE=PASSWORD)
+            *encryption, "-passout", "env:FIXTURE", FIXTURE=PASSWORD)
         return p12
 
     def test_reads_the_team_from_a_developer_id_certificate(self):
-        p12 = self.identity(f"/C=US/O=Flectar/OU={TEAM}/CN=Developer ID Application: Flectar ({TEAM})")
-        identity = configure.check_certificate(p12, PASSWORD)
-        self.assertEqual(identity["team"], TEAM)
-        self.assertEqual(identity["name"], f"Developer ID Application: Flectar ({TEAM})")
+        # OpenSSL's default encryption, and the one docs/macos-signing.md
+        # names for a .p12 made without a Mac.
+        for encryption in ((), ("-keypbe", "PBE-SHA1-3DES", "-certpbe", "PBE-SHA1-3DES", "-macalg", "sha1")):
+            with self.subTest(encryption=encryption):
+                p12 = self.identity(f"/C=US/O=Flectar/OU={TEAM}/CN=Developer ID Application: Flectar ({TEAM})",
+                                    encryption=encryption)
+                identity = configure.check_certificate(p12, PASSWORD)
+                self.assertEqual(identity["team"], TEAM)
+                self.assertEqual(identity["name"], f"Developer ID Application: Flectar ({TEAM})")
 
     def test_rejects_other_certificates(self):
         cases = {

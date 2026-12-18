@@ -52,23 +52,66 @@ worker to show that PDFium loads.
 
 ## One-time setup
 
-You need a Mac with Xcode or its command line tools, Python 3.11 or later, and
-the GitHub CLI signed in with permission to manage this repository's
-environments and secrets. Keep every file below outside the checkout.
+You need Python 3.11 or later, OpenSSL (any Mac, Linux, or Windows with Git
+for Windows has it), and the GitHub CLI signed in with permission to manage
+this repository's environments and secrets. A Mac isn't required. Do every
+step on your own computer, never on a shared server, and keep every file
+outside the checkout.
 
-1. **Create the Developer ID Application certificate.** Only the Account Holder
-   can. In Keychain Access, choose **Keychain Access › Certificate Assistant ›
-   Request a Certificate From a Certificate Authority**, enter your email
-   address, and save the request to disk. In
-   [Certificates, Identifiers & Profiles](https://developer.apple.com/account/resources/certificates/list),
-   add a certificate, choose **Developer ID Application**, keep the G2 Sub-CA,
-   and upload the request. Download the certificate and open it, which adds it
-   to your login keychain next to its private key.
-2. **Export it as a .p12.** In Keychain Access, under **My Certificates**, select
-   "Developer ID Application: …" and choose **File › Export Items** as
-   Personal Information Exchange (.p12). Use a new password of at least 16
-   characters and save it in your password manager.
-3. **Create a team API key for the notary service.** In App Store Connect, open
+1. **Create the Developer ID Application certificate and its .p12.** Only the
+   Account Holder can create the certificate
+   ([Developer ID certificates](https://developer.apple.com/help/account/certificates/create-developer-id-certificates)).
+   Follow either path below. Both end with a .p12 file holding the certificate
+   and its private key, protected by a new password of at least 16 characters
+   that you save in your password manager.
+
+   **With a Mac.** In Keychain Access, choose **Keychain Access › Certificate
+   Assistant › Request a Certificate From a Certificate Authority**, enter
+   your email address, and save the request to disk
+   ([Create a certificate signing request](https://developer.apple.com/help/account/certificates/create-a-certificate-signing-request)).
+   In [Certificates, Identifiers & Profiles](https://developer.apple.com/account/resources/certificates/list),
+   add a certificate, choose **Developer ID Application** (with the G2 Sub-CA
+   if it asks), and upload the request. Download the certificate and open it,
+   which adds it to your login keychain next to its private key. Then, under
+   **My Certificates**, select "Developer ID Application: …" and choose
+   **File › Export Items** as Personal Information Exchange (.p12).
+
+   **Without a Mac.** Make the private key and the signing request with
+   OpenSSL. Apple's page on signing requests shows the same `openssl req`
+   form for other certificate types, and Keychain Access makes a 2048-bit RSA
+   key. On Windows, run these in Git Bash:
+
+   ```bash
+   mkdir -m 700 ~/flectar-signing && cd ~/flectar-signing
+   openssl req -new -newkey rsa:2048 -keyout developer-id.key \
+     -out developer-id.certSigningRequest \
+     -subj "/emailAddress=you@example.com/CN=Flectar Developer ID/C=US"
+   ```
+
+   It asks for a passphrase for the key file; use one, since this key is what
+   signs the app. Upload `developer-id.certSigningRequest` in Certificates,
+   Identifiers & Profiles as above and download the certificate, a DER file
+   usually named `developerID_application.cer`. Then build the .p12:
+
+   ```bash
+   openssl x509 -inform DER -in developerID_application.cer -out developer-id.pem
+   openssl pkcs12 -export -inkey developer-id.key -in developer-id.pem \
+     -name "Developer ID Application" -out developer-id.p12 \
+     -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES -macalg sha1
+   ```
+
+   It asks for the key's passphrase and then for the new .p12 password. The
+   three encryption options matter with OpenSSL 3: its
+   [pkcs12 manual](https://docs.openssl.org/3.0/man1/openssl-pkcs12/) says it
+   encrypts with "AES-256-CBC with PBKDF2" and a SHA256 MAC by default, and
+   these options choose the older triple DES and SHA-1 encryption that macOS's
+   `security import` reads. The CI check (`scripts/test-macos-signing.sh`)
+   builds its throwaway .p12 with these exact commands and imports it on
+   GitHub's macOS runner, and it reports whether that macOS also reads the
+   default format. Keep `developer-id.key` with the .p12 in your backup, or
+   delete it once the .p12 is backed up, since the .p12 holds the same key.
+
+2. **Create a team API key for the notary service.** In App Store Connect, open
    **Users and Access › Integrations › App Store Connect API**, request access
    if it asks, select **Team Keys**, and generate a key. The **Developer** role
    is enough. Apple's [roles](https://developer.apple.com/help/account/manage-your-team/roles/)
@@ -79,12 +122,12 @@ environments and secrets. Keep every file below outside the checkout.
    on your team". It has to be a team key, because "Individual keys aren't
    able to use … `notaryTool`". Download the `AuthKey_<key ID>.p8` file; Apple
    offers it only once. Note the **Issuer ID** shown above the keys.
-4. **Check both and upload them.** From the repository root:
+3. **Check both and upload them.** From the repository root:
 
    ```bash
    python3 scripts/configure-macos-signing.py \
-     ~/Documents/flectar-signing/developer-id.p12 \
-     ~/Documents/flectar-signing/AuthKey_ABCDE12345.p8 \
+     ~/flectar-signing/developer-id.p12 \
+     ~/flectar-signing/AuthKey_ABCDE12345.p8 \
      --issuer-id 00000000-0000-0000-0000-000000000000 \
      --upload
    ```
@@ -92,11 +135,13 @@ environments and secrets. Keep every file below outside the checkout.
    Use your own paths and Issuer ID. The script asks for the .p12 password. It
    checks that the .p12 holds one Developer ID Application certificate from
    Apple's Developer ID G2 authority with its private key, reads the Team ID
-   from it, checks the .p8 key, and asks the notary service whether it accepts
-   the key. Then it creates the `macos-release` environment (see below) and
+   from it, and checks the .p8 key. On a Mac with Xcode's tools it also asks
+   the notary service whether it accepts the key; elsewhere the run in step 4
+   shows that. It runs on macOS, Linux and Windows, and `--openssl PATH`
+   names the OpenSSL program if it isn't on the PATH. Then it creates the `macos-release` environment (see below) and
    uploads the secrets with `gh`, over stdin. It prints and saves no secret.
    Without `--upload` it only checks.
-5. **Run it once before the next release.** Dispatch **Native platform
+4. **Run it once before the next release.** Dispatch **Native platform
    artifacts** on `main` with **Build macOS packages** on, and approve the
    `macos-release` jobs. Both must finish green, and their logs show the
    notary service's answer and Gatekeeper's `source=Notarized Developer ID`.

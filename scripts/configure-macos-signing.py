@@ -21,13 +21,29 @@ TEAM_ID = re.compile(r"[A-Z0-9]{10}")
 KEY_ID = re.compile(r"[A-Z0-9]{10}")
 ISSUER_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 DEVELOPER_ID_CA = "CN=Developer ID Certification Authority,OU=G2,O=Apple Inc.,C=US"
+# OpenSSL 1.1 or 3, or macOS's LibreSSL. On Windows, Git for Windows has one.
+OPENSSL = ["openssl"]
+
+
+def find_openssl(given: str | None) -> list[str]:
+    if given:
+        return [given]
+    if shutil.which("openssl"):
+        return ["openssl"]
+    for candidate in (
+        Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git/usr/bin/openssl.exe",
+        Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "OpenSSL-Win64/bin/openssl.exe",
+    ):
+        if candidate.is_file():
+            return [str(candidate)]
+    raise ValueError("OpenSSL was not found; pass its path with --openssl.")
 
 
 def openssl(arguments: list[str], password: str | None = None, data: bytes | None = None) -> bytes:
     environment = {**os.environ}
     if password is not None:
         environment["FLECTAR_MACOS_CERTIFICATE_PASSWORD"] = password
-    result = subprocess.run(["openssl", *arguments], input=data, env=environment, capture_output=True)
+    result = subprocess.run([*OPENSSL, *arguments], input=data, env=environment, capture_output=True)
     if result.returncode != 0:
         raise ValueError(result.stderr.decode(errors="replace").strip() or f"openssl {arguments[0]} failed")
     return result.stdout
@@ -210,9 +226,11 @@ def main() -> None:
     parser.add_argument("--upload", action="store_true", help="Store the checked files in GitHub Actions")
     parser.add_argument("--skip-notary-check", action="store_true",
                         help="Don't ask the notary service whether it accepts the key (needs Xcode tools)")
+    parser.add_argument("--openssl", help="Path of the openssl program, if it is not on PATH")
     parser.add_argument("--repo", default="flectar/mail")
     parser.add_argument("--environment", default="macos-release")
     args = parser.parse_args()
+    OPENSSL[:] = find_openssl(args.openssl)
 
     certificate = private_file(args.certificate)
     notary_key = private_file(args.notary_key)

@@ -22,32 +22,64 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# macOS's own LibreSSL writes PKCS #12 files that `security import` reads;
-# OpenSSL 3's defaults it can't.
-openssl=/usr/bin/openssl
-cat > "$work/identity.cnf" <<'EOF'
-[req]
-distinguished_name = name
-x509_extensions = extensions
-prompt = no
-[name]
-CN = Flectar Mail CI throwaway identity
-OU = CITHROWAWY
-[extensions]
-basicConstraints = critical, CA:false
-keyUsage = critical, digitalSignature
-extendedKeyUsage = critical, codeSigning
-EOF
-"$openssl" req -x509 -newkey rsa:2048 -nodes -days 1 -config "$work/identity.cnf" \
-  -keyout "$work/identity.key" -out "$work/identity.pem" 2>/dev/null
+# Make the identity as docs/macos-signing.md tells an owner without a Mac to:
+# a key and a certificate signing request from OpenSSL 3, a DER certificate
+# (signed here by the key itself, where Apple's portal would sign it), and a
+# .p12 with the encryption the doc names.
+openssl="${FLECTAR_TEST_OPENSSL:-$(brew --prefix openssl@3 2>/dev/null || true)/bin/openssl}"
+if ! "$openssl" version 2>/dev/null | grep -q '^OpenSSL 3\.'; then
+  printf 'OpenSSL 3 is needed for this test; set FLECTAR_TEST_OPENSSL.\n' >&2
+  exit 1
+fi
+"$openssl" version
+"$openssl" req -new -newkey rsa:2048 -nodes -keyout "$work/identity.key" -out "$work/identity.csr" \
+  -subj "/emailAddress=ci@example.com/CN=Flectar Mail CI throwaway identity/C=US" 2>/dev/null
+printf '%s\n' 'basicConstraints = critical, CA:false' 'keyUsage = critical, digitalSignature' \
+  'extendedKeyUsage = critical, codeSigning' > "$work/extensions.cnf"
+"$openssl" x509 -req -in "$work/identity.csr" -signkey "$work/identity.key" -days 1 \
+  -extfile "$work/extensions.cnf" -outform DER -out "$work/identity.cer" 2>/dev/null
+"$openssl" x509 -inform DER -in "$work/identity.cer" -out "$work/identity.pem"
 FLECTAR_MACOS_CERTIFICATE_PASSWORD="$("$openssl" rand -hex 16)"
 export FLECTAR_MACOS_CERTIFICATE_PASSWORD
 "$openssl" pkcs12 -export -inkey "$work/identity.key" -in "$work/identity.pem" \
   -name "Flectar Mail CI throwaway identity" -out "$work/identity.p12" \
+  -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES -macalg sha1 \
   -passout env:FLECTAR_MACOS_CERTIFICATE_PASSWORD
+
+# Whether this macOS reads OpenSSL 3's default .p12 encryption (AES-256-CBC
+# with PBKDF2 and a SHA-256 MAC). Only reported: the doc doesn't rely on it.
+"$openssl" pkcs12 -export -inkey "$work/identity.key" -in "$work/identity.pem" \
+  -name "Flectar Mail CI default encryption" -out "$work/default.p12" \
+  -passout env:FLECTAR_MACOS_CERTIFICATE_PASSWORD
+probe="$work/probe.keychain-db"
+security create-keychain -p probe "$probe"
+if security import "$work/default.p12" -k "$probe" -f pkcs12 \
+  -P "$FLECTAR_MACOS_CERTIFICATE_PASSWORD" > "$work/probe.log" 2>&1; then
+  printf 'macOS %s imports a .p12 with OpenSSL 3 default encryption.\n' "$(sw_vers -productVersion)"
+else
+  printf 'macOS %s refuses a .p12 with OpenSSL 3 default encryption: %s\n' \
+    "$(sw_vers -productVersion)" "$(cat "$work/probe.log")"
+fi
+security delete-keychain "$probe"
+rm -f "$work/default.p12"
+
 FLECTAR_MACOS_CERTIFICATE_BASE64="$(base64 < "$work/identity.p12" | tr -d '\n')"
 export FLECTAR_MACOS_CERTIFICATE_BASE64
 rm -f "$work/identity.key"
+
+# The setup script reads the .p12 as it would on the owner's computer.
+python3 - "$scripts/configure-macos-signing.py" "$work/identity.p12" <<'PY'
+import importlib.util
+import os
+from pathlib import Path
+import sys
+
+spec = importlib.util.spec_from_file_location("configure", sys.argv[1])
+configure = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(configure)
+pem = configure.read_pkcs12(Path(sys.argv[2]), os.environ["FLECTAR_MACOS_CERTIFICATE_PASSWORD"], "-nokeys")
+assert b"BEGIN CERTIFICATE" in pem
+PY
 
 # A release refuses any identity but a Developer ID Application one.
 if bash "$scripts/macos-signing-keychain.sh" import "$keychain" > "$work/refused" 2>&1; then

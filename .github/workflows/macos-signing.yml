@@ -10,6 +10,7 @@ on:
       - ".github/workflows/macos-signing.yml"
       - "platform/macos/developer-id-g2-ca.pem"
       - "platform/macos/flectar-mail.entitlements"
+      - "scripts/configure-macos-signing.py"
       - "scripts/macos-disk-image.sh"
       - "scripts/macos-signing-keychain.sh"
       - "scripts/sign-macos-app.sh"
