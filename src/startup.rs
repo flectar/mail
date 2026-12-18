@@ -1598,6 +1598,44 @@ mod warm_start_tests {
         );
     }
 
+    /// The mail kept from the last run looks ready while nothing takes a
+    /// click yet, so a launch that takes long says so over it: after a
+    /// second, and until the store is open.
+    #[test]
+    fn a_long_launch_says_so_over_the_saved_mail() {
+        let harness = Harness::new();
+        let app = &harness.app;
+        app.set_theme_mode("light".into());
+        harness.apply_single_account_snapshot();
+        assert!(app.get_startup_hydrated() && !app.get_startup_ready());
+        // A place inside the notice, beside its words, and what a notice is
+        // drawn in on a light window.
+        let shows_notice = |after: Duration| {
+            harness.clock.set(harness.clock.get() + after);
+            slint::platform::update_timers_and_animations();
+            let size = app.window().size();
+            let mut pixels = vec![Rgb8Pixel::default(); (size.width * size.height) as usize];
+            app.window().request_redraw();
+            harness.window.draw_if_needed(|renderer| {
+                renderer.render(&mut pixels, size.width as usize);
+            });
+            let place = pixels[742 * size.width as usize + 552];
+            [place.r, place.g, place.b] == [0x30, 0x31, 0x33]
+        };
+        assert!(!shows_notice(Duration::ZERO));
+        assert!(
+            !shows_notice(Duration::from_millis(900)),
+            "a launch of under a second says nothing"
+        );
+        assert!(shows_notice(Duration::from_millis(200)));
+        assert!(shows_notice(Duration::from_secs(30)));
+        app.set_startup_ready(true);
+        assert!(
+            !shows_notice(Duration::ZERO),
+            "the notice goes once the store is open"
+        );
+    }
+
     /// The projected account folders must be usable in the compact drawer as
     /// well as the desktop sidebar once startup unlocks the shell.
     #[test]
