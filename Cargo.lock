@@ -2340,6 +2340,7 @@ dependencies = [
  "fontique",
  "futures-util",
  "html5ever",
+ "i-slint-backend-winit",
  "i-slint-core",
  "image",
  "jpeg-decoder",

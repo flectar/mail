@@ -126,6 +126,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!("migrations/101_messages_inside_files.sql")),
     Migration::Plain(include_str!("migrations/102_attached_messages_shown.sql")),
     Migration::Plain(include_str!("migrations/103_ledger_new_mail.sql")),
+    Migration::Plain(include_str!("migrations/104_files_of_drafts.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -454,6 +455,12 @@ fn clean_snippets(conn: &Connection) -> Result<()> {
 
 pub fn run(conn: &mut Connection) -> Result<()> {
     upgrade_to(conn, LATEST_VERSION)
+}
+
+/// A store left at `version` by an older build.
+#[cfg(test)]
+pub(crate) fn run_to(conn: &mut Connection, version: i64) -> Result<()> {
+    upgrade_to(conn, version)
 }
 
 fn upgrade_to(conn: &mut Connection, latest: i64) -> Result<()> {
@@ -2952,6 +2959,61 @@ mod tests {
             .collect::<rusqlite::Result<_>>()
             .unwrap();
         assert_eq!(counts, [(1, 0), (2, 2)]);
+    }
+
+    /// The Gmail sync of an older version cleared the paperclip of a draft.
+    #[test]
+    fn drafts_with_files_get_their_paperclip_back() {
+        let mut conn = staged(103);
+        seed_mail_graph(&conn);
+        conn.execute_batch(
+            "INSERT INTO threads (id, account_id, subject_norm, attachment_count)
+             VALUES (2, 1, 'synced', 0), (3, 1, 'no files', 0), (4, 1, 'received', 0);
+             INSERT INTO messages (id, account_id, thread_id, folder_id, subject, date,
+                                   has_attachments, is_draft, jmap_id, jmap_blob_id,
+                                   jmap_attachments_blob_id)
+             VALUES (2, 1, 1, 1, 'Files from the composer', 2, 0, 1, NULL, NULL, NULL),
+                    (3, 1, 2, 1, 'Files from sync', 3, 0, 1, NULL, NULL, NULL),
+                    (4, 1, 3, 1, 'No files', 4, 0, 1, NULL, NULL, NULL),
+                    (5, 1, 3, 1, 'A logo in the text', 5, 0, 1, NULL, NULL, NULL),
+                    (6, 1, 3, 1, 'Files of an older version', 6, 0, 1, 'e6', 'b6', 'old'),
+                    (7, 1, 4, 1, 'Received', 7, 0, 0, NULL, NULL, NULL);
+             INSERT INTO draft_attachments (draft_id, file_path, filename)
+             VALUES (2, '/staging/offer.pdf', 'offer.pdf'), (2, '/staging/plan.txt', 'plan.txt');
+             INSERT INTO attachments (message_id, filename, mime_type, content_id, is_inline)
+             VALUES (3, 'offer.pdf', 'application/pdf', NULL, 0),
+                    (5, 'logo.png', 'image/png', 'logo', 1),
+                    (6, 'offer.pdf', 'application/pdf', NULL, 0),
+                    (7, 'offer.pdf', 'application/pdf', NULL, 0);",
+        )
+        .unwrap();
+        upgrade_to(&mut conn, 104).unwrap();
+        let pairs = |sql: &str| -> Vec<(i64, i64)> {
+            conn.prepare(sql)
+                .unwrap()
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        // Only drafts change: received mail had its recounts in 083 and 089.
+        assert_eq!(
+            pairs("SELECT id, has_attachments FROM messages ORDER BY id"),
+            [(1, 0), (2, 1), (3, 1), (4, 0), (5, 0), (6, 0), (7, 0)]
+        );
+        assert_eq!(
+            pairs("SELECT id, attachment_count FROM threads ORDER BY id"),
+            [(1, 1), (2, 1), (3, 0), (4, 0)]
+        );
+
+        // The list shows the paperclip and the files.
+        run(&mut conn).unwrap();
+        let rows = super::super::repo::threads::get_message_summaries(&conn, &[2, 3]).unwrap();
+        let files = rows
+            .iter()
+            .map(|row| (row.has_attachments, row.attachment_total))
+            .collect::<Vec<_>>();
+        assert_eq!(files, [(true, 2), (true, 1)]);
     }
 
     #[test]

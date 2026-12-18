@@ -86,8 +86,20 @@ ios = ["slint/renderer-skia"]
 # Windows-style one, ui/looks/windows, the Material-style one,
 # ui/looks/material, or the Apple-style one, ui/looks/apple
 # (docs/design-system.md, Looks). A build has one look.
-look-windows = []
 look-material = []
+# On Windows 11 the Windows-style look's ground is the material Windows draws
+# behind the window, Mica (src/look/windows.rs). That needs the DWM call that
+# asks for it, with the system's version and its contrast theme
+# (src/platform/system_material.rs), and frames presented with their alpha,
+# which a patch adds to the software renderer of Slint's winit backend
+# (patches/slint-winit). No other build has any of it.
+look-windows = [
+    "dep:i-slint-backend-winit",
+    "i-slint-backend-winit/renderer-software-transparency",
+    "windows-sys/Wdk_System_SystemServices",
+    "windows-sys/Win32_Graphics_Dwm",
+    "windows-sys/Win32_UI_Accessibility",
+]
 # On macOS and iOS the Apple-style look's icons are the system's own symbols
 # (src/look/apple.rs), which the system draws at the size each one takes
 # (src/platform/system_symbols). That needs an image the app draws, which a
@@ -258,6 +270,11 @@ windows-core = { version = "0.62", default-features = false, features = ["std"] 
 # A portable copy registers its toast identity; already in the build through
 # the `windows` crate's dependents.
 windows-registry = "0.6"
+# Slint's winit backend, named here for the feature of it that the
+# Windows-style look turns on, in a build with `look-windows` alone. This is
+# `system_material`; keep it in step with the alias in build.rs. It must stay
+# on the version `slint` uses.
+i-slint-backend-winit = { version = "=1.19.1", default-features = false, optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -366,10 +383,12 @@ auto_link_exclude_list = [
 # `slint-build`, iOS-only `cc`, and Windows-only `winresource` are consumed by build.rs.
 # Windows-only `windows-core` is named only by what `windows::core::implement`
 # expands to.
+# Windows-only `i-slint-backend-winit` is named for a feature, and its items
+# are reached through `slint::winit_030`.
 # These do not appear as normal Rust paths on every host, so dependency
 # scanners need the explicit exceptions.
 [package.metadata.cargo-machete]
-ignored = ["fontique_0_12", "wayland-backend", "slint-build", "winresource", "cc", "cfg_aliases", "rspolib", "windows-core"]
+ignored = ["fontique_0_12", "wayland-backend", "slint-build", "winresource", "cc", "cfg_aliases", "rspolib", "windows-core", "i-slint-backend-winit"]
 
 # tests/text_fit.rs measures laid-out text through Slint's item tree, which
 # only the internal crate exposes. It must stay on the version `slint` uses.

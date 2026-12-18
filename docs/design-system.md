@@ -272,7 +272,7 @@ own. It holds what differs from one look to the next:
 | A file for each face | The faces below | `ui/look.slint` |
 | A file for each part | The parts below | `ui/look-parts.slint` |
 | `icons.slint` | `Icons`, the icons by role | `ui/look.slint` |
-| `host.slint` | What the Rust code sets in this look while the app runs. Only the Apple-style look gives it anything, its icons | `ui/look-host.slint`, which `ui/app.slint` exports |
+| `host.slint` | What the Rust code sets in this look while the app runs. The Apple-style look gives it its icons, and the Windows-style look the material of its window's ground | `ui/look-host.slint`, which `ui/app.slint` exports |
 
 Those six files of `ui/` hand the look on. Controls and views import from
 them, never from a look's folder.
@@ -347,6 +347,7 @@ has and the look draws the rest.
 | A workspace's sidebar | `SidebarSurface` |
 | What a workspace stands on | `PageSurface` |
 | The bar at the window's top, with the tabs or without | `TabStripSurface` |
+| The navigation at the bottom of a phone | `CompactNavSurface` for the bar and `CompactNavItemFace` for each destination |
 | Icons | `Icons` |
 
 A face takes its control's content, such as `text` and `icon`, and its state:
@@ -399,6 +400,20 @@ top on `TabStripSurface`. Each is the base of a shared component's root, as in
 Windows-style look the edge and the corner of the layer its content is on, the
 Apple-style look the panel its sidebar floats in.
 
+The navigation at the bottom of a phone is built the same way.
+`CompactNavSurface` is the base of the bar's root and places the destinations,
+which are its children. `CompactNavItemFace` is the base of each destination's
+root, which adds the touch area and what the accessibility tree hears. A bar
+may run across the window or float over the open view, and
+`RailMetrics.compact-bar-floats` says which a look has. Where it is false, a
+view's list, the fade at its end and its floating button end above the bar and
+follow it as it slides away. Where it is true, the list runs on under the bar
+to the window's edge and the button stays in the corner, at the bar's end. The
+window tells the surface what such a bar has to know of the open view: whether
+its floating button stands there (`action-beside`), and whether it keeps
+something of its own above the bar, so that nothing scrolls under it
+(`grounded`). `ControlMetrics.floating-button-size` is that button's size.
+
 A slot is where a look may add to a view. The view puts the slot around what
 it already shows there, and hands it what the look might show and do: a
 title, a count, a callback for a button. In the default look a slot is an
@@ -426,6 +441,10 @@ differ.
 | The head of a list | `ListHeadSlot` | The message list's toolbar | The list's name and what its filter leaves out, with the sidebar's button and the new email's as round buttons beside them |
 | The destinations | `SwitcherSlot` | The workspaces, in `ui/app.slint` | The rail's destinations as one capsule in the head of the sidebar's panel, and as a column of round buttons at the window's edge while no sidebar shows |
 
+The Windows-style look draws something in the second one too: the layer the
+workspaces are on, under them, and the layer's edge, which lies in the rail's
+last pixels.
+
 A button in a slot is one of the app's own. A look's file sets nothing for the
 accessibility tree, so the view hands the slot each button's name and state,
 and the slot gives them to `SlotToolbarButton` or `SlotDestinationButton`
@@ -443,6 +462,13 @@ weight: a filled role shows its outline where the set has one. `ONE_WEIGHT` in
 `scripts/check-looks.py` names such a look and the roles that stay filled in
 it, the star, the bell and the full screen, where being filled is how the icon
 says that something is on.
+
+Four roles are the destinations as the navigation at the bottom of a phone
+shows them, `Icons.nav-mail` and its like. Each is the filled drawing of its
+destination in every look, also in one that keeps one weight: iOS fills the
+glyphs of a tab bar, the open tab's and the others' alike, and the Apple-style
+look shows them so. The other looks show a destination's outline until it is
+the open one. `NAV_GLYPHS` in `scripts/check-looks.py` names these roles.
 
 On macOS and iOS the Apple-style look's icons are the system's own SF Symbols.
 Apple licenses those to an app for the system it runs on, so the build holds
@@ -513,17 +539,43 @@ corners and the icon style out here too, and keeps the choice of light or
 dark. Its font is Windows' own, which the app can't carry with it: `font.slint`
 names Segoe UI Variable, and a system without it shows its own interface font.
 
-The window's own ground, under the rail and the tab strip, is the solid color
-WinUI shows where it can't draw Mica Alt (`RailMetrics.ground`). The content
-stands on a layer over it, as in a WinUI navigation view: `PageSurface` and
-`TabStripSurface` draw the layer's edge and its rounded corner, so the rail
-and the strip have no line of their own (`RailMetrics.divider`,
+The window's own ground, under the rail and the tab strip, is the material
+Windows draws behind a window that stays open: Mica, and Mica Alt under a tab
+strip, the base Microsoft gives an app with tabs in its title bar. The look's
+`WindowMaterial`, which its `host.slint` hands the Rust code, names the one.
+`src/look/windows.rs` asks Windows for it as the main window is created
+(`src/platform/system_material.rs`) and says while the window shows it, and
+the ground is clear then (`RailMetrics.ground`). Windows draws the material
+where a window's pixels are clear, with the desktop's picture in it while the
+window is the active one. It shows a plain color in its place in the other
+windows, on a device that saves energy and where the user turned transparency
+off, so the app has no setting for any of that. Windows draws the material
+light or dark by the window's dark mode, which is the system's, so a window
+with the material gets the app's own, which `WindowMaterial` names too.
+
+The material takes Windows 11 from its 2022 update on, outside a contrast
+theme, in which Windows draws one dark color in its place whatever the app's
+theme is. It also takes a window that presents its frames with their alpha,
+which a patch gives the software renderer for a window whose ground is clear
+as the window is made (`patches/slint-winit`). So the ground is clear before
+the main window is made wherever Windows will draw the material, and the
+window says afterwards whether it shows it. Where it doesn't, on another
+system too, the ground is the material's own color, Windows is asked for
+nothing behind the window, and the window is presented as in any other build.
+The composer's and a conversation's windows keep that color.
+
+The content stands on a layer over the ground, as in a WinUI navigation view.
+The layer is the window's: `SwitcherSlot` draws it under the workspaces, so
+the page is there before a workspace is and while one arrives. Its edge lies
+around it, on the window: the line along its top in the tab strip's last
+pixels (`TabStripSurface`), and the line down its side with the corner between
+them in the rail's (`SwitcherSlot`). `PageSurface` keeps a workspace to the
+layer's own corner inside that edge, so the ground shows around it. The rail
+and the strip then have no line of their own (`RailMetrics.divider`,
 `TabStripMetrics.border-width`). A message is read on a card of the paper's
 color (`ReaderMetrics.paper-card`), the list of Settings' pages stands on the
 page (`SettingsMetrics.sidebar-on-page`) and a chip's name is of regular
-weight (`MailListMetrics.chip-weight`). Mica itself, which shows the desktop's
-picture through the window, isn't drawn: it needs a window that the system
-composes.
+weight (`MailListMetrics.chip-weight`).
 
 The Material-style look, `ui/looks/material`, is built in with the Cargo
 feature `look-material`. Its measures, colors and states are Material 3's,
@@ -574,8 +626,36 @@ for a new email folds away (`SidebarAction`). The buttons over a message stand
 in capsules of glass on the message's own ground
 (`ReaderMetrics.plain-canvas`). The glass is drawn by the look, in
 `glass.slint`: a fill, a hairline, a rim and a shadow. It isn't the system's
-material, and nothing behind it is blurred or bent. A phone's layout keeps the
-rail, the toolbars and the raised ground under a message.
+material, and nothing behind it is blurred or bent.
+
+On a phone the destinations are a capsule of that glass, which floats over the
+open view at the bottom of the window (`CompactNavSurface`). Each shows its
+filled glyph, as a tab bar's are. The open one has the accent and lies on a
+capsule of its own inside it, and the others are the color of the text. The
+view's floating button is a round one of the same glass at the capsule's end,
+as tall as the capsule (`IconButtonFace`). The capsule stops short of it, and
+takes the window's width where a view has no such button. A list runs on under
+both. The files view keeps the line about its list above the capsule and its
+button over that line, so the capsule stands on the content's color there. A
+phone's layout keeps its toolbars and the raised ground under a message.
+
+### A look's pictures
+
+The README shows each look on the system it is made for, since a look's font,
+its icons and the ground of its window may be that system's own.
+`scripts/generate-look-screenshots.sh` takes the pictures of the look a build
+has, from the app's real window and the fixture of the other screenshots
+(`src/screenshot_looks.rs`): Omarchy's and the Material-style look's on Linux,
+the Windows-style look's on Windows 11 and the Apple-style look's on macOS.
+The Look screenshots workflow runs it on a machine of each when asked to, and
+the pictures in its artifacts go in `resources/screenshots/looks`.
+
+The window is drawn offscreen, where nothing is behind it. Windows draws its
+material behind a window on the screen only, so
+`scripts/photograph-window-material.py` photographs the material by itself, in
+an empty window over a desktop picture of its own, and the Windows-style
+look's frame is laid over the photograph the way Windows lays a window's
+frame over the material.
 
 ### Keeping a face free
 

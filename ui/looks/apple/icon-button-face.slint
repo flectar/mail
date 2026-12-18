@@ -7,7 +7,8 @@ import { Glass } from "glass.slint";
 // accessory buttons are, on a fill that follows the pointer, and in white on
 // the fill of a main action. The focus ring around it is all that marks the
 // keyboard's focus. The buttons of a toolbar's group stand in one capsule of
-// glass, as a Mac's toolbar groups them.
+// glass, as a Mac's toolbar groups them, and a floating button is a round
+// one of that glass with its glyph in the color of the text.
 export component IconButtonFace inherits Rectangle {
     // The content.
     in property <image> icon;
@@ -46,11 +47,14 @@ export component IconButtonFace inherits Rectangle {
     // shadow reaches around it.
     private property <length> grow: 2px;
     private property <length> reach: 20px;
+    // A button that asks for a shadow floats over the content. Glass has
+    // its own.
+    private property <bool> floating: root.shadow-blur > 0px;
 
-    background: root.grouped ? transparent : root.fill;
-    drop-shadow-blur: root.shadow-blur;
-    drop-shadow-offset-y: root.shadow-offset-y;
-    drop-shadow-color: root.shadow-color;
+    background: root.grouped || root.floating ? transparent : root.fill;
+    drop-shadow-blur: root.floating ? 0px : root.shadow-blur;
+    drop-shadow-offset-y: root.floating ? 0px : root.shadow-offset-y;
+    drop-shadow-color: root.floating ? transparent : root.shadow-color;
     // A capsule stays whole around a button that is off: its glyph fades.
     opacity: root.enabled || root.grouped ? 1 : 0.35;
     animate background { duration: 100ms; easing: ease-out; }
@@ -103,13 +107,32 @@ export component IconButtonFace inherits Rectangle {
         }
     }
 
+    // A floating button's glass, and what follows the pointer on it.
+    if root.floating : Glass {
+        shadow-blur: 16px;
+        shadow-y: 4px;
+
+        Rectangle {
+            x: 2px;
+            y: 2px;
+            width: parent.width - 4px;
+            height: parent.height - 4px;
+            border-radius: self.height / 2;
+            background: !root.enabled ? transparent
+                : root.pressed ? Apple.fill
+                : root.hovered ? Apple.tertiary-fill : transparent;
+            animate background { duration: 100ms; easing: ease-out; }
+        }
+    }
+
     Image {
         x: (parent.width - root.icon-size) / 2;
         y: (parent.height - root.icon-size) / 2;
         width: root.icon-size;
         height: root.icon-size;
         source: root.icon;
-        colorize: root.primary ? Apple.on-accent
+        colorize: root.floating ? Apple.label
+            : root.primary ? Apple.on-accent
             : root.grouped && !root.enabled ? root.icon-color.with-alpha(0.35)
             : root.icon-color;
         image-fit: contain;

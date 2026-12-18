@@ -350,9 +350,9 @@ export global RailMetrics {
     out property <bool> names-shown: false;
     // A destination's help starts this far below the top of its row.
     out property <length> tooltip-offset: 10px;
-    // The current destination's icon and name have the accent in the bar at
-    // the bottom of a phone.
-    out property <bool> current-in-accent: true;
+    // The bar at the bottom of a phone runs across the window, and a view's
+    // list and its floating button end above it.
+    out property <bool> compact-bar-floats: false;
     // The destinations stand in the rail, a column beside every workspace.
     // A look that shows them in a place of its own in a pointer layout
     // (switcher.slint) draws them there; the rail and its column are gone
@@ -488,9 +488,6 @@ export global AvatarTones {
     out property <color> ink-4: #ffffff;
     out property <color> ink-5: #ffffff;
     out property <int> initials-weight: 700;
-    // A sender shows their domain's icon where there is one, in the message
-    // list and in the reader.
-    out property <bool> senders-as-initials: false;
 }
 
 // A message's header and the toolbar over it in the reader
@@ -596,6 +593,8 @@ export global ProfilePillMetrics {
 export global ControlMetrics {
     // A floating button is its icon, and its help names it.
     out property <bool> floating-button-named: false;
+    // A floating button is a little larger than the touch target.
+    out property <length> floating-button-size: LayoutMetrics.touch-target + 8px;
     // A button, an icon button and a select show keyboard focus with the
     // look's ring around them, which the control places.
     out property <bool> faces-draw-focus: false;

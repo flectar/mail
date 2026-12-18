@@ -832,8 +832,8 @@ export component AddressField inherits Rectangle {
 export component FloatingActionButton inherits IconButton {
     // A look that names its floating button shows what the help says beside
     // the icon, and the button is as wide as that asks.
-    width: ControlMetrics.floating-button-named ? self.natural-width : LayoutMetrics.touch-target + 8px;
-    height: LayoutMetrics.touch-target + 8px;
+    width: ControlMetrics.floating-button-named ? self.natural-width : ControlMetrics.floating-button-size;
+    height: ControlMetrics.floating-button-size;
     label: ControlMetrics.floating-button-named ? self.tooltip-text : "";
     border-radius: self.width / 2;
     icon-size: 22px;

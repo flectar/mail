@@ -14,9 +14,10 @@ export component ComposeDialog inherits Rectangle {
     in property <bool> compact: false;
     in property <bool> attachment-picker-supported: true;
     in property <string> notice;
+    // The app's Back, which closes what is open in the composer first.
     callback back-requested();
 
-    back-requested => { composer.back-requested(); }
+    back-requested => { composer.step-back(); }
 
     visible: ComposerUi.open;
     background: root.compact ? AppTheme.surface : transparent;

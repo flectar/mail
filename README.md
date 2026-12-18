@@ -41,6 +41,105 @@ Flectar Mail is a lightweight, native home for your email, calendars, and
 contacts. It is engineered to open instantly, stay responsive, and use a
 fraction of the memory of a typical web-based mail client.
 
+## 🎨 Looks
+
+Flectar Mail has a look of its own, the one above and in the other pictures
+on this page. On Omarchy it can follow the system's theme, from **Look** in
+its [appearance settings](docs/features.md#appearance). It can also be built
+in the design of Windows 11, of Android or of Apple's systems, each with that
+system's font, icons and window. Those three are
+[build options](docs/design-system.md#looks) for now and aren't in the
+downloads yet.
+
+<table>
+  <thead>
+    <tr>
+      <th width="50%">Windows-style</th>
+      <th width="50%">Material-style</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td width="50%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="resources/screenshots/looks/windows-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="resources/screenshots/looks/windows-light.png">
+          <img src="resources/screenshots/looks/windows-light.png" alt="Flectar Mail in the Windows-style look, on Windows 11's Mica" width="100%">
+        </picture>
+      </td>
+      <td width="50%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="resources/screenshots/looks/material-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="resources/screenshots/looks/material-light.png">
+          <img src="resources/screenshots/looks/material-light.png" alt="Flectar Mail in the Material-style look" width="100%">
+        </picture>
+      </td>
+    </tr>
+  </tbody>
+</table>
+
+<table>
+  <thead>
+    <tr>
+      <th width="50%">Apple-style</th>
+      <th width="50%">Omarchy</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td width="50%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="resources/screenshots/looks/apple-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="resources/screenshots/looks/apple-light.png">
+          <img src="resources/screenshots/looks/apple-light.png" alt="Flectar Mail in the Apple-style look on macOS" width="100%">
+        </picture>
+      </td>
+      <td width="50%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="resources/screenshots/looks/omarchy-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="resources/screenshots/looks/omarchy-light.png">
+          <img src="resources/screenshots/looks/omarchy-light.png" alt="Flectar Mail in the colors of an Omarchy theme" width="100%">
+        </picture>
+      </td>
+    </tr>
+  </tbody>
+</table>
+
+<table>
+  <thead>
+    <tr>
+      <th width="33.33%">Flectar Mail's own, on a phone</th>
+      <th width="33.33%">Material-style, on a phone</th>
+      <th width="33.33%">Apple-style, on a phone</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td width="33.33%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="resources/screenshots/mobile-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="resources/screenshots/mobile-light.png">
+          <img src="resources/screenshots/mobile-light.png" alt="Flectar Mail on a phone in its own look" width="100%">
+        </picture>
+      </td>
+      <td width="33.33%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="resources/screenshots/looks/material-mobile-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="resources/screenshots/looks/material-mobile-light.png">
+          <img src="resources/screenshots/looks/material-mobile-light.png" alt="Flectar Mail on a phone in the Material-style look" width="100%">
+        </picture>
+      </td>
+      <td width="33.33%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="resources/screenshots/looks/apple-mobile-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="resources/screenshots/looks/apple-mobile-light.png">
+          <img src="resources/screenshots/looks/apple-mobile-light.png" alt="Flectar Mail on a phone in the Apple-style look" width="100%">
+        </picture>
+      </td>
+    </tr>
+  </tbody>
+</table>
+
 ## ❓ Why Flectar Mail?
 
 | Benefit | Details |
