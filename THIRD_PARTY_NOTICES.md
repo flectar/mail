@@ -112,7 +112,7 @@ crate, which finds and matches fonts. It is copyright © the Parley Authors and,
 like Parley, used under the Apache-2.0 option, whose text it retains in
 [`crates/fontique/LICENSE-APACHE`](crates/fontique/LICENSE-APACHE). The upstream
 source is <https://github.com/linebender/parley>. The source checksum, the
-patch, and its removal condition are documented in
+patches, and their removal conditions are documented in
 [`patches/fontique/README.md`](patches/fontique/README.md).
 
 ## Candle
