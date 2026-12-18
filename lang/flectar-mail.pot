@@ -4294,6 +4294,13 @@ msgstr[0] ""
 msgstr[1] ""
 
 #: ui/components/account-calendars.slint
+#: ui/dialogs/calendar-details-dialog.slint
+#: ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
+msgid "JMAP"
+msgstr ""
+
+#: ui/components/account-calendars.slint
 #: ui/components/calendar.slint
 #: ui/dialogs/settings-dialog.slint
 msgid "Paused"
@@ -12575,11 +12582,6 @@ msgstr ""
 #: ui/dialogs/settings-dialog.slint
 #: ui/views/onboarding-view.slint
 msgid "POP3"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-#: ui/views/onboarding-view.slint
-msgid "JMAP"
 msgstr ""
 
 #. The longest label, kept whole in one row.

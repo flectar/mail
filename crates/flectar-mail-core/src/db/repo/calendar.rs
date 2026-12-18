@@ -1831,6 +1831,26 @@ pub fn delete_by_href(conn: &Connection, calendar_id: i64, href: &str) -> Result
     Ok(())
 }
 
+/// Take a server's copy of an event off its calendar here, as
+/// [`super::caldav::forget_calendar`] does with those of a calendar it
+/// stops syncing: the event is still on the server, in a calendar that
+/// doesn't show here.
+pub fn forget_event(conn: &Connection, event_id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE calendar_events
+         SET calendar_id = NULL, caldav_href = NULL, etag = NULL, dirty = 0, edited_fields = 0,
+             server_raw = NULL,
+             is_local = CASE WHEN message_id IS NULL THEN 1 ELSE is_local END
+         WHERE id = ?1 AND (message_id IS NOT NULL OR (dirty = 1 AND deleted = 0))",
+        params![event_id],
+    )?;
+    conn.execute(
+        "DELETE FROM calendar_events WHERE id = ?1 AND calendar_id IS NOT NULL",
+        params![event_id],
+    )?;
+    Ok(())
+}
+
 /// Record which (unstored) series master an occurrence/exception row belongs
 /// to, so a later series-wide deletion can find it via `delete_by_href`.
 /// Record that the occurrence `href` belongs to Exchange's series

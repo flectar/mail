@@ -163,7 +163,8 @@ CREATE INDEX idx_calendar_actions_due
     Migration::Plain(include_str!("migrations/calendar_013_server_copies.sql")),
     Migration::Plain(include_str!("migrations/calendar_014_editor_metadata.sql")),
     Migration::Plain(include_str!("migrations/calendar_015_reads_by_index.sql")),
-    Migration::Plain(include_str!("migrations/calendar_016_event_uid_lookup.sql")),
+    Migration::TableRebuild(include_str!("migrations/calendar_016_jmap_calendars.sql")),
+    Migration::Plain(include_str!("migrations/calendar_017_event_uid_lookup.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -352,7 +353,7 @@ mod tests {
 
     #[test]
     fn events_keep_their_rows_when_their_uids_get_an_index() {
-        let mut conn = staged(15);
+        let mut conn = staged(17);
         // The same event in two calendars, its invitation from a mail, and
         // a copy left behind by a calendar removed.
         conn.execute_batch(
@@ -417,6 +418,8 @@ mod tests {
             "calendar_reminders",
             "calendar_secret_moves",
             "calendars",
+            "jmap_calendar_events",
+            "jmap_calendars",
             "message_calendars",
             "pending_actions",
         ]
@@ -808,6 +811,169 @@ mod tests {
                 [],
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn connections_take_jmap_servers_and_keep_what_they_had() {
+        let mut conn = staged(16);
+        let schema = |conn: &Connection| -> BTreeSet<(String, String)> {
+            conn.prepare(
+                "SELECT type, name FROM sqlite_master
+                 WHERE type IN ('index', 'trigger') AND name NOT LIKE 'sqlite_%'",
+            )
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+        };
+        let mut expected_schema = schema(&conn);
+        conn.execute_batch(
+            "INSERT INTO calendar_connections
+               (id, account_id, kind, base_url, username, principal_url, home_set_url,
+                enabled, last_error, auto_schedule, schedule_addresses, schedule_checked_at)
+             VALUES (1, 7, 'generic', 'https://dav.test/', 'me', 'https://dav.test/p/',
+                     'https://dav.test/h/', 0, 'offline', 1, '[\"me@test\"]', 500),
+                    (2, 7, 'microsoft', 'https://graph.test/', '', NULL, NULL, 1, NULL,
+                     NULL, NULL, NULL);
+             INSERT INTO calendar_secret_moves (connection_id) VALUES (1);
+             INSERT INTO calendars (id, account_id, connection_id, url)
+             VALUES (10, 7, 1, 'https://dav.test/h/a/');
+             INSERT INTO calendar_events (id, account_id, calendar_id, caldav_href, ical_uid, starts_at)
+             VALUES (100, 7, 10, '/h/a/e.ics', 'e@test', 1000);",
+        )
+        .unwrap();
+
+        upgrade_to(&mut conn, 17).unwrap();
+
+        let connections: Vec<serde_json::Value> = conn
+            .prepare(
+                "SELECT json_array(id, account_id, kind, base_url, username, principal_url,
+                          home_set_url, enabled, last_error, auto_schedule, schedule_addresses,
+                          schedule_checked_at, remote_account_id, calendar_state, event_state)
+                 FROM calendar_connections ORDER BY id",
+            )
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .map(|row| serde_json::from_str(&row.unwrap()).unwrap())
+            .collect();
+        assert_eq!(
+            connections,
+            [
+                serde_json::json!([
+                    1,
+                    7,
+                    "generic",
+                    "https://dav.test/",
+                    "me",
+                    "https://dav.test/p/",
+                    "https://dav.test/h/",
+                    0,
+                    "offline",
+                    1,
+                    "[\"me@test\"]",
+                    500,
+                    null,
+                    null,
+                    null
+                ]),
+                serde_json::json!([
+                    2,
+                    7,
+                    "microsoft",
+                    "https://graph.test/",
+                    "",
+                    null,
+                    null,
+                    1,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null
+                ]),
+            ]
+        );
+        let kept: (i64, i64, i64) = conn
+            .query_row(
+                "SELECT (SELECT connection_id FROM calendars WHERE id = 10),
+                        (SELECT calendar_id FROM calendar_events WHERE id = 100),
+                        (SELECT connection_id FROM calendar_secret_moves)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(kept, (1, 10, 1));
+
+        // A JMAP server, and only it, has a remote account, once per account
+        // like the other providers.
+        conn.execute(
+            "INSERT INTO calendar_connections (id, account_id, kind, base_url, remote_account_id)
+             VALUES (3, 7, 'jmap', 'https://jmap.test/', 'u1')",
+            [],
+        )
+        .unwrap();
+        for refused in [
+            "INSERT INTO calendar_connections (account_id, kind, base_url)
+             VALUES (8, 'jmap', 'https://jmap.test/')",
+            "INSERT INTO calendar_connections (account_id, kind, base_url, remote_account_id)
+             VALUES (8, 'generic', 'https://dav.test/', 'u1')",
+            "INSERT INTO calendar_connections (account_id, kind, base_url, remote_account_id)
+             VALUES (7, 'jmap', 'https://other.test/', 'u2')",
+            "INSERT INTO calendar_connections (account_id, kind, base_url)
+             VALUES (8, 'ews', 'https://ews.test/')",
+        ] {
+            assert!(conn.execute(refused, []).is_err(), "{refused}");
+        }
+        // The recreated triggers still keep collections with their
+        // connection's account.
+        assert!(
+            conn.execute(
+                "INSERT INTO calendars (account_id, connection_id, url) VALUES (8, 3, 'c1')",
+                [],
+            )
+            .is_err()
+        );
+        assert!(
+            conn.execute(
+                "UPDATE calendar_connections SET account_id = 9 WHERE id = 1",
+                [],
+            )
+            .is_err()
+        );
+
+        // A connection takes its server's objects and its waiting secret
+        // move along when it goes.
+        conn.execute_batch(
+            "INSERT INTO jmap_calendars (connection_id, remote_id, object)
+             VALUES (3, 'c1', '{}');
+             INSERT INTO jmap_calendar_events (connection_id, remote_id, uid, calendar_ids, object)
+             VALUES (3, 'e1', 'e@test', '[\"c1\"]', '{}');
+             DELETE FROM calendars;
+             DELETE FROM calendar_connections;",
+        )
+        .unwrap();
+        let left: i64 = conn
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM jmap_calendars)
+                      + (SELECT COUNT(*) FROM jmap_calendar_events)
+                      + (SELECT COUNT(*) FROM calendar_secret_moves)",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 0);
+
+        expected_schema.insert(("index".into(), "idx_jmap_calendar_events_uid".into()));
+        assert_eq!(schema(&conn), expected_schema);
+        assert!(!foreign_key_violations(&conn));
+        assert!(
+            conn.pragma_query_value(None, "foreign_keys", |row| row.get::<_, bool>(0))
+                .unwrap()
         );
     }
 
