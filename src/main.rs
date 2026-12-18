@@ -136,6 +136,8 @@ mod screenshot_email;
 mod screenshot_frameless;
 #[cfg(test)]
 mod screenshot_fixture;
+#[cfg(test)]
+mod test_support;
 // A look's pictures are taken where its font, icons and material are.
 #[cfg(all(
     test,
@@ -9421,11 +9423,9 @@ mod calendar_tests {
             WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
         )));
         undo::install(&app, &state, runtime.handle());
-        let core = runtime
-            .block_on(flectar_mail_core::Core::start_mail_ui(
-                flectar_mail_core::config::Paths::for_tests(dir.path()),
-            ))
-            .unwrap();
+        let core = runtime.block_on(crate::test_support::start_core(
+            flectar_mail_core::config::Paths::for_tests(dir.path()),
+        ));
         let missing = runtime
             .block_on(core.event_editor_details(i64::MAX, None))
             .map_err(|error| error.to_string());

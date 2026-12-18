@@ -1345,9 +1345,14 @@ fn without_a_damaged_side_store(step: Result<()>) -> Result<()> {
 }
 
 impl Core {
-    #[cfg(desktop)]
+    #[cfg(any(desktop, test))]
     pub async fn start(paths: Paths) -> Result<Core> {
+        #[cfg(desktop)]
         let credentials = Arc::new(credentials::SystemCredentialStore::for_profile(&paths));
+        #[cfg(not(desktop))]
+        let credentials: CredentialStoreHandle = Arc::new(
+            credentials::DevelopmentFileCredentialStore::new(paths.keyring_file()),
+        );
         Self::start_with_platform(
             paths,
             credentials,
@@ -1361,9 +1366,14 @@ impl Core {
     /// folder discovery, and keyword search stay fully enabled, while the
     /// optional local embedding model is left unloaded until a host that
     /// exposes semantic search asks for it.
-    #[cfg(desktop)]
+    #[cfg(any(desktop, test))]
     pub async fn start_mail_ui(paths: Paths) -> Result<Core> {
+        #[cfg(desktop)]
         let credentials = Arc::new(credentials::SystemCredentialStore::for_profile(&paths));
+        #[cfg(not(desktop))]
+        let credentials: CredentialStoreHandle = Arc::new(
+            credentials::DevelopmentFileCredentialStore::new(paths.keyring_file()),
+        );
         Self::start_mail_ui_with_credentials(paths, credentials).await
     }
 

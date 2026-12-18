@@ -2219,13 +2219,9 @@ mod tests {
         let saved = saves.clone();
         let temp = tempfile::tempdir().unwrap();
         let runtime = Rc::new(tokio::runtime::Runtime::new().unwrap());
-        let core = Rc::new(
-            runtime
-                .block_on(flectar_mail_core::Core::start_mail_ui(
-                    flectar_mail_core::config::Paths::for_tests(temp.path()),
-                ))
-                .unwrap(),
-        );
+        let core = Rc::new(runtime.block_on(crate::test_support::start_core(
+            flectar_mail_core::config::Paths::for_tests(temp.path()),
+        )));
         let saving = core.clone();
         let saving_runtime = runtime.clone();
         let saving_form = form.clone();

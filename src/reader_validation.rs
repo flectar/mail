@@ -899,7 +899,7 @@ fn mailto_links_open_without_losing_the_draft(
         app,
         state,
         runtime,
-        crate::documents::default_provider(),
+        std::sync::Arc::new(crate::test_support::NoDocuments),
         std::env::temp_dir(),
         false,
     );

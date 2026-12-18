@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(desktop)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(all(glibc, target_arch = "aarch64"))]
     flectar_mail::allocator_restart::restart_with_small_heap_steps();
@@ -34,6 +35,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(code);
     }
     flectar_mail::run_desktop(flectar_mail::platform::launch_context()?)
+}
+
+#[cfg(not(desktop))]
+fn main() {
+    eprintln!("Flectar Mail's desktop binary does not run on mobile hosts.");
+    std::process::exit(2);
 }
 
 /// The mail shell has a small number of worker threads. One glibc allocation
