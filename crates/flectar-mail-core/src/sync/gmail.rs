@@ -8420,8 +8420,8 @@ mod catch_up_tests {
             .map(|thread| format!("m-{thread}"))
             .collect::<Vec<_>>();
         assert_eq!(stored().await, all);
-        // The page was read once, each conversation once, and the one
-        // Gmail refused once more.
+        // The page was read once, and the conversations stored before the
+        // refusal once. Those of the batch Gmail refused are read again.
         let targets = requests
             .lock()
             .unwrap()
@@ -8431,7 +8431,7 @@ mod catch_up_tests {
         let asked = |part: &str| targets.iter().filter(|t| t.contains(part)).count();
         assert_eq!(asked("/history?startHistoryId=100&"), 1);
         for thread in &threads {
-            let times = if thread == "t06" { 2 } else { 1 };
+            let times = if threads[4..8].contains(thread) { 2 } else { 1 };
             assert_eq!(asked(&format!("/threads/{thread}?")), times, "{thread}");
         }
     }
