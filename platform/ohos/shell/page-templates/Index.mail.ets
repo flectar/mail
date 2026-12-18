@@ -6,6 +6,7 @@ import { inputMethod } from '@kit.IMEKit';
 import { image } from '@kit.ImageKit';
 import { i18n } from '@kit.LocalizationKit';
 import { notificationManager } from '@kit.NotificationKit';
+import { workScheduler } from '@kit.BackgroundTasksKit';
 import { preferences } from '@kit.ArkData';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
@@ -63,6 +64,7 @@ interface FlectarBridge {
   notify: (request: string) => void;
   withdrawNotifications: (ids: string) => void;
   setBadge: (count: number) => void;
+  checksWanted: (wanted: boolean) => void;
   withdrawPrivacyConsent: () => void;
   requestNotificationPermission: () => void;
   openNotificationSettings: () => void;
@@ -98,6 +100,7 @@ interface FlectarNativeModule {
     imagePath: string) => void;
   setNotificationAvailability?: (state: number) => void;
   notificationResponse?: (payload: string, openOnly: boolean) => void;
+  appBecameActive?: () => void;
 }
 
 @Entry
@@ -129,6 +132,7 @@ struct Index {
       this.imeReattachTried = false;
       this.reattachIme();
       this.refreshNotificationAvailability();
+      this.nativeModule?.appBecameActive?.();
     }
   };
   private appBackgroundHandler: () => void = (): void => {
@@ -734,6 +738,9 @@ struct Index {
       },
       setBadge: (count: number): void => {
         this.setBadge(count);
+      },
+      checksWanted: (wanted: boolean): void => {
+        this.checksWanted(wanted);
       },
       withdrawPrivacyConsent: (): void => {
         this.withdrawPrivacy();
@@ -1681,6 +1688,39 @@ struct Index {
 
   private setBadge(count: number): void {
     setBadge(count);
+  }
+
+  // Start or stop the deferred task the host runs for new mail. The system
+  // decides the exact time; the request asks for a check about every twenty
+  // minutes, persisted across restarts, on any network.
+  private checksWanted(wanted: boolean): void {
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const work: workScheduler.WorkInfo = {
+        workId: 1001,
+        bundleName: context.abilityInfo.bundleName,
+        abilityName: 'WorkSchedulerAbility',
+        isPersisted: true,
+        isRepeat: true,
+        repeatCycleTime: 20 * 60 * 1000,
+        networkType: workScheduler.NetworkType.NETWORK_TYPE_ANY,
+      };
+      if (wanted) {
+        workScheduler.startWork(work);
+        hilog.info(0x0000, LOG_TAG, 'background check scheduled');
+      } else {
+        workScheduler.stopWork(work, true);
+        hilog.info(0x0000, LOG_TAG, 'background check stopped');
+      }
+    } catch (error) {
+      const failure = error as BusinessError;
+      if (failure.message.includes('already added')) {
+        hilog.info(0x0000, LOG_TAG, 'background check already scheduled');
+      } else {
+        hilog.error(0x0000, LOG_TAG, 'background check scheduling failed: %{public}s',
+          failure.message);
+      }
+    }
   }
 
   // Copy a picked (URI-granted) file into the app cache so native code never

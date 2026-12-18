@@ -105,6 +105,8 @@ pub use notifications::{
     HostFuture, NewMailNotification, NotificationHost, Response, Route, parse_payload, payload,
     refresh_notification_availability, respond,
 };
+#[cfg(background_checks)]
+pub use notifications::app_became_active;
 mod app_language;
 mod automatic_copies;
 pub use app_language::AppLanguage;
