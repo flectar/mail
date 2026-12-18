@@ -169,8 +169,15 @@ impl Session {
     }
 
     async fn start(server: &Server<'_>) -> Result<Self> {
-        let connector = net::tls::connector(server.trusted_certificate_pem)
-            .map_err(|error| Error::Tls(error.to_string()))?;
+        // The account's certificate exceptions are for its mail servers,
+        // and the ManageSieve server is none of them.
+        let connector = net::tls::connector(
+            server.trusted_certificate_pem,
+            &[],
+            server.host,
+            server.port,
+        )
+        .map_err(|error| Error::Tls(error.to_string()))?;
         let tcp = net::proxy::connect_for(server.owner, "sieve", server.host, server.port).await?;
         let stream = match server.security {
             ConnectionSecurity::Tls => tls_handshake(&connector, tcp, server.host).await?,
