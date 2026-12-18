@@ -10,3 +10,8 @@ names the Gmail API's hosts, for a local Gmail server that only the test
 process trusts. It is valid from 2020, so a machine whose clock runs behind
 accepts it too. Their long expiration is intentional to avoid time-sensitive
 CI.
+
+`sina-dh2048.pem` holds the DHE parameters Sina's mail servers use, the
+2048-bit safe prime that `net::tls::ffdhe` checks against with generator 2,
+for `openssl s_server` in the key exchange's interop test. Public parameters,
+not a key.

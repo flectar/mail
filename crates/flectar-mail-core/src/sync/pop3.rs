@@ -337,6 +337,16 @@ fn failure(config: &AccountConfig, error: pop3::Error) -> Failure {
                 changed: mismatch.changed,
             })),
         ),
+        pop3::Error::KeyExchange { failure, detail } => Failure::Other(CoreError::KeyExchange(
+            Box::new(crate::net::tls::KeyExchangeMismatch {
+                protocol: "POP3",
+                host: host.to_owned(),
+                port,
+                failure,
+                detail,
+                asked: false,
+            }),
+        )),
         pop3::Error::Refused {
             command: "STLS", ..
         } => Failure::Other(CoreError::Tls(format!(
@@ -378,6 +388,7 @@ async fn connect(
         security: connection.incoming_security,
         trusted_certificate_pem: &connection.trusted_certificate_pem,
         certificate_exceptions: &connection.certificate_exceptions,
+        dhe_servers: &connection.dhe_servers,
         login: connection.incoming_login,
         timeout: connection.server_timeout(),
     };

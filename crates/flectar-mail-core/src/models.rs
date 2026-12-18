@@ -321,6 +321,10 @@ pub struct MailConnectionSettings {
     /// host and port, and waives only the name check.
     #[serde(default)]
     pub certificate_exceptions: Vec<CertificateException>,
+    /// The account's servers the user allowed older encryption, DHE key
+    /// exchange, because they offer nothing newer (#721).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dhe_servers: Vec<DheServer>,
     /// The proxy the account's connections go through: the app's, none, or
     /// its own (#250).
     #[serde(default)]
@@ -354,6 +358,7 @@ impl MailConnectionSettings {
             smtp_security,
             trusted_certificate_pem: String::new(),
             certificate_exceptions: Vec::new(),
+            dhe_servers: Vec::new(),
             proxy: crate::net::proxy::AccountProxy::App,
             incoming_login: LoginMethod::Automatic,
             smtp_login: LoginMethod::Automatic,
@@ -402,6 +407,25 @@ pub struct CertificateException {
 impl CertificateException {
     /// Whether this exception is for the server at `host` and `port`. Host
     /// names compare without regard to case, as DNS names do.
+    pub fn is_for(&self, host: &str, port: u16) -> bool {
+        self.port == port && self.host.eq_ignore_ascii_case(host)
+    }
+}
+
+/// One of an account's servers that the user allowed DHE key exchange,
+/// which the app otherwise doesn't offer, because the server offers no
+/// ECDHE (#721). DHE stays limited to the groups the app checked in advance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DheServer {
+    /// The server's host name as the account names it.
+    pub host: String,
+    pub port: u16,
+}
+
+impl DheServer {
+    /// Whether this is the server at `host` and `port`, host names compared
+    /// without regard to case.
     pub fn is_for(&self, host: &str, port: u16) -> bool {
         self.port == port && self.host.eq_ignore_ascii_case(host)
     }

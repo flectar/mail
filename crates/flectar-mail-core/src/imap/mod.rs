@@ -651,6 +651,7 @@ async fn connect_inner(
     let connector = net::tls::connector(
         &settings.trusted_certificate_pem,
         &settings.certificate_exceptions,
+        &settings.dhe_servers,
         host,
         port,
     )?;
