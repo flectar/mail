@@ -39,6 +39,7 @@ for code in "$app" "$app"/Frameworks/*.framework; do
     exit 1
   fi
 done
+python3 "$project_dir/scripts/check-ios-privacy-manifest.py" "$app"
 
 python3 "$project_dir/scripts/ios-release.py" ipa "$app" "$output_dir/flectar-mail-ios-arm64.ipa" \
   --short-version "$short_version" --build-version "$build_version"

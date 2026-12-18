@@ -35,6 +35,10 @@ targets:
     sources:
       - path: Assets.xcassets
         buildPhase: resources
+      # The reasons the app uses APIs the App Store asks about; the build
+      # checks them against the binary (scripts/check-ios-privacy-manifest.py).
+      - path: PrivacyInfo.xcprivacy
+        buildPhase: resources
     postCompileScripts:
       - name: Build Rust application
         script: |

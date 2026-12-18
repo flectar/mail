@@ -82,6 +82,9 @@ lipo -create -output "$framework/PDFium" "${pdfium_libraries[@]}"
 chmod 755 "$framework/PDFium"
 install_name_tool -id '@rpath/PDFium.framework/PDFium' "$framework/PDFium"
 python3 "$project_dir/scripts/write-pdfium-framework-plist.py" "$framework/Info.plist" "$is_simulator"
+# PDFium reads file metadata, an API the App Store asks a framework to give
+# its reasons for (scripts/check-ios-privacy-manifest.py).
+cp "$project_dir/platform/ios/PDFium.xcprivacy" "$framework/PrivacyInfo.xcprivacy"
 if [[ "${CODE_SIGNING_ALLOWED:-YES}" != "NO" ]]; then
   # Simulator frameworks also need an ad-hoc signature after install_name_tool.
   if [[ "$is_simulator" -eq 1 ]]; then
