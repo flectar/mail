@@ -30,6 +30,8 @@ struct Seen {
     connections: usize,
     /// The server closes this many of the first connections at once.
     turn_away: usize,
+    /// The server keeps its answer to EXAMINE back while this is true.
+    hold_examine: bool,
 }
 
 /// A local IMAP server with Gmail's Inbox. Lines sent on the returned
@@ -148,11 +150,16 @@ async fn serve(
             }
             "CAPABILITY" => format!("* CAPABILITY IMAP4rev1 IDLE ID\r\n{tag} OK Success\r\n"),
             "ID" => format!("* ID (\"name\" \"GImap\")\r\n{tag} OK Success\r\n"),
-            "EXAMINE" => format!(
-                "* FLAGS (\\Seen)\r\n* OK [PERMANENTFLAGS ()] Flags permitted.\r\n\
-                 * OK [UIDVALIDITY 3] UIDs valid.\r\n* 3 EXISTS\r\n* 0 RECENT\r\n\
-                 * OK [UIDNEXT 4] Predicted next UID.\r\n{tag} OK [READ-ONLY] INBOX selected. (Success)\r\n"
-            ),
+            "EXAMINE" => {
+                while seen.lock().unwrap().hold_examine {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                format!(
+                    "* FLAGS (\\Seen)\r\n* OK [PERMANENTFLAGS ()] Flags permitted.\r\n\
+                     * OK [UIDVALIDITY 3] UIDs valid.\r\n* 3 EXISTS\r\n* 0 RECENT\r\n\
+                     * OK [UIDNEXT 4] Predicted next UID.\r\n{tag} OK [READ-ONLY] INBOX selected. (Success)\r\n"
+                )
+            }
             "IDLE" => {
                 stream.write_all(b"+ idling\r\n").await?;
                 let mut pushes = pushes.lock().await;
@@ -533,11 +540,35 @@ async fn an_absence_that_ends_before_the_task_sees_it_catches_up() {
     let server = Server::start(false).await;
     let mut signal = Signal::start(&server, |_| {}).await;
     server.idling(1).await;
-    // Both changes come before the task runs again, as when the app returns
-    // while the task still signs out.
+    // Both changes come while the task waits in IDLE, before it runs again.
     signal.in_front.send_replace(false);
     signal.in_front.send_replace(true);
     server.idling(2).await;
+    assert_eq!(signal.wakes_in(Duration::from_millis(500)).await, 1);
+    assert_eq!(server.connections(), 1);
+    signal.task.abort();
+}
+
+#[tokio::test]
+async fn an_absence_while_the_connection_opens_catches_up() {
+    let server = Server::start(false).await;
+    server.seen.lock().unwrap().hold_examine = true;
+    let mut signal = Signal::start(&server, |_| {}).await;
+    let opening = tokio::time::timeout(Duration::from_secs(5), async {
+        while !server
+            .commands()
+            .iter()
+            .any(|line| line.starts_with("EXAMINE"))
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+    opening.await.unwrap();
+    // The app leaves and returns before the connection is ready.
+    signal.in_front.send_replace(false);
+    signal.in_front.send_replace(true);
+    server.seen.lock().unwrap().hold_examine = false;
+    server.idling(1).await;
     assert_eq!(signal.wakes_in(Duration::from_millis(500)).await, 1);
     assert_eq!(server.connections(), 1);
     signal.task.abort();
