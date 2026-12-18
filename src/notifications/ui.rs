@@ -363,8 +363,13 @@ fn respond(app: &AppWindow, mut response: Response) {
         return;
     }
     if WINDOW.with_borrow(|window| window.as_ref().is_some_and(|w| w.waiting.is_some())) {
+        // A launch that starts the mail database over (#948) opens no
+        // window of its own for the click: the numbers its notification has
+        // are from before. The main window comes up and says what goes on.
         #[cfg(desktop)]
-        let wait_for_reader = response.mail_to_open().is_some() && !app.get_startup_failed();
+        let wait_for_reader = response.mail_to_open().is_some()
+            && !app.get_startup_failed()
+            && app.get_startup_start_over().is_empty();
         #[cfg(mobile)]
         let wait_for_reader = false;
         if !wait_for_reader {
@@ -758,5 +763,44 @@ fn a_click_opens_only_the_message_its_notification_was_shown_for() {
     assert_eq!(inbox.state.borrow().pending_selection, None);
 
     crate::reader_window::close_all();
+    app.hide().unwrap();
+}
+
+/// A click that comes while the launch starts the mail database over (#948)
+/// brings the main window up, which says so, and still waits for the store.
+#[cfg(all(test, desktop))]
+#[test]
+fn a_click_during_a_start_over_brings_the_main_window_up() {
+    let inbox = crate::reader_window_tests::inbox();
+    let app = &inbox.app;
+    WINDOW.set(Some(Window {
+        app: app.as_weak(),
+        state: Rc::downgrade(&inbox.state),
+        calendar: Weak::new(),
+        host: None,
+        runtime: inbox.runtime.handle().clone(),
+        waiting: Some(Vec::new()),
+    }));
+    let click = Response {
+        route: Route {
+            account_id: 1,
+            thread_id: Some(1),
+            message_id: Some(1),
+            event: None,
+        },
+        act: Act::Open,
+        activation_token: Some("token".into()),
+    };
+    app.set_startup_start_over("running".into());
+    respond(app, click.clone());
+    assert!(app.window().is_visible());
+    let waiting = WINDOW.with_borrow_mut(|w| w.as_mut().unwrap().waiting.take().unwrap());
+    assert_eq!(
+        waiting,
+        [Response {
+            activation_token: None,
+            ..click
+        }]
+    );
     app.hide().unwrap();
 }
