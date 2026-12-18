@@ -2395,7 +2395,8 @@ mod tests {
 
     /// A mailbox's worker signs in as the account that opens it, so one that
     /// ran before that account's server or password changed stops with the
-    /// account's, and another starts with it.
+    /// account's, and another starts with it. Agents then wait for a complete
+    /// sync with the new server.
     #[tokio::test]
     async fn a_mailboxs_worker_starts_again_when_its_opener_is_edited() {
         use crate::sync::engine::AccountHandle;
@@ -2411,10 +2412,15 @@ mod tests {
             .await
             .insert(mailbox, AccountHandle::for_test(mailbox, tx));
         assert_eq!(config_of(&core, mailbox).await.jmap_url, before);
+        let synced_at = crate::models::now_ms();
+        assert!(core.sync_baseline.of(mailbox) <= synced_at);
+        // The edit is later than this sync.
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
 
         core.add_account_password(sign_in_at(&after, "me@example.test"))
             .await
             .unwrap();
+        assert!(core.sync_baseline.of(mailbox) > synced_at);
         let stopped = async { while commands.recv().await.is_some() {} };
         tokio::time::timeout(WAIT, stopped)
             .await
@@ -2432,7 +2438,8 @@ mod tests {
 
     /// Another device moved the account that opens a mailbox to another
     /// server. What either of them is sending may have gone out through the
-    /// old one, so neither goes on (#1443).
+    /// old one, so neither goes on (#1443). Agents wait for a complete sync of
+    /// both with the new one.
     #[tokio::test]
     async fn a_mailboxs_sends_end_when_its_opener_moves_to_another_server() {
         use crate::device_sync::FollowUp;
@@ -2454,7 +2461,13 @@ mod tests {
             Ok(sends)
         });
         let sends = under_way.await.unwrap();
+        let synced_at = crate::models::now_ms();
+        // The change is later than this sync.
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         core.follow_up(FollowUp::EndSends(owner)).await;
+        for id in [owner, mailbox] {
+            assert!(core.sync_baseline.of(id) > synced_at);
+        }
         for send in sends {
             let ended = core.db.read(move |conn| repo::actions::get(conn, send));
             let ended = ended.await.unwrap().unwrap();
