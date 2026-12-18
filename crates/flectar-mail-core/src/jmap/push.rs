@@ -22,12 +22,13 @@ use tokio::time::Instant;
 
 /// The ping asked of the server, in seconds. A server may keep pings within
 /// bounds of its own, but can't have a minimum above 30 seconds nor a
-/// maximum below 300, so it sends them as asked.
-const PING: u32 = 60;
-/// How long a connection may stay silent before its first ping says how
-/// often they come: two of the longest a server may space them missed, and
-/// some to spare. After that, two of its pings missed.
-const FIRST_SILENCE: Duration = Duration::from_secs(2 * 300 + 30);
+/// maximum below 300, so it sends them as asked. Under a minute, as reverse
+/// proxies such as nginx end a response that sent nothing for that long by
+/// default.
+const PING: u32 = 30;
+/// How long a connection may stay silent: two pings missed, and some to
+/// spare. Until its first ping, those asked for; after, those it said.
+const FIRST_SILENCE: Duration = Duration::from_secs(2 * PING as u64 + SPARE.as_secs());
 const SPARE: Duration = Duration::from_secs(30);
 /// How long a connection that the server ends after each change may stay
 /// silent. Behind a proxy that holds what the server sends until the end,

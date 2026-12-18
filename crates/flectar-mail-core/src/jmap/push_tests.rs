@@ -256,12 +256,12 @@ async fn one_connection_carries_the_pushes_of_a_sign_in() {
     let mut account = ctx.push_hubs.listen(&ctx, owner);
     let mut shared = ctx.push_hubs.listen(&ctx, owner);
 
-    // It's kept open and pinged every minute, for mail and the contacts
-    // the server offers.
+    // It's kept open and pinged every half minute, for mail and the
+    // contacts the server offers.
     let head = soon(server.opened.recv()).await.unwrap();
     assert!(
         head.starts_with(
-            "get /events?types=email,mailbox,emailsubmission,addressbook,contactcard&closeafter=no&ping=60 "
+            "get /events?types=email,mailbox,emailsubmission,addressbook,contactcard&closeafter=no&ping=30 "
         ),
         "{head}"
     );
@@ -278,7 +278,7 @@ async fn one_connection_carries_the_pushes_of_a_sign_in() {
     server
         .next
         .send(Next::Send(
-            ": keep open\n\nevent: ping\ndata: {\"interval\": 60}\n\n".into(),
+            ": keep open\n\nevent: ping\ndata: {\"interval\": 30}\n\n".into(),
         ))
         .unwrap();
     server
@@ -406,7 +406,7 @@ async fn a_silent_connection_ends_after_each_change() {
     server
         .next
         .send(Next::Send(
-            "event: ping\ndata: {\"interval\": 60}\n\n".to_owned()
+            "event: ping\ndata: {\"interval\": 30}\n\n".to_owned()
                 + &state(json!({"a1": {"Email": "s2"}}), None),
         ))
         .unwrap();
