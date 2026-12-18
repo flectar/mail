@@ -26,12 +26,27 @@ targets:
         CFBundleDisplayName: Flectar Mail
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        # The TLS connections and Flectar Mail Sync's encryption use standard
+        # algorithms the app brings itself, which need no export documents
+        # outside France. France takes an encryption declaration first
+        # (platform/ios/README.md).
+        ITSAppUsesNonExemptEncryption: false
         # Scanning another device's QR code (platform/ios/QrScanner.m).
         NSCameraUsageDescription: Flectar Mail uses the camera only to scan the QR code another of your devices shows, when you add a device to Flectar Mail Sync.
         NSLocalNetworkUsageDescription: Flectar Mail connects to mail servers on your local network.
         UIBackgroundModes: [fetch]
         UILaunchScreen: {}
-        UIRequiresFullScreen: false
+        # The orientations the app already turned to, named because the App
+        # Store wants them: all four on iPad, whose windows take any size.
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
     sources:
       - path: Assets.xcassets
         buildPhase: resources
