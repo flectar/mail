@@ -1351,7 +1351,7 @@ impl Core {
         let credentials = Arc::new(credentials::SystemCredentialStore::for_profile(&paths));
         #[cfg(not(desktop))]
         let credentials: CredentialStoreHandle = Arc::new(
-            credentials::DevelopmentFileCredentialStore::new(paths.keyring_file()),
+            credentials::DevelopmentFileCredentialStore::for_profile(&paths),
         );
         Self::start_with_platform(
             paths,
@@ -1372,7 +1372,7 @@ impl Core {
         let credentials = Arc::new(credentials::SystemCredentialStore::for_profile(&paths));
         #[cfg(not(desktop))]
         let credentials: CredentialStoreHandle = Arc::new(
-            credentials::DevelopmentFileCredentialStore::new(paths.keyring_file()),
+            credentials::DevelopmentFileCredentialStore::for_profile(&paths),
         );
         Self::start_mail_ui_with_credentials(paths, credentials).await
     }

@@ -1846,14 +1846,15 @@ fn desktop_credential_store(
 ) -> flectar_mail_core::accounts::credentials::CredentialStoreHandle {
     #[cfg(all(linux_desktop, debug_assertions))]
     if isolated_container_without_secret_service() {
-        let path = paths.data_dir.join("credentials-v1.json");
+        let store =
+            flectar_mail_core::accounts::credentials::DevelopmentFileCredentialStore::for_profile(
+                paths,
+            );
         tracing::warn!(
-            path = %path.display(),
+            path = %store.path().display(),
             "credential: no D-Bus session in development container; using debug-only plaintext storage"
         );
-        return Arc::new(
-            flectar_mail_core::accounts::credentials::DevelopmentFileCredentialStore::new(path),
-        );
+        return Arc::new(store);
     }
     #[cfg(all(linux_desktop, feature = "flatpak"))]
     return flatpak_secrets::credential_store(paths);

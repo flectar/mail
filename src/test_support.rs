@@ -6,7 +6,7 @@ use flectar_mail_core::{
 use std::sync::Arc;
 
 pub(crate) async fn start_core(paths: Paths) -> Core {
-    let credentials = Arc::new(DevelopmentFileCredentialStore::new(paths.keyring_file()));
+    let credentials = Arc::new(DevelopmentFileCredentialStore::for_profile(&paths));
     Core::start_mail_ui_with_credentials(paths, credentials)
         .await
         .expect("starting the test core")

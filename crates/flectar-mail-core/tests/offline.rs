@@ -150,7 +150,7 @@ async fn offline_actions_queue_locally_and_survive_restart() {
 
     let db = Db::open(&paths.db_file()).unwrap();
     let (account_id, thread_id) = seed(&db, port).await;
-    let store = Arc::new(DevelopmentFileCredentialStore::new(paths.keyring_file()));
+    let store = Arc::new(DevelopmentFileCredentialStore::for_profile(&paths));
     credentials::store_async(store, account_id, Slot::Password, "pass".into())
         .await
         .unwrap();

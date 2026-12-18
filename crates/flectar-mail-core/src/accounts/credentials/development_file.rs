@@ -17,6 +17,18 @@ impl DevelopmentFileCredentialStore {
     pub fn new(path: impl Into<std::path::PathBuf>) -> Self {
         Self { path: path.into() }
     }
+
+    /// The file of the profile at `paths`, beside its databases. Not
+    /// [`Paths::keyring_file`](crate::config::Paths::keyring_file), which
+    /// names the profile's keychain service on desktops.
+    pub fn for_profile(paths: &crate::config::Paths) -> Self {
+        Self::new(paths.data_dir.join("credentials-v1.json"))
+    }
+
+    /// Where the secrets are kept.
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
+    }
 }
 
 static INSECURE_FILE_LOCK: once_cell::sync::Lazy<std::sync::Mutex<()>> =
