@@ -90,6 +90,22 @@ pub(crate) fn page_size(c: &ConnectedClient) -> usize {
         .clamp(1, PAGE)
 }
 
+/// The most bytes of objects one /set call carries.
+const SET_BYTES: usize = 4 * 1024 * 1024;
+
+/// How many changes one /set call takes, and about how many bytes of
+/// objects: half of the largest request, up to a few MiB.
+pub(crate) fn set_limits(c: &ConnectedClient) -> (usize, usize) {
+    let session = c.client.session();
+    let core = session.core_capabilities();
+    (
+        core.map_or(PAGE, |core| core.max_objects_in_set())
+            .clamp(1, PAGE),
+        core.map_or(SET_BYTES, |core| core.max_size_request() / 2)
+            .clamp(64 * 1024, SET_BYTES),
+    )
+}
+
 pub(crate) fn done(answer: Answer, method: &str) -> Result<Value> {
     match answer {
         Answer::Done(response) => Ok(response),

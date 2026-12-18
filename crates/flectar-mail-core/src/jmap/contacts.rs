@@ -7,7 +7,8 @@
 
 use super::client::{self, Answer, CORE_CAPABILITY, ConnectedClient};
 use super::methods::{
-    self, Changes, Kind, PAGE, done, failure, list, objects, page_size, read_changes, strings, text,
+    self, Changes, Kind, done, failure, list, objects, page_size, read_changes, set_limits,
+    strings, text,
 };
 use crate::carddav::vcard::Card;
 use crate::db::repo::{
@@ -37,8 +38,6 @@ const PHOTO_DOWNLOADS: usize = 4;
 /// About how many bytes of cards a sync holds before storing them, as
 /// photos make them large.
 const STORE_BYTES: usize = 4 * 1024 * 1024;
-/// The most bytes of cards one ContactCard/set call carries.
-const SET_BYTES: usize = 4 * 1024 * 1024;
 
 const BOOKS: Kind = Kind {
     changes: "AddressBook/changes",
@@ -385,19 +384,6 @@ enum Outcome {
     /// The server no longer has the card the change goes to.
     Gone(String),
     Refused(i64, String),
-}
-
-/// How many changes one ContactCard/set call takes, and about how many
-/// bytes of cards: half of the largest request, up to a few MiB.
-fn set_limits(c: &ConnectedClient) -> (usize, usize) {
-    let session = c.client.session();
-    let core = session.core_capabilities();
-    (
-        core.map_or(PAGE, |core| core.max_objects_in_set())
-            .clamp(1, PAGE),
-        core.map_or(SET_BYTES, |core| core.max_size_request() / 2)
-            .clamp(64 * 1024, SET_BYTES),
-    )
 }
 
 /// One account's contacts on its server.
