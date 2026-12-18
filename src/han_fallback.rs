@@ -411,27 +411,6 @@ fn intern(name: &str) -> &'static str {
     leaked
 }
 
-/// The first Han family the composer's shapes should name for Han text.
-///
-/// The composer's cosmic-text fallback list starts with the UI's Han families
-/// (see [`ComposeFallback`]); naming the first of them on a run of Han text
-/// keeps cosmic-text from picking a font of its own, which for the
-/// fixed-width family is a monospaced face such as macOS's bitmap-only
-/// GB18030 Bitmap whose glyphs paint nothing.
-pub(crate) fn composer_han_family(locale: &str) -> Option<&'static str> {
-    use cosmic_text::Fallback;
-    let names = UI_NAMES
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .clone();
-    names.into_iter().next().or_else(|| {
-        cosmic_text::PlatformFallback
-            .script_fallback(unicode_script::Script::Han, locale)
-            .first()
-            .copied()
-    })
-}
-
 /// cosmic-text's fallback lists for the composer, with the UI's Han
 /// families first, so typed CJK text uses the fonts the UI and mail bodies
 /// draw it with. cosmic-text picks one family by the system language.
