@@ -31,6 +31,7 @@ use std::{
 
 use flectar_mail_core::{
     Core,
+    db::repo::notifications::PREVIEW_WAIT_MS,
     events::CoreEvent,
     models::{ActionKind, ActionTarget, MailGrouping, PerformActionArgs, now_ms},
 };
@@ -979,6 +980,12 @@ fn dispatch_through(
                 pruned_at = Some(tokio::time::Instant::now());
             }
             let wait = dispatch(&core, host.as_deref(), &window).await;
+            // A preview wait postpones a notification by at most two seconds.
+            // Keep a flush unfinished until the next pass has shown it, so a
+            // background check doesn't report done before its notification is up.
+            let preview_pending = wait.is_some_and(|wait| {
+                wait <= Duration::from_millis(PREVIEW_WAIT_MS.unsigned_abs())
+            });
             let mut counting = false;
             if let Some(host) = host.as_deref()
                 && host.controls().badge
@@ -1005,13 +1012,20 @@ fn dispatch_through(
                 host.checks_wanted(wanted);
                 told_wanted = Some(wanted);
             }
-            flushed = flushing;
-            FLUSHES_SERVED.send_replace(flushed);
+            if !preview_pending {
+                flushed = flushing;
+                FLUSHES_SERVED.send_replace(flushed);
+            }
             tokio::select! {
                 event = next_event(&mut events) => match event {
                     Event::NewMail => {}
                     Event::MailChanged => {
-                        tokio::time::sleep(WITHDRAW_SETTLE).await;
+                        // A body landing while a preview wait is pending makes
+                        // the notification due now; don't hold it for the
+                        // withdraw settle.
+                        if !preview_pending {
+                            tokio::time::sleep(WITHDRAW_SETTLE).await;
+                        }
                         drain_changes(&mut events);
                         withdraw(&core, host.as_deref(), Withdraw::Stale).await;
                     }
