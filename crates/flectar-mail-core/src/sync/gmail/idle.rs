@@ -14,8 +14,10 @@
 //! of the account. When it can't be made (IMAP is off for the account, or a
 //! network blocks the port), the account checks at its interval as before,
 //! and the failure is only logged. While the account needs a new sign-in,
-//! the connection stays closed. The check at the interval stays in every
-//! case: it finds mail that filters move past the Inbox.
+//! the connection stays closed. So it does while the app isn't in front: a
+//! phone wakes the app in the background for one check, not to wait for
+//! mail. The check at the interval stays in every case: it finds mail that
+//! filters move past the Inbox.
 
 use crate::accounts::providers;
 use crate::error::{CoreError, Result};
@@ -87,7 +89,8 @@ const TIMING: Timing = Timing {
 enum End {
     /// The account's sync stopped.
     Stopped,
-    /// The push setting went off, or the account needs a new sign-in.
+    /// The push setting went off, the account needs a new sign-in, or the
+    /// app left the front.
     Off,
     /// The connection could not be made.
     Failed(CoreError),
@@ -100,7 +103,8 @@ enum End {
 enum Interrupt {
     /// A push waits to be told, or IDLE is due to start again.
     Due,
-    /// The account's settings changed, or whether it is signed in.
+    /// The account's settings changed, whether it is signed in, or whether
+    /// the app is in front.
     Changed,
     /// The account's sync stopped.
     Stop,
@@ -113,6 +117,8 @@ struct Actor {
     /// True once a pass reached Gmail, so the token works; false while the
     /// account needs a new sign-in. The sync drops the sender when it ends.
     signed_in: watch::Receiver<bool>,
+    /// Whether the app is in front of the user ([`crate::foreground`]).
+    in_front: watch::Receiver<bool>,
 }
 
 impl Actor {
@@ -123,20 +129,28 @@ impl Actor {
     }
 }
 
-/// Whether the signal may wait in IDLE now: the push setting is on, and the
+/// Whether the account wants the signal: the push setting is on, and the
 /// account is signed in. Marks both as seen.
-fn on(settings: &mut watch::Receiver<AccountSettings>, actor: &mut Actor) -> bool {
+fn wanted(settings: &mut watch::Receiver<AccountSettings>, actor: &mut Actor) -> bool {
     let push = pacing::push(&settings.borrow_and_update());
     let signed_in = *actor.signed_in.borrow_and_update();
     push && signed_in
 }
 
-/// Once the settings or whether the account is signed in changed. False when
-/// the sync stopped.
+/// Whether the signal may wait in IDLE now: the account wants it, and the
+/// app is in front. Marks all it reads as seen.
+fn on(settings: &mut watch::Receiver<AccountSettings>, actor: &mut Actor) -> bool {
+    let in_front = *actor.in_front.borrow_and_update();
+    wanted(settings, actor) && in_front
+}
+
+/// Once the settings, whether the account is signed in, or whether the app
+/// is in front changed. False when the sync stopped.
 async fn changed(settings: &mut watch::Receiver<AccountSettings>, actor: &mut Actor) -> bool {
     tokio::select! {
         changed = settings.changed() => changed.is_ok(),
         changed = actor.signed_in.changed() => changed.is_ok(),
+        changed = actor.in_front.changed() => changed.is_ok(),
     }
 }
 
@@ -144,7 +158,7 @@ async fn changed(settings: &mut watch::Receiver<AccountSettings>, actor: &mut Ac
 /// to the Inbox. Connects only while `signed_in` is true: once a pass of the
 /// sync reached Gmail, so it signs in only with a token that works and after
 /// the accounts that start together took their turns, and never while the
-/// account needs a new sign-in. Ends when the sync ends, which drops the
+/// account needs a new sign-in or the app isn't in front. Ends when the sync ends, which drops the
 /// sender of `signed_in`.
 pub(super) async fn run(
     ctx: SyncCtx,
@@ -153,7 +167,11 @@ pub(super) async fn run(
     signed_in: watch::Receiver<bool>,
     wake: mpsc::Sender<()>,
 ) {
-    let actor = Actor { wake, signed_in };
+    let actor = Actor {
+        wake,
+        signed_in,
+        in_front: crate::foreground::watch(),
+    };
     run_with(ctx, config, settings, actor, GMAIL, TIMING).await
 }
 
@@ -171,6 +189,9 @@ async fn run_with(
     // Mail can come in while no connection waits for it.
     let mut catch_up = false;
     loop {
+        if !*actor.in_front.borrow() {
+            catch_up = true;
+        }
         if !wait_until_on(&mut settings, &mut actor).await {
             return;
         }
@@ -235,8 +256,8 @@ fn retry_wait(first: Duration, most: Duration, failures: &mut u32) -> Duration {
     wait
 }
 
-/// Wait until the push setting is on and the account is signed in. False
-/// when the sync stopped.
+/// Wait until the push setting is on, the account is signed in and the app
+/// is in front. False when the sync stopped.
 async fn wait_until_on(settings: &mut watch::Receiver<AccountSettings>, actor: &mut Actor) -> bool {
     while !on(settings, actor) {
         if !changed(settings, actor).await {
@@ -247,7 +268,9 @@ async fn wait_until_on(settings: &mut watch::Receiver<AccountSettings>, actor: &
 }
 
 /// Wait `wait`, or less when the push setting goes off or the account needs
-/// a new sign-in. False when the sync stopped.
+/// a new sign-in. The app leaving the front doesn't cut the wait short:
+/// each return to it would try a refused sign-in again. False when the sync
+/// stopped.
 async fn pause(
     wait: Duration,
     settings: &mut watch::Receiver<AccountSettings>,
@@ -261,7 +284,7 @@ async fn pause(
                 if !more {
                     return false;
                 }
-                if !on(settings, actor) {
+                if !wanted(settings, actor) {
                     return true;
                 }
             }

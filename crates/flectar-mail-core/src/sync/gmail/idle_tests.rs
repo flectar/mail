@@ -183,6 +183,7 @@ struct Signal {
     ctx: SyncCtx,
     settings: watch::Sender<AccountSettings>,
     signed_in: watch::Sender<bool>,
+    in_front: watch::Sender<bool>,
     wakes: mpsc::Receiver<()>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -194,10 +195,26 @@ impl Signal {
         Self::start_with(server, change, true, FAST).await
     }
 
+    /// As [`Self::start`], while the app isn't in front: a check in the
+    /// background started the account.
+    async fn start_behind(server: &Server) -> Self {
+        Self::start_at(server, |_| {}, true, false, FAST).await
+    }
+
     async fn start_with(
         server: &Server,
         change: impl FnOnce(&mut AccountSettings),
         signed_in: bool,
+        timing: Timing,
+    ) -> Self {
+        Self::start_at(server, change, signed_in, true, timing).await
+    }
+
+    async fn start_at(
+        server: &Server,
+        change: impl FnOnce(&mut AccountSettings),
+        signed_in: bool,
+        in_front: bool,
         timing: Timing,
     ) -> Self {
         let (dir, ctx, mut config) = gmail_account().await;
@@ -225,10 +242,12 @@ impl Signal {
         };
         let (settings, settings_rx) = watch::channel(config.settings.clone());
         let (signed_in, signed_in_rx) = watch::channel(signed_in);
+        let (in_front, in_front_rx) = watch::channel(in_front);
         let (wake, wakes) = mpsc::channel(8);
         let actor = Actor {
             wake,
             signed_in: signed_in_rx,
+            in_front: in_front_rx,
         };
         let task = tokio::spawn(run_with(
             ctx.clone(),
@@ -243,6 +262,7 @@ impl Signal {
             ctx,
             settings,
             signed_in,
+            in_front,
             wakes,
             task,
         }
@@ -404,6 +424,60 @@ async fn the_connection_stays_closed_while_the_account_needs_a_new_sign_in() {
     assert_eq!(signal.wakes_in(Duration::from_secs(2)).await, 1);
     assert_read_only(&server.commands());
     signal.task.abort();
+}
+
+#[tokio::test]
+async fn the_connection_waits_until_the_app_is_in_front() {
+    let server = Server::start(false).await;
+    // A check in the background reached Gmail, with no window.
+    let mut signal = Signal::start_behind(&server).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(server.connections(), 0);
+
+    // The same worker connects once the app comes to the front, and checks
+    // for the mail that came in before.
+    signal.in_front.send_replace(true);
+    server.idling(1).await;
+    assert_eq!(signal.wakes_in(Duration::from_millis(500)).await, 1);
+
+    // The connection closes when the app leaves the front, and comes back
+    // with it.
+    signal.in_front.send_replace(false);
+    logged_out(&server, 1).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(server.connections(), 1);
+    assert_eq!(signal.wakes_in(Duration::ZERO).await, 0);
+    signal.in_front.send_replace(true);
+    server.idling(2).await;
+    assert_eq!(server.connections(), 2);
+    assert_eq!(signal.wakes_in(Duration::from_millis(500)).await, 1);
+    assert_read_only(&server.commands());
+    signal.task.abort();
+}
+
+#[tokio::test]
+async fn a_return_to_the_front_does_not_try_a_refused_sign_in_again() {
+    let server = Server::start(true).await;
+    let signal = Signal::start(&server, |_| {}).await;
+    let refused = tokio::time::timeout(Duration::from_secs(5), async {
+        while server.connections() == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+    refused.await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    for in_front in [false, true] {
+        signal.in_front.send_replace(in_front);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    assert_eq!(server.connections(), 1);
+    signal.task.abort();
+}
+
+#[cfg(desktop)]
+#[test]
+fn a_desktop_build_counts_as_in_front() {
+    assert!(*crate::foreground::watch().borrow());
 }
 
 #[tokio::test]

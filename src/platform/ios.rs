@@ -48,6 +48,9 @@ extern "C" fn flectar_suspend_pdf_preview() {
 /// app moved to the background.
 #[unsafe(no_mangle)]
 extern "C" fn flectar_memory_pressure(critical: bool) {
+    if !critical {
+        crate::notifications::app_left_the_front();
+    }
     crate::memory::memory_pressure(if critical {
         crate::memory::MemoryPressure::Critical
     } else {

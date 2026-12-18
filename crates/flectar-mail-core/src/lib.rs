@@ -25,6 +25,7 @@ pub mod events;
 pub mod exchange;
 mod file_io;
 pub mod files;
+pub mod foreground;
 pub mod googlecal;
 pub mod graph;
 pub mod graphcal;
