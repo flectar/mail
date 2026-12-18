@@ -501,6 +501,8 @@ own, and its mail, folders and sent mail stay apart from the account's own.
 Flectar Mail opens a shared mailbox the server lets the account change and
 send from, not one shared for reading only. It takes the address the server
 lets you send from there, which is usually the one the server names it by.
+Only its mail opens here, not the calendars or address books of its account
+on the server.
 
 A shared mailbox you remove isn't added again by itself. To bring it back,
 choose **Add…** next to **Shared mailboxes** on the JMAP account's card, or
