@@ -6966,6 +6966,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             UiMessage::detail("Remote sender icons unavailable: {}", error)
         } else if enabled {
             UiMessage::plain("Remote body images and sender favicons enabled.")
+        } else if !state_for_remote_images.borrow().remote_image_senders.is_empty() {
+            UiMessage::plain("Remote images blocked except for allowed senders.")
         } else {
             UiMessage::plain("Remote images blocked.")
         });

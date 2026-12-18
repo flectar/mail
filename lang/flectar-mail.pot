@@ -439,6 +439,7 @@ msgstr ""
 #: ui/dialogs/settings-dialog.slint
 #: ui/dialogs/shortcut-editor.slint
 #: ui/link-services.slint
+#: ui/remote-images.slint
 #: ui/translation.slint
 #: ui/views/contacts-view.slint
 msgid "Remove"
@@ -446,7 +447,7 @@ msgstr ""
 
 #: ui/ai.slint
 #: ui/components/composer-controls.slint
-#: ui/dialogs/settings-dialog.slint
+#: ui/remote-images.slint
 #: ui/translation.slint
 msgid "Remove {}"
 msgstr ""
@@ -2874,6 +2875,10 @@ msgid "Remote body images and sender favicons enabled."
 msgstr ""
 
 #: ui/app.slint
+msgid "Remote images blocked except for allowed senders."
+msgstr ""
+
+#: ui/app.slint
 msgid "Remote images blocked."
 msgstr ""
 
@@ -4572,6 +4577,7 @@ msgstr ""
 #: ui/dialogs/unsubscribe-dialog.slint
 #: ui/link-services.slint
 #: ui/network.slint
+#: ui/remote-images.slint
 #: ui/shared-mailboxes.slint
 #: ui/views/contacts-view.slint
 #: ui/views/files-view.slint
@@ -10827,6 +10833,10 @@ msgid "Remote images"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "allowed senders domains exceptions tracking pixels"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Links"
 msgstr ""
 
@@ -10954,10 +10964,10 @@ msgstr ""
 msgid ""
 "general theme appearance palette app icon dock taskbar launcher language "
 "time clock 12-hour 24-hour workspace layout window frameless title bar "
-"renderer privacy remote images sync group messages date inbox tray "
-"background startup sign in login download location folder attachments save "
-"tabs conversations threads reduce motion animation accessibility text size "
-"font"
+"renderer privacy remote images allowed senders domains exceptions sync group "
+"messages date inbox tray background startup sign in login download location "
+"folder attachments save tabs conversations threads reduce motion animation "
+"accessibility text size font"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -11266,7 +11276,7 @@ msgid "Only when I answer"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Load sender favicons and images embedded in message bodies."
+msgid "Load images from all senders"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -11274,22 +11284,9 @@ msgid "Unavailable in this minimal build."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Off by default to block tracking pixels and minimize memory use."
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Allowed senders"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
 msgid ""
-"Mail from these senders loads images automatically when the message passes "
-"sender authentication. Allow a sender from the blocked-images banner on one "
-"of their messages."
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-msgid "No senders are allowed."
+"Includes sender icons and tracking pixels. When off, only your exceptions "
+"load images automatically."
 msgstr ""
 
 #. "utm_source" is part of web addresses; it stays as it is.
@@ -13834,6 +13831,64 @@ msgstr ""
 
 #: ui/remote-images.slint
 msgid "Everyone at this domain"
+msgstr ""
+
+#: ui/remote-images.slint
+msgid "Allowed senders and domains"
+msgstr ""
+
+#: ui/remote-images.slint
+msgid "Exact domain"
+msgstr ""
+
+#: ui/remote-images.slint
+msgid "Also allowed by domain"
+msgstr ""
+
+#: ui/remote-images.slint
+msgid "Address"
+msgstr ""
+
+#: ui/remote-images.slint
+msgid "Allowed senders ({})"
+msgstr ""
+
+#: ui/remote-images.slint
+msgid ""
+"These exceptions take effect when you turn off loading images from all "
+"senders."
+msgstr ""
+
+#: ui/remote-images.slint
+msgid ""
+"Exceptions apply across all accounts to authenticated mail outside Spam. "
+"Blocked senders stay blocked."
+msgstr ""
+
+#: ui/remote-images.slint
+msgid ""
+"No exceptions yet. Choose “Always load…” on a message to add its "
+"sender or domain."
+msgstr ""
+
+#: ui/remote-images.slint
+msgid "Search senders"
+msgstr ""
+
+#: ui/remote-images.slint
+msgid "No matching senders or domains."
+msgstr ""
+
+#: ui/remote-images.slint
+msgid "Remove all exceptions from every synced device?"
+msgstr ""
+
+#: ui/remote-images.slint
+msgid "Remove all"
+msgstr ""
+
+#: ui/remote-images.slint
+msgid "Remove all…"
 msgstr ""
 
 #: ui/shared-mailboxes.slint

@@ -1,6 +1,16 @@
 import { ConfirmationDialog } from "components/confirmation-dialog.slint";
-import { AppTheme } from "design-system.slint";
+import { AppTheme, LayoutMetrics } from "design-system.slint";
+import { ListView } from "std-widgets.slint";
+import { Button } from "components/button.slint";
+import { LineEdit } from "components/controls.slint";
+import { TypeScale } from "typography.slint";
 import { Icons } from "look.slint";
+
+export struct RemoteImageEntry {
+    key: string,
+    domain: bool,
+    covered: bool,
+}
 
 export global RemoteImages {
     // Each reader only receives the choices for its current message.
@@ -11,7 +21,12 @@ export global RemoteImages {
     callback allow(string);
 
     // Settings in the main window.
-    in property <[string]> senders;
+    in-out property <bool> expanded;
+    in-out property <string> query;
+    in property <int> count;
+    in property <[RemoteImageEntry]> senders;
+    callback search();
+    callback clear();
     callback remove(string);
 }
 
@@ -33,4 +48,153 @@ export component RemoteImageDialog inherits ConfirmationDialog {
     title-color: AppTheme.title;
     body-color: AppTheme.body;
     muted-color: AppTheme.muted;
+}
+
+// A bounded, virtualized list keeps large sets out of the Settings layout.
+component RemoteImageList inherits ListView {
+    in property <[RemoteImageEntry]> entries;
+    in property <bool> compact;
+    in property <bool> reviewing;
+    private property <length> row-height: root.compact ? 60px : 52px;
+    height: min(4, root.entries.length) * root.row-height;
+    content-width: self.visible-width;
+    horizontal-scrollbar-policy: always-off;
+    mouse-drag-pan-enabled: root.compact;
+    accessible-label: @tr("Allowed senders and domains");
+    accessible-item-count: root.entries.length;
+
+    for rule in root.entries : Rectangle {
+        width: root.visible-width;
+        height: max(root.row-height, row.preferred-height + 8px);
+        row := HorizontalLayout {
+            y: (parent.height - self.height) / 2;
+            width: parent.width;
+            height: self.preferred-height;
+            spacing: 8px;
+            padding-right: 6px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                alignment: center;
+                spacing: 2px;
+                Text {
+                    text: rule.key;
+                    wrap: char-wrap;
+                    color: AppTheme.body;
+                    font-size: TypeScale.secondary;
+                }
+                Text {
+                    text: rule.domain ? @tr("Exact domain") : rule.covered ? @tr("Also allowed by domain") : @tr("Address");
+                    wrap: word-wrap;
+                    color: AppTheme.secondary;
+                    font-size: TypeScale.caption;
+                }
+            }
+            if !root.reviewing : Button {
+                width: self.content-width;
+                height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+                text: @tr("Remove");
+                accessible-label: @tr("Remove {}", rule.key);
+                enabled: !RemoteImages.saving;
+                clicked => { RemoteImages.remove(rule.key); }
+            }
+        }
+        Rectangle { y: parent.height - 1px; height: 1px; background: AppTheme.border-subtle; }
+    }
+}
+
+export component RemoteImageSettings inherits VerticalLayout {
+    in property <bool> compact;
+    in property <bool> allow-all;
+    private property <bool> clearing;
+    private property <length> control-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+    spacing: 10px;
+    padding-top: 6px;
+
+    HorizontalLayout {
+        alignment: start;
+        Button {
+            text: @tr("Allowed senders ({})", RemoteImages.count);
+            width: min(parent.width, self.content-width);
+            height: root.control-height;
+            checkable: true;
+            selected: RemoteImages.expanded;
+            has-icon: true;
+            icon: RemoteImages.expanded ? Icons.chevron-up : Icons.chevron-down;
+            clicked => {
+                root.clearing = false;
+                RemoteImages.expanded = !RemoteImages.expanded;
+                RemoteImages.query = "";
+                RemoteImages.search();
+            }
+        }
+    }
+
+    if RemoteImages.expanded : VerticalLayout {
+        spacing: 8px;
+        Text {
+            text: root.allow-all ? @tr("These exceptions take effect when you turn off loading images from all senders.")
+                : @tr("Exceptions apply across all accounts to authenticated mail outside Spam. Blocked senders stay blocked.");
+            wrap: word-wrap;
+            color: AppTheme.secondary;
+            font-size: TypeScale.secondary;
+        }
+        if RemoteImages.count == 0 : Text {
+            text: @tr("No exceptions yet. Choose “Always load…” on a message to add its sender or domain.");
+            color: AppTheme.secondary;
+            font-size: TypeScale.secondary;
+            wrap: word-wrap;
+        }
+        if RemoteImages.count > 0 : LineEdit {
+            height: root.control-height;
+            text <=> RemoteImages.query;
+            placeholder-text: @tr("Search senders");
+            input-label: self.placeholder-text;
+            show-leading-icon: true;
+            leading-icon: Icons.search;
+            clearable: true;
+            edited => { root.clearing = false; RemoteImages.search(); }
+        }
+        if RemoteImages.senders.length > 0 : RemoteImageList {
+            compact: root.compact;
+            entries: RemoteImages.senders;
+        }
+        if RemoteImages.count > 0 && RemoteImages.senders.length == 0 : Text {
+            text: @tr("No matching senders or domains.");
+            color: AppTheme.secondary;
+            font-size: TypeScale.secondary;
+            wrap: word-wrap;
+        }
+        if root.clearing && RemoteImages.count > 0 : Text {
+            text: @tr("Remove all exceptions from every synced device?");
+            color: AppTheme.body;
+            font-size: TypeScale.secondary;
+            wrap: word-wrap;
+        }
+        if RemoteImages.count > 0 && RemoteImages.query == "" : HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            if root.clearing : Button {
+                height: root.control-height;
+                text: @tr("Cancel");
+                width: self.content-width;
+                clicked => { root.clearing = false; }
+            }
+            Button {
+                height: root.control-height;
+                text: root.clearing ? @tr("Remove all") : @tr("Remove all…");
+                width: self.content-width;
+                destructive: root.clearing;
+                enabled: !RemoteImages.saving;
+                clicked => {
+                    if root.clearing {
+                        RemoteImages.clear();
+                        root.clearing = false;
+                    } else {
+                        root.clearing = true;
+                    }
+                }
+            }
+        }
+    }
 }

@@ -38,7 +38,7 @@ export { Notice } from "notice.slint";
 export { Unsubscribe } from "unsubscribe.slint";
 export { AccountDiscovery, DavLookup } from "account-discovery.slint";
 export { BlockSender } from "block-sender.slint";
-export { RemoteImages } from "remote-images.slint";
+export { RemoteImages, RemoteImageEntry } from "remote-images.slint";
 export { ContactImport } from "contact-import.slint";
 export { MailRules, RuleActionRow, RuleConditionRow, RuleRow } from "rules.slint";
 import { MailRules } from "rules.slint";
@@ -869,6 +869,7 @@ export global I18n {
         if (key == "Remote sender icons unavailable: {}") { return @tr("Remote sender icons unavailable: {}", argument); }
         if (key == "Remote images unavailable: {}") { return @tr("Remote images unavailable: {}", argument); }
         if (key == "Remote body images and sender favicons enabled.") { return @tr("Remote body images and sender favicons enabled."); }
+        if (key == "Remote images blocked except for allowed senders.") { return @tr("Remote images blocked except for allowed senders."); }
         if (key == "Remote images blocked.") { return @tr("Remote images blocked."); }
         if (key == "Could not refresh message images: {}") { return @tr("Could not refresh message images: {}", argument); }
         if (key == "Remote-image loading is disabled.") { return @tr("Remote-image loading is disabled."); }

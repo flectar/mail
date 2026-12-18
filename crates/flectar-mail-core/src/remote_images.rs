@@ -128,8 +128,12 @@ impl RemoteImageRules {
         self.0.keys()
     }
 
+    pub fn contains(&self, key: &str) -> bool {
+        self.0.contains_key(key)
+    }
+
     pub fn allows(&self, sender: &RemoteImageRule) -> bool {
-        sender.is_address() && (self.0.contains_key(sender) || self.0.contains_key(sender.domain()))
+        sender.is_address() && (self.contains(sender.as_str()) || self.contains(sender.domain()))
     }
 
     /// Add all the reviewed entries or none if the list would overflow.

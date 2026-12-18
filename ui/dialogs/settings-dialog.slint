@@ -60,7 +60,7 @@ import { TabSwitcherButton } from "../components/tab-overview.slint";
 import { LocalMailUi } from "../local-mail.slint";
 import { Numbers } from "../numbers.slint";
 import { BlockSender } from "../block-sender.slint";
-import { RemoteImages } from "../remote-images.slint";
+import { RemoteImageSettings } from "../remote-images.slint";
 import { MailRules } from "../rules.slint";
 import { RuleEditor } from "../components/rule-editor.slint";
 import { Badge } from "../components/badge.slint";
@@ -1189,7 +1189,7 @@ export component SettingsDialog inherits Rectangle {
                 + " " + @tr("Show messages as") + " " + @tr("Plain text in a fixed-width font") + " " + @tr("Read receipts")
                 + " " + @tr("mark read opened delay receipts")
             : card == 6 ? @tr("Calendar") + " " + @tr("Add invitations to my calendar")
-            : card == 7 ? @tr("Remote images")
+            : card == 7 ? @tr("Remote images") + " " + @tr("allowed senders domains exceptions tracking pixels")
             : card == 8 ? @tr("Links") + " " + @tr("Remove tracking from links") + " " + @tr("links tracking utm clicks")
             : card == 9 ? @tr("Send new messages from") + " " + @tr("Font") + " " + @tr("Text size")
                 + (InstalledFonts.offered ? " " + @tr("Installed font") : "")
@@ -1263,7 +1263,7 @@ export component SettingsDialog inherits Rectangle {
         if section == "Agents" && !AgentAccess.available { return false; }
         if root.settings-search-query == "" { return true; }
         let terms = section == "General"
-            ? @tr("general theme appearance palette app icon dock taskbar launcher language time clock 12-hour 24-hour workspace layout window frameless title bar renderer privacy remote images sync group messages date inbox tray background startup sign in login download location folder attachments save tabs conversations threads reduce motion animation accessibility text size font")
+            ? @tr("general theme appearance palette app icon dock taskbar launcher language time clock 12-hour 24-hour workspace layout window frameless title bar renderer privacy remote images allowed senders domains exceptions sync group messages date inbox tray background startup sign in login download location folder attachments save tabs conversations threads reduce motion animation accessibility text size font")
                 + " " + root.general-tab-labels[0] + " " + root.general-tab-labels[1]
                 + " " + root.general-tab-labels[2] + " " + root.general-tab-labels[3]
                 + " " + root.general-card-terms(0) + " " + root.general-card-terms(1) + " " + root.general-card-terms(2)
@@ -2385,66 +2385,28 @@ export component SettingsDialog inherits Rectangle {
                                     edge: root.border-subtle;
                                     VerticalBox {
                                         padding: 18px;
-                                        spacing: 10px;
-                                        HorizontalBox {
-                                            spacing: 16px;
-                                            VerticalBox {
-                                                spacing: 5px;
-                                                remote-title := Text { height: max(20px, self.preferred-height); text: @tr("Remote images"); color: SettingsMetrics.accent-headings ? AppTheme.accent : root.heading; font-size: TypeScale.subtitle; font-weight: SettingsMetrics.heading-weight; }
-                                                remote-description := Text { height: max(root.compact ? 38px : 17px, self.preferred-height); text: root.remote-images-available ? @tr("Load sender favicons and images embedded in message bodies.") : @tr("Unavailable in this minimal build."); color: root.faint-text; font-size: TypeScale.secondary; wrap: word-wrap; }
-                                                remote-note := Text { height: max(root.compact ? 34px : 17px, self.preferred-height); text: @tr("Off by default to block tracking pixels and minimize memory use."); color: root.faint-text; font-size: TypeScale.caption; wrap: word-wrap; }
-                                            }
-                                            Rectangle { horizontal-stretch: 1; }
-                                            SettingsSwitch {
-                                                enabled: root.remote-images-available;
-                                                checked: root.remote-images-enabled;
-                                                toggled => { root.set-remote-images(self.checked); }
-                                            }
+                                        spacing: 7px;
+                                        Text {
+                                            text: @tr("Remote images");
+                                            color: SettingsMetrics.accent-headings ? AppTheme.accent : root.heading;
+                                            font-size: TypeScale.subtitle;
+                                            font-weight: SettingsMetrics.heading-weight;
+                                            wrap: word-wrap;
                                         }
-                                        if root.remote-images-available : VerticalBox {
-                                            spacing: 6px;
-                                            Text {
-                                                height: max(20px, self.preferred-height);
-                                                text: @tr("Allowed senders");
-                                                color: SettingsMetrics.accent-headings ? AppTheme.accent : root.heading;
-                                                font-size: TypeScale.secondary;
-                                                font-weight: SettingsMetrics.heading-weight;
-                                            }
-                                            Text {
-                                                height: self.preferred-height;
-                                                text: @tr("Mail from these senders loads images automatically when the message passes sender authentication. Allow a sender from the blocked-images banner on one of their messages.");
-                                                color: root.faint-text;
-                                                font-size: TypeScale.caption;
-                                                wrap: word-wrap;
-                                            }
-                                            if RemoteImages.senders.length == 0 : Text {
-                                                text: @tr("No senders are allowed.");
-                                                color: root.secondary-text;
-                                                font-size: TypeScale.secondary;
-                                                wrap: word-wrap;
-                                            }
-                                            for sender in RemoteImages.senders : HorizontalBox {
-                                                height: 36px;
-                                                // The buttons line up with the card's other buttons.
-                                                padding: 0px;
-                                                padding-right: 8px;
-                                                spacing: 8px;
-                                                Text {
-                                                    text: sender;
-                                                    color: root.body-text;
-                                                    font-size: TypeScale.secondary;
-                                                    vertical-alignment: center;
-                                                    overflow: elide;
-                                                    horizontal-stretch: 1;
-                                                }
-                                                Button {
-                                                    width: max(96px, self.content-width);
-                                                    horizontal-stretch: 0;
-                                                    text: @tr("Remove");
-                                                    accessible-label: @tr("Remove {}", sender);
-                                                    clicked => { RemoteImages.remove(sender); }
-                                                }
-                                            }
+                                        SettingsSwitchRow {
+                                            compact: root.compact;
+                                            title: @tr("Load images from all senders");
+                                            description: !root.remote-images-available ? @tr("Unavailable in this minimal build.")
+                                                : @tr("Includes sender icons and tracking pixels. When off, only your exceptions load images automatically.");
+                                            enabled: root.remote-images-available;
+                                            checked: root.remote-images-enabled;
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            toggled(checked) => { root.set-remote-images(checked); }
+                                        }
+                                        if root.remote-images-available : RemoteImageSettings {
+                                            compact: root.compact;
+                                            allow-all: root.remote-images-enabled;
                                         }
                                     }
                                 }

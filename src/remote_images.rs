@@ -46,16 +46,30 @@ pub(super) fn settings_applied(
         return;
     }
     state.borrow_mut().remote_image_senders = rules.clone();
-    app.global::<RemoteImages>()
-        .set_senders(ModelRc::new(VecModel::from(
-            rules
-                .iter()
-                .map(|rule| slint::SharedString::from(rule.as_str()))
-                .collect::<Vec<_>>(),
-        )));
+    show_rules(app, rules);
     if rerender {
         refresh_readers(app, state, runtime);
     }
+}
+
+fn entry(rule: &RemoteImageRule, rules: &RemoteImageRules) -> RemoteImageEntry {
+    RemoteImageEntry {
+        key: rule.as_str().into(),
+        domain: !rule.is_address(),
+        covered: rule.is_address() && rules.contains(rule.domain()),
+    }
+}
+
+fn show_rules(app: &AppWindow, rules: &RemoteImageRules) {
+    let ui = app.global::<RemoteImages>();
+    ui.set_count(rules.len() as i32);
+    let query = ui.get_query().trim().to_ascii_lowercase();
+    let rows = rules
+        .iter()
+        .filter(|rule| rule.as_str().to_ascii_lowercase().contains(&query))
+        .map(|rule| entry(rule, rules))
+        .collect::<Vec<_>>();
+    ui.set_senders(ModelRc::new(VecModel::from(rows)));
 }
 
 pub(super) fn refresh_readers(
@@ -76,10 +90,29 @@ pub(super) fn install(
     runtime: &tokio::runtime::Handle,
 ) {
     attach(&ReaderRef::main(app), state, runtime);
+    let ui = app.global::<RemoteImages>();
+    let weak = app.as_weak();
+    let current = Rc::clone(state);
+    ui.on_search(move || {
+        if let Some(app) = weak.upgrade() {
+            show_rules(&app, &current.borrow().remote_image_senders);
+        }
+    });
+    let weak = app.as_weak();
+    let current = Rc::clone(state);
+    let handle = runtime.clone();
+    ui.on_clear(move || {
+        if let Some(app) = weak.upgrade() {
+            save(&app, &current, &handle, |rules| {
+                *rules = RemoteImageRules::default();
+                true
+            });
+        }
+    });
     let weak = app.as_weak();
     let state = Rc::clone(state);
     let runtime = runtime.clone();
-    app.global::<RemoteImages>().on_remove(move |key| {
+    ui.on_remove(move |key| {
         if let (Some(app), Some(rule)) = (weak.upgrade(), RemoteImageRule::parse(&key)) {
             save(&app, &state, &runtime, move |rules| {
                 rules.remove(&rule);
