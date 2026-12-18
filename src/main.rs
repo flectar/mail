@@ -2231,20 +2231,24 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // the system picker on mobile. The document entry points (compose
     // attachments, account backups, database snapshots) stay available.
     app.set_document_apis_supported(true);
-    // A sign-in launch stays hidden when the user chose to start minimized
-    // and has a way back to the window; otherwise the window opens. A launch
-    // for a click on a notification stays hidden while the app keeps running
-    // with its window closed: a button needs no window, and a click on the
-    // notification itself shows it.
+    // A sign-in launch or a notification can leave the window in the tray.
+    // Without a tray, a launch for a notification can still start directly
+    // in the reader. The click itself arrives through the platform later.
     #[cfg(desktop)]
-    let start_hidden = ((background_launch && startup_presentation.start_minimized)
-        || (notifications::launched_for_click() && startup_presentation.close_to_tray))
-        && window_controller::can_start_hidden(&runtime);
+    let (start_in_tray, start_for_reader) = {
+        let notification = launch_links.is_none() && notifications::launched_for_click();
+        let tray = ((background_launch && startup_presentation.start_minimized)
+            || (notification && startup_presentation.close_to_tray))
+            && window_controller::can_start_hidden(&runtime);
+        let reader = !tray && notification && app.get_notification_open_in_window();
+        (tray, reader)
+    };
     #[cfg(mobile)]
-    let start_hidden = false;
-    if start_hidden {
+    let (start_in_tray, start_for_reader) = (false, false);
+    let start_hidden = start_in_tray || start_for_reader;
+    if start_in_tray {
         startup_metrics.emit("started_in_tray", serde_json::Value::Null);
-    } else {
+    } else if !start_for_reader {
         renderer_preferences::initialize_step(use_wgpu, || app.show())?;
         #[cfg(desktop)]
         window_places::shown(window_places::Kind::Main, &app);
@@ -2333,7 +2337,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     startup::show_app_signing(&app);
     // A start in the tray needs its icon now; a visible start registers it
     // once full settings are applied, after the first frame.
-    if start_hidden {
+    if start_in_tray {
         app.set_close_to_tray(startup_presentation.close_to_tray);
         app.set_show_tray_icon(true);
     }
@@ -5589,7 +5593,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                             app.set_startup_failed(true);
                             app.set_startup_ready(false);
                             #[cfg(desktop)]
-                            notifications::ui::startup_failed(&app);
+                            notifications::ui::startup_failed(&app, start_for_reader);
                             continue;
                         }
                     };
@@ -5743,7 +5747,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         &startup_paths_for_ui.data_dir,
                         core.file_core(),
                     );
-                    notifications::ui::core_ready();
+                    notifications::ui::core_ready(start_for_reader);
                     auto_replies::core_ready(&app, &startup_runtime, core.file_core());
                     mail_rules::core_ready(&startup_runtime, core.file_core());
                     network::watch_metered(core.file_core(), app.as_weak(), &startup_runtime);

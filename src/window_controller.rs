@@ -153,7 +153,7 @@ pub(super) fn create_and_register_window_lifecycle(
             describe_background(&app, &runtime);
             slint::CloseRequestResponse::HideWindow
         } else if other_windows() > 0 {
-            LIFECYCLE.with(|lifecycle| lifecycle.quit_after_composers.set(true));
+            quit_after_last_window();
             prepare_for_tray(&app);
             slint::CloseRequestResponse::HideWindow
         } else {
@@ -200,6 +200,12 @@ fn other_windows() -> usize {
     #[cfg(mobile)]
     let conversations = 0;
     composer::open_windows() + conversations
+}
+
+/// Only secondary windows are open, either after closing the main window
+/// or after starting directly in a reader. Showing the main window cancels it.
+pub(super) fn quit_after_last_window() {
+    LIFECYCLE.with(|lifecycle| lifecycle.quit_after_composers.set(true));
 }
 
 /// A composer's or a conversation's window closed. Once the last one is

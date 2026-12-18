@@ -377,10 +377,12 @@ fn respond(app: &AppWindow, mut response: Response) {
         });
         return;
     }
-    open(app, response);
+    open(app, response, false);
 }
 
-fn open(app: &AppWindow, response: Response) {
+fn open(app: &AppWindow, response: Response, start_for_reader: bool) {
+    #[cfg(mobile)]
+    let _ = start_for_reader;
     #[cfg(desktop)]
     if app.get_notification_open_in_window()
         && let Some((thread_id, message_id)) = response.mail_to_open()
@@ -397,7 +399,7 @@ fn open(app: &AppWindow, response: Response) {
                 .await;
             // Both the reader and the main-window fallback need the UI thread.
             let _ = app.upgrade_in_event_loop(move |app| {
-                show_mail(&app, response, message_id, row);
+                show_mail(&app, response, message_id, row, start_for_reader);
             });
         });
         return;
@@ -411,6 +413,7 @@ fn show_mail(
     mut response: Response,
     message_id: i64,
     row: Result<Option<crate::mail::MailMessage>, String>,
+    start_for_reader: bool,
 ) {
     match row {
         Ok(Some(row)) => {
@@ -419,6 +422,9 @@ fn show_mail(
                 message_id,
                 response.activation_token.clone(),
             ) {
+                if start_for_reader && !app.window().is_visible() {
+                    crate::window_controller::quit_after_last_window();
+                }
                 return;
             }
         }
@@ -447,13 +453,13 @@ fn open_in_main(app: &AppWindow, response: Response) {
 /// Show the startup error for a click that is waiting for the store. A
 /// successful retry will still open the mail.
 #[cfg(desktop)]
-pub(crate) fn startup_failed(app: &AppWindow) {
+pub(crate) fn startup_failed(app: &AppWindow, start_for_reader: bool) {
     let pending = WINDOW.with_borrow_mut(|window| {
         let click = window.as_mut()?.waiting.as_mut()?.last_mut()?;
         Some(click.activation_token.take())
     });
-    if let Some(token) = pending {
-        crate::window_controller::activate(app, token);
+    if start_for_reader || pending.is_some() {
+        crate::window_controller::activate(app, pending.flatten());
     }
 }
 
@@ -488,7 +494,7 @@ fn show_event(app: &AppWindow, event: EventRoute) {
 
 /// The mail store opened: answer the clicks that came before it. They run
 /// once the caller is done with the window's state.
-pub(crate) fn core_ready() {
+pub(crate) fn core_ready(start_for_reader: bool) {
     let _ = slint::invoke_from_event_loop(move || {
         let Some((app, waiting)) = WINDOW.with_borrow_mut(|window| {
             let window = window.as_mut()?;
@@ -496,8 +502,13 @@ pub(crate) fn core_ready() {
         }) else {
             return;
         };
+        // Windows also starts the app for buttons. If no click arrived and
+        // there is no tray, show the main window as on an ordinary launch.
+        if start_for_reader && waiting.is_empty() && !app.window().is_visible() {
+            crate::window_controller::activate(&app, None);
+        }
         for response in waiting {
-            open(&app, response);
+            open(&app, response, start_for_reader);
         }
     });
 }
@@ -584,13 +595,13 @@ fn a_click_waits_with_its_token_and_a_failed_lookup_still_opens_the_mail() {
     let selection = Rc::clone(&selected);
     app.on_select_email(move |id| selection.set(Some(id)));
     app.set_notification_open_in_window(true);
-    show_mail(app, click.clone(), 1, Err("lookup failed".into()));
+    show_mail(app, click.clone(), 1, Err("lookup failed".into()), true);
     assert!(app.window().is_visible());
     assert_eq!(app.get_active_view(), "mail");
     assert_eq!(selected.take(), Some(1));
 
     // The store reported that the message no longer belongs to this route.
-    show_mail(app, click, 1, Ok(None));
+    show_mail(app, click, 1, Ok(None), false);
     assert_eq!(selected.get(), None);
     assert_eq!(inbox.state.borrow().pending_selection, None);
     app.hide().unwrap();
