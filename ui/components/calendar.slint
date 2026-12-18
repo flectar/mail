@@ -1239,7 +1239,7 @@ export component FunctionalCalendarView inherits Rectangle {
     // place and size while they slide over it, so the rows don't move.
     if root.view-mode == "agenda": Rectangle {
         accessible-role: tab-panel;
-        accessible-label: view-tabs.labels[2];
+        accessible-label: root.compact ? compact-view-tabs.labels[1] : view-tabs.labels[2];
         x: root.main-x;
         y: root.compact ? bars-scroll.bars-cover : LayoutMetrics.desktop-mail-toolbar-height + 44px;
         width: root.main-width;
