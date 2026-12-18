@@ -46,8 +46,51 @@ fn regional_chinese_locales_find_their_script_in_fonts_xml() {
 }
 
 #[test]
-fn exact_regional_entry_beats_an_earlier_script_match() {
-    let hk = FamilyId::new();
-    let entries = [(lang("zh-Hant"), FamilyId::new()), (lang("zh-HK"), hk)];
-    assert_eq!(fallback(&entries, "zh-HK"), Some(hk));
+fn equally_specific_families_stay_in_file_order() {
+    for tag in ["zh-HK", "zh-Hant-HK", "zh-Hant"] {
+        let first = FamilyId::new();
+        let entries = [(lang(tag), first), (lang(tag), FamilyId::new())];
+        assert_eq!(fallback(&entries, "zh-HK"), Some(first), "{tag}");
+    }
+}
+
+#[test]
+fn script_and_region_beat_the_script_alone_in_either_order() {
+    for (request, full, script) in [
+        ("zh-CN", "zh-Hans-CN", "zh-Hans"),
+        ("zh-SG", "zh-Hans-SG", "zh-Hans"),
+        ("zh-HK", "zh-Hant-HK", "zh-Hant"),
+        ("zh-MO", "zh-Hant-MO", "zh-Hant"),
+        ("zh-TW", "zh-Hant-TW", "zh-Hant"),
+    ] {
+        let local = (lang(full), FamilyId::new());
+        let generic = (lang(script), FamilyId::new());
+        let exact = (lang(request), FamilyId::new());
+        for entries in [[generic, local], [local, generic]] {
+            assert_eq!(fallback(&entries, request), Some(local.1), "{request}");
+        }
+        assert_eq!(
+            fallback(&[generic, local, exact], request),
+            Some(exact.1),
+            "{request}"
+        );
+    }
+}
+
+#[test]
+fn a_fully_qualified_entry_can_be_the_only_simplified_family() {
+    let cn = FamilyId::new();
+    let entries = [(lang("zh-Hant"), FamilyId::new()), (lang("zh-Hans-CN"), cn)];
+    assert_eq!(fallback(&entries, "zh-CN"), Some(cn));
+}
+
+#[test]
+fn a_missing_match_leaves_the_script_fallback_to_the_backend() {
+    let entries = [
+        (lang("zh-Hans-HK"), FamilyId::new()),
+        (lang("zh-Hant-TW"), FamilyId::new()),
+        (lang("yue-Hant"), FamilyId::new()),
+    ];
+    assert_eq!(fallback(&entries, "zh-HK"), None);
+    assert_eq!(fallback(&entries, "ja"), None);
 }
