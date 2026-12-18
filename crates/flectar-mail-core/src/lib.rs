@@ -480,6 +480,7 @@ async fn read_contact_file(
 pub(crate) fn validate_portable_account(config: &PortableAccountConfig) -> Result<()> {
     net::tls::trusted_certificates(&config.settings.connection.trusted_certificate_pem)?;
     net::tls::validate_exceptions(&config.settings.connection.certificate_exceptions)?;
+    net::tls::validate_dhe_servers(&config.settings.connection.dhe_servers)?;
     let email = config.email.trim();
     if email.len() > 320 || !email.contains('@') {
         return Err(CoreError::Other(format!(
@@ -629,6 +630,7 @@ fn restored_account(mut config: PortableAccountConfig) -> PortableAccountConfig 
         connection.smtp_security = servers.smtp_security;
         connection.trusted_certificate_pem.clear();
         connection.certificate_exceptions.clear();
+        connection.dhe_servers.clear();
     }
     config.settings.connection.proxy = net::proxy::AccountProxy::App;
     config
@@ -743,7 +745,14 @@ async fn check_smtp(args: &AddPasswordAccountArgs, id: i64) -> Result<()> {
                 .unwrap_or_else(|| args.password.clone()),
         )
     };
-    smtp::test_connection(&password_account_config(args, id), &auth).await
+    let config = password_account_config(args, id);
+    let checked = smtp::test_connection(&config, &auth).await;
+    // The probe ends after the handshake, before any sign-in, and carries
+    // no password either.
+    net::tls::check_key_exchange(checked, &args.connection.dhe_servers, || {
+        smtp::test_connection(&config, &smtp::SmtpAuth::None)
+    })
+    .await
 }
 
 /// Signs in to the web services of the Exchange account `args` describe, a
@@ -2984,7 +2993,7 @@ impl Core {
     /// Checks the servers of a new account, or of account `id` being edited.
     async fn check_imap_smtp(&self, args: &mut AddPasswordAccountArgs, id: i64) -> Result<()> {
         let owner = password_account_config(args, id).proxy_owner();
-        let mut session = with_username_fallback(
+        let checked = with_username_fallback(
             args,
             owner,
             async |args: &AddPasswordAccountArgs, owner: net::proxy::Owner| {
@@ -3002,8 +3011,25 @@ impl Core {
                 .await
             },
         )
-        .await
-        .map_err(|error| explain_imap_sign_in(args, error))?;
+        .await;
+        // A server that turned every suite down is asked once more whether
+        // it offers DHE, without signing in (#721).
+        let mut session =
+            net::tls::check_key_exchange(checked, &args.connection.dhe_servers, || {
+                let creds = imap::ImapCredentials::Password {
+                    user: String::new(),
+                    password: String::new(),
+                };
+                imap::connect_as(
+                    owner,
+                    &args.incoming_host,
+                    args.incoming_port,
+                    creds,
+                    &args.connection,
+                )
+            })
+            .await
+            .map_err(|error| explain_imap_sign_in(args, error))?;
         let mailbox_result = imap::select(&mut session, "INBOX").await.map(|_| ());
         imap::logout(session).await;
         mailbox_result?;
@@ -3017,11 +3043,18 @@ impl Core {
         args: &mut AddPasswordAccountArgs,
         id: i64,
     ) -> Result<sync::pop3::Probe> {
-        let probe =
+        let checked =
             with_username_fallback(args, id, async |args: &AddPasswordAccountArgs, id: i64| {
                 sync::pop3::probe(&password_account_config(args, id), &args.password).await
             })
-            .await?;
+            .await;
+        // A server that turned every suite down is asked once more whether
+        // it offers DHE, without signing in (#721).
+        let config = password_account_config(args, id);
+        let probe = net::tls::check_key_exchange(checked, &args.connection.dhe_servers, || {
+            sync::pop3::probe(&config, "")
+        })
+        .await?;
         check_smtp(args, id).await?;
         Ok(probe)
     }
@@ -3029,6 +3062,7 @@ impl Core {
     pub async fn add_account_password(&self, args: AddPasswordAccountArgs) -> Result<Account> {
         net::tls::trusted_certificates(&args.connection.trusted_certificate_pem)?;
         net::tls::validate_exceptions(&args.connection.certificate_exceptions)?;
+        net::tls::validate_dhe_servers(&args.connection.dhe_servers)?;
         let email = normalize_account_email(&args.email)
             .ok_or_else(|| CoreError::Auth("enter a valid email address".into()))?;
         let mut args = AddPasswordAccountArgs {
@@ -3079,14 +3113,14 @@ impl Core {
         if args.connection.incoming_login == LoginMethod::None {
             args.connection.incoming_login = LoginMethod::Automatic;
         }
-        // Exceptions are kept for the servers the account still has (#891).
-        net::tls::retain_for_servers(
-            &mut args.connection.certificate_exceptions,
-            &[
-                (&args.incoming_host, args.incoming_port),
-                (&args.smtp_host, args.smtp_port),
-            ],
-        );
+        // Exceptions, and servers allowed older encryption, are kept for the
+        // servers the account still has (#891, #721).
+        let servers = [
+            (args.incoming_host.as_str(), args.incoming_port),
+            (args.smtp_host.as_str(), args.smtp_port),
+        ];
+        net::tls::retain_for_servers(&mut args.connection.certificate_exceptions, &servers);
+        net::tls::retain_dhe_servers(&mut args.connection.dhe_servers, &servers);
         if args.username.len() > 512
             || args
                 .connection
