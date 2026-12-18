@@ -610,7 +610,10 @@ export component EmailComposer inherits Rectangle {
             background: root.subtle-border-color;
         }
         if !root.signature-mode : ComposerRecipients {
-            open: root.open;
+            // A window switches to a signature as it opens, and these rows are
+            // still there until it redraws. They would take the focus the
+            // signature's text took.
+            open: root.open && !root.signature-mode;
             to <=> root.to;
             cc <=> root.cc;
             bcc <=> root.bcc;
