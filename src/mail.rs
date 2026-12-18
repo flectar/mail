@@ -1615,19 +1615,52 @@ impl CoreMailSource {
         row: &MailMessage,
         selected_message_id: Option<i64>,
     ) -> Result<MailConversation, String> {
+        self.conversation(row, selected_message_id, false)
+            .await?
+            .ok_or_else(|| "message body is unavailable".to_owned())
+    }
+
+    /// The conversation of a row about to be opened, as `load_conversation`
+    /// loads it, but only from what is stored on this device: `None` when the
+    /// body it would show isn't stored yet. Nothing is asked of the server
+    /// (#1066).
+    pub async fn load_stored_conversation(
+        &self,
+        row: &MailMessage,
+    ) -> Result<Option<MailConversation>, String> {
+        self.conversation(row, None, true).await
+    }
+
+    async fn body(
+        &self,
+        message_id: i64,
+        stored_only: bool,
+    ) -> Result<Option<MessageDetail>, String> {
+        let body = if stored_only {
+            self.core.get_stored_body(message_id).await
+        } else {
+            self.core.get_body(message_id).await.map(Some)
+        };
+        body.map_err(|error| error.to_string())
+    }
+
+    async fn conversation(
+        &self,
+        row: &MailMessage,
+        selected_message_id: Option<i64>,
+        stored_only: bool,
+    ) -> Result<Option<MailConversation>, String> {
         // A row of a list without conversations opens only its message.
         if let Some(message_id) = row.message_id {
-            let message = self
-                .core
-                .get_body(message_id)
-                .await
-                .map_err(|error| error.to_string())?;
+            let Some(message) = self.body(message_id, stored_only).await? else {
+                return Ok(None);
+            };
             let mut message = detail_to_conversation_message(row, &message, true)
                 .ok_or_else(|| "message id is out of range".to_owned())?;
             message.invitation = self.invitation_card(message_id).await;
-            return Ok(MailConversation {
+            return Ok(Some(MailConversation {
                 messages: vec![message],
-            });
+            }));
         }
         let thread_id = row
             .thread_id
@@ -1641,11 +1674,9 @@ impl CoreMailSource {
             .filter(|id| thread.messages.iter().any(|message| message.id == *id))
             .or_else(|| thread.messages.last().map(|message| message.id))
             .ok_or_else(|| "thread has no messages".to_owned())?;
-        let selected = self
-            .core
-            .get_body(selected_message_id)
-            .await
-            .map_err(|error| error.to_string())?;
+        let Some(selected) = self.body(selected_message_id, stored_only).await? else {
+            return Ok(None);
+        };
         if let Some(message) = thread
             .messages
             .iter_mut()
@@ -1672,7 +1703,7 @@ impl CoreMailSource {
         {
             message.invitation = card;
         }
-        Ok(MailConversation { messages })
+        Ok(Some(MailConversation { messages }))
     }
 
     pub async fn load_compose_source(

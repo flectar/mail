@@ -5230,7 +5230,7 @@ impl Core {
             .iter_mut()
             .filter_map(|m| m.html_body.take().map(|h| (m.id, h)))
             .collect();
-        let mut resolved = self.inline_cid_images_batch(thread_id, pairs).await;
+        let mut resolved = self.inline_cid_images_batch(thread_id, pairs, true).await;
         for m in &mut detail.messages {
             let shown = match resolved.remove(&m.id) {
                 Some(drawn) => {
@@ -5329,6 +5329,43 @@ impl Core {
     pub async fn get_body(&self, message_id: i64) -> Result<MessageDetail> {
         self.load_body(message_id, None, InlineImageLimits::READER, true)
             .await
+    }
+
+    /// A message to show before it is opened, read only from what this
+    /// device has stored: `None` while its body isn't stored, or is waiting to
+    /// be read again. It asks the server for nothing, so a body that isn't
+    /// stored waits until the message is opened, and inline images not on
+    /// this device are left out until then. Remote images are never loaded
+    /// here; the reader loads those when the message shows (#1066).
+    pub async fn get_stored_body(&self, message_id: i64) -> Result<Option<MessageDetail>> {
+        let (mut detail, to_read_again) = self
+            .db
+            .read(move |conn| {
+                let to_read_again = repo::messages::body_to_read_again(conn, message_id)?.is_some();
+                let mut detail = repo::messages::detail(conn, message_id)?;
+                repo::messages::show_messages_inside(conn, std::slice::from_mut(&mut detail))?;
+                Ok((detail, to_read_again))
+            })
+            .await?;
+        if to_read_again || detail.body_state != "cached" {
+            return Ok(None);
+        }
+        let mut shown = HashSet::new();
+        if let Some(html) = detail.html_body.take() {
+            let thread_id = detail.thread_id;
+            if let Some(drawn) = self
+                .inline_cid_images_batch(thread_id, vec![(message_id, html)], false)
+                .await
+                .remove(&message_id)
+            {
+                detail.html_body = Some(drawn.html);
+                shown = drawn.shown;
+            }
+        }
+        mark_shown_attachments(&mut detail, &shown);
+        self.show_draft_files(std::slice::from_mut(&mut detail))
+            .await?;
+        Ok(Some(detail))
     }
 
     /// A message to reply to, forward or edit as new: as [`Self::get_body`],
@@ -5476,7 +5513,7 @@ impl Core {
             let drawn = if let Some(thread_id) = preview_thread {
                 // Render cached content immediately; missing inline attachments
                 // arrive through MailUpdated instead of delaying text on network I/O.
-                self.inline_cid_images_batch(thread_id, vec![(message_id, html)])
+                self.inline_cid_images_batch(thread_id, vec![(message_id, html)], true)
                     .await
                     .remove(&message_id)
             } else {
@@ -6216,6 +6253,7 @@ impl Core {
         &self,
         thread_id: i64,
         pairs: Vec<(i64, String)>,
+        fetch_missing: bool,
     ) -> std::collections::HashMap<i64, DrawnBody> {
         use std::collections::HashMap;
         let unchanged = |(id, html): (i64, String)| (id, DrawnBody::unchanged(html));
@@ -6333,7 +6371,7 @@ impl Core {
                 }
             }
         }
-        if !missing.is_empty() {
+        if fetch_missing && !missing.is_empty() {
             let core = self.clone();
             tokio::spawn(async move {
                 let mut any = false;
@@ -24112,6 +24150,59 @@ mod body_read_again_tests {
         // The reader shows the message below it.
         let shown = core.get_body(id).await.unwrap();
         assert!(shown.text_body.unwrap().ends_with("Forwarded body."));
+    }
+
+    /// Showing a message ahead of being opened reads only what is stored
+    /// (#1066): a kept body waiting to be read again isn't read or fetched
+    /// again, and isn't offered until the message is opened.
+    #[tokio::test]
+    async fn a_stored_read_leaves_a_body_to_read_again_alone() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let id = kept(&core, None).await;
+
+        assert!(core.get_stored_body(id).await.unwrap().is_none());
+        assert!(marked(&core, id).await);
+        let state = core
+            .db
+            .read(move |conn| Ok(repo::messages::detail(conn, id)?.body_state))
+            .await
+            .unwrap();
+        assert_eq!(state, "cached");
+    }
+
+    #[tokio::test]
+    async fn a_stored_read_offers_a_stored_body_and_not_a_missing_one() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let (stored, missing) = core
+            .db
+            .write(|conn| {
+                db::testutil::seed_account(conn);
+                let (_, stored) =
+                    db::testutil::seed_message(conn, "sender@example.com", "Stored", false);
+                let (_, missing) =
+                    db::testutil::seed_message(conn, "sender@example.com", "Missing", false);
+                conn.execute(
+                    "UPDATE messages SET body_state = 'cached' WHERE id = ?1",
+                    [stored],
+                )?;
+                conn.execute(
+                    "INSERT INTO message_bodies (message_id, text_body) VALUES (?1, 'Kept text.')",
+                    [stored],
+                )?;
+                Ok((stored, missing))
+            })
+            .await
+            .unwrap();
+
+        let detail = core.get_stored_body(stored).await.unwrap().unwrap();
+        assert_eq!(detail.text_body.as_deref(), Some("Kept text."));
+        assert!(core.get_stored_body(missing).await.unwrap().is_none());
     }
 
     #[tokio::test]
