@@ -10,6 +10,7 @@ import { preferences } from '@kit.ArkData';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import { util } from '@kit.ArkTS';
+import { copyFileBounded } from './FileStaging';
 import { scanQr as scanWithKit } from './ScanQr';
 import { publishNotification, setBadge, withdrawNotifications } from '../common/NotificationPublisher';
 
@@ -79,6 +80,7 @@ interface ImeCursor {
 interface StagedFile {
   path: string;
   name: string;
+  size: number;
 }
 
 // The exports of the native XComponent module (`onLoad` hands them over).
@@ -1033,8 +1035,8 @@ struct Index {
         this.reportBridgeResult(requestId, '', '', '');
         return;
       }
-      await this.checkSpace(context, uris, SINGLE_DOCUMENT_LIMIT);
-      const staged = await this.stageCopy(context, uris[0]);
+      const budget = await this.checkSpace(context, uris, SINGLE_DOCUMENT_LIMIT);
+      const staged = await this.stageCopy(context, uris[0], budget);
       hilog.info(0x0000, LOG_TAG, 'picker imported a document (%{public}d picked)', uris.length);
       if (!this.reportBridgeResult(requestId, staged.path, staged.name, '')) {
         // The native request timed out or was cancelled while the picker was
@@ -1084,9 +1086,11 @@ struct Index {
         this.reportBridgeResult(requestId, '', '', '');
         return;
       }
-      await this.checkSpace(context, uris, Number.MAX_SAFE_INTEGER);
+      let remaining = await this.checkSpace(context, uris, Number.MAX_SAFE_INTEGER);
       for (const uri of uris) {
-        staged.push(await this.stageCopy(context, uri));
+        const file = await this.stageCopy(context, uri, remaining);
+        staged.push(file);
+        remaining -= file.size;
       }
       const result = this.reportBridgeResult(requestId, JSON.stringify(staged), '', '');
       if (!result) {
@@ -1711,11 +1715,12 @@ struct Index {
     return raw;
   }
 
-  // Check the picked documents' sizes before anything is copied: their total
-  // against `maxBytes`, and against the free space, which a copy never takes
-  // below the reserve.
+  // Check the picked documents' reported sizes before anything is copied:
+  // their total against `maxBytes`, and against the free space, which a copy
+  // never takes below the reserve. Returns the most the actual copy may take,
+  // since a provider can report less than it streams.
   private async checkSpace(
-    context: common.UIAbilityContext, uris: string[], maxBytes: number): Promise<void> {
+    context: common.UIAbilityContext, uris: string[], maxBytes: number): Promise<number> {
     let total = 0;
     for (const uri of uris) {
       const file = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY);
@@ -1728,12 +1733,15 @@ struct Index {
     if (total > maxBytes) {
       throw new Error('File exceeds the transfer limit.');
     }
-    if (total + FREE_SPACE_RESERVE > await statfs.getFreeSize(context.cacheDir)) {
+    const free = await statfs.getFreeSize(context.cacheDir);
+    if (total + FREE_SPACE_RESERVE > free) {
       throw new Error('There is not enough free space on this device.');
     }
+    return Math.min(maxBytes, Math.max(0, free - FREE_SPACE_RESERVE));
   }
 
-  private async stageCopy(context: common.UIAbilityContext, uri: string): Promise<StagedFile> {
+  private async stageCopy(
+    context: common.UIAbilityContext, uri: string, maxBytes: number): Promise<StagedFile> {
     const directory = `${context.cacheDir}/imports`;
     try {
       await fileIo.mkdir(directory, true);
@@ -1757,16 +1765,16 @@ struct Index {
         ? raw.substring(dot).replace(/[^A-Za-z0-9.]/g, '').substring(0, 12)
         : '';
       const destination = `${directory}/import-${util.generateRandomUUID(true)}${extension}`;
-      const target = await fileIo.open(
-        destination,
-        fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC,
-      );
       try {
-        await fileIo.copyFile(source.fd, target.fd);
-      } finally {
-        await fileIo.close(target);
+        const size = await copyFileBounded(source.fd, destination, maxBytes);
+        return { path: destination, name: raw, size };
+      } catch (error) {
+        await fileIo.unlink(destination).catch((unlinkError: BusinessError): void => {
+          hilog.info(0x0000, LOG_TAG, 'could not remove partial import: %{public}s',
+            unlinkError.message ?? String(unlinkError));
+        });
+        throw new Error((error as BusinessError).message ?? String(error));
       }
-      return { path: destination, name: raw };
     } finally {
       await fileIo.close(source);
     }
