@@ -527,8 +527,10 @@ fn text(tag: u8, contents: &[u8]) -> Option<String> {
         // BMPString
         0x1e => {
             let units: Vec<u16> = contents
-                .chunks_exact(2)
-                .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| u16::from_be_bytes(*pair))
                 .collect();
             String::from_utf16(&units).ok()?
         }
