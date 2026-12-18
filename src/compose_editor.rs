@@ -167,11 +167,7 @@ impl Default for CosmicComposeEditor {
     fn default() -> Self {
         // FontSystem::new with the UI's Han fallback ahead of cosmic-text's,
         // which picks a single family by the system language.
-        let mut db = cosmic_text::fontdb::Database::new();
-        db.load_system_fonts();
-        if cfg!(target_os = "macos") {
-            remove_bitmap_only_monospace_fonts(&mut db);
-        }
+        let mut db = crate::installed_fonts::system_fonts();
         db.set_monospace_family("Noto Sans Mono");
         db.set_sans_serif_family("Open Sans");
         db.set_serif_family("DejaVu Serif");
@@ -1264,30 +1260,6 @@ impl CosmicComposeEditor {
     }
 }
 
-/// macOS's GB18030 Bitmap has a bitmap header (`bhed`) in place of `head`.
-/// That leaves cosmic-text 0.19 with zero units per em and infinite advances.
-/// It caches monospaced faces at startup and tries them before the Han fallback.
-/// Keep fonts with a regular header, including those with embedded bitmaps.
-fn remove_bitmap_only_monospace_fonts(db: &mut cosmic_text::fontdb::Database) {
-    use cosmic_text::skrifa::{FontRef, Tag};
-
-    let bitmap_only = |data: &[u8], index| {
-        FontRef::from_index(data, index).is_ok_and(|font| {
-            font.table_data(Tag::new(b"head")).is_none()
-                && font.table_data(Tag::new(b"bhed")).is_some()
-        })
-    };
-    let unusable = db
-        .faces()
-        .filter(|face| face.monospaced)
-        .map(|face| face.id)
-        .filter(|&id| db.with_face_data(id, bitmap_only) == Some(true))
-        .collect::<Vec<_>>();
-    for id in unusable {
-        db.remove_face(id);
-    }
-}
-
 /// Fonts for serif and monospace text in the editor, best first: those the message names for
 /// its readers, then ones systems ship that look like them.
 const SERIF_FONTS: [&str; 7] = [
@@ -2176,7 +2148,7 @@ mod tests {
             panic!("expected three faces in the composer test collection");
         };
         assert!(db.face(bitmap).unwrap().monospaced);
-        remove_bitmap_only_monospace_fonts(&mut db);
+        crate::installed_fonts::remove_bitmap_only_monospace_fonts(&mut db);
         assert!(db.face(bitmap).is_none());
         assert!(db.face(fixed).unwrap().monospaced);
         assert!(db.face(outline).is_some());

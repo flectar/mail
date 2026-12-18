@@ -23,6 +23,41 @@ fn cached_families() -> Option<Arc<[SharedString]>> {
     FAMILIES.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
+/// Settings can load the font picker before the first editor opens. Both must
+/// see the same faces, whichever fills the cache first.
+pub(crate) fn system_fonts() -> Database {
+    let mut db = Database::new();
+    db.load_system_fonts();
+    if cfg!(target_os = "macos") {
+        remove_bitmap_only_monospace_fonts(&mut db);
+    }
+    db
+}
+
+/// macOS's GB18030 Bitmap has a bitmap header (`bhed`) in place of `head`.
+/// That leaves cosmic-text 0.19 with zero units per em and infinite advances.
+/// It caches monospaced faces at startup and tries them before the Han fallback.
+/// Keep fonts with a regular header, including those with embedded bitmaps.
+pub(crate) fn remove_bitmap_only_monospace_fonts(db: &mut Database) {
+    use cosmic_text::skrifa::{FontRef, Tag};
+
+    let bitmap_only = |data: &[u8], index| {
+        FontRef::from_index(data, index).is_ok_and(|font| {
+            font.table_data(Tag::new(b"head")).is_none()
+                && font.table_data(Tag::new(b"bhed")).is_some()
+        })
+    };
+    let unusable = db
+        .faces()
+        .filter(|face| face.monospaced)
+        .map(|face| face.id)
+        .filter(|&id| db.with_face_data(id, bitmap_only) == Some(true))
+        .collect::<Vec<_>>();
+    for id in unusable {
+        db.remove_face(id);
+    }
+}
+
 /// The families of the fonts `db` loaded from files, each once, in alphabetical order. Fonts
 /// built into the app aren't installed, and families named with a leading dot or at sign are
 /// ones menus hide: macOS's interface fonts and Windows' vertical ones. So are names the
@@ -64,9 +99,7 @@ fn load() -> Arc<[SharedString]> {
     if let Some(families) = cached_families() {
         return families;
     }
-    let mut db = Database::new();
-    db.load_system_fonts();
-    let families: Arc<[SharedString]> = families_in(&db).into();
+    let families: Arc<[SharedString]> = families_in(&system_fonts()).into();
     let mut slot = FAMILIES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(existing) = slot.as_ref() {
         return Arc::clone(existing);
@@ -202,6 +235,24 @@ mod tests {
             stretch: Stretch::Normal,
             monospaced: false,
         }
+    }
+
+    #[test]
+    fn picker_omits_the_bitmap_only_face_of_a_collection() {
+        let mut db = Database::new();
+        db.load_font_file(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/resources/test-fonts/ComposerFallback.ttc"
+        ))
+        .unwrap();
+        assert_eq!(families_in(&db).len(), 3);
+        remove_bitmap_only_monospace_fonts(&mut db);
+        let families = families_in(&db);
+        let names = families
+            .iter()
+            .map(SharedString::as_str)
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["Flectar Mono Test", "Flectar Outline Test"]);
     }
 
     #[test]
