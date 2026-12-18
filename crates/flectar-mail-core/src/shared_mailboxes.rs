@@ -1649,6 +1649,23 @@ mod tests {
     /// A core with the JMAP account me@example.test on the server at
     /// `origin`, with its password.
     async fn jmap_owner(directory: &tempfile::TempDir, origin: &str) -> (Core, i64) {
+        jmap_account(
+            directory,
+            origin,
+            ("me@example.test", "owner-secret"),
+            Some("a1"),
+        )
+        .await
+    }
+
+    /// A core with the JMAP account `user`, with its password, on the server
+    /// at `origin`, opening the server's account `account_id` if named.
+    async fn jmap_account(
+        directory: &tempfile::TempDir,
+        origin: &str,
+        (user, password): (&str, &str),
+        account_id: Option<&str>,
+    ) -> (Core, i64) {
         let credentials = Arc::new(DevelopmentFileCredentialStore::new(
             directory.path().join("credentials.json"),
         ));
@@ -1656,22 +1673,26 @@ mod tests {
             Core::start_mail_ui_with_credentials(Paths::for_tests(directory.path()), credentials)
                 .await
                 .unwrap();
-        let origin = origin.to_owned();
+        let (origin, user, account_id) = (
+            origin.to_owned(),
+            user.to_owned(),
+            account_id.map(str::to_owned),
+        );
         let owner = core
             .db
             .write(move |conn| {
                 repo::accounts::insert(
                     conn,
                     &repo::accounts::NewAccount {
-                        email: "me@example.test",
+                        email: &user,
                         display_name: None,
                         avatar_url: None,
                         provider: Provider::Generic,
                         auth_kind: AuthKind::Password,
                         mail_protocol: MailProtocol::Jmap,
-                        username: "me@example.test",
+                        username: &user,
                         jmap_url: &origin,
-                        jmap_account_id: Some("a1"),
+                        jmap_account_id: account_id.as_deref(),
                         ews_url: "",
                         incoming_host: "",
                         incoming_port: 0,
@@ -1690,7 +1711,7 @@ mod tests {
             core.credentials.clone(),
             owner,
             Slot::Password,
-            "owner-secret".into(),
+            password.into(),
         )
         .await
         .unwrap();
@@ -1990,6 +2011,164 @@ mod tests {
             );
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
+        core.remove_account(owner).await.unwrap();
+    }
+
+    /// Against a real Stalwart, the JMAP account of a group's member gets
+    /// the group's mailbox by itself, at the address the group sends from,
+    /// and mail that arrives there shows at once, pushed over the account's
+    /// connection: its next check is minutes away. Opt-in: it needs a
+    /// disposable server on loopback, named by FLECTAR_CONTACTS_TEST_URL,
+    /// whose user FLECTAR_CONTACTS_TEST_USER, with the password
+    /// FLECTAR_CONTACTS_TEST_PASSWORD, is a member of the group at
+    /// FLECTAR_SHARED_MAILBOX_TEST_ADDRESS. Never point it at accounts whose
+    /// mail matters.
+    #[tokio::test]
+    #[ignore = "needs a disposable Stalwart with a group on loopback"]
+    async fn real_server_shares_a_groups_mailbox_and_pushes_its_mail() {
+        let var = |name: &str| std::env::var(name).unwrap();
+        let url = var("FLECTAR_CONTACTS_TEST_URL");
+        assert!(
+            url.starts_with("http://127.0.0.1:"),
+            "Only a disposable loopback server is allowed"
+        );
+        let user = var("FLECTAR_CONTACTS_TEST_USER");
+        let password = var("FLECTAR_CONTACTS_TEST_PASSWORD");
+        let group = var("FLECTAR_SHARED_MAILBOX_TEST_ADDRESS");
+        let directory = tempfile::tempdir().unwrap();
+        let (core, owner) = jmap_account(&directory, &url, (&user, &password), None).await;
+        core.resume_signed_in(owner).await.unwrap();
+
+        let started = std::time::Instant::now();
+        let (shared, shared_id) = loop {
+            let ids = shared_ids(&core, owner).await;
+            if let [(email, Some(id))] = &ids[..] {
+                assert_eq!(*email, group);
+                break (
+                    core.db
+                        .read({
+                            let email = email.clone();
+                            move |conn| repo::accounts::find_by_mailbox(conn, &email)
+                        })
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .id,
+                    id.clone(),
+                );
+            }
+            assert!(ids.len() < 2, "{ids:?}");
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(30),
+                "the group's mailbox wasn't added"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        };
+        println!(
+            "added {group} as account {shared_id} after {:?}",
+            started.elapsed()
+        );
+
+        // Its first passes over, its next check is minutes away.
+        let synced = || async {
+            core.db
+                .read(move |conn| {
+                    let state: String = conn.query_row(
+                        "SELECT sync_state FROM accounts WHERE id = ?1",
+                        [shared],
+                        |row| row.get(0),
+                    )?;
+                    let inboxes: i64 = conn.query_row(
+                        "SELECT COUNT(*) FROM folders WHERE account_id = ?1 AND role = 'inbox'",
+                        [shared],
+                        |row| row.get(0),
+                    )?;
+                    Ok(state == "idle" && inboxes == 1)
+                })
+                .await
+                .unwrap()
+        };
+        while !synced().await {
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(60),
+                "the group's mailbox didn't sync"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+
+        // Mail arrives in the group's account.
+        let server =
+            crate::jmap::client::connect_with(&user, &user, &password, &url, Some(&shared_id))
+                .await
+                .unwrap();
+        assert_eq!(server.account_id, shared_id);
+        let using = ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"];
+        let inbox = server
+            .calls(
+                &using,
+                vec![(
+                    "Mailbox/query",
+                    serde_json::json!({ "accountId": shared_id, "filter": { "role": "inbox" } }),
+                )],
+            )
+            .await
+            .unwrap();
+        let crate::jmap::client::Answer::Done(inbox) = &inbox[0] else {
+            panic!("{inbox:?}");
+        };
+        let inbox = inbox["ids"][0].as_str().unwrap().to_owned();
+        let subject = "Pushed to the team";
+        let created = server
+            .calls(
+                &using,
+                vec![(
+                    "Email/set",
+                    serde_json::json!({
+                        "accountId": shared_id,
+                        "create": { "m": {
+                            "mailboxIds": { inbox: true },
+                            "from": [{ "name": "Bob", "email": "bob@contacts.test" }],
+                            "to": [{ "email": group }],
+                            "subject": subject,
+                            "bodyValues": { "b": { "value": "Hello team" } },
+                            "textBody": [{ "partId": "b", "type": "text/plain" }],
+                        } },
+                    }),
+                )],
+            )
+            .await
+            .unwrap();
+        let crate::jmap::client::Answer::Done(created) = &created[0] else {
+            panic!("{created:?}");
+        };
+        assert!(created["created"]["m"]["id"].is_string(), "{created}");
+
+        let arrived = std::time::Instant::now();
+        let count = |account: i64| {
+            let subject = subject.to_owned();
+            let db = core.db.clone();
+            async move {
+                db.read(move |conn| {
+                    Ok(conn.query_row(
+                        "SELECT COUNT(*) FROM messages WHERE account_id = ?1 AND subject = ?2",
+                        rusqlite::params![account, subject],
+                        |row| row.get::<_, i64>(0),
+                    )?)
+                })
+                .await
+                .unwrap()
+            }
+        };
+        while count(shared).await == 0 {
+            assert!(
+                arrived.elapsed() < std::time::Duration::from_secs(30),
+                "the group's mail wasn't pushed"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        println!("the group's mail showed after {:?}", arrived.elapsed());
+        assert_eq!(count(owner).await, 0);
         core.remove_account(owner).await.unwrap();
     }
 }
