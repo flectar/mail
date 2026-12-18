@@ -597,6 +597,7 @@ pub(crate) struct StartupSnapshot {
     pub(crate) scope: Scope,
     pub(crate) page: Option<mail::MailPage>,
     pub(crate) remote_images_enabled: bool,
+    pub(crate) remote_image_senders: Vec<String>,
     pub(crate) accounts: Vec<Account>,
     pub(crate) account_configs: Vec<AccountConfig>,
     pub(crate) local_mail: Option<flectar_mail_core::models::LocalMail>,
@@ -763,6 +764,10 @@ pub(crate) async fn load_startup_snapshot(
         remote_images_enabled: settings
             .as_ref()
             .is_some_and(|settings| settings.load_remote_images),
+        remote_image_senders: settings
+            .as_ref()
+            .map(|settings| settings.remote_image_senders.clone())
+            .unwrap_or_default(),
         accounts,
         account_configs: configs.unwrap_or_default(),
         local_mail: local_mail.ok().flatten(),
@@ -1259,6 +1264,14 @@ pub(crate) fn apply_settings(
         // Through the toggle's own handler: it also starts or stops loading.
         app.invoke_set_remote_images(remote_images);
     }
+    // An allowlist changed by sync, a restore or a data reset shows at once.
+    crate::remote_images::settings_applied(
+        app,
+        state,
+        runtime,
+        &settings.remote_image_senders,
+        change != SettingsChange::Startup,
+    );
 }
 
 /// The choices that stay on each device: its window and tray, notifications,

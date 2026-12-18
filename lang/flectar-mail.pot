@@ -446,6 +446,7 @@ msgstr ""
 
 #: ui/ai.slint
 #: ui/components/composer-controls.slint
+#: ui/dialogs/settings-dialog.slint
 #: ui/translation.slint
 msgid "Remove {}"
 msgstr ""
@@ -3201,6 +3202,10 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Could not unblock: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not save allowed senders: {}"
 msgstr ""
 
 #: ui/app.slint
@@ -11268,6 +11273,21 @@ msgstr ""
 msgid "Off by default to block tracking pixels and minimize memory use."
 msgstr ""
 
+#: ui/dialogs/settings-dialog.slint
+msgid "Allowed senders"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"Mail from these senders loads images automatically when the message passes "
+"sender authentication. Allow a sender from the blocked-images banner on one "
+"of their messages."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "No senders are allowed."
+msgstr ""
+
 #. "utm_source" is part of web addresses; it stays as it is.
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -15191,6 +15211,14 @@ msgstr ""
 
 #: ui/views/mail-reading-pane.slint
 msgid "Load images"
+msgstr ""
+
+#: ui/views/mail-reading-pane.slint
+msgid "Always load images from this sender"
+msgstr ""
+
+#: ui/views/mail-reading-pane.slint
+msgid "Always load images from this domain"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint

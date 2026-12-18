@@ -2251,6 +2251,31 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    /// Remember `sender` for automatic remote images, returning the saved
+    /// list of allowed addresses and domains.
+    pub async fn allow_remote_image_sender(&self, sender: &str) -> Result<Vec<String>, String> {
+        let sender = sender.to_owned();
+        self.core
+            .update_settings(move |settings| {
+                settings.allow_remote_image_sender(&sender);
+                settings.remote_image_senders.clone()
+            })
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// Stop automatic remote images from `sender`, returning the saved list.
+    pub async fn disallow_remote_image_sender(&self, sender: &str) -> Result<Vec<String>, String> {
+        let sender = sender.to_owned();
+        self.core
+            .update_settings(move |settings| {
+                settings.disallow_remote_image_sender(&sender);
+                settings.remote_image_senders.clone()
+            })
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     /// Change the saved settings in one write, so a save made meanwhile,
     /// such as preferences from another device, isn't undone by an older
     /// copy (#642).

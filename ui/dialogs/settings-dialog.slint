@@ -60,6 +60,7 @@ import { TabSwitcherButton } from "../components/tab-overview.slint";
 import { LocalMailUi } from "../local-mail.slint";
 import { Numbers } from "../numbers.slint";
 import { BlockSender } from "../block-sender.slint";
+import { RemoteImages } from "../remote-images.slint";
 import { MailRules } from "../rules.slint";
 import { RuleEditor } from "../components/rule-editor.slint";
 import { Badge } from "../components/badge.slint";
@@ -2379,26 +2380,71 @@ export component SettingsDialog inherits Rectangle {
                                 }
 
                                 if root.general-card-shown(7) : CardSurface {
-                                    height: (root.compact ? 54px : 58px) + remote-title.height + remote-description.height + remote-note.height;
+                                    height: self.preferred-height;
                                     fill: root.surface;
                                     edge: root.border-subtle;
-                                    HorizontalBox {
-                                        padding-top: 18px;
-                                        padding-right: 20px;
-                                        padding-bottom: 18px;
-                                        padding-left: 20px;
-                                        spacing: 16px;
-                                        VerticalBox {
-                                            spacing: 5px;
-                                            remote-title := Text { height: max(20px, self.preferred-height); text: @tr("Remote images"); color: SettingsMetrics.accent-headings ? AppTheme.accent : root.heading; font-size: TypeScale.subtitle; font-weight: SettingsMetrics.heading-weight; }
-                                            remote-description := Text { height: max(root.compact ? 38px : 17px, self.preferred-height); text: root.remote-images-available ? @tr("Load sender favicons and images embedded in message bodies.") : @tr("Unavailable in this minimal build."); color: root.faint-text; font-size: TypeScale.secondary; wrap: word-wrap; }
-                                            remote-note := Text { height: max(root.compact ? 34px : 17px, self.preferred-height); text: @tr("Off by default to block tracking pixels and minimize memory use."); color: root.faint-text; font-size: TypeScale.caption; wrap: word-wrap; }
+                                    VerticalBox {
+                                        padding: 18px;
+                                        spacing: 10px;
+                                        HorizontalBox {
+                                            spacing: 16px;
+                                            VerticalBox {
+                                                spacing: 5px;
+                                                remote-title := Text { height: max(20px, self.preferred-height); text: @tr("Remote images"); color: SettingsMetrics.accent-headings ? AppTheme.accent : root.heading; font-size: TypeScale.subtitle; font-weight: SettingsMetrics.heading-weight; }
+                                                remote-description := Text { height: max(root.compact ? 38px : 17px, self.preferred-height); text: root.remote-images-available ? @tr("Load sender favicons and images embedded in message bodies.") : @tr("Unavailable in this minimal build."); color: root.faint-text; font-size: TypeScale.secondary; wrap: word-wrap; }
+                                                remote-note := Text { height: max(root.compact ? 34px : 17px, self.preferred-height); text: @tr("Off by default to block tracking pixels and minimize memory use."); color: root.faint-text; font-size: TypeScale.caption; wrap: word-wrap; }
+                                            }
+                                            Rectangle { horizontal-stretch: 1; }
+                                            SettingsSwitch {
+                                                enabled: root.remote-images-available;
+                                                checked: root.remote-images-enabled;
+                                                toggled => { root.set-remote-images(self.checked); }
+                                            }
                                         }
-                                        Rectangle { horizontal-stretch: 1; }
-                                        SettingsSwitch {
-                                            enabled: root.remote-images-available;
-                                            checked: root.remote-images-enabled;
-                                            toggled => { root.set-remote-images(self.checked); }
+                                        if root.remote-images-available : VerticalBox {
+                                            spacing: 6px;
+                                            Text {
+                                                height: max(20px, self.preferred-height);
+                                                text: @tr("Allowed senders");
+                                                color: SettingsMetrics.accent-headings ? AppTheme.accent : root.heading;
+                                                font-size: TypeScale.secondary;
+                                                font-weight: SettingsMetrics.heading-weight;
+                                            }
+                                            Text {
+                                                height: self.preferred-height;
+                                                text: @tr("Mail from these senders loads images automatically when the message passes sender authentication. Allow a sender from the blocked-images banner on one of their messages.");
+                                                color: root.faint-text;
+                                                font-size: TypeScale.caption;
+                                                wrap: word-wrap;
+                                            }
+                                            if RemoteImages.senders.length == 0 : Text {
+                                                text: @tr("No senders are allowed.");
+                                                color: root.secondary-text;
+                                                font-size: TypeScale.secondary;
+                                                wrap: word-wrap;
+                                            }
+                                            for sender in RemoteImages.senders : HorizontalBox {
+                                                height: 36px;
+                                                // The buttons line up with the card's other buttons.
+                                                padding: 0px;
+                                                padding-right: 8px;
+                                                spacing: 8px;
+                                                Text {
+                                                    text: sender;
+                                                    color: root.body-text;
+                                                    font-size: TypeScale.secondary;
+                                                    vertical-alignment: center;
+                                                    overflow: elide;
+                                                    horizontal-stretch: 1;
+                                                }
+                                                Button {
+                                                    width: max(96px, self.content-width);
+                                                    horizontal-stretch: 0;
+                                                    text: @tr("Remove");
+                                                    accessible-label: @tr("Remove {}", sender);
+                                                    clicked => { RemoteImages.remove(sender); }
+                                                }
+                                            }
                                         }
                                     }
                                 }

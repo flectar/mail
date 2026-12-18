@@ -38,6 +38,7 @@ export { Notice } from "notice.slint";
 export { Unsubscribe } from "unsubscribe.slint";
 export { AccountDiscovery, DavLookup } from "account-discovery.slint";
 export { BlockSender } from "block-sender.slint";
+export { RemoteImages } from "remote-images.slint";
 export { ContactImport } from "contact-import.slint";
 export { MailRules, RuleActionRow, RuleConditionRow, RuleRow } from "rules.slint";
 import { MailRules } from "rules.slint";
@@ -99,6 +100,7 @@ import { BlockSenderDialog } from "dialogs/block-sender-dialog.slint";
 import { ContactImportDialog } from "dialogs/contact-import-dialog.slint";
 import { ContactImport } from "contact-import.slint";
 import { BlockSender } from "block-sender.slint";
+import { RemoteImages } from "remote-images.slint";
 import { BoundComposer, ComposerUi } from "components/composer-ui.slint";
 import { ComposerText } from "components/composer-fields.slint";
 export { ComposerUi } from "components/composer-ui.slint";
@@ -944,6 +946,7 @@ export global I18n {
         if (key == "Unblocked {}.") { return @tr("Unblocked {}.", argument); }
         if (key == "Could not block: {}") { return @tr("Could not block: {}", argument); }
         if (key == "Could not unblock: {}") { return @tr("Could not unblock: {}", argument); }
+        if (key == "Could not save allowed senders: {}") { return @tr("Could not save allowed senders: {}", argument); }
         if (key == "Moved {} messages to the other account.") { return @tr("Moved one message to the other account." | "Moved {0} messages to the other account." % round(argument.to-float()), argument); }
         if (key == "Copied {} messages to the other account.") { return @tr("Copied one message to the other account." | "Copied {0} messages to the other account." % round(argument.to-float()), argument); }
         if (key == "Moved or copied {} messages to the other account.") { return @tr("Moved or copied one message to the other account." | "Moved or copied {0} messages to the other account." % round(argument.to-float()), argument); }

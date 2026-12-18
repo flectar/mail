@@ -4154,6 +4154,11 @@ pub struct Settings {
     pub link_password: bool,
     #[serde(default)]
     pub load_remote_images: bool,
+    /// Senders and domains whose remote images load automatically without
+    /// asking, when the message passes sender authentication. Entries are
+    /// lower-case addresses (`name@example.com`) or domains (`example.com`).
+    #[serde(default)]
+    pub remote_image_senders: Vec<String>,
     /// When an unread message the user opens counts as read.
     #[serde(default)]
     pub mark_read: MarkRead,
@@ -4609,6 +4614,100 @@ fn default_preview_lines() -> u8 {
     1
 }
 
+impl Settings {
+    /// Remember `sender` (an address or domain) for automatic remote images.
+    /// Returns whether the saved list changed.
+    pub fn allow_remote_image_sender(&mut self, sender: &str) -> bool {
+        let Some(sender) = normalize_remote_image_sender(sender) else {
+            return false;
+        };
+        if self
+            .remote_image_senders
+            .iter()
+            .any(|entry| entry.eq_ignore_ascii_case(&sender))
+        {
+            return false;
+        }
+        self.remote_image_senders.push(sender);
+        true
+    }
+
+    /// Forget `sender`, exactly as it was allowed. Returns whether the saved
+    /// list changed.
+    pub fn disallow_remote_image_sender(&mut self, sender: &str) -> bool {
+        let Some(sender) = normalize_remote_image_sender(sender) else {
+            return false;
+        };
+        let before = self.remote_image_senders.len();
+        self.remote_image_senders
+            .retain(|entry| !entry.eq_ignore_ascii_case(&sender));
+        self.remote_image_senders.len() != before
+    }
+}
+
+const MAX_REMOTE_IMAGE_SENDER_LENGTH: usize = 254;
+
+/// The canonical form of an address or domain allowed to load remote images
+/// automatically, or `None` when the value names neither. Addresses keep
+/// their local part and domain; domains are bare, lower-case hosts.
+pub fn normalize_remote_image_sender(value: &str) -> Option<String> {
+    let value = value.trim().to_lowercase();
+    if value.is_empty()
+        || value.len() > MAX_REMOTE_IMAGE_SENDER_LENGTH
+        || value.chars().any(|c| c.is_whitespace() || c.is_control())
+        || value.starts_with('.')
+        || value.ends_with('.')
+        || value.contains("..")
+    {
+        return None;
+    }
+    match value.rsplit_once('@') {
+        Some((local, domain)) => {
+            if local.is_empty()
+                || local.contains('@')
+                || domain.is_empty()
+                || domain.starts_with('.')
+                || domain.ends_with('.')
+                || domain.contains('@')
+            {
+                None
+            } else {
+                Some(value)
+            }
+        }
+        None if value.contains('.') => Some(value),
+        None => None,
+    }
+}
+
+/// Whether mail from `address` may load remote images without asking because
+/// `entries` allows it. A domain entry also allows its subdomains. Only a
+/// sender whose message passed authentication is allowed by this rule: a
+/// forged From: address must not load images through someone else's entry.
+pub fn remote_image_sender_allowed(entries: &[String], address: &str, verified: bool) -> bool {
+    if !verified {
+        return false;
+    }
+    let Some(address) = normalize_remote_image_sender(address) else {
+        return false;
+    };
+    let Some((_, domain)) = address.rsplit_once('@') else {
+        return false;
+    };
+    entries.iter().any(|entry| {
+        let Some(entry) = normalize_remote_image_sender(entry) else {
+            return false;
+        };
+        if entry.contains('@') {
+            return entry == address;
+        }
+        domain == entry
+            || domain
+                .strip_suffix(entry.as_str())
+                .is_some_and(|prefix| prefix.ends_with('.'))
+    })
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Settings {
@@ -4648,6 +4747,7 @@ impl Default for Settings {
             link_expiry_days: default_link_expiry_days(),
             link_password: false,
             load_remote_images: false,
+            remote_image_senders: Vec::new(),
             mark_read: MarkRead::Immediately,
             message_view: MessageView::Original,
             plain_text_fixed_width: default_plain_text_fixed_width(),
@@ -5239,6 +5339,7 @@ mod tests {
         assert!(s.auto_advance);
         assert!(s.auto_labels_enabled);
         assert!(s.signature_list.is_empty());
+        assert!(s.remote_image_senders.is_empty());
         // Nothing is preset for AI: no server, no model.
         assert_eq!(s.ai, AiSettings::default());
         assert!(!s.ai.ready());
@@ -5523,5 +5624,96 @@ mod tests {
         };
         let text = serde_json::to_string(&on).unwrap();
         assert!(text.contains(r#""canSaveAttachments":true"#), "{text}");
+    }
+
+    #[test]
+    fn remote_image_sender_entries_are_normalized_and_matched() {
+        let mut settings = Settings::default();
+        assert!(settings.remote_image_senders.is_empty());
+        assert!(settings.allow_remote_image_sender("  Ada@Example.COM "));
+        assert!(!settings.allow_remote_image_sender("ada@example.com"));
+        assert!(settings.allow_remote_image_sender("News.Example.com"));
+        assert_eq!(
+            settings.remote_image_senders,
+            vec!["ada@example.com".to_owned(), "news.example.com".to_owned()]
+        );
+        let saved = serde_json::to_value(&settings).unwrap();
+        assert_eq!(
+            saved["remoteImageSenders"],
+            serde_json::json!(["ada@example.com", "news.example.com"])
+        );
+
+        // Address entries match that address, domain entries their domain and
+        // its subdomains, and only when the sender passed authentication.
+        let entries = settings.remote_image_senders.clone();
+        assert!(remote_image_sender_allowed(
+            &entries,
+            "Ada@Example.com",
+            true
+        ));
+        assert!(remote_image_sender_allowed(
+            &entries,
+            "other@news.example.com",
+            true
+        ));
+        assert!(remote_image_sender_allowed(
+            &entries,
+            "other@mail.news.example.com",
+            true
+        ));
+        assert!(!remote_image_sender_allowed(
+            &entries,
+            "other@notnews.example.com",
+            true
+        ));
+        assert!(!remote_image_sender_allowed(
+            &entries,
+            "other@example.com",
+            true
+        ));
+        assert!(!remote_image_sender_allowed(
+            &entries,
+            "ada@example.com",
+            false
+        ));
+        assert!(!remote_image_sender_allowed(
+            &entries,
+            "forged@news.example.com",
+            false
+        ));
+
+        assert!(settings.disallow_remote_image_sender("ADA@example.com"));
+        assert!(!settings.disallow_remote_image_sender("ada@example.com"));
+        assert_eq!(
+            settings.remote_image_senders,
+            vec!["news.example.com".to_owned()]
+        );
+    }
+
+    #[test]
+    fn remote_image_sender_entries_reject_values_that_name_none() {
+        for value in [
+            "",
+            " ",
+            "Ada",
+            "ada@",
+            "@example.com",
+            "ada@@example.com",
+            "a@b..example.com",
+            ".example.com",
+            "example.com.",
+            "example..com",
+            "ada smith@example.com",
+        ] {
+            assert_eq!(normalize_remote_image_sender(value), None, "{value:?}");
+        }
+        assert_eq!(
+            normalize_remote_image_sender("ADA@Example.com"),
+            Some("ada@example.com".into())
+        );
+        assert_eq!(
+            normalize_remote_image_sender("Example.COM"),
+            Some("example.com".into())
+        );
     }
 }

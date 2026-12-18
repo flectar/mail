@@ -535,7 +535,9 @@ fn render(windows: &Windows, reader: &WindowReader) {
             &host,
             state.favicon_icons.get(&shown.domain),
         );
-        let allow_remote = state.remote_images_enabled || reader.remote_images.get();
+        let allow_remote = state.remote_images_enabled
+            || reader.remote_images.get()
+            || crate::remote_images::message_allowed(&state.remote_image_senders, &shown);
         (shown, sent_here, allow_remote)
     };
     reader
@@ -711,6 +713,18 @@ fn copy_local_mail(app: &AppWindow, host: &ReaderRef) {
     to.set_size(from.get_size());
 }
 
+/// The allowed remote-image senders changed in Settings, by sync or in a
+/// conversation window. Every window shows the new choice at once.
+pub(super) fn remote_image_senders_changed() {
+    let Some(windows) = registry() else {
+        return;
+    };
+    for reader in all() {
+        reader.renderer.borrow_mut().loaded_key = None;
+        render(&windows, &reader);
+    }
+}
+
 /// Remote images were allowed or blocked in Settings.
 pub(super) fn remote_images_changed(enabled: bool) {
     let Some(windows) = registry() else {
@@ -758,6 +772,7 @@ fn connect(windows: &Rc<Windows>, app: &AppWindow, reader: &Rc<WindowReader>) {
     crate::ai_features::attach(&host);
     crate::unsubscribe::attach(&host);
     crate::block_sender::attach(&host);
+    crate::remote_images::attach(&host);
     crate::message_source::attach(&host);
     crate::mail_rules::attach(&host);
     crate::event_from_message::attach(&host);

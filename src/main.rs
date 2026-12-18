@@ -120,6 +120,7 @@ pub mod qr_scanner;
 pub use qr_scanner::{QrScannerHost, ScanError, ScanFuture, ScanResult, ScanTexts};
 mod read_marking;
 mod read_receipts;
+mod remote_images;
 mod reader_clipboard;
 mod reader_host;
 #[cfg(test)]
@@ -873,6 +874,9 @@ struct InboxState {
     profile_avatar_tx: UiSender<ProfileAvatarUpdate>,
     remote_images_enabled: bool,
     remote_images_override_id: Option<i32>,
+    /// Senders and domains whose authenticated messages load remote images
+    /// automatically, without asking.
+    remote_image_senders: Vec<String>,
     /// When an opened unread message counts as read.
     mark_read: flectar_mail_core::models::MarkRead,
     /// Whether the mail list shows conversations or each message on its own.
@@ -1522,6 +1526,7 @@ impl InboxState {
             profile_avatar_tx,
             remote_images_enabled,
             remote_images_override_id: None,
+            remote_image_senders: Vec::new(),
             mark_read: flectar_mail_core::models::MarkRead::Immediately,
             grouping: MailGrouping::Conversations,
             changing_send: false,
@@ -5599,6 +5604,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         scope,
                         page,
                         remote_images_enabled,
+                        remote_image_senders,
                         accounts,
                         account_configs,
                         local_mail,
@@ -5630,6 +5636,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         state.local_mail = local_mail;
                         state.set_scope(scope);
                         state.remote_images_enabled = allow_remote_images;
+                        state.remote_image_senders = remote_image_senders;
                         state.mark_read = settings
                             .as_ref()
                             .map(|settings| settings.mark_read)
@@ -7619,6 +7626,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     ai_features::install(&app, &state, &runtime);
     network::install(&app, &state, &runtime);
     block_sender::install(&app, &state, &runtime);
+    remote_images::install(&app, &state, &runtime);
     saved_searches::install(&app, &state, &runtime);
     sidebar_views::install(&app, &state, &runtime);
     server_search::install(&app, &state, &runtime);

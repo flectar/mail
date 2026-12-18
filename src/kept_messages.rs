@@ -219,6 +219,8 @@ pub(super) fn reconcile(app: &AppWindow, state: &mut InboxState, active: i32) {
         }
         let allow_remote =
             state.remote_images_enabled || state.remote_images_override_id == Some(message.id);
+        let allow_remote = allow_remote
+            || crate::remote_images::message_allowed(&state.remote_image_senders, message);
         let html = shown_html(message);
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         html.hash(&mut hash);

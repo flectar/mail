@@ -1,0 +1,14 @@
+// Allowed senders and domains whose remote images load automatically without
+// asking, when the message passes sender authentication. The list lives in
+// saved preferences (`remoteImageSenders`); src/remote_images.rs keeps the UI
+// and the mail store in step.
+export global RemoteImages {
+    // Addresses and domains, as allowed; also shown in Settings.
+    in property <[string]> senders;
+    // The blocked-images banner: allow the open message's sender, or its
+    // domain (which also covers its subdomains).
+    callback allow-sender();
+    callback allow-domain();
+    // Settings: stop loading images automatically from this entry.
+    callback remove(string);
+}

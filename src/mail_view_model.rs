@@ -651,19 +651,13 @@ pub(super) fn render_current(
         )
     };
 
-    let (selection_changed, allow_remote_images, checked_ids) = {
+    let (selection_changed, checked_ids) = {
         let mut state = state.borrow_mut();
         let selection_changed = state.rendered_id != selected_id;
         state.selected_id = selected_id;
         state.rendered_id = selected_id;
         state.checked_ids.retain(|id| visible_ids.contains(id));
-        let allow_remote_images = state.remote_images_enabled
-            || selected_id.is_some_and(|id| state.remote_images_override_id == Some(id));
-        (
-            selection_changed,
-            allow_remote_images,
-            state.checked_ids.clone(),
-        )
+        (selection_changed, state.checked_ids.clone())
     };
     if selection_changed {
         let mut state = state.borrow_mut();
@@ -900,6 +894,15 @@ pub(super) fn render_current(
         );
         reminder.set_open_due(display_email.reply_reminder_due);
         reminder.set_can_remind(sent_here);
+        let allow_remote_images = {
+            let state = state.borrow();
+            state.remote_images_enabled
+                || selected_id.is_some_and(|id| state.remote_images_override_id == Some(id))
+                || crate::remote_images::message_allowed(
+                    &state.remote_image_senders,
+                    &display_email,
+                )
+        };
         let applied = apply_email(
             &ReaderRef::main(app),
             display_email,
