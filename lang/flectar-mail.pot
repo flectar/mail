@@ -1902,11 +1902,7 @@ msgid "Message ready."
 msgstr ""
 
 #: ui/app.slint
-msgid "System tray behavior is unavailable in this package."
-msgstr ""
-
-#: ui/app.slint
-msgid "Close-to-tray is active for this session."
+msgid "Close behavior updated for this session."
 msgstr ""
 
 #: ui/app.slint
@@ -1914,7 +1910,7 @@ msgid "Saving close behavior…"
 msgstr ""
 
 #: ui/app.slint
-msgid "Tray icon updated for this session."
+msgid "Icon preference updated for this session."
 msgstr ""
 
 #: ui/app.slint
@@ -1922,19 +1918,11 @@ msgid "Startup changes require local mail data."
 msgstr ""
 
 #: ui/app.slint
-msgid "Flectar Mail will show its icon in the system tray."
+msgid "Icon preference saved."
 msgstr ""
 
 #: ui/app.slint
-msgid "Flectar Mail will no longer show its icon in the system tray."
-msgstr ""
-
-#: ui/app.slint
-msgid "Could not save tray icon preference: {}"
-msgstr ""
-
-#: ui/app.slint
-msgid "Flectar Mail will start in the system tray when you sign in."
+msgid "Could not save icon preference: {}"
 msgstr ""
 
 #: ui/app.slint
@@ -1943,10 +1931,6 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Flectar Mail will open its window when you sign in."
-msgstr ""
-
-#: ui/app.slint
-msgid "Closing the window will now keep Flectar Mail in the tray."
 msgstr ""
 
 #: ui/app.slint
@@ -10411,6 +10395,14 @@ msgid "System"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Show menu bar icon"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Show tray icon"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgctxt "list density"
 msgid "Comfortable"
 msgstr ""
@@ -10911,23 +10903,16 @@ msgid "System integration"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Show tray icon"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Minimize to tray on close"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Keep running in the background"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Start automatically"
+#: ui/shortcuts.slint
+msgid "Quit Flectar Mail"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Start minimized to tray"
+msgid "Start automatically"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -11389,13 +11374,11 @@ msgid "Weeks start on this day in the calendar, date pickers and message list."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Keeps a Flectar Mail icon in the system tray with the unread count."
+msgid "Show the window or quit Flectar Mail from the menu bar."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-msgid ""
-"Closing the window hides Flectar Mail while mail continues syncing. Quit "
-"from the tray menu stops the app."
+msgid "Keeps a Flectar Mail icon in the system tray with the unread count."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -13916,10 +13899,6 @@ msgstr ""
 
 #: ui/shortcuts.slint
 msgid "Previous tab"
-msgstr ""
-
-#: ui/shortcuts.slint
-msgid "Quit Flectar Mail"
 msgstr ""
 
 #: ui/translation.slint

@@ -1129,12 +1129,6 @@ fn apply_reading(app: &AppWindow, settings: &Settings, change: SettingsChange) {
     crate::plain_text_view::apply_settings(settings.message_view, fixed_width);
 }
 
-/// The saved tray choices, which the tray icon follows.
-fn apply_tray(app: &AppWindow, settings: &Settings) {
-    crate::window_controller::TrayPreferences::saved(settings).show(app);
-    app.set_integrations_available(!cfg!(mobile));
-}
-
 /// The settings the window shows mail with: its look, language and date
 /// formats, the mail list's rows, tabs and layout. Startup applies the saved
 /// ones before the window is first shown, so its first frame doesn't change
@@ -1301,7 +1295,7 @@ fn apply_device_settings(app: &AppWindow, settings: &Settings) {
         settings.spelling_languages.clone(),
     );
     crate::spelling::apply_to_window(app);
-    apply_tray(app, settings);
+    crate::window_controller::apply_background_settings(app, settings.background);
     crate::window_chrome::apply_preference(
         app,
         crate::window_chrome::WindowFrame::parse(&settings.window_frame),
@@ -2000,7 +1994,9 @@ mod warm_start_tests {
     /// default, not only the choices each used to list (#794).
     #[test]
     fn a_restore_and_a_reset_show_every_saved_choice() {
-        use flectar_mail_core::models::{AddInvitations, CustomTheme, ReduceMotion};
+        use flectar_mail_core::models::{
+            AddInvitations, BackgroundSettings, CustomTheme, ReduceMotion,
+        };
         let harness = Harness::new();
         let app = &harness.app;
         harness.apply(&Settings::default(), SettingsChange::Startup);
@@ -2020,6 +2016,11 @@ mod warm_start_tests {
             notifications_enabled: false,
             single_key_shortcuts: false,
             sync_interval_minutes: 15,
+            background: BackgroundSettings {
+                show_tray_icon: false,
+                keep_running_on_close: true,
+                start_in_background: true,
+            },
             ..Settings::default()
         };
 
@@ -2041,6 +2042,9 @@ mod warm_start_tests {
         assert!(!app.get_notifications_enabled());
         assert!(!app.global::<crate::Shortcuts>().get_single_keys());
         assert_eq!(app.get_sync_interval_minutes(), 15);
+        assert!(!app.get_show_tray_icon());
+        assert_eq!(app.get_keep_running_on_close(), cfg!(desktop));
+        assert_eq!(app.get_start_in_background(), cfg!(desktop));
 
         // A data reset deletes the saved settings.
         harness.apply(&Settings::default(), SettingsChange::Reset);
@@ -2063,6 +2067,9 @@ mod warm_start_tests {
         assert!(app.get_notifications_enabled());
         assert!(app.global::<crate::Shortcuts>().get_single_keys());
         assert_eq!(app.get_sync_interval_minutes(), 5);
+        assert!(!app.get_show_tray_icon());
+        assert!(!app.get_keep_running_on_close());
+        assert!(!app.get_start_in_background());
     }
 
     /// Another device's change shows the choices that sync and leaves those
