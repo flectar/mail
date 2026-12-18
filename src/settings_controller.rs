@@ -1189,6 +1189,43 @@ pub(super) fn register_settings_preference_callbacks(
     });
 
     let app_weak = app.as_weak();
+    let state_for_account_unread = Rc::clone(state);
+    let runtime_for_account_unread = runtime.clone();
+    app.on_save_exclude_spam_trash_from_account_unread(move |enabled| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        state_for_account_unread
+            .borrow_mut()
+            .exclude_spam_trash_from_account_unread = enabled;
+        refresh_sidebar(&state_for_account_unread);
+        let Some(core) = state_for_account_unread.borrow().core.clone() else {
+            app.set_sync_status(UiMessage::plain(
+                "Account unread count preference updated for this session.",
+            ));
+            return;
+        };
+        match runtime_for_account_unread
+            .block_on(core.set_exclude_spam_trash_from_account_unread(enabled))
+        {
+            Ok(()) => app.set_sync_status(UiMessage::plain(
+                "Account unread count preference saved.",
+            )),
+            Err(error) => {
+                app.set_exclude_spam_trash_from_account_unread(!enabled);
+                state_for_account_unread
+                    .borrow_mut()
+                    .exclude_spam_trash_from_account_unread = !enabled;
+                refresh_sidebar(&state_for_account_unread);
+                app.set_sync_status(UiMessage::detail(
+                    "Could not save account unread count preference: {}",
+                    error,
+                ));
+            }
+        }
+    });
+
+    let app_weak = app.as_weak();
     let state_for_profiles = Rc::clone(state);
     let runtime_for_profiles = runtime.clone();
     app.on_save_mail_profile(move |profile_id, name, color| {

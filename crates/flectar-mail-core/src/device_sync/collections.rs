@@ -131,6 +131,7 @@ pub(crate) const SYNCED_PREFERENCES: &[&str] = &[
     "collectIncomingContacts",
     "suggestLearnedContacts",
     "showAccountBadges",
+    "excludeSpamTrashFromAccountUnread",
     "syncSignIns",
     // Each device uses only the keys set on its own operating system, as
     // keyboards differ between them.

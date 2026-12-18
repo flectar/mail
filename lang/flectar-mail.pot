@@ -10762,6 +10762,14 @@ msgid ""
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Leave Spam and Trash out of account unread counts"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "spam trash unread count collapsed account badge exclude"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Inbox behavior"
 msgstr ""
 
@@ -11189,6 +11197,12 @@ msgstr ""
 msgid ""
 "Choose when the sidebar shows each mailbox, in every account. The Inbox "
 "always shows, and so does the mailbox you have open."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"When an account is collapsed, its unread badge leaves out messages in Spam "
+"and Trash. Open accounts still show each folder's own count."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
