@@ -2639,3 +2639,44 @@ fn a_details_closed_again_leaves_no_box_pointing_at_a_freed_block() {
     }
     assert_eq!(node(&doc, "#p").layout_parent.get(), None);
 }
+
+/// Open and close the `<details id=d>` of `html`, then walk up the containing
+/// blocks of `#i`, as the reader does for an element with a background image.
+fn open_and_close_then_place_inner(html: &str) {
+    let mut doc = document(html);
+    let details = doc.query_selector("#d").unwrap().unwrap();
+    doc.mutate()
+        .set_attribute(details, blitz_dom::qual_name!("open"), "");
+    doc.resolve(0.0);
+    doc.mutate()
+        .clear_attribute(details, blitz_dom::qual_name!("open"));
+    doc.resolve(0.0);
+    let inner = node(&doc, "#i");
+    if let Some(parent) = inner.layout_parent.get() {
+        assert!(
+            doc.get_node(parent).is_some(),
+            "#i points at freed {parent:?}"
+        );
+    }
+    inner.absolute_position(0.0, 0.0);
+}
+
+#[test]
+fn a_details_closed_again_frees_no_parent_of_display_contents_children() {
+    // The section's inline content is laid out by its anonymous slot, which
+    // takes the children of a `display: contents` element as its own.
+    open_and_close_then_place_inner(
+        "<details id=d><summary>s</summary><span style='display:contents'>
+         <span id=i style='background-image:url(x.png)'>t</span></span></details>",
+    );
+}
+
+#[test]
+fn a_details_closed_again_frees_no_parent_of_a_split_elements_content() {
+    // An inline element that holds a block is split around it (0026), and the
+    // content of each part is laid out directly by the part's anonymous block.
+    open_and_close_then_place_inner(
+        "<details id=d><summary>s</summary><span><b id=i style='background-image:url(x.png)'>a</b>
+         <div>b</div></span></details>",
+    );
+}

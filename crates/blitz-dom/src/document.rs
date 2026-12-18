@@ -981,11 +981,22 @@ impl BaseDocument {
                 ids
             })
             .unwrap_or_default();
-        for child_id in laid_out {
-            if let Some(child) = self.nodes.get(child_id) {
-                if child.layout_parent.get() == Some(node_id) {
-                    child.layout_parent.set(None);
-                }
+        // An anonymous inline root also lays out, directly, the children of a
+        // `display: contents` element and the content of an element a block
+        // splits, which outlive it in a `<details>` closed again. Look through
+        // the elements without boxes of their own that it holds too. A removed
+        // element takes its subtree with it.
+        let anonymous = self.nodes.get(node_id).is_some_and(|node| node.is_anonymous());
+        let mut pending = laid_out;
+        while let Some(child_id) = pending.pop() {
+            let Some(child) = self.nodes.get(child_id) else {
+                continue;
+            };
+            if child.layout_parent.get() == Some(node_id) {
+                child.layout_parent.set(None);
+            }
+            if anonymous && child.layout_children.borrow().is_none() {
+                pending.extend(child.children.iter().copied());
             }
         }
         self.nodes.remove(node_id)
