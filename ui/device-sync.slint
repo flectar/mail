@@ -1527,7 +1527,7 @@ export component JoinDeviceDialog inherits SyncModal {
         body-text: root.body-text;
         declined-text: @tr("Your other device did not add this one.");
         expired-text: @tr("The code expired. Get a new one on your other device.");
-        not-found-text: root.method == "recovery" ? @tr("No sync on this server uses these words. Check each word, and the server address.")
+        not-found-text: root.method == "recovery" ? @tr("No sync uses these words. Check each word.")
             : root.method == "code" ? @tr("That code didn't work. Check it, or get a new one on your other device.")
             : @tr("That QR code isn't for Flectar Mail Sync, or it expired.");
     }

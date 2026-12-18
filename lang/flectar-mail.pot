@@ -8923,9 +8923,7 @@ msgid "The code expired. Get a new one on your other device."
 msgstr ""
 
 #: ui/device-sync.slint
-msgid ""
-"No sync on this server uses these words. Check each word, and the server "
-"address."
+msgid "No sync uses these words. Check each word."
 msgstr ""
 
 #: ui/device-sync.slint

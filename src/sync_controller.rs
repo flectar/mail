@@ -1102,14 +1102,19 @@ fn spaced_code(code: &str) -> String {
     )
 }
 
-/// Names another sync server than Flectar's, for development and tests.
-/// Settings offers only Flectar Mail Sync while no other server can run it
-/// (#1049); a device that already syncs keeps the server it uses.
+/// Names another sync server than Flectar's, for development. Only debug
+/// builds read it, as with `FLECTAR_MAIL_TLS_INSECURE`, so nothing in a
+/// release's environment can move sync elsewhere. Settings offers only
+/// Flectar Mail Sync while no other server can run it (#1049); a device that
+/// already syncs keeps the server it uses.
 const SERVER_ENV: &str = "FLECTAR_MAIL_SYNC_URL";
 
 /// The sync server that [`SERVER_ENV`] names as the client takes it, `None`
 /// for Flectar's, or why it isn't a server address.
 fn chosen_server() -> Result<Option<String>, String> {
+    if !cfg!(debug_assertions) {
+        return Ok(None);
+    }
     named_server(std::env::var(SERVER_ENV))
 }
 
