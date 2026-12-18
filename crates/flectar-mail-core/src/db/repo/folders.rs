@@ -933,6 +933,16 @@ pub fn set_backfill(conn: &Connection, id: i64, cursor: Option<i64>, done: bool)
     })
 }
 
+/// Notes that folder `id` still has to get mail of the account's history, as
+/// this device syncs it again after it was left out (#253).
+pub fn reopen_backfill(conn: &Connection, id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE folders SET backfill_done = 0 WHERE id = ?1",
+        params![id],
+    )?;
+    Ok(())
+}
+
 /// Re-open historical work after an account's download window changes. Keep
 /// the cursor so widening to All can continue below the oldest known UID.
 pub fn reopen_backfill_for_account(conn: &Connection, account_id: i64) -> Result<()> {

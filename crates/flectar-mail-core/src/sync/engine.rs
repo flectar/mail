@@ -1870,6 +1870,32 @@ pub(crate) async fn set_throttled(ctx: &SyncCtx, account_id: i64, pause: &Pause)
     .await;
 }
 
+/// The account's settings for the next piece of work of a worker, from the
+/// store. What a worker stores as complete is compared with the stored
+/// settings, and those sent to the worker can be older: two changes can be sent
+/// in the opposite order, and a change during a restart of the worker isn't
+/// sent to it. Those sent wake the worker, and serve only if the store can't be
+/// read.
+pub(crate) async fn current_settings(
+    ctx: &SyncCtx,
+    account_id: i64,
+    sent: &mut watch::Receiver<AccountSettings>,
+) -> AccountSettings {
+    // Seen before the read, so that a later change wakes the worker again.
+    let sent = sent.borrow_and_update().clone();
+    match ctx
+        .db
+        .read(move |conn| repo::accounts::get_config(conn, account_id))
+        .await
+    {
+        Ok(stored) => stored.map_or(sent, |config| config.settings),
+        Err(error) => {
+            tracing::warn!(account_id, %error, "could not read the account's settings");
+            sent
+        }
+    }
+}
+
 /// How long the account waits between checks for new mail, as its settings
 /// say, or `None` when it checks only when asked.
 pub(crate) async fn check_interval(
