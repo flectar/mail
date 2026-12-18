@@ -328,7 +328,7 @@ async fn first_found(
 }
 
 /// The address's local part and its domain in lowercase ASCII (IDNA).
-fn split_address(address: &str) -> Option<(String, String)> {
+pub(crate) fn split_address(address: &str) -> Option<(String, String)> {
     let (local, domain) = address.trim().rsplit_once('@')?;
     if local.is_empty() || local.contains(char::is_whitespace) {
         return None;

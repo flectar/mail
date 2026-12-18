@@ -8,6 +8,7 @@ import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { ScrollFade } from "scroll-fade.slint";
 import { Badge } from "badge.slint";
 import { ListScrollbar } from "hide-on-scroll.slint";
+import { Icons } from "../look.slint";
 
 export global CalendarAgendaStyle {
     public pure function color(index: int) -> color {
@@ -34,7 +35,7 @@ export component CalendarAgendaFilter inherits Rectangle {
         width: parent.width;
         height: parent.height;
         compact: root.compact;
-        icon: @image-url("../icons/lucide/outline/filter.svg");
+        icon: Icons.filter;
         icon-color: root.filter-count > 0 ? AppTheme.accent : AppTheme.secondary;
         active: popup.is-open || root.filter-count > 0;
         hover-background: AppTheme.muted-control-bg;
@@ -99,7 +100,7 @@ export component CalendarAgendaFilter inherits Rectangle {
                                 border-width: 1px;
                                 border-color: CalendarAgendaStyle.color(filter.color-index);
                                 background: filter.checked ? CalendarAgendaStyle.color(filter.color-index) : transparent;
-                                Image { visible: filter.checked; x: 3px; y: 3px; width: 12px; height: 12px; source: @image-url("../icons/lucide/outline/check.svg"); colorize: white; }
+                                Image { visible: filter.checked; x: 3px; y: 3px; width: 12px; height: 12px; source: Icons.check; colorize: white; }
                             }
                             filter-name := Text { x: 36px; y: filter.account == "" ? max(14px, (52px - self.height) / 2) : 6px; width: parent.width - 44px; height: max(24px, self.preferred-height); text: filter.name; color: AppTheme.heading; font-size: TypeScale.body; overflow: elide; vertical-alignment: center; }
                             filter-account := Text { x: 36px; y: filter-name.y + filter-name.height - 1px; width: parent.width - 44px; height: max(17px, self.preferred-height); text: filter.account; color: AppTheme.secondary; font-size: TypeScale.caption; overflow: elide; }
@@ -283,7 +284,7 @@ export component CalendarAgenda inherits Rectangle {
                             padding-right: 8px;
                             spacing: 6px;
                             cross-axis-alignment: center;
-                            Image { width: 12px; height: 12px; source: @image-url("../icons/lucide/outline/calendar.svg"); colorize: CalendarAgendaStyle.color(entry.event.color-index); }
+                            Image { width: 12px; height: 12px; source: Icons.calendar; colorize: CalendarAgendaStyle.color(entry.event.color-index); }
                             Text { text: entry.event.calendar != "" ? entry.event.calendar : @tr("Local calendar"); color: AppTheme.body; font-size: TypeScale.caption; overflow: elide; horizontal-stretch: 1; }
                         }
                     }
@@ -333,7 +334,7 @@ export component CalendarAgenda inherits Rectangle {
         HorizontalBox {
             padding: 0px;
             alignment: center;
-            Image { width: 36px; height: 36px; source: @image-url("../icons/lucide/outline/calendar.svg"); colorize: AppTheme.muted; }
+            Image { width: 36px; height: 36px; source: Icons.calendar; colorize: AppTheme.muted; }
         }
         Text { text: root.filter-count > 0 ? @tr("No events match your filters") : @tr("No events this month"); color: AppTheme.heading; font-size: TypeScale.body-large; font-weight: 600; horizontal-alignment: center; }
         Text { text: root.filter-count > 0 ? @tr("Show more calendars to see their events.") : @tr("Create an event to start planning your month."); color: AppTheme.secondary; font-size: TypeScale.secondary; horizontal-alignment: center; wrap: word-wrap; }

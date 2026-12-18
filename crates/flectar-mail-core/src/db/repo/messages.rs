@@ -988,19 +988,31 @@ pub fn content_progress_since(
     .map_err(Into::into)
 }
 
-/// Compatibility tuple used by the existing body worker.
-pub fn body_progress(conn: &Connection, account_id: i64) -> Result<(u64, u64)> {
-    let progress = content_progress(conn, account_id)?;
-    Ok((progress.done, progress.total))
-}
-
-pub fn body_progress_since(
+/// Whether mail of `account_id` since `cutoff_ms` waits for its text to be
+/// downloaded in the background: mail [`content_progress_since`] counts as
+/// unfinished, short of what is being fetched right now. It is asked after
+/// every sync cycle, so it reads the index of waiting mail one folder of the
+/// account after another, in the order written, and costs the same whatever
+/// the account holds and whatever waits in another one.
+pub fn text_waits_since(
     conn: &Connection,
     account_id: i64,
     cutoff_ms: Option<i64>,
-) -> Result<(u64, u64)> {
-    let progress = content_progress_since(conn, account_id, cutoff_ms)?;
-    Ok((progress.done, progress.total))
+) -> Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (
+           SELECT 1 FROM accounts a
+           CROSS JOIN folders f ON f.account_id = a.id
+           CROSS JOIN messages m INDEXED BY idx_messages_pending_body_page
+             ON m.folder_id = f.id
+           WHERE a.id = ?1 AND a.provider <> 'gmail'
+             AND COALESCE(f.role, '') <> 'all'
+             AND m.uid IS NOT NULL AND m.body_state = 'none'
+             AND (?2 IS NULL OR COALESCE(m.internal_date, m.date) >= ?2))",
+        params![account_id, cutoff_ms],
+        |row| row.get(0),
+    )
+    .map_err(Into::into)
 }
 
 pub fn set_body_state(conn: &Connection, id: i64, state: &str) -> Result<()> {
@@ -1081,6 +1093,140 @@ pub fn set_has_attachments_from_rows(conn: &Connection, message_id: i64) -> Resu
     )? > 0)
 }
 
+/// A file inside a winmail.dat, or an Outlook message file (#257).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileInside {
+    /// Where it is in what holds it, which finds it there again: its index
+    /// among a winmail.dat's files; `0` for the message an Outlook message
+    /// file holds, and `0.` and its part id there for that message's files.
+    pub part_id: String,
+    pub name: Option<String>,
+    pub mime_type: String,
+    pub content_id: Option<String>,
+    pub size: i64,
+    pub is_inline: bool,
+}
+
+/// Records, once, what attachment `container_id` holds (#257): `files`,
+/// which then list in its place, or None when it couldn't be read or holds
+/// none, so it lists as itself. The `message` an Outlook message file holds
+/// shows below the text of its mail ([`show_messages_inside`]) and is found
+/// by search. Gives the thread of its message when this changed what lists.
+pub fn set_files_inside(
+    conn: &mut Connection,
+    container_id: i64,
+    files: Option<&[FileInside]>,
+    message: Option<&crate::mime::EmbeddedMessage>,
+) -> Result<Option<i64>> {
+    let files = files.filter(|files| !files.is_empty());
+    let tx = conn.transaction()?;
+    if tx.execute(
+        "UPDATE attachments SET unpacked = ?2
+         WHERE id = ?1 AND unpacked IS NULL AND parent_id IS NULL",
+        params![container_id, files.is_some()],
+    )? == 0
+    {
+        return Ok(None);
+    }
+    let message_id: i64 = tx.query_row(
+        "SELECT message_id FROM attachments WHERE id = ?1",
+        [container_id],
+        |row| row.get(0),
+    )?;
+    if let Some(files) = files {
+        let mut insert = tx.prepare_cached(
+            "INSERT INTO attachments (
+               message_id, parent_id, part_id, filename, mime_type, size, content_id, is_inline,
+               inside_message
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        )?;
+        for file in files {
+            insert.execute(params![
+                message_id,
+                container_id,
+                file.part_id,
+                file.name,
+                file.mime_type,
+                file.size,
+                file.content_id,
+                file.is_inline,
+                // The files of the message an Outlook message file holds.
+                file.part_id.contains('.'),
+            ])?;
+        }
+        if let Some(message) = message {
+            tx.execute(
+                "INSERT INTO attachment_messages (attachment_id, message, text) VALUES (?1, ?2, ?3)",
+                params![
+                    container_id,
+                    serde_json::to_string(message)?,
+                    crate::mime::message_text(message),
+                ],
+            )?;
+            super::search::index_message(&tx, message_id)?;
+        }
+    }
+    set_has_attachments_from_rows(&tx, message_id)?;
+    let thread_id = get_row(&tx, message_id)?.and_then(|row| row.thread_id);
+    if let Some(thread_id) = thread_id {
+        super::threads::recompute(&tx, thread_id)?;
+    }
+    tx.commit()?;
+    Ok(thread_id)
+}
+
+/// What attachment `id` stands for: the files inside it once it's read and
+/// holds some (#257), else itself. The files of the message an Outlook
+/// message file holds list too, but stay inside that message, as a forward
+/// sends it.
+pub fn listed_as(conn: &Connection, id: i64) -> Result<Vec<AttachmentMeta>> {
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT {ATTACHMENT_META_COLUMNS} FROM attachments a
+         WHERE a.parent_id = ?1 AND instr(a.part_id, '.') = 0
+           AND EXISTS (SELECT 1 FROM attachments p WHERE p.id = ?1 AND p.unpacked = 1)
+         UNION ALL
+         SELECT {ATTACHMENT_META_COLUMNS} FROM attachments a
+         WHERE a.id = ?1 AND {LISTED_ATTACHMENTS}
+         ORDER BY 1"
+    ))?;
+    Ok(stmt
+        .query_map([id], |row| attachment_meta_from_row(row, 0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// Shows each of `details` with the messages inside the Outlook message
+/// files it came with below its text, as its body shows a message forwarded
+/// inside it (#257). Only the reader shows them: a body sent, saved or
+/// quoted from elsewhere is as it was stored. One whose body isn't here yet
+/// waits for it.
+pub fn show_messages_inside(conn: &Connection, details: &mut [MessageDetail]) -> Result<()> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT am.message FROM attachment_messages am
+         JOIN attachments a ON a.id = am.attachment_id
+         WHERE a.message_id = ?1 AND a.unpacked = 1
+         ORDER BY a.id",
+    )?;
+    for detail in details {
+        if detail.text_body.is_none() && detail.html_body.is_none() {
+            continue;
+        }
+        let messages = stmt
+            .query_map([detail.id], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .iter()
+            .filter_map(|json| serde_json::from_str(json).ok())
+            .collect::<Vec<crate::mime::EmbeddedMessage>>();
+        if messages.is_empty() {
+            continue;
+        }
+        let (text, html) =
+            crate::mime::with_messages(detail.text_body.take(), detail.html_body.take(), &messages);
+        detail.text_body = text;
+        detail.html_body = html;
+    }
+    Ok(())
+}
+
 pub fn store_body(
     conn: &Connection,
     id: i64,
@@ -1095,6 +1241,9 @@ pub fn store_body(
          ON CONFLICT(message_id) DO UPDATE SET text_body = excluded.text_body, html_body = excluded.html_body",
         params![id, text_body, html_body],
     )?;
+    // Kept again by the one storing a body that shows messages below what
+    // was written ([`store_written_body`]).
+    conn.execute("DELETE FROM written_bodies WHERE message_id = ?1", [id])?;
     // The full text replaces the preview a code was first looked for in.
     let received: Option<(String, String)> = conn
         .query_row(
@@ -1129,6 +1278,65 @@ pub fn store_body(
         ],
     )?;
     Ok(())
+}
+
+/// Keeps what message `id`'s body was as written beside the body just
+/// stored ([`store_body`]), which shows the messages it carries below that
+/// (#455, #257). A reply, a forward, Edit as New and a draft take it
+/// ([`written_body`]).
+pub fn store_written_body(
+    conn: &Connection,
+    id: i64,
+    written: &crate::mime::WrittenBody,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO written_bodies (message_id, text_body, html_body) VALUES (?1, ?2, ?3)
+         ON CONFLICT(message_id) DO UPDATE SET text_body = excluded.text_body,
+                                               html_body = excluded.html_body",
+        params![id, written.text, written.html],
+    )?;
+    // A code is the reader's to enter only where the sender wrote it, not
+    // in a message the mail carries, which was sent to someone else.
+    let subject: Option<String> = conn
+        .query_row(
+            "SELECT subject FROM messages
+             WHERE id = ?1 AND is_outgoing = 0 AND is_draft = 0 AND sender_verification != ''",
+            [id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(subject) = subject {
+        conn.execute(
+            "UPDATE messages SET verification_code = ?2 WHERE id = ?1",
+            params![
+                id,
+                find_verification_code(
+                    &subject,
+                    written.text.as_deref(),
+                    written.html.as_deref(),
+                    "",
+                )
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+/// What message `id`'s body was as written, when the body stored shows the
+/// messages it carries below that (#257).
+pub fn written_body(conn: &Connection, id: i64) -> Result<Option<crate::mime::WrittenBody>> {
+    Ok(conn
+        .query_row(
+            "SELECT text_body, html_body FROM written_bodies WHERE message_id = ?1",
+            [id],
+            |row| {
+                Ok(crate::mime::WrittenBody {
+                    text: row.get(0)?,
+                    html: row.get(1)?,
+                })
+            },
+        )
+        .optional()?)
 }
 
 /// A message whose kept body is to be read again (#455), with its account
@@ -1444,6 +1652,8 @@ pub struct NewAttachment<'a> {
     pub size: Option<i64>,
     pub content_id: Option<&'a str>,
     pub is_inline: bool,
+    /// See [`AttachmentMeta::inside_message`].
+    pub inside_message: bool,
 }
 
 pub fn replace_attachments(
@@ -1467,7 +1677,7 @@ pub fn replace_attachments(
         let mut stmt = conn.prepare(
             "SELECT id, part_id, filename, mime_type, size, content_id,
                     file_path IS NOT NULL, imap_section IS NOT NULL
-             FROM attachments WHERE message_id = ?1 ORDER BY id",
+             FROM attachments WHERE message_id = ?1 AND parent_id IS NULL ORDER BY id",
         )?;
         let rows = stmt.query_map(params![message_id], |row| {
             Ok(Existing {
@@ -1524,7 +1734,7 @@ pub fn replace_attachments(
             conn.execute(
                 "UPDATE attachments
                  SET part_id = ?2, filename = ?3, mime_type = ?4, size = ?5,
-                     content_id = ?6, is_inline = ?7
+                     content_id = ?6, is_inline = ?7, inside_message = ?8
                  WHERE id = ?1",
                 params![
                     id,
@@ -1534,13 +1744,15 @@ pub fn replace_attachments(
                     a.size,
                     a.content_id,
                     a.is_inline as i64,
+                    a.inside_message,
                 ],
             )?;
         } else {
             conn.execute(
                 "INSERT INTO attachments (
-                   message_id, part_id, filename, mime_type, size, content_id, is_inline
-                 ) VALUES (?1,?2,?3,?4,?5,?6,?7)",
+                   message_id, part_id, filename, mime_type, size, content_id, is_inline,
+                   inside_message
+                 ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
                 params![
                     message_id,
                     a.part_id,
@@ -1549,6 +1761,7 @@ pub fn replace_attachments(
                     a.size,
                     a.content_id,
                     a.is_inline as i64,
+                    a.inside_message,
                 ],
             )?;
             used.insert(conn.last_insert_rowid());
@@ -1623,7 +1836,7 @@ pub fn upsert_planned_attachments(
                 .query_row(
                     "SELECT id FROM attachments
                      WHERE message_id = ?1 AND imap_section IS NULL
-                       AND content_id = ?2
+                       AND parent_id IS NULL AND content_id = ?2
                      ORDER BY (file_path IS NOT NULL) DESC, id
                      LIMIT 1",
                     params![message_id, attachment.content_id],
@@ -1638,7 +1851,7 @@ pub fn upsert_planned_attachments(
                 .query_row(
                     "SELECT id FROM attachments
                      WHERE message_id = ?1 AND imap_section IS NULL
-                       AND filename = ?2
+                       AND parent_id IS NULL AND filename = ?2
                        AND (mime_type = ?3 OR mime_type IS NULL)
                      ORDER BY (file_path IS NOT NULL) DESC, id
                      LIMIT 1",
@@ -1657,7 +1870,8 @@ pub fn upsert_planned_attachments(
                      mime_type = COALESCE(?4, mime_type),
                      size = COALESCE(?5, size),
                      content_id = COALESCE(?6, content_id),
-                     is_inline = ?7
+                     is_inline = ?7,
+                     inside_message = ?8
                  WHERE id = ?1",
                 params![
                     id,
@@ -1667,14 +1881,16 @@ pub fn upsert_planned_attachments(
                     attachment.size as i64,
                     attachment.content_id,
                     attachment.is_inline as i64,
+                    attachment.message.is_some(),
                 ],
             )?;
             id
         } else {
             conn.execute(
                 "INSERT INTO attachments (
-                   message_id, filename, mime_type, size, content_id, is_inline, imap_section
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                   message_id, filename, mime_type, size, content_id, is_inline, imap_section,
+                   inside_message
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
                     message_id,
                     attachment.filename,
@@ -1683,6 +1899,7 @@ pub fn upsert_planned_attachments(
                     attachment.content_id,
                     attachment.is_inline as i64,
                     attachment.section,
+                    attachment.message.is_some(),
                 ],
             )?;
             conn.last_insert_rowid()
@@ -1878,22 +2095,35 @@ const DETAIL_MESSAGE_COLS: &str = "
     EXISTS (SELECT 1 FROM blocked_senders b WHERE b.address = LOWER(m.from_addr))
         AS sender_blocked";
 
-/// An attachment from its id, filename, mime_type, size, is_inline and
-/// content_id, in that order from `first_col`.
+/// The columns [`attachment_meta_from_row`] reads, of the attachments
+/// table as `a`, and what the reader leaves out and in which order it lists
+/// the rest: an attachment whose files show in its place isn't listed, and
+/// those files are listed where it would be.
+const ATTACHMENT_META_COLUMNS: &str = "a.id, a.filename, a.mime_type, a.size, a.is_inline,
+     a.content_id, a.unpacked IS NULL AND a.parent_id IS NULL, a.inside_message";
+const LISTED_ATTACHMENTS: &str = "COALESCE(a.unpacked, 0) = 0";
+const ATTACHMENT_ORDER: &str = "COALESCE(a.parent_id, a.id), a.id";
+
+/// An attachment from its columns ([`ATTACHMENT_META_COLUMNS`]), from
+/// `first_col`.
 fn attachment_meta_from_row(
     row: &rusqlite::Row,
     first_col: usize,
 ) -> rusqlite::Result<AttachmentMeta> {
+    let filename: Option<String> = row.get(first_col + 1)?;
     let mime_type: Option<String> = row.get(first_col + 2)?;
     let is_inline = row.get::<_, i64>(first_col + 4)? != 0;
     let content_id: Option<String> = row.get(first_col + 5)?;
+    let unread = row.get::<_, i64>(first_col + 6)? != 0;
     Ok(AttachmentMeta {
         id: row.get(first_col)?,
+        holds_files: unread && crate::mime::holds_files(mime_type.as_deref(), filename.as_deref()),
+        // The files of the message an Outlook message file holds, which
+        // come after that message (`message_file_inside`).
+        inside_message: row.get::<_, i64>(first_col + 7)? != 0,
         // Cleaned at read time, so rows stored by older versions show the
         // same name as new ones.
-        filename: row
-            .get::<_, Option<String>>(first_col + 1)?
-            .map(|name| crate::mime::shown_attachment_name(&name)),
+        filename: filename.map(|name| crate::mime::shown_attachment_name(&name)),
         in_body: !crate::mime::is_file_part(is_inline, content_id.as_deref(), mime_type.as_deref()),
         mime_type,
         size: row.get(first_col + 3)?,
@@ -1945,10 +2175,11 @@ pub fn detail(conn: &Connection, id: i64) -> Result<MessageDetail> {
         .optional()?
         .ok_or_else(|| CoreError::NotFound(format!("message {id}")))?;
 
-    let mut astmt = conn.prepare(
-        "SELECT id, filename, mime_type, size, is_inline, content_id
-         FROM attachments WHERE message_id = ?1",
-    )?;
+    let mut astmt = conn.prepare(&format!(
+        "SELECT {ATTACHMENT_META_COLUMNS} FROM attachments a
+         WHERE a.message_id = ?1 AND {LISTED_ATTACHMENTS}
+         ORDER BY {ATTACHMENT_ORDER}"
+    ))?;
     let atts = astmt.query_map(params![id], |row| attachment_meta_from_row(row, 0))?;
     for a in atts {
         detail.attachments.push(a?);
@@ -1956,6 +2187,82 @@ pub fn detail(conn: &Connection, id: i64) -> Result<MessageDetail> {
     drop_unanswerable_receipt_requests(conn, std::slice::from_mut(&mut detail))?;
     super::returned_receipts::attach(conn, std::slice::from_mut(&mut detail))?;
     Ok(detail)
+}
+
+/// A file that the composer or an agent attached to a draft. The file is in
+/// the app's staging area until the draft is sent.
+pub struct StagedAttachment {
+    pub id: i64,
+    pub file_path: String,
+    pub filename: String,
+    pub mime_type: Option<String>,
+}
+
+/// The files attached to draft `draft_id`, in the order of attachment.
+/// `detail` does not give them: they are not parts of a stored message.
+pub fn staged_attachments(conn: &Connection, draft_id: i64) -> Result<Vec<StagedAttachment>> {
+    let mut statement = conn.prepare(
+        "SELECT id, file_path, filename, mime_type
+         FROM draft_attachments WHERE draft_id = ?1 ORDER BY id",
+    )?;
+    Ok(statement
+        .query_map(params![draft_id], |row| {
+            Ok(StagedAttachment {
+                id: row.get(0)?,
+                file_path: row.get(1)?,
+                filename: row.get(2)?,
+                mime_type: row.get(3)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// The path of the staged file with this `draft_attachments` row.
+pub fn staged_attachment_path(conn: &Connection, row_id: i64) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT file_path FROM draft_attachments WHERE id = ?1",
+            params![row_id],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+/// Notes draft `id`, which just went out as it was written, to be read again
+/// from the server when it carries a message, so that its sent copy shows
+/// that message below its text as a received one does (#257). Sending over
+/// SMTP reads the message it sent instead. Before the draft's files are let
+/// go ([`take_draft_attachment_paths`]).
+pub fn read_sent_draft_again(conn: &Connection, id: i64) -> Result<()> {
+    let files = conn
+        .prepare(
+            "SELECT filename, mime_type FROM draft_attachments WHERE draft_id = ?1
+             UNION ALL
+             SELECT COALESCE(filename, ''), mime_type FROM attachments
+             WHERE message_id = ?1 AND inside_message = 0",
+        )?
+        .query_map([id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    // A file sent without a type goes out with the one its name gives it.
+    let carries = files.into_iter().any(|(filename, mime_type)| {
+        crate::mime::is_message_type(
+            &mime_type.unwrap_or_else(|| crate::queue::mime_guess_from_name(&filename)),
+        )
+    });
+    // Read from the server: an original the draft kept may be from before it
+    // was changed here. One showing what it carries already is as it went.
+    if carries {
+        conn.execute(
+            "INSERT OR IGNORE INTO bodies_to_read_again (message_id)
+             SELECT id FROM messages
+             WHERE id = ?1 AND raw_path IS NULL
+               AND NOT EXISTS (SELECT 1 FROM written_bodies WHERE message_id = ?1)",
+            [id],
+        )?;
+    }
+    Ok(())
 }
 
 /// Remove composer staging rows and return their app-managed file paths so the
@@ -2027,11 +2334,12 @@ pub fn list_for_thread(conn: &Connection, thread_id: i64) -> Result<Vec<MessageD
         return Ok(out);
     }
 
-    let mut astmt = conn.prepare(
-        "SELECT a.message_id, a.id, a.filename, a.mime_type, a.size, a.is_inline, a.content_id
+    let mut astmt = conn.prepare(&format!(
+        "SELECT a.message_id, {ATTACHMENT_META_COLUMNS}
          FROM attachments a JOIN messages m ON m.id = a.message_id
-         WHERE m.thread_id = ?1",
-    )?;
+         WHERE m.thread_id = ?1 AND {LISTED_ATTACHMENTS}
+         ORDER BY {ATTACHMENT_ORDER}"
+    ))?;
     let mut by_message: std::collections::HashMap<i64, Vec<AttachmentMeta>> =
         std::collections::HashMap::new();
     let atts = astmt.query_map(params![thread_id], |row| {
@@ -2108,6 +2416,10 @@ pub fn max_uid_in_folder(conn: &Connection, folder_id: i64) -> Result<i64> {
     )?)
 }
 
+/// The text of message body `b` as it was written, with `written_bodies` `w`
+/// joined to it (#257).
+const WRITTEN_TEXT: &str = "CASE WHEN w.message_id IS NULL THEN b.text_body ELSE w.text_body END";
+
 /// The user's own sent messages with bodies, newest first - the corpus for
 /// learning their writing voice. `(id, subject, text_body)`.
 pub fn list_sent_bodies(
@@ -2119,12 +2431,15 @@ pub fn list_sent_bodies(
         Some(id) => ("AND m.account_id = ?2", vec![Box::new(limit), Box::new(id)]),
         None => ("", vec![Box::new(limit)]),
     };
+    // What the user wrote, without the messages a forward of theirs carried
+    // (#257).
     let sql = format!(
-        "SELECT m.id, m.subject, b.text_body
+        "SELECT m.id, m.subject, {WRITTEN_TEXT}
          FROM messages m
          JOIN folders f ON f.id = m.folder_id AND f.role = 'sent'
          JOIN message_bodies b ON b.message_id = m.id
-         WHERE m.is_draft = 0 AND b.text_body IS NOT NULL AND b.text_body <> '' {acc_sql}
+         LEFT JOIN written_bodies w ON w.message_id = m.id
+         WHERE m.is_draft = 0 AND {WRITTEN_TEXT} <> '' {acc_sql}
          ORDER BY m.date DESC LIMIT ?1"
     );
     let mut stmt = conn.prepare(&sql)?;
@@ -3251,7 +3566,7 @@ mod tests {
                 failed: 1,
             }
         );
-        assert_eq!(body_progress(&c, 1).unwrap(), (1, 2));
+        assert!(text_waits_since(&c, 1, None).unwrap());
 
         c.execute(
             "UPDATE messages SET date = CASE id WHEN ?1 THEN 100 ELSE 200 END
@@ -3267,6 +3582,32 @@ mod tests {
                 failed: 1,
             }
         );
+        // The downloads are woken for mail the count takes as unfinished,
+        // and for no other: not for mail from before the account's history,
+        // not for another account's, and not for what is being fetched.
+        assert!(text_waits_since(&c, 1, Some(150)).unwrap());
+        assert!(!text_waits_since(&c, 1, Some(250)).unwrap());
+        assert!(!text_waits_since(&c, 2, None).unwrap());
+        c.execute(
+            "UPDATE messages SET body_state = 'fetching' WHERE id = ?1",
+            params![missing_id],
+        )
+        .unwrap();
+        assert!(!text_waits_since(&c, 1, None).unwrap());
+        c.execute(
+            "UPDATE messages SET body_state = 'none' WHERE id = ?1",
+            params![missing_id],
+        )
+        .unwrap();
+        // Gmail's mail counts as finished however it is kept.
+        c.execute_batch(
+            "UPDATE accounts SET provider = 'gmail', mail_protocol = 'gmail';
+             UPDATE messages SET gm_msgid = 'g' || id WHERE uid IS NOT NULL",
+        )
+        .unwrap();
+        let progress = content_progress(&c, 1).unwrap();
+        assert_eq!((progress.done, progress.total), (3, 3));
+        assert!(!text_waits_since(&c, 1, None).unwrap());
     }
 
     #[test]
@@ -3506,6 +3847,7 @@ mod tests {
                 size: Some(900),
                 content_id: None,
                 is_inline: false,
+                inside_message: false,
             }],
         )
         .unwrap();
@@ -3530,6 +3872,174 @@ mod tests {
             .unwrap(),
             1
         );
+    }
+
+    /// The files of a message that is one of the files go where it goes,
+    /// as each way of listing files says (#257).
+    #[test]
+    fn issue_257_files_inside_a_message_are_marked_as_each_listing_says() {
+        let c = testutil::conn();
+        testutil::seed_account(&c);
+        let (_, message_id) = testutil::seed_message(&c, "a@test.dev", "Fwd", false);
+        let file = |part_id, filename, mime_type, inside_message| NewAttachment {
+            message_id,
+            part_id: Some(part_id),
+            filename: Some(filename),
+            mime_type: Some(mime_type),
+            size: Some(90),
+            content_id: None,
+            is_inline: false,
+            inside_message,
+        };
+        replace_attachments(
+            &c,
+            message_id,
+            &[
+                file("0", "Original.eml", "message/rfc822", false),
+                file("0.0", "plan.pdf", "application/pdf", true),
+            ],
+        )
+        .unwrap();
+        let planned = |section: &str, message| PlannedAttachment {
+            section: section.into(),
+            filename: Some(format!("{section}.pdf")),
+            mime_type: "application/pdf".into(),
+            size: 9,
+            content_id: None,
+            is_inline: false,
+            transfer_encoding: "base64".into(),
+            message,
+            whole_body: false,
+        };
+        upsert_planned_attachments(
+            &c,
+            message_id,
+            &[planned("3", None), planned("2.2", Some(0))],
+        )
+        .unwrap();
+        let listed: Vec<_> = detail(&c, message_id)
+            .unwrap()
+            .attachments
+            .into_iter()
+            .map(|file| (file.filename.unwrap(), file.inside_message))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("Original.eml".to_owned(), false),
+                ("plan.pdf".to_owned(), true),
+                ("3.pdf".to_owned(), false),
+                ("2.2.pdf".to_owned(), true),
+            ]
+        );
+    }
+
+    /// What was written is kept beside a body that shows the messages it
+    /// carries, and goes when the body is stored anew or let go (#257).
+    #[test]
+    fn issue_257_a_written_body_goes_with_the_body_it_was_kept_beside() {
+        let c = testutil::conn();
+        testutil::seed_account(&c);
+        let (_, id) = testutil::seed_message(&c, "a@test.dev", "Fwd", false);
+        let written = crate::mime::WrittenBody {
+            text: Some("Own.".into()),
+            html: None,
+        };
+        store_body(&c, id, Some("Own.\n\nForwarded."), None, None, true, None).unwrap();
+        store_written_body(&c, id, &written).unwrap();
+        assert_eq!(written_body(&c, id).unwrap(), Some(written.clone()));
+        // A body stored anew is as it was written, unless it says otherwise.
+        store_body(&c, id, Some("Other."), None, None, false, None).unwrap();
+        assert_eq!(written_body(&c, id).unwrap(), None);
+        // A body let go takes what was written with it.
+        store_written_body(&c, id, &written).unwrap();
+        c.execute("DELETE FROM message_bodies WHERE message_id = ?1", [id])
+            .unwrap();
+        assert_eq!(written_body(&c, id).unwrap(), None);
+    }
+
+    /// A code in a message the mail carries was sent to someone else, so
+    /// only what the sender wrote offers one (#257).
+    #[test]
+    fn issue_257_a_code_in_a_carried_message_is_not_offered() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        conn.execute(
+            "INSERT INTO threads (id, account_id, subject_norm) VALUES (10, 1, 'fwd')",
+            [],
+        )
+        .unwrap();
+        let code = |id: i64| -> Option<String> {
+            conn.query_row(
+                "SELECT verification_code FROM messages WHERE id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        let carried = "See below.\n\nFrom: Acme\nSubject: Your Acme code\n\n\
+                       Your verification code is 482913";
+        let id = insert(&conn, &received("Fwd: Acme", "See below.", false), 10).unwrap();
+        store_body(&conn, id, Some(carried), None, None, true, Some(carried)).unwrap();
+        assert_eq!(code(id).as_deref(), Some("482913"));
+        let written = |text: &str| crate::mime::WrittenBody {
+            text: Some(text.into()),
+            html: None,
+        };
+        store_written_body(&conn, id, &written("See below.")).unwrap();
+        assert_eq!(code(id), None);
+        // One the sender wrote still counts.
+        store_body(&conn, id, Some(carried), None, None, true, Some(carried)).unwrap();
+        store_written_body(&conn, id, &written("Your verification code is 551203")).unwrap();
+        assert_eq!(code(id).as_deref(), Some("551203"));
+    }
+
+    /// A draft that went out as it was written is read again from the
+    /// server when it carries a message, so that its sent copy shows that
+    /// message below its text (#257).
+    #[test]
+    fn issue_257_a_sent_draft_carrying_a_message_is_read_again() {
+        let c = testutil::conn();
+        testutil::seed_account(&c);
+        let sent = |subject: &str, filename: &str, mime_type: Option<&str>| -> i64 {
+            let (_, id) = testutil::seed_message(&c, "me@test.dev", subject, false);
+            c.execute(
+                "INSERT INTO draft_attachments (draft_id, file_path, filename, mime_type)
+                 VALUES (?1, 'staged', ?2, ?3)",
+                params![id, filename, mime_type],
+            )
+            .unwrap();
+            id
+        };
+        let read_again = |id: i64| {
+            read_sent_draft_again(&c, id).unwrap();
+            body_to_read_again(&c, id).unwrap().is_some()
+        };
+        assert!(read_again(sent("Fwd", "Lunch.eml", Some("message/rfc822"))));
+        // A file sent without a type goes with the one its name gives it.
+        assert!(read_again(sent("Fwd 2", "Lunch.EML", None)));
+        assert!(!read_again(sent(
+            "Plan",
+            "plan.pdf",
+            Some("application/pdf")
+        )));
+        // An original the draft kept may be from before it was changed here.
+        let kept = sent("Fwd 3", "Lunch.eml", Some("message/rfc822"));
+        c.execute(
+            "UPDATE messages SET raw_path = '/drafts/kept.eml' WHERE id = ?1",
+            [kept],
+        )
+        .unwrap();
+        assert!(!read_again(kept));
+        // A body that shows what it carries already is as it went.
+        let shown = sent("Fwd 4", "Lunch.eml", Some("message/rfc822"));
+        store_body(&c, shown, Some("Own.\n\nLunch."), None, None, true, None).unwrap();
+        let written = crate::mime::WrittenBody {
+            text: Some("Own.".into()),
+            html: None,
+        };
+        store_written_body(&c, shown, &written).unwrap();
+        assert!(!read_again(shown));
     }
 
     #[test]
@@ -3684,5 +4194,163 @@ mod tests {
             .unwrap();
         assert_eq!(folders, [1, 2, 3, 6]);
         assert_eq!(oldest_relink_pending(&conn, 1).unwrap(), None);
+    }
+
+    /// A winmail.dat on its own, as a full parse of message `message_id`
+    /// stores it (#257).
+    fn parse_winmail(conn: &Connection, message_id: i64) {
+        replace_attachments(
+            conn,
+            message_id,
+            &[NewAttachment {
+                message_id,
+                part_id: Some("0"),
+                filename: Some("winmail.dat"),
+                mime_type: Some("application/ms-tnef"),
+                size: Some(900),
+                content_id: None,
+                is_inline: false,
+                inside_message: false,
+            }],
+        )
+        .unwrap();
+    }
+
+    fn listed(conn: &Connection, message_id: i64) -> Vec<(Option<String>, bool)> {
+        detail(conn, message_id)
+            .unwrap()
+            .attachments
+            .into_iter()
+            .map(|file| (file.filename, file.holds_files))
+            .collect()
+    }
+
+    /// A winmail.dat read once lists the files inside it in its place, by
+    /// their places in it. A full parse of its message leaves them, and they
+    /// go with it (#257).
+    #[test]
+    fn a_winmail_dat_lists_the_files_inside_it_in_its_place() {
+        let mut c = testutil::conn();
+        testutil::seed_account(&c);
+        let (thread_id, message_id) =
+            testutil::seed_message(&c, "sender@example.com", "Report", false);
+        parse_winmail(&c, message_id);
+        let container: i64 = c
+            .query_row(
+                "SELECT id FROM attachments WHERE message_id = ?1",
+                [message_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(listed(&c, message_id), [(Some("winmail.dat".into()), true)]);
+        let first = |c: &Connection| {
+            crate::db::repo::threads::get_summary(c, thread_id)
+                .unwrap()
+                .unwrap()
+                .first_attachment
+                .unwrap()
+        };
+        assert!(first(&c).holds_files);
+
+        let files = [
+            FileInside {
+                part_id: "0".into(),
+                name: Some("report.pdf".into()),
+                mime_type: "application/pdf".into(),
+                content_id: None,
+                size: 15,
+                is_inline: false,
+            },
+            FileInside {
+                part_id: "1".into(),
+                name: None,
+                mime_type: "application/octet-stream".into(),
+                content_id: Some("image001.png@01DB4F2A".into()),
+                size: 3,
+                is_inline: false,
+            },
+        ];
+        assert_eq!(
+            set_files_inside(&mut c, container, Some(&files), None).unwrap(),
+            Some(thread_id)
+        );
+        // It's read once.
+        assert_eq!(
+            set_files_inside(&mut c, container, None, None).unwrap(),
+            None
+        );
+        assert_eq!(
+            listed(&c, message_id),
+            [(Some("report.pdf".into()), false), (None, false)]
+        );
+        let places = c
+            .prepare("SELECT part_id, size FROM attachments WHERE parent_id = ?1 ORDER BY id")
+            .unwrap()
+            .query_map([container], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(places, [("0".into(), 15), ("1".into(), 3)]);
+        assert_eq!(
+            listed_as(&c, container)
+                .unwrap()
+                .into_iter()
+                .map(|file| file.filename)
+                .collect::<Vec<_>>(),
+            [Some("report.pdf".into()), None]
+        );
+        let shown = first(&c);
+        assert_eq!(shown.filename.as_deref(), Some("report.pdf"));
+        assert!(!shown.holds_files);
+        assert!(carries_files(&c, message_id).unwrap());
+
+        // A full parse again keeps them.
+        parse_winmail(&c, message_id);
+        assert_eq!(listed(&c, message_id).len(), 2);
+        // Without the winmail.dat, they're gone.
+        c.execute("DELETE FROM attachments WHERE id = ?1", [container])
+            .unwrap();
+        assert!(listed(&c, message_id).is_empty());
+        assert!(!carries_files(&c, message_id).unwrap());
+    }
+
+    /// A winmail.dat that can't be read, or holds no files, lists as itself,
+    /// as any other file (#257).
+    #[test]
+    fn a_winmail_dat_without_files_lists_as_itself() {
+        for files in [None, Some(Vec::new())] {
+            let mut c = testutil::conn();
+            testutil::seed_account(&c);
+            let (thread_id, message_id) =
+                testutil::seed_message(&c, "sender@example.com", "Rich text", false);
+            parse_winmail(&c, message_id);
+            set_has_attachments_from_rows(&c, message_id).unwrap();
+            let container: i64 = c
+                .query_row(
+                    "SELECT id FROM attachments WHERE message_id = ?1",
+                    [message_id],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(
+                set_files_inside(&mut c, container, files.as_deref(), None).unwrap(),
+                Some(thread_id)
+            );
+            assert_eq!(
+                listed(&c, message_id),
+                [(Some("winmail.dat".into()), false)]
+            );
+            assert_eq!(
+                listed_as(&c, container)
+                    .unwrap()
+                    .into_iter()
+                    .map(|file| file.id)
+                    .collect::<Vec<_>>(),
+                [container]
+            );
+            assert!(carries_files(&c, message_id).unwrap());
+        }
     }
 }

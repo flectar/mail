@@ -1,7 +1,7 @@
 import { ScrollView } from "std-widgets.slint";
 import { Button } from "../components/button.slint";
 import { ConfirmationDialog } from "../components/confirmation-dialog.slint";
-import { CheckBox, LineEdit } from "../components/controls.slint";
+import { AddressField, CheckBox, LineEdit } from "../components/controls.slint";
 import { DateField } from "../components/date-field.slint";
 import { DateTimeFields } from "../components/date-time-fields.slint";
 import { Select } from "../components/select.slint";
@@ -10,6 +10,8 @@ import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { CalendarEditorExtras, CalendarEditorForm } from "../components/calendar-editor-extras.slint";
 import { CalendarDescription, CalendarDescriptionLinkEditor } from "../components/calendar-description.slint";
+import { ComposerContactMenu } from "../components/composer-contact-menu.slint";
+import { Icons } from "../look.slint";
 
 export struct CalendarEditorTarget {
     calendar-id: string,
@@ -174,6 +176,95 @@ component EventTimeRow inherits VerticalLayout {
     }
 }
 
+// Whom a new event invites, with the contacts that match the address being
+// typed under it. Arrows and Return pick one of them, and Escape puts them
+// away.
+component AttendeesField inherits VerticalLayout {
+    in property <bool> compact;
+    in property <color> label-color;
+    // Scroll the form to the field, at this height in the window.
+    callback reveal(length);
+    private property <int> highlighted: 0;
+    private property <int> shown: CalendarEditorForm.attendee-suggestions.length;
+    changed shown => { root.highlighted = 0; }
+    private property <int> mistakes: CalendarEditorForm.attendees-mistakes;
+    changed mistakes => {
+        root.reveal(root.absolute-position.y);
+        input.focus();
+    }
+    spacing: 4px;
+
+    Text { text: @tr("ATTENDEES"); color: root.label-color; font-size: TypeScale.caption; font-weight: 700; wrap: word-wrap; }
+    FocusScope {
+        height: input.height;
+        capture-key-pressed(event) => {
+            if root.shown == 0 {
+                return reject;
+            }
+            // As in a composer's recipient fields.
+            if event.text == Key.DownArrow {
+                root.highlighted = min(root.shown - 1, root.highlighted + 1);
+                return accept;
+            }
+            if event.text == Key.UpArrow {
+                root.highlighted = max(0, root.highlighted - 1);
+                return accept;
+            }
+            if event.text == Key.Return || event.text == Key.Tab {
+                CalendarEditorForm.select-attendee(root.highlighted);
+                input.move-caret-to-end();
+                return accept;
+            }
+            if event.text == Key.Escape {
+                CalendarEditorForm.dismiss-attendee-suggestions();
+                return accept;
+            }
+            reject
+        }
+
+        input := AddressField {
+            width: parent.width;
+            line-box: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+            text <=> CalendarEditorForm.attendees;
+            placeholder-text: @tr("Add people by email address");
+            input-label: @tr("Attendees");
+            invalid: CalendarEditorForm.attendees-error != "";
+            input-description: CalendarEditorForm.attendees-error;
+            edited(text) => { CalendarEditorForm.attendees-edited(text); }
+        }
+    }
+    if root.shown > 0 : ComposerContactMenu {
+        contacts: CalendarEditorForm.attendee-suggestions;
+        highlighted-contact: root.highlighted;
+        row-pitch: root.compact ? LayoutMetrics.touch-target + 4px : 46px;
+        accent-background: AppTheme.accent-soft;
+        accent-color: AppTheme.accent;
+        background-color: AppTheme.surface;
+        frame-border-color: AppTheme.border-subtle;
+        hover-color: AppTheme.surface-raised;
+        muted-color: AppTheme.muted;
+        title-color: AppTheme.title;
+        selected(index) => {
+            CalendarEditorForm.select-attendee(index);
+            input.focus();
+            input.move-caret-to-end();
+        }
+    }
+    if CalendarEditorForm.attendees-error != "" : Text {
+        text: CalendarEditorForm.attendees-error;
+        color: AppTheme.destructive-text;
+        font-size: TypeScale.caption;
+        wrap: word-wrap;
+        accessible-live-region: polite;
+    }
+    Text {
+        text: @tr("Separate addresses with commas. Each attendee gets an invitation by email.");
+        color: root.label-color;
+        font-size: TypeScale.caption;
+        wrap: word-wrap;
+    }
+}
+
 export component CalendarEventDialog inherits Rectangle {
     in property <bool> compact: false;
     in property <color> accent;
@@ -198,6 +289,8 @@ export component CalendarEventDialog inherits Rectangle {
     // whether the change is for every event of a repeating series.
     callback calendar-save-event(bool);
     private property <bool> asking-series: false;
+    // A new event in a calendar of a mail account, which can invite people.
+    private property <bool> inviting-allowed: !root.calendar_event_editing && !CalendarEditorCalendars.local;
     changed calendar_editor_open => {
         if !root.calendar_editor_open {
             CalendarDescription.link-editor-open = false;
@@ -246,6 +339,9 @@ export component CalendarEventDialog inherits Rectangle {
         } else if extras-read && root.calendar_event_editing && CalendarEditorForm.unchanged() {
             // Nothing changed, so the event isn't written again.
             root.calendar_editor_open = false;
+        } else if root.inviting-allowed && !CalendarEditorForm.check-attendees() {
+            // The attendees field says what isn't an email address.
+            CalendarEditorForm.attendees-mistakes += 1;
         } else if CalendarEditorTimes.problem == CalendarEditorProblem.start-not-on-clock {
             start-row.focus-mistake();
         } else if CalendarEditorTimes.problem != CalendarEditorProblem.none {
@@ -358,6 +454,15 @@ export component CalendarEventDialog inherits Rectangle {
                                 wrap: word-wrap;
                             }
                         }
+                        // A calendar of a mail account sends the invitations.
+                        if root.inviting-allowed : AttendeesField {
+                            compact: root.compact;
+                            label-color: root.muted-text;
+                            reveal(y) => {
+                                fields-scroll.content-y = clamp(fields-scroll.content-y + fields-scroll.absolute-position.y + 8px - y,
+                                    min(0px, fields-scroll.visible-height - fields-scroll.content-height), 0px);
+                            }
+                        }
                         CheckBox {
                             text: @tr("All day");
                             checked <=> CalendarEditorTimes.all-day;
@@ -405,7 +510,9 @@ export component CalendarEventDialog inherits Rectangle {
                     y: root.compact ? root.height - 60px : event-divider.y + 24px;
                     width: max(82px, self.content-width);
                     height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
-                    text: root.calendar_event_editing ? @tr("Save") : @tr("Create");
+                    text: root.calendar_event_editing ? @tr("Save")
+                        : root.inviting-allowed && CalendarEditorForm.inviting ? @tr("Send")
+                        : @tr("Create");
                     primary: true;
                     enabled: root.calendar_event_title != "" || (root.calendar_event_editing && root.calendar_event_untitled);
                     clicked => { root.request-save(); }
@@ -414,6 +521,7 @@ export component CalendarEventDialog inherits Rectangle {
         }
 
         ConfirmationDialog {
+            z: 1000;
             width: parent.width;
             height: parent.height;
             open <=> root.asking-series;
@@ -425,7 +533,7 @@ export component CalendarEventDialog inherits Rectangle {
             confirm-label: CalendarEditorForm.recurrence-changed() ? @tr("All events") : @tr("This event");
             alternative-label: CalendarEditorForm.recurrence-changed() ? "" : @tr("All events");
             destructive: false;
-            icon: @image-url("../icons/lucide/outline/calendar.svg");
+            icon: Icons.calendar;
             surface: root.surface;
             dialog-border-color: root.border-subtle;
             title-color: root.title-color;
@@ -435,6 +543,7 @@ export component CalendarEventDialog inherits Rectangle {
             alternative-confirmed => { root.calendar-save-event(true); }
         }
         if CalendarEditorForm.confirm-discard : ConfirmationDialog {
+            z: 1000;
             width: parent.width; height: parent.height;
             open <=> CalendarEditorForm.confirm-discard;
             title: @tr("Discard event changes?");
@@ -442,7 +551,7 @@ export component CalendarEventDialog inherits Rectangle {
             detail: "";
             confirm-label: @tr("Discard changes");
             cancel-label: @tr("Keep editing");
-            icon: @image-url("../icons/lucide/outline/calendar.svg");
+            icon: Icons.calendar;
             surface: root.surface;
             dialog-border-color: root.border-subtle;
             title-color: root.title-color;

@@ -4,6 +4,9 @@
 blitz-dom = { path = "../../crates/blitz-dom" }
 blitz-paint = { path = "../../crates/blitz-paint" }
 i-slint-backend-winit = { path = "../../crates/i-slint-backend-winit" }
+# winit 0.30 on macOS keeps the accent menu of a held key closed; see
+# patches/winit/README.md.
+winit = { path = "../../crates/winit" }
 smithay-clipboard = { path = "../../crates/smithay-clipboard" }
 # Slint 1.19's software renderer cuts the edges of scaled pictures; see
 # patches/slint-renderer-software/README.md.
@@ -21,6 +24,7 @@ i-slint-backend-android-activity = { path = "../../crates/i-slint-backend-androi
 # jmap-client makes its own HTTP clients, which can't take the app's proxy and
 # TLS settings; see patches/jmap-client/README.md.
 jmap-client = { path = "../../crates/jmap-client" }
+web_atoms = { path = "../../crates/web_atoms" }
 
 [profile.release]
 opt-level = 3

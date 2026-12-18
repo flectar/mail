@@ -168,15 +168,19 @@ pub fn list_info(conn: &Connection, account_id: Option<i64>) -> Result<Vec<Folde
             id: f.id,
             account_id: f.account_id,
             parent_id: f.parent_id,
-            // IMAP names are modified UTF-7 on the wire; JMAP names and
-            // folders on this device are stored as shown.
+            // IMAP names are modified UTF-7 on the wire; JMAP and Exchange
+            // names and folders on this device are stored as shown.
             display_name: match protocols.get(&f.account_id) {
                 Some(MailProtocol::Gmail | MailProtocol::Imap) => {
                     crate::imap::decode_mailbox_name(&f.path)
                 }
-                Some(MailProtocol::Jmap | MailProtocol::Pop3 | MailProtocol::Local) | None => {
-                    f.path.clone()
-                }
+                Some(
+                    MailProtocol::Jmap
+                    | MailProtocol::Pop3
+                    | MailProtocol::Local
+                    | MailProtocol::Exchange,
+                )
+                | None => f.path.clone(),
             },
             is_jmap: f.jmap_id.is_some(),
             path: f.path,
@@ -905,6 +909,27 @@ pub fn forget_server_only_unseen(conn: &Connection, account_id: i64) -> Result<b
     )? > 0)
 }
 
+/// Notes what the server said when it turned down folder `id`'s sync, or
+/// with `None` that a sync of it went through (#979); returns whether that
+/// changed.
+pub fn set_sync_refused(conn: &Connection, id: i64, reply: Option<&str>) -> Result<bool> {
+    Ok(conn.execute(
+        "UPDATE folders SET sync_refused = ?2 WHERE id = ?1 AND sync_refused IS NOT ?2",
+        params![id, reply],
+    )? > 0)
+}
+
+/// What the server said of each folder whose sync it turned down, by folder
+/// id, of one account or of all of them.
+pub fn sync_refusals(conn: &Connection, account_id: Option<i64>) -> Result<HashMap<i64, String>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, sync_refused FROM folders
+         WHERE sync_refused IS NOT NULL AND (?1 IS NULL OR account_id = ?1)",
+    )?;
+    let rows = stmt.query_map(params![account_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 /// UIDVALIDITY changed: drop all UID mappings for the folder. Its mail waits
 /// to be re-linked by Message-ID, and headers that failed under the old UIDs
 /// are no longer worth retrying.
@@ -1426,8 +1451,15 @@ mod tests {
             )
             .unwrap()
         });
-        crate::db::repo::sync_failures::record_header(&conn, projects, 11, None, "bad header")
-            .unwrap();
+        crate::db::repo::sync_failures::record_header(
+            &conn,
+            projects,
+            11,
+            None,
+            "bad header",
+            None,
+        )
+        .unwrap();
 
         // The server spells INBOX its own way, and JMAP folders aren't IMAP's.
         let listed = HashSet::from(["Inbox".to_owned()]);
@@ -1825,7 +1857,8 @@ mod tests {
             params![local],
         )
         .unwrap();
-        crate::db::repo::sync_failures::record_header(&conn, 1, 12, None, "bad header").unwrap();
+        crate::db::repo::sync_failures::record_header(&conn, 1, 12, None, "bad header", None)
+            .unwrap();
         crate::db::repo::sync_failures::record_content(&conn, received, None, "no body").unwrap();
 
         reset_uid_mappings(&conn, 1).unwrap();

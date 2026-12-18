@@ -18,6 +18,7 @@ impl Platform for Headless {
 
 slint::slint! {
     #[edition = "1.19"]
+    #[library_path(look) = "ui/looks/flectar"]
     import { ScrollView } from "std-widgets.slint";
     import { CopyableDiagnostic } from "../ui/components/copyable-diagnostic.slint";
 

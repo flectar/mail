@@ -5,6 +5,7 @@ import { Button } from "../components/button.slint";
 import { IconButton, LineEdit } from "../components/controls.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
+import { Icons } from "../look.slint";
 
 // A value to paste into a provider's console, under the label the console
 // gives it.
@@ -33,7 +34,7 @@ component CopyableValue {
             IconButton {
                 width: LayoutMetrics.small-control-height;
                 height: LayoutMetrics.small-control-height;
-                icon: @image-url("../icons/lucide/outline/copy.svg");
+                icon: Icons.copy;
                 icon-color: AppTheme.secondary;
                 hover-background: AppTheme.accent-soft;
                 tooltip-text: @tr("Copy");

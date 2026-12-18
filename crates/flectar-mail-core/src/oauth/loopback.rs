@@ -49,6 +49,15 @@ impl LoopbackServer {
         Ok(LoopbackServer { v4, v6, port })
     }
 
+    /// Listen on 127.0.0.1 alone at `port`, for a redirect address that
+    /// names that address and port, as `http://127.0.0.1:23614/`. Port 0
+    /// takes any that's free.
+    pub async fn bind_ipv4(port: u16) -> Result<Self> {
+        let v4 = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
+        let port = v4.local_addr()?.port();
+        Ok(LoopbackServer { v4, v6: None, port })
+    }
+
     pub fn localhost_redirect_uri(&self) -> String {
         // `localhost` (not the 127.0.0.1 literal) matches the redirect URI
         // registered for desktop OAuth clients and is what Microsoft requires

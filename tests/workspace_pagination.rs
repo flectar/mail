@@ -5,6 +5,7 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 
 slint::slint! {
     #[edition = "1.19"]
+    #[library_path(look) = "ui/looks/flectar"]
     import { InfiniteScrollController } from "../ui/components/infinite-scroll-controller.slint";
     export component PaginationHarness inherits Window {
         in-out property <bool> active: true;

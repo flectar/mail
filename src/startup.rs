@@ -18,10 +18,12 @@ use crate::{
 };
 use flectar_mail_core::{
     config::Paths,
+    db::StoreKind,
     events::{CoreEvent, TransferReport},
     models::{
-        Account, AccountConfig, CalendarConnection, CardDavConnection, ListOrder, MailGrouping,
-        MessageCursor, Settings, ThreadCursor, normalized_workspace_list_pane_width,
+        Account, AccountConfig, CalendarConnection, CardDavConnection, JmapContacts, ListOrder,
+        Look, MailGrouping, MessageCursor, Settings, ThreadCursor,
+        normalized_workspace_list_pane_width,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -168,6 +170,7 @@ impl From<WarmStartMessage> for mail::MailMessage {
             account_uses_labels: message.account_uses_labels,
             first_attachment: None,
             attachment_total: 0,
+            detached: false,
         }
     }
 }
@@ -359,10 +362,12 @@ impl WarmStartSnapshot {
                 .cloned()
                 .collect(),
             profile_accounts: projection.profile_accounts.map(<[i64]>::to_vec),
+            // A row listed for the reader alone has rows before it that
+            // were not loaded, so it is no part of the page a launch shows.
             messages: projection
                 .messages
                 .iter()
-                .filter(|message| connected(message.account_id))
+                .filter(|message| connected(message.account_id) && !message.detached)
                 .take(MAX_WARM_START_MESSAGES)
                 .map(WarmStartMessage::from)
                 .collect(),
@@ -602,6 +607,7 @@ pub(crate) struct StartupSnapshot {
 pub(crate) struct StartupCalendarSnapshot {
     pub(crate) calendar_connections: Vec<CalendarConnection>,
     pub(crate) carddav_connections: Vec<CardDavConnection>,
+    pub(crate) jmap_contacts: Vec<JmapContacts>,
     pub(crate) calendar_events: Vec<LocalCalendarEvent>,
     pub(crate) calendar_accounts: Vec<LocalCalendarAccount>,
     pub(crate) calendar_sources: Vec<LocalCalendarSource>,
@@ -612,7 +618,7 @@ pub(crate) enum StartupUpdate {
         snapshot: Box<WarmStartSnapshot>,
         applied: tokio::sync::oneshot::Sender<()>,
     },
-    Ready(Result<Box<StartupSnapshot>, String>),
+    Ready(Result<Box<StartupSnapshot>, mail::StartFailure>),
     MailMetadata(Result<mail::MailMetadata, String>),
     Calendar {
         generation: u64,
@@ -622,6 +628,7 @@ pub(crate) enum StartupUpdate {
     Connections {
         calendar: Vec<CalendarConnection>,
         contacts: Vec<CardDavConnection>,
+        jmap_contacts: Vec<JmapContacts>,
     },
 }
 
@@ -657,9 +664,14 @@ pub(crate) struct PendingCoreUpdates {
     pub(crate) transfers: Option<TransferReport>,
     /// A sync counted older unread mail only on the server again.
     pub(crate) server_only_changed: bool,
+    /// A sync changed which folders the server turns down, or what it said
+    /// of one (#979).
+    pub(crate) folder_refusals_changed: bool,
     pub(crate) calendar_changed: bool,
     pub(crate) contacts_changed: bool,
     pub(crate) device_sync: DeviceSyncUpdates,
+    /// The stores SQLite called damaged, with its words for each.
+    pub(crate) damaged_stores: Vec<(StoreKind, String)>,
 }
 
 /// What Flectar Mail Sync reported since the window last looked.
@@ -682,6 +694,15 @@ pub(crate) struct DeviceSyncUpdates {
 }
 
 impl PendingCoreUpdates {
+    /// The core's damaged stores, each kept once.
+    fn record_damaged(&mut self, stores: Vec<(StoreKind, String)>) {
+        for (store, words) in stores {
+            if !self.damaged_stores.iter().any(|(known, _)| *known == store) {
+                self.damaged_stores.push((store, words));
+            }
+        }
+    }
+
     fn record_threads(&mut self, thread_ids: Vec<i64>) {
         if self.all_mail_changed {
             return;
@@ -704,7 +725,7 @@ pub(crate) async fn load_startup_snapshot(
     oauth_redirects: flectar_mail_core::oauth::redirect::OAuthRedirectBrokerHandle,
     preferred_scope: Scope,
     metrics: &StartupMetrics,
-) -> Result<StartupSnapshot, String> {
+) -> Result<StartupSnapshot, mail::StartFailure> {
     let core = CoreMailSource::start(paths, credentials, oauth_redirects).await?;
     metrics.emit("core_opened", serde_json::Value::Null);
     // The first page shows only the active profile's accounts.
@@ -763,9 +784,10 @@ pub(crate) async fn load_startup_calendar_snapshot(
     visible_month: chrono::NaiveDate,
 ) -> StartupCalendarSnapshot {
     let calendar_range = calendar_range_millis(visible_month);
-    let (connections, carddav_connections, events, calendars) = tokio::join!(
+    let (connections, carddav_connections, jmap_contacts, events, calendars) = tokio::join!(
         core.load_calendar_connections(),
         core.load_carddav_connections(),
+        core.load_jmap_contacts(),
         async {
             match calendar_range {
                 Ok((start_ms, end_ms)) => core.load_events(start_ms, end_ms).await,
@@ -778,6 +800,7 @@ pub(crate) async fn load_startup_calendar_snapshot(
     StartupCalendarSnapshot {
         calendar_connections: connections.unwrap_or_default(),
         carddav_connections: carddav_connections.unwrap_or_default(),
+        jmap_contacts: jmap_contacts.unwrap_or_default(),
         calendar_events: events
             .unwrap_or_default()
             .into_iter()
@@ -806,6 +829,16 @@ pub(crate) fn spawn_core_event_listener(
     wake: UiWake,
 ) {
     let mut events = core.subscribe_events();
+    // A store found damaged before anyone listened, as by a query of the
+    // launch, was told of to no one.
+    let damaged = core.file_core().damaged_stores();
+    if !damaged.is_empty() {
+        pending
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .record_damaged(damaged);
+        wake.wake();
+    }
     // Weak, so the loop still ends when the core and its event bus are gone.
     let stores = Arc::downgrade(&core.file_core());
     let accounts_changed = core.account_change_notice();
@@ -932,6 +965,13 @@ pub(crate) fn spawn_core_event_listener(
                         .server_only_changed = true;
                     true
                 }
+                Ok(CoreEvent::FolderRefusalsChanged { .. }) => {
+                    pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .folder_refusals_changed = true;
+                    true
+                }
                 Ok(CoreEvent::DeviceSync(status)) => {
                     pending
                         .lock()
@@ -969,6 +1009,17 @@ pub(crate) fn spawn_core_event_listener(
                         .blocked_changed = true;
                     true
                 }
+                Ok(CoreEvent::StoreDamaged { .. }) => {
+                    let damaged = stores
+                        .upgrade()
+                        .map(|core| core.damaged_stores())
+                        .unwrap_or_default();
+                    pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .record_damaged(damaged);
+                    true
+                }
                 Ok(CoreEvent::AccountsChanged) => {
                     // Before the window reads the accounts again, so a
                     // snapshot read earlier can't put back what changed.
@@ -984,10 +1035,13 @@ pub(crate) fn spawn_core_event_listener(
                     // Settings and accounts may have changed by sync, and
                     // the status it reported is lost: read them again.
                     accounts_changed.note();
-                    let status = stores.upgrade().map(|core| core.device_sync_status());
+                    let core = stores.upgrade();
+                    let status = core.as_ref().map(|core| core.device_sync_status());
+                    let damaged = core.map(|core| core.damaged_stores()).unwrap_or_default();
                     let mut pending = pending
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    pending.record_damaged(damaged);
                     pending.changed_threads.clear();
                     pending.all_mail_changed = true;
                     pending.calendar_changed = true;
@@ -1104,8 +1158,6 @@ pub(crate) fn apply_presentation(app: &AppWindow, settings: &Settings, change: S
     } else if formats_changed {
         crate::date_format::reload(app);
     }
-    app.set_monochrome_sidebar_icons(settings.monochrome_sidebar_icons);
-    crate::corners::apply(app, settings.corners);
     app.set_show_avatars(settings.show_avatars);
     crate::apply_list_rows(app, settings);
     app.set_group_mail_by_date(settings.group_mail_by_date);
@@ -1119,7 +1171,23 @@ pub(crate) fn apply_presentation(app: &AppWindow, settings: &Settings, change: S
         }
         .into(),
     );
+    // The look stays on each device, where another device's choices show
+    // under the one in use.
+    let look = if change.includes_device_choices() {
+        settings.look
+    } else {
+        crate::look::shown(app)
+    };
+    apply_look(app, settings, look);
+}
+
+/// The saved theme, corners and sidebar icons, and `look` over them, which
+/// sets its own where it follows the system (src/look.rs).
+pub(crate) fn apply_look(app: &AppWindow, settings: &Settings, look: Look) {
+    app.set_monochrome_sidebar_icons(settings.monochrome_sidebar_icons);
+    crate::corners::apply(app, settings.corners);
     apply_theme(app, settings);
+    crate::look::apply(app, look);
 }
 
 /// Shows saved settings: at startup once the mail store opens, after a
@@ -1158,6 +1226,7 @@ pub(crate) fn apply_settings(
     app.global::<crate::ReadReceipts>()
         .set_policy(settings.read_receipts.as_str().into());
     crate::settings_controller::apply_link_tracking(app, settings.remove_link_tracking);
+    crate::shortcuts::apply(app, &settings.keyboard_shortcuts);
     app.set_collect_outgoing_contacts(settings.collect_outgoing_contacts);
     app.set_collect_incoming_contacts(settings.collect_incoming_contacts);
     app.set_contact_suggest_all_accounts(settings.contact_suggest_all_accounts);
@@ -1522,6 +1591,44 @@ mod warm_start_tests {
         );
     }
 
+    /// The mail kept from the last run looks ready while nothing takes a
+    /// click yet, so a launch that takes long says so over it: after a
+    /// second, and until the store is open.
+    #[test]
+    fn a_long_launch_says_so_over_the_saved_mail() {
+        let harness = Harness::new();
+        let app = &harness.app;
+        app.set_theme_mode("light".into());
+        harness.apply_single_account_snapshot();
+        assert!(app.get_startup_hydrated() && !app.get_startup_ready());
+        // A place inside the notice, beside its words, and what a notice is
+        // drawn in on a light window.
+        let shows_notice = |after: Duration| {
+            harness.clock.set(harness.clock.get() + after);
+            slint::platform::update_timers_and_animations();
+            let size = app.window().size();
+            let mut pixels = vec![Rgb8Pixel::default(); (size.width * size.height) as usize];
+            app.window().request_redraw();
+            harness.window.draw_if_needed(|renderer| {
+                renderer.render(&mut pixels, size.width as usize);
+            });
+            let place = pixels[742 * size.width as usize + 552];
+            [place.r, place.g, place.b] == [0x30, 0x31, 0x33]
+        };
+        assert!(!shows_notice(Duration::ZERO));
+        assert!(
+            !shows_notice(Duration::from_millis(900)),
+            "a launch of under a second says nothing"
+        );
+        assert!(shows_notice(Duration::from_millis(200)));
+        assert!(shows_notice(Duration::from_secs(30)));
+        app.set_startup_ready(true);
+        assert!(
+            !shows_notice(Duration::ZERO),
+            "the notice goes once the store is open"
+        );
+    }
+
     /// The projected account folders must be usable in the compact drawer as
     /// well as the desktop sidebar once startup unlocks the shell.
     #[test]
@@ -1666,8 +1773,11 @@ mod warm_start_tests {
                 size: Some(42),
                 is_inline: false,
                 in_body: false,
+                holds_files: false,
+                inside_message: false,
             }),
             attachment_total: 1,
+            detached: false,
         }
     }
 
@@ -1804,16 +1914,27 @@ mod warm_start_tests {
 
     #[test]
     fn benchmark_warm_cache_fixture_matches_the_current_format() {
-        let snapshot: WarmStartSnapshot = serde_json::from_str(include_str!(
-            "../resources/benchmarks/warm-cache/warm-start-mailbox-v8.json"
-        ))
-        .unwrap();
+        // CI's startup benchmark copies this folder into the cache directory
+        // of every run, so the file has to carry the name startup reads.
+        let fixture = Paths::new(
+            PathBuf::new(),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/benchmarks/warm-cache"),
+        )
+        .warm_start_file();
+        let snapshot: WarmStartSnapshot =
+            serde_json::from_slice(&std::fs::read(fixture).unwrap()).unwrap();
 
         assert!(snapshot.is_valid());
         assert_eq!(snapshot.messages.len(), 3);
         // Caches written before profiles filtered mail show every account.
         assert_eq!(snapshot.profile_accounts, None);
         assert_eq!(snapshot.grouping, MailGrouping::Conversations);
+        assert!(snapshot.messages.iter().all(|message| {
+            snapshot
+                .accounts
+                .iter()
+                .any(|account| account.id == message.account_id)
+        }));
     }
 
     #[test]
@@ -1979,6 +2100,50 @@ mod warm_start_tests {
             here.plain_text_fixed_width
         );
         assert_eq!(app.get_workspace_list_pane_width(), 500.0);
+    }
+
+    /// Keys changed on a device with this operating system replace the
+    /// defaults here, and keys changed on another system don't.
+    #[test]
+    fn synced_keyboard_shortcuts_apply_for_this_system_only() {
+        use std::collections::BTreeMap;
+        let harness = Harness::new();
+        let app = &harness.app;
+        harness.apply(&Settings::default(), SettingsChange::Startup);
+        let shortcuts = app.global::<crate::Shortcuts>();
+        let parts = |list: slint::ModelRc<crate::Shortcut>| -> Vec<Vec<String>> {
+            list.iter()
+                .map(|shortcut| shortcut.keys.to_parts().map(str::to_owned).collect())
+                .collect()
+        };
+        assert_eq!(parts(shortcuts.get_archive()), [["a"]]);
+        let here = crate::shortcuts::system();
+        let other = if here == "windows" {
+            "linux"
+        } else {
+            "windows"
+        };
+        let mut keyboard_shortcuts = BTreeMap::new();
+        keyboard_shortcuts.insert(
+            here.to_owned(),
+            BTreeMap::from([("archive".to_owned(), vec![vec!["e".to_owned()]])]),
+        );
+        keyboard_shortcuts.insert(
+            other.to_owned(),
+            BTreeMap::from([("spam".to_owned(), Vec::new())]),
+        );
+        let elsewhere = Settings {
+            keyboard_shortcuts,
+            ..Settings::default()
+        };
+
+        harness.apply(&elsewhere, SettingsChange::Synced);
+        assert_eq!(parts(shortcuts.get_archive()), [["e"]]);
+        assert_eq!(parts(shortcuts.get_spam()), [["j"]]);
+
+        // Gone from the settings, the change gives way to the defaults.
+        harness.apply(&Settings::default(), SettingsChange::Synced);
+        assert_eq!(parts(shortcuts.get_archive()), [["a"]]);
     }
 
     /// Remote images turned off by a restore, a reset or another device stop

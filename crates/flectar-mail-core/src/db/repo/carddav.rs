@@ -176,14 +176,17 @@ pub fn disconnect(conn: &Connection, account_id: i64) -> Result<()> {
 }
 
 /// Note on the contacts in an account's address books, which stay on this
-/// device when the books go, the account they were kept from, by its address:
-/// a book of that account, even one added back under a new id, may link them
-/// again (see [`apply_remote`]). Not a trigger on the address books, since
-/// one that reads `accounts` stops a later step from rebuilding `accounts`
-/// the way SQLite documents, as migrations 15 and 23 did.
+/// device when the books go, the account they were kept from, by its address,
+/// and their revisions then: a book of that account, even one added back
+/// under a new id, may link them again (see [`apply_remote`]), and so may its
+/// JMAP cards, which take over those that didn't change here since. Not a
+/// trigger on the address books, since one that reads `accounts` stops a
+/// later step from rebuilding `accounts` the way SQLite documents, as
+/// migrations 15 and 23 did.
 pub(super) fn note_kept_contacts(conn: &Connection, account_id: i64) -> Result<()> {
     conn.execute(
-        "UPDATE contact_entries SET detached_from=(SELECT email FROM accounts WHERE id=?1)
+        "UPDATE contact_entries SET detached_from=(SELECT email FROM accounts WHERE id=?1),
+           detached_revision=revision
          WHERE id IN (SELECT o.entry_id FROM carddav_objects o
                       JOIN carddav_addressbooks b ON b.id=o.addressbook_id
                       WHERE b.account_id=?1)",
@@ -505,7 +508,7 @@ pub fn apply_remote(
         )?;
         conn.execute(
             "UPDATE contact_entries SET detached_unsynced=0,detached_from=NULL,
-               revision=revision+1
+               detached_revision=NULL,revision=revision+1
              WHERE id=?1",
             [*entry],
         )?;
@@ -519,7 +522,8 @@ pub fn apply_remote(
         card,
     )?;
     conn.execute(
-        "UPDATE contact_entries SET detached_unsynced=0,detached_from=NULL WHERE id=?1",
+        "UPDATE contact_entries SET detached_unsynced=0,detached_from=NULL,detached_revision=NULL
+         WHERE id=?1",
         [entry],
     )?;
     conn.execute(

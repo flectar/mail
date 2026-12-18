@@ -17,7 +17,8 @@ documented in [`patches/slint-winit/README.md`](patches/slint-winit/README.md).
 The locally patched `i-slint-backend-android-activity` 1.19.1 crate likewise
 retains its upstream license texts in
 [`crates/i-slint-backend-android-activity/LICENSES`](crates/i-slint-backend-android-activity/LICENSES),
-and its patch, Back as a close request, is documented in
+and its patches, Back as a close request and the text menu of read-only text,
+are documented in
 [`patches/slint-android-activity/README.md`](patches/slint-android-activity/README.md).
 The locally patched `i-slint-renderer-software` 1.19.1 crate retains its
 upstream license texts in
@@ -40,6 +41,16 @@ source is <https://github.com/linebender/vello>. Its bitmap strike fix, source
 checksum, and removal condition are documented in
 [`patches/vello/README.md`](patches/vello/README.md).
 
+## winit
+
+Slint's winit backend opens and drives windows through the locally patched
+`winit` 0.30.13 crate, copyright © the winit contributors and used under the
+Apache-2.0 license, whose text it retains in
+[`crates/winit/LICENSE`](crates/winit/LICENSE). The upstream source is
+<https://github.com/rust-windowing/winit>. Its macOS accent menu fix, source
+checksum, and removal condition are documented in
+[`patches/winit/README.md`](patches/winit/README.md).
+
 ## smithay-clipboard
 
 Slint's winit backend uses the locally patched `smithay-clipboard` 0.7.2 crate
@@ -59,9 +70,20 @@ retains its license texts in
 [`crates/jmap-client/LICENSE-MIT`](crates/jmap-client/LICENSE-MIT) and
 [`crates/jmap-client/LICENSE-APACHE`](crates/jmap-client/LICENSE-APACHE). The
 upstream source is <https://github.com/stalwartlabs/jmap-client>. Its proxy,
-TLS, compression, null removal and crypto library patches, source checksum,
-and removal condition are documented in
+TLS, compression, null removal, crypto library and capability patches, source
+checksum, and removal condition are documented in
 [`patches/jmap-client/README.md`](patches/jmap-client/README.md).
+
+## web_atoms
+
+html5ever, which reads HTML mail, takes its named character references from
+the locally patched `web_atoms` 0.3.0 crate, copyright © The html5ever Project
+Developers and used under its `MIT` option. It retains its license texts in
+[`crates/web_atoms/LICENSE-MIT`](crates/web_atoms/LICENSE-MIT) and
+[`crates/web_atoms/LICENSE-APACHE`](crates/web_atoms/LICENSE-APACHE). The
+upstream source is <https://github.com/servo/html5ever>. Its patch, source
+checksum, and removal condition are documented in
+[`patches/web_atoms/README.md`](patches/web_atoms/README.md).
 
 ## Blitz
 
@@ -187,6 +209,23 @@ created for Flectar Mail from the same 24px Lucide geometry. Lucide is licensed
 under the ISC License, with Feather-derived icons covered by the MIT License.
 Both notices are retained in `ui/icons/lucide/LICENSE`. Source mappings are
 recorded in `ui/icons/lucide/sources.json` and `ui/icons/lucide/solid_recipes.py`.
+
+## Fluent UI System Icons
+
+The icons of the Windows-style look in `ui/icons/fluent` are Microsoft's
+[Fluent UI System Icons](https://github.com/microsoft/fluentui-system-icons),
+unchanged from `@fluentui/svg-icons` 1.1.348 and licensed under the MIT
+License. The notice is retained in `ui/icons/fluent/LICENSE`, and
+`ui/icons/fluent/sources.json` records which Fluent file each one is.
+
+## Material Symbols
+
+The icons of the Material-style look in `ui/icons/material` are Google's
+[Material Symbols](https://github.com/google/material-design-icons),
+unchanged from that repository at commit
+`10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7` and licensed under the Apache
+License 2.0. The license is retained in `ui/icons/material/LICENSE`, and
+`ui/icons/material/sources.json` records which Material file each one is.
 
 ## Google Sans Flex
 
