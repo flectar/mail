@@ -8,6 +8,70 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+/// Domains where anyone can have an address, such as free mail services
+/// and list hosts. Everyone at one of them is everyone, so the reader never
+/// offers to allow a whole one. Sorted for a binary search.
+const SHARED_DOMAINS: &[&str] = &[
+    "126.com",
+    "163.com",
+    "aol.com",
+    "fastmail.com",
+    "gmail.com",
+    "gmx.at",
+    "gmx.ch",
+    "gmx.com",
+    "gmx.de",
+    "gmx.net",
+    "googlegroups.com",
+    "googlemail.com",
+    "groups.io",
+    "hey.com",
+    "hotmail.co.uk",
+    "hotmail.com",
+    "hotmail.de",
+    "hotmail.es",
+    "hotmail.fr",
+    "hotmail.it",
+    "icloud.com",
+    "live.co.uk",
+    "live.com",
+    "live.de",
+    "live.fr",
+    "live.it",
+    "mac.com",
+    "mail.com",
+    "mail.ru",
+    "me.com",
+    "msn.com",
+    "outlook.com",
+    "outlook.de",
+    "outlook.es",
+    "outlook.fr",
+    "outlook.it",
+    "pm.me",
+    "proton.me",
+    "protonmail.com",
+    "qq.com",
+    "substack.com",
+    "t-online.de",
+    "tuta.com",
+    "tuta.io",
+    "tutanota.com",
+    "web.de",
+    "yahoo.co.jp",
+    "yahoo.co.uk",
+    "yahoo.com",
+    "yahoo.de",
+    "yahoo.es",
+    "yahoo.fr",
+    "yahoo.it",
+    "yandex.com",
+    "yandex.ru",
+    "ymail.com",
+    "zoho.com",
+    "zohomail.com",
+];
+
 /// Even at 254 bytes per key this leaves ample room in a Sync preference.
 /// A concurrent merge observes the same bound as a local edit.
 pub const MAX_RULES: usize = 512;
@@ -82,6 +146,13 @@ impl RemoteImageRule {
 
     pub fn domain(&self) -> &str {
         self.0.split_once('@').map_or(&self.0, |(_, domain)| domain)
+    }
+
+    /// The address's domain, if everyone there may be allowed at once: not
+    /// one where anyone can have an address.
+    pub fn domain_to_offer(&self) -> Option<&str> {
+        let domain = self.domain();
+        (self.is_address() && SHARED_DOMAINS.binary_search(&domain).is_err()).then_some(domain)
     }
 }
 
@@ -190,6 +261,25 @@ mod tests {
         assert!(!rules.allows(&rule("news@notshop.example")));
         rules.remove(&rule("shop.example"));
         assert!(!rules.allows(&rule("other@shop.example")));
+    }
+
+    #[test]
+    fn everyone_at_a_shared_domain_is_never_offered() {
+        assert!(SHARED_DOMAINS.windows(2).all(|pair| pair[0] < pair[1]));
+        assert_eq!(
+            rule("news@shop.example").domain_to_offer(),
+            Some("shop.example")
+        );
+        // A service's own mail comes from domains of its own.
+        assert_eq!(
+            rule("no-reply@accounts.google.com").domain_to_offer(),
+            Some("accounts.google.com")
+        );
+        for address in ["someone@gmail.com", "Someone@GMail.com", "a@hotmail.co.uk"] {
+            assert_eq!(rule(address).domain_to_offer(), None, "{address}");
+        }
+        // Only an address has a domain to offer.
+        assert_eq!(rule("shop.example").domain_to_offer(), None);
     }
 
     #[test]

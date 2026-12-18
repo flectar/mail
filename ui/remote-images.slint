@@ -41,10 +41,15 @@ export component RemoteImageDialog inherits ConfirmationDialog {
     stacked-buttons: true;
     title: @tr("Always load images?");
     subject: RemoteImages.sender;
-    description: @tr("Allow just this address or everyone at {} across all your accounts. Subdomains stay blocked.", RemoteImages.domain);
-    detail: @tr("Loading images can tell senders when you read their mail. Anyone can have an address at a shared domain.");
-    confirm-label: @tr("Only this address");
-    alternative-label: @tr("Everyone at this domain");
+    // No domain is offered where anyone can have an address.
+    description: RemoteImages.domain == ""
+        ? @tr("Allow images from this address across all your accounts.")
+        : @tr("Allow just this address or everyone at {} across all your accounts. Subdomains stay blocked.", RemoteImages.domain);
+    detail: RemoteImages.domain == ""
+        ? @tr("Loading images can tell senders when you read their mail.")
+        : @tr("Loading images can tell senders when you read their mail. Anyone can have an address at a shared domain.");
+    confirm-label: RemoteImages.domain == "" ? @tr("Allow") : @tr("Only this address");
+    alternative-label: RemoteImages.domain == "" ? "" : @tr("Everyone at this domain");
     confirmed => { RemoteImages.allow(RemoteImages.sender); }
     alternative-confirmed => { RemoteImages.allow(RemoteImages.domain); }
     icon: Icons.shield;

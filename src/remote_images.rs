@@ -34,7 +34,12 @@ pub(super) fn project(reader: &ReaderRef, message: &MailMessage, keep_open: bool
         ui.set_choosing(false);
     }
     ui.set_sender(address.into());
-    ui.set_domain(sender.map_or("", RemoteImageRule::domain).into());
+    ui.set_domain(
+        sender
+            .and_then(RemoteImageRule::domain_to_offer)
+            .unwrap_or_default()
+            .into(),
+    );
 }
 
 pub(super) fn settings_applied(
@@ -155,7 +160,7 @@ pub(super) fn attach(
         if !reader.ui().get_remote_images_blocked()
             || reader.email().get_message_id() != message.id
             || reader.remote_images().get_sender() != sender.as_str()
-            || (key != sender.as_str() && key != sender.domain())
+            || (key != sender.as_str() && Some(key.as_str()) != sender.domain_to_offer())
         {
             return;
         }
