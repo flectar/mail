@@ -33,15 +33,11 @@ export global SyncUi {
     in property <[SyncDeviceRow]> devices;
     // A request is running; its buttons wait.
     in property <bool> busy;
-    // The action that failed last: "turn-on", "server", "remove", "reset",
-    // "turn-off", "delete", "sign-ins", "subscribe" or "manage", and why.
+    // The action that failed last: "turn-on", "remove", "reset", "turn-off",
+    // "delete", "sign-ins", "subscribe" or "manage", and why.
     // Empty when the last one worked.
     in property <string> failed-action;
     in property <string> failure;
-
-    // The server address typed for turning sync on or connecting this
-    // device. Empty for Flectar's server.
-    in-out property <string> server;
 
     // The 24 words to show once: after turning sync on or replacing them.
     in-out property <[string]> recovery-words;
@@ -107,8 +103,7 @@ export global SyncUi {
 
     // Adding a device: "", "starting", "code", "request", "waiting", "added",
     // "joined", "declined", "expired", "not-found" (the code or recovery
-    // code matches nothing), "server" (the address is not valid) or
-    // "failed".
+    // code matches nothing) or "failed".
     in property <string> pairing-stage;
     in property <image> pairing-qr;
     in property <bool> pairing-has-qr;
@@ -575,8 +570,7 @@ export component SyncSettingsPage inherits VerticalBox {
     // Sign-ins from before this device joined wait for the user's word.
     private property <bool> asking-sign-ins: SyncUi.held-sign-ins && SyncUi.sync-sign-ins;
     private property <bool> paused: SyncUi.state == "payment";
-    // The offer applies to Flectar's server, not to one typed in.
-    private property <bool> offered: SyncUi.can-buy && SyncUi.server == "" && (SyncUi.offer-monthly != "" || SyncUi.offer-yearly != "");
+    private property <bool> offered: SyncUi.can-buy && (SyncUi.offer-monthly != "" || SyncUi.offer-yearly != "");
     private property <bool> can-subscribe: SyncUi.can-buy && (SyncUi.billing == "trial" || SyncUi.billing == "trial-ended" || SyncUi.billing == "ended" || SyncUi.billing == "free-ended");
     // The subscription card shows the page that manages a subscription.
     private property <bool> can-manage: SyncUi.can-buy && !root.can-subscribe && SyncUi.billing != "free";
@@ -641,7 +635,6 @@ export component SyncSettingsPage inherits VerticalBox {
 
     if SyncUi.failed-action != "" : Notice {
         text: SyncUi.failed-action == "turn-on" ? @tr("Could not turn on sync: {}", SyncUi.failure)
-            : SyncUi.failed-action == "server" ? @tr("Enter the sync server's address, such as https://sync.example.com.")
             : SyncUi.failed-action == "remove" ? @tr("Could not remove the device: {}", SyncUi.failure)
             : SyncUi.failed-action == "reset" ? @tr("Could not replace the recovery code: {}", SyncUi.failure)
             : SyncUi.failed-action == "turn-off" ? @tr("Could not turn off sync: {}", SyncUi.failure)
@@ -706,28 +699,6 @@ export component SyncSettingsPage inherits VerticalBox {
         if !root.compact && SyncUi.can-scan : Button { text: @tr("Scan QR code"); enabled: !SyncUi.busy; clicked => { root.open-join("scan"); } }
         if !root.compact && SyncUi.qr-pairing && !SyncUi.can-scan : Button { text: @tr("Show QR code"); enabled: !SyncUi.busy; clicked => { root.open-join("qr"); } }
         if !root.compact : Button { text: @tr("Recovery code"); enabled: !SyncUi.busy; clicked => { root.open-join("recovery"); } }
-    }
-
-    if !root.on : Rectangle {
-        height: server-field.y + server-field.height + 18px;
-        vertical-stretch: 0;
-        server-card := SettingsCard {
-            title: @tr("Sync server");
-            description: @tr("Leave empty to use Flectar Mail Sync, or enter your own server.");
-            surface: root.surface;
-            card-border-color: root.card-border-color;
-            heading: root.heading;
-            secondary-text: root.faint-text;
-        }
-        server-field := LineEdit {
-            x: 20px;
-            y: server-card.content-y + 12px;
-            width: parent.width - 40px;
-            height: LayoutMetrics.medium-control-height;
-            placeholder-text: "https://mail-sync.flectar.com";
-            input-label: @tr("Sync server");
-            text <=> SyncUi.server;
-        }
     }
 
     if root.on : ActionCard {
@@ -1158,7 +1129,6 @@ component PairingOutcome inherits Text {
     text: SyncUi.pairing-stage == "declined" ? root.declined-text
         : SyncUi.pairing-stage == "expired" ? root.expired-text
         : SyncUi.pairing-stage == "not-found" ? root.not-found-text
-        : SyncUi.pairing-stage == "server" ? @tr("Enter the sync server's address, such as https://sync.example.com.")
         : SyncUi.pairing-stage == "camera" ? @tr("Turn on camera access for Flectar Mail in your phone's settings to scan a QR code.")
         : SyncUi.pairing-stage == "scanner" ? @tr("The QR code scanner didn't start. Try again, or use a code instead.")
         : SyncUi.pairing-error;
@@ -1498,7 +1468,7 @@ export component JoinDeviceDialog inherits SyncModal {
     private property <string> method: SyncUi.join-method;
     private property <string> code;
     private property <string> words;
-    private property <bool> ended: SyncUi.pairing-stage == "declined" || SyncUi.pairing-stage == "expired" || SyncUi.pairing-stage == "not-found" || SyncUi.pairing-stage == "server" || SyncUi.pairing-stage == "failed" || SyncUi.pairing-stage == "camera" || SyncUi.pairing-stage == "scanner";
+    private property <bool> ended: SyncUi.pairing-stage == "declined" || SyncUi.pairing-stage == "expired" || SyncUi.pairing-stage == "not-found" || SyncUi.pairing-stage == "failed" || SyncUi.pairing-stage == "camera" || SyncUi.pairing-stage == "scanner";
     // Typing a code or the recovery words: before connecting, or again after
     // an attempt failed.
     private property <bool> typing: (root.method == "code" || root.method == "recovery")
