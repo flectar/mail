@@ -632,9 +632,13 @@ fn prepare_store(
 ) -> Result<()> {
     let mut conn = open_connection(path, kind)?;
     migrate(&mut conn)?;
-    // SQLite 3.46+ bounds the ANALYZE work performed by optimize. The 0x10000
-    // bit also considers tables that this short-lived preparation connection
-    // has not queried, keeping statistics useful after large syncs/imports.
+    // Take the planner's statistics for the tables that have none for one of
+    // their indexes, or that have grown or shrunk tenfold since theirs were
+    // taken. The 0x10000 bit has SQLite look at every table, not only at
+    // those this short-lived connection has queried. Each index of such a
+    // table is read whole, for the reason `refresh_statistics` gives, so the
+    // launch after an update that adds an index to a large table waits for
+    // that table's statistics once.
     conn.execute_batch("PRAGMA optimize=0x10002;")?;
     Ok(())
 }
