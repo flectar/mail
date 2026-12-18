@@ -5974,6 +5974,26 @@ msgid "Align right"
 msgstr ""
 
 #: ui/components/composer-actions.slint
+msgid "Paragraph style"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Normal text"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Heading 1"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Heading 2"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Heading 3"
+msgstr ""
+
+#: ui/components/composer-actions.slint
 msgid "Bulleted list"
 msgstr ""
 
@@ -5983,6 +6003,20 @@ msgstr ""
 
 #: ui/components/composer-actions.slint
 msgid "Quote"
+msgstr ""
+
+#. Indent, for list items (also Tab) and paragraphs.
+#: ui/components/composer-actions.slint
+msgid "Decrease indent · Ctrl+["
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Increase indent · Ctrl+]"
+msgstr ""
+
+#. The tools after these show while they fit, and the rest are in More.
+#: ui/components/composer-actions.slint
+msgid "Horizontal line"
 msgstr ""
 
 #: ui/components/composer-actions.slint
@@ -6014,6 +6048,11 @@ msgstr ""
 #: ui/components/composer-actions.slint
 #: ui/translation.slint
 msgid "Translate"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+#: ui/components/sidebar.slint
+msgid "More"
 msgstr ""
 
 #: ui/components/composer-actions.slint
@@ -7999,10 +8038,6 @@ msgstr ""
 
 #: ui/components/sidebar.slint
 msgid "Less"
-msgstr ""
-
-#: ui/components/sidebar.slint
-msgid "More"
 msgstr ""
 
 #: ui/components/sidebar.slint
