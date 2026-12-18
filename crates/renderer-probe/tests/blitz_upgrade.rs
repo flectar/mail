@@ -2602,3 +2602,40 @@ fn a_box_in_a_padded_line_is_hit_where_it_is_painted() {
     assert!(!hits(at.x + 110.0, at.y + 15.0, "#button"));
     assert!(hits(at.x + 110.0, at.y + 15.0, "#cell"));
 }
+
+#[test]
+fn a_details_closed_again_leaves_no_box_pointing_at_a_freed_block() {
+    // An open `<details>` lays out its content in an anonymous block, and
+    // closing it again frees that block. The content it held, as GitHub's
+    // notification in #1035 had it, kept the freed block as its layout parent,
+    // so walking up its containing blocks panicked.
+    let mut doc = document(
+        "<details id=d><summary>AI Summary:</summary><br>
+         <p id=p><strong>Setup:</strong> one</p>
+         <table><tr><td id=c>Idle</td><td>3.5 ms</td></tr></table></details>",
+    );
+    let details = doc.query_selector("#d").unwrap().unwrap();
+    doc.mutate()
+        .set_attribute(details, blitz_dom::qual_name!("open"), "");
+    doc.resolve(0.0);
+    assert!(node(&doc, "#c").final_layout().size.height > 0.0);
+    doc.mutate()
+        .clear_attribute(details, blitz_dom::qual_name!("open"));
+    doc.resolve(0.0);
+
+    let mut ids = Vec::new();
+    doc.visit(|id, _| ids.push(id));
+    for id in ids {
+        let node = doc.get_node(id).unwrap();
+        if let Some(parent) = node.layout_parent.get() {
+            assert!(
+                doc.get_node(parent).is_some(),
+                "{id:?} points at freed {parent:?}"
+            );
+        }
+        if node.is_element() {
+            node.absolute_position(0.0, 0.0);
+        }
+    }
+    assert_eq!(node(&doc, "#p").layout_parent.get(), None);
+}
