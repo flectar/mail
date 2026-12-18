@@ -5133,10 +5133,17 @@ struct NewAttachment {
 }
 
 /// Reads the picture at `path` into memory only when it is a regular file whose size, and
-/// the bytes actually read, fit in the message's remaining `max_bytes`.
+/// the bytes actually read, fit in the message's remaining `max_bytes`. A pipe or a device
+/// does not make the app wait.
 fn read_image_file(path: &std::path::Path, max_bytes: u64) -> Option<Vec<u8>> {
     use std::io::Read;
-    let file = std::fs::File::open(path).ok()?;
+    #[cfg(unix)]
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
+    let file = options.open(path).ok()?;
     let metadata = file.metadata().ok()?;
     if !metadata.is_file() || metadata.len() > max_bytes {
         return None;
@@ -5636,6 +5643,25 @@ mod tests {
         assert_eq!(read_image_file(&image, 3), None);
         assert_eq!(read_image_file(files.path(), 64), None);
         assert_eq!(read_image_file(&files.path().join("missing"), 64), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_named_like_a_picture_is_not_waited_on() {
+        use std::os::unix::ffi::OsStrExt;
+        let files = tempfile::tempdir().unwrap();
+        let pipe = files.path().join("image.png");
+        let name = std::ffi::CString::new(pipe.as_os_str().as_bytes()).unwrap();
+        // SAFETY: a NUL-terminated path and a mode.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        // Opening a pipe with no writer waits for one, so a regression would
+        // hang: fail instead.
+        let (sender, outcome) = std::sync::mpsc::channel();
+        std::thread::spawn(move || sender.send(read_image_file(&pipe, 64)));
+        assert_eq!(
+            outcome.recv_timeout(std::time::Duration::from_secs(10)),
+            Ok(None)
+        );
     }
 
     #[cfg(desktop)]
