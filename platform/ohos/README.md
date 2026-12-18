@@ -333,6 +333,12 @@ handled (and asserted) in the script, do not "simplify" them away:
   (`'Family', sans-serif|serif|monospace`), and renders it in the composer.
   Other form factors keep the default/serif/fixed-width choices and preserve a
   named font chosen on another device.
+- **File drops**: the XComponent accepts file drags (`onDragEnter`, `onDragLeave`
+  and `onDrop`). Dropped UDMF file records are read while the drag grant is
+  valid, copied into an app-private cache directory under the original
+  display name, and handed to Rust through the `dragHover`/`filesDropped` NAPI
+  bridge. Files dropped on an open message attach (or insert as pictures in
+  rich text); files dropped on the main window start a new message with them.
 
 ## Lint
 
@@ -370,6 +376,9 @@ HarmonyOS 7.0.0.111 (API 26), 2-in-1 (HUAWEI MateBook Pro):
   populates from `/system/fonts`, the chosen font is saved as the new-message
   default, and the composer Font menu applies a system family to selected
   text (verified with FT GreisSans and FT KliphSerif).
+- File drop from Files: dragging `guide-zh-hans.pdf` from the file manager
+  into the main window opened a new message with the PDF attached (8.9 MB,
+  original file name preserved).
 - NetStack's system certificate checks on API 26 (`backend=system`), the
   foreground state flipping on Home and return, and a custom-scheme callback
   reaching the broker (a callback with no waiting sign-in is rejected).
@@ -381,8 +390,9 @@ HarmonyOS 7.0.0.111 (API 26), 2-in-1 (HUAWEI MateBook Pro):
   installs only with a signing profile whose `acls.allowed-acls` lists it.
 - Backup and snapshot import and multi-account setups are not yet exercised on
   device.
-- The clipboard carries text and HTML only, so pictures can't be pasted, and
-  nothing can be dragged in.
+- The clipboard carries text and HTML only, so pictures can't be pasted.
+- Drops accept UDMF file records from other apps; dragging plain text or
+  internal app content into the window is not treated as an attachment.
 - The soft keyboard is summoned explicitly (Alt+Shift on 2-in-1) because the
   system suppresses it for native surfaces with a physical keyboard.
 - Alternate app icons need API 26, so Settings offers them only from there,

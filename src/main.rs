@@ -178,6 +178,7 @@ mod shortcuts;
 #[cfg(feature = "remote-content")]
 mod signature_pictures;
 pub mod spelling;
+pub use composer::{drag_files_hovered, files_dropped};
 pub use mailto_links::open_external_links;
 pub use spelling::{SpellingHost, SpellingSession};
 mod sidebar_drag;

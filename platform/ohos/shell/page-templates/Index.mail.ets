@@ -6,7 +6,7 @@ import { inputMethod } from '@kit.IMEKit';
 import { image } from '@kit.ImageKit';
 import { i18n } from '@kit.LocalizationKit';
 import { notificationManager } from '@kit.NotificationKit';
-import { preferences } from '@kit.ArkData';
+import { preferences, unifiedDataChannel } from '@kit.ArkData';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import { util } from '@kit.ArkTS';
@@ -105,6 +105,8 @@ interface FlectarNativeModule {
   mailtoLink?: (uri: string) => void;
   oauthRedirect?: (uri: string) => void;
   appSetActive?: (active: boolean) => void;
+  dragHover?: (hovering: boolean) => void;
+  filesDropped?: (pathsJson: string) => void;
 }
 
 @Entry
@@ -208,6 +210,7 @@ struct Index {
   // whether a switch is under way.
   private wantedAppIcon: string = '';
   private switchingAppIcon: boolean = false;
+  private dragHovering: boolean = false;
   // Animation reduction in the accessibility settings, which apps can read
   // from API 23.
   private reduceMotionHandler: (reduced: boolean) => void = (reduced: boolean): void => {
@@ -350,6 +353,15 @@ struct Index {
             if (context) {
               this.installBridge(context);
             }
+          })
+          .onDragEnter((_event: DragEvent, _extraParams?: string): void => {
+            this.setDragHover(true);
+          })
+          .onDragLeave((_event: DragEvent, _extraParams?: string): void => {
+            this.setDragHover(false);
+          })
+          .onDrop((event: DragEvent, _extraParams?: string): void => {
+            this.handleFileDrop(event);
           })
       }
       .width('100%')
@@ -837,6 +849,120 @@ struct Index {
     for (const uri of pending) {
       hilog.info(0x0000, LOG_TAG, 'pending mailto link handed to native');
       this.nativeModule.mailtoLink(uri);
+    }
+  }
+
+  private setDragHover(hovering: boolean): void {
+    if (this.dragHovering === hovering) {
+      return;
+    }
+    this.dragHovering = hovering;
+    this.nativeModule?.dragHover?.(hovering);
+  }
+
+  // Files dropped from another app (such as Files) arrive as UDMF records
+  // carrying provider URIs. Read them during the drop callback, while the
+  // grant is valid, then stage sandbox copies for the shared app.
+  private dragUris(event: DragEvent): string[] {
+    const uris: string[] = [];
+    try {
+      const records = event.getData().getRecords();
+      for (const record of records) {
+        const type = record.getType();
+        let uri = '';
+        if (type === 'general.file-uri') {
+          try {
+            const value = record.getValue();
+            if (typeof value === 'string') {
+              uri = value;
+            }
+          } catch (error) {
+            hilog.info(0x0000, LOG_TAG, 'drag file-uri record unreadable');
+          }
+        }
+        if (uri.length === 0) {
+          try {
+            const file = record as unifiedDataChannel.File;
+            if (typeof file.uri === 'string') {
+              uri = file.uri;
+            }
+            if (uri.length === 0 && file.details !== undefined) {
+              const detailUri = file.details['uri'];
+              if (typeof detailUri === 'string') {
+                uri = detailUri;
+              }
+            }
+          } catch (error) {
+            // Not a file record, or a provider without a URI property.
+          }
+        }
+        if (uri.length > 0 && uris.indexOf(uri) < 0) {
+          uris.push(uri);
+        }
+      }
+    } catch (error) {
+      hilog.error(0x0000, LOG_TAG, 'drag data unavailable: %{public}s',
+        (error as BusinessError).message);
+    }
+    return uris;
+  }
+
+  private handleFileDrop(event: DragEvent): void {
+    this.setDragHover(false);
+    const uris = this.dragUris(event);
+    if (uris.length === 0) {
+      hilog.info(0x0000, LOG_TAG, 'drag drop carried no files');
+      return;
+    }
+    this.stageDroppedFiles(uris).catch((error: BusinessError): void => {
+      hilog.error(0x0000, LOG_TAG, 'dropped files could not be staged: %{public}s',
+        error.message ?? String(error));
+    });
+  }
+
+  private async stageDroppedFiles(uris: string[]): Promise<void> {
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    const staged: StagedFile[] = [];
+    try {
+      await this.checkSpace(context, uris, Number.MAX_SAFE_INTEGER);
+      for (const uri of uris) {
+        staged.push(await this.stageDropCopy(context, uri));
+      }
+      const paths: string[] = [];
+      for (const file of staged) {
+        paths.push(file.path);
+      }
+      hilog.info(0x0000, LOG_TAG, 'drop imported %{public}d file(s)', paths.length);
+      this.nativeModule?.filesDropped?.(JSON.stringify(paths));
+    } catch (error) {
+      this.discardStaged(staged);
+      const failure = error as BusinessError;
+      hilog.error(0x0000, LOG_TAG, 'dropped files could not be staged: %{public}s',
+        failure.message ?? String(error));
+    }
+  }
+
+  private async stageDropCopy(context: common.UIAbilityContext, uri: string): Promise<StagedFile> {
+    const directory = `${context.cacheDir}/imports/drop-${util.generateRandomUUID(true)}`;
+    try {
+      await fileIo.mkdir(directory, true);
+    } catch (error) {
+      const failure = error as BusinessError;
+      hilog.info(0x0000, LOG_TAG, 'drop mkdir reported %{public}d; continuing', failure.code);
+    }
+    const raw = this.pickerDisplayName(uri).trim();
+    let name = raw.length > 0 ? raw : 'Dropped file';
+    name = name.split('/').join('_').split('\\').join('_');
+    if (name === '.' || name === '..') {
+      name = 'Dropped file';
+    }
+    const source = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY);
+    try {
+      const destination = `${directory}/${name}`;
+      const size = await copyFileBounded(source.fd, destination, Number.MAX_SAFE_INTEGER);
+      return { path: destination, name, size };
+    } finally {
+      await fileIo.close(source);
     }
   }
 

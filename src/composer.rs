@@ -55,7 +55,6 @@ pub(super) struct Composers {
     quote_poll_pending: Cell<bool>,
     /// Files dropped on the main window with no message open there, for the
     /// new one they start. They arrive one at a time.
-    #[cfg(desktop)]
     dropped: RefCell<Vec<PathBuf>>,
 }
 
@@ -109,7 +108,6 @@ pub(super) struct ComposeSession {
     send_action: Cell<Option<i64>>,
     picking: Cell<bool>,
     /// Files dropped on the message, which go in together once the drop ends.
-    #[cfg(desktop)]
     dropped: RefCell<Vec<PathBuf>>,
     /// The signature block this composer inserted, while the user has not
     /// edited it, and the signatures of its sending account.
@@ -306,10 +304,10 @@ pub(super) fn install(
         sessions: RefCell::default(),
         quote_wake: UiWake::new(app.as_weak(), |app| app.invoke_refresh_composer_quotes()),
         quote_poll_pending: Cell::new(false),
-        #[cfg(desktop)]
         dropped: RefCell::default(),
     });
     COMPOSERS.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&composers)));
+    install_drop_window(app);
     #[cfg(desktop)]
     crate::agents::on_send_review(|draft_id, agent| {
         let posted = slint::invoke_from_event_loop(move || {
@@ -434,7 +432,6 @@ pub(super) fn edit_signature(app: &AppWindow, account_id: i64, signature: Option
 
 /// Files dragged over the main window, for its open message to show where
 /// they'll go, or the window when they'd start a new one.
-#[cfg(desktop)]
 pub(super) fn files_hovered(hovering: bool) {
     with_composers(|composers| match composers.in_app() {
         Some(session) => {
@@ -450,12 +447,73 @@ pub(super) fn files_hovered(hovering: bool) {
 
 /// A file dropped on the main window goes into its open message, or starts a
 /// new one.
-#[cfg(desktop)]
 pub(super) fn file_dropped(path: PathBuf) {
     with_composers(|composers| match composers.in_app() {
         Some(session) => session.file_dropped(path),
         None => composers.dropped_for_new_message(path),
     });
+}
+
+/// Files hovered or dropped by the host from another thread, such as an
+/// OpenHarmony ArkTS drag callback, wait for the Slint thread.
+static EXTERNAL_DROP_QUEUE: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+static EXTERNAL_DROP_HOVER: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static EXTERNAL_DROP_WINDOW: std::sync::OnceLock<
+    std::sync::Mutex<Option<slint::Weak<AppWindow>>>,
+> = std::sync::OnceLock::new();
+
+fn schedule_external_drop() {
+    let weak = EXTERNAL_DROP_WINDOW
+        .get()
+        .and_then(|slot| slot.lock().unwrap_or_else(|e| e.into_inner()).clone());
+    if let Some(weak) = weak {
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(app) = weak.upgrade() {
+                drain_external_drops(&app);
+            }
+        });
+    }
+}
+
+fn drain_external_drops(app: &AppWindow) {
+    let _ = app;
+    let hovering = EXTERNAL_DROP_HOVER.load(std::sync::atomic::Ordering::Relaxed);
+    files_hovered(hovering);
+    let paths: Vec<PathBuf> = {
+        let mut queue = EXTERNAL_DROP_QUEUE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *queue)
+    };
+    for path in paths {
+        file_dropped(path);
+    }
+}
+
+/// The host reports files dragged over the app window. Safe to call from any
+/// thread.
+pub fn drag_files_hovered(hovering: bool) {
+    EXTERNAL_DROP_HOVER.store(hovering, std::sync::atomic::Ordering::Relaxed);
+    schedule_external_drop();
+}
+
+/// The host hands over staged paths of files dropped on the app window. Safe
+/// to call from any thread.
+pub fn files_dropped(paths: impl IntoIterator<Item = String>) {
+    EXTERNAL_DROP_QUEUE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .extend(paths.into_iter().map(PathBuf::from));
+    EXTERNAL_DROP_HOVER.store(false, std::sync::atomic::Ordering::Relaxed);
+    schedule_external_drop();
+}
+
+/// Connect the host's file-drop queue once the Slint UI owns the window.
+pub(crate) fn install_drop_window(app: &AppWindow) {
+    let slot = EXTERNAL_DROP_WINDOW.get_or_init(|| std::sync::Mutex::new(None));
+    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(app.as_weak());
+    drain_external_drops(app);
 }
 
 pub(super) fn with_composers<R>(f: impl FnOnce(&Rc<Composers>) -> R) -> Option<R> {
@@ -956,7 +1014,6 @@ impl Composers {
             edited_quote: RefCell::default(),
             send_action: Cell::new(None),
             picking: Cell::new(false),
-            #[cfg(desktop)]
             dropped: RefCell::default(),
             signature: RefCell::default(),
             signatures: RefCell::default(),
@@ -1115,7 +1172,6 @@ impl Composers {
 
     /// Shows over the main window that files dropped there start a new
     /// message, while one could.
-    #[cfg(desktop)]
     fn new_message_hint(&self, hovering: bool) {
         let Some(app) = self.app.upgrade() else {
             return;
@@ -1127,7 +1183,6 @@ impl Composers {
     /// A file dropped on the main window with no message open there. The
     /// others of the same drop follow at once, and they start one new
     /// message together.
-    #[cfg(desktop)]
     fn dropped_for_new_message(self: &Rc<Self>, path: PathBuf) {
         let mut dropped = self.dropped.borrow_mut();
         dropped.push(path);
@@ -1142,7 +1197,6 @@ impl Composers {
         });
     }
 
-    #[cfg(desktop)]
     fn start_with_dropped(self: &Rc<Self>) {
         let paths = std::mem::take(&mut *self.dropped.borrow_mut());
         let Some(app) = self.app.upgrade() else {
@@ -3853,7 +3907,6 @@ impl ComposeSession {
 
     /// Files dragged over the message's window show where they'll go, until they're dropped
     /// or taken away.
-    #[cfg(desktop)]
     fn files_hovered(&self, hovering: bool) {
         if let Some(host) = self.host() {
             let ui = host.ui();
@@ -3862,7 +3915,6 @@ impl ComposeSession {
     }
 
     /// A file dropped on the message. Several come one after another, and go in together.
-    #[cfg(desktop)]
     fn file_dropped(self: &Rc<Self>, path: PathBuf) {
         let mut dropped = self.dropped.borrow_mut();
         dropped.push(path);
@@ -3877,7 +3929,6 @@ impl ComposeSession {
         });
     }
 
-    #[cfg(desktop)]
     fn place_dropped_files(self: &Rc<Self>) {
         let paths = std::mem::take(&mut *self.dropped.borrow_mut());
         self.place_files(paths);
@@ -3885,7 +3936,6 @@ impl ComposeSession {
 
     /// Puts dropped pictures in the text at the caret, as pasting does, and attaches the
     /// other files.
-    #[cfg(desktop)]
     fn place_files(self: &Rc<Self>, paths: Vec<PathBuf>) {
         let Some(host) = self.host() else {
             return;
@@ -5263,7 +5313,6 @@ fn attachments_notice(added: usize, skipped: usize) -> (UiMessage, bool) {
 }
 
 /// Whether a file's name says it's a picture the text can show.
-#[cfg(desktop)]
 fn is_image_name(path: &std::path::Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())

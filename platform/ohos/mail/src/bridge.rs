@@ -638,6 +638,71 @@ fn replay_app_icon() {
     }
 }
 
+/// `dragHover(hovering)` from the ArkTS page: a file drag entered or left
+/// the XComponent, to show or hide the drop hint in the shared UI.
+pub(super) unsafe extern "C" fn drag_hover_napi(
+    env: napi_env,
+    info: ffi::napi_callback_info,
+) -> napi_value {
+    // SAFETY: live `env`/`info` from the NAPI runtime; `argv` holds the one
+    // expected boolean argument.
+    unsafe {
+        let mut argc: usize = 1;
+        let mut argv: [napi_value; 1] = [core::ptr::null_mut()];
+        let rc = ffi::napi_get_cb_info(
+            env,
+            info,
+            &mut argc,
+            argv.as_mut_ptr(),
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+        );
+        if rc == ffi::NAPI_OK && argc >= 1 {
+            let mut hovering = false;
+            if ffi::napi_get_value_bool(env, argv[0], &mut hovering) == ffi::NAPI_OK {
+                flectar_mail::drag_files_hovered(hovering);
+            }
+        }
+        undefined(env)
+    }
+}
+
+/// `filesDropped(pathsJson)` from the ArkTS page: staged paths of files
+/// dropped on the XComponent, as a JSON array of sandbox paths.
+pub(super) unsafe extern "C" fn files_dropped_napi(
+    env: napi_env,
+    info: ffi::napi_callback_info,
+) -> napi_value {
+    // SAFETY: live `env`/`info` from the NAPI runtime; `argv` holds the JSON
+    // string argument.
+    unsafe {
+        let mut argc: usize = 1;
+        let mut argv: [napi_value; 1] = [core::ptr::null_mut()];
+        let rc = ffi::napi_get_cb_info(
+            env,
+            info,
+            &mut argc,
+            argv.as_mut_ptr(),
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+        );
+        if rc == ffi::NAPI_OK
+            && argc >= 1
+            && let Some(json) = read_string(env, argv[0])
+            && !json.is_empty()
+        {
+            match serde_json::from_str::<Vec<String>>(&json) {
+                Ok(paths) if !paths.is_empty() => flectar_mail::files_dropped(paths),
+                Ok(_) => {}
+                Err(error) => slint_ohos_backend::ohos_error!(
+                    "mail: filesDropped: invalid path list: {error}"
+                ),
+            }
+        }
+        undefined(env)
+    }
+}
+
 /// Arguments of one `imeUpdateCursor` call.
 struct CursorUpdate {
     left: f32,
