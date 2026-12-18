@@ -25,7 +25,7 @@ macro_rules! sync_event_select {
             "description, attendees_json, join_url, url, rsvp_status, is_local, ",
             "calendar_id, rrule, starts_at, ends_at, all_day, status, method, ",
             "ical_uid, sequence, caldav_href, etag, ical_raw, deleted, chosen_reminders, ",
-            "edited_fields, server_raw ",
+            "edited_fields, server_raw, reminder_minutes ",
             "FROM calendar_events ",
             $tail
         )
@@ -1555,6 +1555,25 @@ pub fn series_master_of(conn: &Connection, event_id: i64) -> Result<Option<Strin
         )
         .optional()?
         .flatten())
+}
+
+/// A partial Graph update without its series can reuse this exact
+/// instance's last synced fields. Never use an unsent local change.
+pub(crate) fn synced_graph_occurrence(
+    conn: &Connection,
+    calendar_id: i64,
+    graph_id: &str,
+    series_id: &str,
+) -> Result<Option<(SyncRow, Option<i64>)>> {
+    Ok(conn
+        .prepare_cached(sync_event_select!(
+            "WHERE calendar_id = ?1 AND caldav_href = ?2 AND series_master_id = ?3
+               AND deleted = 0 AND dirty = 0"
+        ))?
+        .query_row(params![calendar_id, graph_id, series_id], |row| {
+            Ok((sync_row(row)?, row.get("reminder_minutes")?))
+        })
+        .optional()?)
 }
 
 /// A Graph master authored on this device. UID or organizer equality is
