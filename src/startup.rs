@@ -159,6 +159,7 @@ impl From<WarmStartMessage> for mail::MailMessage {
             body_pending: true,
             sender_verification: message.sender_verification,
             // The banner waits for the message itself.
+            remote_image_sender: None,
             can_unsubscribe: false,
             can_block: false,
             sender_blocked: false,
@@ -597,7 +598,6 @@ pub(crate) struct StartupSnapshot {
     pub(crate) scope: Scope,
     pub(crate) page: Option<mail::MailPage>,
     pub(crate) remote_images_enabled: bool,
-    pub(crate) remote_image_senders: Vec<String>,
     pub(crate) accounts: Vec<Account>,
     pub(crate) account_configs: Vec<AccountConfig>,
     pub(crate) local_mail: Option<flectar_mail_core::models::LocalMail>,
@@ -764,10 +764,6 @@ pub(crate) async fn load_startup_snapshot(
         remote_images_enabled: settings
             .as_ref()
             .is_some_and(|settings| settings.load_remote_images),
-        remote_image_senders: settings
-            .as_ref()
-            .map(|settings| settings.remote_image_senders.clone())
-            .unwrap_or_default(),
         accounts,
         account_configs: configs.unwrap_or_default(),
         local_mail: local_mail.ok().flatten(),
@@ -1208,6 +1204,19 @@ pub(crate) fn apply_settings(
     let remote_images = settings.load_remote_images && cfg!(feature = "remote-content");
     let remote_images_changed = app.get_remote_images_enabled() != remote_images;
 
+    // Update both parts of the policy before other settings can redraw a
+    // message. The global switch already refreshes every reader on change.
+    crate::remote_images::settings_applied(
+        app,
+        state,
+        runtime,
+        &settings.remote_image_senders,
+        change != SettingsChange::Startup && !remote_images_changed,
+    );
+    if remote_images_changed && change != SettingsChange::Startup {
+        app.invoke_set_remote_images(remote_images);
+    }
+
     apply_presentation(app, settings, change);
     apply_reading(app, settings, change);
     app.global::<SyncUi>()
@@ -1258,20 +1267,6 @@ pub(crate) fn apply_settings(
     {
         tracing::warn!(%error, "closing the messages kept open failed");
     }
-    // Startup sets up remote images with the mail store, before the first
-    // message shows.
-    if remote_images_changed && change != SettingsChange::Startup {
-        // Through the toggle's own handler: it also starts or stops loading.
-        app.invoke_set_remote_images(remote_images);
-    }
-    // An allowlist changed by sync, a restore or a data reset shows at once.
-    crate::remote_images::settings_applied(
-        app,
-        state,
-        runtime,
-        &settings.remote_image_senders,
-        change != SettingsChange::Startup,
-    );
 }
 
 /// The choices that stay on each device: its window and tray, notifications,
@@ -1770,6 +1765,7 @@ mod warm_start_tests {
             attachments: Vec::new(),
             body_pending: false,
             sender_verification: "domain".into(),
+            remote_image_sender: None,
             can_unsubscribe: false,
             can_block: false,
             sender_blocked: false,
@@ -2246,6 +2242,40 @@ mod warm_start_tests {
         // Gone from the settings, the change gives way to the defaults.
         harness.apply(&Settings::default(), SettingsChange::Synced);
         assert_eq!(parts(shortcuts.get_archive()), [["a"]]);
+    }
+
+    #[test]
+    fn remote_image_exceptions_follow_sync_and_ignore_cached_badges() {
+        use flectar_mail_core::remote_images::RemoteImageRule;
+
+        let harness = Harness::new();
+        let mut settings = Settings::default();
+        let mut mail = message();
+        let sender = RemoteImageRule::parse(&mail.address).unwrap();
+        assert!(
+            settings
+                .remote_image_senders
+                .extend(std::slice::from_ref(&sender))
+        );
+        harness.apply(&settings, SettingsChange::Startup);
+        let allowed = |mail: &MailMessage| harness.state.borrow().allow_remote_images(mail, false);
+        // The warm cache has a badge but no message-level permission.
+        assert!(!allowed(&mail));
+        mail.remote_image_sender = Some(sender);
+        assert_eq!(allowed(&mail), cfg!(feature = "remote-content"));
+        mail.sender_blocked = true;
+        assert!(!allowed(&mail));
+        mail.sender_blocked = false;
+        harness.apply(&Settings::default(), SettingsChange::Synced);
+        assert!(!allowed(&mail));
+        assert_eq!(
+            harness
+                .app
+                .global::<crate::RemoteImages>()
+                .get_senders()
+                .row_count(),
+            0
+        );
     }
 
     /// Remote images turned off by a restore, a reset or another device stop

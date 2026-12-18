@@ -127,6 +127,9 @@ pub struct MailMessage {
     /// Empty, or the strongest receiver-reported authentication kind:
     /// domain, microsoft, bimi, or brand.
     pub sender_verification: String,
+    /// Only a received message outside Spam can supply a domain-authenticated
+    /// sender. Block status can change while the message is open.
+    pub remote_image_sender: Option<flectar_mail_core::remote_images::RemoteImageRule>,
     /// The message names a way to leave the mailing list it came from, and
     /// is neither one's own nor in the spam folder.
     pub can_unsubscribe: bool,
@@ -198,6 +201,7 @@ impl MailMessage {
             html_part: true,
             body_pending: false,
             sender_verification: String::new(),
+            remote_image_sender: None,
             can_unsubscribe: false,
             can_block: false,
             sender_blocked: false,
@@ -2251,38 +2255,13 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
-    /// Remember `sender` for automatic remote images, returning the saved
-    /// list of allowed addresses and domains.
-    pub async fn allow_remote_image_sender(&self, sender: &str) -> Result<Vec<String>, String> {
-        let sender = sender.to_owned();
-        self.core
-            .update_settings(move |settings| {
-                settings.allow_remote_image_sender(&sender);
-                settings.remote_image_senders.clone()
-            })
-            .await
-            .map_err(|error| error.to_string())
-    }
-
-    /// Stop automatic remote images from `sender`, returning the saved list.
-    pub async fn disallow_remote_image_sender(&self, sender: &str) -> Result<Vec<String>, String> {
-        let sender = sender.to_owned();
-        self.core
-            .update_settings(move |settings| {
-                settings.disallow_remote_image_sender(&sender);
-                settings.remote_image_senders.clone()
-            })
-            .await
-            .map_err(|error| error.to_string())
-    }
-
     /// Change the saved settings in one write, so a save made meanwhile,
     /// such as preferences from another device, isn't undone by an older
     /// copy (#642).
-    pub async fn update_settings(
+    pub async fn update_settings<T: Send + 'static>(
         &self,
-        change: impl FnOnce(&mut Settings) + Send + 'static,
-    ) -> Result<(), String> {
+        change: impl FnOnce(&mut Settings) -> T + Send + 'static,
+    ) -> Result<T, String> {
         self.core
             .update_settings(change)
             .await
@@ -4947,6 +4926,7 @@ fn summary_to_message(
         text: None,
         body_pending: true,
         sender_verification: String::new(),
+        remote_image_sender: None,
         can_unsubscribe: false,
         can_block: false,
         sender_blocked: false,
@@ -5079,6 +5059,7 @@ fn message_summary_to_message(
         text: None,
         body_pending: true,
         sender_verification: String::new(),
+        remote_image_sender: None,
         can_unsubscribe: false,
         can_block: false,
         sender_blocked: false,
@@ -5208,6 +5189,14 @@ fn detail_to_message(row: &MailMessage, message: &MessageDetail, body_loaded: bo
         },
         body_pending: message.body_state != "cached",
         sender_verification: message.sender_verification.as_str().to_owned(),
+        remote_image_sender: if message.is_draft || message.is_outgoing || message.in_spam {
+            None
+        } else {
+            flectar_mail_core::remote_images::RemoteImageRule::for_sender(
+                &message.from.email,
+                message.sender_verification,
+            )
+        },
         can_unsubscribe: !message.is_draft
             && !message.is_outgoing
             && !message.in_spam

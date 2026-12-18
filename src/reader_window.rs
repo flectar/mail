@@ -31,8 +31,8 @@ struct WindowReader {
     /// What the label picker searches for, which a change of the list leaves
     /// it.
     label_search: RefCell<String>,
-    /// The user loaded remote images in this conversation here.
-    remote_images: Cell<bool>,
+    /// Only the open message may use a one-time grant.
+    images_for: Cell<Option<i32>>,
     /// Counts loads, so that only the latest one shows.
     loads: Cell<u64>,
     /// The message whose body a load is reading, so asking again waits.
@@ -271,7 +271,7 @@ fn open(row_id: i32) {
         renderer,
         thread_rows: Rc::new(VecModel::default()),
         label_search: RefCell::default(),
-        remote_images: Cell::new(false),
+        images_for: Cell::new(None),
         loads: Cell::new(0),
         loading: Cell::new(None),
         resources_pending: Cell::new(false),
@@ -535,9 +535,10 @@ fn render(windows: &Windows, reader: &WindowReader) {
             &host,
             state.favicon_icons.get(&shown.domain),
         );
-        let allow_remote = state.remote_images_enabled
-            || reader.remote_images.get()
-            || crate::remote_images::message_allowed(&state.remote_image_senders, &shown);
+        if reader.images_for.get() != Some(shown.id) {
+            reader.images_for.set(None);
+        }
+        let allow_remote = state.allow_remote_images(&shown, reader.images_for.get().is_some());
         (shown, sent_here, allow_remote)
     };
     reader
@@ -720,7 +721,6 @@ pub(super) fn remote_image_senders_changed() {
         return;
     };
     for reader in all() {
-        reader.renderer.borrow_mut().loaded_key = None;
         render(&windows, &reader);
     }
 }
@@ -731,6 +731,7 @@ pub(super) fn remote_images_changed(enabled: bool) {
         return;
     };
     for reader in all() {
+        reader.images_for.set(None);
         let configured = reader
             .renderer
             .borrow_mut()
@@ -772,7 +773,7 @@ fn connect(windows: &Rc<Windows>, app: &AppWindow, reader: &Rc<WindowReader>) {
     crate::ai_features::attach(&host);
     crate::unsubscribe::attach(&host);
     crate::block_sender::attach(&host);
-    crate::remote_images::attach(&host);
+    crate::remote_images::attach(&host, &windows.state, &windows.runtime);
     crate::message_source::attach(&host);
     crate::mail_rules::attach(&host);
     crate::event_from_message::attach(&host);
@@ -1101,8 +1102,7 @@ fn open_in_browser(id: u64) {
     }
 }
 
-/// "Load images" on the window's message: remote images show in this
-/// conversation here, as they do in the main window for its selection.
+/// Load once in the window showing this message.
 fn load_remote_images(id: u64) {
     let (Some(windows), Some(reader)) = (registry(), find(id)) else {
         return;
@@ -1113,7 +1113,10 @@ fn load_remote_images(id: u64) {
         }
         return;
     }
-    reader.remote_images.set(true);
-    reader.renderer.borrow_mut().loaded_key = None;
+    let message = reader.window.global::<EmailReader>().get_message_id();
+    if shown_conversation_message(id) != Some(i64::from(message)) {
+        return;
+    }
+    reader.images_for.set(Some(message));
     render(&windows, &reader);
 }

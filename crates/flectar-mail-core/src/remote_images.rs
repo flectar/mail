@@ -1,0 +1,253 @@
+//! Exceptions to blocking remote images. A permission names a sender, never
+//! an image host. A domain permission covers only that exact From domain.
+
+use crate::models::SenderVerification;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+/// Even at 254 bytes per key this leaves ample room in a Sync preference.
+/// A concurrent merge observes the same bound as a local edit.
+pub const MAX_RULES: usize = 512;
+
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(transparent)]
+pub struct RemoteImageRule(String);
+
+impl RemoteImageRule {
+    /// Accept bare DNS domains and ordinary dot-atom mailboxes. Keep the
+    /// local part exact. Use the same ASCII domain in the UI and on disk.
+    pub fn parse(input: &str) -> Option<Self> {
+        let input = input.trim();
+        let (local, host) = match input.split_once('@') {
+            Some((local, host)) => {
+                if local.is_empty()
+                    || local.len() > 64
+                    || local.split('.').any(str::is_empty)
+                    || !local
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-/=?^_`{|}~.".contains(&b))
+                {
+                    return None;
+                }
+                (Some(local), host)
+            }
+            None => (None, input),
+        };
+        if host.is_empty() || host.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            return None;
+        }
+        let domain = idna::domain_to_ascii_strict(host).ok()?;
+        // Never allow a public suffix, an address literal or a local name.
+        psl::domain_str(&domain)?;
+        if domain.ends_with('.')
+            || domain
+                .rsplit('.')
+                .next()?
+                .bytes()
+                .all(|b| b.is_ascii_digit())
+        {
+            return None;
+        }
+        let key = match local {
+            Some(local) => format!("{local}@{domain}"),
+            None => domain,
+        };
+        (key.len() <= 254).then_some(Self(key))
+    }
+
+    /// The receiver's result concerns the From domain. A display badge or
+    /// composite authentication alone isn't enough to authorize a fetch.
+    pub fn for_sender(address: &str, verification: SenderVerification) -> Option<Self> {
+        if !matches!(
+            verification,
+            SenderVerification::Domain | SenderVerification::Bimi | SenderVerification::Brand
+        ) {
+            return None;
+        }
+        Self::parse(address).filter(Self::is_address)
+    }
+
+    pub fn is_address(&self) -> bool {
+        self.0.contains('@')
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn domain(&self) -> &str {
+        self.0.split_once('@').map_or(&self.0, |(_, domain)| domain)
+    }
+}
+
+impl std::borrow::Borrow<str> for RemoteImageRule {
+    fn borrow(&self) -> &str {
+        self.as_str()
+    }
+}
+
+/// Each key is a distinct grant. Sync's three-way object merge can then
+/// preserve both a removal and an unrelated addition. Keep the empty map
+/// on the wire so removing the last exception also propagates.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct RemoteImageRules(BTreeMap<RemoteImageRule, bool>);
+
+impl<'de> Deserialize<'de> for RemoteImageRules {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // Bad entries must neither authorize requests nor break Settings.
+        let mut rules = Self::default();
+        if let Value::Object(entries) = Value::deserialize(deserializer)? {
+            for (key, granted) in entries {
+                if granted == true
+                    && let Some(rule) = RemoteImageRule::parse(&key)
+                    && rule.as_str() == key
+                {
+                    rules.0.insert(rule, true);
+                    if rules.len() == MAX_RULES {
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(rules)
+    }
+}
+
+impl RemoteImageRules {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &RemoteImageRule> {
+        self.0.keys()
+    }
+
+    pub fn allows(&self, sender: &RemoteImageRule) -> bool {
+        sender.is_address() && (self.0.contains_key(sender) || self.0.contains_key(sender.domain()))
+    }
+
+    /// Add all the reviewed entries or none if the list would overflow.
+    pub fn extend(&mut self, rules: &[RemoteImageRule]) -> bool {
+        let mut next = self.clone();
+        for rule in rules {
+            next.0.insert(rule.clone(), true);
+            if next.len() > MAX_RULES {
+                return false;
+            }
+        }
+        *self = next;
+        true
+    }
+
+    pub fn remove(&mut self, rule: &RemoteImageRule) {
+        self.0.remove(rule);
+    }
+
+    pub fn retain(&mut self, keep: impl Fn(&RemoteImageRule) -> bool) {
+        self.0.retain(|rule, _| keep(rule));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn rule(input: &str) -> RemoteImageRule {
+        RemoteImageRule::parse(input).unwrap()
+    }
+
+    #[test]
+    fn exact_mailboxes_and_domains_use_the_same_idna_form() {
+        let mut rules = RemoteImageRules::default();
+        assert!(rules.extend(&[rule(" Ada+News@BÜCHER.example "), rule("SHOP.example")]));
+        assert!(rules.allows(&rule("Ada+News@xn--bcher-kva.example")));
+        assert!(!rules.allows(&rule("ada+News@bücher.example")));
+        assert!(!rules.allows(&rule("Ada@bücher.example")));
+        assert!(rules.allows(&rule("other@shop.example")));
+        assert!(!rules.allows(&rule("news@sub.shop.example")));
+        assert!(!rules.allows(&rule("news@notshop.example")));
+        rules.remove(&rule("shop.example"));
+        assert!(!rules.allows(&rule("other@shop.example")));
+    }
+
+    #[test]
+    fn require_a_mailbox_and_a_domain_result() {
+        use SenderVerification::*;
+        for verification in [Domain, Brand, Bimi] {
+            assert!(RemoteImageRule::for_sender("me@example.com", verification).is_some());
+            assert!(RemoteImageRule::for_sender("example.com", verification).is_none());
+        }
+        for verification in [None, Microsoft] {
+            assert!(RemoteImageRule::for_sender("me@example.com", verification).is_none());
+        }
+    }
+
+    #[test]
+    fn reject_ambiguous_names_hosts_and_public_suffixes() {
+        for input in [
+            "",
+            "a",
+            "Ada <me@example.com>",
+            "@example.com",
+            "a@",
+            "a@@example.com",
+            "a..b@example.com",
+            "a b@example.com",
+            "x@a..example.com",
+            ".example.com",
+            "example.com.",
+            "https://example.com",
+            "example.com:443",
+            "*.example.com",
+            "shop.example/path",
+            "-example.com",
+            "a@localhost",
+            "co.uk",
+            "github.io",
+            "127.0.0.1",
+            "x@[::1]",
+            "foo_bar.example",
+            &format!("{}@example.com", "a".repeat(65)),
+        ] {
+            assert_eq!(RemoteImageRule::parse(input), None, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn only_explicit_canonical_grants_survive_storage() {
+        let rules: RemoteImageRules = serde_json::from_value(json!({
+            "example.com": true, "user@example.org": false, "example.net": null,
+            "example.ORG": true, "co.uk": true, "a@b.example": "true"
+        }))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(&rules).unwrap(),
+            json!({"example.com":true})
+        );
+        assert!(
+            serde_json::from_value::<RemoteImageRules>(json!("invalid"))
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn adding_too_many_does_not_partly_grant_an_import() {
+        let mut rules = RemoteImageRules::default();
+        let batch: Vec<_> = (0..=MAX_RULES)
+            .map(|i| rule(&format!("{i}@example.com")))
+            .collect();
+        assert!(!rules.extend(&batch));
+        assert!(rules.is_empty());
+        assert!(rules.extend(&batch[..MAX_RULES]));
+        assert!(rules.extend(&batch[..1]));
+        assert_eq!(rules.len(), MAX_RULES);
+    }
+}

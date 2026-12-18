@@ -1,14 +1,36 @@
-// Allowed senders and domains whose remote images load automatically without
-// asking, when the message passes sender authentication. The list lives in
-// saved preferences (`remoteImageSenders`); src/remote_images.rs keeps the UI
-// and the mail store in step.
+import { ConfirmationDialog } from "components/confirmation-dialog.slint";
+import { AppTheme } from "design-system.slint";
+import { Icons } from "look.slint";
+
 export global RemoteImages {
-    // Addresses and domains, as allowed; also shown in Settings.
+    // Each reader only receives the choices for its current message.
+    in property <string> sender;
+    in property <string> domain;
+    in-out property <bool> choosing;
+    in property <bool> saving;
+    callback allow(string);
+
+    // Settings in the main window.
     in property <[string]> senders;
-    // The blocked-images banner: allow the open message's sender, or its
-    // domain (which also covers its subdomains).
-    callback allow-sender();
-    callback allow-domain();
-    // Settings: stop loading images automatically from this entry.
     callback remove(string);
+}
+
+export component RemoteImageDialog inherits ConfirmationDialog {
+    open <=> RemoteImages.choosing;
+    destructive: false;
+    stacked-buttons: true;
+    title: @tr("Always load images?");
+    subject: RemoteImages.sender;
+    description: @tr("Allow just this address or everyone at {} across all your accounts. Subdomains stay blocked.", RemoteImages.domain);
+    detail: @tr("Loading images can tell senders when you read their mail. Anyone can have an address at a shared domain.");
+    confirm-label: @tr("Only this address");
+    alternative-label: @tr("Everyone at this domain");
+    confirmed => { RemoteImages.allow(RemoteImages.sender); }
+    alternative-confirmed => { RemoteImages.allow(RemoteImages.domain); }
+    icon: Icons.shield;
+    surface: AppTheme.surface;
+    dialog-border-color: AppTheme.border;
+    title-color: AppTheme.title;
+    body-color: AppTheme.body;
+    muted-color: AppTheme.muted;
 }

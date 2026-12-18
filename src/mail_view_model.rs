@@ -896,12 +896,10 @@ pub(super) fn render_current(
         reminder.set_can_remind(sent_here);
         let allow_remote_images = {
             let state = state.borrow();
-            state.remote_images_enabled
-                || selected_id.is_some_and(|id| state.remote_images_override_id == Some(id))
-                || crate::remote_images::message_allowed(
-                    &state.remote_image_senders,
-                    &display_email,
-                )
+            state.allow_remote_images(
+                &display_email,
+                state.kept.open.images_loaded(display_email.id),
+            )
         };
         let applied = apply_email(
             &ReaderRef::main(app),
@@ -959,6 +957,7 @@ pub(super) fn render_current(
         app.global::<ReaderUi>().set_selected_source("".into());
         app.global::<ReaderUi>().set_selected_text("".into());
         app.global::<ReaderUi>().set_has_selection(false);
+        app.global::<RemoteImages>().set_choosing(false);
         app.global::<ReaderUi>().set_remote_images_blocked(false);
         state.borrow().conversation_rows.set_vec(Vec::new());
         app.global::<ReaderUi>().set_selected_thread_index(0);
@@ -2651,6 +2650,7 @@ mod tests {
             attachments: Vec::new(),
             body_pending: true,
             sender_verification: String::new(),
+            remote_image_sender: None,
             can_unsubscribe: false,
             can_block: false,
             sender_blocked: false,

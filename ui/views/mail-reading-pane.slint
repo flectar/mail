@@ -2359,18 +2359,15 @@ export component MailReadingPane inherits FocusScope {
                                                         compact: root.compact;
                                                         text: @tr("Remote images were blocked to protect your privacy.");
                                                         text-color: root.secondary-text;
-                                                        buttons: root.selected-sender-verification == "" ? [
+                                                        buttons: RemoteImages.sender == "" ? [
                                                             { id: "load", title: @tr("Load images") }
                                                         ] : [
                                                             { id: "load", title: @tr("Load images") },
-                                                            { id: "allow-sender", title: @tr("Always load images from this sender") },
-                                                            { id: "allow-domain", title: @tr("Always load images from this domain") }
+                                                            { id: "remember", title: @tr("Always load…"), disabled: RemoteImages.saving }
                                                         ];
                                                         activated(id) => {
-                                                            if id == "allow-sender" {
-                                                                RemoteImages.allow-sender();
-                                                            } else if id == "allow-domain" {
-                                                                RemoteImages.allow-domain();
+                                                            if id == "remember" {
+                                                                RemoteImages.choosing = true;
                                                             } else {
                                                                 root.load-remote-images-for-message();
                                                             }

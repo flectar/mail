@@ -55,6 +55,7 @@ pub mod pop3;
 mod prefetch;
 pub mod queue;
 mod read_receipts;
+pub mod remote_images;
 pub mod route;
 pub mod rules;
 pub mod scheduler;

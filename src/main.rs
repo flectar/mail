@@ -873,10 +873,9 @@ struct InboxState {
     profile_avatar_pixel_sides: (u32, u32),
     profile_avatar_tx: UiSender<ProfileAvatarUpdate>,
     remote_images_enabled: bool,
-    remote_images_override_id: Option<i32>,
     /// Senders and domains whose authenticated messages load remote images
     /// automatically, without asking.
-    remote_image_senders: Vec<String>,
+    remote_image_senders: flectar_mail_core::remote_images::RemoteImageRules,
     /// When an opened unread message counts as read.
     mark_read: flectar_mail_core::models::MarkRead,
     /// Whether the mail list shows conversations or each message on its own.
@@ -1525,8 +1524,7 @@ impl InboxState {
             profile_avatar_pixel_sides: (0, 0),
             profile_avatar_tx,
             remote_images_enabled,
-            remote_images_override_id: None,
-            remote_image_senders: Vec::new(),
+            remote_image_senders: Default::default(),
             mark_read: flectar_mail_core::models::MarkRead::Immediately,
             grouping: MailGrouping::Conversations,
             changing_send: false,
@@ -5604,7 +5602,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         scope,
                         page,
                         remote_images_enabled,
-                        remote_image_senders,
                         accounts,
                         account_configs,
                         local_mail,
@@ -5636,7 +5633,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         state.local_mail = local_mail;
                         state.set_scope(scope);
                         state.remote_images_enabled = allow_remote_images;
-                        state.remote_image_senders = remote_image_senders;
                         state.mark_read = settings
                             .as_ref()
                             .map(|settings| settings.mark_read)
@@ -6924,7 +6920,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         {
             let mut state = state_for_remote_images.borrow_mut();
             state.remote_images_enabled = enabled;
-            state.remote_images_override_id = None;
+            state.kept.open.reset_images();
             state.favicon_icons.clear();
             state.favicon_pending.clear();
             state.favicon_missing.clear();
@@ -7010,15 +7006,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             app.set_render_status(UiMessage::plain("Remote-image loading is disabled."));
             return;
         }
-        {
-            state_for_message_images
-                .borrow()
-                .email_renderer
-                .borrow_mut()
-                .loaded_key = None;
-            let mut state = state_for_message_images.borrow_mut();
-            state.remote_images_override_id = state.selected_id;
-        }
+        let id = app.global::<EmailReader>().get_message_id();
+        state_for_message_images
+            .borrow_mut()
+            .kept
+            .open
+            .load_images(id);
         if let Err(error) =
             render_current(&app, &state_for_message_images, &runtime_for_message_images)
         {

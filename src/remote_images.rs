@@ -1,82 +1,73 @@
-//! Allowed senders and domains for automatic remote images (#988). A message
-//! whose sender is listed and whose From: address passed authentication loads
-//! its remote images without asking; any other message keeps the choice on
-//! its blocked-images banner. Settings lists the entries.
+//! Remote image exceptions (#988). The same message policy drives the main
+//! reader, messages kept open in a thread, and separate conversation windows.
 
 use super::*;
-use std::future::Future;
+use flectar_mail_core::remote_images::{MAX_RULES, RemoteImageRule, RemoteImageRules};
 
-const SENDER_SAVE_FAILED: &str = "Could not save allowed senders: {}";
-
-/// Whether `message` may load remote images without asking because its sender
-/// is allowed. Only authenticated mail uses an entry, so a forged From:
-/// cannot borrow one.
-pub(crate) fn message_allowed(senders: &[String], message: &MailMessage) -> bool {
-    let verified = !message.sender_verification.is_empty();
-    flectar_mail_core::models::remote_image_sender_allowed(senders, &message.address, verified)
+impl MailMessage {
+    fn image_sender(&self) -> Option<&RemoteImageRule> {
+        self.remote_image_sender
+            .as_ref()
+            .filter(|_| !self.sender_blocked)
+    }
 }
 
-/// Show the allowed senders from saved settings, and redraw when the list
-/// changed. Called when startup, Sync, a restore or a data reset applies
-/// settings. `rerender` is false for startup, which renders afterwards.
+impl InboxState {
+    pub(super) fn allow_remote_images(&self, message: &MailMessage, once: bool) -> bool {
+        cfg!(feature = "remote-content")
+            && (self.remote_images_enabled
+                || once
+                || message
+                    .image_sender()
+                    .is_some_and(|sender| self.remote_image_senders.allows(sender)))
+    }
+}
+
+/// A change of message, sender or eligibility cancels an open question.
+pub(super) fn project(reader: &ReaderRef, message: &MailMessage, keep_open: bool) {
+    let ui = reader.remote_images();
+    let sender = message.image_sender();
+    let address = sender.map_or("", RemoteImageRule::as_str);
+    if !keep_open || ui.get_sender() != address || address.is_empty() {
+        ui.set_choosing(false);
+    }
+    ui.set_sender(address.into());
+    ui.set_domain(sender.map_or("", RemoteImageRule::domain).into());
+}
+
 pub(super) fn settings_applied(
     app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
     runtime: &tokio::runtime::Handle,
-    senders: &[String],
+    rules: &RemoteImageRules,
     rerender: bool,
 ) {
-    let changed = {
-        let mut state = state.borrow_mut();
-        if state.remote_image_senders == senders {
-            false
-        } else {
-            state.remote_image_senders = senders.to_vec();
-            true
-        }
-    };
-    show_senders(app, senders);
-    if !changed || !rerender {
+    if !cfg!(feature = "remote-content") || &state.borrow().remote_image_senders == rules {
         return;
     }
+    state.borrow_mut().remote_image_senders = rules.clone();
+    app.global::<RemoteImages>()
+        .set_senders(ModelRc::new(VecModel::from(
+            rules
+                .iter()
+                .map(|rule| slint::SharedString::from(rule.as_str()))
+                .collect::<Vec<_>>(),
+        )));
+    if rerender {
+        refresh_readers(app, state, runtime);
+    }
+}
+
+pub(super) fn refresh_readers(
+    app: &AppWindow,
+    state: &Rc<RefCell<InboxState>>,
+    runtime: &tokio::runtime::Handle,
+) {
     if let Err(error) = render_current(app, state, runtime) {
-        tracing::warn!(%error, "redrawing the message with new allowed senders failed");
+        tracing::warn!(%error, "refreshing remote images failed");
     }
     #[cfg(desktop)]
     crate::reader_window::remote_image_senders_changed();
-}
-
-fn show_senders(app: &AppWindow, senders: &[String]) {
-    set_senders(app.global::<RemoteImages>(), senders);
-    crate::reader_host::for_each_reader(app, |reader| {
-        set_senders(reader.remote_images(), senders);
-    });
-}
-
-fn set_senders(ui: RemoteImages<'_>, senders: &[String]) {
-    ui.set_senders(ModelRc::new(VecModel::from(
-        senders
-            .iter()
-            .map(slint::SharedString::from)
-            .collect::<Vec<_>>(),
-    )));
-}
-
-struct Controller {
-    app: slint::Weak<AppWindow>,
-    state: Rc<RefCell<InboxState>>,
-    runtime: tokio::runtime::Handle,
-}
-
-thread_local! {
-    static CONTROLLER: RefCell<Option<Rc<Controller>>> = const { RefCell::new(None) };
-}
-
-fn with_controller(f: impl FnOnce(&Rc<Controller>)) {
-    let controller = CONTROLLER.with(|slot| slot.borrow().clone());
-    if let Some(controller) = controller {
-        f(&controller);
-    }
 }
 
 pub(super) fn install(
@@ -84,110 +75,89 @@ pub(super) fn install(
     state: &Rc<RefCell<InboxState>>,
     runtime: &tokio::runtime::Handle,
 ) {
-    CONTROLLER.with(|slot| {
-        *slot.borrow_mut() = Some(Rc::new(Controller {
-            app: app.as_weak(),
-            state: Rc::clone(state),
-            runtime: runtime.clone(),
-        }));
+    attach(&ReaderRef::main(app), state, runtime);
+    let weak = app.as_weak();
+    let state = Rc::clone(state);
+    let runtime = runtime.clone();
+    app.global::<RemoteImages>().on_remove(move |key| {
+        if let (Some(app), Some(rule)) = (weak.upgrade(), RemoteImageRule::parse(&key)) {
+            save(&app, &state, &runtime, move |rules| {
+                rules.remove(&rule);
+                true
+            });
+        }
     });
-    // Settings' list of allowed senders.
-    app.global::<RemoteImages>().on_remove(|sender| {
-        with_controller(|controller| controller.remove(sender.to_string()));
-    });
-    attach(&ReaderRef::main(app));
 }
 
-/// The blocked-images banner of a reader: remember its message's sender, or
-/// the sender's domain.
-pub(super) fn attach(reader: &ReaderRef) {
-    let ui = reader.remote_images();
+pub(super) fn attach(
+    reader: &ReaderRef,
+    state: &Rc<RefCell<InboxState>>,
+    runtime: &tokio::runtime::Handle,
+) {
     let host = reader.host();
-    ui.on_allow_sender(move || with_controller(|controller| controller.allow(&host, false)));
-    let host = reader.host();
-    ui.on_allow_domain(move || with_controller(|controller| controller.allow(&host, true)));
-}
-
-impl Controller {
-    fn core(&self) -> Option<CoreMailSource> {
-        self.state.borrow().core.clone()
-    }
-
-    /// Remember the open message's sender, or with `domain`, its domain.
-    fn allow(&self, host: &ReaderHost, domain: bool) {
-        let Some(reader) = host.upgrade() else {
+    let state = Rc::clone(state);
+    let runtime = runtime.clone();
+    reader.remote_images().on_allow(move |key| {
+        let Some(reader) = host.upgrade() else { return };
+        let Some(message) = reader_host::shown_message(&state, reader.key()) else {
             return;
         };
-        // The banner only offers these on authenticated mail; refuse if a
-        // stale click arrives after the message changed.
-        if reader
-            .ui()
-            .get_selected_sender_verification()
-            .is_empty()
+        let Some(sender) = message.image_sender() else {
+            return;
+        };
+        if !reader.ui().get_remote_images_blocked()
+            || reader.email().get_message_id() != message.id
+            || reader.remote_images().get_sender() != sender.as_str()
+            || (key != sender.as_str() && key != sender.domain())
         {
             return;
         }
-        let address = reader.ui().get_selected_address().to_string();
-        let sender = if domain {
-            crate::favicon::domain_from_address(&address).unwrap_or_default()
-        } else {
-            address
-        };
-        if sender.is_empty() {
-            return;
+        if let Some(rule) = RemoteImageRule::parse(&key) {
+            save(reader.app(), &state, &runtime, move |rules| {
+                rules.extend(&[rule])
+            });
         }
-        let Some(core) = self.core() else {
-            return;
-        };
-        self.spawn(
-            async move { core.allow_remote_image_sender(&sender).await },
-            |app, result| match result {
-                Ok(senders) => with_controller(|controller| controller.changed(&app, senders)),
-                Err(error) => {
-                    crate::undo::tell(&app, UiMessage::detail(SENDER_SAVE_FAILED, error))
-                }
-            },
-        );
-    }
+    });
+}
 
-    /// Settings: stop loading images automatically from `sender`.
-    fn remove(&self, sender: String) {
-        let Some(core) = self.core() else {
-            return;
-        };
-        self.spawn(
-            async move { core.disallow_remote_image_sender(&sender).await },
-            |app, result| match result {
-                Ok(senders) => with_controller(|controller| controller.changed(&app, senders)),
-                Err(error) => {
-                    crate::undo::tell(&app, UiMessage::detail(SENDER_SAVE_FAILED, error))
-                }
-            },
-        );
+/// Edit the current settings on the store's writer thread. Never replace
+/// a list read before a Sync run with a stale copy from a reader.
+fn save(
+    app: &AppWindow,
+    state: &Rc<RefCell<InboxState>>,
+    runtime: &tokio::runtime::Handle,
+    change: impl FnOnce(&mut RemoteImageRules) -> bool + Send + 'static,
+) {
+    if !cfg!(feature = "remote-content") || app.global::<RemoteImages>().get_saving() {
+        return;
     }
-
-    fn changed(&self, app: &AppWindow, senders: Vec<String>) {
-        settings_applied(app, &self.state, &self.runtime, &senders, true);
-    }
-
-    /// Run `work` on the runtime and `apply` its result on the UI thread.
-    fn spawn<T: Send + 'static>(
-        &self,
-        work: impl Future<Output = Result<T, String>> + Send + 'static,
-        apply: impl FnOnce(AppWindow, Result<T, String>) + 'static,
-    ) {
-        let weak = self.app.clone();
-        let task = self.runtime.spawn(work);
-        let abort = task.abort_handle();
-        if slint::spawn_local(async move {
-            let result = task.await.unwrap_or_else(|error| Err(error.to_string()));
-            if let Some(app) = weak.upgrade() {
-                apply(app, result);
-            }
+    let Some(core) = state.borrow().core.clone() else {
+        return;
+    };
+    reader_host::for_each_reader(app, |reader| reader.remote_images().set_saving(true));
+    let request = Box::pin(async move {
+        core.update_settings(move |settings| {
+            let rules = &mut settings.remote_image_senders;
+            change(rules).then(|| rules.clone())
         })
-        .is_err()
-        {
-            abort.abort();
+        .await
+    });
+    let weak = app.as_weak();
+    let state = Rc::clone(state);
+    let handle = runtime.clone();
+    documents::run_request(runtime, request, move |result| {
+        let Some(app) = weak.upgrade() else { return };
+        reader_host::for_each_reader(&app, |reader| reader.remote_images().set_saving(false));
+        match result {
+            Ok(Some(rules)) => settings_applied(&app, &state, &handle, &rules, true),
+            Ok(None) => undo::tell(
+                &app,
+                UiMessage::detail("You can allow up to {} senders and domains.", MAX_RULES),
+            ),
+            Err(error) => undo::tell(
+                &app,
+                UiMessage::detail("Could not save allowed senders: {}", error),
+            ),
         }
-    }
+    });
 }
