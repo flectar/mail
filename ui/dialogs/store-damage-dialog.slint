@@ -113,7 +113,7 @@ export component StartOverQuestion inherits ConfirmationDialog {
     // closes it.
     in property <string> how: "now";
     in property <int> kept-days: 14;
-    private property <string> damaged-file: @tr("The damaged file stays on this device for one day." | "The damaged file stays on this device for {n} days." % root.kept-days);
+    private property <string> damaged-file: @tr("The damaged file stays on this device for up to one day." | "The damaged file stays on this device for up to {n} days." % root.kept-days);
     title: @tr("Start over with a new mail database?");
     description: @tr("Flectar Mail keeps what it can still read of the damaged database: accounts, settings, contacts, rules and mail that is only on this device. It downloads the mail on your mail servers again.")
         + "\n\n" + @tr("Snoozes, reminders, drafts that are not on a server and changes that did not reach a server yet are lost, and this device no longer sends the messages that were scheduled or waiting to be sent. Flectar Mail Sync turns off on this device.");
@@ -409,7 +409,7 @@ export component StoreDamageDialog inherits Rectangle {
                 ? @tr("The mail database is new. Flectar Mail is downloading the mail on your mail servers again.")
                 : @tr("The mail database is new.");
             detail: root.start-over == "done" && StoreDamage.kept.damaged-file-days > 0
-                ? @tr("The damaged file stays on this device for one day." | "The damaged file stays on this device for {n} days." % StoreDamage.kept.damaged-file-days)
+                ? @tr("The damaged file stays on this device for up to one day." | "The damaged file stays on this device for up to {n} days." % StoreDamage.kept.damaged-file-days)
                 : "";
             close => {
                 StoreDamage.open = false;
@@ -436,7 +436,7 @@ export component StoreDamageDialog inherits Rectangle {
                 ? @tr("No mail was lost. Search is reading the text inside attachments again.")
                 : @tr("Nothing was lost.");
             detail: root.repair == "repaired"
-                ? @tr("The damaged file stays on this device for one day." | "The damaged file stays on this device for {n} days." % StoreDamage.kept-days)
+                ? @tr("The damaged file stays on this device for up to one day." | "The damaged file stays on this device for up to {n} days." % StoreDamage.kept-days)
                 : "";
             progress: StoreDamage.repair-progress;
             close => {

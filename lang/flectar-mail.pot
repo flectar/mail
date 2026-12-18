@@ -13070,8 +13070,8 @@ msgid "Turn on"
 msgstr ""
 
 #: ui/dialogs/store-damage-dialog.slint
-msgid "The damaged file stays on this device for one day."
-msgid_plural "The damaged file stays on this device for {n} days."
+msgid "The damaged file stays on this device for up to one day."
+msgid_plural "The damaged file stays on this device for up to {n} days."
 msgstr[0] ""
 msgstr[1] ""
 
