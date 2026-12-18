@@ -1169,6 +1169,9 @@ pub(crate) fn apply_presentation(app: &AppWindow, settings: &Settings, change: S
     app.set_show_avatars(settings.show_avatars);
     crate::apply_list_rows(app, settings);
     app.set_group_mail_by_date(settings.group_mail_by_date);
+    app.set_exclude_spam_trash_from_account_unread(
+        settings.exclude_spam_trash_from_account_unread,
+    );
     app.set_show_tabs(settings.show_tabs);
     app.set_conversation_view(settings.conversation_view);
     app.set_show_account_markers(settings.show_account_badges);
@@ -1210,6 +1213,9 @@ pub(crate) fn apply_settings(
 ) {
     // Choices whose change does more than set the window's property.
     let regroup_by_date = app.get_group_mail_by_date() != settings.group_mail_by_date;
+    let exclude_spam_trash = settings.exclude_spam_trash_from_account_unread;
+    let exclude_spam_trash_changed =
+        state.borrow().exclude_spam_trash_from_account_unread != exclude_spam_trash;
     let closes_kept_messages = app.get_keep_messages_open() && !settings.keep_messages_open;
     let remote_images = settings.load_remote_images && cfg!(feature = "remote-content");
     let remote_images_changed = app.get_remote_images_enabled() != remote_images;
@@ -1245,6 +1251,10 @@ pub(crate) fn apply_settings(
 
     crate::sidebar_views::apply(app, state, &settings.sidebar_views);
     state.borrow_mut().mark_read = settings.mark_read;
+    if exclude_spam_trash_changed {
+        state.borrow_mut().exclude_spam_trash_from_account_unread = exclude_spam_trash;
+        crate::refresh_sidebar(state);
+    }
     if regroup_by_date {
         state.borrow_mut().mail_groups.clear();
         refresh_rows_only(app, state, runtime);
