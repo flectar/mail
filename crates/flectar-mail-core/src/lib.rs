@@ -16272,8 +16272,8 @@ impl AnswerRoute {
             Some(CalendarConnectionKind::Microsoft | CalendarConnectionKind::Google) => {
                 Self::Server
             }
-            // JMAP calendars are only read here: the answer goes by mail,
-            // and the server's copy stays as it was.
+            // Answers to the events of JMAP calendars go by mail, and the
+            // server's copy stays as it was.
             Some(CalendarConnectionKind::Jmap) => Self::Mail { store: false },
             Some(CalendarConnectionKind::Generic) => {
                 if !client_schedules

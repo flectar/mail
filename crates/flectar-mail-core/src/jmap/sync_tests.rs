@@ -1312,6 +1312,16 @@ struct MockCalendars {
     /// Changes another app makes while a listing pages: the next one comes
     /// before each CalendarEvent/query of a page past the first.
     meanwhile: std::collections::VecDeque<fn(&mut MockCalendars)>,
+    /// How many CalendarEvent/set calls in a state are refused next as if
+    /// the events had changed.
+    mismatches: usize,
+    /// Like Cyrus, members of other vendors (with a colon in their names)
+    /// are refused in new events.
+    refuse_vendor: bool,
+    /// The SetError every change gets, as from a server that won't take
+    /// them.
+    refuse: Option<Value>,
+    created: usize,
 }
 
 impl MockCalendars {
@@ -1334,9 +1344,128 @@ impl MockCalendars {
         self.event_log.push((String::new(), Change::Updated));
     }
 
+    /// CalendarEvent/set as both servers answer it: in the state asked
+    /// for, with patches whose parents exist, one event of a uid, and what
+    /// they set themselves (draft section 5.9): the id, the sequence on
+    /// every change, as Stalwart counts it, and the account's address as
+    /// the organizer's of a new meeting.
+    fn set(&mut self, args: &Value) -> std::result::Result<Value, Value> {
+        if let Some(expected) = args["ifInState"].as_str() {
+            if self.mismatches > 0 {
+                self.mismatches -= 1;
+                return Err(json!({"type": "stateMismatch"}));
+            }
+            if expected != logged_state(self.event_log.len()) {
+                return Err(json!({"type": "stateMismatch"}));
+            }
+        }
+        let mut answer = json!({
+            "accountId": "mail-account", "oldState": logged_state(self.event_log.len()),
+            "created": {}, "notCreated": {}, "updated": {}, "notUpdated": {},
+            "destroyed": [], "notDestroyed": {},
+        });
+        for (key, event) in args["create"].as_object().into_iter().flatten() {
+            match self.create(event) {
+                Ok(set) => answer["created"][key] = set,
+                Err(error) => answer["notCreated"][key] = error,
+            }
+        }
+        for (id, patch) in args["update"].as_object().into_iter().flatten() {
+            match self.update(id, patch) {
+                Ok(set) => answer["updated"][id] = set,
+                Err(error) => answer["notUpdated"][id] = error,
+            }
+        }
+        for id in args["destroy"].as_array().into_iter().flatten() {
+            let id = id.as_str().unwrap();
+            if let Some(error) = &self.refuse {
+                answer["notDestroyed"][id] = error.clone();
+            } else if self.events.iter().any(|known| known["id"] == id) {
+                self.destroy_event(id);
+                answer["destroyed"].as_array_mut().unwrap().push(json!(id));
+            } else {
+                answer["notDestroyed"][id] = json!({"type": "notFound"});
+            }
+        }
+        answer["newState"] = json!(logged_state(self.event_log.len()));
+        Ok(answer)
+    }
+
+    fn create(&mut self, event: &Value) -> std::result::Result<Value, Value> {
+        if let Some(error) = &self.refuse {
+            return Err(error.clone());
+        }
+        let vendor = event
+            .as_object()
+            .unwrap()
+            .keys()
+            .filter(|member| member.contains(':'))
+            .cloned()
+            .collect::<Vec<_>>();
+        if self.refuse_vendor && !vendor.is_empty() {
+            return Err(json!({"type": "invalidProperties", "properties": vendor}));
+        }
+        if self.events.iter().any(|known| known["uid"] == event["uid"]) {
+            return Err(json!({"type": "invalidProperties", "properties": ["uid"]}));
+        }
+        self.created += 1;
+        let set = json!({"id": format!("new{}", self.created), "sequence": 0});
+        let mut event = event.clone();
+        for (member, value) in set.as_object().unwrap() {
+            event[member] = value.clone();
+        }
+        event["isOrigin"] = json!(true);
+        event["isDraft"] = json!(false);
+        if event.get("useDefaultAlerts").is_none() {
+            event["useDefaultAlerts"] = json!(false);
+        }
+        if event.get("participants").is_some() && event.get("organizerCalendarAddress").is_none() {
+            event["organizerCalendarAddress"] = json!("mailto:me@test.dev");
+        }
+        self.put_event(event);
+        Ok(set)
+    }
+
+    fn update(&mut self, id: &str, patch: &Value) -> std::result::Result<Value, Value> {
+        if let Some(error) = &self.refuse {
+            return Err(error.clone());
+        }
+        let Some(known) = self.events.iter().find(|known| known["id"] == id) else {
+            return Err(json!({"type": "notFound"}));
+        };
+        let mut event = known.clone();
+        for (pointer, value) in patch.as_object().unwrap() {
+            let tokens = pointer
+                .split('/')
+                .map(|token| token.replace("~1", "/").replace("~0", "~"))
+                .collect::<Vec<_>>();
+            let (last, parents) = tokens.split_last().unwrap();
+            let mut place = &mut event;
+            for token in parents {
+                place = match place.get_mut(token.as_str()) {
+                    Some(next) if next.is_object() => next,
+                    _ => return Err(json!({"type": "invalidPatch", "description": pointer})),
+                };
+            }
+            let place = place.as_object_mut().unwrap();
+            if value.is_null() {
+                place.remove(last);
+            } else {
+                place.insert(last.clone(), value.clone());
+            }
+        }
+        let sequence = event["sequence"].as_u64().unwrap_or(0) + 1;
+        event["sequence"] = json!(sequence);
+        self.put_event(event);
+        Ok(json!({"sequence": sequence}))
+    }
+
     fn answer(&mut self, method: &str, args: &Value) -> std::result::Result<Value, Value> {
         if method == "CalendarEvent/query" {
             return Ok(self.query(args));
+        }
+        if method == "CalendarEvent/set" {
+            return self.set(args);
         }
         let (objects, log, forgotten) = if method.starts_with("CalendarEvent/") {
             (&self.events, &self.event_log, self.forgotten)
@@ -7237,9 +7366,147 @@ async fn calendars_offered(ctx: &SyncCtx, mock: &Mock) -> i64 {
 }
 
 async fn calendar_sync(ctx: &SyncCtx, mock: &Mock, connection: i64) -> crate::caldav::sync::Synced {
-    super::super::calendars::sync(&ctx.calendar_db, &mock.connected, connection)
+    super::super::calendars::sync(
+        &ctx.calendar_db,
+        &ctx.bus,
+        &mock.connected,
+        connection,
+        &[],
+        "me@test.dev",
+    )
+    .await
+    .unwrap()
+}
+
+/// Syncs the calendars of `connection` with the changes made here that go
+/// to them, as the account's calendar task routes them.
+async fn calendar_upload(
+    ctx: &SyncCtx,
+    mock: &Mock,
+    connection: i64,
+) -> crate::caldav::sync::Synced {
+    let pushes = ctx
+        .calendar_db
+        .read(move |conn| {
+            let own = repo::sender_identities::OwnAddresses::default();
+            let mut routes = crate::caldav::route::pending(conn, 1, &[], &own)?;
+            Ok(routes.pushes.remove(&connection).unwrap_or_default())
+        })
+        .await
+        .unwrap();
+    super::super::calendars::sync(
+        &ctx.calendar_db,
+        &ctx.bus,
+        &mock.connected,
+        connection,
+        &pushes,
+        "me@test.dev",
+    )
+    .await
+    .unwrap()
+}
+
+/// A calendar the user may change every event of.
+fn writable_calendar(id: &str, name: &str, order: u64) -> Value {
+    let mut calendar = jmap_calendar(id, name, order);
+    calendar["myRights"] = json!({
+        "mayReadItems": true, "mayWriteAll": true, "mayWriteOwn": true,
+        "mayUpdatePrivate": true, "mayRSVP": true, "mayDelete": true
+    });
+    calendar
+}
+
+/// The id of the event with this title here.
+async fn event_id(ctx: &SyncCtx, title: &'static str) -> i64 {
+    ctx.calendar_db
+        .read(move |conn| {
+            Ok(conn.query_row(
+                "SELECT id FROM calendar_events WHERE summary = ?1",
+                [title],
+                |row| row.get(0),
+            )?)
+        })
         .await
         .unwrap()
+}
+
+async fn event_row(ctx: &SyncCtx, id: i64) -> repo::calendar::SyncRow {
+    ctx.calendar_db
+        .read(move |conn| Ok(repo::calendar::sync_row_for(conn, id)?.unwrap()))
+        .await
+        .unwrap()
+}
+
+/// Whether a change of the event `id` waits to go up.
+async fn waits_to_go_up(ctx: &SyncCtx, id: i64) -> bool {
+    ctx.calendar_db
+        .read(move |conn| {
+            Ok(conn.query_row(
+                "SELECT dirty = 1 OR deleted = 1 FROM calendar_events WHERE id = ?1",
+                [id],
+                |row| row.get(0),
+            )?)
+        })
+        .await
+        .unwrap()
+}
+
+/// Renames the event with this title here, as the editor does.
+async fn retitle(ctx: &SyncCtx, from: &'static str, to: &'static str) -> i64 {
+    let id = event_id(ctx, from).await;
+    ctx.calendar_db
+        .write(move |conn| {
+            let event = repo::calendar::get(conn, id)?.unwrap();
+            let args = crate::models::UpdateEventArgs {
+                event_id: id,
+                summary: to.to_owned(),
+                description: event.description.clone(),
+                location: event.location.clone(),
+                join_url: event.join_url.clone(),
+                starts_at: event.starts_at,
+                ends_at: event.ends_at,
+                all_day: event.all_day,
+                attendees: Vec::new(),
+                notify: false,
+                occurrence: None,
+                series: false,
+            };
+            repo::calendar::update_local_fields(conn, &args, &event.attendees)
+        })
+        .await
+        .unwrap();
+    id
+}
+
+/// The events here, by title, whether they show in a calendar of a server,
+/// and whether a change of them waits to go up.
+async fn events_here(ctx: &SyncCtx) -> Vec<(String, bool, bool)> {
+    ctx.calendar_db
+        .read(|conn| {
+            let events = conn
+                .prepare(
+                    "SELECT summary, calendar_id IS NOT NULL, dirty = 1 OR deleted = 1
+                     FROM calendar_events ORDER BY summary",
+                )?
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(events)
+        })
+        .await
+        .unwrap()
+}
+
+/// The conflicts the bus told of, as event ids and titles.
+fn conflicts_told(
+    events: &mut tokio::sync::broadcast::Receiver<crate::events::CoreEvent>,
+) -> Vec<(i64, Option<String>)> {
+    let mut told = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if let crate::events::CoreEvent::CalendarConflict { event_id, summary } = event {
+            told.push((event_id, summary));
+        }
+    }
+    told
 }
 
 /// The events that show, by title, with the name of their calendar.
@@ -7628,5 +7895,518 @@ async fn jmap_events_take_the_alerts_their_calendars_give() {
     assert_eq!(alarm_triggers(&ctx, "Standup").await, ["-PT30M"]);
     assert!(alarm_triggers(&ctx, "Lunch").await.is_empty());
     assert_eq!(mock.calls("CalendarEvent/query").len(), 1);
+    mock.task.abort();
+}
+
+#[tokio::test]
+async fn jmap_events_made_here_go_up_and_come_back_as_the_server_keeps_them() {
+    let (_dir, ctx, _config) = fixture().await;
+    let mut own_only = jmap_calendar("team", "Team", 3);
+    own_only["myRights"]["mayWriteOwn"] = json!(true);
+    let (server, calendars) = calendars_server(
+        vec![
+            writable_calendar("work", "Work", 1),
+            writable_calendar("home", "Home", 2),
+            own_only,
+            jmap_calendar("holidays", "Holidays", 4),
+        ],
+        Vec::new(),
+    );
+    let mock = server.start().await;
+    let connection = calendars_offered(&ctx, &mock).await;
+    calendar_sync(&ctx, &mock, connection).await;
+    // The user may write a calendar where they may change every event or
+    // their own, and new events go to the server's default.
+    let (rights, default) = ctx
+        .calendar_db
+        .read(move |conn| {
+            let mut rights = repo::caldav::connection_calendars(conn, connection)?
+                .into_iter()
+                .map(|calendar| (calendar.url, calendar.read_only))
+                .collect::<Vec<_>>();
+            rights.sort();
+            let default = repo::caldav::default_calendar(conn, 1)?;
+            Ok((rights, default.map(|calendar| calendar.url)))
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        rights,
+        [
+            ("holidays".to_owned(), true),
+            ("home".to_owned(), false),
+            ("team".to_owned(), false),
+            ("work".to_owned(), false)
+        ]
+    );
+    assert_eq!(default.as_deref(), Some("work"));
+
+    // A new event, made as the app makes one.
+    let id = ctx
+        .calendar_db
+        .write(|conn| {
+            let work = repo::caldav::default_calendar(conn, 1)?.unwrap();
+            let id = repo::calendar::insert_local(
+                conn,
+                1,
+                Some(work.id),
+                "planning@this.device",
+                "Planning",
+                Some("Room 4"),
+                None,
+                None,
+                None,
+                "me@test.dev",
+                &[],
+                1_797_840_000_000,
+                1_797_843_600_000,
+                false,
+            )?;
+            repo::calendar::mark_dirty(conn, id)?;
+            Ok(id)
+        })
+        .await
+        .unwrap();
+    let synced = calendar_upload(&ctx, &mock, connection).await;
+    assert!(synced.changed);
+    assert_eq!(synced.calendar_error, None);
+    let sets = mock.calls("CalendarEvent/set");
+    assert_eq!(sets.len(), 1);
+    // A new event can't overwrite anything, so it goes in any state, and
+    // the server tells no one of it.
+    assert_eq!(sets[0].get("ifInState"), None);
+    assert_eq!(sets[0]["sendSchedulingMessages"], json!(false));
+    let created = &sets[0]["create"][format!("n{id}")];
+    assert_eq!(created["@type"], "Event");
+    assert_eq!(created["version"], "2.0");
+    assert_eq!(created["uid"], "planning@this.device");
+    assert_eq!(created["title"], "Planning");
+    assert_eq!(created["calendarIds"], json!({"work": true}));
+    for member in ["id", "isOrigin", "sequence", "updated", "method"] {
+        assert_eq!(created.get(member), None, "{member}");
+    }
+    // It is the server's event now, read back as the server keeps it.
+    let row = event_row(&ctx, id).await;
+    assert_eq!(row.caldav_href.as_deref(), Some("new1"));
+    assert!(!waits_to_go_up(&ctx, id).await);
+    assert_eq!(row.event.location.as_deref(), Some("Room 4"));
+    assert_eq!(shown_events(&ctx).await, showing(&[("Planning", "Work")]));
+    let stored = jmap_connection(&ctx).await.unwrap().event_state;
+    assert_eq!(
+        stored,
+        Some(logged_state(calendars.lock().unwrap().event_log.len()))
+    );
+    // Nothing goes up again.
+    let synced = calendar_upload(&ctx, &mock, connection).await;
+    assert!(!synced.changed);
+    assert_eq!(mock.calls("CalendarEvent/set").len(), 1);
+    mock.task.abort();
+}
+
+#[tokio::test]
+async fn jmap_event_edits_go_up_as_what_they_change() {
+    let (_dir, ctx, _config) = fixture().await;
+    let (server, calendars) = calendars_server(
+        vec![writable_calendar("work", "Work", 1)],
+        vec![calendar_event("e1", &["work"], "Standup")],
+    );
+    let mock = server.start().await;
+    let connection = calendars_offered(&ctx, &mock).await;
+    calendar_sync(&ctx, &mock, connection).await;
+    let id = retitle(&ctx, "Standup", "Daily standup").await;
+    // Meanwhile another device gave it a place.
+    let mut placed = calendar_event("e1", &["work"], "Standup");
+    placed["locations"] = json!({"l1": {"@type": "Location", "name": "Room 1"}});
+    calendars.lock().unwrap().put_event(placed);
+    let synced = calendar_upload(&ctx, &mock, connection).await;
+    assert!(synced.changed);
+    assert_eq!(synced.calendar_error, None);
+    // Only what changed here goes up, while the events are as they synced.
+    let sets = mock.calls("CalendarEvent/set");
+    assert_eq!(sets.len(), 1);
+    assert_eq!(sets[0]["update"], json!({"e1": {"title": "Daily standup"}}));
+    assert!(sets[0]["ifInState"].is_string());
+    let kept = calendars.lock().unwrap().events[0].clone();
+    assert_eq!(kept["title"], "Daily standup");
+    assert_eq!(kept["locations"]["l1"]["name"], "Room 1");
+    // The copy here reads both.
+    assert!(!waits_to_go_up(&ctx, id).await);
+    let row = event_row(&ctx, id).await;
+    assert_eq!(row.event.summary.as_deref(), Some("Daily standup"));
+    assert_eq!(row.event.location.as_deref(), Some("Room 1"));
+    mock.task.abort();
+}
+
+#[tokio::test]
+async fn jmap_edits_of_what_changed_there_too_stay_as_a_copy() {
+    let (_dir, ctx, _config) = fixture().await;
+    let (server, calendars) = calendars_server(
+        vec![writable_calendar("work", "Work", 1)],
+        vec![calendar_event("e1", &["work"], "Standup")],
+    );
+    let mock = server.start().await;
+    let connection = calendars_offered(&ctx, &mock).await;
+    calendar_sync(&ctx, &mock, connection).await;
+    let mut events = ctx.bus.subscribe();
+    let id = retitle(&ctx, "Standup", "Daily standup").await;
+    calendars
+        .lock()
+        .unwrap()
+        .put_event(calendar_event("e1", &["work"], "Team standup"));
+    let synced = calendar_upload(&ctx, &mock, connection).await;
+    assert!(synced.changed);
+    assert_eq!(synced.calendar_error, None);
+    // The server's copy wins, and the edit stays as an event of this
+    // device, as with CalDAV.
+    assert!(mock.calls("CalendarEvent/set").is_empty());
+    assert_eq!(
+        events_here(&ctx).await,
+        [
+            ("Daily standup (conflict copy)".to_owned(), false, false),
+            ("Team standup".to_owned(), true, false)
+        ]
+    );
+    assert_eq!(
+        conflicts_told(&mut events),
+        [(id, Some("Daily standup".to_owned()))]
+    );
+    mock.task.abort();
+}
+
+#[tokio::test]
+async fn jmap_meetings_someone_else_organizes_keep_an_edit_apart() {
+    let (_dir, ctx, _config) = fixture().await;
+    let mut review = calendar_event("e1", &["work"], "Review");
+    review["isOrigin"] = json!(false);
+    review["organizerCalendarAddress"] = json!("mailto:boss@calendar.example");
+    review["participants"] = json!({
+        "p1": {
+            "@type": "Participant", "calendarAddress": "mailto:boss@calendar.example",
+            "roles": {"owner": true, "attendee": true}
+        },
+        "p2": {
+            "@type": "Participant", "calendarAddress": "mailto:me@test.dev",
+            "roles": {"attendee": true}, "participationStatus": "accepted"
+        }
+    });
+    let (server, _calendars) =
+        calendars_server(vec![writable_calendar("work", "Work", 1)], vec![review]);
+    let mock = server.start().await;
+    let connection = calendars_offered(&ctx, &mock).await;
+    calendar_sync(&ctx, &mock, connection).await;
+    retitle(&ctx, "Review", "My review").await;
+    calendar_upload(&ctx, &mock, connection).await;
+    // Only the organizer changes it (draft section 5.9), so the edit
+    // stays apart, as if the server had changed the meeting meanwhile.
+    assert!(mock.calls("CalendarEvent/set").is_empty());
+    assert_eq!(
+        events_here(&ctx).await,
+        [
+            ("My review (conflict copy)".to_owned(), false, false),
+            ("Review".to_owned(), true, false)
+        ]
+    );
+    mock.task.abort();
+}
+
+#[tokio::test]
+async fn jmap_deletions_go_unless_the_event_changed_there() {
+    let (_dir, ctx, _config) = fixture().await;
+    let (server, calendars) = calendars_server(
+        vec![writable_calendar("work", "Work", 1)],
+        vec![
+            calendar_event("e1", &["work"], "Standup"),
+            calendar_event("e2", &["work"], "Lunch"),
+        ],
+    );
+    let mock = server.start().await;
+    let connection = calendars_offered(&ctx, &mock).await;
+    calendar_sync(&ctx, &mock, connection).await;
+    let (standup, lunch) = (
+        event_id(&ctx, "Standup").await,
+        event_id(&ctx, "Lunch").await,
+    );
+    ctx.calendar_db
+        .write(move |conn| {
+            repo::calendar::mark_deleted(conn, standup)?;
+            repo::calendar::mark_deleted(conn, lunch)
+        })
+        .await
+        .unwrap();
+    calendars
+        .lock()
+        .unwrap()
+        .put_event(calendar_event("e2", &["work"], "Team lunch"));
+    let synced = calendar_upload(&ctx, &mock, connection).await;
+    assert!(synced.changed);
+    assert_eq!(synced.calendar_error, None);
+    let sets = mock.calls("CalendarEvent/set");
+    assert_eq!(sets.len(), 1);
+    assert_eq!(sets[0]["destroy"], json!(["e1"]));
+    assert!(sets[0]["ifInState"].is_string());
+    // One changed on the server since stays, as the server has it, as a
+    // CalDAV server refuses to delete it.
+    let left = calendars
+        .lock()
+        .unwrap()
+        .events
+        .iter()
+        .map(|event| event["id"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(left, [json!("e2")]);
+    assert_eq!(
+        events_here(&ctx).await,
+        [("Team lunch".to_owned(), true, false)]
+    );
+    mock.task.abort();
+}
+
+#[tokio::test]
+async fn jmap_edits_of_events_gone_from_the_server_go_up_anew() {
+    let (_dir, ctx, _config) = fixture().await;
+    let (server, calendars) = calendars_server(
+        vec![writable_calendar("work", "Work", 1)],
+        vec![calendar_event("e1", &["work"], "Standup")],
+    );
+    let mock = server.start().await;
+    let connection = calendars_offered(&ctx, &mock).await;
+    calendar_sync(&ctx, &mock, connection).await;
+    let id = retitle(&ctx, "Standup", "Daily standup").await;
+    calendars.lock().unwrap().destroy_event("e1");
+    let synced = calendar_upload(&ctx, &mock, connection).await;
+    assert_eq!(synced.calendar_error, None);
+    // The edit made here wins, as it does over CalDAV.
+    let sets = mock.calls("CalendarEvent/set");
+    assert_eq!(sets.len(), 1);
+    let created = &sets[0]["create"][format!("n{id}")];
+    assert_eq!(created["uid"], "e1@calendar.example");
+    assert_eq!(created["title"], "Daily standup");
+    assert_eq!(
+        event_row(&ctx, id).await.caldav_href.as_deref(),
+        Some("new1")
+    );
+    assert!(!waits_to_go_up(&ctx, id).await);
+    mock.task.abort();
+}
+
+#[tokio::test]
+async fn jmap_edits_the_server_has_already_take_its_copy() {
+    let (_dir, ctx, _config) = fixture().await;
+    let (server, calendars) = calendars_server(
+        vec![writable_calendar("work", "Work", 1)],
+        vec![calendar_event("e1", &["work"], "Standup")],
+    );
+    let mock = server.start().await;
+    let connection = calendars_offered(&ctx, &mock).await;
+    calendar_sync(&ctx, &mock, connection).await;
+    let id = retitle(&ctx, "Standup", "Team standup").await;
+    // Another device made the same change, and gave it a place.
+    let mut renamed = calendar_event("e1", &["work"], "Team standup");
+    renamed["locations"] = json!({"l1": {"@type": "Location", "name": "Room 1"}});
+    calendars.lock().unwrap().put_event(renamed);
+    let synced = calendar_upload(&ctx, &mock, connection).await;
+    assert!(synced.changed);
+    assert_eq!(synced.calendar_error, None);
+    // Nothing goes up, and the copy here reads the server's.
+    assert!(mock.calls("CalendarEvent/set").is_empty());
+    assert!(!waits_to_go_up(&ctx, id).await);
+    let row = event_row(&ctx, id).await;
+    assert_eq!(row.event.summary.as_deref(), Some("Team standup"));
+    assert_eq!(row.event.location.as_deref(), Some("Room 1"));
+    mock.task.abort();
+}
+
+#[tokio::test]
+async fn jmap_events_made_here_that_the_server_has_already_go_up_as_edits() {
+    let (_dir, ctx, _config) = fixture().await;
+    let (server, calendars) =
+        calendars_server(vec![writable_calendar("work", "Work", 1)], Vec::new());
+    let mock = server.start().await;
+    let connection = calendars_offered(&ctx, &mock).await;
+    calendar_sync(&ctx, &mock, connection).await;
+    let id = ctx
+        .calendar_db
+        .write(|conn| {
+            let work = repo::caldav::default_calendar(conn, 1)?.unwrap();
+            let id = repo::calendar::insert_local(
+                conn,
+                1,
+                Some(work.id),
+                "planning@this.device",
+                "Planning",
+                None,
+                None,
+                None,
+                None,
+                "me@test.dev",
+                &[],
+                1_797_840_000_000,
+                1_797_843_600_000,
+                false,
+            )?;
+            repo::calendar::mark_dirty(conn, id)?;
+            Ok(id)
+        })
+        .await
+        .unwrap();
+    // It went up before, and the answer was lost.
+    let mut planning = calendar_event("e1", &["work"], "Planning");
+    planning["uid"] = json!("planning@this.device");
+    calendars.lock().unwrap().put_event(planning);
+    let synced = calendar_upload(&ctx, &mock, connection).await;
+    assert_eq!(synced.calendar_error, None);
+    // The server's event takes the copy here, with no second one.
+    let sets = mock.calls("CalendarEvent/set");
+    assert!(
+        sets.iter().all(|set| set.get("create").is_none()),
+        "{sets:?}"
+    );
+    assert_eq!(calendars.lock().unwrap().events.len(), 1);
+    assert_eq!(event_row(&ctx, id).await.caldav_href.as_deref(), Some("e1"));
+    assert!(!waits_to_go_up(&ctx, id).await);
+    assert_eq!(shown_events(&ctx).await, showing(&[("Planning", "Work")]));
+    mock.task.abort();
+}
+
+#[tokio::test]
+async fn jmap_uploads_wait_for_the_events_to_sync_and_refusals_show() {
+    let (_dir, ctx, _config) = fixture().await;
+    let (server, calendars) = calendars_server(
+        vec![writable_calendar("work", "Work", 1)],
+        vec![calendar_event("e1", &["work"], "Standup")],
+    );
+    let mock = server.start().await;
+    let connection = calendars_offered(&ctx, &mock).await;
+    calendar_sync(&ctx, &mock, connection).await;
+    let id = retitle(&ctx, "Standup", "Daily standup").await;
+    // Refused once as if the events had changed, the change goes again
+    // after a pull.
+    calendars.lock().unwrap().mismatches = 1;
+    let synced = calendar_upload(&ctx, &mock, connection).await;
+    assert_eq!(synced.calendar_error, None);
+    let sets = mock.calls("CalendarEvent/set");
+    assert_eq!(sets.len(), 2);
+    assert_eq!(sets[0]["update"], sets[1]["update"]);
+    assert!(!waits_to_go_up(&ctx, id).await);
+
+    // A change the server refuses waits, and shows in Settings until it
+    // goes up.
+    retitle(&ctx, "Daily standup", "Weekly standup").await;
+    calendars.lock().unwrap().refuse =
+        Some(json!({"type": "forbidden", "description": "Not today"}));
+    let synced = calendar_upload(&ctx, &mock, connection).await;
+    assert_eq!(
+        synced.calendar_error.as_deref(),
+        Some("Could not upload an event to Work (Not today)")
+    );
+    assert!(waits_to_go_up(&ctx, id).await);
+    calendars.lock().unwrap().refuse = None;
+    let synced = calendar_upload(&ctx, &mock, connection).await;
+    assert_eq!(synced.calendar_error, None);
+    assert!(!waits_to_go_up(&ctx, id).await);
+    assert_eq!(
+        calendars.lock().unwrap().events[0]["title"],
+        "Weekly standup"
+    );
+
+    // A change that keeps meeting newer events waits for the next sync.
+    retitle(&ctx, "Weekly standup", "Team standup").await;
+    calendars.lock().unwrap().mismatches = 3;
+    let synced = calendar_upload(&ctx, &mock, connection).await;
+    assert_eq!(
+        synced.calendar_error.as_deref(),
+        Some("Could not upload events (the server's events kept changing)")
+    );
+    assert!(waits_to_go_up(&ctx, id).await);
+    let synced = calendar_upload(&ctx, &mock, connection).await;
+    assert_eq!(synced.calendar_error, None);
+    assert!(!waits_to_go_up(&ctx, id).await);
+    assert_eq!(calendars.lock().unwrap().events[0]["title"], "Team standup");
+    mock.task.abort();
+}
+
+#[tokio::test]
+async fn jmap_occurrences_change_on_their_own() {
+    use crate::caldav::task::{OccurrenceChange, QueuedOccurrence};
+    let (_dir, ctx, _config) = fixture().await;
+    let mut standup = calendar_event("e1", &["work"], "Standup");
+    standup["recurrenceRule"] = json!({"@type": "RecurrenceRule", "frequency": "weekly"});
+    let (server, calendars) =
+        calendars_server(vec![writable_calendar("work", "Work", 1)], vec![standup]);
+    let mock = server.start().await;
+    let connection = calendars_offered(&ctx, &mock).await;
+    calendar_sync(&ctx, &mock, connection).await;
+    let id = event_id(&ctx, "Standup").await;
+    let renamed = |occurrence: i64, title: &str| QueuedOccurrence {
+        event_id: id,
+        occurrence,
+        change: Some(OccurrenceChange {
+            summary: Some(title.to_owned()),
+            ..OccurrenceChange::default()
+        }),
+        at: 1_797_000_000_000,
+    };
+    // The second week's, 28 December at 9:00 in Madrid.
+    let row = event_row(&ctx, id).await;
+    let changed = super::super::calendars::change_occurrence(
+        &ctx.calendar_db,
+        &mock.connected,
+        connection,
+        &row,
+        &renamed(1_798_444_800_000, "Moved standup"),
+    )
+    .await
+    .unwrap();
+    assert!(changed);
+    let sets = mock.calls("CalendarEvent/set");
+    assert_eq!(sets.len(), 1);
+    // The server has no occurrences of its own yet, so they go up whole.
+    assert_eq!(
+        sets[0]["update"],
+        json!({"e1": {"recurrenceOverrides": {
+            "2026-12-28T09:00:00": {"title": "Moved standup"}
+        }}})
+    );
+    assert!(sets[0]["ifInState"].is_string());
+    assert_eq!(
+        calendars.lock().unwrap().events[0]["recurrenceOverrides"]["2026-12-28T09:00:00"]["title"],
+        "Moved standup"
+    );
+    let row = event_row(&ctx, id).await;
+    assert!(row.ical_raw.unwrap().contains("SUMMARY:Moved standup"));
+    assert!(!waits_to_go_up(&ctx, id).await);
+    // Read back, the event tells the state the next change goes in, which
+    // goes up as what it changes.
+    let row = event_row(&ctx, id).await;
+    let changed = super::super::calendars::change_occurrence(
+        &ctx.calendar_db,
+        &mock.connected,
+        connection,
+        &row,
+        &renamed(1_799_049_600_000, "Later standup"),
+    )
+    .await
+    .unwrap();
+    assert!(changed);
+    let sets = mock.calls("CalendarEvent/set");
+    assert_eq!(sets.len(), 2);
+    assert_eq!(
+        sets[1]["update"],
+        json!({"e1": {"recurrenceOverrides/2027-01-04T09:00:00": {"title": "Later standup"}}})
+    );
+    // With the events changed since they synced, the next one waits for
+    // the sync that brings them, as when the server is out of reach.
+    calendars.lock().unwrap().drift();
+    let row = event_row(&ctx, id).await;
+    let waiting = super::super::calendars::change_occurrence(
+        &ctx.calendar_db,
+        &mock.connected,
+        connection,
+        &row,
+        &renamed(1_798_444_800_000, "Standup again"),
+    )
+    .await;
+    assert!(matches!(waiting, Err(crate::error::CoreError::Offline)));
+    assert_eq!(mock.calls("CalendarEvent/set").len(), 3);
     mock.task.abort();
 }
