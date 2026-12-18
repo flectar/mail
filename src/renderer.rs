@@ -7,6 +7,7 @@ mod details_tests;
 mod embedded;
 mod interaction;
 mod layout_block;
+mod quotes;
 #[cfg(test)]
 mod regression;
 mod semantics;
@@ -89,6 +90,27 @@ const EMAIL_USER_AGENT_STYLE: &str = r#"
      the sender names wins, as it does in a browser. */
   html, body {
     font-family: Arial, "Liberation Sans", "Noto Sans", sans-serif;
+  }
+  /* Auto-collapsed quoted reply history (`src/renderer/quotes.rs`). */
+  details[data-flectar-quote] {
+    margin-top: 12px;
+  }
+  details[data-flectar-quote] > summary {
+    display: inline-block;
+    list-style: none;
+    cursor: pointer;
+    user-select: none;
+    padding: 0 9px;
+    height: 18px;
+    line-height: 16px;
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 1px;
+    border-radius: 9px;
+    border: 1px solid rgba(128, 128, 128, 0.35);
+    background-color: rgba(128, 128, 128, 0.14);
+    color: inherit;
+    margin-bottom: 8px;
   }
 "#;
 
@@ -841,16 +863,19 @@ impl GpuEmailRenderer {
         let mut priorities = std::collections::HashSet::new();
         // Only image elements are inspected; the shared scheduler holds no DOM
         // or image buffers and reorders requests that have not started yet.
-        email.document.visit(|_, node| {
+        for id in layout_nodes(&email.document) {
+            let Some(node) = email.document.get_node(id) else {
+                continue;
+            };
             let Some(element) = node.element_data() else {
-                return;
+                continue;
             };
             if element.name.local.as_str() != "img" && element.background_images.is_empty() {
-                return;
+                continue;
             }
             let y = node.absolute_position(0.0, 0.0).y;
             if y > bottom || y + node.final_layout().size.height < top {
-                return;
+                continue;
             }
             if let Some(src) = node.attr(local_name!("src"))
                 && let Ok(url) = email.document.base_url().join(src)
@@ -866,7 +891,7 @@ impl GpuEmailRenderer {
                     image.url.as_str(),
                 ));
             }
-        });
+        }
         let mut current = self
             .resource_priorities
             .lock()
@@ -1907,7 +1932,12 @@ fn drain_email_updates(
         // Fall back to repainting cached tiles, while still retaining layout.
         let mut ancestor = Some(id);
         let mut bounded = true;
+        let mut hidden = false;
         while let Some(id) = ancestor {
+            if details::hidden_by_closed_section(&email.document, id) {
+                hidden = true;
+                break;
+            }
             let Some(node) = email.document.get_node(id) else {
                 break;
             };
@@ -1925,6 +1955,9 @@ fn drain_email_updates(
                 break;
             }
             ancestor = node.parent;
+        }
+        if hidden {
+            continue;
         }
         if !bounded {
             tiles.clear();
@@ -2072,7 +2105,10 @@ fn measure_email(email: &mut PreparedEmail, size: (u32, u32, u32, u32, u32), zoo
 
 fn content_surface_width(document: &HtmlDocument, viewport: f32) -> f32 {
     let mut width = viewport;
-    document.visit(|_, node| {
+    for id in layout_nodes(document) {
+        let Some(node) = document.get_node(id) else {
+            continue;
+        };
         if node.try_stylo_element_data().is_some() && visible(node) {
             let layout = node.final_layout();
             let right = node.absolute_position(0.0, 0.0).x
@@ -2081,7 +2117,7 @@ fn content_surface_width(document: &HtmlDocument, viewport: f32) -> f32 {
                 width = width.max(right);
             }
         }
-    });
+    }
     width.clamp(viewport, viewport.max(4096.0))
 }
 
@@ -2546,6 +2582,7 @@ fn prepare_email_html_at_with_font_ctx(
             stack.extend(node.children.iter().map(|id| (*id, depth + 1)));
         }
     }
+    quotes::prepare(&mut document);
     details::prepare(&mut document);
     embedded::prepare(&mut document);
     let mut appearance = AppearanceDocument::new(appearance);

@@ -133,9 +133,10 @@ impl GpuEmailRenderer {
         email.document.visit(|id, node| {
             let chain = email.document.node_chain(id);
             if !visible(node)
-                || chain
-                    .iter()
-                    .any(|id| email.document.get_node(*id).is_some_and(excluded))
+                || chain.iter().any(|&id| {
+                    email.document.get_node(id).is_some_and(excluded)
+                        || details::hidden_by_closed_section(&email.document, id)
+                })
                 // A summary is one button, so nothing inside it is listed apart.
                 || chain[1..]
                     .iter()
@@ -378,11 +379,10 @@ impl GpuEmailRenderer {
         let mut items = Vec::new();
         email.document.visit(|id, node| {
             if !visible(node)
-                || email
-                    .document
-                    .node_chain(id)
-                    .iter()
-                    .any(|id| email.document.get_node(*id).is_some_and(excluded))
+                || email.document.node_chain(id).iter().any(|&id| {
+                    email.document.get_node(id).is_some_and(excluded)
+                        || details::hidden_by_closed_section(&email.document, id)
+                })
             {
                 return;
             }
