@@ -467,6 +467,18 @@ pub(crate) fn event_copy(event: &super::IcsEvent, details: &EventEditorDetails) 
     Ok(raw)
 }
 
+/// Recover metadata from the single VEVENT written by `event_copy`.
+/// Sync must round-trip the original HTML. The editor sanitizes its
+/// own copy when it opens the event in `read`.
+pub(crate) fn graph_event_details(raw: &str) -> EventEditorDetails {
+    CalendarParts::parse(raw)
+        .components
+        .iter()
+        .find(|component| component.kind == "VEVENT")
+        .map(values)
+        .unwrap_or_default()
+}
+
 fn index(parts: &CalendarParts, uid: &str, occurrence: Option<i64>) -> Option<usize> {
     let zones = parts.zones();
     parts.components.iter().position(|c| {

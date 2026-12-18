@@ -791,3 +791,22 @@ fn account_tabs_name_their_list_and_the_panel_they_show() {
     assert_eq!(shown_with_role(&app, AccessibleRole::TabPanel), ["General"]);
     app.hide().unwrap();
 }
+
+/// With sync off, the Sync page offers Flectar Mail Sync alone: no other
+/// server runs it yet, so there is no address to enter, on a computer or a
+/// phone (#1049).
+#[test]
+fn the_sync_page_has_no_server_field() {
+    let (app, window) = window(1320, 800);
+    app.set_settings_tab("Sync".into());
+    app.invoke_open_settings();
+    for (width, height) in [(1320, 800), (390, 844)] {
+        app.window()
+            .set_size(slint::PhysicalSize::new(width, height));
+        let draw = show(&window, &app);
+        draw();
+        assert!(shown(&app, "Turn on sync"), "at {width}x{height}");
+        assert!(!shown(&app, "Sync server"), "at {width}x{height}");
+    }
+    app.hide().unwrap();
+}

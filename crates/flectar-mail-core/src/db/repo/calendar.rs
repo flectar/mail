@@ -25,7 +25,7 @@ macro_rules! sync_event_select {
             "description, attendees_json, join_url, url, rsvp_status, is_local, ",
             "calendar_id, rrule, starts_at, ends_at, all_day, status, method, ",
             "ical_uid, sequence, caldav_href, etag, ical_raw, deleted, chosen_reminders, ",
-            "edited_fields, server_raw ",
+            "edited_fields, server_raw, reminder_minutes ",
             "FROM calendar_events ",
             $tail
         )
@@ -258,20 +258,21 @@ fn attendees_over(conn: &Connection, event_id: i64, ev: &IcsEvent) -> Result<Opt
     attendees_to_json(&list)
 }
 
+const PREFERRED_MAIL_ROW_SQL: &str = "
+    SELECT id FROM calendar_events
+    WHERE account_id = ?1 AND ical_uid = ?2
+    ORDER BY (message_id IS NOT NULL) DESC,
+             (calendar_id IS NULL) DESC, id
+    LIMIT 1";
+
 /// Pick the one row an email invitation is allowed to update. Prefer the row
 /// already linked to mail, then a detached row, then a stable provider copy.
 /// A UID may exist in multiple provider calendars, so callers must never
 /// update every matching row.
 fn preferred_mail_row(conn: &Connection, account_id: i64, uid: &str) -> Result<Option<i64>> {
-    conn.query_row(
-        "SELECT id FROM calendar_events
-         WHERE account_id = ?1 AND ical_uid = ?2
-         ORDER BY (message_id IS NOT NULL) DESC,
-                  (calendar_id IS NULL) DESC, id
-         LIMIT 1",
-        params![account_id, uid],
-        |row| row.get(0),
-    )
+    conn.query_row(PREFERRED_MAIL_ROW_SQL, params![account_id, uid], |row| {
+        row.get(0)
+    })
     .optional()
     .map_err(Into::into)
 }
@@ -1556,6 +1557,25 @@ pub fn series_master_of(conn: &Connection, event_id: i64) -> Result<Option<Strin
         .flatten())
 }
 
+/// A partial Graph update without its series can reuse this exact
+/// instance's last synced fields. Never use an unsent local change.
+pub(crate) fn synced_graph_occurrence(
+    conn: &Connection,
+    calendar_id: i64,
+    graph_id: &str,
+    series_id: &str,
+) -> Result<Option<(SyncRow, Option<i64>)>> {
+    Ok(conn
+        .prepare_cached(sync_event_select!(
+            "WHERE calendar_id = ?1 AND caldav_href = ?2 AND series_master_id = ?3
+               AND deleted = 0 AND dirty = 0"
+        ))?
+        .query_row(params![calendar_id, graph_id, series_id], |row| {
+            Ok((sync_row(row)?, row.get("reminder_minutes")?))
+        })
+        .optional()?)
+}
+
 /// A Graph master authored on this device. UID or organizer equality is
 /// deliberately insufficient: only the server ID saved after our own create,
 /// in this exact calendar, proves that an occurrence may edit this master.
@@ -1826,6 +1846,26 @@ pub fn delete_by_href(conn: &Connection, calendar_id: i64, href: &str) -> Result
          WHERE calendar_id = ?1 AND (caldav_href = ?2 OR series_master_id = ?2)
            AND dirty = 0 AND deleted = 0",
         params![calendar_id, href],
+    )?;
+    Ok(())
+}
+
+/// Take a server's copy of an event off its calendar here, as
+/// [`super::caldav::forget_calendar`] does with those of a calendar it
+/// stops syncing: the event is still on the server, in a calendar that
+/// doesn't show here.
+pub fn forget_event(conn: &Connection, event_id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE calendar_events
+         SET calendar_id = NULL, caldav_href = NULL, etag = NULL, dirty = 0, edited_fields = 0,
+             server_raw = NULL,
+             is_local = CASE WHEN message_id IS NULL THEN 1 ELSE is_local END
+         WHERE id = ?1 AND (message_id IS NOT NULL OR (dirty = 1 AND deleted = 0))",
+        params![event_id],
+    )?;
+    conn.execute(
+        "DELETE FROM calendar_events WHERE id = ?1 AND calendar_id IS NOT NULL",
+        params![event_id],
     )?;
     Ok(())
 }
@@ -3257,6 +3297,44 @@ mod tests {
                 assert!(plan.lines().all(|step| step != whole), "{plan}");
             }
         }
+    }
+
+    #[test]
+    fn an_invitation_finds_its_event_by_index() {
+        let c = testutil::calendar_conn();
+        // Two thousand events of a calendar, and an invitation that is also
+        // in it, known from a mail and left behind by a calendar removed.
+        c.execute_batch(
+            "INSERT INTO calendar_connections (id, account_id, kind, base_url)
+             VALUES (1, 1, 'generic', 'https://dav.test/');
+             INSERT INTO calendars (id, account_id, connection_id, url)
+             VALUES (1, 1, 1, 'calendar');
+             WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 1999)
+             INSERT INTO calendar_events (account_id, calendar_id, ical_uid, caldav_href, starts_at)
+             SELECT 1, 1, 'uid-' || i, 'href-' || i, i * 3600000 FROM n;
+             INSERT INTO calendar_events (id, account_id, calendar_id, message_id, ical_uid, starts_at)
+             VALUES (5001, 1, NULL, NULL, 'uid-7', 0),
+                    (5002, 1, NULL, 40, 'uid-7', 0);
+             -- A store's open takes the planner's statistics.
+             ANALYZE;",
+        )
+        .unwrap();
+
+        // The row linked to the mail comes first, then the one left behind,
+        // then the calendar's.
+        assert_eq!(preferred_mail_row(&c, 1, "uid-7").unwrap(), Some(5002));
+        c.execute("DELETE FROM calendar_events WHERE id = 5002", [])
+            .unwrap();
+        assert_eq!(preferred_mail_row(&c, 1, "uid-7").unwrap(), Some(5001));
+        assert_eq!(preferred_mail_row(&c, 1, "uid-8").unwrap(), Some(9));
+        assert_eq!(preferred_mail_row(&c, 1, "uid-new").unwrap(), None);
+
+        // Without reading every event of the account to find it.
+        let plan = plan(&c, PREFERRED_MAIL_ROW_SQL, 2);
+        assert!(
+            plan.contains("idx_events_account_uid (account_id=? AND ical_uid=?)"),
+            "{plan}"
+        );
     }
 
     #[test]

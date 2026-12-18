@@ -353,10 +353,8 @@ impl Core {
         for &account_id in accounts {
             self.restart_actor(account_id).await;
         }
-        for (account_id, handle) in self.cal_handles.read().await.iter() {
-            if accounts.contains(account_id) {
-                handle.nudge();
-            }
+        for &account_id in accounts {
+            self.cal_tasks.nudge(Some(account_id)).await;
         }
         for (account_id, handle) in self.card_handles.read().await.iter() {
             if accounts.contains(account_id) {

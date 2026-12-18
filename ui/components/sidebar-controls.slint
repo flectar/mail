@@ -869,7 +869,7 @@ export component SidebarColorToggle inherits Rectangle {
     Rectangle {
         width: parent.width;
         height: parent.height;
-        border-radius: max(2px, LayoutMetrics.corner-base * 0.4);
+        border-radius: LayoutMetrics.check-radius;
         background: root.checked ? root.calendar-color : transparent;
         border-width: root.checked ? 0px : 1.5px;
         border-color: root.calendar-color;
