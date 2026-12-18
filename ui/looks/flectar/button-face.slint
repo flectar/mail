@@ -1,0 +1,91 @@
+import { HorizontalBox } from "std-widgets.slint";
+import { AppTheme, LayoutMetrics, MotionSettings, ThemeUtilities } from "../../design-system.slint";
+import { TypeScale } from "../../typography.slint";
+
+// What a Button looks like in the default look. The button
+// (components/button.slint) owns the behavior and hands its content and state
+// to this face, which draws them (docs/design-system.md, Looks).
+//
+// Outlined by default, with a face lit from above. A filled button takes its
+// color, a step darker under the pointer or a press, and a toggle that's on,
+// or a press, looks pushed in.
+export component ButtonFace inherits Rectangle {
+    // The content.
+    in property <string> text;
+    in property <image> icon;
+    in property <bool> has-icon;
+    in property <bool> colorize-icon;
+    in property <length> icon-size;
+    in property <TextOverflow> label-overflow;
+    in property <bool> wrap-label;
+    // The variant.
+    in property <bool> primary;
+    in property <bool> destructive;
+    // The state.
+    in property <bool> selected;
+    in property <bool> enabled;
+    in property <bool> hovered;
+    in property <bool> pressed;
+    in property <bool> focus-visible;
+    // The width that shows the whole label, and the height the label needs at
+    // the face's width. The label row moves when pressed, so it does not size
+    // the face itself.
+    public pure function content-width() -> length { label-row.preferred-width }
+    public pure function label-height() -> length { label-row.preferred-height }
+
+    private property <bool> filled: root.primary || root.destructive;
+    private property <color> fill-color: root.destructive
+        ? (root.pressed ? AppTheme.destructive-pressed : root.hovered ? AppTheme.destructive-hover : AppTheme.destructive)
+        : root.primary ? (root.pressed ? AppTheme.primary-pressed : root.hovered ? AppTheme.primary-hover : AppTheme.primary)
+        : root.selected || root.pressed ? AppTheme.control-on
+        : root.hovered ? AppTheme.control-hover-bottom : AppTheme.control-face-bottom;
+    private property <color> foreground: root.destructive ? white
+        : root.primary ? ThemeUtilities.contrasting-foreground(root.fill-color)
+        : AppTheme.heading;
+
+    background: root.filled ? @linear-gradient(180deg, root.fill-color.brighter(6%) 0%, root.fill-color 100%)
+        : root.selected || root.pressed ? @linear-gradient(180deg, root.fill-color 0%, root.fill-color 100%)
+        : root.hovered ? @linear-gradient(180deg, AppTheme.control-hover-top 0%, AppTheme.control-hover-bottom 100%)
+        : @linear-gradient(180deg, AppTheme.control-face-top 0%, AppTheme.control-face-bottom 100%);
+    border-width: 1px;
+    border-color: root.focus-visible ? AppTheme.focus-ring
+        : root.filled ? root.fill-color.darker(14%) : AppTheme.control-edge;
+    drop-shadow-blur: root.filled ? 3px : 2px;
+    drop-shadow-offset-y: 1px;
+    drop-shadow-color: !root.enabled || root.selected || root.pressed ? transparent
+        : root.primary ? AppTheme.primary-shadow
+        : root.destructive ? AppTheme.destructive-shadow : AppTheme.control-shadow;
+    opacity: root.enabled ? 1 : 0.5;
+    // Every face is a two-stop gradient, so a change fades stop by stop.
+    animate background, border-color, drop-shadow-color { duration: 120ms; easing: ease-out; }
+
+    label-row := HorizontalBox {
+        y: root.pressed ? 1px : 0px;
+        animate y { duration: 140ms; easing: spring(0); enabled: MotionSettings.movement; }
+        padding-left: LayoutMetrics.button-padding;
+        padding-right: LayoutMetrics.button-padding;
+        spacing: 7px;
+        alignment: center;
+        cross-axis-alignment: center;
+
+        if root.has-icon : Image {
+            width: root.icon-size;
+            height: root.icon-size;
+            source: root.icon;
+            colorize: root.colorize-icon ? (root.primary || root.destructive ? root.foreground : AppTheme.body) : transparent;
+            image-fit: contain;
+            accessible-role: none;
+        }
+
+        Text {
+            text: root.text;
+            color: root.foreground;
+            font-size: TypeScale.body;
+            font-weight: 500;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: root.label-overflow;
+            wrap: root.wrap-label ? word-wrap : no-wrap;
+        }
+    }
+}

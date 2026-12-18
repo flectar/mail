@@ -31,7 +31,8 @@ export { AndroidSigning } from "android-signing.slint";
 export { DefaultEmailApp } from "default-email-app.slint";
 export { SystemNotifications } from "system-notifications.slint";
 export { Updates } from "updates.slint";
-export { Shortcuts } from "shortcuts.slint";
+export { Shortcut, ShortcutCheck, Shortcuts } from "shortcuts.slint";
+import { Shortcuts } from "shortcuts.slint";
 export { AgentAccess, AgentAccount, AgentActivityEntry, AgentFolder } from "agent-access.slint";
 export { Notice } from "notice.slint";
 export { Unsubscribe } from "unsubscribe.slint";
@@ -46,6 +47,9 @@ export { InvitationSettings } from "invitation-settings.slint";
 export { LinkTracking } from "link-tracking.slint";
 export { LinkWarning } from "link-warning.slint";
 import { LinkWarning } from "link-warning.slint";
+export { StoreDamage } from "store-damage.slint";
+import { StoreDamage } from "store-damage.slint";
+import { DialogBack } from "dialog-back.slint";
 export { EventReminderChoice, EventReminders } from "event-reminders.slint";
 import { AppIcon, AppIconVariant } from "app-icon.slint";
 import { AgentAccess } from "agent-access.slint";
@@ -53,24 +57,27 @@ import { WindowChrome, WindowControls, WindowDragArea } from "window-chrome.slin
 import { DialogArea, WindowBackdrop } from "components/window-backdrop.slint";
 // Bundled once at compile time and used throughout the application chrome.
 // Rust registers the separate Noto Emoji face before constructing this window.
-import "../resources/fonts/google-sans-flex/GoogleSansFlex-VariableFont_GRAD,ROND,opsz,slnt,wdth,wght.ttf";
+import { Typeface } from "typeface.slint";
 
 import { Palette } from "std-widgets.slint";
 import { InterfaceText, TypeScale } from "typography.slint";
 import { ActionTooltip, ActionTooltipLayer, TooltipBubble } from "components/tooltip-bubble.slint";
 // The window event filters report key presses to it (window_chrome.rs, composer.rs).
 export { ActionTooltip }
-export { AppTheme, LayoutMetrics, MotionSettings, ThemeUtilities } from "design-system.slint";
+export { AppTheme, LayoutMetrics, LookSettings, MotionSettings, ThemeUtilities } from "design-system.slint";
 export { InterfaceText } from "typography.slint";
 export { InstalledFonts } from "components/font-picker.slint";
-import { AppTheme, LayoutMetrics, MotionSettings } from "design-system.slint";
+// What the build's look hands the Rust code, if anything (docs/design-system.md, Looks).
+export * from "look-host.slint";
+import { AppTheme, LayoutMetrics, MotionSettings, RailMetrics, SettingsMetrics, TabStripMetrics } from "design-system.slint";
+import { SwitcherSlot } from "look-parts.slint";
 import { PopupMenuSpace } from "components/popup-menu.slint";
 import { Button } from "components/button.slint";
 import { LoadingSkeletonBlock } from "components/loading-skeleton.slint";
 import { AccountRow, CalendarAgendaRow, CalendarAgendaFilterRow, CalendarBar, CalendarDay, CalendarEventRow, CalendarSourceRow, CalendarTimedBlock, CalendarWeekDay, ComposeAttachment, ComposeContact, ComposeEditorTile, ContactSidebarRow, ContactRow, ContactSyncState, ContactValueRow, EmailLink, EmailRow, EmailTemplateRow, EmailTile, LocalizedMessage, MailListEntry, MailProfileRow, ProfileMemberRow, SidebarRow, MailLabelRow, MessageDetails, StorageUsageRow, ThreadMessageRow } from "models.slint";
 export { EmailReader, OpenMessages, ReaderCaret, ReaderImage, ReaderItem, MailDragApi } from "models.slint";
 export { MailListNavigation, MailNavigationTarget } from "models.slint";
-export { MessageDetails, ThreadMessageRow, StorageUsageRow } from "models.slint";
+export { MessageDetails, ThreadMessageRow, StorageUsageRow, RecipientChip, RecipientChips } from "models.slint";
 export { CalendarAgendaNavigation } from "components/calendar-agenda.slint";
 export { KeyboardKeys, KeyChord } from "components/kbd.slint";
 import { FunctionalCalendarView } from "components/calendar.slint";
@@ -86,6 +93,7 @@ import { NoticeToast } from "components/notice-toast.slint";
 import { Notice } from "notice.slint";
 import { UnsubscribeDialog } from "dialogs/unsubscribe-dialog.slint";
 import { LinkWarningDialog } from "dialogs/link-warning-dialog.slint";
+import { StoreDamageDialog } from "dialogs/store-damage-dialog.slint";
 import { Unsubscribe } from "unsubscribe.slint";
 import { BlockSenderDialog } from "dialogs/block-sender-dialog.slint";
 import { ContactImportDialog } from "dialogs/contact-import-dialog.slint";
@@ -119,6 +127,7 @@ import { LocalMailUi } from "local-mail.slint";
 import { JoinDeviceDialog, SyncUi } from "device-sync.slint";
 export { AccountImport, ImportAccountRow, ImportFailureRow, ImportFindingRow, ImportMailRow, ImportProfileRow } from "dialogs/import-dialog.slint";
 export { AutoReplies } from "auto-replies.slint";
+export { FolderRefusals } from "folder-refusals.slint";
 import { AutoReplies } from "auto-replies.slint";
 export { ExchangeSetup } from "exchange-setup.slint";
 import { ExchangeSetup } from "exchange-setup.slint";
@@ -131,6 +140,7 @@ export { FilesUi, FileRow, OperationRow } from "views/files-view.slint";
 import { FilesView, FilesUi } from "views/files-view.slint";
 import { ContactsView } from "views/contacts-view.slint";
 import { OnboardingView } from "views/onboarding-view.slint";
+import { Icons } from "look.slint";
 
 // Rust view-models call this global for the date vocabulary and status text
 // that must be materialized before it enters a Slint model. Keeping the
@@ -419,6 +429,7 @@ export global I18n {
         if (key == "Listed messages") { return @tr("Listed messages"); }
         if (key == "Searched messages") { return @tr("Searched messages"); }
         if (key == "Read a message") { return @tr("Read a message"); }
+        if (key == "Saved an attachment") { return @tr("Saved an attachment"); }
         if (key == "Read a conversation") { return @tr("Read a conversation"); }
         if (key == "Searched contacts") { return @tr("Searched contacts"); }
         if (key == "Listed calendar events") { return @tr("Listed calendar events"); }
@@ -496,6 +507,7 @@ export global I18n {
         if (key == "Corners saved.") { return @tr("Corners saved."); }
         if (key == "Corners updated for this session.") { return @tr("Corners updated for this session."); }
         if (key == "Could not save the corners: {}") { return @tr("Could not save the corners: {}", argument); }
+        if (key == "Could not save the look: {}") { return @tr("Could not save the look: {}", argument); }
         if (key == "Could not save the sidebar: {}") { return @tr("Could not save the sidebar: {}", argument); }
         if (key == "Could not save theme: {}") { return @tr("Could not save theme: {}", argument); }
         if (key == "Theme palette updated for this session.") { return @tr("Theme palette updated for this session."); }
@@ -807,6 +819,7 @@ export global I18n {
         if (key == "Message refresh failed: {}") { return @tr("Message refresh failed: {}", argument); }
         if (key == "Message load failed: {}") { return @tr("Message load failed: {}", argument); }
         if (key == "Your local mailbox could not be opened. No account operation was started. Retry, or copy the diagnostics for support.") { return @tr("Your local mailbox could not be opened. No account operation was started. Retry, or copy the diagnostics for support."); }
+        if (key == "The mail database on this device is damaged. Mail on your mail servers is not affected. A repair keeps everything the database holds.") { return @tr("The mail database on this device is damaged. Mail on your mail servers is not affected. A repair keeps everything the database holds."); }
         if (key == "Local storage startup failed.") { return @tr("Local storage startup failed."); }
         if (key == "Loading local data…") { return @tr("Loading local data…"); }
         if (key == "Local data ready.") { return @tr("Local data ready."); }
@@ -1159,7 +1172,7 @@ export component ComposerWindow inherits Window {
 
     title: ComposerUi.subject != "" ? ComposerUi.subject : ComposerText.mode-title(ComposerUi.mode);
     icon: AppIcon.logo(AppIcon.variant);
-    default-font-family: "Google Sans Flex";
+    default-font-family: Typeface.family;
     default-font-size: root.interface-text-size;
     preferred-width: 760px;
     preferred-height: 720px;
@@ -1213,7 +1226,7 @@ export component AppWindow inherits Window {
     // integrated frame; only Linux removes the window manager's decorations.
     no-frame: WindowChrome.integrated && WindowChrome.platform == "linux";
     resize-border-width: root.client-frame ? 6px : 0px;
-    default-font-family: "Google Sans Flex";
+    default-font-family: Typeface.family;
     // The interface text size (src/text_size.rs). At zero the window uses the
     // system's text size and follows it as it changes, which every rem size
     // and standard widget scales with.
@@ -1225,7 +1238,9 @@ export component AppWindow inherits Window {
     preferred-height: 800px;
     min-width: 320px;
     min-height: 320px;
-    background: root.page-bg;
+    // The ground of a look whose rail stands on the window is the window's
+    // own, and may be a material the system draws behind it.
+    background: RailMetrics.on-page ? RailMetrics.ground : root.page-bg;
 
     callback select_email(int);
     callback select_thread_message(int);
@@ -1486,6 +1501,16 @@ export component AppWindow inherits Window {
     callback suspend-rendering(bool);
     in property <bool> startup_ready: false;
     in property <bool> startup_failed: false;
+    // A damaged database stopped the launch, which no retry opens (#869).
+    in property <bool> startup_damaged: false;
+    // Where a repair of that database stands (#948): "" before one,
+    // "repairing" while it runs, and then how it ended when the launch can't
+    // go on: "unreadable", "in-use", "no-room" or "failed". A repair that
+    // went well starts the launch again.
+    in property <string> startup_repair: "";
+    // How far the repair has got, from 0 to 1.
+    in property <float> startup_repair_progress: 0;
+    callback repair-startup();
     in property <LocalizedMessage> startup-message;
     property <string> startup_error: I18n.ui-message(root.startup-message.key, root.startup-message.argument, root.startup-message.second_argument, root.startup-message.third_argument);
     in property <string> startup_diagnostic_id: "";
@@ -1644,6 +1669,9 @@ export component AppWindow inherits Window {
             root.carddav_manage_existing = false;
             SharedMailboxes.account-id = -1;
             root.settings-add-shared-account = -1;
+            root.oauth_setup_open = false;
+            // A shortcut being recorded holds back the tab keys.
+            Shortcuts.recording(false);
         }
     }
     // Settings appeared, whichever way it was opened.
@@ -1921,24 +1949,21 @@ export component AppWindow inherits Window {
     // holds the window controls. Compact layouts navigate from the bottom bar.
     // With tabs turned off, only the integrated frame keeps the bar, for its
     // window controls; the system frame drops it and the mail sidebar takes
-    // the profile switcher.
+    // the profile switcher. A look whose sidebar has the window controls in
+    // its head drops the bar in the integrated frame too.
     private property <bool> tabs-on: root.show_tabs && root.has-mail;
     private property <bool> top-bar: !root.compact-layout && root.has-mail
-        && (root.tabs-on || WindowChrome.controls-visible);
+        && (root.tabs-on || (TabStripMetrics.bar-for-controls ? WindowChrome.controls-visible : false));
     changed tabs-on => { root.sync-window-chrome(); }
     // A tone apart from the workspace, so the active tab can open into it.
-    private property <color> tab-strip-bg: AppTheme.sidebar-tint.mix(AppTheme.title, 0.94);
+    private property <color> tab-strip-bg: TabStripMetrics.on-page ? TabStripMetrics.ground : AppTheme.sidebar-tint.mix(AppTheme.title, 0.94);
     changed top-bar => { root.sync-window-chrome(); }
     private property <length> content-x: root.safe-area-insets.left;
     private property <length> content-y: root.safe-area-insets.top + (root.top-bar ? WindowChrome.band-height : 0px);
     private property <length> content-width: root.width - root.safe-area-insets.left - root.safe-area-insets.right;
     private property <length> content-height: root.height - root.content-y - root.safe-area-insets.bottom;
-    // Dialogs dim the whole window. A dialog's own scrim covers the part of
-    // the window it opens over, and the backdrop dims the rest, the top bar,
-    // the tabs and the rail included. The dialogs placed here cover the
-    // content area; on phones the composer, the event editor and the
-    // attachment preview are full pages instead.
-    private property <bool> window-dialog-open: Unsubscribe.stage != ""
+    // The questions, pickers and forms placed over the content area.
+    private property <bool> question-open: Unsubscribe.stage != ""
         || BlockSender.stage != ""
         || ContactImport.stage != ""
         || root.trash-delete-open
@@ -1952,7 +1977,20 @@ export component AppWindow inherits Window {
         || WhenUi.open
         || SavedSearchUi.stage != ""
         || root.folder-dialog-open
-        || root.welcome-join-shown
+        || root.welcome-join-shown;
+    // The app opens the damaged database dialog by itself, so it waits for
+    // the launch and for a dialog the user is in, a view's own included, and
+    // shows as that one closes. A message or an event being written does not
+    // hold it back: it may be the one that can't be saved.
+    private property <bool> store-damage-shown: StoreDamage.open && root.startup_ready
+        && !root.question-open && !LinkWarning.open && !root.view-dialog.open;
+    // Dialogs dim the whole window. A dialog's own scrim covers the part of
+    // the window it opens over, and the backdrop dims the rest, the top bar,
+    // the tabs and the rail included. The dialogs placed here cover the
+    // content area; on phones the composer, the event editor and the
+    // attachment preview are full pages instead.
+    private property <bool> window-dialog-open: root.question-open
+        || root.store-damage-shown
         || (!root.compact-layout && (ComposerUi.modal || root.calendar-editor-shown || MailAttachments.open));
     // The views report where their own dialogs open. Only the view on screen
     // counts, since a view that goes away can't take its report back.
@@ -2129,12 +2167,24 @@ export component AppWindow inherits Window {
         root.folder-dialog-open = true;
     }
 
+    // Whether a form, picker or question is open over the Settings page, as
+    // the page reports it, and the presses of Back sent to the page to close
+    // them. A page that goes away can't take its report back, so it counts
+    // only while the page is there.
+    private property <bool> settings-overlay-report;
+    private property <bool> settings-overlay: root.has-mail && root.settings-pages-shown
+        && root.settings-overlay-report;
+    private property <int> settings-back-presses;
+
     // One step back through the app's screens: what Android's back and a
     // mouse's back button do. "" when there's nothing to go back to, and then
     // Android leaves the app. Without `navigating` it's what the window's own
     // close button does first on a desktop: it closes what covers the window,
     // never Settings, the open message or a Files folder.
     pure function back-step(navigating: bool) -> string {
+        // The damaged database dialog lies over whatever it shows on. The
+        // window's close button leaves it for the next time the window shows.
+        if navigating && root.store-damage-shown { return "store-damage"; }
         // The import dialog covers everything; accounts being written cannot
         // be abandoned, so back waits for that step to finish.
         if AccountImport.open { return "import"; }
@@ -2151,6 +2201,11 @@ export component AppWindow inherits Window {
         if root.trash-delete-open { return "trash-delete"; }
         if root.send-trash-open { return "send-trash"; }
         if root.welcome-join-shown { return "welcome-join"; }
+        // A question or a picker over the content closes as Escape closes
+        // it, and keeps back from what lies beneath it.
+        if root.question-open || LinkWarning.open { return "question"; }
+        // So does one over Settings, which the page closes itself.
+        if root.settings-overlay { return "settings-overlay"; }
         // Sign-in settings over the welcome screen. Settings shows a copy of
         // its own.
         if !root.has-mail && root.oauth_setup_open { return "oauth-setup"; }
@@ -2172,7 +2227,9 @@ export component AppWindow inherits Window {
 
     // Takes the step `back-step` chose; false when there was none.
     function take-back-step(step: string) -> bool {
-        if step == "import" {
+        if step == "store-damage" {
+            StoreDamage.back-presses += 1;
+        } else if step == "import" {
             if AccountImport.stage != "importing" { AccountImport.close(); }
         } else if step == "attachments" {
             MailAttachments.command("close", "");
@@ -2199,6 +2256,10 @@ export component AppWindow inherits Window {
             root.send_trash_cancelled();
         } else if step == "welcome-join" {
             root.close-welcome-join();
+        } else if step == "question" {
+            DialogBack.presses += 1;
+        } else if step == "settings-overlay" {
+            root.settings-back-presses += 1;
         } else if step == "oauth-setup" {
             // As Escape in the dialog, which waits while the keys save.
             if !root.oauth_settings_saving { root.oauth_setup_open = false; }
@@ -2367,17 +2428,20 @@ export component AppWindow inherits Window {
         y: root.content-y;
         width: root.content-width;
         height: root.content-height;
-        background: root.page-bg;
+        // The window's own ground shows beside the content of a look whose
+        // rail stands on the window.
+        background: RailMetrics.on-page ? RailMetrics.ground : root.page-bg;
 
         product-rail := ProductRail {
-            visible: !root.compact-layout;
+            // A look that shows the destinations itself has no rail here.
+            visible: RailMetrics.in-switcher ? false : !root.compact-layout;
             x: 0px;
             y: 0px;
             width: LayoutMetrics.product-rail-width;
             height: parent.height;
             active-view <=> root.active_view;
-            background-color: root.sidebar-bg;
-            divider-color: root.border;
+            background-color: RailMetrics.on-page ? RailMetrics.ground : root.sidebar-bg;
+            divider-color: RailMetrics.divider ? root.border : transparent;
             accent-color: root.accent;
             accent-background: root.accent-soft;
             title-color: root.title-color;
@@ -2385,6 +2449,29 @@ export component AppWindow inherits Window {
             open-settings => { root.toggle-settings(); }
             select-view(view) => { root.active_view = view; }
         }
+
+        // The look's place for the destinations, where a look shows them itself
+        // (ui/look-parts.slint): around the workspaces, so that it can stand
+        // them over a sidebar's head. It is told what the rail is told, the
+        // destinations by the rail's own names, and whether the open
+        // workspace's sidebar shows, which the files view keeps to itself.
+        // The workspaces in it keep their indentation.
+        SwitcherSlot {
+            compact: root.compact-layout;
+            full-width: parent.width;
+            active-view: root.active_view;
+            sidebar-known: root.active_view != "files" || !root.startup_ready;
+            sidebar-shown: root.active_view == "mail" ? !root.mail_sidebar_collapsed
+                : root.startup_ready && (root.active_view == "calendar" ? !root.calendar_sidebar_collapsed
+                    : root.active_view == "contacts" ? !root.contacts_sidebar_collapsed
+                    : root.active_view == "settings");
+            mail-name: @tr("Mail");
+            calendar-name: @tr("Calendar");
+            files-name: @tr("Files");
+            contacts-name: @tr("Contacts");
+            settings-name: @tr("Settings");
+            select-view(view) => { root.active_view = view; }
+            open-settings => { root.toggle-settings(); }
 
         // The phone's navigation goes over the mail list, which keeps clear
         // of it, so that it can slide away while the list scrolls.
@@ -2775,7 +2862,7 @@ export component AppWindow inherits Window {
         }
 
         if root.startup-slow && !root.startup_ready && root.active_view != "mail" : Rectangle {
-            x: root.compact-layout ? 0px : LayoutMetrics.product-rail-width;
+            x: root.compact-layout ? 0px : RailMetrics.in-switcher ? 0px : LayoutMetrics.product-rail-width;
             width: parent.width - self.x;
             height: parent.height;
             accessible-role: groupbox;
@@ -2809,8 +2896,13 @@ export component AppWindow inherits Window {
             available-height: parent.height;
 
         SettingsDialog {
-            init => { root.settings-dialog = self.dialog-area; }
+            init => {
+                root.settings-dialog = self.dialog-area;
+                root.settings-overlay-report = self.overlay-shown;
+            }
             changed dialog-area => { root.settings-dialog = self.dialog-area; }
+            changed overlay-shown => { root.settings-overlay-report = self.overlay-shown; }
+            back-presses: root.settings-back-presses;
             compact: root.compact-layout;
             x: 0px;
             y: 0px;
@@ -2847,16 +2939,21 @@ export component AppWindow inherits Window {
             accent: root.accent;
             accent-soft: root.accent-soft;
             body-text: root.body-text;
-            border-subtle: root.border-subtle;
+            // In a look's boxed cards a line stands on the darker ground, so it
+            // is the full line color.
+            border-subtle: SettingsMetrics.boxed-cards ? root.border : root.border-subtle;
             faint-text: root.faint-text;
             heading: root.heading;
             muted-text: root.muted-text;
             page-bg: root.page-bg;
             secondary-text: root.secondary-text;
-            // The same sidebar as every workspace's.
-            sidebar-bg: root.sidebar-bg;
-            surface: root.surface;
-            surface-raised: root.surface-raised;
+            // The same sidebar as every workspace's, or the page's own
+            // ground in a look whose list of pages stands on the page.
+            sidebar-bg: SettingsMetrics.sidebar-on-page ? root.surface-raised : root.sidebar-bg;
+            // Where a look's cards are boxes on the page, the two grounds change
+            // places: the page is the plain surface and a card the raised one.
+            surface: SettingsMetrics.boxed-cards ? root.surface-raised : root.surface;
+            surface-raised: SettingsMetrics.boxed-cards ? root.surface : root.surface-raised;
             title-color: root.title-color;
             close-requested => { root.close-settings(); }
             settings_tab <=> root.settings_tab;
@@ -3088,6 +3185,7 @@ export component AppWindow inherits Window {
             open-link(url) => { root.open_email_link(url); }
         }
         }
+        }
 
         CompactProductNav {
             // Keep compact navigation mounted so entering/leaving a detail
@@ -3101,6 +3199,12 @@ export component AppWindow inherits Window {
             opacity: root.compact-nav-opacity;
             interactive: root.compact-nav-shown;
             active-view <=> root.active_view;
+            // A navigation that floats has the open view's floating button at
+            // its end and makes room for it. The files view keeps a line about
+            // its list above the navigation, with its button over that line, so
+            // its list ends there and none of it shows under the navigation.
+            action-beside: root.active_view == "mail" ? LocalMailUi.can-send : root.active_view != "files";
+            grounded: root.active_view == "files";
             background-color: root.sidebar-bg;
             divider-color: root.border;
             accent-color: root.accent;
@@ -3184,7 +3288,7 @@ export component AppWindow inherits Window {
 
                 Image {
                     height: 32px;
-                    source: @image-url("icons/lucide/filled/compose.svg");
+                    source: Icons.compose-filled;
                     colorize: AppTheme.accent;
                     image-fit: contain;
                     accessible-role: none;
@@ -3249,6 +3353,14 @@ export component AppWindow inherits Window {
         z: 16000;
     }
 
+    if root.store-damage-shown : StoreDamageDialog {
+        x: root.content-x;
+        y: root.content-y;
+        width: root.content-width;
+        height: root.content-height;
+        z: 16000;
+    }
+
     if BlockSender.stage != "" : BlockSenderDialog {
         x: root.content-x;
         y: root.content-y;
@@ -3283,7 +3395,7 @@ export component AppWindow inherits Window {
                 : @tr("Permanently delete this conversation from Trash?");
         detail: @tr("This action cannot be undone.");
         confirm-label: root.trash-delete-kind == "empty" ? @tr("Empty Trash") : @tr("Delete permanently");
-        icon: @image-url("icons/lucide/outline/trash.svg");
+        icon: Icons.trash;
         surface: root.surface;
         dialog-border-color: root.border;
         title-color: root.title-color;
@@ -3313,7 +3425,7 @@ export component AppWindow inherits Window {
                 : @tr("The selected mail has a scheduled message. Moving it to Trash cancels the send." | "The selected mail has {n} scheduled messages. Moving it to Trash cancels their sends." % root.send-trash-count);
         detail: @tr("Undo brings the mail back, but the send stays cancelled." | "Undo brings the mail back, but the sends stay cancelled." % root.send-trash-count);
         confirm-label: @tr("Move to Trash");
-        icon: @image-url("icons/lucide/outline/trash.svg");
+        icon: Icons.trash;
         surface: root.surface;
         dialog-border-color: root.border;
         title-color: root.title-color;
@@ -3336,7 +3448,7 @@ export component AppWindow inherits Window {
         detail: @tr("This action cannot be undone.");
         confirm-label: @tr("Mark all as read");
         destructive: false;
-        icon: @image-url("icons/lucide/outline/mail-open.svg");
+        icon: Icons.mail-open;
         surface: root.surface;
         dialog-border-color: root.border;
         title-color: root.title-color;
@@ -3360,7 +3472,7 @@ export component AppWindow inherits Window {
             : @tr("Undo takes it back.");
         confirm-label: @tr("Run rule");
         destructive: false;
-        icon: @image-url("icons/lucide/outline/list-filter.svg");
+        icon: Icons.list-filter;
         surface: root.surface;
         dialog-border-color: root.border;
         title-color: root.title-color;
@@ -3389,8 +3501,8 @@ export component AppWindow inherits Window {
         confirm-label: AutoReplies.question == "replace" ? @tr("Replace changes") : @tr("Run both");
         destructive: AutoReplies.question == "replace";
         icon: AutoReplies.question == "replace"
-            ? @image-url("icons/lucide/outline/pencil.svg")
-            : @image-url("icons/lucide/outline/list-filter.svg");
+            ? Icons.pencil
+            : Icons.list-filter;
         surface: root.surface;
         dialog-border-color: root.border;
         title-color: root.title-color;
@@ -3416,7 +3528,7 @@ export component AppWindow inherits Window {
         confirm-label: @tr("Send password");
         cancel-label: @tr("Don't send");
         destructive: false;
-        icon: @image-url("icons/lucide/outline/key.svg");
+        icon: Icons.key;
         surface: root.surface;
         dialog-border-color: root.border;
         title-color: root.title-color;
@@ -3647,6 +3759,14 @@ export component AppWindow inherits Window {
             width: 460px.min(parent.width - 32px);
             height: 330px.min(parent.height - 32px);
             private property <bool> cramped: parent.height < 420px;
+            // Copy diagnostics says that it copied: no notice shows over
+            // this screen.
+            private property <bool> copied;
+            // A repair of the damaged mail database runs (#948).
+            private property <bool> repairing: root.startup_damaged && root.startup_repair == "repairing";
+            // Repair takes the place of Retry, which opens no damaged
+            // database, until a repair found that it can't read all of it.
+            private property <bool> offers-repair: root.startup_damaged && !self.repairing && root.startup_repair != "unreadable";
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             border-radius: LayoutMetrics.corner-base * 1.2;
@@ -3660,49 +3780,85 @@ export component AppWindow inherits Window {
                 padding: parent.cramped ? 12px : 24px;
                 spacing: parent.cramped ? 8px : 12px;
                 Text {
-                    text: @tr("Flectar Mail could not open local storage");
+                    text: startup-card.repairing ? @tr("Repairing the mail database") : @tr("Flectar Mail could not open local storage");
                     color: root.title-color;
                     font-size: TypeScale.heading;
                     font-weight: 700;
                     wrap: word-wrap;
                 }
                 Text {
-                    text: root.startup_error;
+                    text: startup-card.repairing ? @tr("Flectar Mail is rebuilding the mail database from everything it holds. Keep the app open until it is done.")
+                        : root.startup_repair == "unreadable" ? @tr("Part of the mail database cannot be read, and a repair would lose what is in it. Flectar Mail left the database as it is. Mail on your mail servers is not affected. Copy the diagnostics for support.")
+                        : root.startup_repair == "in-use" ? @tr("Something else on this device has the mail database open, so Flectar Mail did not repair it. Close other apps that use Flectar Mail's data, then repair again.")
+                        : root.startup_repair == "no-room" ? @tr("A repair writes a new copy of the mail database before it replaces the damaged one, and this device has no room for it. Free up space on this device, then repair again.")
+                        : root.startup_repair == "failed" ? @tr("Something stopped the repair. Flectar Mail left the mail database as it is. Copy the diagnostics for support.")
+                        : root.startup_error;
                     color: root.body-text;
                     font-size: TypeScale.body;
                     wrap: word-wrap;
                 }
-                Text {
+                if !startup-card.repairing : Text {
                     text: @tr("Diagnostic ID: {}", root.startup_diagnostic_id);
                     color: root.muted-text;
                     font-size: TypeScale.secondary;
                     accessible-label: @tr("Diagnostic ID {}", root.startup_diagnostic_id);
                 }
                 Rectangle { vertical-stretch: 1; }
-                Button {
+                // Where the buttons are when it does not run.
+                if startup-card.repairing : Rectangle {
+                    height: 6px;
+                    border-radius: self.height / 2;
+                    background: AppTheme.border-subtle;
+                    accessible-role: progress-indicator;
+                    accessible-label: @tr("Repairing the mail database");
+                    accessible-value: Math.round(root.startup_repair_progress * 100) + "%";
+                    accessible-value-minimum: 0;
+                    accessible-value-maximum: 100;
+                    Rectangle {
+                        x: 0;
+                        width: parent.width * clamp(root.startup_repair_progress, 0, 1);
+                        border-radius: parent.border-radius;
+                        background: AppTheme.accent;
+                    }
+                }
+                if startup-card.offers-repair : Button {
                     height: root.compact-layout ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
-                    text: @tr("Retry");
+                    text: @tr("Repair");
                     primary: true;
                     clicked => {
+                        startup-card.copied = false;
+                        root.repair-startup();
+                    }
+                }
+                if !startup-card.offers-repair && !startup-card.repairing : Button {
+                    height: root.compact-layout ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+                    text: @tr("Retry");
+                    primary: !root.startup_damaged;
+                    clicked => {
+                        // A launch that fails again has diagnostics of its
+                        // own, and they are not copied yet.
+                        startup-card.copied = false;
                         root.retry-startup();
                     }
                 }
-                Button {
+                if !startup-card.repairing : Button {
                     height: root.compact-layout ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
-                    text: @tr("Copy diagnostics");
+                    text: startup-card.copied ? @tr("Copied") : @tr("Copy diagnostics");
+                    primary: root.startup_damaged && !startup-card.offers-repair;
                     clicked => {
                         diagnostic-copy.text = root.diagnostics_text;
                         diagnostic-copy.select-all();
                         diagnostic-copy.copy();
+                        startup-card.copied = true;
                     }
                 }
             }
 
             // Slint's native text input is the cross-platform clipboard bridge.
             diagnostic-copy := TextInput {
-                width: 1px;
-                height: 1px;
-                opacity: 0;
+                x: -10000px; y: -10000px; width: 1px; height: 1px;
+                visible: false; enabled: false; read-only: true;
+                accessible-role: none;
             }
         }
     }
@@ -3746,8 +3902,9 @@ export component AppWindow inherits Window {
         background-color: root.tab-strip-bg;
         // The active tab opens into what lies under the strip: the raised
         // surface across Settings, the plain one across every workspace.
-        active-tab-background: root.settings-open ? root.surface-raised : root.surface;
-        hover-background: AppTheme.sidebar-tint.mix(AppTheme.title, 0.90);
+        active-tab-background: root.settings-open
+            ? (SettingsMetrics.boxed-cards ? root.surface : root.surface-raised) : root.surface;
+        hover-background: TabStripMetrics.on-page ? AppTheme.fill-hover : AppTheme.sidebar-tint.mix(AppTheme.title, 0.90);
         divider-color: root.border;
         title-color: root.title-color;
         text-color: root.secondary-text;

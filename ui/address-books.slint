@@ -6,6 +6,7 @@ import { Badge } from "components/badge.slint";
 import { Button } from "components/button.slint";
 import { IconButton, Switch } from "components/controls.slint";
 import { PopupMenu } from "components/popup-menu.slint";
+import { Icons } from "look.slint";
 
 // One address book of a JMAP account's contacts (#909).
 export struct AddressBookRow {
@@ -147,7 +148,7 @@ export component AddressBooksDialog inherits Rectangle {
                     IconButton {
                         width: LayoutMetrics.desktop-icon-button-size;
                         height: LayoutMetrics.desktop-icon-button-size;
-                        icon: @image-url("icons/lucide/outline/x.svg");
+                        icon: Icons.x;
                         icon-color: AppTheme.secondary;
                         ghost: true;
                         hover-background: AppTheme.accent-soft;
@@ -253,7 +254,7 @@ export component AddressBooksDialog inherits Rectangle {
                                     y: (parent.height - self.height) / 2;
                                     width: root.menu-size;
                                     height: root.menu-size;
-                                    icon: @image-url("icons/lucide/outline/kebab-horizontal.svg");
+                                    icon: Icons.kebab-horizontal;
                                     icon-color: AppTheme.secondary;
                                     ghost: true;
                                     hover-background: AppTheme.muted-control-bg;
@@ -297,7 +298,7 @@ export component AddressBooksDialog inherits Rectangle {
                         height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                         text: @tr("New address book");
                         has-icon: true;
-                        icon: @image-url("icons/lucide/outline/plus.svg");
+                        icon: Icons.plus;
                         enabled: !AddressBooksUi.busy;
                         clicked => {
                             AddressBooksUi.step-id = "";

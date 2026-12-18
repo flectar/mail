@@ -431,7 +431,7 @@ fn credentials(password: &str) -> Credentials {
 #[tokio::test]
 async fn posts_sign_in_with_ntlm_and_carry_the_request() {
     let mut setup = Setup::ntlm();
-    setup.answer = |_| Sent::new(200, SETTINGS);
+    setup.answer = Arc::new(|_| Sent::new(200, SETTINGS));
     let server = FakeExchange::start(setup).await;
     let credentials = credentials("s3cret");
     let wire = Wire::new(&credentials, CERT).unwrap();
@@ -462,7 +462,7 @@ async fn posts_sign_in_with_ntlm_and_carry_the_request() {
 #[tokio::test]
 async fn a_probe_leaves_its_connection_and_way_of_signing_in_to_the_post() {
     let mut setup = Setup::ntlm();
-    setup.answer = |_| Sent::new(200, SETTINGS);
+    setup.answer = Arc::new(|_| Sent::new(200, SETTINGS));
     let server = FakeExchange::start(setup).await;
     let credentials = credentials("s3cret");
     let wire = Wire::new(&credentials, CERT).unwrap();
@@ -489,12 +489,12 @@ async fn redirects_and_refusals_come_back_as_they_are() {
     // A server that sends requests on, without asking to sign in.
     let mut setup = Setup::ntlm();
     setup.offers = Vec::new();
-    setup.answer = |_| {
+    setup.answer = Arc::new(|_| {
         Sent::new(302, "").header(
             "Location",
             "https://mail.example.com/autodiscover/autodiscover.xml",
         )
-    };
+    });
     let server = FakeExchange::start(setup).await;
     let right = credentials("s3cret");
     let wire = Wire::new(&right, CERT).unwrap();

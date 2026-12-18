@@ -8,6 +8,7 @@ use std::{cell::Cell, rc::Rc};
 
 slint::slint! {
     #[edition = "1.19"]
+    #[library_path(look) = "ui/looks/flectar"]
     import { Palette } from "std-widgets.slint";
     import { CalendarEventRow } from "../ui/models.slint";
     import { FunctionalCalendarView } from "../ui/components/calendar.slint";

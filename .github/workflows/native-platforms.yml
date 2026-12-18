@@ -304,6 +304,10 @@ jobs:
       # host's cgroups let scripts/ci-protect-runner.sh keep memory for the
       # agent itself.
       options: --privileged --cgroupns=host --memory=14g --memory-swap=-1
+      # scripts/ci-swap.sh loads zram from the host's modules. Without it the
+      # build swaps to disk, and x64 runners then often lose contact.
+      volumes:
+        - /lib/modules:/lib/modules:ro
     env:
       SOURCE_DATE_EPOCH: ${{ needs.metadata.outputs.source_date_epoch }}
     steps:
@@ -319,6 +323,7 @@ jobs:
             gcc \
             gcc-c++ \
             git \
+            kmod \
             libX11-devel \
             libXcursor-devel \
             libxcb-devel \

@@ -3,7 +3,8 @@ import { Button } from "components/button.slint";
 import { LineEdit } from "components/controls.slint";
 import { SettingsSelectRow, SettingsSwitchRow } from "components/settings-components.slint";
 import { TypeScale } from "typography.slint";
-import { LayoutMetrics } from "design-system.slint";
+import { LayoutMetrics, SettingsMetrics } from "design-system.slint";
+import { CardSurface } from "look.slint";
 
 // An account on the Network page, with its proxy choice.
 export struct AccountProxyRow {
@@ -259,12 +260,10 @@ export component NetworkPage inherits VerticalLayout {
         wrap: word-wrap;
     }
 
-    Rectangle {
+    CardSurface {
         height: max(120px, proxy-box.preferred-height);
-        background: root.surface;
-        border-radius: LayoutMetrics.corner-radius;
-        border-width: 1px;
-        border-color: root.border-subtle;
+        fill: root.surface;
+        edge: root.border-subtle;
         proxy-box := VerticalBox {
             padding-top: 15px;
             padding-right: 20px;
@@ -349,12 +348,10 @@ export component NetworkPage inherits VerticalLayout {
         }
     }
 
-    if Network.accounts.length > 0 : Rectangle {
+    if Network.accounts.length > 0 : CardSurface {
         height: max(120px, accounts-box.preferred-height);
-        background: root.surface;
-        border-radius: LayoutMetrics.corner-radius;
-        border-width: 1px;
-        border-color: root.border-subtle;
+        fill: root.surface;
+        edge: root.border-subtle;
         accounts-box := VerticalBox {
             padding-top: 15px;
             padding-right: 20px;
@@ -371,7 +368,7 @@ export component NetworkPage inherits VerticalLayout {
             }
             for account[index] in Network.accounts : VerticalLayout {
                 spacing: 8px;
-                if index > 0 : Rectangle { height: 1px; background: root.border-subtle; }
+                if index > 0 : Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
                 SettingsSelectRow {
                     compact: root.compact;
                     title: account.email;
@@ -457,12 +454,10 @@ export component NetworkPage inherits VerticalLayout {
     }
 
     // What a metered connection holds back (#253), where the system tells.
-    if Network.metered-known : Rectangle {
+    if Network.metered-known : CardSurface {
         height: max(80px, metered-box.preferred-height);
-        background: root.surface;
-        border-radius: LayoutMetrics.corner-radius;
-        border-width: 1px;
-        border-color: root.border-subtle;
+        fill: root.surface;
+        edge: root.border-subtle;
         metered-box := VerticalBox {
             padding-top: 15px;
             padding-right: 20px;

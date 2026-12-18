@@ -188,6 +188,7 @@ pub(super) fn register_settings_preference_callbacks(
                 )),
             }
         });
+    crate::shortcuts::install(app, state, runtime);
 
     let app_weak = app.as_weak();
     let state_for_badge = Rc::clone(state);
@@ -712,6 +713,37 @@ pub(super) fn register_settings_preference_callbacks(
                         error,
                     ));
                 }
+            }
+        });
+
+    let app_weak = app.as_weak();
+    let state_for_look = Rc::clone(state);
+    let runtime_for_look = runtime.clone();
+    app.global::<crate::LookSettings>()
+        .on_choose(move |choice| {
+            let Some(app) = app_weak.upgrade() else {
+                return;
+            };
+            let Some(look) = flectar_mail_core::models::Look::parse(&choice) else {
+                return;
+            };
+            // Leaving a look shows the saved theme, corners and sidebar icons
+            // again, so the look shows from the settings it was saved in.
+            let Some(core) = state_for_look.borrow().core.clone() else {
+                return;
+            };
+            let saved = runtime_for_look.block_on(async {
+                core.set_look(look).await?;
+                core.load_settings().await
+            });
+            match saved {
+                Ok(settings) => {
+                    crate::startup::apply_look(&app, &settings, SettingsChange::LookChanged)
+                }
+                Err(error) => crate::undo::tell(
+                    &app,
+                    UiMessage::detail("Could not save the look: {}", error),
+                ),
             }
         });
 

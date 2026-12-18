@@ -10,6 +10,7 @@ use std::rc::Rc;
 
 slint::slint! {
     #[edition = "1.19"]
+    #[library_path(look) = "ui/looks/flectar"]
     import { ConfirmationDialog } from "../ui/components/confirmation-dialog.slint";
 
     export component DialogHarness inherits Window {

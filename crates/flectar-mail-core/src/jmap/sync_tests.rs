@@ -3579,6 +3579,36 @@ async fn a_send_the_server_filed_in_sent_is_sent() {
     assert_eq!(reader.delivery_status, SenderDeliveryStatus::Confirmed);
 }
 
+/// A message carried by the mail sent shows below its text once the sent
+/// copy is next opened, read from the server (#257).
+#[tokio::test]
+async fn a_sent_message_carrying_another_is_read_again_from_the_server() {
+    let (_dir, ctx, config, mock, draft) = with_draft(MockJmap::default()).await;
+    reader_identity(&ctx, &config).await;
+    ctx.db
+        .write(move |conn| {
+            conn.execute(
+                "INSERT INTO draft_attachments (draft_id, file_path, filename, mime_type)
+                 VALUES (?1, 'staged/Lunch.eml', 'Lunch.eml', 'message/rfc822')",
+                [draft],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let send = send_of(&ctx, draft, json!({"jmapPreparedEmailId": "E1"})).await;
+    execute_actions(&ctx, &config, &mock.connected)
+        .await
+        .unwrap();
+    assert_eq!(action(&ctx, send).await.0, "done");
+    let read_again = ctx
+        .db
+        .read(move |conn| repo::messages::body_to_read_again(conn, draft))
+        .await
+        .unwrap();
+    assert!(read_again.is_some());
+}
+
 #[tokio::test]
 async fn a_read_receipt_goes_out_once_and_the_server_removes_it() {
     let (_dir, ctx, config, mock, _) = with_draft(MockJmap::default()).await;
@@ -4445,9 +4475,9 @@ async fn an_account_set_to_headers_only_downloads_no_bodies() {
 }
 
 /// A message whose text the server cut short, a small read receipt, whose
-/// report is no text, and a message carrying one its body shows (#455)
-/// download whole, as when they're opened. One carrying a message sent as an
-/// attachment keeps the text the server read out.
+/// report is no text, and a message carrying another, which its body shows
+/// sent as an attachment or not (#455, #257), download whole, as when
+/// they're opened.
 #[tokio::test]
 async fn messages_with_more_than_their_text_download_whole() {
     let (_dir, ctx, config) = fixture().await;
@@ -4485,11 +4515,16 @@ async fn messages_with_more_than_their_text_download_whole() {
     while download_once(&ctx, &config, &mock.connected).await {}
     assert_eq!(
         *mock.downloads.lock().unwrap(),
-        ["blob-email-a", "blob-email-b", "blob-email-c"]
+        [
+            "blob-email-a",
+            "blob-email-b",
+            "blob-email-c",
+            "blob-email-d"
+        ]
     );
     for (remote_id, state, _, _, raw) in stored_bodies(&ctx).await {
         assert_eq!(state, "cached", "{remote_id}");
-        assert_eq!(raw.is_some(), remote_id != "email-d", "{remote_id}");
+        assert!(raw.is_some(), "{remote_id}");
     }
     mock.task.abort();
 }

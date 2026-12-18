@@ -1,0 +1,17 @@
+import { ActiveTabShape } from "../../components/tab-shape.slint";
+import { Win } from "win.slint";
+
+// The active tab of the tab strip in the Windows look (docs/design-system.md,
+// Looks): the strip's own shape, which opens into the content below it. Its
+// outline is the card's stroke, as around TabView's selected tab
+// (TabViewSelectedItemBorderBrush) and along the line under the strip.
+export component ActiveTab {
+    in property <brush> fill;
+    // The divider's color, which the card's stroke stands in for here.
+    in property <brush> stroke;
+
+    ActiveTabShape {
+        fill: root.fill;
+        stroke: Win.card-stroke;
+    }
+}

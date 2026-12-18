@@ -1,0 +1,17 @@
+import { AppTheme, LayoutMetrics } from "../../design-system.slint";
+
+// What floats over the window looks like in the Apple-style look
+// (docs/design-system.md, Looks): a menu or a popover, the panel that a
+// select's list and the date and time pickers open in, with 10 px corners, a
+// hairline and a wide soft shadow. It is opaque, as the system draws it with
+// Reduce Transparency on. Whoever opens it puts the contents in.
+export component PopoverSurface inherits Rectangle {
+    border-radius: LayoutMetrics.container-radius;
+    border-width: 1px;
+    border-color: AppTheme.border;
+    background: AppTheme.popover-bg;
+    drop-shadow-blur: 24px;
+    drop-shadow-offset-y: 8px;
+    drop-shadow-color: AppTheme.popover-shadow;
+    @children
+}
