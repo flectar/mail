@@ -1281,7 +1281,7 @@ pub struct Core {
     /// What each account's server asked of sync, kept while the app runs
     /// and across restarts of an account's worker.
     pace: Arc<sync::pacing::Pace>,
-    cal_handles: Arc<RwLock<HashMap<i64, caldav::task::CalTaskHandle>>>,
+    cal_tasks: caldav::task::CalTasks,
     card_handles: Arc<RwLock<HashMap<i64, carddav::task::CardDavTaskHandle>>>,
     /// Per-attachment single-flight locks. Concurrent preview/open/save calls
     /// share one remote fetch and cannot race the same `.download.part` file.
@@ -1451,6 +1451,14 @@ impl Core {
         // Read before any account worker starts, as each records how far it
         // caught up.
         let missed_since = db.read(|conn| repo::accounts::caught_up(conn)).await?;
+        let tokens = TokenProvider::new(credentials.clone(), oauth_redirects.clone());
+        let cal_tasks = caldav::task::CalTasks::new(
+            calendar_db.clone(),
+            db.clone(),
+            bus.clone(),
+            tokens.clone(),
+            credentials.clone(),
+        );
         let core = Core {
             db,
             calendar_db,
@@ -1458,12 +1466,12 @@ impl Core {
             file_work_lock: Arc::new(tokio::sync::Mutex::new(())),
             bus,
             paths: Arc::new(paths),
-            tokens: TokenProvider::new(credentials.clone(), oauth_redirects.clone()),
+            tokens,
             credentials,
             oauth_redirects,
             handles: Arc::new(RwLock::new(HashMap::new())),
             pace: Arc::default(),
-            cal_handles: Arc::new(RwLock::new(HashMap::new())),
+            cal_tasks,
             card_handles: Arc::new(RwLock::new(HashMap::new())),
             attachment_locks: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             #[cfg(feature = "local-embeddings")]
@@ -1650,7 +1658,7 @@ impl Core {
             core.calendar_db.clone(),
             core.bus.clone(),
             core.handles.clone(),
-            core.cal_handles.clone(),
+            core.cal_tasks.clone(),
             scheduler_has_existing_work,
         );
 
@@ -1859,6 +1867,7 @@ impl Core {
             credentials: self.credentials.clone(),
             pace: self.pace.clone(),
             metered: self.metered.clone(),
+            calendars: self.cal_tasks.clone(),
         }
     }
 
@@ -1896,40 +1905,13 @@ impl Core {
     }
 
     async fn spawn_cal_task(&self, account_id: i64) {
-        let handle = caldav::task::spawn(
-            self.calendar_db.clone(),
-            self.db.clone(),
-            self.bus.clone(),
-            self.tokens.clone(),
-            self.credentials.clone(),
-            account_id,
-        );
-        self.cal_handles.write().await.insert(account_id, handle);
+        self.cal_tasks.start(account_id).await;
     }
 
     /// Keep the account's calendar task running exactly while one of its
-    /// connections syncs. Runs after a change was saved, so a failed read
-    /// leaves the task as it is rather than failing that change.
+    /// connections syncs.
     async fn refresh_cal_task(&self, account_id: i64) {
-        let syncing = self
-            .calendar_db
-            .read(move |conn| {
-                Ok(repo::caldav::account_connections(conn, account_id)?
-                    .iter()
-                    .any(|connection| connection.enabled))
-            })
-            .await;
-        match syncing {
-            Ok(false) => {
-                self.cal_handles.write().await.remove(&account_id);
-            }
-            Ok(true) => {
-                if !self.cal_handles.read().await.contains_key(&account_id) {
-                    self.spawn_cal_task(account_id).await;
-                }
-            }
-            Err(error) => tracing::warn!(account_id, "reading calendar connections: {error}"),
-        }
+        self.cal_tasks.refresh(account_id).await;
     }
 
     /// Move CalDAV passwords saved before an account could sync several
@@ -2043,19 +2025,7 @@ impl Core {
     }
 
     async fn nudge_cal(&self, account_id: Option<i64>) {
-        let handles = self.cal_handles.read().await;
-        match account_id {
-            Some(id) => {
-                if let Some(h) = handles.get(&id) {
-                    h.nudge();
-                }
-            }
-            None => {
-                for h in handles.values() {
-                    h.nudge();
-                }
-            }
-        }
+        self.cal_tasks.nudge(account_id).await;
     }
 
     async fn nudge(&self, account_id: Option<i64>, cmd_for: impl Fn() -> SyncCmd) {
@@ -3314,6 +3284,30 @@ impl Core {
                 }
                 return Err(error);
             }
+            // A JMAP server's calendars go with it when the account reads its
+            // mail another way. Those of a new JMAP server or account take
+            // their place once its mail finds them offered.
+            if args.mail_protocol != MailProtocol::Jmap {
+                match self
+                    .calendar_db
+                    .write(move |conn| {
+                        let tx = conn.transaction()?;
+                        let withdrawn = repo::jmap_calendars::withdraw(&tx, id)?;
+                        tx.commit()?;
+                        Ok(withdrawn)
+                    })
+                    .await
+                {
+                    Ok(true) => {
+                        self.refresh_cal_task(id).await;
+                        self.bus.emit(CoreEvent::CalendarUpdated { account_id: id });
+                    }
+                    Ok(false) => {}
+                    Err(error) => {
+                        tracing::warn!(account_id = id, %error, "JMAP calendars stayed after the account left JMAP")
+                    }
+                }
+            }
 
             id
         } else {
@@ -4187,7 +4181,7 @@ impl Core {
             h.abort();
         }
         self.pace.forget(account_id);
-        self.cal_handles.write().await.remove(&account_id);
+        self.cal_tasks.stop(account_id).await;
         if let Some(handle) = self.card_handles.write().await.remove(&account_id) {
             handle.abort();
         }
@@ -11673,6 +11667,7 @@ impl Core {
                         let tx = conn.transaction()?;
                         repo::caldav::update_connection(&tx, &connection)?;
                         store_discovered_calendars(&tx, &connection, &calendars)?;
+                        jmap::calendars::give_way(&tx, account_id, &connection.base_url)?;
                         tx.commit()?;
                         Ok(())
                     })
@@ -11682,6 +11677,7 @@ impl Core {
             None => {
                 // A new connection waits, paused, until its password is saved.
                 connection.enabled = false;
+                let caldav_url = connection.base_url.clone();
                 let connection_id = self
                     .calendar_db
                     .write(move |conn| {
@@ -11714,7 +11710,11 @@ impl Core {
                 }
                 self.calendar_db
                     .write(move |conn| {
-                        repo::caldav::set_connection_enabled(conn, connection_id, true).map(|_| ())
+                        let tx = conn.transaction()?;
+                        repo::caldav::set_connection_enabled(&tx, connection_id, true)?;
+                        jmap::calendars::give_way(&tx, account_id, &caldav_url)?;
+                        tx.commit()?;
+                        Ok(())
                     })
                     .await?;
                 connection_id
@@ -12043,6 +12043,13 @@ impl Core {
             .read(move |conn| repo::caldav::get_connection(conn, connection_id))
             .await?
             .ok_or_else(|| CoreError::NotFound("calendar connection".into()))?;
+        // A JMAP account's calendars come and go with what its server
+        // offers, and pausing them stops their sync.
+        if connection.kind == CalendarConnectionKind::Jmap {
+            return Err(CoreError::Other(
+                "the calendars of a JMAP account can be paused, not removed".into(),
+            ));
+        }
         let account_id = connection.account_id;
         self.delete_connection_password(&connection).await?;
         self.calendar_db
@@ -12056,6 +12063,16 @@ impl Core {
             .await?;
         self.refresh_cal_task(account_id).await;
         self.bus.emit(CoreEvent::CalendarUpdated { account_id });
+        // A JMAP account's server syncs its calendars again once no CalDAV
+        // server on its site does, which its mail finds out in a pass.
+        let jmap = self
+            .db
+            .read(move |conn| repo::accounts::get_config(conn, account_id))
+            .await?
+            .is_some_and(|config| config.mail_protocol == MailProtocol::Jmap);
+        if connection.kind == CalendarConnectionKind::Generic && jmap {
+            self.nudge(Some(account_id), || SyncCmd::RunActions).await;
+        }
         Ok(())
     }
 
@@ -12097,7 +12114,15 @@ impl Core {
 
     pub async fn set_calendar_enabled(&self, calendar_id: i64, enabled: bool) -> Result<()> {
         self.calendar_db
-            .write(move |conn| repo::caldav::set_calendar_enabled(conn, calendar_id, enabled))
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                repo::caldav::set_calendar_enabled(&tx, calendar_id, enabled)?;
+                // An event in several calendars of a JMAP account shows in
+                // one of them that shows.
+                repo::jmap_calendars::rehome(&tx, calendar_id)?;
+                tx.commit()?;
+                Ok(())
+            })
             .await?;
         let cal = self
             .calendar_db
@@ -12168,8 +12193,7 @@ impl Core {
     /// where the store closes soon after. Call [`Self::start_accounts_now`]
     /// first.
     pub async fn sync_calendars_now(&self) {
-        let handles: Vec<caldav::task::CalTaskHandle> =
-            self.cal_handles.read().await.values().cloned().collect();
+        let handles = self.cal_tasks.handles().await;
         futures::future::join_all(handles.iter().map(caldav::task::CalTaskHandle::sync_now)).await;
     }
 
@@ -14555,9 +14579,7 @@ impl Core {
         for handle in self.handles.read().await.values() {
             handle.send(SyncCmd::SyncNow { complete: None });
         }
-        for handle in self.cal_handles.read().await.values() {
-            handle.nudge();
-        }
+        self.cal_tasks.nudge(None).await;
         for handle in self.card_handles.read().await.values() {
             handle.nudge();
         }
@@ -16250,6 +16272,9 @@ impl AnswerRoute {
             Some(CalendarConnectionKind::Microsoft | CalendarConnectionKind::Google) => {
                 Self::Server
             }
+            // JMAP calendars are only read here: the answer goes by mail,
+            // and the server's copy stays as it was.
+            Some(CalendarConnectionKind::Jmap) => Self::Mail { store: false },
             Some(CalendarConnectionKind::Generic) => {
                 if !client_schedules
                     && scheduling.is_some_and(|scheduling| scheduling.answers_for(attendee))
@@ -21144,7 +21169,7 @@ mod calendar_connection_tests {
         );
         assert_eq!(shared.username, "me");
         assert!(own.enabled && shared.enabled);
-        assert!(core.cal_handles.read().await.contains_key(&1));
+        assert!(core.cal_tasks.is_running(1).await);
 
         // One calendar syncs through one connection per account, however
         // its address is written.
@@ -21273,11 +21298,11 @@ mod calendar_connection_tests {
         core.set_calendar_connection_enabled(shared.id, false)
             .await
             .unwrap();
-        assert!(!core.cal_handles.read().await.contains_key(&1));
+        assert!(!core.cal_tasks.is_running(1).await);
         core.set_calendar_connection_enabled(shared.id, true)
             .await
             .unwrap();
-        assert!(core.cal_handles.read().await.contains_key(&1));
+        assert!(core.cal_tasks.is_running(1).await);
 
         // Removing the account takes the connection passwords along, which
         // the system keyring could not list by itself.
@@ -23479,6 +23504,11 @@ mod answer_route_tests {
             route(Some(calendar(Google)), None, false),
             AnswerRoute::Server
         );
+        // A JMAP calendar is read here, so mail answers for it.
+        assert_eq!(
+            route(Some(calendar(Jmap)), None, false),
+            AnswerRoute::Mail { store: false }
+        );
         let scheduled = || Some(scheduling(&["me@example.com"]));
         assert_eq!(
             route(Some(calendar(Generic)), scheduled(), false),
@@ -23524,7 +23554,7 @@ mod answer_route_tests {
             AnswerRoute::Mail { store: false },
             "nothing to keep"
         );
-        for provider in [Google, Microsoft] {
+        for provider in [Google, Microsoft, Jmap] {
             assert_eq!(
                 route(Some(calendar(provider)), "ACCEPTED"),
                 AnswerRoute::Mail { store: false }

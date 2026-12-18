@@ -4808,9 +4808,9 @@ pub struct CalendarEvent {
 }
 
 /// How a calendar connection reaches its server. An account holds at most
-/// one Google or Microsoft connection, which signs in with the account's own
-/// OAuth tokens, and any number of CalDAV connections with their own
-/// username and app password (for example a shared mailbox's calendar).
+/// one Google, Microsoft or JMAP connection, which signs in as the account
+/// does, and any number of CalDAV connections with their own username and
+/// app password (for example a shared mailbox's calendar).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CalendarConnectionKind {
@@ -4820,6 +4820,9 @@ pub enum CalendarConnectionKind {
     Generic,
     /// Outlook and Microsoft 365 over Microsoft Graph.
     Microsoft,
+    /// A JMAP account's server, which offers its calendars
+    /// (draft-ietf-jmap-calendars). It comes and goes with that offer.
+    Jmap,
 }
 
 impl CalendarConnectionKind {
@@ -4828,6 +4831,7 @@ impl CalendarConnectionKind {
             Self::Google => "google",
             Self::Generic => "generic",
             Self::Microsoft => "microsoft",
+            Self::Jmap => "jmap",
         }
     }
 
@@ -4836,6 +4840,7 @@ impl CalendarConnectionKind {
             "google" => Some(Self::Google),
             "generic" => Some(Self::Generic),
             "microsoft" => Some(Self::Microsoft),
+            "jmap" => Some(Self::Jmap),
             _ => None,
         }
     }

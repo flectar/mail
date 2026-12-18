@@ -6403,19 +6403,12 @@ mod tests {
                 dir.path().join("credentials.json"),
             ),
         );
-        let ctx = SyncCtx {
-            db: crate::db::Db::open(&dir.path().join("mail.db")).unwrap(),
-            calendar_db: crate::db::Db::deferred_calendar(dir.path().join("calendar.db")),
-            bus: crate::events::EventBus::new(),
-            paths: std::sync::Arc::new(crate::config::Paths::for_tests(dir.path())),
-            tokens: crate::oauth::tokens::TokenProvider::new(
-                credentials.clone(),
-                std::sync::Arc::new(crate::oauth::redirect::LoopbackRedirectBroker::default()),
-            ),
+        let ctx = SyncCtx::for_tests(
+            crate::db::Db::open(&dir.path().join("mail.db")).unwrap(),
+            crate::db::Db::deferred_calendar(dir.path().join("calendar.db")),
+            std::sync::Arc::new(crate::config::Paths::for_tests(dir.path())),
             credentials,
-            pace: Default::default(),
-            metered: Default::default(),
-        };
+        );
         let config = ctx
             .db
             .write(|conn| {

@@ -291,7 +291,7 @@ fn known_site(url: &Url) -> bool {
 /// registrable domain, such as www.example.com and mail.example.com, as
 /// Thunderbird compares them. A host without one, such as localhost or a
 /// numeric address, matches only itself.
-fn same_site(a: &Host<&str>, b: &Host<&str>) -> bool {
+pub(crate) fn same_site(a: &Host<&str>, b: &Host<&str>) -> bool {
     match (a, b) {
         (Host::Domain(a), Host::Domain(b)) => {
             let (a, b) = (a.trim_end_matches('.'), b.trim_end_matches('.'));
