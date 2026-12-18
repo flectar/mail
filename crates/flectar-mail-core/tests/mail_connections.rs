@@ -1786,7 +1786,13 @@ async fn imported_certificate_still_checks_hostname() {
         .await
         .err()
         .unwrap();
-    assert!(error.to_string().contains("not valid for name"), "{error}");
+    // The name is checked even for an imported certificate: the error offers
+    // to trust it for this server instead.
+    let flectar_mail_core::error::CoreError::CertificateNameMismatch(mismatch) = &error else {
+        panic!("{error}");
+    };
+    assert_eq!(mismatch.certificate.names, ["wrong.example"]);
+    assert!(!mismatch.changed);
     task.await.unwrap();
 }
 
