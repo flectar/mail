@@ -29,6 +29,7 @@ mod documents;
 mod metered;
 mod oauth;
 mod proxy;
+mod qr;
 mod trust;
 
 /// NAPI module name; must match the XComponent `libraryname` in the ArkTS page
@@ -381,6 +382,10 @@ unsafe fn register_module_functions(env: napi_env, exports: napi_value) {
                 &b"dropFailed\0"[..],
                 bridge::drop_failed_napi as ffi::napi_callback,
             ),
+            (
+                &b"decodeQrImage\0"[..],
+                bridge::decode_qr_image as ffi::napi_callback,
+            ),
         ] {
             let mut function: napi_value = core::ptr::null_mut();
             let rc = ffi::napi_create_function(
@@ -464,16 +469,21 @@ fn configure_native_libraries() -> std::result::Result<(), String> {
     flectar_mail::platform::configure_pdfium(directory.to_path_buf())
 }
 
-/// Scans with Scan Kit's scanner through the page (`bridge::scan_qr`), which
-/// needs no camera permission.
+/// Scans through the page (`bridge::scan_qr`): Scan Kit on HarmonyOS, or
+/// Camera Kit's system camera picker plus local decoding on OpenHarmony.
 struct PageQrScanner;
 
 impl flectar_mail::QrScannerHost for PageQrScanner {
     fn available(&self) -> bool {
-        cfg!(feature = "scan-kit") && device::scans_qr()
+        if cfg!(feature = "scan-kit") {
+            device::scans_qr()
+        } else {
+            device::scans_qr_with_camera_picker()
+        }
     }
 
-    /// Scan Kit's scanner has words of its own.
+    /// Scan Kit's scanner has words of its own; OpenHarmony's menu also draws
+    /// its own labels.
     fn scan(&self, _texts: flectar_mail::ScanTexts) -> flectar_mail::ScanFuture {
         Box::pin(async {
             bridge::scan_qr()

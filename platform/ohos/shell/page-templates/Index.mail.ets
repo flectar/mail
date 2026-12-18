@@ -130,6 +130,7 @@ interface FlectarNativeModule {
   dragHover?: (hovering: boolean) => void;
   filesDropped?: (filesJson: string) => void;
   dropFailed?: (message: string) => void;
+  decodeQrImage?: (path: string) => string;
 }
 
 @Entry
@@ -1464,11 +1465,16 @@ struct Index {
   }
 
   // Scan a QR code to pair devices in Flectar Mail Sync. ScanQr uses Scan
-  // Kit on HarmonyOS and reports the scanner unavailable on OpenHarmony.
+  // Kit on HarmonyOS, or Camera Kit's camera picker and local decoding on
+  // OpenHarmony.
   private async scanQr(requestId: number): Promise<void> {
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      const outcome = await scanWithKit(context);
+      const outcome = await scanWithKit(
+        context,
+        this.getUIContext(),
+        (path: string): string => this.nativeModule?.decodeQrImage?.(path) ?? '',
+      );
       this.nativeModule?.pickerClosed?.(requestId);
       this.reportBridgeResult(requestId, outcome.code, '', outcome.error);
     } catch (error) {

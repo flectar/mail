@@ -53,6 +53,16 @@ fn kind() -> Option<String> {
     unsafe { text(OH_GetDeviceType()) }
 }
 
+/// Whether the OpenHarmony flavour can scan with Camera Kit's system camera
+/// picker and local decoding. Its hap installs on phones, tablets and 2in1
+/// devices, all of which may have a camera.
+pub(super) fn scans_qr_with_camera_picker() -> bool {
+    // SAFETY: the call takes nothing and returns null or a NUL-terminated
+    // string that the system keeps.
+    let kind = unsafe { text(OH_GetDeviceType()) };
+    matches!(kind.as_deref(), Some("phone" | "tablet" | "2in1"))
+}
+
 /// Whether this device lists its installed system fonts in Settings and the
 /// composer by family name: the 2in1 desktop form factor reads them from
 /// `/system/fonts` like a desktop.
