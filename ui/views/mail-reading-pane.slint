@@ -172,7 +172,7 @@ component MessageLoadingSkeleton inherits Rectangle {
     in property <color> highlight-color;
     in property <color> text-color;
     private property <float> fade: root.active ? 1 : 0;
-    animate fade { duration: 180ms; easing: ease-out; }
+    animate fade { duration: 180ms; easing: ease-out; enabled: MotionSettings.enabled; }
     visible: root.active || root.fade > 0;
     clip: true;
 
@@ -502,7 +502,7 @@ component ThreadMessageHeader inherits Rectangle {
     background: root.thread-interactive && header-hit.has-hover
         ? root.control-bg
         : root.shown-open ? transparent : root.control-bg.transparentize(0.35);
-    animate background { duration: 140ms; }
+    animate background { duration: 140ms; enabled: MotionSettings.enabled; }
     accessible-role: button;
     accessible-enabled: root.thread-interactive || root.selected;
     accessible-label: @tr("Message from {}", root.outgoing ? @tr("You") : root.sender)

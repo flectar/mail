@@ -3408,7 +3408,8 @@ impl MessageAppearance {
 }
 
 /// Whether the interface reduces motion (#231): as the operating system asks,
-/// or always, or never.
+/// or always, or never. `NoAnimations` goes further than reducing motion: fades
+/// and color changes happen at once too, and a wheel step lands at once.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ReduceMotion {
@@ -3416,6 +3417,8 @@ pub enum ReduceMotion {
     System,
     On,
     Off,
+    #[serde(rename = "none")]
+    NoAnimations,
 }
 
 impl ReduceMotion {
@@ -3424,6 +3427,7 @@ impl ReduceMotion {
             Self::System => "system",
             Self::On => "on",
             Self::Off => "off",
+            Self::NoAnimations => "none",
         }
     }
 
@@ -3432,6 +3436,7 @@ impl ReduceMotion {
             "system" => Some(Self::System),
             "on" => Some(Self::On),
             "off" => Some(Self::Off),
+            "none" => Some(Self::NoAnimations),
             _ => None,
         }
     }
@@ -5245,7 +5250,12 @@ mod tests {
         assert!(s.show_avatars);
         assert_eq!(s.message_appearance, MessageAppearance::System);
         assert_eq!(s.reduce_motion, ReduceMotion::System);
-        for motion in [ReduceMotion::System, ReduceMotion::On, ReduceMotion::Off] {
+        for motion in [
+            ReduceMotion::System,
+            ReduceMotion::On,
+            ReduceMotion::Off,
+            ReduceMotion::NoAnimations,
+        ] {
             assert_eq!(ReduceMotion::parse(motion.as_str()), Some(motion));
         }
         assert_eq!(s.interface_text_size, InterfaceTextSize::Default);

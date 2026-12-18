@@ -1,4 +1,4 @@
-import { AppTheme, LayoutMetrics } from "../../design-system.slint";
+import { AppTheme, LayoutMetrics, MotionSettings } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
 
 // What one tab of a Tabs looks like in the default look
@@ -29,7 +29,7 @@ export component TabFace inherits Rectangle {
     drop-shadow-blur: 3px;
     drop-shadow-offset-y: 1px;
     drop-shadow-color: root.current ? AppTheme.raised-shadow : transparent;
-    animate background, border-color, drop-shadow-color { duration: 150ms; easing: ease-out; }
+    animate background, border-color, drop-shadow-color { duration: 150ms; easing: ease-out; enabled: MotionSettings.enabled; }
 
     label := Text {
         x: root.padding-x;
@@ -42,7 +42,7 @@ export component TabFace inherits Rectangle {
         vertical-alignment: center;
         wrap: root.stacked ? word-wrap : no-wrap;
         accessible-role: none;
-        animate color { duration: 150ms; easing: ease-out; }
+        animate color { duration: 150ms; easing: ease-out; enabled: MotionSettings.enabled; }
     }
 }
 

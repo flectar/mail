@@ -42,7 +42,7 @@ export component IconButtonFace inherits Rectangle {
     drop-shadow-offset-y: root.shadow-offset-y;
     drop-shadow-color: root.shadow-color;
     opacity: root.enabled ? 1 : 0.42;
-    animate background { duration: 120ms; easing: ease-out; }
+    animate background { duration: 120ms; easing: ease-out; enabled: MotionSettings.enabled; }
 
     Image {
         x: (parent.width - root.icon-size) / 2;

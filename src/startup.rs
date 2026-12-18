@@ -1952,6 +1952,18 @@ mod warm_start_tests {
         harness.apply(&settings, SettingsChange::Startup);
 
         assert_eq!(app.global::<crate::MotionSettings>().get_preference(), "on");
+        assert!(app.global::<crate::MotionSettings>().get_enabled());
+
+        let settings = Settings {
+            reduce_motion: flectar_mail_core::models::ReduceMotion::NoAnimations,
+            ..Settings::default()
+        };
+        harness.apply(&settings, SettingsChange::Startup);
+
+        let motion = app.global::<crate::MotionSettings>();
+        assert_eq!(motion.get_preference(), "none");
+        assert!(!motion.get_enabled());
+        assert!(motion.get_reduced());
     }
 
     #[test]

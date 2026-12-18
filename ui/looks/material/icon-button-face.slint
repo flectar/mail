@@ -1,3 +1,4 @@
+import { MotionSettings } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
 import { FocusRing } from "focus-ring.slint";
 import { M3 } from "m3.slint";
@@ -84,7 +85,7 @@ export component IconButtonFace inherits Rectangle {
         drop-shadow-blur: root.shadow-blur;
         drop-shadow-offset-y: root.shadow-offset-y;
         drop-shadow-color: root.shadow-color;
-        animate background { duration: 100ms; }
+        animate background { duration: 100ms; enabled: MotionSettings.enabled; }
 
         // The focus indicator follows the shape: the circle, a floating
         // button's corners or a destination's pill.
