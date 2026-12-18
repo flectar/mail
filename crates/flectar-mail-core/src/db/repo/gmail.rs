@@ -88,6 +88,74 @@ pub fn checkpoint_history_page(
     Ok(())
 }
 
+/// Lists the conversations a page of the history names, with the messages it
+/// added to each, and moves the history's cursor past the page: the
+/// conversations are read from here on, and a sync that stops partway goes
+/// on with those still listed (#897).
+pub fn queue_history_page<'a>(
+    conn: &mut Connection,
+    account_id: i64,
+    threads: impl IntoIterator<Item = (&'a String, &'a Vec<String>)>,
+    next_page_token: Option<&str>,
+    completed_history_id: Option<&str>,
+) -> Result<()> {
+    let tx = conn.transaction()?;
+    {
+        // A conversation still listed keeps the messages added before.
+        let mut insert = tx.prepare(
+            "INSERT INTO gmail_history_threads (account_id, thread_id, added)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(account_id, thread_id) DO UPDATE SET added = (
+                 SELECT json_group_array(value) FROM (
+                     SELECT value FROM json_each(gmail_history_threads.added)
+                     UNION SELECT value FROM json_each(excluded.added)
+                     ORDER BY 1))",
+        )?;
+        for (thread_id, added) in threads {
+            insert.execute(params![
+                account_id,
+                thread_id,
+                serde_json::to_string(added)?
+            ])?;
+        }
+    }
+    checkpoint_history_page(&tx, account_id, next_page_token, completed_history_id)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// The conversations still to read of the history's pages, in order, and
+/// the messages the history added to them.
+pub fn history_threads(conn: &Connection, account_id: i64) -> Result<Vec<(String, Vec<String>)>> {
+    let mut stmt = conn.prepare(
+        "SELECT thread_id, added FROM gmail_history_threads
+         WHERE account_id = ?1 ORDER BY thread_id",
+    )?;
+    let rows = stmt.query_map(params![account_id], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let mut threads = Vec::new();
+    for row in rows {
+        let (thread_id, added) = row?;
+        threads.push((thread_id, serde_json::from_str(&added)?));
+    }
+    Ok(threads)
+}
+
+/// The conversations are read and stored.
+pub fn history_threads_read(
+    conn: &Connection,
+    account_id: i64,
+    thread_ids: &[String],
+) -> Result<()> {
+    conn.execute(
+        "DELETE FROM gmail_history_threads
+         WHERE account_id = ?1 AND thread_id IN (SELECT value FROM json_each(?2))",
+        params![account_id, serde_json::to_string(thread_ids)?],
+    )?;
+    Ok(())
+}
+
 /// The History API returns 404 when its start id has aged out. Keep local data
 /// available, but restart an authoritative generation so stale rows can be
 /// removed only after every replacement page has committed.
@@ -100,6 +168,11 @@ pub fn expire_history(conn: &Connection, account_id: i64) -> Result<()> {
              generation = 0, backfill_done = 0, full_started_at = NULL,
              count_history_id = NULL, updated_at = excluded.updated_at",
         params![account_id, now_ms()],
+    )?;
+    // The rescan reads every conversation anyway.
+    conn.execute(
+        "DELETE FROM gmail_history_threads WHERE account_id = ?1",
+        params![account_id],
     )?;
     Ok(())
 }
@@ -283,6 +356,41 @@ mod tests {
         let expired = state(&conn, 1).unwrap();
         assert_eq!(expired.generation, 0);
         assert!(!expired.backfill_done);
+    }
+
+    /// A page's conversations are listed as the cursor moves past the page,
+    /// leave as they are read, and a rescan drops them (#897).
+    #[test]
+    fn the_historys_conversations_stay_listed_until_read() {
+        let mut conn = testutil::conn();
+        testutil::seed_account(&conn);
+        begin_full_sync(&conn, 1, "100").unwrap();
+        checkpoint_full_page(&conn, 1, None).unwrap();
+        let (a, b, c) = ("a".to_owned(), "b".to_owned(), "c".to_owned());
+        let page = [(&b, vec!["m2".to_owned()]), (&a, vec![]), (&c, vec![])];
+        queue_history_page(
+            &mut conn,
+            1,
+            page.iter().map(|(thread, added)| (*thread, added)),
+            None,
+            Some("200"),
+        )
+        .unwrap();
+        assert_eq!(state(&conn, 1).unwrap().history_id.as_deref(), Some("200"));
+        history_threads_read(&conn, 1, std::slice::from_ref(&a)).unwrap();
+        // Listed again, a conversation keeps what the history added before.
+        let again = vec!["m3".to_owned()];
+        queue_history_page(&mut conn, 1, [(&b, &again)], Some("next"), None).unwrap();
+        assert_eq!(
+            history_threads(&conn, 1).unwrap(),
+            vec![
+                (b.clone(), vec!["m2".to_owned(), "m3".to_owned()]),
+                (c.clone(), vec![])
+            ]
+        );
+
+        expire_history(&conn, 1).unwrap();
+        assert!(history_threads(&conn, 1).unwrap().is_empty());
     }
 
     #[test]

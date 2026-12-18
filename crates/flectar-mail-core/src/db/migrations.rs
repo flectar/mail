@@ -127,6 +127,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!("migrations/102_attached_messages_shown.sql")),
     Migration::Plain(include_str!("migrations/103_ledger_new_mail.sql")),
     Migration::Plain(include_str!("migrations/104_files_of_drafts.sql")),
+    Migration::Plain(include_str!("migrations/105_gmail_history_threads.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -679,6 +680,7 @@ mod tests {
             "ews_folders",
             "ews_sync_state",
             "folders",
+            "gmail_history_threads",
             "gmail_labels",
             "gmail_sync_state",
             "html_bodies_to_read_again",
