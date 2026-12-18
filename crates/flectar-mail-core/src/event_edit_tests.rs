@@ -2566,6 +2566,7 @@ async fn existing_own_caldav_event_edits_and_puts_the_same_resource() {
         )
         .await
         .unwrap()
+        .changed
     );
     core.calendar_db
         .read(move |conn| {
@@ -3199,6 +3200,7 @@ async fn chosen_calendar_on_another_account_receives_creation_and_edits_but_not_
             )
             .await
             .unwrap()
+            .changed
         );
     }
     assert_eq!(server.0.lock().unwrap().len(), 2);

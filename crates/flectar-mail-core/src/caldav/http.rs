@@ -167,7 +167,7 @@ impl Transport for HttpTransport {
             if e.is_connect() || e.is_timeout() {
                 CoreError::Offline
             } else {
-                CoreError::CalDav(format!("request: {e}"))
+                CoreError::CalDav(format!("request: {}", e.without_url()))
             }
         })?;
         let status = resp.status().as_u16();
