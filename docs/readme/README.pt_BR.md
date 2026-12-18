@@ -39,6 +39,99 @@
 
 O Flectar Mail é um aplicativo nativo e leve para seus e-mails, calendários e contatos. Foi projetado para abrir instantaneamente, responder com agilidade e usar uma fração da memória de um cliente de e-mail típico baseado em tecnologias web.
 
+## 🎨 Estilos
+
+O Flectar Mail tem um estilo próprio, o da imagem acima e das outras imagens desta página. No Omarchy, ele pode seguir o tema do sistema, em **Estilo** nas [configurações de aparência](../features.md#appearance). Ele também pode ser compilado com o design do Windows 11, do Android ou dos sistemas da Apple, cada um com a fonte, os ícones e a janela desse sistema. Por enquanto, esses três são [opções de compilação](../design-system.md#looks) e ainda não estão nos downloads.
+
+<table>
+  <thead>
+    <tr>
+      <th width="50%">Estilo Windows</th>
+      <th width="50%">Estilo Material</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td width="50%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/windows-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/windows-light.png">
+          <img src="../../resources/screenshots/looks/windows-light.png" alt="Flectar Mail no estilo Windows, sobre o Mica do Windows 11" width="100%">
+        </picture>
+      </td>
+      <td width="50%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/material-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/material-light.png">
+          <img src="../../resources/screenshots/looks/material-light.png" alt="Flectar Mail no estilo Material" width="100%">
+        </picture>
+      </td>
+    </tr>
+  </tbody>
+</table>
+
+<table>
+  <thead>
+    <tr>
+      <th width="50%">Estilo Apple</th>
+      <th width="50%">Omarchy</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td width="50%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/apple-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/apple-light.png">
+          <img src="../../resources/screenshots/looks/apple-light.png" alt="Flectar Mail no estilo Apple no macOS" width="100%">
+        </picture>
+      </td>
+      <td width="50%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/omarchy-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/omarchy-light.png">
+          <img src="../../resources/screenshots/looks/omarchy-light.png" alt="Flectar Mail com as cores de um tema do Omarchy" width="100%">
+        </picture>
+      </td>
+    </tr>
+  </tbody>
+</table>
+
+<table>
+  <thead>
+    <tr>
+      <th width="33.33%">O estilo próprio do Flectar Mail, no celular</th>
+      <th width="33.33%">Estilo Material, no celular</th>
+      <th width="33.33%">Estilo Apple, no celular</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td width="33.33%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/mobile-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/mobile-light.png">
+          <img src="../../resources/screenshots/mobile-light.png" alt="Flectar Mail no celular com seu estilo próprio" width="100%">
+        </picture>
+      </td>
+      <td width="33.33%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/material-mobile-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/material-mobile-light.png">
+          <img src="../../resources/screenshots/looks/material-mobile-light.png" alt="Flectar Mail no celular no estilo Material" width="100%">
+        </picture>
+      </td>
+      <td width="33.33%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/apple-mobile-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/apple-mobile-light.png">
+          <img src="../../resources/screenshots/looks/apple-mobile-light.png" alt="Flectar Mail no celular no estilo Apple" width="100%">
+        </picture>
+      </td>
+    </tr>
+  </tbody>
+</table>
+
 ## ❓ Por que usar o Flectar Mail?
 
 | Benefício | Detalhes |
@@ -91,7 +184,7 @@ Medições feitas no Linux com uma conta IMAP (860 mensagens), a caixa de entrad
 | [Calendário, contatos e arquivos](../features.md#calendar-contacts-and-files) | Sincronização CalDAV e CardDAV, arquivos JMAP e WebDAV, pesquisa de anexos, arquivos offline e pré-visualizações. |
 | [Assinaturas e OpenPGP](../features.md#signatures-and-openpgp) | Assinaturas com nome, além de assinatura e criptografia OpenPGP/MIME no desktop por meio do GnuPG. |
 | [Armazenamento e backups](../features.md#storage-and-backups) | Espaço usado por tipo, instantâneos dos bancos de dados, backups das contas e regras de remoção de e-mails POP3 do servidor. |
-| [Importação de contas e e-mails](../features.md#importing-accounts-and-mail) | Thunderbird, K-9 Mail, mbox, `.eml`, maildir, Apple Mail e arquivos ZIP. |
+| [Importação de contas e e-mails](../features.md#importing-accounts-and-mail) | Thunderbird, K-9 Mail, mbox, `.eml`, `.msg` do Outlook, maildir, Apple Mail e arquivos ZIP. |
 | [Renderização HTML](../features.md#html-rendering) | O HTML dos e-mails é renderizado em Rust com o Blitz, na CPU ou na GPU. |
 
 ### Espaços de trabalho completo e minimalista

@@ -267,6 +267,7 @@ mod tests {
             username: "me".into(),
             jmap_url: String::new(),
             jmap_account_id: None,
+            ews_url: String::new(),
             incoming_host: "mail.example.test".into(),
             incoming_port: 143,
             smtp_host: "mail.example.test".into(),

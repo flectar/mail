@@ -1,4 +1,4 @@
-import { abilityAccessCtrl, common, ConfigurationConstant, PermissionRequestResult, Permissions, Want, wantAgent } from '@kit.AbilityKit';
+import { abilityAccessCtrl, common, ConfigurationConstant, PermissionRequestResult, Permissions, Want } from '@kit.AbilityKit';
 import { accessibility } from '@kit.AccessibilityKit';
 import { BusinessError, deviceInfo, pasteboard } from '@kit.BasicServicesKit';
 import { fileIo, fileUri, picker, statfs } from '@kit.CoreFileKit';
@@ -11,6 +11,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import { util } from '@kit.ArkTS';
 import { scanQr as scanWithKit } from './ScanQr';
+import { publishNotification, setBadge, withdrawNotifications } from '../common/NotificationPublisher';
 
 const LOG_TAG = 'FlectarOhos';
 const PRIVACY_STORE = 'flectar_ohos';
@@ -55,11 +56,13 @@ interface FlectarBridge {
   pickOpenMany: (requestId: number, limit: number) => void;
   pickSave: (requestId: number, sourcePath: string, suggestedName: string) => void;
   scanQr: (requestId: number) => void;
-  showIme: (password: boolean) => void;
+  showIme: (password: boolean, reason: number) => void;
   imeUpdateCursor: (left: number, top: number, width: number, height: number) => void;
   hideIme: () => void;
   readClipboard: (requestId: number) => void;
-  notify: (sender: string, subject: string, threadId: number, messageId: number) => void;
+  notify: (request: string) => void;
+  withdrawNotifications: (ids: string) => void;
+  setBadge: (count: number) => void;
   withdrawPrivacyConsent: () => void;
   requestNotificationPermission: () => void;
   openNotificationSettings: () => void;
@@ -94,6 +97,7 @@ interface FlectarNativeModule {
   clipboardResult?: (requestId: number, status: number, text: string, html: string,
     imagePath: string) => void;
   setNotificationAvailability?: (state: number) => void;
+  notificationResponse?: (payload: string, openOnly: boolean) => void;
 }
 
 @Entry
@@ -114,6 +118,7 @@ struct Index {
   private imePasteAt: number = 0;
   private imePassword: boolean | undefined = undefined;
   private pendingImePassword: boolean | undefined = undefined;
+  private pendingImeReason: inputMethod.RequestKeyboardReason | undefined = undefined;
   private observedWindow: window.Window | undefined = undefined;
   // Moving the window moves the surface on the screen without a layout pass.
   private windowRectHandler = (_options: window.RectChangeOptions): void => {
@@ -128,6 +133,23 @@ struct Index {
   };
   private appBackgroundHandler: () => void = (): void => {
     this.nativeModule?.suspendPreview?.();
+  };
+  private notificationResponseHandler = (payload: string, openOnly?: boolean): void => {
+    // Only the ability's word lets a payload act; anything else only opens,
+    // as on the native side.
+    const only = openOnly !== false;
+    if (this.nativeModule?.notificationResponse !== undefined) {
+      // The native side owns the payload now; clear the copy that a later
+      // XComponent load would otherwise run again.
+      AppStorage.setOrCreate('flectarNotificationPayload', '');
+      AppStorage.setOrCreate('flectarNotificationOpenOnly', true);
+      this.nativeModule.notificationResponse(payload, only);
+    } else {
+      // The page is still waiting for the XComponent module; keep the click
+      // and whether it may act until it installs the bridge.
+      AppStorage.setOrCreate('flectarNotificationPayload', payload);
+      AppStorage.setOrCreate('flectarNotificationOpenOnly', only);
+    }
   };
   private memoryLevelHandler: (level: number) => void = (level: number): void => {
     this.nativeModule?.memoryLevel?.(level);
@@ -156,6 +178,7 @@ struct Index {
       AppStorage.setOrCreate('flectarColorMode', context.config.colorMode ?? -1);
       context.eventHub.on('flectarBackground', this.appBackgroundHandler);
       context.eventHub.on('flectarMemoryLevel', this.memoryLevelHandler);
+      context.eventHub.on('flectarNotificationPayload', this.notificationResponseHandler);
     } catch (error) {
       hilog.error(0x0000, LOG_TAG, 'could not read the system color mode: %{public}s',
         (error as BusinessError).message);
@@ -208,6 +231,7 @@ struct Index {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
       context.eventHub.off('flectarBackground', this.appBackgroundHandler);
       context.eventHub.off('flectarMemoryLevel', this.memoryLevelHandler);
+      context.eventHub.off('flectarNotificationPayload', this.notificationResponseHandler);
     } catch (error) {
       hilog.error(0x0000, LOG_TAG, 'background listener cleanup failed: %{public}s',
         (error as BusinessError).message);
@@ -226,6 +250,7 @@ struct Index {
     this.imeFocused = false;
     this.imePassword = undefined;
     this.pendingImePassword = undefined;
+    this.pendingImeReason = undefined;
     this.lastImeCursor = '';
   }
 
@@ -689,8 +714,8 @@ struct Index {
       scanQr: (requestId: number): void => {
         this.scanQr(requestId);
       },
-      showIme: (password: boolean): void => {
-        this.showIme(password);
+      showIme: (password: boolean, reason: number): void => {
+        this.showIme(password, reason as inputMethod.RequestKeyboardReason);
       },
       imeUpdateCursor: (left: number, top: number, width: number, height: number): void => {
         this.imeUpdateCursor(left, top, width, height);
@@ -701,8 +726,14 @@ struct Index {
       readClipboard: (requestId: number): void => {
         this.readClipboard(requestId);
       },
-      notify: (sender: string, subject: string, threadId: number, messageId: number): void => {
-        this.notify(sender, subject, threadId, messageId);
+      notify: (request: string): void => {
+        this.notify(request);
+      },
+      withdrawNotifications: (ids: string): void => {
+        this.withdrawNotifications(ids);
+      },
+      setBadge: (count: number): void => {
+        this.setBadge(count);
       },
       withdrawPrivacyConsent: (): void => {
         this.withdrawPrivacy();
@@ -721,6 +752,20 @@ struct Index {
     this.applyReduceMotion();
     this.observeWindow();
     this.refreshNotificationAvailability();
+    this.deliverPendingNotification();
+  }
+
+  // A notification that launched the app arrives before the XComponent has
+  // installed the bridge; hand it over now that the native module is ready.
+  private deliverPendingNotification(): void {
+    const pending = AppStorage.get<string>('flectarNotificationPayload');
+    if (pending === undefined || pending.length === 0) {
+      return;
+    }
+    const openOnly = AppStorage.get<boolean>('flectarNotificationOpenOnly') !== false;
+    AppStorage.setOrCreate('flectarNotificationPayload', '');
+    AppStorage.setOrCreate('flectarNotificationOpenOnly', true);
+    this.nativeModule?.notificationResponse?.(pending, openOnly);
   }
 
   private reportBridgeResult(
@@ -1104,19 +1149,23 @@ struct Index {
   // controller refuses event subscription until it is attached, so attach
   // first and register the text callbacks once it succeeds. A password field
   // changes the keyboard type, which the controller only reads at attach
-  // time, so a type change detaches and attaches again.
-  private showIme(password: boolean): void {
+  // time, so a type change detaches and attaches again. The focus event's
+  // source (touch, mouse or none) travels with the request; the input method
+  // decides whether to raise the soft keyboard, as it does for ArkUI's own
+  // text fields.
+  private showIme(password: boolean, reason: inputMethod.RequestKeyboardReason): void {
     this.imeFocused = true;
     this.imeRequestedPassword = password;
     this.imeReattachTried = false;
     try {
       if (this.imeAttachPending) {
         this.pendingImePassword = password;
+        this.pendingImeReason = reason;
         return;
       }
       const controller = inputMethod.getController();
       if (this.imeAttached && this.imePassword === password) {
-        controller.showTextInput(inputMethod.RequestKeyboardReason.TOUCH)
+        controller.showTextInput(reason)
           .then((): void => {
             // updateCursor can be rejected with 12800016 until the client is
             // editable; replay the latest caret once the keyboard is shown.
@@ -1130,7 +1179,7 @@ struct Index {
               // left the foreground. Clear the flag and attach again so the
               // keyboard can come up on the next focus.
               this.imeAttached = false;
-              this.showIme(password);
+              this.showIme(password, reason);
             }
           });
         return;
@@ -1143,23 +1192,27 @@ struct Index {
           this.imePassword = undefined;
           this.lastImeCursor = '';
           const pending = this.pendingImePassword;
+          const pendingReason = this.pendingImeReason;
           this.pendingImePassword = undefined;
+          this.pendingImeReason = undefined;
           if (this.imeFocused) {
-            this.showIme(pending ?? password);
+            this.showIme(pending ?? password, pendingReason ?? reason);
           }
         }).catch((error: BusinessError): void => {
           this.imeAttachPending = false;
           const pending = this.pendingImePassword;
+          const pendingReason = this.pendingImeReason;
           this.pendingImePassword = undefined;
+          this.pendingImeReason = undefined;
           if (pending !== undefined) {
-            this.showIme(pending);
+            this.showIme(pending, pendingReason ?? reason);
           }
           hilog.error(0x0000, LOG_TAG, 'IME detach failed: %{public}d %{public}s',
             error.code, error.message);
         });
         return;
       }
-      this.attachIme(password, true);
+      this.attachIme(password, reason, true);
     } catch (error) {
       hilog.error(0x0000, LOG_TAG, 'IME setup failed: %{public}s',
         (error as BusinessError).message);
@@ -1167,10 +1220,12 @@ struct Index {
   }
 
   // Attach the controller for a field of this type and register the text
-  // callbacks once it succeeds. With `showKeyboard`, the touch reason asks the
-  // IME service to raise the soft keyboard even when a physical keyboard is
-  // attached (a 2in1 policy would otherwise suppress it).
-  private attachIme(password: boolean, showKeyboard: boolean): void {
+  // callbacks once it succeeds. `reason` is the focus event's input source;
+  // `showKeyboard` is true for a focus request and false for a silent reattach
+  // after the window regains focus. The input method decides whether a focus
+  // request raises the soft keyboard.
+  private attachIme(
+    password: boolean, reason: inputMethod.RequestKeyboardReason, showKeyboard: boolean): void {
     try {
       const controller = inputMethod.getController();
       const config: inputMethod.TextConfig = {
@@ -1184,9 +1239,7 @@ struct Index {
         },
       };
       this.imeAttachPending = true;
-      const attached: Promise<void> = showKeyboard
-        ? controller.attach(true, config, inputMethod.RequestKeyboardReason.TOUCH)
-        : controller.attach(false, config);
+      const attached: Promise<void> = controller.attach(showKeyboard, config, reason);
       attached.then((): void => {
         this.imeAttached = true;
         this.imeAttachPending = false;
@@ -1223,7 +1276,9 @@ struct Index {
         });
         hilog.info(0x0000, LOG_TAG, 'IME attached');
         const pending = this.pendingImePassword;
+        const pendingReason = this.pendingImeReason;
         this.pendingImePassword = undefined;
+        this.pendingImeReason = undefined;
         if (!this.imeFocused) {
           // The field lost focus while the attach was pending, when hideIme
           // had nothing to hide yet. An attached client takes input, so hide
@@ -1231,11 +1286,12 @@ struct Index {
           this.hideIme();
           return;
         }
-        // A request that came in meanwhile is served now: a new type needs a
-        // new attach, and a tap during a reattach without the keyboard
-        // still raises it.
-        if (pending !== undefined && (pending !== password || !showKeyboard)) {
-          this.showIme(pending);
+        // A request that came in meanwhile is served now: a new type or a new
+        // focus source needs another request, so the input method sees it, and
+        // so does any request during a reattach that asked for no keyboard.
+        if (pending !== undefined &&
+          (pending !== password || pendingReason !== reason || !showKeyboard)) {
+          this.showIme(pending, pendingReason ?? reason);
         }
       }).catch((error: BusinessError): void => {
         // A failed attach leaves the controller without its text listener,
@@ -1243,9 +1299,12 @@ struct Index {
         this.imeAttached = false;
         this.imeAttachPending = false;
         const pending = this.pendingImePassword;
+        const pendingReason = this.pendingImeReason;
         this.pendingImePassword = undefined;
-        if (pending !== undefined && (pending !== password || !showKeyboard)) {
-          this.showIme(pending);
+        this.pendingImeReason = undefined;
+        if (pending !== undefined &&
+          (pending !== password || pendingReason !== reason || !showKeyboard)) {
+          this.showIme(pending, pendingReason ?? reason);
         }
         hilog.error(0x0000, LOG_TAG, 'IME attach failed: %{public}d %{public}s',
           error.code, error.message);
@@ -1266,7 +1325,8 @@ struct Index {
     if (!this.imeFocused || this.imeAttachPending) {
       return;
     }
-    this.attachIme(this.imeRequestedPassword, false);
+    this.attachIme(
+      this.imeRequestedPassword, inputMethod.RequestKeyboardReason.NONE, false);
   }
 
   // Slint reports the caret rectangle while the field is focused. The system
@@ -1362,6 +1422,7 @@ struct Index {
     this.imeFocused = false;
     // A request still waiting on an attach is for a field that has left.
     this.pendingImePassword = undefined;
+    this.pendingImeReason = undefined;
     if (!this.imeAttached) {
       return;
     }
@@ -1607,47 +1668,19 @@ struct Index {
     }
   }
 
-  // Publish one new-mail notification. Rust sends raw sender/subject fields;
-  // fixed fallback text comes from resources so the notification follows the
-  // application language. Tapping it opens the app; the want carries the
-  // thread id for opening the thread once the app handles it.
-  private async notify(
-    sender: string, subject: string, threadId: number, messageId: number): Promise<void> {
-    try {
-      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      const manager = context.resourceManager;
-      const title = sender.trim().length > 0
-        ? sender
-        : manager.getStringSync($r('app.string.notification_new_mail').id);
-      const text = subject.trim().length > 0
-        ? subject
-        : manager.getStringSync($r('app.string.notification_no_subject').id);
-      const id = Math.abs(threadId > 0 ? threadId : messageId) % 2147483647;
-      const agent = await wantAgent.getWantAgent({
-        wants: [{
-          bundleName: context.abilityInfo.bundleName,
-          abilityName: context.abilityInfo.name,
-          parameters: { threadId: threadId },
-        }],
-        actionType: wantAgent.OperationType.START_ABILITY,
-        requestCode: id,
-      });
-      const request: notificationManager.NotificationRequest = {
-        id,
-        notificationSlotType: notificationManager.SlotType.SOCIAL_COMMUNICATION,
-        content: {
-          notificationContentType:
-            notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
-          normal: { title, text },
-        },
-        wantAgent: agent,
-      };
-      await notificationManager.publish(request);
-      hilog.info(0x0000, LOG_TAG, 'notification published');
-    } catch (error) {
-      hilog.error(0x0000, LOG_TAG, 'notification failed: %{public}s',
-        (error as BusinessError).message);
-    }
+  // Publish one notification through the shared ArkTS publisher.
+  private async notify(json: string): Promise<void> {
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    await publishNotification(
+      context, context.abilityInfo.bundleName, context.abilityInfo.name, json);
+  }
+
+  private withdrawNotifications(idsJson: string): void {
+    withdrawNotifications(idsJson);
+  }
+
+  private setBadge(count: number): void {
+    setBadge(count);
   }
 
   // Copy a picked (URI-granted) file into the app cache so native code never

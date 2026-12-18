@@ -197,6 +197,22 @@ pub(crate) struct LocalCalendarState {
     /// An event whose details open once the calendar has loaded, as asked
     /// from the card above an invitation (src/invitation.rs).
     pub(crate) reveal: Option<i64>,
+    /// A new event the editor opens with once the calendar has loaded, as
+    /// "Create event…" in a message's menu asks (src/event_from_message.rs).
+    pub(crate) prefill: Option<EventPrefill>,
+}
+
+/// A new event made from a message, as the editor opens with it.
+pub(crate) struct EventPrefill {
+    /// The message's account, whose calendar the editor picks first.
+    pub(crate) account_id: i64,
+    pub(crate) title: String,
+    pub(crate) times: crate::calendar_editor::EditorFields,
+    /// The people to invite, as the attendees field shows them.
+    pub(crate) attendees: String,
+    pub(crate) notes: String,
+    /// The message's `mid:` address, which the event keeps.
+    pub(crate) link: Option<String>,
 }
 
 impl LocalCalendarState {
@@ -213,6 +229,7 @@ impl LocalCalendarState {
             agenda_filters: Rc::default(),
             agenda_hidden: HashSet::new(),
             reveal: None,
+            prefill: None,
         }
     }
 
@@ -266,6 +283,7 @@ pub(crate) fn calendar_sources(calendars: Vec<Calendar>) -> Vec<LocalCalendarSou
                 CalendarConnectionKind::Google => "gmail",
                 CalendarConnectionKind::Microsoft => "microsoft",
                 CalendarConnectionKind::Generic => "generic",
+                CalendarConnectionKind::Jmap => "jmap",
             },
             name: calendar.display_name.unwrap_or_default(),
             color: calendar.color.unwrap_or_default(),
@@ -400,6 +418,31 @@ pub(crate) fn apply_editor_targets(
     app.global::<CalendarEditorForm>().set_microsoft(microsoft);
     app.global::<CalendarEditorForm>()
         .set_most_reminders(if microsoft { 1 } else { 5 });
+}
+
+/// Pick the first calendar of `account_id` in the editor, which a new event
+/// from that account's message goes to first. Default calendars come first,
+/// so it is the account's default one when it has one.
+pub(crate) fn choose_editor_account(app: &AppWindow, account_id: i64) {
+    use slint::Model;
+    let editor = app.global::<CalendarEditorCalendars>();
+    let account = account_id.to_string();
+    let Some((index, target)) = editor
+        .get_targets()
+        .iter()
+        .enumerate()
+        .find(|(_, target)| !target.local && target.account_id.as_str() == account)
+    else {
+        return;
+    };
+    let Ok(index) = i32::try_from(index) else {
+        return;
+    };
+    editor.set_current_index(index);
+    let microsoft = target.provider == "microsoft";
+    let form = app.global::<CalendarEditorForm>();
+    form.set_microsoft(microsoft);
+    form.set_most_reminders(if microsoft { 1 } else { 5 });
 }
 
 /// Map arbitrary provider colors onto the four event palettes currently used
@@ -854,6 +897,13 @@ fn event_row(
         .accounts
         .iter()
         .find(|account| account.id == event.account_id);
+    // A link back to the email the event was made from opens the email
+    // here, rather than showing as an address.
+    let (url, message_link) = if flectar_mail_core::mid_url::message_id(&event.url).is_some() {
+        (SharedString::default(), event.url.as_str().into())
+    } else {
+        (event.url.as_str().into(), SharedString::default())
+    };
     CalendarEventRow {
         id: event.id,
         editable: event.editable,
@@ -917,7 +967,8 @@ fn event_row(
         join_url: crate::mail_render_projection::external_link(&event.join_url)
             .unwrap_or_default()
             .into(),
-        url: event.url.clone().into(),
+        url,
+        message_link,
         rsvp_status: event.rsvp_status.clone().into(),
         recurrence: event.recurrence.clone().into(),
         status: event.status.clone().into(),

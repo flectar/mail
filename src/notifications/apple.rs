@@ -772,6 +772,11 @@ define_class!(
             }
             #[cfg(not(background_checks))]
             {
+                // Record the click before dispatching to the UI thread, which
+                // may already be handling the corresponding reopen.
+                if response.mail_to_open().is_some() {
+                    crate::notification_claim::record(std::time::Instant::now());
+                }
                 super::respond(response);
                 completion_handler.call(());
             }

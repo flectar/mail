@@ -170,6 +170,7 @@ fn imap_account(email: &str) -> PortableAccountConfig {
         username: email.into(),
         jmap_url: String::new(),
         jmap_account_id: None,
+        ews_url: String::new(),
         incoming_host: "imap.example.com".into(),
         incoming_port: 993,
         smtp_host: "smtp.example.com".into(),
@@ -237,7 +238,9 @@ async fn two_devices_share_accounts_and_preferences() {
     settings.theme = "carbon".into();
     settings.show_avatars = false;
     // A per-device preference, which must not travel.
-    settings.close_to_tray = true;
+    settings.background.keep_running_on_close = true;
+    settings.background.show_tray_icon = true;
+    settings.background.start_in_background = true;
     laptop.set_settings(settings).await.unwrap();
     laptop
         .save_snippet(
@@ -314,7 +317,11 @@ async fn two_devices_share_accounts_and_preferences() {
     let synced = phone.get_settings().await.unwrap();
     assert_eq!(synced.theme, "carbon");
     assert!(!synced.show_avatars);
-    assert!(!synced.close_to_tray, "per-device preferences stay");
+    assert_eq!(
+        synced.background,
+        Default::default(),
+        "per-device preferences stay"
+    );
     assert_eq!(phone.device_sync_status().devices.len(), 2);
     let templates = phone.list_snippets().await.unwrap();
     assert_eq!(templates.len(), 1, "templates follow the user");

@@ -18,12 +18,13 @@ use crate::models::{Calendar, CalendarEvent, now_ms};
 
 use super::discovery::{Access, Scheduling};
 use super::route::PendingPush;
+use super::sync::Synced;
 use super::task::QueuedOccurrence;
 use super::{DavResponse, Transport};
 
-/// Push the changes routed to one connection. Individual row failures are
-/// logged and left dirty for the next cycle; only auth errors and a lost
-/// network abort. Returns true when at least one row synced.
+/// Push the changes routed to one connection. Keep the first failure for
+/// Settings and leave failed rows pending. Only a lost connection or the
+/// need to sign in again stops the rest of the cycle.
 pub async fn push_routed(
     db: &Db,
     bus: &EventBus,
@@ -31,17 +32,41 @@ pub async fn push_routed(
     account_id: i64,
     self_email: &str,
     pushes: &[PendingPush],
-) -> Result<bool> {
-    let mut any = false;
+) -> Result<Synced> {
+    let mut synced = Synced::default();
     for push in pushes {
         match push_row(db, bus, t, account_id, self_email, push).await {
-            Ok(()) => any = true,
-            Err(CoreError::NeedsReauth) => return Err(CoreError::NeedsReauth),
-            Err(CoreError::Offline) => return Err(CoreError::Offline),
-            Err(e) => tracing::warn!("caldav push of event {} failed: {e}", push.row.event.id),
+            Ok(()) => synced.changed = true,
+            Err(error @ (CoreError::NeedsReauth | CoreError::Offline)) => return Err(error),
+            Err(error) => {
+                tracing::warn!("caldav push of event {} failed: {error}", push.row.event.id);
+                synced
+                    .calendar_error
+                    .get_or_insert_with(|| push_error(push, error));
+            }
         }
     }
-    Ok(any)
+    Ok(synced)
+}
+
+/// Settings lets users copy this diagnostic. Identify the calendar and
+/// operation without including the event title or resource URL.
+fn push_error(push: &PendingPush, error: CoreError) -> String {
+    let (action, preposition) = if push.row.deleted {
+        ("delete", "from")
+    } else {
+        ("upload", "to")
+    };
+    let detail = match error {
+        CoreError::CalDav(message) => message,
+        other => other.to_string(),
+    };
+    match push.calendar.display_name.as_deref().map(str::trim) {
+        Some(name) if !name.is_empty() => {
+            format!("Could not {action} an event {preposition} {name} ({detail})")
+        }
+        _ => format!("Could not {action} an event ({detail})"),
+    }
 }
 
 async fn push_row(
@@ -132,9 +157,8 @@ async fn put_row(
     let mut resp = t
         .request("PUT", &abs_url, None, &headers, Some(body.clone()))
         .await?;
-    // Some servers strip the body's Content-Type check; retry a 415 without
-    // conditional headers is NOT done - but a 412 on create means the uid
-    // already exists remotely: treat like an update conflict.
+    // A 412 on create means the UID already exists remotely. Handle it
+    // like an update conflict.
     if resp.status == 412 || resp.status == 409 {
         let server = t.request("GET", &abs_url, None, &[], None).await?;
         if resp.status == 412
@@ -159,7 +183,7 @@ async fn put_row(
             let refused = Refused::Status(resp.status);
             return answers_refused(db, account_id, push, row, &href_path, refused).await;
         }
-        return Err(super::err(format!("PUT {abs_url}: HTTP {}", resp.status)));
+        return Err(super::err(format!("HTTP {}", resp.status)));
     }
     // Servers may omit the ETag on PUT; re-read it cheaply then.
     if resp.etag.is_none()
@@ -695,7 +719,7 @@ async fn push_delete(db: &Db, t: &dyn Transport, row: &SyncRow, calendar: &Calen
             .await?;
             Ok(())
         }
-        s => Err(super::err(format!("DELETE {abs_url}: HTTP {s}"))),
+        s => Err(super::err(format!("HTTP {s}"))),
     }
 }
 
@@ -715,11 +739,17 @@ async fn resolve_conflict(
     let summary = row.event.summary.clone();
 
     if server.ok() {
-        let ics = server.body.clone();
-        let etag = server.etag.clone().unwrap_or_default();
+        let ics = server.body;
+        let etag = server.etag.unwrap_or_default();
         let href = href_path.to_string();
         let row2 = row.clone();
         db.write(move |conn| {
+            // Until the server's copy can replace the original row, keep
+            // the edit pending without making a new copy on every retry.
+            let master = parse_ics(&ics)
+                .into_iter()
+                .find(|e| e.recurrence_id_ms.is_none())
+                .ok_or_else(|| super::err("could not read the conflicting event"))?;
             let tx = conn.transaction()?;
             // Preserve the user's edit as a new local-only event first.
             let conflict_uid = format!("{}-conflict-{}", row2.ical_uid, now_ms());
@@ -736,6 +766,7 @@ async fn resolve_conflict(
                 row2.event.location.as_deref(),
                 row2.event.description.as_deref(),
                 row2.event.join_url.as_deref(),
+                row2.event.url.as_deref(),
                 row2.event.organizer.as_deref().unwrap_or_default(),
                 &atts,
                 row2.event.starts_at,
@@ -754,30 +785,26 @@ async fn resolve_conflict(
                 repo::event_reminders::choose(&tx, conflict_id, minutes)?;
             }
             // Then let the server version replace the original row.
-            let events = parse_ics(&ics);
-            if let Some(master) = events.iter().find(|e| e.recurrence_id_ms.is_none()) {
-                tx.execute(
-                    "UPDATE calendar_events SET dirty = 0, edited_fields = 0, deleted = 0
-                     WHERE id = ?1",
-                    rusqlite::params![event_id],
-                )?;
-                repo::calendar::upsert_remote(
-                    &tx,
-                    account_id,
-                    calendar_id,
-                    &href,
-                    &etag,
-                    &ics,
-                    master,
-                )?;
-            }
+            tx.execute(
+                "UPDATE calendar_events SET dirty = 0, edited_fields = 0, deleted = 0
+                 WHERE id = ?1",
+                rusqlite::params![event_id],
+            )?;
+            repo::calendar::upsert_remote(
+                &tx,
+                account_id,
+                calendar_id,
+                &href,
+                &etag,
+                &ics,
+                &master,
+            )?;
             tx.commit()?;
             Ok(())
         })
         .await?;
-    } else if server.status == 404 {
+    } else if server.status == 404 && row.caldav_href.is_some() {
         // Conflict on a resource that then vanished: keep ours, retry as create.
-        let event_id = row.event.id;
         db.write(move |conn| {
             conn.execute(
                 "UPDATE calendar_events SET caldav_href = NULL, etag = NULL WHERE id = ?1",
@@ -787,6 +814,11 @@ async fn resolve_conflict(
         })
         .await?;
         return Ok(());
+    } else {
+        return Err(super::err(format!(
+            "could not fetch the conflicting event, HTTP {}",
+            server.status
+        )));
     }
 
     bus.emit(CoreEvent::CalendarConflict { event_id, summary });
@@ -1100,7 +1132,9 @@ mod tests {
         account_id: i64,
         self_email: &str,
     ) -> Result<bool> {
-        push_with_defaults(db, bus, t, account_id, self_email, &[]).await
+        push_with_defaults(db, bus, t, account_id, self_email, &[])
+            .await
+            .map(|synced| synced.changed)
     }
 
     /// Route and push, with these default reminders.
@@ -1111,7 +1145,7 @@ mod tests {
         account_id: i64,
         self_email: &str,
         defaults: &[i64],
-    ) -> Result<bool> {
+    ) -> Result<Synced> {
         let defaults = defaults.to_vec();
         let mut own = crate::db::repo::sender_identities::OwnAddresses::default();
         own.insert(self_email.to_owned());
@@ -1392,6 +1426,7 @@ mod tests {
                     None,
                     "new-1@flectar-mail",
                     "Fresh",
+                    None,
                     None,
                     None,
                     None,
@@ -1989,6 +2024,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_unreadable_conflict_leaves_one_pending_edit_and_reports_the_failure() {
+        let (db, _dir) = seed_db().await;
+        let bus = EventBus::new();
+        let mut events = bus.subscribe();
+        let id = edited_meeting(&db).await;
+
+        for (response, detail) in [
+            (put_answer(503), "HTTP 503"),
+            (
+                server_copy("not a calendar".into(), "\"m1\""),
+                "could not read",
+            ),
+        ] {
+            let t = MockTransport::new(vec![put_answer(412), response]);
+            let synced = push_with_defaults(&db, &bus, &t, 1, "me@test.dev", &[])
+                .await
+                .unwrap();
+            assert_eq!(methods(&t), ["PUT", "GET"]);
+            assert!(!synced.changed);
+            assert!(synced.calendar_error.unwrap().contains(detail));
+            assert_eq!(events_and_waiting(&db).await, (1, 1));
+            assert_eq!(row_of(&db, id).await.etag.as_deref(), Some("\"m0\""));
+            assert!(events.try_recv().is_err());
+        }
+    }
+
+    #[tokio::test]
     async fn an_edit_refused_for_other_changes_keeps_both_versions() {
         let (db, _dir) = seed_db().await;
         let bus = EventBus::new();
@@ -2071,6 +2133,13 @@ mod tests {
         let t = MockTransport::new(vec![put_answer(412), gone]);
         push_dirty(&db, &bus, &t, 1, "me@test.dev").await.unwrap();
         assert_eq!(row_of(&db, id).await.caldav_href, None);
+        // Once we're creating, another missing copy can't resolve a conflict.
+        let t = MockTransport::new(vec![put_answer(409), put_answer(404)]);
+        let synced = push_with_defaults(&db, &bus, &t, 1, "me@test.dev", &[])
+            .await
+            .unwrap();
+        assert!(!synced.changed);
+        assert!(synced.calendar_error.unwrap().contains("HTTP 404"));
         let t = MockTransport::new(vec![put_answer(201)]);
         assert!(push_dirty(&db, &bus, &t, 1, "me@test.dev").await.unwrap());
         assert_eq!(
@@ -2126,6 +2195,43 @@ mod tests {
                 "{line} in {body}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_failed_delete_survives_a_successful_edit_and_a_failed_pull() {
+        let (db, _dir) = seed_db().await;
+        let bus = EventBus::new();
+        let deleted = seed_synced_event(&db).await;
+        db.write(move |c| repo::calendar::mark_deleted(c, deleted))
+            .await
+            .unwrap();
+        let edited = edited_meeting(&db).await;
+        let mut routes = db
+            .read(|c| crate::caldav::route::pending(c, 1, &[], &Default::default()))
+            .await
+            .unwrap();
+        let pushes = routes.pushes.get_mut(&1).unwrap();
+        pushes.sort_by_key(|push| !push.row.deleted);
+        let t = MockTransport::new(vec![
+            put_answer(403),
+            put_answer(204),
+            put_answer(503),
+            put_answer(503),
+        ]);
+        let synced =
+            crate::caldav::sync::sync_connection(&db, &bus, &t, 1, 1, "me@example.com", pushes)
+                .await
+                .unwrap();
+        assert_eq!(methods(&t), ["DELETE", "PUT", "PROPFIND", "REPORT"]);
+        assert!(synced.changed);
+        assert_eq!(
+            synced.calendar_error.as_deref(),
+            Some("Could not delete an event (HTTP 403)")
+        );
+        assert_eq!(row_of(&db, edited).await.etag.as_deref(), Some("\"k2\""));
+        let pending = db.read(|c| repo::calendar::dirty_rows(c, 1)).await.unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].event.id, deleted);
     }
 
     #[tokio::test]
@@ -2522,6 +2628,7 @@ mod tests {
                     None,
                     None,
                     Some("https://meet.google.com/aaa-bbbb-ccc"),
+                    None,
                     "me@test.dev",
                     &[],
                     1_000,
@@ -2960,6 +3067,7 @@ mod tests {
                         None,
                         None,
                         None,
+                        None,
                         "me@test.dev",
                         &[],
                         86_400_000,
@@ -3038,6 +3146,7 @@ mod tests {
                     Some(10),
                     "slow@test",
                     "Fresh",
+                    None,
                     None,
                     None,
                     None,

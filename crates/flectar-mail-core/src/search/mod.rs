@@ -3,8 +3,8 @@
 //! Words and `"quoted phrases"` become an FTS5 prefix query that every one of them has to
 //! match. Operators filter: `from:` / `to:` / `in:` / `is:` / `has:`, the dates of
 //! `before:` / `after:` / `older_than:` / `newer_than:`, the sizes of `larger:` (or `size:`)
-//! / `smaller:`, and `filename:`. `exclude:term` and `-term` drop any thread whose messages
-//! match `term`.
+//! / `smaller:`, `filename:`, and `rfc822msgid:` for the message with that Message-ID.
+//! `exclude:term` and `-term` drop any thread whose messages match `term`.
 //!
 //! `OR` between two parts, in capitals, matches either, and binds tighter than the space
 //! between parts, as in Gmail: `a OR b c` is `(a OR b) c`. Parentheses group, and a dash
@@ -93,6 +93,8 @@ pub enum Filter {
     Smaller(i64),
     /// An attachment whose name has this text, lowercased.
     Filename(String),
+    /// The message with this Message-ID, without its angle brackets.
+    MessageId(String),
 }
 
 /// Words or a phrase the full-text index matches.
@@ -426,6 +428,12 @@ impl<'a, Tz: TimeZone> Parser<'a, Tz> {
             "filename" => {
                 let name = clean_token(value).to_lowercase();
                 filter((!name.is_empty()).then_some(Filter::Filename(name)))
+            }
+            // Gmail's operator, for a link to one message. Message-IDs keep
+            // their case and every character, angle brackets aside.
+            "rfc822msgid" => {
+                let id = value.trim_start_matches('<').trim_end_matches('>');
+                filter((!id.is_empty()).then(|| Filter::MessageId(id.to_owned())))
             }
             // Column-scoped text: `subject:foo` / `body:foo` restrict the FTS
             // match to that column. A bare `subject:` / `body:` is a no-op.
@@ -946,6 +954,19 @@ mod tests {
             [Filter::Filename("pdf".into())]
         );
         assert!(parse("filename:").filters.is_empty());
+    }
+
+    #[test]
+    fn rfc822msgid_names_a_message_id_as_written() {
+        assert_eq!(
+            parse("rfc822msgid:<CAF=x+y@Mail.example.com>").filters,
+            [Filter::MessageId("CAF=x+y@Mail.example.com".into())]
+        );
+        assert_eq!(
+            parse("RFC822MSGID:abc.123@example.com").filters,
+            [Filter::MessageId("abc.123@example.com".into())]
+        );
+        assert!(parse("rfc822msgid:<>").filters.is_empty());
     }
 
     #[test]

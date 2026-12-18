@@ -1,14 +1,17 @@
 import { HorizontalBox, StyleMetrics, VerticalBox } from "std-widgets.slint";
-import { LayoutMetrics, MailIconPalette } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, MailIconPalette, SettingsMetrics, SidebarMetrics } from "../design-system.slint";
 import { MailboxWords } from "../mailbox-words.slint";
 import { MailboxRole, SidebarViewChoice, SidebarVisibility } from "../models.slint";
 import { SidebarViewsUi } from "../sidebar-views.slint";
 import { Select } from "select.slint";
-import { LineEdit, Switch } from "controls.slint";
+import { IconButton, LineEdit } from "controls.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { TypeScale } from "../typography.slint";
 import { SidebarRowSurface, SidebarStyle } from "sidebar-row.slint";
 import { KbdShortcut, KeyboardKeys } from "kbd.slint";
+import { CardSurface, Icons } from "../look.slint";
+import { SettingsSwitch } from "../look-parts.slint";
+import { Shortcut, Shortcuts } from "../shortcuts.slint";
 
 // A Settings page in the Settings sidebar: a sidebar row with SidebarItem's
 // measures, colors and states, without a mail folder's menu and drop target.
@@ -29,6 +32,7 @@ export component SettingsNavItem inherits SidebarRowSurface {
     active-background: root.accent-soft;
     hovered: nav-hit.has-hover;
     active: root.selected;
+    on-accent: SettingsMetrics.accent-selection;
 
     Image {
         x: SidebarStyle.icon-left;
@@ -36,7 +40,8 @@ export component SettingsNavItem inherits SidebarRowSurface {
         width: SidebarStyle.icon-size;
         height: SidebarStyle.icon-size;
         source: root.icon;
-        colorize: root.icon-color;
+        colorize: SettingsMetrics.accent-selection && root.selected ? SettingsMetrics.selected-ink
+            : SidebarMetrics.icons-in-accent ? root.accent : root.icon-color;
         image-fit: contain;
         accessible-role: none;
     }
@@ -45,9 +50,9 @@ export component SettingsNavItem inherits SidebarRowSurface {
         width: max(0px, parent.width - self.x - 6px);
         height: parent.height;
         text: root.text;
-        color: root.body-text;
+        color: SettingsMetrics.accent-selection && root.selected ? SettingsMetrics.selected-ink : root.body-text;
         font-size: SidebarStyle.label-size;
-        font-weight: root.selected ? SidebarStyle.selected-weight : SidebarStyle.normal-weight;
+        font-weight: root.selected ? SidebarMetrics.selected-label-weight : SidebarStyle.normal-weight;
         vertical-alignment: center;
         overflow: elide;
     }
@@ -61,7 +66,7 @@ export component SettingsNavItem inherits SidebarRowSurface {
     }
 }
 
-export component SettingsCard inherits Rectangle {
+export component SettingsCard inherits CardSurface {
     in property <string> title;
     in property <string> description;
     in property <color> surface;
@@ -72,10 +77,9 @@ export component SettingsCard inherits Rectangle {
     // make the header taller than its 58px design, so callers offset from it.
     out property <length> content-y: description-text.y + description-text.height;
 
-    background: root.surface;
+    fill: root.surface;
+    edge: root.card-border-color;
     border-radius: LayoutMetrics.container-radius;
-    border-width: 1px;
-    border-color: root.card-border-color;
 
     title-text := Text {
         x: 20px;
@@ -83,10 +87,10 @@ export component SettingsCard inherits Rectangle {
         width: parent.width - 40px;
         height: max(20px, self.preferred-height);
         text: root.title;
-        color: root.heading;
+        color: SettingsMetrics.accent-headings ? AppTheme.accent : root.heading;
         font-size: TypeScale.subtitle;
-        font-weight: 600;
-        letter-spacing: -0.3px;
+        font-weight: SettingsMetrics.card-title-weight;
+        letter-spacing: SettingsMetrics.card-title-tracking;
         vertical-alignment: center;
         overflow: elide;
     }
@@ -131,17 +135,22 @@ export component SettingsSwitchRow inherits Rectangle {
     opacity: root.enabled ? 1 : 0.5;
 
     HorizontalBox {
+        // Where a look lines the rows up with their card's heading, the
+        // card's own padding is the room at their sides.
+        padding-left: SettingsMetrics.flush-rows && !root.compact ? 0px : StyleMetrics.layout-padding;
+        padding-right: SettingsMetrics.flush-rows && !root.compact ? 0px : StyleMetrics.layout-padding;
         spacing: 16px;
         VerticalBox {
             horizontal-stretch: 1;
             min-width: 0px;
+            padding-left: SettingsMetrics.flush-rows && !root.compact ? 0px : StyleMetrics.layout-padding;
             spacing: 2px;
             title-text := Text {
                 height: max(root.compact ? root.compact-title-height : 17px, self.preferred-height);
                 text: root.title;
                 color: root.title-color;
-                font-size: TypeScale.body;
-                font-weight: 600;
+                font-size: SettingsMetrics.large-row-titles ? TypeScale.body-large : TypeScale.body;
+                font-weight: SettingsMetrics.row-title-weight;
                 wrap: root.compact ? word-wrap : no-wrap;
                 overflow: root.compact ? clip : elide;
             }
@@ -154,9 +163,12 @@ export component SettingsSwitchRow inherits Rectangle {
             }
         }
         VerticalLayout {
-            padding-top: root.control-shift;
+            // A look may lower the switch, unless the row already does or
+            // is a phone's.
+            padding-top: SettingsMetrics.switch-drop > 0px && !root.compact && root.control-shift == 0px
+                ? SettingsMetrics.switch-drop : root.control-shift;
             alignment: start;
-            Switch {
+            SettingsSwitch {
                 checked <=> root.checked;
                 enabled: root.enabled;
                 control-label: root.title;
@@ -207,20 +219,21 @@ export component SettingsSidebarViewRow inherits Rectangle {
     // In line with the other cards' rows, whose titles sit in two boxes
     // and selects in one, or in one box on a phone.
     HorizontalLayout {
-        padding-left: (root.compact ? 1 : 2) * StyleMetrics.layout-padding;
-        padding-right: StyleMetrics.layout-padding;
+        padding-left: SettingsMetrics.flush-rows && !root.compact ? 0px : (root.compact ? 1 : 2) * StyleMetrics.layout-padding;
+        padding-right: SettingsMetrics.flush-rows && !root.compact ? 0px : StyleMetrics.layout-padding;
         spacing: 12px;
         Image {
             width: 18px;
-            source: root.view.role == MailboxRole.starred ? @image-url("../icons/lucide/filled/star.svg")
-                : root.view.role == MailboxRole.snoozed ? @image-url("../icons/lucide/filled/alarm-clock.svg")
-                : root.view.role == MailboxRole.sent ? @image-url("../icons/lucide/filled/paper-airplane.svg")
-                : root.view.role == MailboxRole.scheduled ? @image-url("../icons/lucide/filled/clock.svg")
-                : root.view.role == MailboxRole.archive ? @image-url("../icons/lucide/filled/archive.svg")
-                : root.view.role == MailboxRole.spam ? @image-url("../icons/lucide/filled/alert.svg")
-                : root.view.role == MailboxRole.trash ? @image-url("../icons/lucide/filled/trash.svg")
-                : @image-url("../icons/lucide/filled/draft.svg");
-            colorize: root.monochrome ? root.neutral-icon-color
+            source: root.view.role == MailboxRole.starred ? (SidebarMetrics.plain-icons ? Icons.star : Icons.star-filled)
+                : root.view.role == MailboxRole.snoozed ? Icons.alarm-clock-filled
+                : root.view.role == MailboxRole.sent ? Icons.paper-airplane-filled
+                : root.view.role == MailboxRole.scheduled ? Icons.clock-filled
+                : root.view.role == MailboxRole.archive ? Icons.archive-filled
+                : root.view.role == MailboxRole.spam ? Icons.alert-filled
+                : root.view.role == MailboxRole.trash ? Icons.trash-filled
+                : Icons.draft-filled;
+            colorize: SidebarMetrics.plain-icons ? root.title-color
+                : root.monochrome ? root.neutral-icon-color
                 : root.view.role == MailboxRole.starred ? MailIconPalette.starred
                 : root.view.role == MailboxRole.snoozed ? MailIconPalette.snoozed
                 : root.view.role == MailboxRole.sent ? MailIconPalette.sent
@@ -288,19 +301,22 @@ export component SettingsSelectRow inherits Rectangle {
 
     HorizontalBox {
         visible: !root.compact;
+        padding-left: SettingsMetrics.flush-rows ? 0px : StyleMetrics.layout-padding;
+        padding-right: SettingsMetrics.flush-rows ? 0px : StyleMetrics.layout-padding;
         spacing: 20px;
         // A description longer than the room beside the selector wraps, as
         // switch rows' do, rather than losing its end; translations run long.
         VerticalBox {
             horizontal-stretch: 1;
             min-width: 0px;
+            padding-left: SettingsMetrics.flush-rows ? 0px : StyleMetrics.layout-padding;
             spacing: 2px;
             desktop-title := Text {
                 height: max(18px, self.preferred-height);
                 text: root.title;
                 color: root.title-color;
-                font-size: TypeScale.body;
-                font-weight: 600;
+                font-size: SettingsMetrics.large-row-titles ? TypeScale.body-large : TypeScale.body;
+                font-weight: SettingsMetrics.row-title-weight;
                 overflow: elide;
             }
             desktop-description := Text {
@@ -327,8 +343,8 @@ export component SettingsSelectRow inherits Rectangle {
             height: max(20px, self.preferred-height);
             text: root.title;
             color: root.title-color;
-            font-size: TypeScale.body;
-            font-weight: 600;
+            font-size: SettingsMetrics.large-row-titles ? TypeScale.body-large : TypeScale.body;
+            font-weight: SettingsMetrics.row-title-weight;
             wrap: word-wrap;
         }
         compact-description := Text {
@@ -343,6 +359,117 @@ export component SettingsSelectRow inherits Rectangle {
             choices: root.choices;
             selected-index <=> root.selected-index;
             selection-changed(index, value) => { root.selected(index, value); }
+        }
+    }
+}
+
+// The value chosen among many, which looks like a select and opens the
+// picker that searches them on a click, Return, Space or the down arrow.
+component PickerField inherits FocusVisibleScope {
+    in property <string> text;
+    // Shown while there's no `text`.
+    in property <string> placeholder;
+    in property <string> name;
+    callback clicked();
+
+    height: 36px;
+    accessible-role: combobox;
+    accessible-label: root.name;
+    accessible-value: root.text != "" ? root.text : root.placeholder;
+    accessible-action-default => { root.clicked(); }
+    key-pressed(event) => {
+        if event.text == Key.Return || event.text == " " || event.text == Key.DownArrow {
+            root.clicked();
+            return accept;
+        }
+        reject
+    }
+
+    Rectangle {
+        border-radius: LayoutMetrics.corner-radius - 2px;
+        border-width: root.focus-visible ? 2px : 1px;
+        border-color: root.focus-visible ? AppTheme.accent : AppTheme.control-border;
+        background: area.has-hover ? AppTheme.control-bg : AppTheme.surface;
+
+        Text {
+            x: 11px;
+            width: parent.width - 44px;
+            text: root.text != "" ? root.text : root.placeholder;
+            color: root.text != "" ? AppTheme.heading : AppTheme.placeholder;
+            font-size: TypeScale.body;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+        Image {
+            x: parent.width - 28px;
+            width: 16px;
+            height: 16px;
+            source: Icons.chevron-down;
+            colorize: AppTheme.secondary;
+            accessible-role: none;
+        }
+        area := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                root.focus();
+                root.pointer-activated();
+                root.clicked();
+            }
+        }
+    }
+}
+
+// A choice among more values than a list shows, such as an account's
+// sender addresses (#252): what it is, and the value chosen, which opens a
+// picker to search them.
+export component SettingsPickerRow inherits Rectangle {
+    in property <bool> compact: false;
+    in property <string> title;
+    in property <string> description;
+    in property <string> value;
+    // Shown while there's no `value`.
+    in property <string> placeholder;
+    in property <color> title-color;
+    in property <color> description-color;
+    callback clicked();
+
+    height: root.compact ? 66px + compact-title.height + compact-description.height
+        : 23px + desktop-title.height + desktop-description.height;
+    vertical-stretch: 0;
+
+    HorizontalBox {
+        visible: !root.compact;
+        padding-left: SettingsMetrics.flush-rows ? 0px : StyleMetrics.layout-padding;
+        padding-right: SettingsMetrics.flush-rows ? 0px : StyleMetrics.layout-padding;
+        spacing: 20px;
+        VerticalBox {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            padding-left: SettingsMetrics.flush-rows ? 0px : StyleMetrics.layout-padding;
+            spacing: 2px;
+            desktop-title := Text { height: max(18px, self.preferred-height); text: root.title; color: root.title-color; font-size: SettingsMetrics.large-row-titles ? TypeScale.body-large : TypeScale.body; font-weight: SettingsMetrics.row-title-weight; overflow: elide; }
+            desktop-description := Text { height: max(17px, self.preferred-height); text: root.description; color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap; }
+        }
+        PickerField {
+            width: 210px;
+            text: root.value;
+            placeholder: root.placeholder;
+            name: root.title;
+            clicked => { root.clicked(); }
+        }
+    }
+    VerticalBox {
+        visible: root.compact;
+        padding: 8px;
+        spacing: 7px;
+        compact-title := Text { height: max(20px, self.preferred-height); text: root.title; color: root.title-color; font-size: SettingsMetrics.large-row-titles ? TypeScale.body-large : TypeScale.body; font-weight: SettingsMetrics.row-title-weight; wrap: word-wrap; }
+        compact-description := Text { height: max(34px, self.preferred-height); text: root.description; color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap; }
+        PickerField {
+            text: root.value;
+            placeholder: root.placeholder;
+            name: root.title;
+            clicked => { root.clicked(); }
         }
     }
 }
@@ -394,7 +521,7 @@ export component SettingsLinkRow inherits Rectangle {
         y: (parent.height - self.height) / 2;
         width: 16px;
         height: 16px;
-        source: @image-url("../icons/lucide/outline/external-link.svg");
+        source: Icons.external-link;
         colorize: root.accent;
         image-fit: contain;
         accessible-role: none;
@@ -412,7 +539,8 @@ export component SettingsLinkRow inherits Rectangle {
     }
 }
 
-// A card of shortcut rows under a small heading.
+// A card of shortcut rows under a small heading. The rows draw their own
+// room on each side, for the color they take under the pointer.
 export component ShortcutSection inherits Rectangle {
     in property <string> title;
     in property <color> surface;
@@ -425,45 +553,240 @@ export component ShortcutSection inherits Rectangle {
     border-color: root.card-border-color;
     VerticalBox {
         padding-top: 12px;
-        padding-right: 18px;
+        padding-right: 10px;
         padding-bottom: 12px;
-        padding-left: 18px;
+        padding-left: 10px;
         spacing: 0px;
-        Text {
-            height: max(20px, self.preferred-height);
-            text: root.title;
-            color: root.heading;
-            font-size: TypeScale.caption;
-            font-weight: 700;
-            vertical-alignment: center;
+        HorizontalLayout {
+            padding-left: 8px;
+            Text {
+                height: max(20px, self.preferred-height);
+                text: root.title;
+                color: root.heading;
+                font-size: TypeScale.caption;
+                font-weight: SettingsMetrics.heading-weight;
+                vertical-alignment: center;
+            }
         }
         @children
     }
 }
 
-// One shortcut with its keys; a second binding is shown as an alternative.
+// Keys as caps, with a word between them. Keys that type a character show
+// faint while the Single-key switch is off, as they do nothing then.
+component ShortcutKeys inherits HorizontalLayout {
+    in property <[Shortcut]> shortcuts;
+    in property <string> separator: @tr("or");
+    in property <color> separator-color;
+
+    spacing: 6px;
+    alignment: end;
+    cross-axis-alignment: center;
+    for shortcut[index] in root.shortcuts : HorizontalLayout {
+        spacing: 6px;
+        cross-axis-alignment: center;
+        if index > 0 : Text {
+            text: root.separator;
+            color: root.separator-color;
+            font-size: TypeScale.caption;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        KbdShortcut {
+            keys: shortcut.keys;
+            dimmed: !Shortcuts.on(shortcut);
+        }
+    }
+}
+
+// Keys one to a line, for a row too narrow to show them side by side.
+component ShortcutKeyLines inherits VerticalLayout {
+    in property <[Shortcut]> shortcuts;
+
+    spacing: 4px;
+    alignment: center;
+    for shortcut in root.shortcuts : HorizontalLayout {
+        alignment: end;
+        KbdShortcut {
+            keys: shortcut.keys;
+            dimmed: !Shortcuts.on(shortcut);
+        }
+    }
+}
+
+// An action with its keys. Choosing the row opens the editor that changes
+// them; a row whose keys differ from the defaults offers to put them back.
 export component ShortcutRow inherits Rectangle {
+    in property <string> action;
+    // Phones get rows and buttons as tall as a fingertip.
+    in property <bool> compact;
+    in property <color> title-color;
+    in property <color> separator-color;
+    in property <color> accent;
+    in property <color> hover-background;
+    // Set as the editor this row opened closes, so the keyboard comes back
+    // here; `quiet-focus` when it closed by pointer, with no focus ring.
+    in property <bool> refocus;
+    in property <bool> quiet-focus;
+    // `pointer` when a pointer chose the row rather than the keyboard.
+    callback clicked(pointer: bool);
+
+    changed refocus => {
+        if root.refocus {
+            keyboard.focus();
+            if root.quiet-focus { keyboard.pointer-activated(); }
+        }
+    }
+
+    private property <[Shortcut]> shortcuts: Shortcuts.keys-of(root.action);
+    private property <string> title: Shortcuts.title(root.action);
+    private property <bool> changed: Shortcuts.changed(root.action, Shortcuts.revision);
+    // Kept on every row for the reset button, so the keys line up.
+    private property <length> reset-width: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
+    // The width the title and the keys share, past the padding and the gaps.
+    private property <length> room: root.width - 12px - root.reset-width - 24px;
+    // Keys side by side that would leave the title too little of the row
+    // go one to a line, as four of them can be wider than a phone.
+    private property <bool> stacked: root.shortcuts.length > 1
+        && inline-keys.preferred-width > root.room - min(title.preferred-width, root.room * 0.4);
+
+    // The keys that work now as one line, for screen readers. An action
+    // has `Shortcuts.most-keys` (four) keys at most.
+    pure function spoken-keys() -> string {
+        let separator = " " + @tr("or") + " ";
+        let first = root.shortcuts.length > 0 && Shortcuts.on(root.shortcuts[0]) ? KeyboardKeys.text(root.shortcuts[0].keys) : "";
+        let second = root.shortcuts.length > 1 && Shortcuts.on(root.shortcuts[1]) ? KeyboardKeys.text(root.shortcuts[1].keys) : "";
+        let third = root.shortcuts.length > 2 && Shortcuts.on(root.shortcuts[2]) ? KeyboardKeys.text(root.shortcuts[2].keys) : "";
+        let fourth = root.shortcuts.length > 3 && Shortcuts.on(root.shortcuts[3]) ? KeyboardKeys.text(root.shortcuts[3].keys) : "";
+        let two = first != "" && second != "" ? first + separator + second : first + second;
+        let three = two != "" && third != "" ? two + separator + third : two + third;
+        return three != "" && fourth != "" ? three + separator + fourth : three + fourth;
+    }
+
+    height: max(root.compact ? LayoutMetrics.touch-target : 40px, layout.preferred-height);
+    border-radius: LayoutMetrics.small-radius;
+    background: row-hit.has-hover ? root.hover-background : transparent;
+    border-width: keyboard.focus-visible ? 2px : 0px;
+    border-color: root.accent;
+    forward-focus: keyboard;
+    accessible-role: button;
+    accessible-label: root.spoken-keys() == "" ? @tr("{0}, no shortcut", root.title)
+        : @tr("{}, {}", root.title, root.spoken-keys());
+    accessible-description: @tr("Change shortcut");
+    accessible-action-default => { root.clicked(false); }
+
+    keyboard := FocusVisibleScope {
+        accessible-role: none;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space { root.clicked(false); return accept; }
+            reject
+        }
+    }
+    row-hit := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { keyboard.focus(); keyboard.pointer-activated(); root.clicked(true); }
+    }
+    layout := HorizontalLayout {
+        padding-top: 6px;
+        padding-bottom: 6px;
+        padding-left: 8px;
+        padding-right: 4px;
+        spacing: 12px;
+        title := Text {
+            horizontal-stretch: 1;
+            text: root.title;
+            color: root.title-color;
+            font-size: TypeScale.body;
+            vertical-alignment: center;
+            wrap: word-wrap;
+            accessible-role: none;
+        }
+        // The keys side by side or one to a line. The side-by-side ones are
+        // always built, as their width decides which.
+        Rectangle {
+            width: root.shortcuts.length == 0 ? no-keys.preferred-width
+                : root.stacked ? key-lines.preferred-width : inline-keys.preferred-width;
+            min-height: root.shortcuts.length == 0 ? no-keys.preferred-height
+                : root.stacked ? key-lines.preferred-height : inline-keys.preferred-height;
+            preferred-height: self.min-height;
+            no-keys := Text {
+                width: parent.width;
+                height: parent.height;
+                visible: root.shortcuts.length == 0;
+                text: @tr("No shortcut");
+                color: root.separator-color;
+                font-size: TypeScale.caption;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+            inline-keys := ShortcutKeys {
+                width: parent.width;
+                height: parent.height;
+                visible: !root.stacked;
+                shortcuts: root.shortcuts;
+                separator-color: root.separator-color;
+            }
+            key-lines := ShortcutKeyLines {
+                width: parent.width;
+                height: parent.height;
+                shortcuts: root.stacked ? root.shortcuts : [];
+            }
+        }
+        Rectangle {
+            width: root.reset-width;
+            if root.changed : IconButton {
+                y: (parent.height - self.height) / 2;
+                width: parent.width;
+                height: parent.width;
+                icon: Icons.undo;
+                icon-size: LayoutMetrics.small-icon-size;
+                icon-color: AppTheme.secondary;
+                ghost: true;
+                hover-background: AppTheme.fill-hover;
+                tooltip-text: @tr("Reset to default");
+                accessible-label: @tr("Reset {} to default", root.title);
+                // The button goes once the keys are back, so the row
+                // keeps the keyboard.
+                clicked => {
+                    let pointer = !self.focus-visible;
+                    keyboard.focus();
+                    if pointer { keyboard.pointer-activated(); }
+                    Shortcuts.reset(root.action);
+                }
+            }
+        }
+    }
+}
+
+// Keys that can't change, such as those for a tab by its place.
+export component FixedShortcutRow inherits Rectangle {
     in property <string> title;
+    in property <bool> compact;
     in property <[keys]> keys;
     in property <string> separator: @tr("or");
     in property <color> title-color;
     in property <color> separator-color;
 
-    height: max(40px, keys-row.preferred-height + 12px);
+    // As tall as a title that wraps, like the rows whose keys can change.
+    height: max(root.compact ? LayoutMetrics.touch-target : 40px, layout.preferred-height);
     accessible-role: text;
     accessible-label: @tr("{}, {}", root.title, root.keys.length > 1
         ? KeyboardKeys.text(root.keys[0]) + " " + root.separator + " " + KeyboardKeys.text(root.keys[1])
         : KeyboardKeys.text(root.keys[0]));
 
-    HorizontalLayout {
-        spacing: 16px;
+    layout := HorizontalLayout {
+        padding-top: 6px;
+        padding-bottom: 6px;
+        padding-left: 8px;
+        padding-right: 4px + (root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height) + 12px;
+        spacing: 12px;
         Text {
             horizontal-stretch: 1;
             text: root.title;
             color: root.title-color;
             font-size: TypeScale.body;
             vertical-alignment: center;
-            overflow: elide;
+            wrap: word-wrap;
             accessible-role: none;
         }
         keys-row := HorizontalLayout {
@@ -522,17 +845,20 @@ export component SettingsTextRow inherits Rectangle {
 
     HorizontalBox {
         visible: !root.compact;
+        padding-left: SettingsMetrics.flush-rows ? 0px : StyleMetrics.layout-padding;
+        padding-right: SettingsMetrics.flush-rows ? 0px : StyleMetrics.layout-padding;
         spacing: 20px;
         VerticalBox {
             horizontal-stretch: 1;
             min-width: 0px;
+            padding-left: SettingsMetrics.flush-rows ? 0px : StyleMetrics.layout-padding;
             spacing: 2px;
             desktop-title := Text {
                 height: max(18px, self.preferred-height);
                 text: root.title;
                 color: root.title-color;
-                font-size: TypeScale.body;
-                font-weight: 600;
+                font-size: SettingsMetrics.large-row-titles ? TypeScale.body-large : TypeScale.body;
+                font-weight: SettingsMetrics.row-title-weight;
                 overflow: elide;
             }
             desktop-description := Text {
@@ -566,8 +892,8 @@ export component SettingsTextRow inherits Rectangle {
             height: max(20px, self.preferred-height);
             text: root.title;
             color: root.title-color;
-            font-size: TypeScale.body;
-            font-weight: 600;
+            font-size: SettingsMetrics.large-row-titles ? TypeScale.body-large : TypeScale.body;
+            font-weight: SettingsMetrics.row-title-weight;
             wrap: word-wrap;
         }
         compact-description := Text {

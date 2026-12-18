@@ -1,7 +1,17 @@
 import { IconButton } from "controls.slint";
+import { LoadingSkeletonBlock } from "loading-skeleton.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { Notice } from "../notice.slint";
 import { TypeScale } from "../typography.slint";
+import { Icons } from "../look.slint";
+
+// What a notice is drawn in: dark on a light window and light on a dark one,
+// so it stands apart from the mail under it.
+global NoticeColors {
+    out property <color> face: AppTheme.dark ? #e6e6e3 : #303133;
+    out property <color> text: AppTheme.dark ? #1f1f1f : #f2f2f2;
+    out property <color> accent: AppTheme.dark ? #0b57d0 : #a8c7fa;
+}
 
 // The notice's button, as text in the accent on the notice.
 component NoticeButton inherits Rectangle {
@@ -33,23 +43,22 @@ component NoticeButton inherits Rectangle {
 }
 
 // A notice at the foot of the main window, such as "Sending message…" with
-// Undo (src/undo.rs). Dark on a light window and light on a dark one,
-// so it stands apart from the mail under it.
+// Undo (src/undo.rs).
 export component NoticeToast inherits Rectangle {
     in property <string> text;
 
     private property <string> action-label: Notice.action == "undo" ? @tr("Undo")
         : Notice.action == "open-draft" ? @tr("Open draft")
         : "";
-    private property <color> text-color: AppTheme.dark ? #1f1f1f : #f2f2f2;
+    private property <color> text-color: NoticeColors.text;
     private property <color> action-color: Notice.error
         ? (AppTheme.dark ? #b3261e : #f2b8b5)
-        : (AppTheme.dark ? #0b57d0 : #a8c7fa);
+        : NoticeColors.accent;
     private property <color> hover: AppTheme.dark ? #00000014 : #ffffff1f;
 
     height: max(48px, layout.preferred-height);
     border-radius: LayoutMetrics.corner-radius;
-    background: AppTheme.dark ? #e6e6e3 : #303133;
+    background: NoticeColors.face;
     drop-shadow-blur: 16px;
     drop-shadow-offset-y: 4px;
     drop-shadow-color: #00000040;
@@ -89,12 +98,54 @@ export component NoticeToast inherits Rectangle {
         IconButton {
             width: LayoutMetrics.small-control-height;
             height: LayoutMetrics.small-control-height;
-            icon: @image-url("../icons/lucide/outline/x.svg");
+            icon: Icons.x;
             icon-size: 14px;
             icon-color: root.text-color;
             hover-background: root.hover;
             tooltip-text: @tr("Close");
             clicked => { Notice.dismiss(); }
+        }
+    }
+}
+
+// A notice at the foot of the main window for something the window waits
+// for, such as a launch that takes long: what it waits for, over a bar that
+// moves. It has no button, and whoever shows it takes it away.
+export component BusyNotice {
+    in property <string> text;
+
+    preferred-width: label.preferred-width + 40px;
+    height: 48px;
+    accessible-role: groupbox;
+    accessible-label: root.text;
+
+    Rectangle {
+        border-radius: LayoutMetrics.corner-radius;
+        background: NoticeColors.face;
+        drop-shadow-blur: 16px;
+        drop-shadow-offset-y: 4px;
+        drop-shadow-color: #00000040;
+
+        VerticalLayout {
+            padding-left: 20px;
+            padding-right: 20px;
+            alignment: center;
+            spacing: 7px;
+
+            label := Text {
+                text: root.text;
+                color: NoticeColors.text;
+                font-size: TypeScale.secondary;
+                horizontal-alignment: center;
+                overflow: elide;
+                accessible-role: none;
+            }
+            LoadingSkeletonBlock {
+                height: 3px;
+                radius: self.height / 2;
+                base-color: NoticeColors.text.transparentize(0.82);
+                highlight-color: NoticeColors.accent;
+            }
         }
     }
 }

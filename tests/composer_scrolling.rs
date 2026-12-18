@@ -9,6 +9,7 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 
 slint::slint! {
     #[edition = "1.19"]
+    #[library_path(look) = "ui/looks/flectar"]
     import { EmailComposer } from "../ui/components/email-composer.slint";
     export { MotionSettings } from "../ui/design-system.slint";
 

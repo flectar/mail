@@ -776,6 +776,7 @@ async fn category_suggestions_do_not_leak_between_calendars_or_accounts() {
                     None,
                     None,
                     None,
+                    None,
                     "",
                     &[],
                     event.starts_at_ms,
@@ -833,6 +834,7 @@ async fn editing_a_new_series_keeps_its_named_clock_across_daylight_saving() {
                 ends_at: start + 3_600_000,
                 all_day: false,
                 attendees: vec![],
+                url: None,
             },
             calendar::editor::EventEditorPatch {
                 rrule: Some("FREQ=WEEKLY;COUNT=3".into()),
@@ -933,6 +935,7 @@ fn unavailable_device_zone_rejects_repeating_creation_without_leaving_a_partial_
                 ends_at: 1_797_003_600_000,
                 all_day: false,
                 attendees: vec![],
+                url: None,
             };
             let failed = core
                 .create_event_with_details(
@@ -1165,6 +1168,7 @@ async fn recurrence_must_include_dtstart_on_creation_and_edit_without_partial_sa
                     ends_at: before.ends_at.unwrap(),
                     all_day: true,
                     attendees: vec![],
+                    url: None,
                 },
                 patch.clone(),
             )
@@ -1323,6 +1327,7 @@ async fn new_local_repeat_validates_dtstart_on_its_clock_not_the_utc_date() {
                 ends_at: start + 3_600_000,
                 all_day: false,
                 attendees: vec![],
+                url: None,
             },
             calendar::editor::EventEditorPatch {
                 rrule: Some("FREQ=WEEKLY;BYDAY=FR;COUNT=3".into()),
@@ -2136,6 +2141,7 @@ async fn local_creation_keeps_all_editor_fields_and_expands_the_rule() {
                 ends_at: 1_797_003_600_000,
                 all_day: false,
                 attendees: vec![],
+                url: None,
             },
             EventEditorPatch {
                 categories: Some(vec!["Work".into()]),
@@ -2192,6 +2198,7 @@ async fn outlook_provider_limits_reject_the_whole_editor_save() {
         ends_at: 1_797_003_600_000,
         all_day: false,
         attendees: vec![],
+        url: None,
     };
     let failed = core
         .create_event_with_details(
@@ -2559,6 +2566,7 @@ async fn existing_own_caldav_event_edits_and_puts_the_same_resource() {
         )
         .await
         .unwrap()
+        .changed
     );
     core.calendar_db
         .read(move |conn| {
@@ -2685,6 +2693,7 @@ async fn locally_created_events_remain_editable() {
             ends_at: 3_601_000,
             all_day: false,
             attendees: Vec::new(),
+            url: None,
         })
         .await
         .unwrap();
@@ -2950,6 +2959,7 @@ async fn guests_of_a_meeting_made_here_hear_of_its_edits() {
                 name: Some("Guest".into()),
                 email: "guest@elsewhere.example".into(),
             }],
+            url: None,
         })
         .await
         .unwrap();
@@ -2995,6 +3005,7 @@ fn planning(calendar_id: Option<i64>) -> CreateEventArgs {
                 email: "owner@calendar.example".into(),
             },
         ],
+        url: None,
     }
 }
 
@@ -3189,6 +3200,7 @@ async fn chosen_calendar_on_another_account_receives_creation_and_edits_but_not_
             )
             .await
             .unwrap()
+            .changed
         );
     }
     assert_eq!(server.0.lock().unwrap().len(), 2);

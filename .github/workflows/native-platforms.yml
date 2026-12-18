@@ -27,15 +27,48 @@ on:
         description: Build the unsigned iOS app
         type: boolean
         default: true
+  # A pull request builds packages only when it changes how they are built:
+  # these are the files the Linux packaging jobs below read. App and
+  # dependency changes get packaged by the nightly run on main instead, and
+  # dispatching this workflow on a branch packages it sooner.
   pull_request:
     paths:
       - ".github/workflows/native-platforms.yml"
-      - "Cargo.lock"
-      - "Cargo.toml"
-      - "build.rs"
       - "packaging/**"
-      - "resources/**"
-      - "scripts/**"
+      # Regenerated with Cargo.lock; quality.yml checks that the two agree.
+      - "!packaging/flatpak/cargo-sources.json"
+      # Built and run by quality.yml's Secret portal job.
+      - "!packaging/flatpak/secret-portal-test/**"
+      - "resources/AppRun"
+      - "resources/app-icon/flectar-mail-masked*"
+      - "resources/benchmarks/**"
+      - "resources/com.flectar.mail.desktop"
+      - "resources/com.flectar.mail.metainfo.xml"
+      - "resources/debian/**"
+      - "resources/fonts/*/OFL.txt"
+      - "resources/fonts/*/README.md"
+      - "resources/rpm/**"
+      - "scripts/benchmark-startup.py"
+      - "scripts/build-appimage.sh"
+      - "scripts/build-deb.sh"
+      - "scripts/build-flatpak.sh"
+      - "scripts/build-rpm-repo.sh"
+      - "scripts/build-rpm.sh"
+      - "scripts/check-release.sh"
+      - "scripts/ci-build-scope.sh"
+      - "scripts/ci-protect-runner.sh"
+      - "scripts/ci-swap.sh"
+      - "scripts/flathub-manifest.py"
+      - "scripts/linux-elf.py"
+      - "scripts/release-metadata.py"
+      - "scripts/stage-linux-metadata.py"
+      - "scripts/stage-pdfium.py"
+      - "scripts/test-pdf-preview.py"
+      - "scripts/test-rpm.sh"
+  # Packages main every night with the jobs a pull request runs. Off the
+  # hour, when GitHub is least likely to delay or drop a scheduled run.
+  schedule:
+    - cron: "43 2 * * *"
   push:
     tags:
       - "v*.*.*"
@@ -111,7 +144,9 @@ jobs:
 
   linux:
     needs: metadata
-    if: github.event_name == 'push' || github.event_name == 'pull_request' || inputs.include_linux
+    if: >-
+      github.event_name == 'push' || github.event_name == 'pull_request' ||
+      github.event_name == 'schedule' || inputs.include_linux
     name: Linux packages (${{ matrix.arch }})
     strategy:
       fail-fast: false
@@ -169,8 +204,9 @@ jobs:
           key: native-linux-${{ matrix.arch }}
           # Every pull request can restore caches saved on main. Caches saved by
           # pull requests or tags only serve those, and they push main's out of
-          # the 10 GB cache limit.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # the 10 GB cache limit. The nightly run saves none either: a daily
+          # release build's cache would push out the ones pull requests use.
+          save-if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'schedule' }}
 
       - name: Validate desktop metadata
         run: |
@@ -244,7 +280,9 @@ jobs:
 
   rpm:
     needs: metadata
-    if: github.event_name == 'push' || github.event_name == 'pull_request' || inputs.include_linux
+    if: >-
+      github.event_name == 'push' || github.event_name == 'pull_request' ||
+      github.event_name == 'schedule' || inputs.include_linux
     name: RPM build (${{ matrix.arch }}, Fedora 43 baseline)
     strategy:
       fail-fast: false
@@ -266,6 +304,10 @@ jobs:
       # host's cgroups let scripts/ci-protect-runner.sh keep memory for the
       # agent itself.
       options: --privileged --cgroupns=host --memory=14g --memory-swap=-1
+      # scripts/ci-swap.sh loads zram from the host's modules. Without it the
+      # build swaps to disk, and x64 runners then often lose contact.
+      volumes:
+        - /lib/modules:/lib/modules:ro
     env:
       SOURCE_DATE_EPOCH: ${{ needs.metadata.outputs.source_date_epoch }}
     steps:
@@ -281,6 +323,7 @@ jobs:
             gcc \
             gcc-c++ \
             git \
+            kmod \
             libX11-devel \
             libXcursor-devel \
             libxcb-devel \
@@ -303,7 +346,7 @@ jobs:
         with:
           cache-on-failure: true
           key: native-fedora-43-rpm-${{ matrix.arch }}
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'schedule' }}
       - name: Make room for the release build
         # The app crate's release build peaks near all the memory a hosted
         # runner has; see scripts/ci-swap.sh.
@@ -486,7 +529,9 @@ jobs:
 
   flatpak:
     needs: metadata
-    if: github.event_name == 'push' || github.event_name == 'pull_request' || inputs.include_linux
+    if: >-
+      github.event_name == 'push' || github.event_name == 'pull_request' ||
+      github.event_name == 'schedule' || inputs.include_linux
     name: Flatpak preview bundle (${{ matrix.arch }})
     strategy:
       fail-fast: false
@@ -570,7 +615,9 @@ jobs:
 
   flathub:
     needs: metadata
-    if: github.event_name == 'push' || github.event_name == 'pull_request' || inputs.include_linux
+    if: >-
+      github.event_name == 'push' || github.event_name == 'pull_request' ||
+      github.event_name == 'schedule' || inputs.include_linux
     # Flathub builds both architectures from the manifest in its own
     # repository; x64 here catches build and lint failures before a release.
     name: Flathub build and lint (x64)

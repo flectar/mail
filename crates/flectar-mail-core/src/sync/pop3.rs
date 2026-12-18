@@ -483,7 +483,12 @@ async fn sync(
         })
         .await?;
 
-    let downloaded = download(ctx, config, &mut session, planned, cutoff).await?;
+    // The mail folder notes that originals are being written until each is
+    // part of the account or gone again.
+    let originals = crate::mail_files::Originals::of(&ctx.paths, account_id);
+    let downloaded = download(ctx, config, &mut session, planned, cutoff, &originals).await;
+    originals.settle().await;
+    let downloaded = downloaded?;
     if downloaded == Downloaded::All {
         ctx.db
             .write(move |conn| repo::pop3::record_first_sync(conn, account_id, now_ms()))
@@ -628,6 +633,7 @@ async fn download(
     session: &mut pop3::Session,
     candidates: Vec<Candidate>,
     cutoff: Option<i64>,
+    originals: &crate::mail_files::Originals,
 ) -> std::result::Result<Downloaded, Failure> {
     let account_id = config.id;
     let deadline = Instant::now() + SESSION_BUDGET;
@@ -658,7 +664,7 @@ async fn download(
                     .await?;
                 continue;
             }
-            match retrieve(ctx, config, session, candidate).await? {
+            match retrieve(ctx, config, session, candidate, originals).await? {
                 Retrieved::Stored => downloaded += 1,
                 Retrieved::Deferred => {}
                 Retrieved::SessionEnded => return Ok(Downloaded::Ended),
@@ -719,6 +725,7 @@ async fn retrieve(
     config: &AccountConfig,
     session: &mut pop3::Session,
     candidate: &Candidate,
+    originals: &crate::mail_files::Originals,
 ) -> std::result::Result<Retrieved, Failure> {
     let limit = crate::MAX_CACHED_MESSAGE_BYTES;
     let too_large = format!(
@@ -752,7 +759,7 @@ async fn retrieve(
         }
         Err(error) => return Err(failure(config, error)),
     };
-    store(ctx, config.id, candidate, raw)
+    store(ctx, config.id, candidate, raw, originals)
         .await
         .map_err(|error| {
             Failure::Other(CoreError::Other(format!(
@@ -849,20 +856,25 @@ pub(crate) const ORIGINAL_SUFFIX: &str = ".pop3.eml";
 
 /// A file name for a message's original. Names don't derive from the UIDL,
 /// which servers may reuse once a message is gone.
-fn new_original_path(ctx: &SyncCtx, account_id: i64) -> std::path::PathBuf {
-    ctx.paths
-        .mail_dir(account_id)
-        .join(format!("{:032x}{ORIGINAL_SUFFIX}", rand::random::<u128>()))
+fn new_original_name() -> String {
+    format!("{:032x}{ORIGINAL_SUFFIX}", rand::random::<u128>())
 }
 
 /// Keep a retrieved message: its original on stable storage first, then one
 /// durable transaction that makes it part of the account.
-async fn store(ctx: &SyncCtx, account_id: i64, candidate: &Candidate, raw: Vec<u8>) -> Result<()> {
+async fn store(
+    ctx: &SyncCtx,
+    account_id: i64,
+    candidate: &Candidate,
+    raw: Vec<u8>,
+    originals: &crate::mail_files::Originals,
+) -> Result<()> {
     let (parsed, raw) = tokio::task::spawn_blocking(move || (ingest::parse_or_text(&raw), raw))
         .await
         .map_err(|error| CoreError::Other(error.to_string()))?;
-    let path = new_original_path(ctx, account_id);
-    crate::file_io::write_durable(&path, &raw, "POP3 message").await?;
+    let path = originals
+        .write(&new_original_name(), &raw, "POP3 message")
+        .await?;
     // Rules on any header read them from the original (#238).
     let header_fields = candidate.arrival.then(|| crate::mime::header_fields(&raw));
     drop(raw);
@@ -948,11 +960,11 @@ async fn store(ctx: &SyncCtx, account_id: i64, candidate: &Candidate, raw: Vec<u
     let (message_id, thread_ids, fresh) = match committed {
         Ok(Some(inserted)) => inserted,
         Ok(None) => {
-            let _ = tokio::fs::remove_file(&path).await;
+            originals.discard(&path).await;
             return Ok(());
         }
         Err(error) => {
-            let _ = tokio::fs::remove_file(&path).await;
+            originals.discard(&path).await;
             return Err(error);
         }
     };
@@ -1024,8 +1036,17 @@ async fn restore(ctx: &SyncCtx, config: &AccountConfig, message_id: i64) -> Resu
         .retrieve(number, crate::MAX_CACHED_MESSAGE_BYTES)
         .await
         .map_err(|error| failure(config, error).into_error())?;
-    let path = new_original_path(ctx, account_id);
-    crate::file_io::write_durable(&path, &raw, "POP3 message").await?;
+    let originals = crate::mail_files::Originals::of(&ctx.paths, account_id);
+    let path = match originals
+        .write(&new_original_name(), &raw, "POP3 message")
+        .await
+    {
+        Ok(path) => path,
+        Err(error) => {
+            originals.settle().await;
+            return Err(error);
+        }
+    };
     let path_string = path.to_string_lossy().into_owned();
     let new_path = path_string.clone();
     let replaced = ctx
@@ -1041,16 +1062,20 @@ async fn restore(ctx: &SyncCtx, config: &AccountConfig, message_id: i64) -> Resu
             Ok(previous)
         })
         .await;
-    match replaced {
+    let replaced = match replaced {
+        // Nothing refers to the original this one replaces any more.
         Ok(Some(previous)) if previous != path_string => {
-            let _ = tokio::fs::remove_file(previous).await;
+            originals.discard(std::path::Path::new(&previous)).await;
+            Ok(())
         }
-        Ok(_) => {}
+        Ok(_) => Ok(()),
         Err(error) => {
-            let _ = tokio::fs::remove_file(&path).await;
-            return Err(error);
+            originals.discard(&path).await;
+            Err(error)
         }
-    }
+    };
+    originals.settle().await;
+    replaced?;
     if let Err(error) = session.quit().await {
         tracing::debug!(account_id, %error, "POP3 QUIT after restoring a message failed");
     }

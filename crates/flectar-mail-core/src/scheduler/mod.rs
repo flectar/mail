@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
-use crate::caldav::task::CalTaskHandle;
+use crate::caldav::task::CalTasks;
 use crate::sync::engine::{AccountHandle, SyncCmd};
 
 const TICK_SECS: u64 = 5;
@@ -28,7 +28,7 @@ pub fn spawn(
     calendar_db: Db,
     bus: EventBus,
     handles: Arc<RwLock<HashMap<i64, AccountHandle>>>,
-    cal_handles: Arc<RwLock<HashMap<i64, CalTaskHandle>>>,
+    cal_tasks: CalTasks,
     has_existing_work: bool,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
@@ -43,7 +43,7 @@ pub fn spawn(
             if !has_existing_work
                 && !calendar_db.is_open()
                 && handles.read().await.is_empty()
-                && cal_handles.read().await.is_empty()
+                && cal_tasks.is_empty().await
             {
                 continue;
             }
@@ -135,9 +135,7 @@ pub fn spawn(
                 for handle in handles.read().await.values() {
                     handle.send(SyncCmd::RunActions);
                 }
-                for handle in cal_handles.read().await.values() {
-                    handle.nudge();
-                }
+                cal_tasks.nudge(None).await;
             }
         }
     })

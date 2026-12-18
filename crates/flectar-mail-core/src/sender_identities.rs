@@ -90,8 +90,11 @@ impl Core {
                         .await?;
                 jmap_sender_identities(&account, &connected).await?
             }
-            // SMTP servers publish no identity list.
-            MailProtocol::Imap | MailProtocol::Pop3 => vec![primary_identity(&account)],
+            // SMTP servers publish no identity list, and Flectar Mail doesn't
+            // read one from Exchange yet.
+            MailProtocol::Imap | MailProtocol::Pop3 | MailProtocol::Exchange => {
+                vec![primary_identity(&account)]
+            }
             // It has no address to send from.
             MailProtocol::Local => Vec::new(),
         };
@@ -446,7 +449,9 @@ pub(crate) fn manual_identity_policy_for(protocol: MailProtocol) -> ManualIdenti
     match protocol {
         MailProtocol::Gmail | MailProtocol::Local => ManualIdentityPolicy::Never,
         MailProtocol::Jmap => ManualIdentityPolicy::WithinWildcard,
-        MailProtocol::Imap | MailProtocol::Pop3 => ManualIdentityPolicy::Any,
+        MailProtocol::Imap | MailProtocol::Pop3 | MailProtocol::Exchange => {
+            ManualIdentityPolicy::Any
+        }
     }
 }
 
@@ -844,6 +849,7 @@ mod tests {
             username: "primary@example.com".into(),
             jmap_url: String::new(),
             jmap_account_id: None,
+            ews_url: String::new(),
             incoming_host: String::new(),
             incoming_port: 993,
             smtp_host: String::new(),

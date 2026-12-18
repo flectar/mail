@@ -353,10 +353,8 @@ impl Core {
         for &account_id in accounts {
             self.restart_actor(account_id).await;
         }
-        for (account_id, handle) in self.cal_handles.read().await.iter() {
-            if accounts.contains(account_id) {
-                handle.nudge();
-            }
+        for &account_id in accounts {
+            self.cal_tasks.nudge(Some(account_id)).await;
         }
         for (account_id, handle) in self.card_handles.read().await.iter() {
             if accounts.contains(account_id) {
@@ -381,8 +379,13 @@ fn incoming_server(config: &AccountConfig) -> Option<(&'static str, String, u16)
             config.incoming_host.clone(),
             config.incoming_port,
         )),
-        MailProtocol::Jmap => {
-            let url = url::Url::parse(&config.jmap_url).ok()?;
+        MailProtocol::Jmap | MailProtocol::Exchange => {
+            let url = if config.mail_protocol == MailProtocol::Jmap {
+                &config.jmap_url
+            } else {
+                &config.ews_url
+            };
+            let url = url::Url::parse(url).ok()?;
             Some((
                 "https",
                 url.host_str()?.to_owned(),

@@ -12,7 +12,9 @@ pub mod alarms;
 pub(crate) mod edit;
 pub mod editor;
 mod timezones;
-mod windows_zones;
+pub(crate) use timezones::vtimezone;
+pub use timezones::{WrittenZone, written_zone};
+pub(crate) mod windows_zones;
 
 #[cfg(test)]
 pub(crate) use timezones::test_zone;
@@ -506,6 +508,35 @@ fn offset_at(obs: &[TzObservance], utc: NaiveDateTime) -> Option<i32> {
         .or_else(|| obs.first().map(|o| o.offset_to))
 }
 
+/// The clock that a VTIMEZONE of an iCalendar object defines, for a TZID
+/// that no time zone database names.
+#[derive(Debug)]
+pub(crate) struct DefinedZone(Vec<TzObservance>);
+
+impl DefinedZone {
+    /// The VTIMEZONE of `calendar` whose TZID is `tzid`, if it has
+    /// observances.
+    pub(crate) fn of(calendar: &str, tzid: &str) -> Option<Self> {
+        let lines = unfold(calendar);
+        parse_vtimezones(&lines)
+            .remove(tzid)
+            .filter(|observances| !observances.is_empty())
+            .map(Self)
+    }
+
+    /// The offset from UTC, in seconds, at the instant whose UTC wall
+    /// clock is `utc`.
+    pub(crate) fn offset_at(&self, utc: NaiveDateTime) -> Option<i32> {
+        offset_at(&self.0, utc)
+    }
+
+    /// The offset from UTC, in seconds, of the wall clock `local`, with
+    /// RFC 5545's rules for times that occur twice or not at all.
+    pub(crate) fn offset_for(&self, local: NaiveDateTime) -> Option<i32> {
+        offset_for(&self.0, local)
+    }
+}
+
 /// Resolve a wall clock against actual UTC transitions, with RFC 5545's
 /// earlier-fold and pre-gap disambiguation (including non-hour changes).
 fn offset_for(obs: &[TzObservance], local: NaiveDateTime) -> Option<i32> {
@@ -673,7 +704,7 @@ const MEETING_HOSTS: &[&str] = &[
 ];
 
 /// `value` when it is a web address.
-fn web_address(value: &str) -> Option<&str> {
+pub(crate) fn web_address(value: &str) -> Option<&str> {
     let value = value.trim();
     let scheme = value.get(..8).unwrap_or(value).to_ascii_lowercase();
     let rest = if scheme.starts_with("https://") {
@@ -816,6 +847,9 @@ pub fn parse_ics(text: &str) -> Vec<IcsEvent> {
                             if is_meeting_link(url) {
                                 offer_join_link(&mut join_link, 5, url);
                             }
+                        } else if ev.url.is_none() && crate::mid_url::message_id(value).is_some() {
+                            // The message an event was made from (#260).
+                            ev.url = Some(value.trim().to_owned());
                         }
                     }
                     // RFC 7986 §5.11; it may come more than once, for
@@ -1566,6 +1600,37 @@ pub(crate) fn merge_occurrences(
             .any(|c| c.kind == "VTIMEZONE" && CalendarParts::zone_id(c) == id);
         if !known {
             merged.components.insert(0, zone.clone());
+        }
+    }
+    Some(merged.render())
+}
+
+/// One calendar of the events of `calendars`, as a CalDAV server keeps the
+/// events of one UID in one resource: the properties of the first, every
+/// event of each in turn, and every time zone once, ahead of the events.
+/// None when `calendars` is empty.
+pub(crate) fn combined<'a>(calendars: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    let mut calendars = calendars.into_iter();
+    let mut merged = CalendarParts::parse(calendars.next()?);
+    for calendar in calendars {
+        for component in CalendarParts::parse(calendar).components {
+            if component.kind != "VTIMEZONE" {
+                merged.components.push(component);
+                continue;
+            }
+            let id = CalendarParts::zone_id(&component);
+            let known = merged
+                .components
+                .iter()
+                .any(|c| c.kind == "VTIMEZONE" && CalendarParts::zone_id(c) == id);
+            if !known {
+                let at = merged
+                    .components
+                    .iter()
+                    .position(|c| c.kind != "VTIMEZONE")
+                    .unwrap_or(merged.components.len());
+                merged.components.insert(at, component);
+            }
         }
     }
     Some(merged.render())
@@ -3010,5 +3075,29 @@ mod tests {
         );
         assert!(!carol.contains("RRULE"), "{carol}");
         assert_eq!(invitation_for(calendar, "REQUEST", "dan@example.com"), None);
+    }
+
+    #[test]
+    fn combined_calendars_hold_every_event_and_each_zone_once() {
+        let zone = "BEGIN:VTIMEZONE\r\nTZID:Europe/Berlin\r\nBEGIN:STANDARD\r\nDTSTART:19701025T030000\r\nTZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n";
+        let occurrence = |day: u32| {
+            format!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//{day}//EN\r\n{zone}BEGIN:VEVENT\r\nUID:series@test\r\nRECURRENCE-ID;TZID=Europe/Berlin:202601{day:02}T100000\r\nDTSTART;TZID=Europe/Berlin:202601{day:02}T110000\r\nSUMMARY:Day {day}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            )
+        };
+        let (first, second) = (occurrence(5), occurrence(12));
+        let merged = combined([first.as_str(), second.as_str()]).unwrap();
+
+        assert_eq!(merged.matches("BEGIN:VTIMEZONE").count(), 1);
+        assert!(merged.find("END:VTIMEZONE") < merged.find("BEGIN:VEVENT"));
+        assert!(merged.contains("PRODID:-//Test//5//EN"));
+        assert!(!merged.contains("PRODID:-//Test//12//EN"));
+        let summaries: Vec<_> = parse_ics(&merged)
+            .into_iter()
+            .map(|event| event.summary.unwrap_or_default())
+            .collect();
+        assert_eq!(summaries, ["Day 5", "Day 12"]);
+        assert_eq!(combined([first.as_str()]).as_deref(), Some(first.as_str()));
+        assert_eq!(combined(std::iter::empty()), None);
     }
 }

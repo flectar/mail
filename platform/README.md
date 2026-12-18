@@ -28,6 +28,9 @@ these aliases with [`cfg_aliases`](https://crates.io/crates/cfg_aliases):
 | `user_notifications` | New-mail notifications through Apple's User Notifications framework (macOS, iOS). |
 | `background_checks` | The system suspends the app in the background and wakes it to check for new mail (iOS, Android). |
 | `background_engine` | The system may start the app without its window, for a check for new mail or a button on a notification (Android). |
+| `system_symbols` | The build's look shows the system's own symbols as its icons: the Apple-style look, `look-apple`, on macOS and iOS. |
+| `system_material` | The build's look stands on a material the system draws behind the window: the Windows-style look, `look-windows`, on Windows. |
+| `look_flectar` | The build's look is Flectar Mail's own, `ui/looks/flectar`: no `look-*` feature names another. |
 | `rename_noreplace` | Core only: kernels with an atomic no-replace directory rename. |
 | `secret_service` | Core only: desktops where `keyring` stores secrets through the freedesktop Secret Service (Linux, FreeBSD and OpenBSD, not OpenHarmony). |
 
@@ -138,9 +141,18 @@ up changes that one function.
 
 | Tier | Platforms | Expectations |
 | --- | --- | --- |
-| 1 | Linux, Windows, macOS | Release packages. Lint and tests pass on every pull request. |
-| 2 | Android, iOS | Experimental builds. Lint passes on every pull request; a broken build blocks merging. |
+| 1 | Linux, Windows, macOS | Release packages. Lint and tests pass on every pull request, macOS as described below. |
+| 2 | Android, iOS | Experimental builds. Lint passes on every pull request, iOS as described below; a broken build blocks merging. |
 | 3 | OpenHarmony | In-tree with a named maintainer listed in the host README. Built by a manually dispatched workflow, not on pull requests. A port that stays broken while its maintainer can't be reached is marked unmaintained, and is removed only if nobody takes it over. |
+
+macOS and iOS lint on GitHub's macOS machines, which are scarce. A pull
+request lints them when it changes Apple code or how every target builds, such
+as the Apple hosts, files named for an Apple system, the manifests, the
+lockfile, build scripts, the toolchain or the lints' own workflow, whose paths
+list in `.github/workflows/apple-lints.yml` says exactly which. Main lints them
+after every merge and release tags before they build, so a break that gets
+past a pull request shows on main and is fixed there. To lint them on a branch,
+run the Apple lints workflow on it by hand.
 
 New platforms start at tier 3. A maintainer may promote a platform once it has
 been kept green for several releases and has an owner for its release builds.

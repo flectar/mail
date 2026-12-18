@@ -1,0 +1,146 @@
+import { AppTheme } from "../../design-system.slint";
+
+// The stronger line of a WinUI control's outline: the darker one under a
+// button in the light theme and the lighter one over it in the dark
+// (ControlElevationBorderBrush), the strong line under a text box and its
+// accent line while it has the focus. It is the control's own outline again
+// in another color, shown only over its last or its first pixels, so it
+// follows the corners. The faces of this look place it; nothing else imports
+// this file.
+export component EdgeLine inherits Rectangle {
+    in property <length> radius: 4px;
+    in property <length> thickness: 1px;
+    in property <length> reach: 2px;
+    in property <color> edge;
+    // Over the control's first pixels instead of its last.
+    in property <bool> top;
+    in property <length> around-width;
+    in property <length> around-height;
+    y: root.top ? 0px : root.around-height - root.reach;
+    width: root.around-width;
+    height: root.reach;
+    clip: true;
+    accessible-role: none;
+
+    Rectangle {
+        y: root.top ? 0px : root.reach - root.around-height;
+        width: root.around-width;
+        height: root.around-height;
+        border-radius: root.radius;
+        border-width: root.thickness;
+        border-color: root.edge;
+    }
+}
+
+// WinUI's colors and corners that have no value of their own in AppTheme or
+// LayoutMetrics.
+export global Win {
+    // OverlayCornerRadius: the corners of what floats, a flyout or a menu,
+    // and of the layer an app's content is on.
+    out property <length> overlay-radius: 8px;
+    // That layer's own corner, the inner one of its stroke (LayerCorner).
+    // The layer has it under a bar. Without one it begins at the window's own
+    // edge, and its stroke runs straight up to it.
+    out property <length> layer-radius: AppTheme.top-bar ? root.overlay-radius - 1px : 0px;
+    // CardStrokeColorDefault: around a card, the selected tab and the layer
+    // an app's content is on. It darkens in both themes, so in the dark one
+    // the fills alone tell those from the window.
+    out property <color> card-stroke: AppTheme.dark ? #00000019 : #0000000f;
+    // ComboBoxItemCornerRadius: a row of a flyout's list.
+    out property <length> item-radius: 3px;
+    // ControlStrokeColorSecondary: the stronger line of a button's outline,
+    // its last in the light theme and its first in the dark.
+    out property <color> button-edge: AppTheme.dark ? #ffffff18 : #00000029;
+    // ControlStrokeColorOnAccentDefault around an accent button, and
+    // ControlStrokeColorOnAccentSecondary, the last line under it.
+    out property <color> accent-stroke: #ffffff14;
+    out property <color> accent-bottom: AppTheme.dark ? #00000023 : #00000066;
+    // ControlStrongStrokeColorDefault: under a text box, around an empty
+    // check box, radio button or switch. ControlStrongStrokeColorDisabled
+    // while that is pressed or disabled.
+    out property <color> strong-stroke: AppTheme.dark ? #ffffff8b : #00000072;
+    out property <color> strong-stroke-disabled: AppTheme.dark ? #ffffff28 : #00000037;
+    // ControlAltFillColorSecondary, Tertiary and Quarternary: inside an empty
+    // check box, radio button or switch, under the pointer and pressed.
+    out property <color> alt-fill: AppTheme.dark ? #00000019 : #00000006;
+    out property <color> alt-hover: AppTheme.dark ? #ffffff0b : #0000000f;
+    out property <color> alt-pressed: AppTheme.dark ? #ffffff12 : #00000018;
+    // TextOnAccentFillColorPrimary, Secondary while pressed, and Disabled.
+    out property <color> on-accent: AppTheme.dark ? #000000 : #ffffff;
+    out property <color> on-accent-pressed: AppTheme.dark ? #00000080 : #ffffffb3;
+    out property <color> on-accent-disabled: AppTheme.dark ? #ffffff87 : #ffffff;
+    // AccentFillColorDisabled: what the accent fills, while disabled.
+    out property <color> accent-disabled: AppTheme.dark ? #ffffff28 : #00000037;
+    // ControlFillColorInputActive: a text box with the focus.
+    out property <color> input-active: AppTheme.dark ? #1e1e1eb3 : #ffffff;
+    // SubtleFillColorSecondary and Tertiary: under the pointer, and pressed.
+    out property <color> subtle-hover: AppTheme.dark ? #ffffff0f : #00000009;
+    out property <color> subtle-pressed: AppTheme.dark ? #ffffff0a : #00000006;
+    // TextFillColorSecondary: the knob of a switch that is off.
+    // TextFillColorDisabled: text and glyphs, while disabled.
+    out property <color> text-secondary: AppTheme.dark ? #ffffffc5 : #0000009e;
+    out property <color> text-disabled: AppTheme.dark ? #ffffff5d : #0000005c;
+}
+
+// The top left corner of the stroke around the layer an app's content is on,
+// in a square of the corner's radius: the card's stroke as a ring one pixel
+// wide. A layer's stroke lies outside its fill in WinUI
+// (BackgroundSizing InnerBorderEdge), so it is on the window, which it
+// darkens, and the layer's own corner is a pixel smaller (PageSurface).
+// TabStripSurface and LayerEdge each draw their rows of it.
+export component LayerCorner inherits Rectangle {
+    private property <float> r: Win.overlay-radius / 1px;
+
+    width: Win.overlay-radius;
+    height: Win.overlay-radius;
+    accessible-role: none;
+
+    Path {
+        width: parent.width;
+        height: parent.height;
+        fit: preserve;
+        fill: Win.card-stroke;
+        accessible-role: none;
+
+        MoveTo { x: 0; y: root.r; }
+        ArcTo { x: root.r; y: 0; radius-x: root.r; radius-y: root.r; sweep: true; }
+        LineTo { x: root.r; y: 1; }
+        ArcTo { x: 1; y: root.r; radius-x: root.r - 1; radius-y: root.r - 1; sweep: false; }
+        Close {}
+    }
+}
+
+// The stroke of the layer an app's content is on, where the layer meets the
+// rail: down the rail's last pixels, and around the layer's corner under a
+// tab strip, whose own last pixels have the line along the layer's top
+// (TabStripSurface). It begins a pixel left of the layer and at the layer's
+// first row, which is the corner's second.
+export component LayerEdge inherits Rectangle {
+    // The layer has its corner here, under a tab strip.
+    in property <bool> cornered;
+
+    width: Win.overlay-radius;
+    accessible-role: none;
+
+    if root.cornered : Rectangle {
+        x: 0px;
+        y: 0px;
+        height: Win.overlay-radius - 1px;
+        clip: true;
+        accessible-role: none;
+
+        // One pixel up: the corner begins in the strip's line.
+        LayerCorner {
+            x: 0px;
+            y: -1px;
+        }
+    }
+    Rectangle {
+        x: 0px;
+        y: root.cornered ? Win.overlay-radius - 1px : 0px;
+        width: 1px;
+        height: parent.height - self.y;
+        background: Win.card-stroke;
+        accessible-role: none;
+    }
+}
