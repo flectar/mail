@@ -2,7 +2,7 @@
 
 use crate::{
     AccountPresentationSettings, AccountRow, AppTheme, AppWindow, InboxState, InvitationSettings,
-    MessageColors, PAGE_SIZE, SyncUi, Updates,
+    MessageColors, PAGE_SIZE, SyncUi, ThemeDraft, Updates,
     account_controller::apply_connected_account_rows,
     avatar_initials,
     calendar::{
@@ -13,7 +13,7 @@ use crate::{
     mail_scope::Scope,
     mail_view_model::{refresh_list_metadata, refresh_rows_only},
     startup_metrics::StartupMetrics,
-    theme::stored_color,
+    theme::CustomPalette,
     ui_dispatch::UiWake,
 };
 use flectar_mail_core::{
@@ -22,8 +22,7 @@ use flectar_mail_core::{
     events::{CoreEvent, TransferReport},
     models::{
         Account, AccountConfig, CalendarConnection, CardDavConnection, JmapContacts, ListOrder,
-        Look, MailGrouping, MessageCursor, Settings, ThreadCursor,
-        normalized_workspace_list_pane_width,
+        MailGrouping, MessageCursor, Settings, ThreadCursor, normalized_workspace_list_pane_width,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -1104,8 +1103,12 @@ pub(crate) enum SettingsChange {
     /// The app starts. The language applies even when it matches the
     /// window's default, as it may not have applied yet.
     Startup,
-    /// A backup restore or a data reset replaced the saved choices.
-    Replaced,
+    /// A backup restored some of the saved choices.
+    Restored,
+    /// Deleting all local data reset the settings to their defaults.
+    Reset,
+    /// A look chosen on this device takes over from the current palette.
+    LookChanged,
     /// Another device changed the choices that sync
     /// (`device_sync::SYNCED_PREFERENCES` in the core). Those that stay on
     /// each device, such as its window, notification and accessibility
@@ -1131,12 +1134,6 @@ fn apply_reading(app: &AppWindow, settings: &Settings, change: SettingsChange) {
     app.set_message_view(settings.message_view.as_str().into());
     app.set_plain_text_fixed_width(fixed_width);
     crate::plain_text_view::apply_settings(settings.message_view, fixed_width);
-}
-
-/// The saved tray choices, which the tray icon follows.
-fn apply_tray(app: &AppWindow, settings: &Settings) {
-    crate::window_controller::TrayPreferences::saved(settings).show(app);
-    app.set_integrations_available(!cfg!(mobile));
 }
 
 /// The settings the window shows mail with: its look, language and date
@@ -1178,6 +1175,11 @@ pub(crate) fn apply_presentation(app: &AppWindow, settings: &Settings, change: S
         }
         .into(),
     );
+    apply_look(app, settings, change);
+}
+
+/// Show the saved theme, corners and sidebar icons under this device's look.
+pub(crate) fn apply_look(app: &AppWindow, settings: &Settings, change: SettingsChange) {
     // The look stays on each device, where another device's choices show
     // under the one in use.
     let look = if change.includes_device_choices() {
@@ -1185,15 +1187,9 @@ pub(crate) fn apply_presentation(app: &AppWindow, settings: &Settings, change: S
     } else {
         crate::look::shown(app)
     };
-    apply_look(app, settings, look);
-}
-
-/// The saved theme, corners and sidebar icons, and `look` over them, which
-/// sets its own where it follows the system (src/look.rs).
-pub(crate) fn apply_look(app: &AppWindow, settings: &Settings, look: Look) {
     app.set_monochrome_sidebar_icons(settings.monochrome_sidebar_icons);
     crate::corners::apply(app, settings.corners);
-    apply_theme(app, settings);
+    apply_theme(app, settings, change);
     crate::look::apply(app, look);
 }
 
@@ -1306,7 +1302,7 @@ fn apply_device_settings(app: &AppWindow, settings: &Settings) {
         settings.spelling_languages.clone(),
     );
     crate::spelling::apply_to_window(app);
-    apply_tray(app, settings);
+    crate::window_controller::apply_background_settings(app, settings.background);
     crate::window_chrome::apply_preference(
         app,
         crate::window_chrome::WindowFrame::parse(&settings.window_frame),
@@ -1318,7 +1314,7 @@ fn apply_device_settings(app: &AppWindow, settings: &Settings) {
 }
 
 /// The light or dark mode, palette and custom colors.
-fn apply_theme(app: &AppWindow, settings: &Settings) {
+fn apply_theme(app: &AppWindow, settings: &Settings, change: SettingsChange) {
     app.set_theme_mode(
         match settings.theme.as_str() {
             "carbon" | "dark" => "dark",
@@ -1336,17 +1332,20 @@ fn apply_theme(app: &AppWindow, settings: &Settings) {
         }
         .into(),
     );
-    let custom = &settings.custom_theme;
-    theme.set_custom_light_primary(stored_color(&custom.light_primary, "#0969DA"));
-    theme.set_custom_light_page_bg(stored_color(&custom.light_page_background, "#F2F2F0"));
-    theme.set_custom_light_surface(stored_color(&custom.light_surface, "#FFFFFF"));
-    theme.set_custom_light_text(stored_color(&custom.light_text, "#202120"));
-    theme.set_custom_light_border(stored_color(&custom.light_border, "#D9D9D6"));
-    theme.set_custom_dark_primary(stored_color(&custom.dark_primary, "#0969DA"));
-    theme.set_custom_dark_page_bg(stored_color(&custom.dark_page_background, "#111213"));
-    theme.set_custom_dark_surface(stored_color(&custom.dark_surface, "#18191A"));
-    theme.set_custom_dark_text(stored_color(&custom.dark_text, "#F3F3F2"));
-    theme.set_custom_dark_border(stored_color(&custom.dark_border, "#3A3B3C"));
+
+    // Compare with the palette saved before the first edit, since the
+    // window now shows the preview. A reset or a new look always replaces it.
+    let saved = CustomPalette::saved(&settings.custom_theme);
+    let draft = app.global::<ThemeDraft>();
+    if matches!(change, SettingsChange::Synced | SettingsChange::Restored)
+        && draft.get_dirty()
+        && saved == CustomPalette::before_edit(&draft)
+    {
+        return;
+    }
+
+    draft.set_dirty(false);
+    saved.apply(&theme);
 }
 
 #[cfg(test)]
@@ -2002,7 +2001,9 @@ mod warm_start_tests {
     /// default, not only the choices each used to list (#794).
     #[test]
     fn a_restore_and_a_reset_show_every_saved_choice() {
-        use flectar_mail_core::models::{AddInvitations, CustomTheme, ReduceMotion};
+        use flectar_mail_core::models::{
+            AddInvitations, BackgroundSettings, CustomTheme, ReduceMotion,
+        };
         let harness = Harness::new();
         let app = &harness.app;
         harness.apply(&Settings::default(), SettingsChange::Startup);
@@ -2022,10 +2023,15 @@ mod warm_start_tests {
             notifications_enabled: false,
             single_key_shortcuts: false,
             sync_interval_minutes: 15,
+            background: BackgroundSettings {
+                show_tray_icon: false,
+                keep_running_on_close: true,
+                start_in_background: true,
+            },
             ..Settings::default()
         };
 
-        harness.apply(&restored, SettingsChange::Replaced);
+        harness.apply(&restored, SettingsChange::Restored);
 
         let theme = app.global::<AppTheme>();
         assert_eq!(theme.get_preset(), "custom");
@@ -2043,9 +2049,12 @@ mod warm_start_tests {
         assert!(!app.get_notifications_enabled());
         assert!(!app.global::<crate::Shortcuts>().get_single_keys());
         assert_eq!(app.get_sync_interval_minutes(), 15);
+        assert!(!app.get_show_tray_icon());
+        assert_eq!(app.get_keep_running_on_close(), cfg!(desktop));
+        assert_eq!(app.get_start_in_background(), cfg!(desktop));
 
         // A data reset deletes the saved settings.
-        harness.apply(&Settings::default(), SettingsChange::Replaced);
+        harness.apply(&Settings::default(), SettingsChange::Reset);
 
         assert_eq!(theme.get_preset(), "default");
         assert_eq!(
@@ -2065,6 +2074,9 @@ mod warm_start_tests {
         assert!(app.get_notifications_enabled());
         assert!(app.global::<crate::Shortcuts>().get_single_keys());
         assert_eq!(app.get_sync_interval_minutes(), 5);
+        assert!(!app.get_show_tray_icon());
+        assert!(!app.get_keep_running_on_close());
+        assert!(!app.get_start_in_background());
     }
 
     /// Another device's change shows the choices that sync and leaves those
@@ -2107,6 +2119,83 @@ mod warm_start_tests {
             here.plain_text_fixed_width
         );
         assert_eq!(app.get_workspace_list_pane_width(), 500.0);
+    }
+
+    /// An unsaved palette survives a synced change that leaves the palette
+    /// alone, and ends when another device changes the palette itself
+    /// (#943).
+    #[test]
+    fn a_synced_palette_change_ends_an_unsaved_draft() {
+        use flectar_mail_core::models::CustomTheme;
+        let harness = Harness::new();
+        let app = &harness.app;
+        let theme = app.global::<AppTheme>();
+        let draft = app.global::<ThemeDraft>();
+        let mut saved = Settings {
+            theme: "light".into(),
+            theme_preset: "custom".into(),
+            custom_theme: CustomTheme {
+                light_primary: "#1122AA".into(),
+                ..CustomTheme::default()
+            },
+            ..Settings::default()
+        };
+        harness.apply(&saved, SettingsChange::Startup);
+        let saved_color = theme.get_custom_light_primary();
+        assert_eq!(saved_color, slint::Color::from_rgb_u8(0x11, 0x22, 0xaa));
+
+        // The editor previews an unsaved color.
+        draft.invoke_begin();
+        let unsaved = slint::Color::from_rgb_u8(0xff, 0x00, 0x00);
+        theme.set_custom_light_primary(unsaved);
+        assert!(draft.get_dirty());
+
+        // A mode change applies even while editing. The same color can
+        // arrive with a different spelling.
+        saved.theme = "dark".into();
+        saved.custom_theme.light_primary = "#1122aa".into();
+        harness.apply(&saved, SettingsChange::Synced);
+        assert_eq!(app.get_theme_mode(), "dark");
+        assert_eq!(theme.get_custom_light_primary(), unsaved);
+        assert!(draft.get_dirty());
+
+        // A change in the other mode replaces the whole palette. Closing
+        // Settings must leave the new colors on screen.
+        saved.custom_theme.dark_border = "#445566".into();
+        harness.apply(&saved, SettingsChange::Synced);
+        assert!(!draft.get_dirty());
+        draft.invoke_revert();
+        assert_eq!(theme.get_custom_light_primary(), saved_color);
+        assert_eq!(
+            theme.get_custom_dark_border(),
+            slint::Color::from_rgb_u8(0x44, 0x55, 0x66)
+        );
+    }
+
+    #[test]
+    fn a_restore_keeps_edits_to_the_default_colors_until_a_data_reset() {
+        let harness = Harness::new();
+        let theme = harness.app.global::<AppTheme>();
+        let draft = harness.app.global::<ThemeDraft>();
+        let mut saved = Settings {
+            theme_preset: "custom".into(),
+            ..Settings::default()
+        };
+        harness.apply(&saved, SettingsChange::Startup);
+        let default = theme.get_custom_light_primary();
+        draft.invoke_begin();
+        let unsaved = slint::Color::from_rgb_u8(0xff, 0, 0);
+        theme.set_custom_light_primary(unsaved);
+
+        saved.show_avatars = !saved.show_avatars;
+        harness.apply(&saved, SettingsChange::Restored);
+        assert_eq!(harness.app.get_show_avatars(), saved.show_avatars);
+        assert!(draft.get_dirty());
+        assert_eq!(theme.get_custom_light_primary(), unsaved);
+
+        harness.apply(&Settings::default(), SettingsChange::Reset);
+        assert!(!draft.get_dirty());
+        assert_eq!(theme.get_custom_light_primary(), default);
     }
 
     /// Keys changed on a device with this operating system replace the
@@ -2168,11 +2257,14 @@ mod warm_start_tests {
         harness.apply(&Settings::default(), SettingsChange::Startup);
         assert!(switched.borrow().is_empty());
 
-        harness.apply(&Settings::default(), SettingsChange::Replaced);
-        assert_eq!(*switched.borrow(), [false]);
-
-        harness.apply(&Settings::default(), SettingsChange::Synced);
-        assert_eq!(*switched.borrow(), [false, false]);
+        for change in [
+            SettingsChange::Restored,
+            SettingsChange::Reset,
+            SettingsChange::Synced,
+        ] {
+            harness.apply(&Settings::default(), change);
+            assert_eq!(switched.take(), [false]);
+        }
     }
 
     #[test]
