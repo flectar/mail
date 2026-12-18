@@ -5847,12 +5847,15 @@ async fn run_reader(ctx: SyncCtx, config: AccountConfig, mut rx: mpsc::Receiver<
 }
 
 /// Downloads and stores the bodies of `message_ids`, which the reader
-/// claimed, with `hydrate` a Gmail thread at a time. Then it releases the
-/// claim on each body it couldn't store, as IMAP does, so opening the
-/// message again retries: one without a Gmail thread, one whose thread
-/// failed to download and one its thread came without. No event goes out
-/// for those, since the open reader would ask again at once and, while
-/// offline, fail again in a tight loop.
+/// claimed, with `hydrate` a Gmail thread at a time. When Gmail asks to
+/// wait, the account pauses and the rest of the batch isn't asked for.
+/// Then it releases the claim on each body it couldn't store, as IMAP does,
+/// so opening the message again retries: one without a Gmail thread and one
+/// whose thread failed to download or wasn't asked for. A message the
+/// thread came without is usually gone by then, since storing a whole
+/// thread drops what Gmail no longer lists in it, and the release covers
+/// one that stays. No event goes out for those, since the open reader would
+/// ask again at once and, while offline, fail again in a tight loop.
 async fn read_bodies<F, Fut>(
     ctx: &SyncCtx,
     account_id: i64,
@@ -5892,8 +5895,18 @@ async fn read_bodies<F, Fut>(
     match thread_ids {
         Ok(thread_ids) => {
             for thread_id in thread_ids {
-                if let Err(error) = hydrate(thread_id.clone()).await {
-                    tracing::warn!(account_id, %thread_id, %error, "Gmail hydration failed");
+                match hydrate(thread_id.clone()).await {
+                    Ok(_) => {}
+                    // Asking for the rest now would only make Gmail's wait
+                    // longer. Their claims are released below.
+                    Err(error @ CoreError::RateLimited { .. }) => {
+                        tracing::warn!(account_id, %thread_id, %error, "Gmail asked the reader to wait");
+                        note_limit(ctx, account_id, &error);
+                        break;
+                    }
+                    Err(error) => {
+                        tracing::warn!(account_id, %thread_id, %error, "Gmail hydration failed");
+                    }
                 }
             }
         }
@@ -8639,5 +8652,32 @@ mod body_retry_tests {
         assert_eq!(body_state(&ctx, 811).await, "none");
         assert_eq!(body_state(&ctx, 812).await, "none");
         assert_eq!(body_state(&ctx, 813).await, "fetching");
+    }
+
+    /// When Gmail asks to wait, the reader stops asking, the account
+    /// pauses, and every claim in the batch is released.
+    #[tokio::test]
+    async fn issue_1003_a_gmail_rate_limit_stops_the_batch_and_pauses_the_account() {
+        let (_dir, ctx, _config) = gmail_account().await;
+        claimed(&ctx, &[(820, Some("thread-a")), (821, Some("thread-b"))]).await;
+        let asked = std::sync::Mutex::new(Vec::new());
+
+        read_bodies(&ctx, 1, vec![820, 821], |thread_id| {
+            asked.lock().unwrap().push(thread_id);
+            async move {
+                Err::<Vec<i64>, _>(CoreError::RateLimited {
+                    service: "Gmail".into(),
+                    kind: crate::error::LimitKind::Requests,
+                    retry_after: None,
+                    detail: "userRateLimitExceeded".into(),
+                })
+            }
+        })
+        .await;
+
+        assert_eq!(*asked.lock().unwrap(), ["thread-a"]);
+        assert_eq!(body_state(&ctx, 820).await, "none");
+        assert_eq!(body_state(&ctx, 821).await, "none");
+        assert!(ctx.pace.account(1).paused().is_some());
     }
 }
