@@ -1,6 +1,6 @@
 [workspace]
 members = ["crates/flectar-mail-core", "crates/flectar-spell", "crates/macos-sandbox", "crates/renderer-probe"]
-exclude = ["crates/blitz-dom", "crates/blitz-paint", "crates/fontique", "crates/i-slint-backend-android-activity", "crates/i-slint-backend-winit", "crates/i-slint-core", "crates/i-slint-renderer-software", "crates/jmap-client", "crates/smithay-clipboard", "crates/spellbook", "crates/vello", "crates/web_atoms", "crates/winit"]
+exclude = ["crates/blitz-dom", "crates/blitz-paint", "crates/cosmic-text", "crates/fontique", "crates/i-slint-backend-android-activity", "crates/i-slint-backend-winit", "crates/i-slint-core", "crates/i-slint-renderer-software", "crates/jmap-client", "crates/smithay-clipboard", "crates/spellbook", "crates/vello", "crates/web_atoms", "crates/winit"]
 resolver = "3"
 
 [workspace.dependencies]
@@ -33,6 +33,9 @@ i-slint-core = { path = "crates/i-slint-core" }
 # variable fonts without an italic face, such as the bundled Google Sans Flex,
 # stay upright; see patches/fontique/README.md.
 fontique = { path = "crates/fontique" }
+# cosmic-text 0.19 can't leave room below a paragraph, which the composer shows
+# after a paragraph Enter ended; see patches/cosmic-text/README.md.
+cosmic-text = { path = "crates/cosmic-text" }
 # Vello drops Calibri's letters on the GPU; see patches/vello/README.md.
 vello = { path = "crates/vello" }
 # jmap-client makes its own HTTP clients, which can't take the app's proxy and

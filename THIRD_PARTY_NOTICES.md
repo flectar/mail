@@ -115,6 +115,17 @@ source is <https://github.com/linebender/parley>. The source checksum, the
 patches, and their removal conditions are documented in
 [`patches/fontique/README.md`](patches/fontique/README.md).
 
+## cosmic-text
+
+The composer lays out its text with the locally patched `cosmic-text` 0.19.0
+crate. It is copyright © 2022 System76 and licensed under MIT or Apache-2.0;
+its license texts are retained in
+[`crates/cosmic-text/LICENSE-MIT`](crates/cosmic-text/LICENSE-MIT) and
+[`crates/cosmic-text/LICENSE-APACHE`](crates/cosmic-text/LICENSE-APACHE). The
+upstream source is <https://github.com/pop-os/cosmic-text>. The source
+checksum, the patch, and its removal condition are documented in
+[`patches/cosmic-text/README.md`](patches/cosmic-text/README.md).
+
 ## Candle
 
 The optional CPU embedding runtime uses the published Candle crates under

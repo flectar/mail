@@ -18,6 +18,9 @@ i-slint-core = { path = "../../crates/i-slint-core" }
 # variable fonts without an italic face, such as the bundled Google Sans Flex,
 # stay upright; see patches/fontique/README.md.
 fontique = { path = "../../crates/fontique" }
+# cosmic-text 0.19 can't leave room below a paragraph, which the composer shows
+# after a paragraph Enter ended; see patches/cosmic-text/README.md.
+cosmic-text = { path = "../../crates/cosmic-text" }
 # Slint finishes the activity on a Back that no element takes, while the app
 # steps back through its screens; see patches/slint-android-activity/README.md.
 i-slint-backend-android-activity = { path = "../../crates/i-slint-backend-android-activity" }
