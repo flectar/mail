@@ -1,8 +1,10 @@
 //! The rule editor opens over Settings for a rule wherever it runs, and its
-//! buttons stay inside it at desktop and phone sizes.
+//! buttons stay inside it at desktop and phone sizes, and on a desktop whose
+//! labels don't fit side by side.
 
 use i_slint_core::accessibility::AccessibleStringProperty;
 use i_slint_core::item_tree::ItemRc;
+use i_slint_core::lengths::LogicalLength;
 use i_slint_core::window::WindowInner;
 use slint::platform::{
     Platform, WindowAdapter,
@@ -144,4 +146,37 @@ fn editor_opens_for_every_place_with_its_buttons_inside() {
             }
         }
     }
+
+    // Large text on a desktop makes the four labels wider than the editor,
+    // as a long translation does, so the buttons stack in the editor's full
+    // 640 px, Save rule above Cancel.
+    ui.window().set_size(slint::PhysicalSize::new(1320, 800));
+    ui.set_compact(false);
+    WindowInner::from_pub(ui.window())
+        .context()
+        .set_platform_default_font_size(Some(LogicalLength::new(24.0)));
+    let (left, right) = (340.0, 980.0);
+    rules.set_editing_id(6);
+    rules.set_place("".into());
+    rules.set_place_why("".into());
+    rules.set_editing(true);
+    draw();
+    let mut tops = Vec::new();
+    for label in ["Save rule", "Cancel", "Run on Inbox…", "Delete rule"] {
+        let button = labelled(&ui, label)
+            .unwrap_or_else(|| panic!("{label} is in the editor with large text"));
+        let geometry = button.geometry();
+        let origin = button.map_to_window(geometry.origin);
+        assert!(
+            origin.x >= left - 0.5 && origin.x + geometry.width() <= right + 0.5,
+            "{label} at {}..{} stays inside the editor's {left}..{right} with large text",
+            origin.x,
+            origin.x + geometry.width(),
+        );
+        tops.push(origin.y);
+    }
+    assert!(
+        tops.is_sorted_by(|above, below| above < below),
+        "the buttons stack, Save rule first, with large text: {tops:?}",
+    );
 }
