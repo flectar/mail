@@ -494,7 +494,11 @@ pub(super) fn apply_connected_accounts(
                     .unwrap_or(-1),
                 calendar_connections: calendar_connection_rows(calendars),
                 provider_calendar_connected: calendars.iter().any(|connection| {
-                    connection.kind != flectar_mail_core::models::CalendarConnectionKind::Generic
+                    matches!(
+                        connection.kind,
+                        flectar_mail_core::models::CalendarConnectionKind::Google
+                            | flectar_mail_core::models::CalendarConnectionKind::Microsoft
+                    )
                 }),
                 provider_calendar_error: calendar_errors
                     .get(&account.id)

@@ -188,6 +188,7 @@ pub(crate) struct Item {
     pub(crate) to: Vec<Address>,
     pub(crate) cc: Vec<Address>,
     pub(crate) bcc: Vec<Address>,
+    pub(crate) reply_to: Vec<Address>,
     pub(crate) message_id: Option<String>,
     pub(crate) in_reply_to: Option<String>,
     pub(crate) references: Option<String>,
@@ -248,6 +249,9 @@ impl Item {
         if headers.bcc.is_empty() {
             headers.bcc = from_properties.bcc;
         }
+        if headers.reply_to.is_empty() {
+            headers.reply_to = from_properties.reply_to;
+        }
         if headers.date_ms.is_none() {
             headers.date_ms = from_properties.date_ms;
         }
@@ -293,6 +297,7 @@ impl Item {
             to: self.to.clone(),
             cc: self.cc.clone(),
             bcc: self.bcc.clone(),
+            reply_to: self.reply_to.clone(),
             date_ms: self.sent_ms.or(self.received_ms),
             is_automated: report
                 || self
@@ -506,6 +511,7 @@ impl Client {
                 r#"<t:FieldURI FieldURI="message:ToRecipients"/>"#,
                 r#"<t:FieldURI FieldURI="message:CcRecipients"/>"#,
                 r#"<t:FieldURI FieldURI="message:BccRecipients"/>"#,
+                r#"<t:FieldURI FieldURI="message:ReplyTo"/>"#,
             ));
         }
         properties.push_str(concat!(
@@ -823,6 +829,7 @@ fn item(message: &Element) -> Outcome<Item> {
         to: mailboxes(item, "ToRecipients"),
         cc: mailboxes(item, "CcRecipients"),
         bcc: mailboxes(item, "BccRecipients"),
+        reply_to: mailboxes(item, "ReplyTo"),
         message_id: item.text_of("InternetMessageId").map(str::to_owned),
         in_reply_to: item.text_of("InReplyTo").map(str::to_owned),
         references: item.text_of("References").map(str::to_owned),

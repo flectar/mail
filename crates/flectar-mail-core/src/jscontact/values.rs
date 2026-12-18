@@ -279,7 +279,7 @@ pub(super) fn structured(value: &str) -> Vec<Vec<String>> {
 /// 3.4): those of a list parameter such as TYPE one by one even when
 /// written as one quoted value, and those of any other parameter as
 /// written between its unquoted commas.
-pub(super) fn param_values(param: &super::line::Param) -> Vec<String> {
+pub(super) fn param_values(param: &crate::jsconvert::line::Param) -> Vec<String> {
     if super::MULTI_VALUED_PARAMS.contains(&param.name.as_str()) {
         param.items().map(str::to_owned).collect()
     } else {
@@ -290,7 +290,7 @@ pub(super) fn param_values(param: &super::line::Param) -> Vec<String> {
 /// A jCard property (RFC 7095) for a vCard line that has no JSContact
 /// form. Without a VALUE parameter its type is "unknown" and the value
 /// stays as written (RFC 7095 section 5.1).
-pub(super) fn jcard_property(line: &super::line::Line) -> Value {
+pub(super) fn jcard_property(line: &crate::jsconvert::line::Line) -> Value {
     let mut params = Map::new();
     if let Some(group) = &line.group {
         params.insert("group".into(), group.to_ascii_lowercase().into());
@@ -391,7 +391,7 @@ fn jcard_values(kind: &str, value: &str) -> Vec<Value> {
 }
 
 /// The vCard line of a jCard property, or `None` if it is malformed.
-pub(super) fn jcard_line(prop: &Value) -> Option<super::line::Line> {
+pub(super) fn jcard_line(prop: &Value) -> Option<crate::jsconvert::line::Line> {
     let items = prop.as_array()?;
     let name = items.first()?.as_str()?.to_ascii_uppercase();
     if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
@@ -400,7 +400,7 @@ pub(super) fn jcard_line(prop: &Value) -> Option<super::line::Line> {
     let params = items.get(1)?.as_object()?;
     let kind = items.get(2)?.as_str()?.to_ascii_lowercase();
     let values = &items[3..];
-    let mut line = super::line::Line::new(&name, String::new());
+    let mut line = crate::jsconvert::line::Line::new(&name, String::new());
     for (param, value) in params {
         if param.eq_ignore_ascii_case("group") {
             line.group = value
@@ -424,7 +424,7 @@ pub(super) fn jcard_line(prop: &Value) -> Option<super::line::Line> {
         if values.is_empty() {
             continue;
         }
-        line.params.push(super::line::Param {
+        line.params.push(crate::jsconvert::line::Param {
             name: param.to_ascii_uppercase(),
             values,
         });
@@ -466,12 +466,12 @@ pub(super) fn jcard_line(prop: &Value) -> Option<super::line::Line> {
     if !vcard_default_type(&name).is_some_and(|default| default == kind) {
         line.params.insert(
             0,
-            super::line::Param::new("VALUE", kind.to_ascii_uppercase()),
+            crate::jsconvert::line::Param::new("VALUE", kind.to_ascii_uppercase()),
         );
     }
     let text = |value: &Value| -> Option<String> {
         Some(match kind.as_str() {
-            "text" => super::line::text(&scalar_text(value)?),
+            "text" => crate::jsconvert::line::text(&scalar_text(value)?),
             "date" | "time" | "date-time" | "date-and-or-time" | "timestamp" => {
                 basic_datetime(&scalar_text(value)?)
             }

@@ -2034,6 +2034,11 @@ pub struct MessageDetail {
     pub from: Address,
     pub to: Vec<Address>,
     pub cc: Vec<Address>,
+    /// Where the author asks replies to go (RFC 5322 section 3.6.2), in
+    /// place of `from`. Empty when the message names none, and for mail
+    /// stored before Reply-To was kept, unless the original read for a reply
+    /// names it.
+    pub reply_to: Vec<Address>,
     pub subject: String,
     pub date: i64,
     pub is_read: bool,
@@ -3409,7 +3414,8 @@ impl MessageAppearance {
 }
 
 /// Whether the interface reduces motion (#231): as the operating system asks,
-/// or always, or never.
+/// or always, or never. `NoAnimations` goes further than reducing motion: fades
+/// and color changes happen at once too, and a wheel step lands at once.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ReduceMotion {
@@ -3417,6 +3423,8 @@ pub enum ReduceMotion {
     System,
     On,
     Off,
+    #[serde(rename = "none")]
+    NoAnimations,
 }
 
 impl ReduceMotion {
@@ -3425,6 +3433,7 @@ impl ReduceMotion {
             Self::System => "system",
             Self::On => "on",
             Self::Off => "off",
+            Self::NoAnimations => "none",
         }
     }
 
@@ -3433,6 +3442,7 @@ impl ReduceMotion {
             "system" => Some(Self::System),
             "on" => Some(Self::On),
             "off" => Some(Self::Off),
+            "none" => Some(Self::NoAnimations),
             _ => None,
         }
     }
@@ -4326,6 +4336,11 @@ pub struct Settings {
     /// in `threads.routed_tab`).
     #[serde(default)]
     pub notification_tabs: Vec<String>,
+    /// On the desktop, a click on a new-mail notification opens the
+    /// conversation in a window of its own instead of bringing the main
+    /// window up. Off by default, which keeps the main window's behavior.
+    #[serde(default)]
+    pub notification_open_in_window: bool,
     /// Rich signatures. An account may own several; the composer picks one by
     /// mode via `signature_defaults` (or a manual override).
     #[serde(default)]
@@ -4691,6 +4706,7 @@ impl Default for Settings {
             check_for_updates: true,
             notification_scope: default_notification_scope(),
             notification_tabs: Vec::new(),
+            notification_open_in_window: false,
             signature_list: Vec::new(),
             signature_defaults: std::collections::HashMap::new(),
             account_themes: std::collections::HashMap::new(),
@@ -4798,9 +4814,9 @@ pub struct CalendarEvent {
 }
 
 /// How a calendar connection reaches its server. An account holds at most
-/// one Google or Microsoft connection, which signs in with the account's own
-/// OAuth tokens, and any number of CalDAV connections with their own
-/// username and app password (for example a shared mailbox's calendar).
+/// one Google, Microsoft or JMAP connection, which signs in as the account
+/// does, and any number of CalDAV connections with their own username and
+/// app password (for example a shared mailbox's calendar).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CalendarConnectionKind {
@@ -4810,6 +4826,9 @@ pub enum CalendarConnectionKind {
     Generic,
     /// Outlook and Microsoft 365 over Microsoft Graph.
     Microsoft,
+    /// A JMAP account's server, which offers its calendars
+    /// (draft-ietf-jmap-calendars). It comes and goes with that offer.
+    Jmap,
 }
 
 impl CalendarConnectionKind {
@@ -4818,6 +4837,7 @@ impl CalendarConnectionKind {
             Self::Google => "google",
             Self::Generic => "generic",
             Self::Microsoft => "microsoft",
+            Self::Jmap => "jmap",
         }
     }
 
@@ -4826,6 +4846,7 @@ impl CalendarConnectionKind {
             "google" => Some(Self::Google),
             "generic" => Some(Self::Generic),
             "microsoft" => Some(Self::Microsoft),
+            "jmap" => Some(Self::Jmap),
             _ => None,
         }
     }
@@ -5246,7 +5267,12 @@ mod tests {
         assert!(s.show_avatars);
         assert_eq!(s.message_appearance, MessageAppearance::System);
         assert_eq!(s.reduce_motion, ReduceMotion::System);
-        for motion in [ReduceMotion::System, ReduceMotion::On, ReduceMotion::Off] {
+        for motion in [
+            ReduceMotion::System,
+            ReduceMotion::On,
+            ReduceMotion::Off,
+            ReduceMotion::NoAnimations,
+        ] {
             assert_eq!(ReduceMotion::parse(motion.as_str()), Some(motion));
         }
         assert_eq!(s.interface_text_size, InterfaceTextSize::Default);
@@ -5302,6 +5328,8 @@ mod tests {
         assert_eq!(s.new_mail_account, None);
         // One message is open at a time until Settings says otherwise.
         assert!(!s.keep_messages_open);
+        // A notification opens the main window until Settings says otherwise.
+        assert!(!s.notification_open_in_window);
         // New installs draw their own frame; a saved choice stays.
         assert_eq!(s.window_frame, "integrated");
         let saved: Settings = serde_json::from_str(

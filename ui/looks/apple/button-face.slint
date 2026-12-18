@@ -1,5 +1,5 @@
 import { HorizontalBox } from "std-widgets.slint";
-import { AppTheme, LayoutMetrics } from "../../design-system.slint";
+import { AppTheme, LayoutMetrics, MotionSettings } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
 import { Apple } from "apple.slint";
 import { FocusRing } from "focus-ring.slint";
@@ -47,7 +47,7 @@ export component ButtonFace inherits Rectangle {
     Rectangle {
         border-radius: Apple.grown(root.border-radius, root.height);
         background: root.fill-color;
-        animate background { duration: 100ms; easing: ease-out; }
+        animate background { duration: 100ms; easing: ease-out; enabled: MotionSettings.enabled; }
     }
 
     // The focus ring goes around the face's grown corners, which only the

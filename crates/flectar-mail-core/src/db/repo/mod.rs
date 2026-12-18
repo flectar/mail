@@ -18,6 +18,7 @@ pub mod event_reminders;
 pub mod ews;
 pub mod folders;
 pub mod gmail;
+pub mod jmap_calendars;
 pub mod jmap_contacts;
 pub mod labels;
 pub mod list_orders;

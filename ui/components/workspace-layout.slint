@@ -146,7 +146,7 @@ export component WorkspacePaneResizeHandle inherits Rectangle {
 
     private property <color> line-color: resize-hit.pressed || resize-hit.has-hover || resize-focus.focus-visible
         ? root.active-color : root.divider-color;
-    animate line-color { duration: 150ms; easing: ease-out; }
+    animate line-color { duration: 150ms; easing: ease-out; enabled: MotionSettings.enabled; }
 
     width: LayoutMetrics.divider-width;
     horizontal-stretch: 0;

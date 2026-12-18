@@ -285,6 +285,8 @@ pub struct ComposeSource {
     pub from: Address,
     pub to: Vec<Address>,
     pub cc: Vec<Address>,
+    /// Where the author asks replies to go, in place of `from`.
+    pub reply_to: Vec<Address>,
     pub subject: String,
     pub date: i64,
     pub text_body: String,
@@ -1569,6 +1571,43 @@ impl CoreMailSource {
         ))
     }
 
+    /// Match the list's grouping even when the notified mail isn't in the
+    /// list. The row determines what marking read, archiving and deleting do.
+    #[cfg(desktop)]
+    pub async fn notification_row(
+        &self,
+        account_id: i64,
+        thread_id: i64,
+        message_id: i64,
+    ) -> Result<Option<MailMessage>, String> {
+        let Some(message) = self
+            .core
+            .get_message_summary(message_id)
+            .await
+            .map_err(|error| error.to_string())?
+            .filter(|message| message.account_id == account_id && message.thread_id == thread_id)
+        else {
+            // The notification may have outlived its message or its account.
+            return Ok(None);
+        };
+        let accounts = self
+            .core
+            .list_accounts()
+            .await
+            .map_err(|error| error.to_string())?;
+        let folder = StandardMailbox::Inbox.label();
+        Ok(match self.grouping() {
+            MailGrouping::Messages => message_summary_to_message(message, &accounts, folder),
+            MailGrouping::Conversations => self
+                .core
+                .get_thread_summary(thread_id)
+                .await
+                .map_err(|error| error.to_string())?
+                .filter(|thread| thread.account_id == account_id)
+                .and_then(|thread| summary_to_message(thread, &accounts, folder)),
+        })
+    }
+
     /// Load the selected thread as independent messages. Bodies are still
     /// fetched lazily by the core and the UI expands only one message at a
     /// time, so opening a long conversation does not create a renderer per
@@ -1666,12 +1705,12 @@ impl CoreMailSource {
         // a reply or forward could not carry. Its body is as it was written,
         // without the messages the reader shows below it (#257). Should that
         // take too long, it's what the reader shows.
-        let (text_body, html_body, attachments, shows_messages) = match tokio::time::timeout(
+        let for_compose = tokio::time::timeout(
             COMPOSE_IMAGES_WAIT,
             self.core.get_body_for_compose(message.id),
         )
-        .await
-        {
+        .await;
+        let (text_body, html_body, attachments, shows_messages, reply_to) = match for_compose {
             Ok(Ok(detail))
                 if detail.body_state == "cached"
                     || detail.html_body.is_some()
@@ -1685,6 +1724,8 @@ impl CoreMailSource {
                     detail.html_body,
                     detail.attachments,
                     shows_messages,
+                    // Read from the original for mail stored without it.
+                    detail.reply_to,
                 )
             }
             _ => (
@@ -1692,6 +1733,7 @@ impl CoreMailSource {
                 message.html_body.clone(),
                 message.attachments.clone(),
                 false,
+                message.reply_to.clone(),
             ),
         };
         let html_body = html_body.filter(|html| !html.trim().is_empty());
@@ -1706,6 +1748,7 @@ impl CoreMailSource {
             from: message.from.clone(),
             to: message.to.clone(),
             cc: message.cc.clone(),
+            reply_to,
             subject: message.subject.clone(),
             date: message.date,
             // A message not read yet is answered with its preview, but not
@@ -2284,6 +2327,11 @@ impl CoreMailSource {
 
     pub async fn set_unread_badge(&self, enabled: bool) -> Result<(), String> {
         self.update_settings(move |settings| settings.unread_badge_enabled = enabled)
+            .await
+    }
+
+    pub async fn set_notification_open_in_window(&self, enabled: bool) -> Result<(), String> {
+        self.update_settings(move |settings| settings.notification_open_in_window = enabled)
             .await
     }
 

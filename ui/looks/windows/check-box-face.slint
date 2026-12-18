@@ -1,4 +1,4 @@
-import { AppTheme, LayoutMetrics } from "../../design-system.slint";
+import { AppTheme, LayoutMetrics, MotionSettings } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
 import { FocusRing } from "focus-ring.slint";
 import { Icons } from "icons.slint";
@@ -38,7 +38,7 @@ export component CheckBoxFace inherits Rectangle {
                 : root.pressed ? AppTheme.accent-pressed : root.hovered ? AppTheme.accent-hover : AppTheme.accent)
             : !root.enabled ? transparent
             : root.pressed ? Win.alt-pressed : root.hovered ? Win.alt-hover : Win.alt-fill;
-        animate background { duration: 83ms; }
+        animate background { duration: 83ms; enabled: MotionSettings.enabled; }
 
         Image {
             visible: root.checked;

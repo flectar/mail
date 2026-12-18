@@ -1,3 +1,4 @@
+import { MotionSettings } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
 import { FocusRing } from "focus-ring.slint";
 import { Icons } from "icons.slint";
@@ -21,7 +22,7 @@ export component TextLinkFace inherits Rectangle {
 
     border-radius: self.height / 2;
     background: M3.layer(M3.primary, root.hovered, root.pressed || root.focus-visible);
-    animate background { duration: 100ms; }
+    animate background { duration: 100ms; enabled: MotionSettings.enabled; }
 
     content := HorizontalLayout {
         padding-left: 8px;

@@ -6,6 +6,9 @@
 //! server made of them.
 
 use super::client::{self, Answer, CORE_CAPABILITY, ConnectedClient};
+use super::methods::{
+    self, Changes, Kind, PAGE, done, failure, list, objects, page_size, read_changes, strings, text,
+};
 use crate::carddav::vcard::Card;
 use crate::db::repo::{
     self,
@@ -23,8 +26,6 @@ use std::collections::HashSet;
 
 pub(crate) const CAPABILITY: &str = "urn:ietf:params:jmap:contacts";
 const USING: [&str; 2] = [CORE_CAPABILITY, CAPABILITY];
-/// The most objects one call gets, as Stalwart refuses more than 500.
-const PAGE: usize = 500;
 const MAX_LISTING_RESTARTS: usize = 3;
 const MAX_CHANGE_PAGES: usize = 10_000;
 /// How many times a sync uploads its changes when the server's cards
@@ -38,14 +39,6 @@ const PHOTO_DOWNLOADS: usize = 4;
 const STORE_BYTES: usize = 4 * 1024 * 1024;
 /// The most bytes of cards one ContactCard/set call carries.
 const SET_BYTES: usize = 4 * 1024 * 1024;
-
-/// The methods of one type of object, and the properties its gets ask for,
-/// all of them when `None`.
-struct Kind {
-    changes: &'static str,
-    get: &'static str,
-    properties: Option<&'static [&'static str]>,
-}
 
 const BOOKS: Kind = Kind {
     changes: "AddressBook/changes",
@@ -65,14 +58,6 @@ const CARDS: Kind = Kind {
     get: "ContactCard/get",
     properties: None,
 };
-
-/// What a /changes call told, with the objects it created or updated.
-struct Changes {
-    objects: Vec<Value>,
-    destroyed: Vec<String>,
-    state: String,
-    more: bool,
-}
 
 /// The session account that holds the user's contacts, when the server
 /// offers them. Cyrus leaves the capability out of an account that has no
@@ -413,15 +398,6 @@ fn set_limits(c: &ConnectedClient) -> (usize, usize) {
         core.map_or(SET_BYTES, |core| core.max_size_request() / 2)
             .clamp(64 * 1024, SET_BYTES),
     )
-}
-
-/// Gets at most this many objects in one call.
-fn page_size(c: &ConnectedClient) -> usize {
-    c.client
-        .session()
-        .core_capabilities()
-        .map_or(256, |core| core.max_objects_in_get())
-        .clamp(1, PAGE)
 }
 
 /// One account's contacts on its server.
@@ -783,27 +759,9 @@ impl Source<'_> {
     }
 
     /// A /changes call of `kind` since `since` and gets of what it created
-    /// and updated, to go at position `first` of a request. At most a page
-    /// of changes comes at once, so the gets keep to the server's limit.
+    /// and updated, to go at position `first` of a request.
     fn change_calls(&self, kind: &Kind, since: &str, first: usize) -> Vec<(&'static str, Value)> {
-        let get = |path: &str| {
-            let mut get = json!({
-                "accountId": self.remote,
-                "#ids": {"resultOf": format!("c{first}"), "name": kind.changes, "path": path},
-            });
-            if let Some(properties) = kind.properties {
-                get["properties"] = json!(properties);
-            }
-            get
-        };
-        vec![
-            (
-                kind.changes,
-                json!({"accountId": self.remote, "sinceState": since, "maxChanges": self.page}),
-            ),
-            (kind.get, get("/created")),
-            (kind.get, get("/updated")),
-        ]
+        methods::change_calls(kind, self.remote, self.page, since, first)
     }
 
     /// Every address book of the account, as changes that leave none out.
@@ -1145,31 +1103,6 @@ impl Source<'_> {
     }
 }
 
-/// Reads the answers to [`Source::change_calls`]: the changes, or `None`
-/// when the server can't tell them any more.
-fn read_changes(
-    kind: &Kind,
-    answers: &mut impl Iterator<Item = Answer>,
-) -> Result<Option<Changes>> {
-    let mut answer = || answers.next().expect("calls answers every call");
-    let (changes, created, updated) = (answer(), answer(), answer());
-    let changes = match changes {
-        Answer::Done(changes) => changes,
-        Answer::Failed { kind: error, .. } if error == "cannotCalculateChanges" => {
-            return Ok(None);
-        }
-        answer => return Err(failure(kind.changes, answer)),
-    };
-    let mut found = objects(created, kind.get)?;
-    found.extend(objects(updated, kind.get)?);
-    Ok(Some(Changes {
-        objects: found,
-        destroyed: strings(&changes["destroyed"]),
-        state: text(&changes, "newState", kind.changes)?,
-        more: changes["hasMoreChanges"].as_bool() == Some(true),
-    }))
-}
-
 /// The address books a card is in. Cyrus 3.12 names its one address book
 /// in `addressBookId`.
 fn card_books(card: &Map<String, Value>) -> Vec<String> {
@@ -1508,49 +1441,4 @@ fn book(value: &Value) -> Option<Book> {
         is_subscribed: value["isSubscribed"].as_bool().unwrap_or(true),
         may_write: rights["mayWrite"].as_bool().unwrap_or(false),
     })
-}
-
-fn done(answer: Answer, method: &str) -> Result<Value> {
-    match answer {
-        Answer::Done(response) => Ok(response),
-        answer => Err(failure(method, answer)),
-    }
-}
-
-/// The objects a /get returned.
-fn objects(answer: Answer, method: &str) -> Result<Vec<Value>> {
-    done(answer, method).map(list)
-}
-
-fn list(mut response: Value) -> Vec<Value> {
-    match response["list"].take() {
-        Value::Array(list) => list,
-        _ => Vec::new(),
-    }
-}
-
-fn failure(method: &str, answer: Answer) -> CoreError {
-    match answer {
-        Answer::Failed { kind, description } => CoreError::Jmap(match description {
-            Some(description) => format!("{method} failed: {kind}: {description}"),
-            None => format!("{method} failed: {kind}"),
-        }),
-        Answer::Done(_) => CoreError::Jmap(format!("{method} answered unexpectedly")),
-    }
-}
-
-fn text(response: &Value, key: &str, method: &str) -> Result<String> {
-    response[key]
-        .as_str()
-        .map(str::to_owned)
-        .ok_or_else(|| CoreError::Jmap(format!("{method} omitted its {key}")))
-}
-
-fn strings(value: &Value) -> Vec<String> {
-    value
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|id| id.as_str().map(str::to_owned))
-        .collect()
 }

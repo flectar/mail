@@ -36,10 +36,15 @@ system gives them out as drawings of a point size. So the only symbols that are
 both lawful and sharp at every scale are the ones the system draws at the
 pixels an icon takes.
 
+Slint 1.19 keeps a single motion preference, which the backend sets from the
+system's at startup. On Windows and Android it sets it again whenever a window
+gains focus. A choice the application made for itself, as Flectar Mail's No
+animations does, lasted only until then.
+
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus seven patches, which are
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus eight patches, which are
 ours. `0001-keep-flings-with-reduced-motion.patch` lets a release fling as
 usual while motion is reduced. What stays reduced is the decoration around it.
 An axis dragged past its edge goes back at once instead of springing, while the
@@ -90,6 +95,13 @@ such an image unpatched. The module is declared after the last line of
 before, at the same lines. A source that draws nothing, or at another size,
 shows as fully transparent.
 
+`0008-application-motion-preference.patch` adds
+`set_motion_preference_override()`. While it holds a preference,
+`motion_preference()` returns that instead of the backend's, so animations and
+scrolling follow it. The backend still records what the system reports, and
+`None` follows that again, as an application's own setting and
+`gtk_settings_reset_property()` work in GTK.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -106,8 +118,9 @@ that their lockfiles resolve it locally for Slint 1.19.1.
 
 When a Slint release keeps flings with reduced motion, scrolls a `Flickable` for
 a drag near its edge, reports a reliable layer texture limit, places the
-Android text menu of read-only text and shows an image the application draws at
-the size it takes, remove the vendored crate, this directory,
+Android text menu of read-only text, shows an image the application draws at
+the size it takes and lets the application choose its own motion preference,
+remove the vendored crate, this directory,
 the three manifest patches, the root workspace exclusion, the `.gitattributes`
 entry, the verifier, its CI step, and its paragraph in `THIRD_PARTY_NOTICES.md`.
 Then update the three lockfiles and `packaging/flatpak/cargo-sources.json`.

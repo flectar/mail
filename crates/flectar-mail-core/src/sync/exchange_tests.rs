@@ -4,14 +4,12 @@ use super::*;
 use crate::accounts::credentials::{CredentialStoreHandle, DevelopmentFileCredentialStore};
 use crate::config::Paths;
 use crate::db::Db;
-use crate::events::EventBus;
 use crate::exchange::test_mailbox::{Item as Mail, Mailbox, NOTIFY_READ, ROOT, SUBMITTED, ago};
 use crate::exchange::test_server::{CERT, FakeExchange, Setup};
 use crate::models::{
     AccountSettings, ActionKind, ActionParams, AuthKind, ConnectionSecurity,
     MailConnectionSettings, MailHistory, Provider,
 };
-use crate::oauth::tokens::TokenProvider;
 use std::sync::Arc;
 use tokio::sync::broadcast;
 
@@ -40,19 +38,12 @@ async fn fixture_with(mailbox: &Mailbox, history: MailHistory) -> Fixture {
     let credentials: CredentialStoreHandle = Arc::new(DevelopmentFileCredentialStore::new(
         dir.path().join("credentials.json"),
     ));
-    let ctx = SyncCtx {
-        db: Db::open(&dir.path().join("mail.db")).unwrap(),
-        calendar_db: Db::open_calendar(&dir.path().join("calendar.db")).unwrap(),
-        bus: EventBus::new(),
-        paths: Arc::new(Paths::for_tests(dir.path())),
-        tokens: TokenProvider::new(
-            credentials.clone(),
-            Arc::new(crate::oauth::redirect::LoopbackRedirectBroker::default()),
-        ),
+    let ctx = SyncCtx::for_tests(
+        Db::open(&dir.path().join("mail.db")).unwrap(),
+        Db::open_calendar(&dir.path().join("calendar.db")).unwrap(),
+        Arc::new(Paths::for_tests(dir.path())),
         credentials,
-        pace: Default::default(),
-        metered: Default::default(),
-    };
+    );
     let mut settings = AccountSettings::new(MailConnectionSettings {
         trusted_certificate_pem: CERT.into(),
         ..MailConnectionSettings::new(ConnectionSecurity::Tls, ConnectionSecurity::Tls)

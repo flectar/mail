@@ -4294,6 +4294,13 @@ msgstr[0] ""
 msgstr[1] ""
 
 #: ui/components/account-calendars.slint
+#: ui/dialogs/calendar-details-dialog.slint
+#: ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
+msgid "JMAP"
+msgstr ""
+
+#: ui/components/account-calendars.slint
 #: ui/components/calendar.slint
 #: ui/dialogs/settings-dialog.slint
 msgid "Paused"
@@ -6288,6 +6295,7 @@ msgid "Maximize"
 msgstr ""
 
 #: ui/components/composer-fields.slint
+#: ui/dialogs/settings-dialog.slint
 msgid "Open in a new window"
 msgstr ""
 
@@ -10994,7 +11002,8 @@ msgstr ""
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "notifications alerts sounds desktop new mail unread count badge app icon "
-"dock taskbar background app refresh low power mode battery saver"
+"dock taskbar background app refresh low power mode battery saver window new "
+"window conversation"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -11148,6 +11157,10 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Show changes at once instead of sliding or growing."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "No animations"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -12304,6 +12317,12 @@ msgid "Show how many unread Important messages are in your Inbox."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid ""
+"Clicking a new-mail notification opens its conversation in a window of its "
+"own, leaving the main window as it is."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Keyboard shortcuts"
 msgstr ""
 
@@ -12563,11 +12582,6 @@ msgstr ""
 #: ui/dialogs/settings-dialog.slint
 #: ui/views/onboarding-view.slint
 msgid "POP3"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-#: ui/views/onboarding-view.slint
-msgid "JMAP"
 msgstr ""
 
 #. The longest label, kept whole in one row.

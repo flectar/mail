@@ -1,5 +1,5 @@
 import { HorizontalBox } from "std-widgets.slint";
-import { AppTheme, LayoutMetrics } from "../../design-system.slint";
+import { AppTheme, LayoutMetrics, MotionSettings } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
 import { EdgeLine, Win } from "win.slint";
 
@@ -51,7 +51,7 @@ export component ButtonFace inherits Rectangle {
     background: root.fill-color;
     border-width: 1px;
     border-color: !root.filled ? AppTheme.control-edge : root.raised ? Win.accent-stroke : transparent;
-    animate background { duration: 83ms; }
+    animate background { duration: 83ms; enabled: MotionSettings.enabled; }
 
     // ControlElevationBorderBrush and AccentControlElevationBorderBrush.
     EdgeLine {

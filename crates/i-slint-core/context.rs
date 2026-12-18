@@ -55,6 +55,9 @@ pub(crate) struct PlatformContext {
     /// Process-wide reduced-motion setting, as reported by the backend.
     #[pin]
     motion_preference: Property<MotionPreference>,
+    /// The application's own choice, which wins over the backend's reports.
+    #[pin]
+    motion_preference_override: Property<Option<MotionPreference>>,
     modifiers: Cell<InternalKeyboardModifierState>,
     #[cfg(all(unix, not(target_os = "macos")))]
     xdg_app_id: RefCell<Option<crate::SharedString>>,
@@ -82,6 +85,10 @@ impl PlatformContext {
             motion_preference: Property::new_named(
                 MotionPreference::default(),
                 "PlatformContext::motion_preference",
+            ),
+            motion_preference_override: Property::new_named(
+                None,
+                "PlatformContext::motion_preference_override",
             ),
             modifiers: Cell::new(Default::default()),
             #[cfg(all(unix, not(target_os = "macos")))]
@@ -443,11 +450,19 @@ impl SlintContext {
     }
 
     pub fn motion_preference(&self) -> MotionPreference {
-        self.platform_context().project_ref().motion_preference.get()
+        let context = self.platform_context().project_ref();
+        context.motion_preference_override.get().unwrap_or_else(|| context.motion_preference.get())
     }
 
     pub fn set_motion_preference(&self, preference: MotionPreference) {
         self.platform_context().project_ref().motion_preference.set(preference);
+    }
+
+    /// Sets the application's own motion preference, which wins over what the backend
+    /// reports, as a setting an application makes in GTK wins over the desktop's. The
+    /// backend's reports are still kept, and `None` follows them again.
+    pub fn set_motion_preference_override(&self, preference: Option<MotionPreference>) {
+        self.platform_context().project_ref().motion_preference_override.set(preference);
     }
 
     #[doc(hidden)]

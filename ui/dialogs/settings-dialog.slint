@@ -610,6 +610,7 @@ export component SettingsDialog inherits Rectangle {
     in-out property <bool> notification_sound_enabled: true;
     in-out property <bool> unread_badge_enabled: true;
     in-out property <string> notification_scope: "important";
+    in-out property <bool> notification_open_in_window: false;
     in-out property <int> sync_interval_minutes: 5;
     // How long a sent message waits before it leaves, so that it can be
     // taken back; 0 sends it at once.
@@ -789,6 +790,7 @@ export component SettingsDialog inherits Rectangle {
     callback save_sidebar_icon_style(bool);
     callback save_notification_settings(bool, bool, string);
     callback save_unread_badge(bool);
+    callback save_notification_open_in_window(bool);
     callback save_sync_interval(int);
     callback save_undo_send(int);
     callback save_compose_text_style(string, string);
@@ -1285,7 +1287,7 @@ export component SettingsDialog inherits Rectangle {
             : section == "AI"
             ? @tr("ai artificial intelligence assistant model server ollama lm studio openai summary summarize replies writing proofread prompts")
             : section == "Notifications"
-            ? @tr("notifications alerts sounds desktop new mail unread count badge app icon dock taskbar background app refresh low power mode battery saver")
+            ? @tr("notifications alerts sounds desktop new mail unread count badge app icon dock taskbar background app refresh low power mode battery saver window new window conversation")
             : section == "Shortcuts"
             ? @tr("shortcuts keyboard keys change customize rebind reset compose search archive spam junk trash delete navigation messages reading find zoom caret tabs")
             : section == "Data"
@@ -2137,13 +2139,14 @@ export component SettingsDialog inherits Rectangle {
                                             compact: root.compact;
                                             title: @tr("Reduce motion");
                                             description: @tr("Show changes at once instead of sliding or growing.");
-                                            choices: [@tr("System"), @tr("On"), @tr("Off")];
+                                            choices: [@tr("System"), @tr("On"), @tr("Off"), @tr("No animations")];
                                             selected-index: MotionSettings.preference == "on" ? 1
-                                                : MotionSettings.preference == "off" ? 2 : 0;
+                                                : MotionSettings.preference == "off" ? 2
+                                                : MotionSettings.preference == "none" ? 3 : 0;
                                             title-color: root.body-text;
                                             description-color: root.faint-text;
                                             selected(index, value) => {
-                                                MotionSettings.choose(index == 1 ? "on" : index == 2 ? "off" : "system");
+                                                MotionSettings.choose(index == 1 ? "on" : index == 2 ? "off" : index == 3 ? "none" : "system");
                                             }
                                         }
                                         Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
@@ -4769,6 +4772,19 @@ export component SettingsDialog inherits Rectangle {
                                             root.save_unread_badge(checked);
                                         }
                                     }
+                                    if WindowChrome.available && SystemNotifications.availability != "" : Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
+                                    if WindowChrome.available && SystemNotifications.availability != "" : SettingsSwitchRow {
+                                        compact: root.compact;
+                                        title: @tr("Open in a new window");
+                                        description: @tr("Clicking a new-mail notification opens its conversation in a window of its own, leaving the main window as it is.");
+                                        checked: root.notification_open_in_window;
+                                        title-color: root.heading;
+                                        description-color: root.faint-text;
+                                        toggled(checked) => {
+                                            root.notification_open_in_window = checked;
+                                            root.save_notification_open_in_window(checked);
+                                        }
+                                    }
                                 }
                             }
                             if EventReminders.supported : EventReminderSettings {
@@ -5295,7 +5311,7 @@ export component SettingsDialog inherits Rectangle {
                 z: 209;
                 background: #00000055;
                 opacity: root.compact-nav-open ? 1 : 0;
-                animate opacity { duration: 180ms; easing: ease-out; }
+                animate opacity { duration: 180ms; easing: ease-out; enabled: MotionSettings.enabled; }
                 TouchArea {
                     enabled: root.compact-nav-open;
                     accessible-role: button;
@@ -5316,7 +5332,7 @@ export component SettingsDialog inherits Rectangle {
                 drop-shadow-offset-x: 6px;
                 drop-shadow-color: #00000035;
                 animate x { duration: 260ms; easing: spring(0.08); enabled: MotionSettings.movement; }
-                animate opacity { duration: 180ms; easing: ease-out; }
+                animate opacity { duration: 180ms; easing: ease-out; enabled: MotionSettings.enabled; }
                 animate drop-shadow-blur { duration: 180ms; easing: ease-out; enabled: MotionSettings.movement; }
                 VerticalBox {
                     padding-top: 18px;
