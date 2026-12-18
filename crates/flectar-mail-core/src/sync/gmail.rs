@@ -2705,7 +2705,7 @@ async fn store_resources(
                              list_unsubscribe = ?21, list_unsubscribe_post = ?22,
                              sender_addr = ?23, sender_verification = ?24,
                              gmail_sync_generation = COALESCE(?25, gmail_sync_generation),
-                             list_id = ?26
+                             list_id = ?26, reply_to = ?27
                          WHERE id = ?1",
                         params![
                             existing.id,
@@ -2738,6 +2738,7 @@ async fn store_resources(
                             sender_verification.as_str(),
                             generation,
                             resource.headers.list_id,
+                            repo::messages::addresses_or_null(&resource.headers.reply_to)?,
                         ],
                     )?;
                     // A draft changed in another app has a new Gmail message
@@ -2759,6 +2760,7 @@ async fn store_resources(
                         to: resource.headers.to.clone(),
                         cc: resource.headers.cc.clone(),
                         bcc: resource.headers.bcc.clone(),
+                        reply_to: resource.headers.reply_to.clone(),
                         date,
                         internal_date: Some(resource.internal_date),
                         is_read,

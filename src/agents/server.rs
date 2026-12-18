@@ -2200,6 +2200,7 @@ mod tests {
                 email: "me@example.com".into(),
             }],
             cc: Vec::new(),
+            reply_to: Vec::new(),
             subject: "Plans".into(),
             date: 1_700_000_000_000,
             is_read: false,

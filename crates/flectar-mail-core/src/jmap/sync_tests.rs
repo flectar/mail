@@ -1523,6 +1523,52 @@ async fn run_live_sync(
 /// Mail another app scheduled waits in the server's Scheduled mailbox with
 /// no `$draft`, as Fastmail schedules it: a draft here, at home in Scheduled
 /// even with a label, and never unread mail.
+/// Reply-To is kept with the message, and taken back with it (#767).
+#[tokio::test]
+async fn reply_to_is_kept_with_the_message() {
+    let (_dir, ctx, config) = fixture().await;
+    ctx.db
+        .write(|conn| {
+            conn.execute(
+                "INSERT INTO jmap_sync_state(account_id,email_state) VALUES(1,'state-0')",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let mut named = email("named", "conversation-named");
+    named["replyTo"] = json!([{"name": "Desk", "email": "desk@mail.example"}]);
+    let plain = email("plain", "conversation-plain");
+    let changes = json!({"created": ["named", "plain"], "updated": [], "destroyed": []});
+    let (connected, task) = server(vec![named, plain], Some(changes), None).await;
+    run_sync(&ctx, &config, &connected).await.unwrap();
+    task.abort();
+
+    let stored = ctx
+        .db
+        .read(|conn| {
+            Ok(conn
+                .prepare("SELECT jmap_id, reply_to FROM messages ORDER BY jmap_id")?
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        stored,
+        [
+            (
+                "named".to_owned(),
+                Some(r#"[{"name":"Desk","email":"desk@mail.example"}]"#.to_owned())
+            ),
+            ("plain".to_owned(), None)
+        ]
+    );
+}
+
 #[tokio::test]
 async fn mail_in_scheduled_is_a_draft_at_home_there() {
     let (_dir, ctx, config) = fixture().await;

@@ -338,6 +338,7 @@ fn message_item(id: &str, folder: &str, transport: Option<&str>) -> String {
             "<t:InternetMessageId>&lt;numbers@example.com&gt;</t:InternetMessageId>",
             "<t:IsRead>false</t:IsRead>",
             "<t:References>&lt;start@example.com&gt; &lt;question@example.com&gt;</t:References>",
+            "<t:ReplyTo><t:Mailbox><t:Name>Numbers desk</t:Name><t:EmailAddress>numbers@example.com</t:EmailAddress><t:RoutingType>SMTP</t:RoutingType></t:Mailbox></t:ReplyTo>",
             "</t:Message></m:Items></m:GetItemResponseMessage>",
         ),
         id = id,
@@ -394,6 +395,13 @@ fn messages_read_their_properties() {
     );
     assert_eq!(message.cc[0].email, "team@example.com");
     assert!(message.bcc.is_empty());
+    assert_eq!(
+        message.reply_to,
+        [Address {
+            name: Some("Numbers desk".into()),
+            email: "numbers@example.com".into()
+        }]
+    );
     assert_eq!(message.message_id.as_deref(), Some("<numbers@example.com>"));
     assert_eq!(message.transport_headers, None);
     assert_eq!(item(&messages[1]).unwrap_err().code(), "ErrorItemNotFound");
@@ -415,6 +423,7 @@ fn mail_never_delivered_takes_its_headers_from_its_properties() {
     assert_eq!(headers.subject, "Quarterly numbers");
     assert_eq!(headers.from.unwrap().email, "bo@example.com");
     assert_eq!(headers.to.len(), 1);
+    assert_eq!(headers.reply_to[0].email, "numbers@example.com");
     assert_eq!(headers.date_ms, Some(1_793_697_298_000));
     assert_eq!(headers.importance, Importance::High);
     assert!(!headers.is_automated);
@@ -428,6 +437,7 @@ fn delivered_mail_takes_its_headers_from_its_transport_headers() {
         "Received: from mx.example.net (192.0.2.1) by mail.example.com\r\n",
         "Authentication-Results: mail.example.com; dkim=pass header.d=example.net\r\n",
         "From: Newsletter <news@example.net>\r\n",
+        "Reply-To: Editors <editors@example.net>\r\n",
         "To: ana@example.com\r\n",
         "Subject: =?utf-8?q?Caf=C3=A9_news?=\r\n",
         "Date: Tue, 3 Nov 2026 09:14:58 +0000\r\n",
@@ -443,6 +453,7 @@ fn delivered_mail_takes_its_headers_from_its_transport_headers() {
     assert_eq!(headers.message_id.as_deref(), Some("news-1@example.net"));
     assert_eq!(headers.subject, "Café news");
     assert_eq!(headers.from.unwrap().email, "news@example.net");
+    assert_eq!(headers.reply_to[0].email, "editors@example.net");
     assert_eq!(
         headers.list_unsubscribe.as_deref(),
         Some("<https://example.net/u/1>")
