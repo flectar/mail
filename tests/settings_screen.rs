@@ -678,10 +678,10 @@ fn shown_with_role(app: &AppWindow, role: AccessibleRole) -> Vec<String> {
     labels
 }
 
-/// The shown tabs in the shown tab list labelled `list`.
-fn tabs_in(app: &AppWindow, list: &str) -> Vec<ItemRc> {
+/// The shown tab list labelled `list`.
+fn tab_list(app: &AppWindow, list: &str) -> ItemRc {
     let inner = WindowInner::from_pub(app.window());
-    let list = ItemRc::new_root(inner.component())
+    ItemRc::new_root(inner.component())
         .visit_descendants(|item| {
             if item.accessible_role() == AccessibleRole::TabList
                 && item.is_visible()
@@ -695,9 +695,13 @@ fn tabs_in(app: &AppWindow, list: &str) -> Vec<ItemRc> {
                 ControlFlow::Continue(())
             }
         })
-        .expect("the tab list");
+        .expect("the tab list")
+}
+
+/// The shown tabs in the shown tab list labelled `list`.
+fn tabs_in(app: &AppWindow, list: &str) -> Vec<ItemRc> {
     let mut tabs = Vec::new();
-    list.visit_descendants(|item| {
+    tab_list(app, list).visit_descendants(|item| {
         if item.accessible_role() == AccessibleRole::Tab && item.is_visible() {
             tabs.push(item.clone());
         }
@@ -747,6 +751,12 @@ fn account_tabs_name_their_list_and_the_panel_they_show() {
         ]
     );
     assert_eq!(shown_with_role(&app, AccessibleRole::TabPanel), ["General"]);
+    assert_eq!(
+        tab_list(&app, "Person")
+            .accessible_string_property(AccessibleStringProperty::Orientation)
+            .as_deref(),
+        Some("horizontal")
+    );
 
     for name in ["Signatures", "Automatic replies", "General"] {
         let tab = tabs_in(&app, "Person")
@@ -767,5 +777,17 @@ fn account_tabs_name_their_list_and_the_panel_they_show() {
         assert_eq!(chosen, [name]);
         assert_eq!(shown_with_role(&app, AccessibleRole::TabPanel), [name]);
     }
+
+    // A phone stacks the tabs, which then change with Up and Down.
+    app.window().set_size(slint::PhysicalSize::new(390, 844));
+    let draw = show(&window, &app);
+    draw();
+    assert_eq!(
+        tab_list(&app, "Person")
+            .accessible_string_property(AccessibleStringProperty::Orientation)
+            .as_deref(),
+        Some("vertical")
+    );
+    assert_eq!(shown_with_role(&app, AccessibleRole::TabPanel), ["General"]);
     app.hide().unwrap();
 }
