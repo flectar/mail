@@ -2385,17 +2385,22 @@ export component MailReadingPane inherits FocusScope {
                                                         width: parent.width;
                                                         height: parent.height;
                                                         enabled: parent.enabled;
-                                                        mouse-cursor: EmailReader.destination != "" ? pointer : EmailReader.over-text ? text : default;
+                                                        // Text is looked up here, not in `pointer-event`, which runs after
+                                                        // the TouchArea reads `mouse-cursor` and so would leave it a move
+                                                        // behind. While a finger drags a selection it stays the text cursor,
+                                                        // without a hit test on each move.
+                                                        mouse-cursor: EmailReader.destination != "" ? pointer
+                                                            : root.compact && root.selecting ? text
+                                                            : EmailReader.text-at(self.mouse-x / 1px, self.mouse-y / 1px) ? text : default;
 
-                                                        changed has-hover => { if !self.has-hover { EmailReader.destination = ""; EmailReader.over-text = false; } }
+                                                        changed has-hover => { if !self.has-hover { EmailReader.destination = ""; } }
                                                         pointer-event(event) => {
                                                             // `moved` only fires while pressed; plain hover
-                                                            // must also update the cursor and destination.
+                                                            // must also update the link cursor and destination.
                                                             // Not while a finger drags a selection: no pointer
                                                             // hovers then, and each move would hit-test again.
                                                             if event.kind == PointerEventKind.move && !root.selecting {
                                                                 EmailReader.destination = EmailReader.link-at(self.mouse-x / 1px, self.mouse-y / 1px);
-                                                                EmailReader.over-text = EmailReader.text-at(self.mouse-x / 1px, self.mouse-y / 1px);
                                                             }
                                                             root.drag-x = email-input.mouse-x / 1px; root.drag-y = email-input.mouse-y / 1px;
                                                             if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
