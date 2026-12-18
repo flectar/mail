@@ -89,7 +89,7 @@ import { WorkspaceFrame } from "components/workspace-layout.slint";
 import { SidebarStyle } from "components/sidebar-row.slint";
 import { CalendarEventDialog } from "dialogs/calendar-event-dialog.slint";
 import { ComposeDialog } from "dialogs/compose-dialog.slint";
-import { NoticeToast } from "components/notice-toast.slint";
+import { BusyNotice, NoticeToast } from "components/notice-toast.slint";
 import { Notice } from "notice.slint";
 import { UnsubscribeDialog } from "dialogs/unsubscribe-dialog.slint";
 import { LinkWarningDialog } from "dialogs/link-warning-dialog.slint";
@@ -3274,6 +3274,21 @@ export component AppWindow inherits Window {
             z: 9000;
         }
 
+        // A launch that takes long says so over the mail kept from the last
+        // run as well: its rows look ready while nothing takes a click yet.
+        // The other screens say it in the place of what they hold back.
+        if root.startup-slow && !root.startup_ready && !root.startup_failed && root.active_view == "mail" : BusyNotice {
+            text: I18n.loading-local-data();
+            width: min(parent.width - 32px, max(240px, self.preferred-width));
+            x: (parent.width - self.width) / 2;
+            // Where a notice goes: above the phone's navigation, and above
+            // the compose button where it shows.
+            y: parent.height - self.height - 20px
+                - root.compact-nav-cover
+                - (root.compact-layout || root.mail_sidebar_collapsed ? LayoutMetrics.touch-target + 12px : 0px);
+            z: 9000;
+        }
+
         // Files dragged over the window with no message open start a new one,
         // as files dropped on a message go into it.
         if root.drop_starts_message : Rectangle {
@@ -3745,12 +3760,15 @@ export component AppWindow inherits Window {
 
     // Keep the progressively painted shell inert until its callbacks have a
     // core behind them. This disappears as soon as the first page lands.
+    // Until then the pointer says that the window is busy, as a click does
+    // nothing yet. A launch that failed waits for nothing.
     if !root.startup_ready : TouchArea {
         x: 0px;
         y: 0px;
         width: parent.width;
         height: parent.height;
         z: 20000;
+        mouse-cursor: root.startup_failed ? MouseCursor.default : MouseCursor.wait;
     }
 
     if root.startup_failed : Rectangle {

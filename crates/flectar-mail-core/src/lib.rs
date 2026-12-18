@@ -199,6 +199,21 @@ const STALE_DRAFT_ATTACHMENTS_SQL: &str = "
         WHERE m.id = draft_attachments.draft_id AND m.is_draft = 0
     )
     RETURNING file_path";
+/// The accounts that own rows of the calendar store. Launch waits for it, and
+/// each part is read from an index that holds the account.
+const CALENDAR_ROW_ACCOUNTS_SQL: &str = "
+    SELECT account_id FROM calendar_events WHERE account_id != 0
+    UNION SELECT account_id FROM calendars WHERE account_id != 0
+    UNION SELECT account_id FROM calendar_connections WHERE account_id != 0
+    UNION SELECT account_id FROM pending_actions WHERE account_id != 0
+    UNION SELECT account_id FROM message_calendars WHERE account_id != 0";
+/// The messages that rows of the calendar store name, some of them twice.
+/// Launch waits for it. SQLite merges a union from parts in the order of
+/// their values, and the kept calendars come in the order of their messages
+/// only from the rows that hold their text, so it would read them all.
+const CALENDAR_ROW_MESSAGES_SQL: &str = "
+    SELECT message_id FROM calendar_events WHERE message_id IS NOT NULL
+    UNION ALL SELECT message_id FROM message_calendars";
 const MAX_CACHED_HEADER_BYTES: usize = 256 * 1024;
 const SEND_START_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 const SEND_STATUS_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
@@ -4099,14 +4114,11 @@ impl Core {
         let referenced_message_ids = self
             .calendar_db
             .read(|conn| {
-                let mut statement = conn.prepare(
-                    "SELECT message_id FROM calendar_events WHERE message_id IS NOT NULL
-                     UNION SELECT message_id FROM message_calendars
-                     ORDER BY message_id",
-                )?;
-                Ok(statement
+                let mut statement = conn.prepare(CALENDAR_ROW_MESSAGES_SQL)?;
+                let named = statement
                     .query_map([], |row| row.get::<_, i64>(0))?
-                    .collect::<rusqlite::Result<Vec<_>>>()?)
+                    .collect::<rusqlite::Result<std::collections::BTreeSet<_>>>()?;
+                Ok(named.into_iter().collect::<Vec<_>>())
             })
             .await?;
         if referenced_message_ids.is_empty() {
@@ -4281,13 +4293,7 @@ impl Core {
         let calendar_accounts = self
             .calendar_db
             .read(|conn| {
-                let mut statement = conn.prepare(
-                    "SELECT account_id FROM calendar_events WHERE account_id != 0
-                     UNION SELECT account_id FROM calendars WHERE account_id != 0
-                     UNION SELECT account_id FROM calendar_connections WHERE account_id != 0
-                     UNION SELECT account_id FROM pending_actions WHERE account_id != 0
-                     UNION SELECT account_id FROM message_calendars WHERE account_id != 0",
-                )?;
+                let mut statement = conn.prepare(CALENDAR_ROW_ACCOUNTS_SQL)?;
                 Ok(statement
                     .query_map([], |row| row.get::<_, i64>(0))?
                     .collect::<rusqlite::Result<Vec<_>>>()?)
@@ -10122,22 +10128,12 @@ impl Core {
                         schedulings.insert(calendar.connection_id, scheduling);
                     }
                 }
-                let expanded_graph_series = conn
-                    .prepare(
-                        "SELECT DISTINCT master.id FROM calendar_events master
-                     JOIN calendar_events occurrence ON occurrence.calendar_id = master.calendar_id
-                       AND occurrence.series_master_id = master.caldav_href
-                      WHERE master.rrule IS NOT NULL AND occurrence.deleted = 0
-                        AND NOT (master.is_local = 1 AND (master.dirty = 1 OR master.deleted = 1))",
-                    )?
-                    .query_map([], |row| row.get::<_, i64>(0))?
-                    .collect::<rusqlite::Result<HashSet<_>>>()?;
                 Ok((
                     repo::calendar::list_range(conn, start_ms, end_ms)?,
                     repo::calendar::recurring_masters(conn, end_ms)?,
                     calendars,
                     schedulings,
-                    expanded_graph_series,
+                    repo::calendar::series_with_listed_occurrences(conn)?,
                 ))
             })
             .await?;
@@ -20600,6 +20596,46 @@ mod local_data_reset_tests {
             .await
             .unwrap();
         assert_eq!(kept, vec![existing_message_id]);
+    }
+
+    #[test]
+    fn launch_asks_the_calendar_store_only_what_its_indexes_hold() {
+        let conn = db::testutil::calendar_conn();
+        // A thousand events of two accounts, each tenth of them from a mail,
+        // and the calendars that a hundred messages carried.
+        conn.execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000)
+             INSERT INTO calendar_events (account_id, message_id, ical_uid, starts_at)
+             SELECT 1 + i % 2, CASE WHEN i % 10 = 0 THEN i END, 'uid-' || i, i * 1000 FROM n;
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100)
+             INSERT INTO message_calendars (message_id, account_id, calendar)
+             SELECT i * 5, 1 + i % 2, 'BEGIN:VCALENDAR' FROM n;
+             -- A store's open takes the planner's statistics.
+             ANALYZE;",
+        )
+        .unwrap();
+        for sql in [CALENDAR_ROW_ACCOUNTS_SQL, CALENDAR_ROW_MESSAGES_SQL] {
+            let plan = conn
+                .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .unwrap()
+                .query_map([], |row| row.get::<_, String>(3))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap()
+                .join("\n");
+            // No table is read row by row, with the text of each row.
+            let reads = plan
+                .lines()
+                .filter(|step| step.starts_with("SCAN") || step.starts_with("SEARCH"))
+                .collect::<Vec<_>>();
+            assert!(!reads.is_empty(), "{plan}");
+            assert!(
+                reads
+                    .iter()
+                    .all(|step| step.contains("USING COVERING INDEX")),
+                "{plan}"
+            );
+        }
     }
 }
 

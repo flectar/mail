@@ -1,6 +1,7 @@
 //! Runtime helpers for the Slint theme editor.
 
-use crate::ThemeUtilities;
+use crate::{AppTheme, ThemeDraft, ThemeUtilities};
+use flectar_mail_core::models::CustomTheme;
 use slint::Color;
 
 /// The color helpers a window's theme editor and label colors use.
@@ -32,10 +33,93 @@ pub(crate) fn parse_hex_color(value: &str) -> Option<Color> {
     ))
 }
 
-pub(crate) fn stored_color(value: &str, fallback: &str) -> Color {
+fn stored_color(value: &str, fallback: &str) -> Color {
     parse_hex_color(value)
         .or_else(|| parse_hex_color(fallback))
         .unwrap_or_default()
+}
+
+/// The light and dark colors as they appear on screen. Each mode holds
+/// the primary, page background, surface, text and border, in that order.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct CustomPalette {
+    pub(crate) light: [Color; 5],
+    pub(crate) dark: [Color; 5],
+}
+
+impl CustomPalette {
+    pub(crate) fn saved(custom: &CustomTheme) -> Self {
+        Self {
+            light: [
+                stored_color(&custom.light_primary, "#0969DA"),
+                stored_color(&custom.light_page_background, "#F2F2F0"),
+                stored_color(&custom.light_surface, "#FFFFFF"),
+                stored_color(&custom.light_text, "#202120"),
+                stored_color(&custom.light_border, "#D9D9D6"),
+            ],
+            dark: [
+                stored_color(&custom.dark_primary, "#0969DA"),
+                stored_color(&custom.dark_page_background, "#111213"),
+                stored_color(&custom.dark_surface, "#18191A"),
+                stored_color(&custom.dark_text, "#F3F3F2"),
+                stored_color(&custom.dark_border, "#3A3B3C"),
+            ],
+        }
+    }
+
+    pub(crate) fn before_edit(draft: &ThemeDraft<'_>) -> Self {
+        Self {
+            light: [
+                draft.get_light_primary(),
+                draft.get_light_page_bg(),
+                draft.get_light_surface(),
+                draft.get_light_text(),
+                draft.get_light_border(),
+            ],
+            dark: [
+                draft.get_dark_primary(),
+                draft.get_dark_page_bg(),
+                draft.get_dark_surface(),
+                draft.get_dark_text(),
+                draft.get_dark_border(),
+            ],
+        }
+    }
+
+    #[cfg(desktop)]
+    pub(crate) fn shown(theme: &AppTheme<'_>) -> Self {
+        Self {
+            light: [
+                theme.get_custom_light_primary(),
+                theme.get_custom_light_page_bg(),
+                theme.get_custom_light_surface(),
+                theme.get_custom_light_text(),
+                theme.get_custom_light_border(),
+            ],
+            dark: [
+                theme.get_custom_dark_primary(),
+                theme.get_custom_dark_page_bg(),
+                theme.get_custom_dark_surface(),
+                theme.get_custom_dark_text(),
+                theme.get_custom_dark_border(),
+            ],
+        }
+    }
+
+    pub(crate) fn apply(self, theme: &AppTheme<'_>) {
+        let [primary, page, surface, text, border] = self.light;
+        theme.set_custom_light_primary(primary);
+        theme.set_custom_light_page_bg(page);
+        theme.set_custom_light_surface(surface);
+        theme.set_custom_light_text(text);
+        theme.set_custom_light_border(border);
+        let [primary, page, surface, text, border] = self.dark;
+        theme.set_custom_dark_primary(primary);
+        theme.set_custom_dark_page_bg(page);
+        theme.set_custom_dark_surface(surface);
+        theme.set_custom_dark_text(text);
+        theme.set_custom_dark_border(border);
+    }
 }
 
 /// Give a window of its own the main window's look: its theme, colors and
@@ -49,21 +133,12 @@ where
     crate::MotionSettings<'a>: slint::Global<'a, C>,
     crate::LayoutMetrics<'a>: slint::Global<'a, C>,
 {
-    use crate::{AppIcon, AppTheme, LayoutMetrics, MotionSettings};
+    use crate::{AppIcon, LayoutMetrics, MotionSettings};
     use slint::{ComponentHandle, Global};
     let from = app.global::<AppTheme>();
     let to = AppTheme::get(window);
     to.set_preset(from.get_preset());
-    to.set_custom_light_primary(from.get_custom_light_primary());
-    to.set_custom_light_page_bg(from.get_custom_light_page_bg());
-    to.set_custom_light_surface(from.get_custom_light_surface());
-    to.set_custom_light_text(from.get_custom_light_text());
-    to.set_custom_light_border(from.get_custom_light_border());
-    to.set_custom_dark_primary(from.get_custom_dark_primary());
-    to.set_custom_dark_page_bg(from.get_custom_dark_page_bg());
-    to.set_custom_dark_surface(from.get_custom_dark_surface());
-    to.set_custom_dark_text(from.get_custom_dark_text());
-    to.set_custom_dark_border(from.get_custom_dark_border());
+    CustomPalette::shown(&from).apply(&to);
     AppIcon::get(window).set_variant(app.global::<AppIcon>().get_variant());
     LayoutMetrics::get(window).set_corners(app.global::<LayoutMetrics>().get_corners());
     let (from, to) = (app.global::<MotionSettings>(), MotionSettings::get(window));
