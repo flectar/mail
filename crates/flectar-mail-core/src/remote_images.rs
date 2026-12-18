@@ -8,9 +8,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-/// Domains where anyone can have an address, such as free mail services
-/// and list hosts. Everyone at one of them is everyone, so the reader never
-/// offers to allow a whole one. Sorted for a binary search.
+/// Free mail services and list hosts where anyone can have an address.
+/// Only individual addresses may be allowed. Sorted for a binary search.
 const SHARED_DOMAINS: &[&str] = &[
     "126.com",
     "163.com",
@@ -72,6 +71,10 @@ const SHARED_DOMAINS: &[&str] = &[
     "zohomail.com",
 ];
 
+fn shared_domain(domain: &str) -> bool {
+    SHARED_DOMAINS.binary_search(&domain).is_ok()
+}
+
 /// Even at 254 bytes per key this leaves ample room in a Sync preference.
 /// A concurrent merge observes the same bound as a local edit.
 pub const MAX_RULES: usize = 512;
@@ -119,6 +122,9 @@ impl RemoteImageRule {
         }
         let key = match local {
             Some(local) => format!("{}@{domain}", local.to_ascii_lowercase()),
+            // An import or synced preference must respect the same limit
+            // as the reader, after case and IDNA normalization.
+            None if shared_domain(&domain) => return None,
             None => domain,
         };
         (key.len() <= 254).then_some(Self(key))
@@ -152,7 +158,7 @@ impl RemoteImageRule {
     /// one where anyone can have an address.
     pub fn domain_to_offer(&self) -> Option<&str> {
         let domain = self.domain();
-        (self.is_address() && SHARED_DOMAINS.binary_search(&domain).is_err()).then_some(domain)
+        (self.is_address() && !shared_domain(domain)).then_some(domain)
     }
 }
 
@@ -277,6 +283,9 @@ mod tests {
         );
         for address in ["someone@gmail.com", "Someone@GMail.com", "a@hotmail.co.uk"] {
             assert_eq!(rule(address).domain_to_offer(), None, "{address}");
+        }
+        for domain in SHARED_DOMAINS {
+            assert_eq!(RemoteImageRule::parse(domain), None, "{domain}");
         }
         // Only an address has a domain to offer.
         assert_eq!(rule("shop.example").domain_to_offer(), None);

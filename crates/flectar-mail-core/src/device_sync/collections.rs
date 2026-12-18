@@ -3324,6 +3324,31 @@ mod tests {
     }
 
     #[test]
+    fn remote_image_sync_keeps_individual_addresses_at_shared_domains() {
+        let conn = testutil::conn();
+        let incoming = entry(
+            PREF,
+            json!({
+                "key": "remoteImageSenders",
+                "value": {"gmail.com": true, "news@gmail.com": true, "shop.example": true}
+            }),
+        );
+        apply_incoming(
+            &conn,
+            [7; 16],
+            Incoming {
+                previous: None,
+                next: Some(incoming),
+            },
+        );
+        let rules = repo::settings::get(&conn).unwrap().remote_image_senders;
+        assert_eq!(
+            json!(rules),
+            json!({"news@gmail.com": true, "shop.example": true})
+        );
+    }
+
+    #[test]
     fn remote_image_merges_fit_a_single_record_even_at_capacity() {
         use crate::remote_images::MAX_RULES;
         let full = |prefix| {

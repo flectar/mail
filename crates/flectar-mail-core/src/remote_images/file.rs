@@ -110,6 +110,20 @@ mod tests {
     }
 
     #[test]
+    fn shared_mail_services_can_only_be_imported_by_address() {
+        let current = RemoteImageRules::default();
+        let addresses = ["News@GMail.com"];
+        assert_eq!(
+            preview(&file(&addresses, &[]), &current).unwrap()[0].as_str(),
+            "news@gmail.com"
+        );
+        assert_eq!(
+            preview(&file(&addresses, &["GMail.com"]), &current),
+            Err(ImportError::Invalid)
+        );
+    }
+
+    #[test]
     fn a_bad_entry_or_ambiguous_format_rejects_the_whole_file() {
         let current = RemoteImageRules::default();
         for bytes in [

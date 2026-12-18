@@ -1357,10 +1357,10 @@ them just while that message stays open.
 
 **Always load…** adds the sender to your allowed senders across all your
 accounts, as the one address or as everyone at its exact domain. Allowing
-`shop.example` leaves `news.shop.example` blocked. Domains where anyone can
-have an address, such as `gmail.com` and other free mail services, are
-offered by address only. Upper and lower case in an address make no
-difference.
+`shop.example` leaves `news.shop.example` blocked. At shared domains that
+Flectar Mail recognizes, such as `gmail.com`, you can allow only individual
+addresses. The same limit applies to imports and Sync. Upper and lower
+case in an address make no difference.
 
 Images from an allowed sender load only in incoming mail outside Spam, from
 a sender you haven't blocked, when the receiving server reports that the
