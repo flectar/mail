@@ -22,7 +22,8 @@ export component SelectionCheckBoxFace inherits Rectangle {
         y: (parent.height - 24px) / 2;
         width: 24px;
         height: 24px;
-        border-radius: root.avatar-overlay ? self.width / 2 : LayoutMetrics.small-radius;
+        // The focus ring keeps the box's corner plus the gap around it.
+        border-radius: root.avatar-overlay ? self.width / 2 : check.border-radius + (self.width - check.width) / 2;
         border-width: root.focus-visible ? 2px : 0px;
         border-color: AppTheme.accent;
         background: root.avatar-overlay ? AppTheme.surface.with-alpha(0.72) : transparent;
@@ -30,12 +31,12 @@ export component SelectionCheckBoxFace inherits Rectangle {
         drop-shadow-offset-y: root.avatar-overlay ? 1px : 0px;
         drop-shadow-color: root.avatar-overlay ? #00000038 : transparent;
 
-        Rectangle {
+        check := Rectangle {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             width: 18px;
             height: 18px;
-            border-radius: min(self.width / 4, max(2px, LayoutMetrics.corner-base * 0.4));
+            border-radius: LayoutMetrics.check-radius;
             border-width: root.checked || root.indeterminate ? 0px : 1px;
             border-color: AppTheme.secondary;
             background: root.checked || root.indeterminate ? AppTheme.accent : AppTheme.input-bg;

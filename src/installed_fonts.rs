@@ -14,9 +14,14 @@ use crate::InstalledFonts;
 use crate::rich_compose::FontFamily;
 use cosmic_text::fontdb::{Database, Source};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex};
 
-static FAMILIES: OnceLock<Arc<[SharedString]>> = OnceLock::new();
+static FAMILIES: Mutex<Option<Arc<[SharedString]>>> = Mutex::new(None);
+static LOAD_LOCK: Mutex<()> = Mutex::new(());
+
+fn cached_families() -> Option<Arc<[SharedString]>> {
+    FAMILIES.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
 
 /// The families of the fonts `db` loaded from files, each once, in alphabetical order. Fonts
 /// built into the app aren't installed, and families named with a leading dot or at sign are
@@ -37,22 +42,37 @@ pub(crate) fn families_in(db: &Database) -> Vec<SharedString> {
 }
 
 /// Keeps the families of the fonts in `db`, a compose editor's, unless they're known.
+/// Never waits for a background load to finish.
 pub(crate) fn remember(db: &Database) {
-    if FAMILIES.get().is_none() {
-        let _ = FAMILIES.set(families_in(db).into());
+    if cached_families().is_some() {
+        return;
+    }
+    let families: Arc<[SharedString]> = families_in(db).into();
+    let mut slot = FAMILIES.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.is_none() {
+        *slot = Some(families);
     }
 }
 
 /// The installed families, loading the system's fonts as a compose editor does when they
-/// aren't known yet.
+/// aren't known yet. One background load runs at a time.
 fn load() -> Arc<[SharedString]> {
-    FAMILIES
-        .get_or_init(|| {
-            let mut db = Database::new();
-            db.load_system_fonts();
-            families_in(&db).into()
-        })
-        .clone()
+    if let Some(families) = cached_families() {
+        return families;
+    }
+    let _loading = LOAD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(families) = cached_families() {
+        return families;
+    }
+    let mut db = Database::new();
+    db.load_system_fonts();
+    let families: Arc<[SharedString]> = families_in(&db).into();
+    let mut slot = FAMILIES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(existing) = slot.as_ref() {
+        return Arc::clone(existing);
+    }
+    *slot = Some(Arc::clone(&families));
+    families
 }
 
 /// The picker's rows for the `families` that `query` matches, best first: the name itself,
@@ -124,8 +144,8 @@ where
     if shown.global::<InstalledFonts>().get_families().row_count() > 0 {
         return;
     }
-    if let Some(families) = FAMILIES.get() {
-        show(&shown, families);
+    if let Some(families) = cached_families() {
+        show(&shown, &families);
         return;
     }
     let window = window.clone();
@@ -159,8 +179,8 @@ where
     fonts.on_search(move |query| {
         // Until they're loaded, the picker fills in once they are.
         want(&weak);
-        if let (Some(families), Some(window)) = (FAMILIES.get(), weak.upgrade()) {
-            show_matches(&window, families, &query);
+        if let (Some(families), Some(window)) = (cached_families(), weak.upgrade()) {
+            show_matches(&window, &families, &query);
         }
     });
 }

@@ -615,7 +615,7 @@ impl Reader {
                     look.px = px;
                 }
                 if let Some(face) = attribute("face") {
-                    look.family = Some(classify_family(face));
+                    look.family = Some(FontFamily::classify(face));
                 }
             }
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
@@ -1076,7 +1076,7 @@ fn apply_css(style: &str, look: &mut Look, parent_px: f32, list_item: &mut bool)
                     look.px = px;
                 }
             }
-            "font-family" => look.family = Some(classify_family(&value)),
+            "font-family" => look.family = Some(FontFamily::classify(&value)),
             "font" => {
                 // The shorthand's family comes last, after its size.
                 if let Some(px) = value
@@ -1244,70 +1244,6 @@ fn css_size_px(value: &str, parent_px: f32) -> Option<f32> {
         _ => return None,
     };
     (px > 0.0).then_some(px)
-}
-
-/// Sorts a font list by its first font: serif, monospace, or else the reader's own.
-pub(crate) fn classify_family(value: &str) -> FontFamily {
-    let first = value
-        .split(',')
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .trim_matches(['"', '\''])
-        .to_ascii_lowercase();
-    const MONOSPACE: [&str; 17] = [
-        "monospace",
-        "courier",
-        "consolas",
-        "menlo",
-        "monaco",
-        "lucida console",
-        "source code",
-        "fira code",
-        "fira mono",
-        "roboto mono",
-        "sf mono",
-        "ubuntu mono",
-        "cascadia",
-        "jetbrains mono",
-        "andale mono",
-        "dejavu sans mono",
-        "liberation mono",
-    ];
-    const SERIF: [&str; 16] = [
-        "serif",
-        "times",
-        "georgia",
-        "garamond",
-        "cambria",
-        "palatino",
-        "book antiqua",
-        "baskerville",
-        "didot",
-        "bodoni",
-        "constantia",
-        "century schoolbook",
-        "liberation serif",
-        "noto serif",
-        "dejavu serif",
-        "merriweather",
-    ];
-    if MONOSPACE.iter().any(|name| first.contains(name))
-        || (first.contains("mono") && !first.contains("monotype"))
-    {
-        FontFamily::Monospace
-    } else if !first.contains("sans")
-        && (first
-            .split(|character: char| !character.is_alphanumeric())
-            .any(|word| word == "serif")
-            || SERIF
-                .iter()
-                .any(|name| first == *name || first.starts_with(&format!("{name} "))))
-    {
-        FontFamily::Serif
-    } else {
-        FontFamily::Default
-    }
 }
 
 fn luminance(color: Rgb) -> f32 {
@@ -1623,7 +1559,7 @@ mod tests {
             ("-apple-system, BlinkMacSystemFont", FontFamily::Default),
             ("Monotype Corsiva", FontFamily::Default),
         ] {
-            assert_eq!(classify_family(fonts), family, "{fonts}");
+            assert_eq!(FontFamily::classify(fonts), family, "{fonts}");
         }
     }
 
