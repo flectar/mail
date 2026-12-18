@@ -164,6 +164,7 @@ CREATE INDEX idx_calendar_actions_due
     Migration::Plain(include_str!("migrations/calendar_014_editor_metadata.sql")),
     Migration::Plain(include_str!("migrations/calendar_015_reads_by_index.sql")),
     Migration::TableRebuild(include_str!("migrations/calendar_016_jmap_calendars.sql")),
+    Migration::Plain(include_str!("migrations/calendar_017_event_uid_lookup.sql")),
     Migration::Rows(super::repo::calendar::reread_descriptions),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
@@ -349,6 +350,51 @@ mod tests {
             .unwrap();
         assert_eq!(integrity, "ok");
         assert!(!foreign_key_violations(&conn));
+    }
+
+    #[test]
+    fn events_keep_their_rows_when_their_uids_get_an_index() {
+        let mut conn = staged(17);
+        // The same event in two calendars, its invitation from a mail, and
+        // a copy left behind by a calendar removed.
+        conn.execute_batch(
+            "INSERT INTO calendar_connections (id, account_id, kind, base_url)
+             VALUES (1, 7, 'generic', 'https://dav.test/');
+             INSERT INTO calendars (id, account_id, connection_id, url)
+             VALUES (1, 7, 1, 'a'), (2, 7, 1, 'b');
+             INSERT INTO calendar_events (id, account_id, calendar_id, message_id, ical_uid, starts_at)
+             VALUES (1, 7, 1, NULL, 'shared', 1000),
+                    (2, 7, 2, NULL, 'shared', 1000),
+                    (3, 7, NULL, 40, 'shared', 1000),
+                    (4, 7, NULL, NULL, 'shared', 1000);",
+        )
+        .unwrap();
+
+        run(&mut conn).unwrap();
+
+        let index: String = conn
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE name = 'idx_events_account_uid'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(index.contains("(account_id, ical_uid)"), "{index}");
+        let found: Vec<i64> = conn
+            .prepare(
+                "SELECT id FROM calendar_events INDEXED BY idx_events_account_uid
+                 WHERE account_id = 7 AND ical_uid = 'shared' ORDER BY id",
+            )
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(found, [1, 2, 3, 4]);
+        let integrity: String = conn
+            .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(integrity, "ok");
     }
 
     #[test]
@@ -800,7 +846,7 @@ mod tests {
         )
         .unwrap();
 
-        run(&mut conn).unwrap();
+        upgrade_to(&mut conn, 17).unwrap();
 
         let connections: Vec<serde_json::Value> = conn
             .prepare(

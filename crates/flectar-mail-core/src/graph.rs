@@ -871,6 +871,7 @@ pub async fn list_calendars(owner: Owner, access_token: &str) -> Result<Vec<Grap
 
 /// One event from a calendarView delta page, reduced to the fields sync
 /// stores. `removed` items carry only the id.
+#[derive(Clone, Default)]
 pub struct DeltaEvent {
     pub id: String,
     pub removed: bool,
@@ -899,10 +900,26 @@ pub struct DeltaEvent {
     /// Minutes before the start that Outlook reminds of it, when it does
     /// (`isReminderOn`, `reminderMinutesBeforeStart`).
     pub reminder_minutes: Option<i64>,
+    pub(crate) provided: DeltaFields,
     pub editor: crate::calendar::editor::EventEditorDetails,
 }
 
+/// Keep property presence before normalizing empty strings, nulls and
+/// arrays. An exception can clear any of these fields for just one date.
+#[derive(Clone, Default)]
+pub(crate) struct DeltaFields {
+    pub subject: bool,
+    pub body: bool,
+    pub location: bool,
+    pub organizer: bool,
+    pub attendees: bool,
+    pub meeting: bool,
+    pub reminder: bool,
+    pub categories: bool,
+}
+
 /// One attendee of a delta event.
+#[derive(Clone)]
 pub struct DeltaAttendee {
     pub email: String,
     pub name: Option<String>,
@@ -979,30 +996,45 @@ pub async fn delta_page(owner: Owner, access_token: &str, url: &str) -> Result<O
     }))
 }
 
+/// Fetch one calendar event (`GET /me/events/{id}`), e.g. a `seriesMaster`
+/// omitted from an incremental `calendarView/delta` page. A 404 returns
+/// `Ok(None)` when the master no longer exists remotely.
+pub async fn get_event(
+    owner: Owner,
+    access_token: &str,
+    event_id: &str,
+) -> Result<Option<DeltaEvent>> {
+    let url = graph_resource_url(&["me", "events", event_id])?;
+    let (status, text) = request_raw(
+        owner,
+        reqwest::Method::GET,
+        access_token,
+        url.as_str(),
+        None,
+        Some(r#"outlook.body-content-type="html""#),
+    )
+    .await?;
+    if status == 404 {
+        return Ok(None);
+    }
+    if !(200..300).contains(&status) {
+        return Err(CoreError::Network(format!(
+            "graph event fetch failed ({status}): {}",
+            response_excerpt(&text)
+        )));
+    }
+    let event: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| CoreError::Other(format!("graph event parse: {e}")))?;
+    Ok(parse_delta_event(&event).filter(|ev| !ev.removed))
+}
+
 fn parse_delta_event(v: &serde_json::Value) -> Option<DeltaEvent> {
     let id = v.get("id").and_then(|x| x.as_str())?.to_string();
     if v.get("@removed").is_some() {
         return Some(DeltaEvent {
             id,
             removed: true,
-            ical_uid: None,
-            event_type: None,
-            series_master_id: None,
-            original_start_ms: None,
-            etag: None,
-            subject: None,
-            body: None,
-            body_preview: None,
-            location: None,
-            organizer_email: None,
-            attendees: Vec::new(),
-            join_url: None,
-            start_ms: 0,
-            end_ms: None,
-            all_day: false,
-            cancelled: false,
-            reminder_minutes: None,
-            editor: Default::default(),
+            ..Default::default()
         });
     }
     let s = |path: &[&str]| -> Option<String> {
@@ -1052,10 +1084,11 @@ fn parse_delta_event(v: &serde_json::Value) -> Option<DeltaEvent> {
         .collect();
     let body = v.get("body").and_then(body_text);
     let location = s(&["location", "displayName"]);
-    let join_url = s(&["onlineMeeting", "joinUrl"])
-        .or_else(|| s(&["onlineMeetingUrl"]))
-        .or_else(|| crate::calendar::meeting_link_in(location.as_deref(), body.as_deref()))
-        .or_else(|| v.get("body").and_then(body_meeting_link));
+    // Links in a location or body belong to that property. Discover them
+    // after inheritance, since an exception can replace either one.
+    let join_url = s(&["onlineMeeting", "joinUrl"]).or_else(|| s(&["onlineMeetingUrl"]));
+    let reminder_on = v.get("isReminderOn").and_then(|x| x.as_bool());
+    let has = |property: &str| v.get(property).is_some();
     Some(DeltaEvent {
         removed: false,
         ical_uid: s(&["iCalUId"]),
@@ -1098,12 +1131,22 @@ fn parse_delta_event(v: &serde_json::Value) -> Option<DeltaEvent> {
             .get("isCancelled")
             .and_then(|x| x.as_bool())
             .unwrap_or(false),
-        reminder_minutes: v
-            .get("isReminderOn")
-            .and_then(|x| x.as_bool())
+        reminder_minutes: reminder_on
             .filter(|&on| on)
             .and_then(|_| v.get("reminderMinutesBeforeStart")?.as_i64())
             .filter(|&minutes| minutes >= 0),
+        provided: DeltaFields {
+            subject: has("subject"),
+            body: has("body") || has("bodyPreview"),
+            location: has("location"),
+            organizer: has("organizer"),
+            attendees: has("attendees"),
+            meeting: has("onlineMeeting")
+                || has("onlineMeetingUrl")
+                || v.get("isOnlineMeeting").and_then(|v| v.as_bool()) == Some(false),
+            reminder: has("isReminderOn"),
+            categories: has("categories"),
+        },
         id,
     })
 }
@@ -1127,17 +1170,6 @@ fn body_text(body: &serde_json::Value) -> Option<String> {
 
 /// Read anchor destinations independently of their visible labels. This
 /// tokenizes HTML only; it never loads a link, image or other remote resource.
-fn body_meeting_link(body: &serde_json::Value) -> Option<String> {
-    if !body
-        .get("contentType")?
-        .as_str()?
-        .eq_ignore_ascii_case("html")
-    {
-        return None;
-    }
-    html_meeting_link(body.get("content")?.as_str()?)
-}
-
 pub(crate) fn html_meeting_link(html: &str) -> Option<String> {
     use html5ever::tokenizer::{
         BufferQueue, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer,

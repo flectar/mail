@@ -2705,7 +2705,7 @@ async fn store_resources(
                              list_unsubscribe = ?21, list_unsubscribe_post = ?22,
                              sender_addr = ?23, sender_verification = ?24,
                              gmail_sync_generation = COALESCE(?25, gmail_sync_generation),
-                             list_id = ?26
+                             list_id = ?26, reply_to = ?27
                          WHERE id = ?1",
                         params![
                             existing.id,
@@ -2738,6 +2738,7 @@ async fn store_resources(
                             sender_verification.as_str(),
                             generation,
                             resource.headers.list_id,
+                            repo::messages::addresses_or_null(&resource.headers.reply_to)?,
                         ],
                     )?;
                     // A draft changed in another app has a new Gmail message
@@ -2759,6 +2760,7 @@ async fn store_resources(
                         to: resource.headers.to.clone(),
                         cc: resource.headers.cc.clone(),
                         bcc: resource.headers.bcc.clone(),
+                        reply_to: resource.headers.reply_to.clone(),
                         date,
                         internal_date: Some(resource.internal_date),
                         is_read,
@@ -7178,6 +7180,64 @@ mod tests {
         // The page that lists the reply finds it stored.
         store("reply").await.unwrap();
         assert_eq!(queued().await, sorted_twice);
+    }
+
+    /// Reply-To is kept with a new message, and with one stored before it
+    /// was kept when it is stored again (#767).
+    #[tokio::test]
+    async fn reply_to_is_kept_with_the_message() {
+        let (_dir, ctx, config) = gmail_account().await;
+        let resources = [json!({
+            "id": "ticket", "threadId": "thread-ticket",
+            "labelIds": ["INBOX", "UNREAD"], "internalDate": "1763434800000",
+            "sizeEstimate": 100, "snippet": "Ticket",
+            "payload": {"headers": [
+                {"name": "From", "value": "Support Bot <noreply@service.example>"},
+                {"name": "Reply-To", "value": "Support Team <support@service.example>"},
+                {"name": "To", "value": "me@test.dev"},
+                {"name": "Subject", "value": "Ticket"},
+                {"name": "Message-ID", "value": "<ticket@service.example>"},
+            ]}
+        })];
+        let store = || {
+            store_resources(
+                &ctx,
+                &config,
+                &resources,
+                None,
+                false,
+                false,
+                None,
+                Arrivals::None,
+            )
+        };
+        let stored = || async {
+            ctx.db
+                .read(|conn| {
+                    Ok(conn.query_row(
+                        "SELECT reply_to FROM messages WHERE gm_msgid = 'ticket'",
+                        [],
+                        |row| row.get::<_, Option<String>>(0),
+                    )?)
+                })
+                .await
+                .unwrap()
+        };
+        let kept =
+            Some(r#"[{"name":"Support Team","email":"support@service.example"}]"#.to_owned());
+
+        store().await.unwrap();
+        assert_eq!(stored().await, kept);
+
+        ctx.db
+            .write(|conn| {
+                conn.execute("UPDATE messages SET reply_to = NULL", [])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        store().await.unwrap();
+        assert_eq!(stored().await, kept);
     }
 
     #[tokio::test]
