@@ -1520,6 +1520,65 @@ async fn run_live_sync(
     .expect("sync timed out")
 }
 
+/// Reply-To is kept with the message, and read again when the message
+/// changes, which fills it in for mail stored before it was kept (#767).
+#[tokio::test]
+async fn reply_to_is_kept_with_the_message() {
+    let (_dir, ctx, config) = fixture().await;
+    ctx.db
+        .write(|conn| {
+            conn.execute(
+                "INSERT INTO jmap_sync_state(account_id,email_state) VALUES(1,'state-0')",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let desk = json!([{"name": "Desk", "email": "desk@mail.example"}]);
+    let mut named = email("named", "conversation-named");
+    named["replyTo"] = desk.clone();
+    let plain = email("plain", "conversation-plain");
+    let changes = json!({"created": ["named", "plain"], "updated": [], "destroyed": []});
+    let (connected, task) = server(vec![named, plain], Some(changes), None).await;
+    run_sync(&ctx, &config, &connected).await.unwrap();
+    task.abort();
+    let stored = || {
+        ctx.db.read(|conn| {
+            Ok(conn
+                .prepare("SELECT jmap_id, reply_to FROM messages ORDER BY jmap_id")?
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    };
+    let kept = Some(r#"[{"name":"Desk","email":"desk@mail.example"}]"#.to_owned());
+    assert_eq!(
+        stored().await.unwrap(),
+        [
+            ("named".to_owned(), kept.clone()),
+            ("plain".to_owned(), None)
+        ]
+    );
+
+    // The row stored without it takes it when the message changes.
+    let mut plain = email("plain", "conversation-plain");
+    plain["replyTo"] = desk;
+    plain["keywords"] = json!({"$seen": true});
+    let changes = json!({"created": [], "updated": ["plain"], "destroyed": []});
+    let (connected, task) = server(vec![plain], Some(changes), None).await;
+    run_sync(&ctx, &config, &connected).await.unwrap();
+    task.abort();
+    assert_eq!(
+        stored().await.unwrap(),
+        [
+            ("named".to_owned(), kept.clone()),
+            ("plain".to_owned(), kept)
+        ]
+    );
+}
+
 /// Mail another app scheduled waits in the server's Scheduled mailbox with
 /// no `$draft`, as Fastmail schedules it: a draft here, at home in Scheduled
 /// even with a label, and never unread mail.

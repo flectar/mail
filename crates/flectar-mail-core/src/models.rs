@@ -2033,6 +2033,11 @@ pub struct MessageDetail {
     pub from: Address,
     pub to: Vec<Address>,
     pub cc: Vec<Address>,
+    /// Where the author asks replies to go (RFC 5322 section 3.6.2), in
+    /// place of `from`. Empty when the message names none, and for mail
+    /// stored before Reply-To was kept, unless the original read for a reply
+    /// names it.
+    pub reply_to: Vec<Address>,
     pub subject: String,
     pub date: i64,
     pub is_read: bool,

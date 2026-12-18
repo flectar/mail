@@ -98,6 +98,7 @@ async fn seed(db: &Db, port: u16) -> (i64, i64) {
             }],
             cc: vec![],
             bcc: vec![],
+            reply_to: vec![],
             date: now_ms(),
             internal_date: None,
             is_read: false,

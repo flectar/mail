@@ -154,6 +154,7 @@ when the user allows it, from their mail.",
         title: "Write a draft",
         description: "Saves a new plain-text draft in Drafts for the user to review and send in \
 Flectar Mail. Pass reply_to_message_id to answer a message, and it goes in that conversation. \
+Address a reply to the message's reply_to when it has one, and to its from otherwise. \
 Pass attach to add files from the user's computer, when the user also lets agents attach files. \
 Agents can't send. Only works when the user lets agents write drafts.",
         input_schema: create_draft,

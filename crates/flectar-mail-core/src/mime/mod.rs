@@ -38,6 +38,9 @@ pub struct ParsedHeaders {
     pub to: Vec<Address>,
     pub cc: Vec<Address>,
     pub bcc: Vec<Address>,
+    /// Where the author asks replies to go (RFC 5322 section 3.6.2), in
+    /// place of From. Empty when the message names none.
+    pub reply_to: Vec<Address>,
     pub date_ms: Option<i64>,
     /// The Message-IDs of In-Reply-To, then those of References it lacks, in
     /// the order threading looks for them.
@@ -4010,6 +4013,7 @@ fn parse_headers(msg: &mail_parser::Message) -> ParsedHeaders {
         to: collect_addrs(msg.to()),
         cc: collect_addrs(msg.cc()),
         bcc: collect_addrs(msg.bcc()),
+        reply_to: collect_addrs(msg.reply_to()),
         date_ms: msg.date().map(|d| d.to_timestamp() * 1000),
         references: refs,
         reference_chain,
