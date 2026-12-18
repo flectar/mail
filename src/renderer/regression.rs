@@ -1685,6 +1685,121 @@ fn auto_fit_tracks_resize_and_preserves_explicit_zoom() {
     assert_eq!(r.zoom, 1.0);
 }
 
+/// The renderer after showing `html` 520 wide at each of `heights` in turn,
+/// fitted as the app fits messages, in `colors`.
+fn shown_at(html: &str, colors: EmailAppearance, heights: &[u32]) -> GpuEmailRenderer {
+    let mut r = GpuEmailRenderer::default();
+    r.set_appearance(colors);
+    r.set_email(prepare_email_html(html).unwrap());
+    r.set_auto_fit(true);
+    for &height in heights {
+        r.set_visible_region(0.0, height as f32);
+        r.render_cpu_if_needed(520, height, 1.0).unwrap();
+    }
+    r
+}
+
+/// What the reader shows of a message.
+#[derive(PartialEq)]
+struct View {
+    zoom: f32,
+    content_height: f32,
+    layout_width: f32,
+    links: Vec<EmailLink>,
+    plain_text: String,
+    tiles: Vec<(u32, Vec<u8>)>,
+}
+
+fn view(r: &GpuEmailRenderer) -> View {
+    let email = r.email.as_ref().unwrap();
+    View {
+        zoom: r.zoom,
+        content_height: r.content_height,
+        layout_width: r.layout_width,
+        links: email.links.clone(),
+        plain_text: email.plain_text.clone(),
+        tiles: r
+            .tiles
+            .iter()
+            .map(|(index, tile)| {
+                let pixels = tile.image.to_rgb8().expect("tiles are RGB");
+                (*index, pixels.as_bytes().to_vec())
+            })
+            .collect(),
+    }
+}
+
+/// Colors the reader works out from the message's own, as in dark mode.
+fn adapted() -> EmailAppearance {
+    use blitz_dom::util::Color;
+    EmailAppearance {
+        original: false,
+        dark: true,
+        background: Color::from_rgb8(24, 25, 26),
+        foreground: Color::from_rgb8(243, 243, 242),
+        link: Color::from_rgb8(92, 163, 255),
+    }
+}
+
+#[test]
+fn a_change_of_height_alone_keeps_the_layout() {
+    // A notice row above the next message's body makes the reader shorter.
+    let html = "<body style='margin:0'><p>A message</p><div style='height:900px'></div>\
+                <a href='https://example.com'>A link</a></body>";
+    for colors in [EmailAppearance::default(), adapted()] {
+        let mut r = shown_at(html, colors, &[400]);
+        let (layouts, tiles) = (r.layout_count, r.tile_count);
+        r.set_visible_region(0.0, 361.0);
+        r.render_cpu_if_needed(520, 361, 1.0).unwrap();
+        assert_eq!(r.layout_count, layouts);
+        assert_eq!(r.tile_count, tiles);
+        assert!(view(&r) == view(&shown_at(html, colors, &[361])));
+        r.render_cpu_if_needed(500, 361, 1.0).unwrap();
+        assert!(
+            r.layout_count > layouts,
+            "a change of width lays it out again"
+        );
+    }
+}
+
+#[test]
+fn a_message_that_depends_on_the_height_follows_it() {
+    for html in [
+        // Percentages of the viewport's height.
+        "<html style='height:100%'><body style='margin:0;height:100%;background:#eee'>\
+         <div style='height:50%;background:#c00'></div><p>Text</p></body></html>",
+        // Viewport units.
+        "<body style='margin:0'><div style='height:40vh;background:#c00'></div>\
+         <p style='font-size:4vh'>Text</p></body>",
+        // A color the reader's appearance covers with its own.
+        "<style>@media (max-height: 380px) { p { color: #c00 } }</style>\
+         <body style='margin:0'><p>Text</p></body>",
+        // A box placed against the viewport.
+        "<body style='margin:0'><p>Text</p><div style='position:fixed;bottom:0'>Footer</div></body>",
+    ] {
+        for colors in [EmailAppearance::default(), adapted()] {
+            let followed = shown_at(html, colors, &[400, 361]);
+            assert!(
+                view(&followed) == view(&shown_at(html, colors, &[361])),
+                "{html}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_message_fitted_below_full_size_is_fitted_again() {
+    let html =
+        "<body style='margin:0'><div style='width:900px;height:80px'>Wide newsletter</div></body>";
+    let mut r = shown_at(html, EmailAppearance::default(), &[400]);
+    assert!(r.zoom < 1.0);
+    let layouts = r.layout_count;
+    r.set_visible_region(0.0, 361.0);
+    r.render_cpu_if_needed(520, 361, 1.0).unwrap();
+    assert!(r.layout_count > layouts);
+    assert!(view(&r) == view(&shown_at(html, EmailAppearance::default(), &[361])));
+}
+
 #[test]
 fn long_table_content_reflows_at_readable_zoom() {
     let identifier = "account.notification.delivery.preference.identifier".repeat(4);
