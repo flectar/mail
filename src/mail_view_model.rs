@@ -518,7 +518,31 @@ pub(super) fn select_message(
         state.selected_id = Some(id);
         state.preview_closed = false;
     }
-    render_current(app, state, runtime)
+    let result = render_current(app, state, runtime);
+    prefetch_neighbours(app, state, runtime);
+    result
+}
+
+/// Reads ahead the stored conversations of the rows above and below the
+/// selected one, for `select_message` to open at once.
+pub(super) fn prefetch_neighbours(
+    app: &AppWindow,
+    state: &Rc<RefCell<InboxState>>,
+    runtime: &tokio::runtime::Handle,
+) {
+    let ids = [app.get_next_email_id(), app.get_previous_email_id()];
+    let Ok(state) = state.try_borrow() else {
+        return;
+    };
+    let Some(core) = state.core.as_ref() else {
+        return;
+    };
+    let rows = ids
+        .iter()
+        .filter(|id| **id >= 0)
+        .filter_map(|id| state.messages.iter().find(|row| row.id == *id).cloned())
+        .collect::<Vec<_>>();
+    crate::body_prefetch::load(core, runtime, rows);
 }
 
 /// The next surviving row below `removed_id` in the previous list order, or
@@ -665,6 +689,7 @@ pub(super) fn render_current(
             state.checked_ids.clone(),
         )
     };
+    let mut opened_from_cache = false;
     if selection_changed {
         let mut state = state.borrow_mut();
         state.conversation_owner_id = None;
@@ -672,6 +697,25 @@ pub(super) fn render_current(
         state.conversation_selected_index = 0;
         state.conversation_rows.set_vec(Vec::new());
         state.kept.clear();
+        // A conversation read ahead opens with its body now
+        // instead of a frame after the snippet. It is loaded again below,
+        // as an uncached row would be, in case it changed.
+        if let Some(id) = selected_id
+            && state.restore_thread_message.is_none()
+            && let Some(row) = state.messages.iter().find(|row| row.id == id).cloned()
+            && let Some(conversation) = crate::body_prefetch::take(&row)
+            && !conversation.messages.is_empty()
+        {
+            let any_body_pending =
+                conversation.messages.iter().any(|message| message.body_pending);
+            state.conversation_selected_index = conversation.messages.len() - 1;
+            state.conversation_messages = conversation.messages;
+            state.conversation_owner_id = Some(id);
+            if let Some(row) = state.messages.iter_mut().find(|row| row.id == id) {
+                row.body_pending = any_body_pending;
+            }
+            opened_from_cache = true;
+        }
         drop(state);
         // "View plain text" is a message action, not a global display mode.
         app.global::<ReaderUi>().set_text_mode(false);
@@ -876,8 +920,9 @@ pub(super) fn render_current(
             } else {
                 0
             });
-        if (using_core || display_email.body_pending)
-            && (!conversation_ready || display_email.html.is_none())
+        if opened_from_cache
+            || (using_core || display_email.body_pending)
+                && (!conversation_ready || display_email.html.is_none())
         {
             app.global::<EmailReader>()
                 .invoke_ensure_body(if conversation_ready {
