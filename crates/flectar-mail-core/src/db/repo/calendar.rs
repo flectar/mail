@@ -258,20 +258,21 @@ fn attendees_over(conn: &Connection, event_id: i64, ev: &IcsEvent) -> Result<Opt
     attendees_to_json(&list)
 }
 
+const PREFERRED_MAIL_ROW_SQL: &str = "
+    SELECT id FROM calendar_events
+    WHERE account_id = ?1 AND ical_uid = ?2
+    ORDER BY (message_id IS NOT NULL) DESC,
+             (calendar_id IS NULL) DESC, id
+    LIMIT 1";
+
 /// Pick the one row an email invitation is allowed to update. Prefer the row
 /// already linked to mail, then a detached row, then a stable provider copy.
 /// A UID may exist in multiple provider calendars, so callers must never
 /// update every matching row.
 fn preferred_mail_row(conn: &Connection, account_id: i64, uid: &str) -> Result<Option<i64>> {
-    conn.query_row(
-        "SELECT id FROM calendar_events
-         WHERE account_id = ?1 AND ical_uid = ?2
-         ORDER BY (message_id IS NOT NULL) DESC,
-                  (calendar_id IS NULL) DESC, id
-         LIMIT 1",
-        params![account_id, uid],
-        |row| row.get(0),
-    )
+    conn.query_row(PREFERRED_MAIL_ROW_SQL, params![account_id, uid], |row| {
+        row.get(0)
+    })
     .optional()
     .map_err(Into::into)
 }
@@ -3257,6 +3258,44 @@ mod tests {
                 assert!(plan.lines().all(|step| step != whole), "{plan}");
             }
         }
+    }
+
+    #[test]
+    fn an_invitation_finds_its_event_by_index() {
+        let c = testutil::calendar_conn();
+        // Two thousand events of a calendar, and an invitation that is also
+        // in it, known from a mail and left behind by a calendar removed.
+        c.execute_batch(
+            "INSERT INTO calendar_connections (id, account_id, kind, base_url)
+             VALUES (1, 1, 'generic', 'https://dav.test/');
+             INSERT INTO calendars (id, account_id, connection_id, url)
+             VALUES (1, 1, 1, 'calendar');
+             WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 1999)
+             INSERT INTO calendar_events (account_id, calendar_id, ical_uid, caldav_href, starts_at)
+             SELECT 1, 1, 'uid-' || i, 'href-' || i, i * 3600000 FROM n;
+             INSERT INTO calendar_events (id, account_id, calendar_id, message_id, ical_uid, starts_at)
+             VALUES (5001, 1, NULL, NULL, 'uid-7', 0),
+                    (5002, 1, NULL, 40, 'uid-7', 0);
+             -- A store's open takes the planner's statistics.
+             ANALYZE;",
+        )
+        .unwrap();
+
+        // The row linked to the mail comes first, then the one left behind,
+        // then the calendar's.
+        assert_eq!(preferred_mail_row(&c, 1, "uid-7").unwrap(), Some(5002));
+        c.execute("DELETE FROM calendar_events WHERE id = 5002", [])
+            .unwrap();
+        assert_eq!(preferred_mail_row(&c, 1, "uid-7").unwrap(), Some(5001));
+        assert_eq!(preferred_mail_row(&c, 1, "uid-8").unwrap(), Some(9));
+        assert_eq!(preferred_mail_row(&c, 1, "uid-new").unwrap(), None);
+
+        // Without reading every event of the account to find it.
+        let plan = plan(&c, PREFERRED_MAIL_ROW_SQL, 2);
+        assert!(
+            plan.contains("idx_events_account_uid (account_id=? AND ical_uid=?)"),
+            "{plan}"
+        );
     }
 
     #[test]
