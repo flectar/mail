@@ -744,7 +744,7 @@ fn connect(windows: &Rc<Windows>, app: &AppWindow, reader: &Rc<WindowReader>) {
     crate::theme::register_theme_utilities(&host.global::<ThemeUtilities>());
     host.global::<ZoomApi>()
         .on_resolve(|action, current, minimum, maximum| {
-            crate::preview_controls::zoom(&action, current, minimum, maximum)
+            crate::preview_controls::zoom_or_invalid(&action, current, minimum, maximum)
         });
     let email = host.email();
     email.on_mailbox_text(|name, address| mailbox_text(&name, &address).into());
