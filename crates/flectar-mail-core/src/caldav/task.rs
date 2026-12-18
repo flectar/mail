@@ -184,10 +184,14 @@ impl QueuedOccurrence {
                     },
                 )?;
                 match &change.editor {
-                    Some(patch) => {
-                        crate::calendar::editor::apply(&copy, uid, Some(self.occurrence), patch)
-                            .ok()
-                    }
+                    Some(patch) => crate::calendar::editor::apply_edited(
+                        raw,
+                        &copy,
+                        uid,
+                        Some(self.occurrence),
+                        patch,
+                    )
+                    .ok(),
                     None => Some(copy),
                 }
             }

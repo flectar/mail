@@ -145,6 +145,157 @@ fn sanitize_html(html: &str) -> String {
         .to_string()
 }
 
+/// Sanitized `html` in the subset of HTML Google Calendar's own editor
+/// writes into DESCRIPTION and shows: bold, italic, underline, links, lists
+/// and line breaks. Any other element keeps only its text, and a block such
+/// as a paragraph ends its line with a break, so the text reads the same.
+fn google_html(html: &str) -> String {
+    use html5ever::local_name;
+    use html5ever::tokenizer::{
+        BufferQueue, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer,
+    };
+    use std::cell::RefCell;
+
+    #[derive(Default)]
+    struct Out {
+        html: String,
+        /// Whether the line being written has text.
+        in_line: bool,
+        /// For each open link, whether it was written.
+        links: Vec<bool>,
+    }
+
+    impl Out {
+        fn text(&mut self, text: &str) {
+            for c in text.chars() {
+                match c {
+                    '&' => self.html.push_str("&amp;"),
+                    '<' => self.html.push_str("&lt;"),
+                    '>' => self.html.push_str("&gt;"),
+                    c => self.html.push(c),
+                }
+            }
+            // HTML's white space; a no-break space is text.
+            self.in_line |= text
+                .chars()
+                .any(|c| !matches!(c, ' ' | '\t' | '\n' | '\u{c}' | '\r'));
+        }
+
+        fn end_line(&mut self) {
+            if std::mem::take(&mut self.in_line) {
+                self.html.push_str("<br>");
+            }
+        }
+    }
+
+    struct Sink(RefCell<Out>);
+
+    impl TokenSink for Sink {
+        type Handle = ();
+
+        fn process_token(&self, token: Token, _: u64) -> TokenSinkResult<()> {
+            let mut out = self.0.borrow_mut();
+            let tag = match token {
+                Token::CharacterTokens(text) => {
+                    out.text(&text);
+                    return TokenSinkResult::Continue;
+                }
+                Token::TagToken(tag) => tag,
+                _ => return TokenSinkResult::Continue,
+            };
+            let start = tag.kind == TagKind::StartTag;
+            let close = if start { "" } else { "/" };
+            match tag.name {
+                local_name!("b") | local_name!("strong") => {
+                    out.html.push_str(&format!("<{close}b>"));
+                }
+                local_name!("i") | local_name!("em") => {
+                    out.html.push_str(&format!("<{close}i>"));
+                }
+                local_name!("u") => out.html.push_str(&format!("<{close}u>")),
+                local_name!("a") if start => {
+                    let href = tag
+                        .attrs
+                        .iter()
+                        .find(|a| a.name.local == local_name!("href"))
+                        .map(|a| a.value.trim().to_owned())
+                        .filter(|url| {
+                            ["http://", "https://", "mailto:"].iter().any(|scheme| {
+                                url.get(..scheme.len())
+                                    .is_some_and(|s| s.eq_ignore_ascii_case(scheme))
+                            })
+                        });
+                    out.links.push(href.is_some());
+                    if let Some(href) = href {
+                        let href = href
+                            .replace('&', "&amp;")
+                            .replace('"', "&quot;")
+                            .replace('<', "&lt;");
+                        out.html.push_str(&format!("<a href=\"{href}\">"));
+                    }
+                }
+                local_name!("a") => {
+                    if out.links.pop() == Some(true) {
+                        out.html.push_str("</a>");
+                    }
+                }
+                local_name!("ul") | local_name!("li") => {
+                    out.in_line = false;
+                    out.html.push_str(&format!("<{close}{}>", &*tag.name));
+                }
+                local_name!("ol") => {
+                    out.in_line = false;
+                    let first = tag
+                        .attrs
+                        .iter()
+                        .find(|a| a.name.local == local_name!("start"))
+                        .and_then(|a| a.value.parse::<u32>().ok())
+                        .filter(|first| start && *first != 1);
+                    match first {
+                        Some(first) => out.html.push_str(&format!("<ol start=\"{first}\">")),
+                        None => out.html.push_str(&format!("<{close}ol>")),
+                    }
+                }
+                local_name!("br") => {
+                    out.in_line = false;
+                    out.html.push_str("<br>");
+                }
+                local_name!("address")
+                | local_name!("blockquote")
+                | local_name!("center")
+                | local_name!("dd")
+                | local_name!("div")
+                | local_name!("dl")
+                | local_name!("dt")
+                | local_name!("h1")
+                | local_name!("h2")
+                | local_name!("h3")
+                | local_name!("h4")
+                | local_name!("h5")
+                | local_name!("h6")
+                | local_name!("hr")
+                | local_name!("p")
+                | local_name!("pre")
+                | local_name!("table")
+                | local_name!("tr") => out.end_line(),
+                _ => {}
+            }
+            TokenSinkResult::Continue
+        }
+    }
+
+    let tokenizer = Tokenizer::new(Sink(RefCell::new(Out::default())), Default::default());
+    let input = BufferQueue::default();
+    input.push_back(html.into());
+    let _ = tokenizer.feed(&input);
+    tokenizer.end();
+    let mut html = tokenizer.sink.0.into_inner().html;
+    while let Some(rest) = html.strip_suffix("<br>") {
+        html.truncate(rest.len());
+    }
+    html
+}
+
 /// Validate the same recurrence subset the local expander understands.
 pub fn validate_rule(rule: &str) -> Result<()> {
     if rule.is_empty() {
@@ -478,8 +629,26 @@ fn index(parts: &CalendarParts, uid: &str, occurrence: Option<i64>) -> Option<us
 fn description(component: &Component) -> Option<String> {
     component.own_lines().find_map(|line| {
         let (key, _, value) = split_prop(line)?;
-        (key == "DESCRIPTION").then(|| unescape(value).trim().to_owned())
+        (key == "DESCRIPTION").then(|| super::description_text(unescape(value).trim().to_owned()))
     })
+}
+
+/// Whether the event in `raw` keeps its formatted description as HTML in
+/// DESCRIPTION, as Google Calendar does, rather than beside plain text.
+fn html_in_description(raw: &str, uid: &str, occurrence: Option<i64>) -> bool {
+    let parts = CalendarParts::parse(raw);
+    let Some(index) = index(&parts, uid, occurrence).or_else(|| index(&parts, uid, None)) else {
+        return false;
+    };
+    let component = &parts.components[index];
+    !component
+        .own_lines()
+        .any(|line| property_is(line, &["X-ALT-DESC", "STYLED-DESCRIPTION"]))
+        && component.own_lines().any(|line| {
+            split_prop(line).is_some_and(|(key, _, value)| {
+                key == "DESCRIPTION" && crate::mime::description_is_html(&unescape(value))
+            })
+        })
 }
 
 fn recurrence_rule(component: &Component) -> Option<&str> {
@@ -491,6 +660,7 @@ fn recurrence_rule(component: &Component) -> Option<&str> {
 
 fn values(component: &Component) -> EventEditorDetails {
     let mut result = EventEditorDetails::default();
+    let mut html_description = None;
     for line in component.own_lines() {
         let Some((key, params, value)) = split_prop(line) else {
             continue;
@@ -509,6 +679,12 @@ fn values(component: &Component) -> EventEditorDetails {
                 result.categories.push(unescape(&value[start..]));
             }
             "X-ALT-DESC" | "STYLED-DESCRIPTION" => result.html = Some(unescape(value)),
+            "DESCRIPTION" => {
+                let value = unescape(value);
+                if crate::mime::description_is_html(&value) {
+                    html_description = Some(value);
+                }
+            }
             "RRULE" => result.rrule = Some(value.to_owned()),
             "DTSTART" => {
                 result.floating = value.contains('T')
@@ -518,6 +694,9 @@ fn values(component: &Component) -> EventEditorDetails {
             _ => {}
         }
     }
+    // HTML in DESCRIPTION is the formatted description only when no
+    // alternative representation gives one.
+    result.html = result.html.or(html_description);
     result
 }
 
@@ -663,7 +842,23 @@ pub(crate) fn detached_copy(raw: &str, uid: &str, new_uid: &str) -> String {
 }
 
 /// Write only the requested properties, preserving other events, overrides,
-/// unknown properties, time zones and nested alarms.
+/// unknown properties, time zones and nested alarms. `raw` is the event
+/// `original` with the basic fields of the same edit written into it, which
+/// may have made its DESCRIPTION plain text. A description that `original`
+/// kept as HTML in DESCRIPTION goes back there.
+pub(crate) fn apply_edited(
+    original: &str,
+    raw: &str,
+    uid: &str,
+    occurrence: Option<i64>,
+    patch: &EventEditorPatch,
+) -> Result<String> {
+    let keep_html = html_in_description(original, uid, occurrence);
+    apply_in_form(raw, uid, occurrence, patch, None, keep_html)
+}
+
+/// [`apply_edited`] to a copy whose basic fields the edit left as they were.
+#[cfg(test)]
 pub(crate) fn apply(
     raw: &str,
     uid: &str,
@@ -673,12 +868,27 @@ pub(crate) fn apply(
     apply_with_local_zone(raw, uid, occurrence, patch, None)
 }
 
+#[cfg(test)]
 fn apply_with_local_zone(
     raw: &str,
     uid: &str,
     occurrence: Option<i64>,
     patch: &EventEditorPatch,
     local_zone: Option<&str>,
+) -> Result<String> {
+    let keep_html = html_in_description(raw, uid, occurrence);
+    apply_in_form(raw, uid, occurrence, patch, local_zone, keep_html)
+}
+
+/// `keep_html`: the edited description goes into DESCRIPTION as HTML,
+/// where the event kept it, rather than in X-ALT-DESC.
+fn apply_in_form(
+    raw: &str,
+    uid: &str,
+    occurrence: Option<i64>,
+    patch: &EventEditorPatch,
+    local_zone: Option<&str>,
+    keep_html: bool,
 ) -> Result<String> {
     if occurrence.is_some() && patch.rrule.is_some() {
         return Err(CoreError::Other(
@@ -799,10 +1009,33 @@ fn apply_with_local_zone(
                 .join(",")
         ));
     }
+    // Google Calendar shows DESCRIPTION as HTML and ignores X-ALT-DESC, so
+    // a description it formatted keeps its formatting there, in the subset
+    // its own editor writes. That HTML must read as the same text, or the
+    // description would be written again as plain text on the next save.
+    let mut html_line = patch
+        .html
+        .as_deref()
+        .filter(|html| keep_html && !html.is_empty())
+        .map(google_html)
+        .filter(|google| {
+            super::description_text(google.trim().to_owned())
+                == html_plain_text(patch.html.as_deref().unwrap_or_default()).trim()
+        })
+        .map(|google| format!("DESCRIPTION:{}", escape(&google)));
+    let replace_description = html_line.is_some();
     if let Some(html) = &patch.html
         && !html.is_empty()
+        && html_line.is_none()
     {
         additions.push(format!("X-ALT-DESC;FMTTYPE=text/html:{}", escape(html)));
+    }
+    if let Some(line) = &html_line
+        && !parts.components[selected]
+            .own_lines()
+            .any(|line| property_is(line, &["DESCRIPTION"]))
+    {
+        additions.push(line.clone());
     }
     if let Some(rule) = &patch.rrule
         && !rule.is_empty()
@@ -849,6 +1082,10 @@ fn apply_with_local_zone(
             depth += 1;
         }
         let own = depth == 1;
+        if own && replace_description && property_is(line, &["DESCRIPTION"]) {
+            lines.extend(html_line.take());
+            continue;
+        }
         if own
             && ((patch.categories.is_some() && property_is(line, &["CATEGORIES"]))
                 || (patch.html.is_some()
@@ -895,7 +1132,7 @@ fn apply_with_local_zone(
     let mut result = parts.render();
     for (original, patch) in inherited {
         if !patch.is_empty() {
-            result = apply(&result, uid, Some(original), &patch)?;
+            result = apply_in_form(&result, uid, Some(original), &patch, None, keep_html)?;
         }
     }
     Ok(result)

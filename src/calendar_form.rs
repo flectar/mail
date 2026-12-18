@@ -1454,6 +1454,28 @@ mod tests {
     }
 
     #[test]
+    fn a_description_google_wrote_as_html_opens_formatted() {
+        // Google Calendar's own HTML, kept in DESCRIPTION (#1015), and the
+        // text it reads as.
+        let html = "<ul><li>Post the scope in <a href=\"https://example.com/release\">Release</a> \
+                    with <b>expected items</b></li><li>Deploy &amp; verify<br><ul><li>Smoke test</li>\
+                    </ul></li></ul><br>Schedule &amp; Sync:<br><u>Slides</u> and <i>notes</i>";
+        let text = flectar_mail_core::calendar::editor::html_plain_text(html)
+            .trim()
+            .to_owned();
+        let mut document = RichComposeDocument::default();
+        assert!(load_description(&mut document, Some(html), &text));
+        let saved = document.body_html().unwrap();
+        for tag in ["<ul", "<strong>", "href=\"https://example.com/release\""] {
+            assert!(saved.contains(tag), "{saved}");
+        }
+        assert!(same_description_text(
+            &flectar_mail_core::calendar::editor::html_plain_text(&saved),
+            &text,
+        ));
+    }
+
+    #[test]
     fn formatted_link_runs_and_dial_in_numbers_reopen_together() {
         let mut document = RichComposeDocument::default();
         let html = "<p><a href=\"https://x.example/a\">Open </a>\

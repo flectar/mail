@@ -120,7 +120,7 @@ pub(crate) fn apply_in(
     // A series given a time of day goes on this device's time zone (see
     // `calendar::edit::edited`), where it keeps that time when clocks
     // change. Without one the series stays all day, as a timed event can't
-    // be made to repeat then (see `calendar::editor::apply`).
+    // be made to repeat then (see `calendar::editor::apply_edited`).
     if mode_changed
         && !row.event.all_day
         && patch
@@ -183,7 +183,13 @@ pub(crate) fn apply_in(
         });
     }
     let patch = &checked;
-    let copy = calendar::editor::apply(&raw, &row.ical_uid, occurrence, &checked)?;
+    let copy = calendar::editor::apply_edited(
+        row.ical_raw.as_deref().unwrap_or(&raw),
+        &raw,
+        &row.ical_uid,
+        occurrence,
+        &checked,
+    )?;
     // Imported rules need not include DTSTART. Retiming on the same
     // civil day (including an automatic UNTIL conversion) keeps them valid.
     if (rule_changed || old_start.is_some())

@@ -1456,3 +1456,105 @@ fn answers_taken_in_meanwhile_join_an_edit_and_other_changes_dont() {
         Some(other_app.as_str())
     );
 }
+
+/// Google Calendar keeps a formatted description as HTML in DESCRIPTION and
+/// ignores X-ALT-DESC (#1015).
+#[test]
+fn a_description_google_formatted_keeps_its_html_in_description() {
+    use crate::calendar::editor::{EventEditorPatch, apply_edited, html_plain_text, read};
+    let uid = "a@example.com";
+    let description = |raw: &str| {
+        lines(raw)
+            .into_iter()
+            .filter(|line| line.starts_with("DESCRIPTION"))
+            .collect::<Vec<_>>()
+    };
+    let html_patch = |html: &str| EventEditorPatch {
+        html: Some(html.into()),
+        ..Default::default()
+    };
+    let google = calendar(
+        "DTSTART:20261214T090000Z\r\nSUMMARY:Release\r\n\
+         DESCRIPTION:<b>Agenda</b><br><ul><li>Deploy &amp\\; verify</li></ul>\
+         Notes in <a href=\"https://example.com/doc\">the doc</a>\r\n",
+        "",
+    );
+    let before = event_of(&google);
+    assert_eq!(
+        before.description.as_deref(),
+        Some("Agenda\n• Deploy & verify\nNotes in the doc <https://example.com/doc>")
+    );
+    // The editor opens it formatted.
+    assert!(
+        read(&google, uid, None)
+            .html
+            .is_some_and(|html| html.contains("<b>Agenda</b>"))
+    );
+
+    // Untouched, it stays as the server wrote it while other fields change.
+    let mut edit = unchanged(&before);
+    edit.summary = Some("Release day");
+    let renamed = edited(&google, &edit).unwrap();
+    assert_eq!(description(&renamed), description(&google));
+    let categorized = apply_edited(
+        &google,
+        &renamed,
+        uid,
+        None,
+        &EventEditorPatch {
+            categories: Some(vec!["Work".into()]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(description(&categorized), description(&google));
+
+    // Edited, the editor's HTML goes back into DESCRIPTION, in what Google's
+    // own editor writes.
+    let html = "<div><b>Agenda</b> <i>now</i></div><div><br></div>\
+        <ul><li>Deploy &amp; verify</li></ul><div align=\"center\" style=\"text-align:center\">\
+        <span style=\"color:#f00\">Notes</span> in <a href=\"https://example.com/doc\">the doc</a></div>";
+    let text = html_plain_text(html).trim().to_owned();
+    let mut edit = unchanged(&before);
+    edit.description = Some(&text);
+    let plain = edited(&google, &edit).unwrap();
+    let saved = apply_edited(&google, &plain, uid, None, &html_patch(html)).unwrap();
+    let written = "DESCRIPTION:<b>Agenda</b> <i>now</i><br><br><ul><li>Deploy &amp\\; verify</li></ul>\
+        Notes in <a href=\"https://example.com/doc\">the doc</a>";
+    assert_eq!(description(&saved), [written]);
+    assert!(!saved.contains("X-ALT-DESC"));
+    // It reads as the text saved with it, so the next save leaves it be.
+    let after = event_of(&saved);
+    assert_eq!(after.description.as_deref(), Some(text.as_str()));
+    let resent = edited(&saved, &unchanged(&after)).unwrap();
+    assert_eq!(description(&resent), description(&saved));
+
+    // Bold taken off, the same text goes back as it reads.
+    let bare = "<div>Agenda</div><ul><li>Deploy &amp; verify</li></ul>\
+        <div>Notes in <a href=\"https://example.com/doc\">the doc</a></div>";
+    let saved = apply_edited(&google, &google, uid, None, &html_patch(bare)).unwrap();
+    let written = "DESCRIPTION:Agenda<br><ul><li>Deploy &amp\\; verify</li></ul>\
+        Notes in <a href=\"https://example.com/doc\">the doc</a>";
+    assert_eq!(description(&saved), [written]);
+    assert_eq!(event_of(&saved).description, before.description);
+
+    // A plain description, "<" and all, stays plain, and its formatting
+    // goes beside it, as RFC 5545 has it.
+    let plain = calendar(
+        "DTSTART:20261214T090000Z\r\nSUMMARY:Maths\r\nDESCRIPTION:a < b\r\n",
+        "",
+    );
+    assert_eq!(event_of(&plain).description.as_deref(), Some("a < b"));
+    assert_eq!(read(&plain, uid, None).html, None);
+    let saved = apply_edited(
+        &plain,
+        &plain,
+        uid,
+        None,
+        &html_patch("<div><b>a</b> &lt; b</div>"),
+    )
+    .unwrap();
+    assert_eq!(description(&saved), ["DESCRIPTION:a < b"]);
+    assert!(saved.contains("X-ALT-DESC;FMTTYPE=text/html:<div><b>a</b> &lt\\; b</div>"));
+    assert_eq!(event_of(&saved).description.as_deref(), Some("a < b"));
+}

@@ -768,6 +768,21 @@ fn offer_join_link(best: &mut Option<(u8, String)>, rank: u8, url: &str) {
     }
 }
 
+/// A DESCRIPTION value as the text it reads as. Google Calendar writes the
+/// HTML of its formatted descriptions there instead of plain text (RFC 5545
+/// section 3.8.1.5), with no alternative representation, so a description
+/// that clearly is HTML reads as its text: a line for each line and list
+/// item, entities decoded and each link's address after it. This is what
+/// the HTML of an alternative description reads as too (see
+/// [`editor::html_plain_text`]).
+pub(crate) fn description_text(value: String) -> String {
+    if crate::mime::description_is_html(&value) {
+        editor::html_plain_text(&value).trim().to_owned()
+    } else {
+        value
+    }
+}
+
 pub fn parse_ics(text: &str) -> Vec<IcsEvent> {
     let lines = unfold(text);
     let tztable = parse_vtimezones(&lines);
@@ -827,7 +842,9 @@ pub fn parse_ics(text: &str) -> Vec<IcsEvent> {
                     "DURATION" => duration_ms = parse_duration(value),
                     "SUMMARY" => ev.summary = Some(unescape(value.trim())),
                     "LOCATION" => ev.location = Some(unescape(value.trim())),
-                    "DESCRIPTION" => ev.description = Some(unescape(value.trim())),
+                    "DESCRIPTION" => {
+                        ev.description = Some(description_text(unescape(value.trim())))
+                    }
                     "STATUS" => ev.status = Some(value.trim().to_ascii_uppercase()),
                     "SEQUENCE" => ev.sequence = value.trim().parse().unwrap_or(0),
                     "RRULE" => ev.rrule = Some(value.trim().to_string()),
@@ -2284,6 +2301,47 @@ mod tests {
         assert_eq!(ev.organizer.as_deref(), Some("alice@example.com"));
         assert!(!ev.all_day);
         assert_eq!(ev.ends_at_ms.unwrap() - ev.starts_at_ms, 3_600_000);
+    }
+
+    #[test]
+    fn a_description_google_wrote_as_html_reads_as_its_text() {
+        // Google Calendar's own form: HTML in DESCRIPTION, with no
+        // alternative representation (#1015).
+        let raw = "BEGIN:VCALENDAR\r\nPRODID:-//Google Inc//Google Calendar 70.9054//EN\r\n\
+            VERSION:2.0\r\nBEGIN:VEVENT\r\nUID:release@example.com\r\n\
+            DTSTART;VALUE=DATE:20261214\r\nDTEND;VALUE=DATE:20261215\r\nSUMMARY:Release Day\r\n\
+            DESCRIPTION:<ul><li>One week prior: post planned scope in <a href=\"https://example.com/channels/release\">Release Channel</a> \
+            with <b>expected items</b></li><li>Bi-weekly Monday: deploy &amp\\; verify<br><ul><li>11:30–12:00 Deployment</li>\
+            <li>12:00–12:15 Smoke test</li></ul></li></ul><br>Schedule &amp\\; Sync:<br><ul><li>Slides in \
+            <a href=\"https://example.com/docs/backlog\">Backlog Sync</a></li></ul>\r\n\
+            END:VEVENT\r\nEND:VCALENDAR\r\n";
+        assert_eq!(
+            parse_ics(raw)[0].description.as_deref(),
+            Some(
+                "• One week prior: post planned scope in Release Channel \
+                 <https://example.com/channels/release> with expected items\n\
+                 • Bi-weekly Monday: deploy & verify\n\
+                 • 11:30–12:00 Deployment\n\
+                 • 12:00–12:15 Smoke test\n\
+                 \n\
+                 Schedule & Sync:\n\
+                 • Slides in Backlog Sync <https://example.com/docs/backlog>"
+            )
+        );
+        // Plain text stays as it is, angle brackets and all.
+        for text in [
+            "a < b\\, c > d",
+            "Ask Ana <ana@example.com>\\nThen <b> for bold",
+        ] {
+            let raw = format!(
+                "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:plain@example.com\r\n\
+                 DTSTART:20261214T090000Z\r\nDESCRIPTION:{text}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            );
+            assert_eq!(
+                parse_ics(&raw)[0].description.as_deref(),
+                Some(unescape(text).as_str())
+            );
+        }
     }
 
     #[test]
