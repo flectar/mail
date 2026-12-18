@@ -14,6 +14,8 @@
 //! symbols (`apple`), and the Windows-style one's ground is the material
 //! Windows draws behind the window (`windows`).
 
+#[cfg(linux_desktop)]
+use crate::theme::CustomPalette;
 use crate::{AppWindow, LookSettings};
 use flectar_mail_core::models::Look;
 use slint::ComponentHandle;
@@ -41,22 +43,9 @@ struct Omarchy {
 #[cfg(linux_desktop)]
 struct Shown {
     /// The saved custom palette, which the look draws over.
-    saved: SavedPalette,
+    saved: CustomPalette,
     /// Tells of a new theme. `None` when the theme can't be followed.
     watch: Option<omarchy::Watch>,
-}
-
-/// The colors of one mode of a custom palette: primary, page, surface, text
-/// and border.
-#[cfg(linux_desktop)]
-type Colors = [slint::Color; 5];
-
-/// The custom palette as the settings hold it.
-#[cfg(linux_desktop)]
-#[derive(Clone, Copy)]
-struct SavedPalette {
-    light: Colors,
-    dark: Colors,
 }
 
 #[cfg(linux_desktop)]
@@ -134,11 +123,7 @@ fn show_omarchy(app: &AppWindow) -> bool {
     let offered = OMARCHY.with_borrow_mut(|omarchy| {
         let omarchy = omarchy.as_mut()?;
         // The window shows the saved palette here.
-        let theme = app.global::<crate::AppTheme>();
-        let saved = SavedPalette {
-            light: custom_colors(&theme, false),
-            dark: custom_colors(&theme, true),
-        };
+        let saved = CustomPalette::shown(&app.global::<crate::AppTheme>());
         let following = omarchy.shown.take().and_then(|shown| shown.watch);
         let watch = following.or_else(|| {
             let weak = app.as_weak();
@@ -208,7 +193,7 @@ fn theme_changed(app: &AppWindow) {
 /// of one color. The other mode's colors are the saved ones, which a message
 /// shown light on a dark theme is drawn in.
 #[cfg(linux_desktop)]
-fn show_palette(app: &AppWindow, palette: omarchy::Palette, saved: SavedPalette) {
+fn show_palette(app: &AppWindow, palette: omarchy::Palette, saved: CustomPalette) {
     let color = |[red, green, blue]: omarchy::Rgb| slint::Color::from_rgb_u8(red, green, blue);
     let colors = [
         palette.primary,
@@ -218,62 +203,21 @@ fn show_palette(app: &AppWindow, palette: omarchy::Palette, saved: SavedPalette)
         palette.border,
     ]
     .map(color);
+    let mut shown = saved;
+    if palette.dark {
+        shown.dark = colors;
+    } else {
+        shown.light = colors;
+    }
     let theme = app.global::<crate::AppTheme>();
     theme.set_preset("custom".into());
-    set_custom_colors(&theme, palette.dark, colors);
-    let other = if palette.dark {
-        saved.light
-    } else {
-        saved.dark
-    };
-    set_custom_colors(&theme, !palette.dark, other);
+    shown.apply(&theme);
     // The palette is the theme's now, and one left unsaved in Settings is
     // gone. Closing Settings would put it back otherwise.
     app.global::<crate::ThemeDraft>().set_dirty(false);
     app.set_theme_mode(if palette.dark { "dark" } else { "light" }.into());
     crate::corners::apply(app, flectar_mail_core::models::Corners::Square);
     app.set_monochrome_sidebar_icons(true);
-}
-
-/// The custom palette's colors of one mode.
-#[cfg(linux_desktop)]
-fn custom_colors(theme: &crate::AppTheme<'_>, dark: bool) -> Colors {
-    if dark {
-        [
-            theme.get_custom_dark_primary(),
-            theme.get_custom_dark_page_bg(),
-            theme.get_custom_dark_surface(),
-            theme.get_custom_dark_text(),
-            theme.get_custom_dark_border(),
-        ]
-    } else {
-        [
-            theme.get_custom_light_primary(),
-            theme.get_custom_light_page_bg(),
-            theme.get_custom_light_surface(),
-            theme.get_custom_light_text(),
-            theme.get_custom_light_border(),
-        ]
-    }
-}
-
-/// Set the custom palette's colors of one mode.
-#[cfg(linux_desktop)]
-fn set_custom_colors(theme: &crate::AppTheme<'_>, dark: bool, colors: Colors) {
-    let [primary, page, surface, text, border] = colors;
-    if dark {
-        theme.set_custom_dark_primary(primary);
-        theme.set_custom_dark_page_bg(page);
-        theme.set_custom_dark_surface(surface);
-        theme.set_custom_dark_text(text);
-        theme.set_custom_dark_border(border);
-    } else {
-        theme.set_custom_light_primary(primary);
-        theme.set_custom_light_page_bg(page);
-        theme.set_custom_light_surface(surface);
-        theme.set_custom_light_text(text);
-        theme.set_custom_light_border(border);
-    }
 }
 
 #[cfg(all(test, linux_desktop))]

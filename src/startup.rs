@@ -13,7 +13,7 @@ use crate::{
     mail_scope::Scope,
     mail_view_model::{refresh_list_metadata, refresh_rows_only},
     startup_metrics::StartupMetrics,
-    theme::stored_color,
+    theme::CustomPalette,
     ui_dispatch::UiWake,
 };
 use flectar_mail_core::{
@@ -1096,8 +1096,10 @@ pub(crate) enum SettingsChange {
     /// The app starts. The language applies even when it matches the
     /// window's default, as it may not have applied yet.
     Startup,
-    /// A backup restore or a data reset replaced the saved choices.
-    Replaced,
+    /// A backup restored some of the saved choices.
+    Restored,
+    /// Deleting all local data reset the settings to their defaults.
+    Reset,
     /// A look chosen on this device takes over from the current palette.
     LookChanged,
     /// Another device changed the choices that sync
@@ -1329,52 +1331,20 @@ fn apply_theme(app: &AppWindow, settings: &Settings, change: SettingsChange) {
         }
         .into(),
     );
-    let custom = &settings.custom_theme;
-    let colors = [
-        stored_color(&custom.light_primary, "#0969DA"),
-        stored_color(&custom.light_page_background, "#F2F2F0"),
-        stored_color(&custom.light_surface, "#FFFFFF"),
-        stored_color(&custom.light_text, "#202120"),
-        stored_color(&custom.light_border, "#D9D9D6"),
-        stored_color(&custom.dark_primary, "#0969DA"),
-        stored_color(&custom.dark_page_background, "#111213"),
-        stored_color(&custom.dark_surface, "#18191A"),
-        stored_color(&custom.dark_text, "#F3F3F2"),
-        stored_color(&custom.dark_border, "#3A3B3C"),
-    ];
 
-    // Compare with the saved colors from before the first edit. A sync
-    // of unrelated settings must leave the live preview alone (#943).
+    // Compare with the palette saved before the first edit, since the
+    // window now shows the preview. A reset or a new look always replaces it.
+    let saved = CustomPalette::saved(&settings.custom_theme);
     let draft = app.global::<ThemeDraft>();
-    if change == SettingsChange::Synced && draft.get_dirty() {
-        let captured = [
-            draft.get_light_primary(),
-            draft.get_light_page_bg(),
-            draft.get_light_surface(),
-            draft.get_light_text(),
-            draft.get_light_border(),
-            draft.get_dark_primary(),
-            draft.get_dark_page_bg(),
-            draft.get_dark_surface(),
-            draft.get_dark_text(),
-            draft.get_dark_border(),
-        ];
-        if captured == colors {
-            return;
-        }
+    if matches!(change, SettingsChange::Synced | SettingsChange::Restored)
+        && draft.get_dirty()
+        && saved == CustomPalette::before_edit(&draft)
+    {
+        return;
     }
 
     draft.set_dirty(false);
-    theme.set_custom_light_primary(colors[0]);
-    theme.set_custom_light_page_bg(colors[1]);
-    theme.set_custom_light_surface(colors[2]);
-    theme.set_custom_light_text(colors[3]);
-    theme.set_custom_light_border(colors[4]);
-    theme.set_custom_dark_primary(colors[5]);
-    theme.set_custom_dark_page_bg(colors[6]);
-    theme.set_custom_dark_surface(colors[7]);
-    theme.set_custom_dark_text(colors[8]);
-    theme.set_custom_dark_border(colors[9]);
+    saved.apply(&theme);
 }
 
 #[cfg(test)]
@@ -2015,7 +1985,7 @@ mod warm_start_tests {
             ..Settings::default()
         };
 
-        harness.apply(&restored, SettingsChange::Replaced);
+        harness.apply(&restored, SettingsChange::Restored);
 
         let theme = app.global::<AppTheme>();
         assert_eq!(theme.get_preset(), "custom");
@@ -2035,7 +2005,7 @@ mod warm_start_tests {
         assert_eq!(app.get_sync_interval_minutes(), 15);
 
         // A data reset deletes the saved settings.
-        harness.apply(&Settings::default(), SettingsChange::Replaced);
+        harness.apply(&Settings::default(), SettingsChange::Reset);
 
         assert_eq!(theme.get_preset(), "default");
         assert_eq!(
@@ -2109,17 +2079,18 @@ mod warm_start_tests {
         let app = &harness.app;
         let theme = app.global::<AppTheme>();
         let draft = app.global::<ThemeDraft>();
-        let saved = Settings {
+        let mut saved = Settings {
+            theme: "light".into(),
             theme_preset: "custom".into(),
             custom_theme: CustomTheme {
-                light_primary: "#112233".into(),
+                light_primary: "#1122AA".into(),
                 ..CustomTheme::default()
             },
             ..Settings::default()
         };
         harness.apply(&saved, SettingsChange::Startup);
         let saved_color = theme.get_custom_light_primary();
-        assert_eq!(saved_color, slint::Color::from_rgb_u8(0x11, 0x22, 0x33));
+        assert_eq!(saved_color, slint::Color::from_rgb_u8(0x11, 0x22, 0xaa));
 
         // The editor previews an unsaved color.
         draft.invoke_begin();
@@ -2127,25 +2098,52 @@ mod warm_start_tests {
         theme.set_custom_light_primary(unsaved);
         assert!(draft.get_dirty());
 
-        // Another device changed an unrelated choice, not the palette.
+        // A mode change applies even while editing. The same color can
+        // arrive with a different spelling.
+        saved.theme = "dark".into();
+        saved.custom_theme.light_primary = "#1122aa".into();
         harness.apply(&saved, SettingsChange::Synced);
+        assert_eq!(app.get_theme_mode(), "dark");
         assert_eq!(theme.get_custom_light_primary(), unsaved);
         assert!(draft.get_dirty());
 
-        // Another device changed the palette itself.
-        let elsewhere = Settings {
-            custom_theme: CustomTheme {
-                light_primary: "#445566".into(),
-                ..CustomTheme::default()
-            },
-            ..saved
-        };
-        harness.apply(&elsewhere, SettingsChange::Synced);
+        // A change in the other mode replaces the whole palette. Closing
+        // Settings must leave the new colors on screen.
+        saved.custom_theme.dark_border = "#445566".into();
+        harness.apply(&saved, SettingsChange::Synced);
+        assert!(!draft.get_dirty());
+        draft.invoke_revert();
+        assert_eq!(theme.get_custom_light_primary(), saved_color);
         assert_eq!(
-            theme.get_custom_light_primary(),
+            theme.get_custom_dark_border(),
             slint::Color::from_rgb_u8(0x44, 0x55, 0x66)
         );
+    }
+
+    #[test]
+    fn a_restore_keeps_edits_to_the_default_colors_until_a_data_reset() {
+        let harness = Harness::new();
+        let theme = harness.app.global::<AppTheme>();
+        let draft = harness.app.global::<ThemeDraft>();
+        let mut saved = Settings {
+            theme_preset: "custom".into(),
+            ..Settings::default()
+        };
+        harness.apply(&saved, SettingsChange::Startup);
+        let default = theme.get_custom_light_primary();
+        draft.invoke_begin();
+        let unsaved = slint::Color::from_rgb_u8(0xff, 0, 0);
+        theme.set_custom_light_primary(unsaved);
+
+        saved.show_avatars = !saved.show_avatars;
+        harness.apply(&saved, SettingsChange::Restored);
+        assert_eq!(harness.app.get_show_avatars(), saved.show_avatars);
+        assert!(draft.get_dirty());
+        assert_eq!(theme.get_custom_light_primary(), unsaved);
+
+        harness.apply(&Settings::default(), SettingsChange::Reset);
         assert!(!draft.get_dirty());
+        assert_eq!(theme.get_custom_light_primary(), default);
     }
 
     /// Keys changed on a device with this operating system replace the
@@ -2207,11 +2205,14 @@ mod warm_start_tests {
         harness.apply(&Settings::default(), SettingsChange::Startup);
         assert!(switched.borrow().is_empty());
 
-        harness.apply(&Settings::default(), SettingsChange::Replaced);
-        assert_eq!(*switched.borrow(), [false]);
-
-        harness.apply(&Settings::default(), SettingsChange::Synced);
-        assert_eq!(*switched.borrow(), [false, false]);
+        for change in [
+            SettingsChange::Restored,
+            SettingsChange::Reset,
+            SettingsChange::Synced,
+        ] {
+            harness.apply(&Settings::default(), change);
+            assert_eq!(switched.take(), [false]);
+        }
     }
 
     #[test]

@@ -757,7 +757,7 @@ pub(super) fn restore_account_backup(
     app.invoke_mail_profile_changed();
     update_connected_accounts(app, state, runtime, accounts, configs);
     refresh_rows_only(app, state, runtime);
-    apply_settings(app, state, runtime, &settings, SettingsChange::Replaced);
+    apply_settings(app, state, runtime, &settings, SettingsChange::Restored);
     Ok(restore)
 }
 
@@ -1719,7 +1719,7 @@ pub(super) fn register_data_management_callbacks(
                         &data_reset_state,
                         &data_reset_runtime,
                         &Settings::default(),
-                        SettingsChange::Replaced,
+                        SettingsChange::Reset,
                     );
                     app.global::<TabsUi>().invoke_reset();
                     app.invoke_cancel_storage_usage();
