@@ -17,8 +17,10 @@ pub const MAX_RULES: usize = 512;
 pub struct RemoteImageRule(String);
 
 impl RemoteImageRule {
-    /// Accept bare DNS domains and ordinary dot-atom mailboxes. Keep the
-    /// local part exact. Use the same ASCII domain in the UI and on disk.
+    /// Accept bare DNS domains and ordinary dot-atom mailboxes, in one form
+    /// for the UI and on disk: the ASCII domain, and the local part in lower
+    /// case. Nothing authenticates the local part, only the domain, so its
+    /// case would only make an exception miss.
     pub fn parse(input: &str) -> Option<Self> {
         let input = input.trim();
         let (local, host) = match input.split_once('@') {
@@ -52,7 +54,7 @@ impl RemoteImageRule {
             return None;
         }
         let key = match local {
-            Some(local) => format!("{local}@{domain}"),
+            Some(local) => format!("{}@{domain}", local.to_ascii_lowercase()),
             None => domain,
         };
         (key.len() <= 254).then_some(Self(key))
@@ -170,11 +172,18 @@ mod tests {
     }
 
     #[test]
-    fn exact_mailboxes_and_domains_use_the_same_idna_form() {
+    fn mailboxes_and_domains_match_in_one_case_and_idna_form() {
         let mut rules = RemoteImageRules::default();
         assert!(rules.extend(&[rule(" Ada+News@BÜCHER.example "), rule("SHOP.example")]));
+        assert_eq!(
+            rules
+                .iter()
+                .map(RemoteImageRule::as_str)
+                .collect::<Vec<_>>(),
+            ["ada+news@xn--bcher-kva.example", "shop.example"]
+        );
         assert!(rules.allows(&rule("Ada+News@xn--bcher-kva.example")));
-        assert!(!rules.allows(&rule("ada+News@bücher.example")));
+        assert!(rules.allows(&rule("ada+news@bücher.example")));
         assert!(!rules.allows(&rule("Ada@bücher.example")));
         assert!(rules.allows(&rule("other@shop.example")));
         assert!(!rules.allows(&rule("news@sub.shop.example")));
@@ -230,7 +239,8 @@ mod tests {
     fn only_explicit_canonical_grants_survive_storage() {
         let rules: RemoteImageRules = serde_json::from_value(json!({
             "example.com": true, "user@example.org": false, "example.net": null,
-            "example.ORG": true, "co.uk": true, "a@b.example": "true"
+            "example.ORG": true, "co.uk": true, "a@b.example": "true",
+            "Ann@example.com": true
         }))
         .unwrap();
         assert_eq!(
