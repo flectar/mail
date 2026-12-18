@@ -747,7 +747,7 @@ impl CalendarForm {
                 || self.document.plain_text(),
                 |html| {
                     flectar_mail_core::calendar::editor::html_plain_text(&html)
-                        .trim_end()
+                        .trim()
                         .to_owned()
                 },
             )

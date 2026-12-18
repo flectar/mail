@@ -1619,6 +1619,22 @@ fn a_description_goes_back_as_html_only_where_it_keeps_its_text() {
         ]
     );
 
+    // Only the formatting changed on another server, so the text stays and
+    // DESCRIPTION becomes the plain text beside the formatted copy.
+    let html = "<div><b>Agenda</b></div><div>Deploy</div>";
+    let saved = apply_edited(&html_copy, &html_copy, uid, None, &html_patch(html), false).unwrap();
+    assert_eq!(
+        description(&saved),
+        [
+            "DESCRIPTION:Agenda\\nDeploy".to_owned(),
+            format!("X-ALT-DESC;FMTTYPE=text/html:{html}"),
+        ]
+    );
+    assert_eq!(
+        event_of(&saved).description.as_deref(),
+        Some("Agenda\nDeploy")
+    );
+
     // One occurrence edited on its own keeps the series' HTML form on Google.
     let series = calendar(
         "DTSTART:20261214T090000Z\r\nDTEND:20261214T100000Z\r\nSUMMARY:Release\r\n\

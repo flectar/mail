@@ -1059,13 +1059,29 @@ fn apply_in_form(
                 == html_plain_text(patch.html.as_deref().unwrap_or_default()).trim()
         })
         .map(|google| format!("DESCRIPTION:{}", escape(&google)));
-    let replace_description = html_line.is_some();
     if let Some(html) = &patch.html
         && !html.is_empty()
         && html_line.is_none()
     {
         additions.push(format!("X-ALT-DESC;FMTTYPE=text/html:{}", escape(html)));
     }
+    // The standard form over a DESCRIPTION that holds HTML, as when only the
+    // formatting changed. With a formatted copy beside it DESCRIPTION reads
+    // as plain text, so it becomes the text the formatted copy reads as.
+    if html_line.is_none()
+        && let Some(html) = patch.html.as_deref().filter(|html| !html.is_empty())
+        && parts.components[selected].own_lines().any(|line| {
+            split_prop(line).is_some_and(|(key, _, value)| {
+                key == "DESCRIPTION" && crate::mime::description_is_html(&unescape(value))
+            })
+        })
+    {
+        html_line = Some(format!(
+            "DESCRIPTION:{}",
+            escape(html_plain_text(html).trim())
+        ));
+    }
+    let replace_description = html_line.is_some();
     if let Some(line) = &html_line
         && !parts.components[selected]
             .own_lines()

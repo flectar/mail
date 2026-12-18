@@ -92,6 +92,8 @@ pub(crate) fn occurrence_copy(
             continue;
         }
         let queued: caldav::task::QueuedOccurrence = serde_json::from_value(payload)?;
+        // Only Microsoft calendars get here, never Google, so the standard
+        // form is the one to write.
         if let Some(copy) = queued.applied(&raw, &master.ical_uid, false) {
             raw = copy;
         }
