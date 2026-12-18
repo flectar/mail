@@ -174,9 +174,14 @@ pub(super) fn prepare_message_compose(
     } else {
         reply_to
     };
-    // Those answered, else the first person written to, go in To; Reply All
-    // copies the rest of those the message went to.
-    let in_to = answered.len().max(1);
+    // Those answered go in To. One's own message followed up goes to all it
+    // was addressed to, as Thunderbird, Thunderbird for Android and NeoMutt
+    // do. Reply All copies the rest of those the message went to.
+    let in_to = if answered.is_empty() {
+        deduplicated_addresses(&source.to, is_own).len().max(1)
+    } else {
+        answered.len()
+    };
     let candidates = answered
         .into_iter()
         .chain(source.to.iter())
@@ -910,6 +915,17 @@ mod tests {
         assert_eq!(reply.sender_email, "alex@example.com");
         assert_eq!(reply.to, "Client <client@example.org>");
         assert_eq!(reply_all.to, "Client <client@example.org>");
+        assert_eq!(reply_all.cc, "Lena <lena@example.com>");
+
+        // Everyone it was addressed to.
+        source.to.push(address("Partner", "partner@example.org"));
+        let reply = prepare_message_compose(&source, "reply", "", english).unwrap();
+        let reply_all = prepare_message_compose(&source, "reply_all", "", english).unwrap();
+        assert_eq!(
+            reply.to,
+            "Client <client@example.org>, Partner <partner@example.org>"
+        );
+        assert_eq!(reply_all.to, reply.to);
         assert_eq!(reply_all.cc, "Lena <lena@example.com>");
 
         // Mail one sent only to oneself, such as a form's copy, answers the
