@@ -6288,6 +6288,7 @@ msgid "Maximize"
 msgstr ""
 
 #: ui/components/composer-fields.slint
+#: ui/dialogs/settings-dialog.slint
 msgid "Open in a new window"
 msgstr ""
 
@@ -10994,7 +10995,8 @@ msgstr ""
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "notifications alerts sounds desktop new mail unread count badge app icon "
-"dock taskbar background app refresh low power mode battery saver"
+"dock taskbar background app refresh low power mode battery saver window new "
+"window conversation"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -12305,6 +12307,12 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Show how many unread Important messages are in your Inbox."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"Clicking a new-mail notification opens its conversation in a window of its "
+"own, leaving the main window as it is."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint

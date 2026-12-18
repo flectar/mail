@@ -520,12 +520,16 @@ you're looking at simply appears in the list.
 
 Click a notification to open its conversation, or use its buttons to mark the
 message as read or move it to the archive, or to the trash for accounts without
-an archive, without opening the window. A notification goes away by itself once
-its message is read, leaves the Inbox, is snoozed, or is deleted, here or on
-another device. Only mail from people plays a sound, once per batch; turn it off
-with **Notification sounds** in Settings → Notifications. To keep getting
-notifications with the window closed, turn on **Keep running in the
-background** in Settings → General → System.
+an archive, without opening the window. On a computer, turn on **Open in a new
+window** in Settings → Notifications to open the conversation in its own window.
+With **Conversation view** off, only the notified message opens. A summary of
+several messages still opens the Inbox.
+
+A notification goes away by itself once its message is read, leaves the Inbox,
+is snoozed, or is deleted, here or on another device. Only mail from people
+plays a sound, once per batch. Turn it off with **Notification sounds** in
+Settings → Notifications. To keep getting notifications with the window closed,
+turn on **Keep running in the background** in Settings → General → System.
 
 macOS asks for permission the first time Flectar Mail has a notification to
 show. If notifications are turned off for Flectar Mail in the system's settings,
