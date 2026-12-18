@@ -1141,10 +1141,17 @@ impl Core {
 
     /// Do what is left of a change from another device.
     pub(crate) async fn follow_up(&self, follow_up: FollowUp) {
+        let (FollowUp::EndSends(account_id) | FollowUp::RestartAccount(account_id)) = follow_up;
+        // Its shared mailboxes read and send through its server.
+        let opened = self.mailboxes_opened_by(account_id).await;
+        // First, so agents don't count a complete sync with the server of
+        // before while the workers stop.
+        self.sync_baseline.changed(account_id);
+        for mailbox in opened.iter().flatten() {
+            self.sync_baseline.changed(mailbox.id);
+        }
         match follow_up {
-            FollowUp::EndSends(account_id) => {
-                // Its shared mailboxes read and send through its server.
-                let opened = self.mailboxes_opened_by(account_id).await;
+            FollowUp::EndSends(_) => {
                 self.end_sends_elsewhere(account_id).await;
                 match opened {
                     Ok(opened) => {
@@ -1157,9 +1164,9 @@ impl Core {
                     }
                 }
             }
-            FollowUp::RestartAccount(account_id) => {
+            FollowUp::RestartAccount(_) => {
                 self.restart_actor(account_id).await;
-                match self.mailboxes_opened_by(account_id).await {
+                match opened {
                     Ok(opened) => self.restart_opened(&opened).await,
                     Err(error) => {
                         tracing::warn!(account_id, %error, "could not restart the shared mailboxes of an account");

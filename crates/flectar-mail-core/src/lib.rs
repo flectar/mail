@@ -1597,6 +1597,9 @@ pub struct Core {
     /// background tells of it instead (see [`Core::announce_missed`]).
     /// `None` once the user has seen the Inbox.
     missed_since: Arc<std::sync::Mutex<Option<std::collections::BTreeMap<i64, i64>>>>,
+    /// From when a complete sync of each account tells agents of the mail
+    /// that the account syncs now (#1025).
+    sync_baseline: Arc<agents::sync::SyncBaseline>,
     /// What searches of the servers found, so that the same search here shows
     /// it with its own matches. Only the last few searches are kept, and none
     /// past a restart.
@@ -1838,6 +1841,7 @@ impl Core {
             credentials.clone(),
         )
         .with_metered(metered.clone());
+        let sync_baseline = Arc::new(agents::sync::SyncBaseline::new());
         let core = Core {
             db,
             calendar_db,
@@ -1869,6 +1873,7 @@ impl Core {
             device_sync: Arc::new(device_sync::Service::new()),
             accounts_started: Arc::new(tokio::sync::watch::Sender::new(false)),
             missed_since: Arc::new(std::sync::Mutex::new(Some(missed_since))),
+            sync_baseline,
             server_found: Arc::default(),
             stale_mail_links: Arc::default(),
             open_drafts: Arc::default(),
@@ -2776,6 +2781,7 @@ impl Core {
             .await?;
 
         if let Some(settings) = updated {
+            self.sync_baseline.changed(account_id);
             if let Some(handle) = self.handles.read().await.get(&account_id).cloned() {
                 handle.update_settings(settings);
             }
@@ -3228,6 +3234,9 @@ impl Core {
         if unmarked {
             self.bus
                 .emit(CoreEvent::FolderRefusalsChanged { account_id });
+        }
+        if synced {
+            self.sync_baseline.changed(account_id);
         }
         // The worker syncs as the settings now say, catching a folder synced
         // again up at once.
@@ -3945,6 +3954,11 @@ impl Core {
                     }
                     return Err(error);
                 }
+            }
+            self.sync_baseline.changed(id);
+            // The shared mailboxes it opens read from its server too.
+            for mailbox in &opened {
+                self.sync_baseline.changed(mailbox.id);
             }
             // A JMAP server's calendars go with it when the account reads its
             // mail another way. Those of a new JMAP server or account take
