@@ -5372,9 +5372,15 @@ impl Core {
         let reply_to = headers.reply_to;
         if !reply_to.is_empty() {
             let stored = reply_to.clone();
-            self.db
+            // Keeping it saves reading the original next time. The reply
+            // answers it either way.
+            if let Err(error) = self
+                .db
                 .write(move |conn| repo::messages::fill_reply_to(conn, message_id, &stored))
-                .await?;
+                .await
+            {
+                tracing::warn!(message_id, %error, "could not keep the Reply-To read from the original");
+            }
         }
         Ok(reply_to)
     }
@@ -24206,6 +24212,50 @@ mod body_read_again_tests {
         }];
         assert_eq!(source.reply_to, expected);
         assert_eq!(stored(&core, id).await, expected);
+    }
+
+    /// An original that is gone, or none kept, gives no Reply-To, and the
+    /// reply goes to From (#767).
+    #[tokio::test]
+    async fn issue_767_no_kept_original_gives_no_reply_to() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let gone = temp.path().join("gone.eml").to_string_lossy().into_owned();
+        let (missing, none) = core
+            .db
+            .write(move |conn| {
+                db::testutil::seed_account(conn);
+                let (_, missing) =
+                    db::testutil::seed_message(conn, "noreply@service.example", "Gone", false);
+                let (_, none) =
+                    db::testutil::seed_message(conn, "noreply@service.example", "None", false);
+                conn.execute(
+                    "UPDATE messages SET body_state = 'cached', raw_path = ?2 WHERE id = ?1",
+                    rusqlite::params![missing, gone],
+                )?;
+                conn.execute(
+                    "UPDATE messages SET body_state = 'cached' WHERE id = ?1",
+                    [none],
+                )?;
+                for id in [missing, none] {
+                    conn.execute(
+                        "INSERT INTO message_bodies (message_id, text_body) VALUES (?1, 'Hi.')",
+                        [id],
+                    )?;
+                }
+                Ok((missing, none))
+            })
+            .await
+            .unwrap();
+
+        for id in [missing, none] {
+            assert!(core.kept_reply_to(id).await.unwrap().is_empty());
+            let source = core.get_body_for_compose(id).await.unwrap();
+            assert!(source.reply_to.is_empty());
+            assert_eq!(source.text_body.as_deref(), Some("Hi."));
+        }
     }
 
     #[tokio::test]
