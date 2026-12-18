@@ -98,16 +98,19 @@ const MOST_KEYS: usize = 4;
 /// Whether this build has the action: Quit is a Linux desktop's key, and
 /// tabs and message windows are a computer's.
 fn available(action: &str) -> bool {
-    match action {
-        "quit" => cfg!(linux_desktop),
-        "new-tab"
-        | "close-tab"
-        | "reopen-tab"
-        | "next-tab"
-        | "previous-tab"
-        | "open-message-in-window" => cfg!(desktop),
-        _ => true,
+    if action == "quit" {
+        return cfg!(linux_desktop);
     }
+    let desktop_only = matches!(
+        action,
+        "new-tab"
+            | "close-tab"
+            | "reopen-tab"
+            | "next-tab"
+            | "previous-tab"
+            | "open-message-in-window"
+    );
+    !desktop_only || cfg!(desktop)
 }
 
 #[cfg(mobile)]
