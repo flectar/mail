@@ -28,6 +28,11 @@ export global RemoteImages {
     callback search();
     callback clear();
     callback remove(string);
+    in property <bool> picking;
+    in property <[RemoteImageEntry]> preview;
+    callback choose-file();
+    callback export-file();
+    callback finish-import(bool);
 }
 
 export component RemoteImageDialog inherits ConfirmationDialog {
@@ -106,7 +111,11 @@ component RemoteImageList inherits ListView {
 export component RemoteImageSettings inherits VerticalLayout {
     in property <bool> compact;
     in property <bool> allow-all;
+    private property <int> count: RemoteImages.count;
     private property <bool> clearing;
+    changed count => { root.clearing = false; }
+    private property <bool> reviewing: RemoteImages.preview.length > 0;
+    private property <bool> busy: RemoteImages.saving || RemoteImages.picking;
     private property <length> control-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
     spacing: 10px;
     padding-top: 6px;
@@ -114,7 +123,7 @@ export component RemoteImageSettings inherits VerticalLayout {
     HorizontalLayout {
         alignment: start;
         Button {
-            text: @tr("Allowed senders ({})", RemoteImages.count);
+            text: @tr("Allowed senders ({})", root.count);
             width: min(parent.width, self.content-width);
             height: root.control-height;
             checkable: true;
@@ -123,6 +132,7 @@ export component RemoteImageSettings inherits VerticalLayout {
             icon: RemoteImages.expanded ? Icons.chevron-up : Icons.chevron-down;
             clicked => {
                 root.clearing = false;
+                if root.reviewing { RemoteImages.finish-import(false); }
                 RemoteImages.expanded = !RemoteImages.expanded;
                 RemoteImages.query = "";
                 RemoteImages.search();
@@ -130,7 +140,47 @@ export component RemoteImageSettings inherits VerticalLayout {
         }
     }
 
-    if RemoteImages.expanded : VerticalLayout {
+    if RemoteImages.expanded && root.reviewing : VerticalLayout {
+        spacing: 8px;
+        Text {
+            text: @tr("Add this exception?" | "Add {n} exceptions?" % RemoteImages.preview.length);
+            wrap: word-wrap;
+            color: AppTheme.body;
+            font-size: TypeScale.body;
+            font-weight: 600;
+        }
+        Text {
+            text: @tr("Loading images can reveal when you read mail. These exceptions apply to all accounts. A domain allows every address at that domain.");
+            wrap: word-wrap;
+            color: AppTheme.secondary;
+            font-size: TypeScale.secondary;
+        }
+        RemoteImageList {
+            compact: root.compact;
+            entries: RemoteImages.preview;
+            reviewing: true;
+        }
+        FlexboxLayout {
+            height: self.preferred-height;
+            spacing: 8px;
+            Button {
+                height: root.control-height;
+                preferred-width: self.content-width;
+                text: @tr("Cancel");
+                clicked => { RemoteImages.finish-import(false); }
+            }
+            Button {
+                height: root.control-height;
+                preferred-width: self.content-width;
+                text: @tr("Add exceptions");
+                primary: true;
+                enabled: !root.busy;
+                clicked => { RemoteImages.finish-import(true); }
+            }
+        }
+    }
+
+    if RemoteImages.expanded && !root.reviewing : VerticalLayout {
         spacing: 8px;
         Text {
             text: root.allow-all ? @tr("These exceptions take effect when you turn off loading images from all senders.")
@@ -139,13 +189,13 @@ export component RemoteImageSettings inherits VerticalLayout {
             color: AppTheme.secondary;
             font-size: TypeScale.secondary;
         }
-        if RemoteImages.count == 0 : Text {
+        if root.count == 0 : Text {
             text: @tr("No exceptions yet. Choose “Always load…” on a message to add its sender or domain.");
             color: AppTheme.secondary;
             font-size: TypeScale.secondary;
             wrap: word-wrap;
         }
-        if RemoteImages.count > 0 : LineEdit {
+        if root.count > 0 : LineEdit {
             height: root.control-height;
             text <=> RemoteImages.query;
             placeholder-text: @tr("Search senders");
@@ -159,33 +209,47 @@ export component RemoteImageSettings inherits VerticalLayout {
             compact: root.compact;
             entries: RemoteImages.senders;
         }
-        if RemoteImages.count > 0 && RemoteImages.senders.length == 0 : Text {
+        if root.count > 0 && RemoteImages.senders.length == 0 : Text {
             text: @tr("No matching senders or domains.");
             color: AppTheme.secondary;
             font-size: TypeScale.secondary;
             wrap: word-wrap;
         }
-        if root.clearing && RemoteImages.count > 0 : Text {
+        if root.clearing && root.count > 0 : Text {
             text: @tr("Remove all exceptions from every synced device?");
             color: AppTheme.body;
             font-size: TypeScale.secondary;
             wrap: word-wrap;
         }
-        if RemoteImages.count > 0 && RemoteImages.query == "" : HorizontalLayout {
-            alignment: start;
+        if RemoteImages.query == "" : FlexboxLayout {
+            height: self.preferred-height;
             spacing: 8px;
+            if !root.clearing : Button {
+                height: root.control-height;
+                text: @tr("Import…");
+                preferred-width: self.content-width;
+                enabled: !root.busy;
+                clicked => { RemoteImages.choose-file(); }
+            }
+            if !root.clearing && root.count > 0 : Button {
+                height: root.control-height;
+                text: @tr("Export…");
+                preferred-width: self.content-width;
+                enabled: !root.busy;
+                clicked => { RemoteImages.export-file(); }
+            }
             if root.clearing : Button {
                 height: root.control-height;
                 text: @tr("Cancel");
                 width: self.content-width;
                 clicked => { root.clearing = false; }
             }
-            Button {
+            if root.count > 0 : Button {
                 height: root.control-height;
                 text: root.clearing ? @tr("Remove all") : @tr("Remove all…");
-                width: self.content-width;
+                preferred-width: self.content-width;
                 destructive: root.clearing;
-                enabled: !RemoteImages.saving;
+                enabled: !root.busy;
                 clicked => {
                     if root.clearing {
                         RemoteImages.clear();

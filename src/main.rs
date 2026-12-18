@@ -7621,7 +7621,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     ai_features::install(&app, &state, &runtime);
     network::install(&app, &state, &runtime);
     block_sender::install(&app, &state, &runtime);
-    remote_images::install(&app, &state, &runtime);
+    remote_images::install(
+        &app,
+        &state,
+        &runtime,
+        &platform.documents,
+        platform.paths.temp_dir(),
+    );
     saved_searches::install(&app, &state, &runtime);
     sidebar_views::install(&app, &state, &runtime);
     server_search::install(&app, &state, &runtime);

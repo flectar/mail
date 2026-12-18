@@ -948,6 +948,15 @@ export global I18n {
         if (key == "Could not block: {}") { return @tr("Could not block: {}", argument); }
         if (key == "Could not unblock: {}") { return @tr("Could not unblock: {}", argument); }
         if (key == "You can allow up to {} senders and domains.") { return @tr("You can allow up to {} senders and domains.", argument); }
+        if (key == "Import allowed senders") { return @tr("Import allowed senders"); }
+        if (key == "Export allowed senders") { return @tr("Export allowed senders"); }
+        if (key == "Allowed senders and domains") { return @tr("Allowed senders and domains"); }
+        if (key == "Could not import allowed senders: {}") { return @tr("Could not import allowed senders: {}", argument); }
+        if (key == "This file is too large for a list of allowed senders.") { return @tr("This file is too large for a list of allowed senders."); }
+        if (key == "Choose a valid JSON list of allowed senders exported from Flectar Mail.") { return @tr("Choose a valid JSON list of allowed senders exported from Flectar Mail."); }
+        if (key == "No new senders or domains to add.") { return @tr("No new senders or domains to add."); }
+        if (key == "Allowed senders exported.") { return @tr("Allowed senders exported."); }
+        if (key == "Could not export allowed senders: {}") { return @tr("Could not export allowed senders: {}", argument); }
         if (key == "Could not save allowed senders: {}") { return @tr("Could not save allowed senders: {}", argument); }
         if (key == "Moved {} messages to the other account.") { return @tr("Moved one message to the other account." | "Moved {0} messages to the other account." % round(argument.to-float()), argument); }
         if (key == "Copied {} messages to the other account.") { return @tr("Copied one message to the other account." | "Copied {0} messages to the other account." % round(argument.to-float()), argument); }

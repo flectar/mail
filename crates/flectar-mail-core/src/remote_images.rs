@@ -1,6 +1,8 @@
 //! Exceptions to blocking remote images. A permission names a sender, never
 //! an image host. A domain permission covers only that exact From domain.
 
+pub mod file;
+
 use crate::models::SenderVerification;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;

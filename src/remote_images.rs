@@ -1,6 +1,8 @@
 //! Remote image exceptions (#988). The same message policy drives the main
 //! reader, messages kept open in a thread, and separate conversation windows.
 
+mod transfer;
+
 use super::*;
 use flectar_mail_core::remote_images::{MAX_RULES, RemoteImageRule, RemoteImageRules};
 
@@ -45,6 +47,12 @@ pub(super) fn settings_applied(
     if !cfg!(feature = "remote-content") || &state.borrow().remote_image_senders == rules {
         return;
     }
+    // A restore, reset or Sync can change the list during an import.
+    // Invalidate a preview made against the previous set of exceptions.
+    let ui = app.global::<RemoteImages>();
+    if ui.get_preview().row_count() > 0 {
+        ui.invoke_finish_import(false);
+    }
     state.borrow_mut().remote_image_senders = rules.clone();
     show_rules(app, rules);
     if rerender {
@@ -63,6 +71,9 @@ fn entry(rule: &RemoteImageRule, rules: &RemoteImageRules) -> RemoteImageEntry {
 fn show_rules(app: &AppWindow, rules: &RemoteImageRules) {
     let ui = app.global::<RemoteImages>();
     ui.set_count(rules.len() as i32);
+    if rules.is_empty() {
+        ui.set_query(slint::SharedString::default());
+    }
     let query = ui.get_query().trim().to_ascii_lowercase();
     let rows = rules
         .iter()
@@ -88,7 +99,10 @@ pub(super) fn install(
     app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
     runtime: &tokio::runtime::Handle,
+    documents: &Arc<dyn documents::DocumentProvider>,
+    staging: std::path::PathBuf,
 ) {
+    transfer::install(app, state, runtime, documents, staging);
     attach(&ReaderRef::main(app), state, runtime);
     let ui = app.global::<RemoteImages>();
     let weak = app.as_weak();

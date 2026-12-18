@@ -3214,6 +3214,43 @@ msgid "You can allow up to {} senders and domains."
 msgstr ""
 
 #: ui/app.slint
+msgid "Import allowed senders"
+msgstr ""
+
+#: ui/app.slint
+msgid "Export allowed senders"
+msgstr ""
+
+#: ui/app.slint
+#: ui/remote-images.slint
+msgid "Allowed senders and domains"
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not import allowed senders: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "This file is too large for a list of allowed senders."
+msgstr ""
+
+#: ui/app.slint
+msgid "Choose a valid JSON list of allowed senders exported from Flectar Mail."
+msgstr ""
+
+#: ui/app.slint
+msgid "No new senders or domains to add."
+msgstr ""
+
+#: ui/app.slint
+msgid "Allowed senders exported."
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not export allowed senders: {}"
+msgstr ""
+
+#: ui/app.slint
 msgid "Could not save allowed senders: {}"
 msgstr ""
 
@@ -13834,10 +13871,6 @@ msgid "Everyone at this domain"
 msgstr ""
 
 #: ui/remote-images.slint
-msgid "Allowed senders and domains"
-msgstr ""
-
-#: ui/remote-images.slint
 msgid "Exact domain"
 msgstr ""
 
@@ -13851,6 +13884,22 @@ msgstr ""
 
 #: ui/remote-images.slint
 msgid "Allowed senders ({})"
+msgstr ""
+
+#: ui/remote-images.slint
+msgid "Add this exception?"
+msgid_plural "Add {n} exceptions?"
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/remote-images.slint
+msgid ""
+"Loading images can reveal when you read mail. These exceptions apply to all "
+"accounts. A domain allows every address at that domain."
+msgstr ""
+
+#: ui/remote-images.slint
+msgid "Add exceptions"
 msgstr ""
 
 #: ui/remote-images.slint
@@ -13881,6 +13930,14 @@ msgstr ""
 
 #: ui/remote-images.slint
 msgid "Remove all exceptions from every synced device?"
+msgstr ""
+
+#: ui/remote-images.slint
+msgid "Import…"
+msgstr ""
+
+#: ui/remote-images.slint
+msgid "Export…"
 msgstr ""
 
 #: ui/remote-images.slint
