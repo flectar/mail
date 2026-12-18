@@ -4620,7 +4620,7 @@ export component SettingsDialog inherits Rectangle {
                             SettingsPageTitle { label: @tr("Notifications"); title-color: root.title-color; }
                             Text { height: max(20px, self.preferred-height); text: @tr("Choose how Flectar Mail gets your attention."); color: root.secondary-text; font-size: TypeScale.secondary; vertical-alignment: center; wrap: word-wrap; }
                             CardSurface {
-                                height: max(root.compact ? 285px : 205px, self.preferred-height);
+                                height: max(root.compact ? 228px : 152px, self.preferred-height);
                                 vertical-stretch: 0;
                                 fill: root.surface;
                                 edge: root.border-subtle;
@@ -4754,7 +4754,7 @@ export component SettingsDialog inherits Rectangle {
                                             root.save_unread_badge(checked);
                                         }
                                     }
-                                    if WindowChrome.available && SystemNotifications.availability != "" : Rectangle { height: 1px; background: root.border-subtle; }
+                                    if WindowChrome.available && SystemNotifications.availability != "" : Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
                                     if WindowChrome.available && SystemNotifications.availability != "" : SettingsSwitchRow {
                                         compact: root.compact;
                                         title: @tr("Open in a new window");
