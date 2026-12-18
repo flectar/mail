@@ -97,6 +97,9 @@ const MOST_KEYS: usize = 4;
 
 /// Whether this build has the action: Quit is a Linux desktop's key, and
 /// tabs and message windows are a computer's.
+// The arms depend on target cfg values, so no single matches! expression
+// expresses them for every platform.
+#[allow(clippy::match_like_matches_macro)]
 fn available(action: &str) -> bool {
     match action {
         "quit" => cfg!(linux_desktop),
