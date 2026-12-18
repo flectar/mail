@@ -7125,28 +7125,34 @@ async fn wakes_tell_whether_contacts_sync() {
     let mut waiters = Vec::new();
     let deadline = tokio::time::sleep(Duration::from_secs(3600));
     tokio::pin!(deadline);
-    let mut pushes = futures::stream::iter(
-        [
-            json!({"a": {"ContactCard": "s1", "AddressBook": "s2"}}),
-            json!({"a": {"ContactCard": "s3"}, "b": {"Email": "s4"}}),
-            json!({"a": {"Email": "s5", "Mailbox": "s6"}}),
-            json!({"a": {"CalendarEvent": "s7"}}),
-            json!({"a": {"Calendar": "s8", "Email": "s9"}}),
-            json!({"a": {"CalendarEvent": "s10", "ContactCard": "s11"}}),
-        ]
-        .map(|changed| Ok::<_, jmap_client::Error>(PushNotification::StateChange(push(changed)))),
-    );
-    let mut quiet = futures::stream::pending::<jmap_client::Result<PushNotification>>();
+    let (hub, mut listener) = super::super::push::stand_in();
+    // The worker of account "a" follows its mail, contacts and calendars.
+    // "b" is another account of the same sign-in, such as a shared
+    // mailbox, which has a worker of its own.
+    let interest = Interest {
+        mail: Some("a".into()),
+        contacts: Some("a".into()),
+        calendars: Some("a".into()),
+    };
+    let pass_started = tokio::time::Instant::now();
+    let changed = |changed: Value| {
+        hub.send(super::super::push::Heard::Changed(Arc::new(push(changed))))
+            .unwrap();
+    };
     // Calendar tasks are woken on tasks of their own, which run while the
     // test yields.
     macro_rules! wake {
-        ($push:expr) => {{
+        ($listener:expr) => {{
             let wake = next_wake(
                 &mut rx,
                 &mut contacts,
                 &mut settings,
                 &mut waiters,
-                Some($push),
+                Pushes {
+                    listener: $listener,
+                    interest: &interest,
+                    since: pass_started,
+                },
                 deadline.as_mut(),
                 &ctx.calendars,
                 1,
@@ -7157,26 +7163,54 @@ async fn wakes_tell_whether_contacts_sync() {
         }};
     }
     // A push of contacts alone leaves mail be, one of both syncs both, and
-    // one of mail leaves contacts be.
-    assert_eq!(wake!(&mut pushes), Wake::Contacts);
-    assert_eq!(wake!(&mut pushes), Wake::Sync { contacts: true });
-    assert_eq!(wake!(&mut pushes), Wake::Sync { contacts: false });
+    // one of mail leaves contacts be. Mail of the other account is for its
+    // own worker.
+    changed(json!({"a": {"ContactCard": "s1", "AddressBook": "s2"}}));
+    assert_eq!(wake!(Some(&mut listener)), Wake::Contacts);
+    changed(json!({"a": {"ContactCard": "s3"}, "b": {"Email": "s4"}}));
+    assert_eq!(wake!(Some(&mut listener)), Wake::Contacts);
+    changed(json!({"a": {"ContactCard": "s5", "Email": "s6"}}));
+    assert_eq!(wake!(Some(&mut listener)), Wake::Sync { contacts: true });
+    changed(json!({"a": {"Email": "s7", "Mailbox": "s8"}}));
+    assert_eq!(wake!(Some(&mut listener)), Wake::Sync { contacts: false });
+    assert!(nudged.try_recv().is_err());
+    // One of the other account alone wakes nothing, not even the calendar
+    // task.
+    changed(json!({"b": {"Email": "s9", "ContactCard": "s10", "CalendarEvent": "s11"}}));
+    changed(json!({"a": {"Email": "s12"}}));
+    assert_eq!(wake!(Some(&mut listener)), Wake::Sync { contacts: false });
     assert!(nudged.try_recv().is_err());
     // One of calendars alone wakes their task and waits on, so the push of
     // calendars and mail after it is the one that wakes the worker.
-    assert_eq!(wake!(&mut pushes), Wake::Sync { contacts: false });
+    changed(json!({"a": {"CalendarEvent": "s13"}}));
+    changed(json!({"a": {"Calendar": "s14", "Email": "s15"}}));
+    assert_eq!(wake!(Some(&mut listener)), Wake::Sync { contacts: false });
     nudged.try_recv().unwrap();
     nudged.try_recv().unwrap_err();
-    assert_eq!(wake!(&mut pushes), Wake::Contacts);
+    changed(json!({"a": {"CalendarEvent": "s15", "ContactCard": "s16"}}));
+    assert_eq!(wake!(Some(&mut listener)), Wake::Contacts);
     nudged.try_recv().unwrap();
-    // Pushes that stop may have left changes of contacts and calendars
-    // untold.
-    assert_eq!(wake!(&mut pushes), Wake::Sync { contacts: true });
+    // A connection opened before the pass began told of everything since.
+    // One opened later may have left changes of all kinds untold, and so
+    // may pushes the worker fell behind on.
+    hub.send(super::super::push::Heard::Opened { at: pass_started })
+        .unwrap();
+    tokio::time::advance(Duration::from_secs(1)).await;
+    hub.send(super::super::push::Heard::Opened {
+        at: tokio::time::Instant::now(),
+    })
+    .unwrap();
+    assert_eq!(wake!(Some(&mut listener)), Wake::Sync { contacts: true });
+    nudged.try_recv().unwrap();
+    for state in 0..100 {
+        changed(json!({"b": {"Email": format!("t{state}")}}));
+    }
+    assert_eq!(wake!(Some(&mut listener)), Wake::Sync { contacts: true });
     nudged.try_recv().unwrap();
     // A request for contacts is answered once they synced.
     let (done, answered) = oneshot::channel();
     requests.try_send(done).unwrap();
-    assert_eq!(wake!(&mut quiet), Wake::Contacts);
+    assert_eq!(wake!(None), Wake::Contacts);
     contacts.answer();
     answered.await.unwrap();
     // A check asked for syncs contacts too, unlike queued actions or new
@@ -7184,14 +7218,36 @@ async fn wakes_tell_whether_contacts_sync() {
     commands
         .try_send(SyncCmd::SyncNow { complete: None })
         .unwrap();
-    assert_eq!(wake!(&mut quiet), Wake::Sync { contacts: true });
+    assert_eq!(wake!(None), Wake::Sync { contacts: true });
     commands.try_send(SyncCmd::RunActions).unwrap();
-    assert_eq!(wake!(&mut quiet), Wake::Sync { contacts: false });
+    assert_eq!(wake!(None), Wake::Sync { contacts: false });
     settings_tx.send_modify(|_| {});
-    assert_eq!(wake!(&mut quiet), Wake::Sync { contacts: false });
-    assert_eq!(wake!(&mut quiet), Wake::Sync { contacts: true });
+    assert_eq!(wake!(None), Wake::Sync { contacts: false });
+    assert_eq!(wake!(None), Wake::Sync { contacts: true });
     assert!(waiters.is_empty());
     assert!(nudged.try_recv().is_err());
+}
+
+/// Before the worker first connected, it doesn't know which account it
+/// follows: mail of any wakes it, and contacts and calendars of none.
+#[test]
+fn a_worker_that_never_connected_follows_all_mail() {
+    let unknown = Interest::default();
+    let pushed = Pushed::of(
+        &push(json!({"b": {"Email": "s1", "ContactCard": "s2", "CalendarEvent": "s3"}})),
+        &unknown,
+    );
+    assert_eq!(
+        pushed,
+        Pushed {
+            mail: true,
+            contacts: false,
+            calendars: false
+        }
+    );
+    assert_eq!(pushed.wake(), Some(Wake::Sync { contacts: false }));
+    let quiet = Pushed::of(&push(json!({})), &unknown);
+    assert_eq!(quiet.wake(), None);
 }
 
 fn jmap_calendar(id: &str, name: &str, order: u64) -> Value {

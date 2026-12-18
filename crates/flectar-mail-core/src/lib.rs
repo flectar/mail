@@ -1298,6 +1298,9 @@ pub struct Core {
     /// What each account's server asked of sync, kept while the app runs
     /// and across restarts of an account's worker.
     pace: Arc<sync::pacing::Pace>,
+    /// The push connections of JMAP sign-ins, which the workers of an
+    /// account and of its shared mailboxes share.
+    push_hubs: Arc<jmap::push::PushHubs>,
     cal_tasks: caldav::task::CalTasks,
     card_handles: Arc<RwLock<HashMap<i64, carddav::task::CardDavTaskHandle>>>,
     /// Per-attachment single-flight locks. Concurrent preview/open/save calls
@@ -1488,6 +1491,7 @@ impl Core {
             oauth_redirects,
             handles: Arc::new(RwLock::new(HashMap::new())),
             pace: Arc::default(),
+            push_hubs: Arc::default(),
             cal_tasks,
             card_handles: Arc::new(RwLock::new(HashMap::new())),
             attachment_locks: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
@@ -1891,6 +1895,7 @@ impl Core {
             pace: self.pace.clone(),
             metered: self.metered.clone(),
             calendars: self.cal_tasks.clone(),
+            push_hubs: self.push_hubs.clone(),
         }
     }
 

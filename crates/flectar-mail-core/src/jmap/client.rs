@@ -406,6 +406,48 @@ impl ConnectedClient {
         url
     }
 
+    /// Opens the Session's event source (RFC 8620 section 7.3) for changes
+    /// of `types`, which the server ends after the first change if
+    /// `close_after_state`, and pings every `ping` seconds while quiet.
+    /// `last_event_id` asks a server that keeps event ids for what changed
+    /// since that one. It has no deadline, as it stays open.
+    pub(crate) async fn event_source(
+        &self,
+        types: &[jmap_client::DataType],
+        close_after_state: bool,
+        ping: u32,
+        last_event_id: Option<&str>,
+    ) -> jmap_client::Result<reqwest::Response> {
+        use jmap_client::event_source::URLParameter;
+        let mut url = String::new();
+        for part in self.client.event_source_url() {
+            match part {
+                URLPart::Value(value) => url.push_str(value),
+                URLPart::Parameter(URLParameter::Types) => url.push_str(
+                    &types
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(","),
+                ),
+                URLPart::Parameter(URLParameter::CloseAfter) => {
+                    url.push_str(if close_after_state { "state" } else { "no" });
+                }
+                URLPart::Parameter(URLParameter::Ping) => url.push_str(&ping.to_string()),
+            }
+        }
+        let mut request = self
+            .http
+            .get(url)
+            .header(reqwest::header::ACCEPT, "text/event-stream");
+        if let Some(id) = last_event_id
+            && let Ok(id) = reqwest::header::HeaderValue::from_str(id)
+        {
+            request = request.header("Last-Event-ID", id);
+        }
+        Client::handle_error(asked_to_wait(request.send().await?)?).await
+    }
+
     /// Starts a download over the session's connection.
     pub fn get(&self, url: impl reqwest::IntoUrl) -> reqwest::RequestBuilder {
         self.http.get(url).timeout(self.timeout)

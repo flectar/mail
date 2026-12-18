@@ -16,7 +16,7 @@ use crate::sync::engine::{
     wait_out_pause,
 };
 use crate::sync::pacing;
-use futures::{FutureExt, Stream, StreamExt};
+use futures::{FutureExt, StreamExt};
 use jmap_client::core::error::MethodErrorType;
 use jmap_client::core::query::QueryResponse;
 use jmap_client::core::response::{
@@ -26,7 +26,6 @@ use jmap_client::core::response::{
 use jmap_client::core::set::{SetErrorType, SetObject};
 use jmap_client::email::import::EmailImportResponse;
 use jmap_client::email::{BodyProperty, Email, Header, HeaderValue, Property as EmailProperty};
-use jmap_client::event_source::PushNotification;
 use jmap_client::mailbox::{Mailbox, Property as MailboxProperty, Role};
 use rusqlite::{OptionalExtension, params};
 use std::collections::{HashMap, HashSet};
@@ -202,6 +201,14 @@ async fn actor(
     let mut session: Option<ConnectedClient> = None;
     // What the server said of its calendars in that session.
     let mut calendars_offered: Option<super::calendars::Offer> = None;
+    // Pushes come over the one connection of the account's sign-in, which
+    // its worker and those of its shared mailboxes share, while the account
+    // uses push. The worker takes those of the accounts it follows.
+    let mut listener: Option<super::push::Listener> = None;
+    let mut interest = Interest {
+        mail: config.jmap_account_id.clone(),
+        ..Interest::default()
+    };
     // Accounts that start together take turns.
     if !wait_for_turn(&ctx, config.id, &mut rx, &mut waiters).await {
         return;
@@ -252,6 +259,18 @@ async fn actor(
                 }
             }
         }
+        if !pacing::push(&config.settings) {
+            listener = None;
+        } else if listener.is_none() {
+            match crate::sync::engine::token_owner(&ctx.db, &config).await {
+                Ok(owner) => listener = Some(ctx.push_hubs.listen(&ctx, owner)),
+                Err(error) => {
+                    tracing::debug!(account_id = config.id, %error, "JMAP push has no sign-in to listen with; checking at intervals");
+                }
+            }
+        }
+        // Pushes heard from now on are of changes this pass may not see.
+        let pass_started = tokio::time::Instant::now();
         let reused = session.take();
         let outcome = async {
             let connected = match reused {
@@ -384,48 +403,12 @@ async fn actor(
         };
         let deadline = tokio::time::sleep(delay.unwrap_or(std::time::Duration::MAX));
         tokio::pin!(deadline);
-        let mut push = None;
-        // An account set not to use push checks at its interval instead.
-        if let Some(connected) = &connected
-            && pacing::push(&config.settings)
-        {
-            // RFC 8620 EventSource gives Stalwart an immediate new-mail path;
-            // the selected periodic interval remains the correctness backstop.
-            let mut types = vec![
-                jmap_client::DataType::Email,
-                jmap_client::DataType::Mailbox,
-                jmap_client::DataType::EmailSubmission,
-            ];
-            // Contacts changed elsewhere show at once too.
-            if own_contacts(&config, connected).is_some() {
-                types.extend([
-                    jmap_client::DataType::AddressBook,
-                    jmap_client::DataType::ContactCard,
-                ]);
-            }
-            // And calendars, which the account's calendar task syncs.
-            let account_id = config.id;
-            if ctx
-                .calendar_db
-                .read(move |conn| repo::jmap_calendars::syncs(conn, account_id))
-                .await
-                .unwrap_or(false)
-            {
-                types.extend([
-                    jmap_client::DataType::Calendar,
-                    jmap_client::DataType::CalendarEvent,
-                ]);
-            }
-            match connected
-                .client
-                .event_source(Some(types), true, Some(60), None)
-                .await
-            {
-                Ok(stream) => push = Some(stream),
-                Err(error) => {
-                    tracing::debug!(account_id=config.id, error=%error, "JMAP push unavailable; using polling")
-                }
-            }
+        if let Some(connected) = &connected {
+            interest = Interest {
+                mail: Some(connected.account_id.clone()),
+                contacts: own_contacts(&config, connected),
+                calendars: own_calendars(&ctx, &config, connected).await,
+            };
         }
         let mut downloading = connected.is_some();
         let mut listing = connected.is_some();
@@ -442,7 +425,11 @@ async fn actor(
                 &mut contacts,
                 &mut settings,
                 &mut waiters,
-                push.as_mut(),
+                Pushes {
+                    listener: listener.as_mut(),
+                    interest: &interest,
+                    since: pass_started,
+                },
                 deadline.as_mut(),
                 &ctx.calendars,
                 config.id,
@@ -507,8 +494,6 @@ async fn actor(
                 }
             }
         }
-        // The push stream borrows the session it was opened on.
-        drop(push);
         session = connected;
     }
 }
@@ -524,27 +509,38 @@ enum Wake {
     Contacts,
 }
 
+/// What a worker hears of pushes: from the hub of its sign-in, if it
+/// listens, the changes to what `interest` follows, and whether the
+/// connection opened again after its last pass began, `since`.
+struct Pushes<'a> {
+    listener: Option<&'a mut super::push::Listener>,
+    interest: &'a Interest,
+    since: tokio::time::Instant,
+}
+
 /// Waits for the next reason to sync: a command, a request for contacts, a
 /// settings change, the sync interval, or a push notification. A push of
 /// changed calendars wakes the account's calendar task instead.
 #[allow(clippy::too_many_arguments)]
-async fn next_wake<S>(
+async fn next_wake(
     rx: &mut mpsc::Receiver<SyncCmd>,
     contacts: &mut ContactRequests,
     settings: &mut watch::Receiver<crate::models::AccountSettings>,
     waiters: &mut Vec<oneshot::Sender<std::result::Result<(), String>>>,
-    mut push: Option<&mut S>,
+    pushes: Pushes<'_>,
     mut deadline: Pin<&mut tokio::time::Sleep>,
     calendars: &crate::caldav::task::CalTasks,
     account_id: i64,
-) -> Wake
-where
-    S: Stream<Item = jmap_client::Result<PushNotification>> + Unpin,
-{
+) -> Wake {
+    let Pushes {
+        mut listener,
+        interest,
+        since,
+    } = pushes;
     loop {
-        let notification = async {
-            match push.as_deref_mut() {
-                Some(stream) => stream.next().await,
+        let heard = async {
+            match listener.as_deref_mut() {
+                Some(listener) => listener.next().await,
                 None => std::future::pending().await,
             }
         };
@@ -565,9 +561,9 @@ where
             }
             _ = settings.changed() => Wake::Sync { contacts: false },
             _ = deadline.as_mut() => Wake::Sync { contacts: true },
-            notification = notification => match notification {
-                Some(Ok(PushNotification::StateChange(changes))) => {
-                    let pushed = Pushed::of(&changes);
+            heard = heard => match heard {
+                Some(super::push::Heard::Changed(changes)) => {
+                    let pushed = Pushed::of(&changes, interest);
                     if pushed.calendars {
                         wake_calendars(calendars, account_id);
                     }
@@ -576,15 +572,15 @@ where
                         None => continue,
                     }
                 }
-                Some(Ok(_)) => Wake::Sync { contacts: false },
-                // Contacts and calendars may have changed unseen too.
-                Some(Err(error)) => {
-                    tracing::debug!(account_id, error=%error, "JMAP push stream ended; polling fallback will continue");
-                    wake_calendars(calendars, account_id);
-                    Wake::Sync { contacts: true }
-                }
-                None => {
-                    wake_calendars(calendars, account_id);
+                // Opened before the pass began, the connection told it all.
+                Some(super::push::Heard::Opened { at }) if at <= since => continue,
+                // Otherwise anything may have changed unheard, contacts and
+                // calendars too, as when pushes came faster than the worker
+                // took them.
+                Some(super::push::Heard::Opened { .. }) | None => {
+                    if interest.calendars.is_some() {
+                        wake_calendars(calendars, account_id);
+                    }
                     Wake::Sync { contacts: true }
                 }
             }
@@ -610,6 +606,38 @@ fn keeps_calendars_and_contacts(config: &AccountConfig) -> bool {
     !config.is_shared_mailbox()
 }
 
+/// The session account whose calendars the calendar task of `config`'s
+/// account syncs, if it syncs those its server offers.
+async fn own_calendars(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    connected: &ConnectedClient,
+) -> Option<String> {
+    if !keeps_calendars_and_contacts(config) {
+        return None;
+    }
+    let account_id = config.id;
+    let syncs = ctx
+        .calendar_db
+        .read(move |conn| repo::jmap_calendars::syncs(conn, account_id))
+        .await
+        .unwrap_or(false);
+    if !syncs {
+        return None;
+    }
+    super::calendars::remote_account(connected)
+}
+
+/// The server accounts whose pushes a worker follows: the one its mail is
+/// in, and those it keeps contacts and calendars from. Without the first, as
+/// before the worker first connected, it follows the mail of all.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct Interest {
+    mail: Option<String>,
+    contacts: Option<String>,
+    calendars: Option<String>,
+}
+
 /// Wakes the account's calendar task for a sync. On a task of its own, as
 /// the wait that found the reason may give way to idle work before an
 /// await here finished, which would lose the push it took.
@@ -618,9 +646,10 @@ fn wake_calendars(calendars: &crate::caldav::task::CalTasks, account_id: i64) {
     tokio::spawn(async move { calendars.nudge(Some(account_id)).await });
 }
 
-/// What a push of changed states told of: mail, contacts (RFC 9610) or
-/// calendars (draft-ietf-jmap-calendars). One that names a type
-/// jmap-client doesn't know fails to parse instead, and syncs everything.
+/// What a push of changed states told of that a worker follows: mail,
+/// contacts (RFC 9610) or calendars (draft-ietf-jmap-calendars). One that
+/// names a type jmap-client doesn't know fails to parse instead, and syncs
+/// everything.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Pushed {
     mail: bool,
@@ -629,18 +658,22 @@ struct Pushed {
 }
 
 impl Pushed {
-    fn of(changes: &jmap_client::event_source::Changes) -> Self {
+    /// What `changes` tell of what `interest` follows. Changes to other
+    /// accounts of the sign-in, such as a shared mailbox's, are for their
+    /// own workers.
+    fn of(changes: &jmap_client::event_source::Changes, interest: &Interest) -> Self {
         let mut pushed = Self::default();
         for account in changes.changed_accounts() {
+            let follows = |followed: &Option<String>| followed.as_deref() == Some(account.as_str());
             for (kind, _) in changes.changes(account).into_iter().flatten() {
                 match kind {
                     jmap_client::DataType::AddressBook | jmap_client::DataType::ContactCard => {
-                        pushed.contacts = true;
+                        pushed.contacts |= follows(&interest.contacts);
                     }
                     jmap_client::DataType::Calendar | jmap_client::DataType::CalendarEvent => {
-                        pushed.calendars = true;
+                        pushed.calendars |= follows(&interest.calendars);
                     }
-                    _ => pushed.mail = true,
+                    _ => pushed.mail |= interest.mail.is_none() || follows(&interest.mail),
                 }
             }
         }
@@ -649,20 +682,17 @@ impl Pushed {
 
     /// What the worker does for it: a pass when it tells of mail, with
     /// contacts when it tells of them too, or contacts alone. Nothing when
-    /// it tells of calendars alone, which their task syncs.
+    /// it tells of calendars alone, which their task syncs, or of nothing
+    /// the worker follows.
     fn wake(&self) -> Option<Wake> {
         match *self {
             Self {
-                mail: false,
-                contacts: true,
+                mail: true,
+                contacts,
                 ..
-            } => Some(Wake::Contacts),
-            Self {
-                mail: false,
-                contacts: false,
-                calendars: true,
-            } => None,
-            Self { contacts, .. } => Some(Wake::Sync { contacts }),
+            } => Some(Wake::Sync { contacts }),
+            Self { contacts: true, .. } => Some(Wake::Contacts),
+            _ => None,
         }
     }
 }
