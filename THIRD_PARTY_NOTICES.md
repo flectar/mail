@@ -146,6 +146,24 @@ notices and license texts; the Apache-2.0 license is also included in
 | base64 | 0.22.1 | [marshallpierce/rust-base64](https://github.com/marshallpierce/rust-base64) | Export CSP hash encoding |
 | jpeg-decoder | 0.3.2 | [image-rs/jpeg-decoder](https://github.com/image-rs/jpeg-decoder) | Bounded native JPEG downsampling for email images |
 
+## Spell checking
+
+Flectar Mail uses `spellbook` 0.4.2 from
+[helix-editor/spellbook](https://github.com/helix-editor/spellbook) under
+MPL-2.0. Its license is retained in
+[`crates/spellbook/LICENSE`](crates/spellbook/LICENSE) and
+[`LICENSES/Spellbook-MPL-2.0.txt`](LICENSES/Spellbook-MPL-2.0.txt).
+
+The repository also vendors Hunspell dictionaries under
+`crates/spellbook/vendor`:
+
+| Files | Source | Licenses |
+| --- | --- | --- |
+| `crates/spellbook/vendor/en_US` | [JetBrains/hunspell-dictionaries](https://github.com/JetBrains/hunspell-dictionaries) | GPL-2.0 ([`LICENSES/en_US-dictionary-GPL-2.0.txt`](LICENSES/en_US-dictionary-GPL-2.0.txt)) and WordNet 2.1 ([`LICENSES/en_US-dictionary-WordNet.txt`](LICENSES/en_US-dictionary-WordNet.txt)) |
+| `crates/spellbook/vendor/fr_FR` | Dictionnaires orthographiques français 7.0, Olivier R., [Grammalecte](https://grammalecte.net/) | MPL-2.0 ([`LICENSES/fr_FR-dictionary-MPL-2.0.txt`](LICENSES/fr_FR-dictionary-MPL-2.0.txt)) |
+
+Their provenance notes remain with the files under `crates/spellbook/vendor`.
+
 ## PDF preview
 
 Desktop, Android, and iOS packages include a non-V8 PDFium runtime from
