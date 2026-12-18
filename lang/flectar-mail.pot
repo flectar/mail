@@ -4556,6 +4556,7 @@ msgstr ""
 
 #: ui/components/account-mail-preferences.slint
 #: ui/dialogs/settings-dialog.slint
+#: ui/remote-images.slint
 #: ui/shared-mailboxes.slint
 #: ui/views/contacts-view.slint
 #: ui/views/onboarding-view.slint
@@ -10870,6 +10871,10 @@ msgid "Remote images"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Load images from all senders"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "allowed senders domains exceptions tracking pixels"
 msgstr ""
 
@@ -11313,17 +11318,13 @@ msgid "Only when I answer"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Load images from all senders"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Unavailable in this minimal build."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
-"Includes sender icons and tracking pixels. When off, only your exceptions "
-"load images automatically."
+"Includes sender icons and tracking pixels. When off, images load "
+"automatically only in mail from your allowed senders."
 msgstr ""
 
 #. "utm_source" is part of web addresses; it stays as it is.
@@ -11739,6 +11740,7 @@ msgid "Replace the changes"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+#: ui/remote-images.slint
 msgid "Allow"
 msgstr ""
 
@@ -12934,6 +12936,18 @@ msgid ""
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Remove all allowed senders?"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Images in their mail are blocked again on every device you sync."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Remove all"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Reset all shortcuts?"
 msgstr ""
 
@@ -13851,9 +13865,17 @@ msgid "Always load images?"
 msgstr ""
 
 #: ui/remote-images.slint
+msgid "Allow images from this address across all your accounts."
+msgstr ""
+
+#: ui/remote-images.slint
 msgid ""
 "Allow just this address or everyone at {} across all your accounts. "
 "Subdomains stay blocked."
+msgstr ""
+
+#: ui/remote-images.slint
+msgid "Loading images can tell senders when you read their mail."
 msgstr ""
 
 #: ui/remote-images.slint
@@ -13871,6 +13893,10 @@ msgid "Everyone at this domain"
 msgstr ""
 
 #: ui/remote-images.slint
+msgid "Senders and domains to add"
+msgstr ""
+
+#: ui/remote-images.slint
 msgid "Exact domain"
 msgstr ""
 
@@ -13879,44 +13905,41 @@ msgid "Also allowed by domain"
 msgstr ""
 
 #: ui/remote-images.slint
-msgid "Address"
-msgstr ""
-
-#: ui/remote-images.slint
 msgid "Allowed senders ({})"
 msgstr ""
 
 #: ui/remote-images.slint
-msgid "Add this exception?"
-msgid_plural "Add {n} exceptions?"
+msgid "Add this to your allowed senders?"
+msgid_plural "Add these {n} to your allowed senders?"
 msgstr[0] ""
 msgstr[1] ""
 
 #: ui/remote-images.slint
 msgid ""
-"Loading images can reveal when you read mail. These exceptions apply to all "
-"accounts. A domain allows every address at that domain."
+"Allowed senders apply across all your accounts, and a domain allows every "
+"address there."
 msgstr ""
 
 #: ui/remote-images.slint
-msgid "Add exceptions"
+#: ui/shared-mailboxes.slint
+msgid "Add"
 msgstr ""
 
 #: ui/remote-images.slint
 msgid ""
-"These exceptions take effect when you turn off loading images from all "
+"Allowed senders take effect when you turn off loading images from all "
 "senders."
 msgstr ""
 
 #: ui/remote-images.slint
 msgid ""
-"Exceptions apply across all accounts to authenticated mail outside Spam. "
-"Blocked senders stay blocked."
+"Allowed senders apply across all your accounts to authenticated mail outside "
+"Spam. Blocked senders stay blocked."
 msgstr ""
 
 #: ui/remote-images.slint
 msgid ""
-"No exceptions yet. Choose “Always load…” on a message to add its "
+"No allowed senders yet. Choose “Always load…” on a message to add its "
 "sender or domain."
 msgstr ""
 
@@ -13929,19 +13952,11 @@ msgid "No matching senders or domains."
 msgstr ""
 
 #: ui/remote-images.slint
-msgid "Remove all exceptions from every synced device?"
-msgstr ""
-
-#: ui/remote-images.slint
 msgid "Import…"
 msgstr ""
 
 #: ui/remote-images.slint
 msgid "Export…"
-msgstr ""
-
-#: ui/remote-images.slint
-msgid "Remove all"
 msgstr ""
 
 #: ui/remote-images.slint
@@ -13962,10 +13977,6 @@ msgstr ""
 
 #: ui/shared-mailboxes.slint
 msgid "Adding…"
-msgstr ""
-
-#: ui/shared-mailboxes.slint
-msgid "Add"
 msgstr ""
 
 #: ui/shortcuts.slint
@@ -15355,6 +15366,10 @@ msgstr ""
 
 #: ui/views/mail-reading-pane.slint
 msgid "Always load…"
+msgstr ""
+
+#: ui/views/mail-reading-pane.slint
+msgid "Always load images…"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint
