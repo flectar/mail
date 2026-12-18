@@ -2226,7 +2226,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     );
     app.global::<ZoomApi>()
         .on_resolve(|action, current, minimum, maximum| {
-            crate::preview_controls::zoom(&action, current, minimum, maximum)
+            crate::preview_controls::zoom_or_invalid(&action, current, minimum, maximum)
         });
     theme::register_theme_utilities(&app.global::<ThemeUtilities>());
     app.set_print_supported(!cfg!(mobile));
