@@ -239,6 +239,16 @@ pub(super) fn ensure(parts: &mut CalendarParts, id: &str, start: i64) -> Result<
     Ok(())
 }
 
+/// The VTIMEZONE that [`ensure`] adds for the bundled zone `id`, for events
+/// from `start` (ms since the epoch) on, as unfolded content lines from
+/// BEGIN to END. `None` for a zone the bundled database doesn't have.
+pub(crate) fn vtimezone(id: &str, start: i64) -> Option<Vec<String>> {
+    let zone = jiff::tz::db().get(id).ok()?;
+    definition(id, &zone, start)
+        .ok()
+        .map(|component| component.lines)
+}
+
 // Offset pair, daylight flag, month and time.
 type Pattern = (i32, i32, bool, u32, u32);
 

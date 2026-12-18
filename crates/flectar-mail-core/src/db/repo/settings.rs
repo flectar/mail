@@ -55,6 +55,7 @@ mod tests {
         assert_eq!(d.spelling_languages, None);
         assert!(d.remove_link_tracking);
         assert!(d.single_key_shortcuts);
+        assert!(d.keyboard_shortcuts.is_empty());
         assert_eq!(d.workspace_layout, "default");
         assert_eq!(d.compose_font, "default");
         assert_eq!(d.compose_text_size, "normal");
@@ -121,6 +122,16 @@ mod tests {
         s.spelling_languages = Some(vec!["en_GB".into(), "de_DE".into()]);
         s.remove_link_tracking = false;
         s.single_key_shortcuts = false;
+        s.keyboard_shortcuts.insert(
+            "linux".into(),
+            std::collections::BTreeMap::from([
+                (
+                    "archive".into(),
+                    vec![vec!["Control".into(), "Shift".into(), "e".into()]],
+                ),
+                ("spam".into(), Vec::new()),
+            ]),
+        );
         set(&c, &s).unwrap();
 
         let back = get(&c).unwrap();
@@ -151,6 +162,7 @@ mod tests {
         assert_eq!(back.spelling_languages, s.spelling_languages);
         assert!(!back.remove_link_tracking);
         assert!(!back.single_key_shortcuts);
+        assert_eq!(back.keyboard_shortcuts, s.keyboard_shortcuts);
         assert_eq!(
             back.signature_defaults
                 .get("1")
@@ -190,6 +202,7 @@ mod tests {
         assert_eq!(s.spelling_languages, None);
         assert!(s.remove_link_tracking);
         assert!(s.single_key_shortcuts);
+        assert!(s.keyboard_shortcuts.is_empty());
         assert_eq!(s.workspace_layout, "default");
         assert_eq!(s.first_weekday, crate::models::FirstWeekday::Automatic);
         assert_eq!(s.theme_preset, "default");

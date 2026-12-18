@@ -116,6 +116,9 @@ export struct MailboxRow {
     has_custom_color: bool,
     // Account rows only.
     status: AccountStatus,
+    // Folder rows only: the server turned down the folder's sync, and no
+    // sync of it went through since (#979).
+    refused: bool,
     // Account rows only: a work or school Outlook account, whose menu adds
     // shared mailboxes.
     opens_shared_mailboxes: bool,
@@ -472,6 +475,11 @@ export struct AccountRow {
     carddav_status: string,
     carddav_url: string,
     carddav_username: string,
+    // The account's JMAP server offers contacts (RFC 9610). They sync over
+    // JMAP unless CardDAV syncs them, or the switch is off on this device.
+    jmap_contacts: bool,
+    jmap_contacts_enabled: bool,
+    jmap_contacts_status: string,
     // A Microsoft 365 shared mailbox: the address of the Outlook account it
     // was added from, whose sign-in opens it. Empty for other accounts.
     opened_with: string,
@@ -685,6 +693,32 @@ export struct ComposeContact {
     avatar_tone: int,
 }
 
+// One entry of a recipient row: its name, or its address when it has none,
+// the entry as typed, and whether sending can't read it as an address.
+export struct RecipientChip {
+    label: string,
+    raw: string,
+    invalid: bool,
+}
+
+// The recipient rows' text stays the list of addresses sending reads. Rust
+// answers these from it (src/recipient_chips.rs), so each chip is one of its
+// entries.
+export global RecipientChips {
+    // A chip for each entry of a row's text.
+    pure callback parse(string) -> [RecipientChip];
+    // The entries before the text's last separator.
+    pure callback committed(string) -> string;
+    // The entry after the last separator, still being typed.
+    pure callback trailing(string) -> string;
+    // The first list with the second one's entries after it, each address once.
+    pure callback commit(string, string) -> string;
+    // The list without its entry at an index.
+    pure callback remove(string, int) -> string;
+    // The list with the entry being typed after it.
+    pure callback join(string, string) -> string;
+}
+
 // Mirrors flectar_mail_core::models::ContactSync.
 export enum ContactSyncState { local, detached, synced, pending, conflict, unavailable, failed }
 
@@ -759,6 +793,8 @@ export global EmailReader {
     pure callback link-at(float, float) -> string;
     // What the link at a point shows.
     pure callback link-text-at(float, float) -> string;
+    // Whether text is drawn at a point, rather than an image or empty space.
+    pure callback text-at(float, float) -> bool;
     // A link's address as its tooltip and menus show it, which is how to
     // read it: its site last whole, a site's name that could pass for
     // another in ASCII, and no user name or password (#257).
@@ -820,7 +856,8 @@ export struct MailAttachment {
     kind: string,
     thumbnail: image,
     has_thumbnail: bool,
-    // A winmail.dat whose files show in its place once it's opened (#257).
+    // A winmail.dat whose files, or an Outlook message file whose message,
+    // show in its place once it's opened (#257).
     holds_files: bool,
 }
 export global MailAttachments {

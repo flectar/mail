@@ -2573,3 +2573,32 @@ fn style_text_keeps_its_character_references() {
     close(width("#b"), 400.0);
     close(width("#c"), 30.0);
 }
+
+#[test]
+fn a_box_in_a_padded_line_is_hit_where_it_is_painted() {
+    // A button's table laid out in the line of a padded cell, as Cloudflare's
+    // mail has it, was hit one padding right of and below where it's painted.
+    let doc = document(
+        "<table style='border-spacing:0'><tr><td id='cell' style='padding:30px 40px'>
+         <table id='button' style='display:inline-block;border-spacing:0'><tr>
+         <td id='label' style='width:100px;height:30px'></td></tr></table></td></tr></table>",
+    );
+    let hits = |x: f32, y: f32, selector: &str| {
+        let mut id = doc.hit(x, y).map(|hit| hit.node_id);
+        while let Some(node) = id.and_then(|id| doc.get_node(id)) {
+            if node.id == self::node(&doc, selector).id {
+                return true;
+            }
+            id = node.parent;
+        }
+        false
+    };
+    let at = node(&doc, "#label").absolute_position(0.0, 0.0);
+    close(at.x, 40.0);
+    close(at.y, 30.0);
+    assert!(hits(at.x + 2.0, at.y + 2.0, "#label"));
+    assert!(hits(at.x + 98.0, at.y + 28.0, "#label"));
+    // Past the right edge is the cell around the button.
+    assert!(!hits(at.x + 110.0, at.y + 15.0, "#button"));
+    assert!(hits(at.x + 110.0, at.y + 15.0, "#cell"));
+}

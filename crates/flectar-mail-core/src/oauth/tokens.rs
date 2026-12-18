@@ -54,9 +54,45 @@ struct OAuthCredentialBundle {
     client_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     client_secret: Option<String>,
+    /// Where an account without a provider renews its tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    issuer: Option<TokenIssuer>,
 }
 
-pub(super) fn validate_token_fields(
+/// Where an account that signs in at its organization's own sign-in page,
+/// as an Exchange account with AD FS does (#809), renews its access tokens,
+/// and what for.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct TokenIssuer {
+    /// The token endpoint.
+    pub token_url: String,
+    /// The resource the tokens are for, as AD FS names a Web API.
+    pub resource: String,
+}
+
+impl TokenIssuer {
+    fn is_valid(&self) -> bool {
+        url::Url::parse(&self.token_url).is_ok_and(|url| is_secure_url(&url))
+            && self.token_url.len() <= 2048
+            && !self.resource.trim().is_empty()
+            && self.resource.len() <= 2048
+            && !self.resource.chars().any(char::is_control)
+    }
+}
+
+/// Whether `url` keeps what goes to it private: HTTPS, or plain HTTP to
+/// this device, as for JMAP and CalDAV servers.
+pub(crate) fn is_secure_url(url: &url::Url) -> bool {
+    let loopback = match url.host() {
+        Some(url::Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(address)) => address.is_loopback(),
+        Some(url::Host::Ipv6(address)) => address.is_loopback(),
+        None => return false,
+    };
+    url.scheme() == "https" || (url.scheme() == "http" && loopback)
+}
+
+pub(crate) fn validate_token_fields(
     access_token: &str,
     expires_in: Option<i64>,
     refresh_token: Option<&str>,
@@ -99,6 +135,10 @@ fn validate_oauth_credentials(credentials: &OAuthCredentialBundle) -> Result<()>
             .client_secret
             .as_deref()
             .is_some_and(|secret| !valid(secret, MAX_OAUTH_REGISTRATION_BYTES))
+        || credentials
+            .issuer
+            .as_ref()
+            .is_some_and(|issuer| !issuer.is_valid())
     {
         return Err(CoreError::Auth(
             "stored OAuth credentials are invalid; reconnect the account".into(),
@@ -217,6 +257,7 @@ impl TokenProvider {
                 refresh_token,
                 client_id,
                 client_secret,
+                issuer: None,
             },
             None => {
                 let existing = self
@@ -250,6 +291,39 @@ impl TokenProvider {
             CachedToken {
                 access_token,
                 expires_at_ms,
+            },
+        );
+        Ok(())
+    }
+
+    /// Store the tokens of a sign-in at an organization's own sign-in page,
+    /// which `issuer` renews.
+    pub async fn store_issued(
+        &self,
+        account_id: i64,
+        access_token: String,
+        expires_in: Option<i64>,
+        refresh_token: String,
+        client_id: String,
+        issuer: TokenIssuer,
+    ) -> Result<()> {
+        validate_token_fields(&access_token, expires_in, Some(&refresh_token))?;
+        let refresh_lock = self.refresh_lock(account_id).await;
+        let _refresh_guard = refresh_lock.lock().await;
+        let bundle = OAuthCredentialBundle {
+            version: OAUTH_CREDENTIAL_VERSION,
+            refresh_token,
+            client_id,
+            client_secret: None,
+            issuer: Some(issuer),
+        };
+        validate_oauth_credentials(&bundle)?;
+        self.store_oauth_credentials(account_id, &bundle).await?;
+        self.cache.lock().await.insert(
+            account_id,
+            CachedToken {
+                access_token,
+                expires_at_ms: token_expiry_ms(expires_in),
             },
         );
         Ok(())
@@ -339,8 +413,11 @@ impl TokenProvider {
     }
 
     async fn refresh(&self, account_id: i64, provider: Provider) -> Result<CachedToken> {
-        let cfg =
-            for_provider(provider).ok_or_else(|| CoreError::Auth("not an oauth account".into()))?;
+        let Some(cfg) = for_provider(provider) else {
+            // An account without a provider renews where its sign-in did.
+            let oauth = self.oauth_credentials(account_id, None).await?;
+            return self.refresh_issued(account_id, oauth).await;
+        };
         let mut oauth = self.oauth_credentials(account_id, Some(provider)).await?;
 
         if provider == Provider::Gmail
@@ -385,6 +462,42 @@ impl TokenProvider {
             tok.refresh_token.as_deref(),
         )?;
 
+        if let Some(rt) = tok.refresh_token {
+            oauth.refresh_token = rt;
+            self.store_oauth_credentials(account_id, &oauth).await?;
+        }
+        Ok(CachedToken {
+            access_token: tok.access_token,
+            expires_at_ms: token_expiry_ms(tok.expires_in),
+        })
+    }
+
+    /// Renew the access token of an account whose sign-in names its issuer.
+    async fn refresh_issued(
+        &self,
+        account_id: i64,
+        mut oauth: OAuthCredentialBundle,
+    ) -> Result<CachedToken> {
+        let issuer = oauth
+            .issuer
+            .clone()
+            .ok_or_else(|| CoreError::Auth("not an oauth account".into()))?;
+        let form = vec![
+            ("grant_type".to_string(), "refresh_token".to_string()),
+            ("refresh_token".to_string(), oauth.refresh_token.clone()),
+            ("client_id".to_string(), oauth.client_id.clone()),
+            ("resource".to_string(), issuer.resource),
+        ];
+        let body = post_form(Owner::Account(account_id), &issuer.token_url, &form).await?;
+        let tok: TokenResponse =
+            serde_json::from_str(&body).map_err(|_| refresh_response_error(&body, false))?;
+        validate_token_fields(
+            &tok.access_token,
+            tok.expires_in,
+            tok.refresh_token.as_deref(),
+        )?;
+        // AD FS hands out a new refresh token only when it would last
+        // longer than the one kept.
         if let Some(rt) = tok.refresh_token {
             oauth.refresh_token = rt;
             self.store_oauth_credentials(account_id, &oauth).await?;
@@ -461,6 +574,7 @@ impl TokenProvider {
             refresh_token,
             client_id,
             client_secret,
+            issuer: None,
         };
         validate_oauth_credentials(&bundle)?;
         self.store_oauth_credentials(account_id, &bundle).await?;
@@ -591,7 +705,7 @@ fn refresh_response_error(body: &str, scoped: bool) -> CoreError {
     token_response_error(body, rejected, invalid)
 }
 
-pub(super) fn token_response_error(body: &str, rejected: &str, invalid: &str) -> CoreError {
+pub(crate) fn token_response_error(body: &str, rejected: &str, invalid: &str) -> CoreError {
     // Only fixed codes leave this boundary. Even a short ASCII value in the
     // provider's error field could contain sensitive data.
     const KNOWN_CODES: &[&str] = &[

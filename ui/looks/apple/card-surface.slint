@@ -1,0 +1,17 @@
+import { LayoutMetrics } from "../../design-system.slint";
+
+// What a card looks like in the Apple-style look (docs/design-system.md,
+// Looks): AppKit's box, which groups a form's rows on the fill and inside the
+// hairline its page gives it, with the 10 px corners of what holds controls.
+// Whoever uses it puts the contents in.
+export component CardSurface inherits Rectangle {
+    // The colors the page asks for.
+    in property <color> fill;
+    in property <color> edge;
+
+    border-radius: LayoutMetrics.container-radius;
+    border-width: 1px;
+    border-color: root.edge;
+    background: root.fill;
+    @children
+}

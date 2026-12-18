@@ -9,6 +9,8 @@ import { SettingsCard } from "components/settings-components.slint";
 import { AppTheme, LayoutMetrics } from "design-system.slint";
 import { TypeScale } from "typography.slint";
 import { Badge } from "components/badge.slint";
+import { DialogBack } from "dialog-back.slint";
+import { Icons } from "look.slint";
 
 export struct SyncDeviceRow {
     id: string,
@@ -208,7 +210,7 @@ component DeviceRow inherits Rectangle {
             height: LayoutMetrics.small-control-height;
             y: (parent.height - self.height) / 2;
             text: @tr("Remove");
-            icon: @image-url("icons/lucide/outline/trash.svg");
+            icon: Icons.trash;
             has-icon: true;
             enabled: !root.busy;
             clicked => { root.remove(); }
@@ -426,7 +428,7 @@ component PricingCard inherits Rectangle {
                 y: 1px;
                 width: 16px;
                 height: 16px;
-                source: @image-url("icons/lucide/outline/check.svg");
+                source: Icons.check;
                 colorize: AppTheme.accent;
                 accessible-role: none;
             }
@@ -659,7 +661,7 @@ export component SyncSettingsPage inherits VerticalBox {
             : SyncUi.offer-trial-days > 0 ? @tr("Free for {n} day, then {}." | "Free for {n} days, then {}." % SyncUi.offer-trial-days, root.prices(SyncUi.offer-monthly, SyncUi.offer-yearly))
             : @tr("the price of sync, as a sentence" => "{}.", root.prices(SyncUi.offer-monthly, SyncUi.offer-yearly));
         note: @tr("You get a recovery code to keep somewhere safe. Passwords sync too, and Google and Microsoft sign-ins and your own app keys go to your devices of the same kind.");
-        icon: @image-url("icons/lucide/filled/cloud-sync.svg");
+        icon: Icons.cloud-sync-filled;
         icon-color: root.accent;
         surface: root.surface;
         card-border-color: root.card-border-color;
@@ -683,7 +685,7 @@ export component SyncSettingsPage inherits VerticalBox {
             : SyncUi.qr-pairing
             ? @tr("Show a QR code for your phone to scan, enter the code your other device shows, or use your recovery code.")
             : @tr("Enter the code your other device shows, or use your recovery code.");
-        icon: @image-url("icons/lucide/outline/link.svg");
+        icon: Icons.link;
         icon-color: root.accent;
         actions-width: root.join-options == 3 ? 430px : 286px;
         // The labels don't fit side by side on a phone.
@@ -740,7 +742,7 @@ export component SyncSettingsPage inherits VerticalBox {
             : SyncUi.last-synced == "" ? @tr("Not synced yet.")
             : SyncUi.last-synced-today ? @tr("Last synced at {}.", SyncUi.last-synced)
             : @tr("Last synced on {}.", SyncUi.last-synced);
-        icon: SyncUi.state == "error" || root.paused ? @image-url("icons/lucide/outline/alert.svg") : @image-url("icons/lucide/filled/cloud-sync.svg");
+        icon: SyncUi.state == "error" || root.paused ? Icons.alert : Icons.cloud-sync-filled;
         icon-color: SyncUi.state == "error" ? AppTheme.destructive : root.accent;
         surface: root.surface;
         card-border-color: root.card-border-color;
@@ -749,7 +751,7 @@ export component SyncSettingsPage inherits VerticalBox {
         faint-text: root.faint-text;
         Button {
             text: @tr("Sync now");
-            icon: @image-url("icons/lucide/outline/sync.svg");
+            icon: Icons.sync;
             has-icon: true;
             enabled: SyncUi.state != "syncing";
             clicked => { SyncUi.sync-now(); }
@@ -791,7 +793,7 @@ export component SyncSettingsPage inherits VerticalBox {
             : SyncUi.can-buy && SyncUi.billing == "active" && !SyncUi.billing-renews ? @tr("Turn renewal back on, or see invoices.")
             : SyncUi.can-buy ? @tr("Change your plan or payment method, see invoices, or cancel.")
             : "";
-        icon: @image-url("icons/lucide/outline/credit-card.svg");
+        icon: Icons.credit-card;
         icon-color: SyncUi.billing == "past-due" || SyncUi.billing == "trial-ended" || SyncUi.billing == "ended" || SyncUi.billing == "free-ended" ? AppTheme.destructive : root.accent;
         actions-width: root.can-manage ? 290px : 150px;
         surface: root.surface;
@@ -829,7 +831,7 @@ export component SyncSettingsPage inherits VerticalBox {
             width: max(150px, self.content-width);
             height: LayoutMetrics.small-control-height;
             text: @tr("Add a device");
-            icon: @image-url("icons/lucide/outline/plus.svg");
+            icon: Icons.plus;
             has-icon: true;
             primary: true;
             enabled: !SyncUi.busy;
@@ -859,7 +861,7 @@ export component SyncSettingsPage inherits VerticalBox {
             width: parent.width - 40px;
             height: LayoutMetrics.small-control-height;
             text: @tr("Add a device");
-            icon: @image-url("icons/lucide/outline/plus.svg");
+            icon: Icons.plus;
             has-icon: true;
             primary: true;
             enabled: !SyncUi.busy;
@@ -875,7 +877,7 @@ export component SyncSettingsPage inherits VerticalBox {
         title: @tr("Recovery code");
         description: @tr("Brings your sync back if you lose all your devices.");
         note: @tr("Replace it if someone else may have seen it. The old code stops working at once.");
-        icon: @image-url("icons/lucide/outline/lock.svg");
+        icon: Icons.lock;
         icon-color: root.accent;
         surface: root.surface;
         card-border-color: root.card-border-color;
@@ -896,7 +898,7 @@ export component SyncSettingsPage inherits VerticalBox {
         note: root.asking-sign-ins
             ? @tr("Accounts that were on this device before you connected it keep their passwords and sign-ins here until you share them. Share them only if every device above is yours.")
             : @tr("Passwords go to all your devices. Google and Microsoft sign-ins and your own app keys go to your devices of the same kind. Anyone with your recovery code can sign in to your accounts.");
-        icon: @image-url("icons/lucide/outline/key.svg");
+        icon: Icons.key;
         icon-color: root.accent;
         actions-width: root.asking-sign-ins ? 160px : 38px;
         actions-height: root.asking-sign-ins ? 32px : 22px;
@@ -934,7 +936,7 @@ export component SyncSettingsPage inherits VerticalBox {
         title: @tr("Turn off sync");
         description: @tr("Stop syncing on this device, or delete sync for every device.");
         note: @tr("Turning off keeps this device's accounts and settings. Deleting also removes the encrypted copy from the server; each device keeps its own.");
-        icon: @image-url("icons/lucide/outline/trash.svg");
+        icon: Icons.trash;
         icon-color: AppTheme.destructive;
         actions-width: 264px;
         surface: root.surface;
@@ -959,13 +961,45 @@ component SyncModal inherits Rectangle {
     in property <bool> compact;
     callback dismissed();
 
+    // The dialog takes the focus as it opens, so keys don't go to whatever
+    // opened it behind the scrim. A dialog that `if` creates is open from the
+    // start, and `changed` is not called for a starting value.
+    init => { root.take-focus(); }
+    changed open => { root.take-focus(); }
+
+    // A dialog calls it too when a step removes the control that had the
+    // focus, which then goes nowhere, and Escape and Tab would stop working.
+    public function take-focus() {
+        if root.open {
+            key-scope.focus();
+        }
+    }
+
     visible: root.open;
     background: AppTheme.scrim;
     z: 1000;
     accessible-role: groupbox;
     accessible-label: root.title;
+    // Android's back and a mouse's back button dismiss it as Escape does.
+    private property <int> back-presses: DialogBack.presses;
+    changed back-presses => {
+        if root.open { root.dismissed(); }
+    }
 
     TouchArea { enabled: root.open; }
+
+    // Tab never leaves the dialog for the controls behind it: focus moving
+    // back past the first control lands on the end marker, and focus moving
+    // on past the last one returns to the start.
+    FocusScope {
+        width: 0px;
+        height: 0px;
+        focus-gained(reason) => {
+            if reason == FocusReason.tab-navigation {
+                tab-end.focus();
+            }
+        }
+    }
 
     Rectangle {
         x: (parent.width - self.width) / 2;
@@ -980,7 +1014,11 @@ component SyncModal inherits Rectangle {
         drop-shadow-offset-y: 8px;
         drop-shadow-color: #00000055;
 
-        FocusScope {
+        // The scope wraps the content so Escape reaches it from any control
+        // inside. It takes focus only when the dialog gives it, not as a Tab
+        // stop.
+        key-scope := FocusScope {
+            focus-on-tab-navigation: false;
             key-pressed(event) => {
                 if event.text == Key.Escape {
                     root.dismissed();
@@ -1008,6 +1046,26 @@ component SyncModal inherits Rectangle {
                     }
                     @children
                 }
+            }
+
+            tab-end := FocusScope {
+                width: 0px;
+                height: 0px;
+                focus-gained(reason) => {
+                    if reason == FocusReason.tab-navigation {
+                        key-scope.focus();
+                    }
+                }
+            }
+        }
+    }
+
+    FocusScope {
+        width: 0px;
+        height: 0px;
+        focus-gained(reason) => {
+            if reason == FocusReason.tab-navigation {
+                key-scope.focus();
             }
         }
     }
@@ -1118,6 +1176,8 @@ export component RedeemCodeDialog inherits SyncModal {
 
     private property <string> code;
     private property <bool> redeemed: SyncUi.redeem-stage == "redeemed";
+    // A redeemed code removes the field and the Redeem button.
+    changed redeemed => { root.take-focus(); }
 
     open: SyncUi.dialog == "redeem";
     title: root.redeemed ? @tr("Code redeemed") : @tr("Redeem a code");
@@ -1223,7 +1283,7 @@ export component RecoveryWordsDialog inherits SyncModal {
                 width: max(110px, self.content-width);
                 height: LayoutMetrics.small-control-height;
                 text: root.copied ? @tr("Copied") : @tr("Copy");
-                icon: root.copied ? @image-url("icons/lucide/outline/check.svg") : @image-url("icons/lucide/outline/copy.svg");
+                icon: root.copied ? Icons.check : Icons.copy;
                 has-icon: true;
                 clicked => {
                     if (!SyncUi.copy-secret(SyncUi.recovery-text)) {
@@ -1239,7 +1299,7 @@ export component RecoveryWordsDialog inherits SyncModal {
                 width: max(130px, self.content-width);
                 height: LayoutMetrics.small-control-height;
                 text: SyncUi.recovery-saved ? @tr("Saved") : @tr("Save as file");
-                icon: SyncUi.recovery-saved ? @image-url("icons/lucide/outline/check.svg") : @image-url("icons/lucide/outline/download.svg");
+                icon: SyncUi.recovery-saved ? Icons.check : Icons.download;
                 has-icon: true;
                 clicked => { SyncUi.save-recovery-code(root.file-text); }
             }
@@ -1283,6 +1343,10 @@ export component InviteDeviceDialog inherits SyncModal {
     callback closed();
 
     private property <bool> ended: SyncUi.pairing-stage == "declined" || SyncUi.pairing-stage == "expired" || SyncUi.pairing-stage == "not-found" || SyncUi.pairing-stage == "failed" || SyncUi.pairing-stage == "camera" || SyncUi.pairing-stage == "scanner";
+    // Each step replaces the buttons, and so does the phone layout.
+    private property <string> stage: SyncUi.pairing-stage;
+    changed stage => { root.take-focus(); }
+    changed compact => { root.take-focus(); }
 
     open: SyncUi.dialog == "invite";
     title: SyncUi.pairing-stage == "request" ? @tr("Add this device?")
@@ -1439,6 +1503,12 @@ export component JoinDeviceDialog inherits SyncModal {
     // an attempt failed.
     private property <bool> typing: (root.method == "code" || root.method == "recovery")
         && (SyncUi.pairing-stage == "" || root.ended);
+    // Connecting removes the field and the Connect button.
+    changed typing => {
+        if !root.typing {
+            root.take-focus();
+        }
+    }
 
     open: SyncUi.dialog == "join";
     title: SyncUi.pairing-stage == "joined" ? @tr("This device is connected")

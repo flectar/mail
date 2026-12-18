@@ -1,0 +1,20 @@
+import { LayoutMetrics, MotionSettings } from "../../design-system.slint";
+
+// What a sidebar row looks like under its icon and label in the default look
+// (docs/design-system.md, Looks): a box with the control corners in the color
+// the row asks for.
+export component SidebarRowFace inherits Rectangle {
+    // The color the row asks for in the state it's in. Each sidebar has its
+    // own idle and selected colors.
+    in property <color> fill;
+    // The state.
+    in property <bool> hovered;
+    in property <bool> active;
+    // The chosen row is the accent's, where a look fills it so. This one
+    // draws the color the row asks for.
+    in property <bool> on-accent;
+
+    border-radius: LayoutMetrics.corner-radius;
+    background: root.fill;
+    animate background { duration: 120ms; enabled: MotionSettings.enabled; }
+}

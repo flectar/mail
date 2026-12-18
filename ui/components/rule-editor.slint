@@ -8,6 +8,7 @@ import { MailRules } from "../rules.slint";
 import { Button } from "button.slint";
 import { IconButton, LineEdit, Switch } from "controls.slint";
 import { FormField } from "settings-components.slint";
+import { Icons } from "../look.slint";
 
 // The parts of a message a condition tests, in MailRules' order.
 export global RuleChoices {
@@ -115,7 +116,7 @@ component RuleValue inherits HorizontalLayout {
 component RemoveButton inherits IconButton {
     width: LayoutMetrics.desktop-icon-button-size;
     height: LayoutMetrics.desktop-icon-button-size;
-    icon: @image-url("../icons/lucide/outline/x.svg");
+    icon: Icons.x;
     icon-color: AppTheme.secondary;
     ghost: true;
 }
@@ -342,7 +343,7 @@ export component RuleEditor inherits Rectangle {
                     IconButton {
                         width: LayoutMetrics.desktop-icon-button-size;
                         height: LayoutMetrics.desktop-icon-button-size;
-                        icon: @image-url("../icons/lucide/outline/x.svg");
+                        icon: Icons.x;
                         icon-color: AppTheme.secondary;
                         ghost: true;
                         tooltip-text: @tr("Close");
@@ -411,7 +412,7 @@ export component RuleEditor inherits Rectangle {
                         Button {
                             width: self.content-width;
                             text: @tr("Add condition");
-                            icon: @image-url("../icons/lucide/outline/plus.svg");
+                            icon: Icons.plus;
                             has-icon: true;
                             clicked => { MailRules.add-condition(); }
                         }
@@ -437,7 +438,7 @@ export component RuleEditor inherits Rectangle {
                         Button {
                             width: self.content-width;
                             text: @tr("Add action");
-                            icon: @image-url("../icons/lucide/outline/plus.svg");
+                            icon: Icons.plus;
                             has-icon: true;
                             clicked => { MailRules.add-action(); }
                         }

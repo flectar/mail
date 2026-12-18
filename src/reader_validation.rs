@@ -23,7 +23,7 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     let app = AppWindow::new().unwrap();
     app.global::<ZoomApi>()
         .on_resolve(|action, current, min, max| {
-            crate::preview_controls::zoom(&action, current, min, max)
+            crate::preview_controls::zoom_or_invalid(&action, current, min, max)
         });
     app.set_startup_ready(true);
     app.set_startup_hydrated(true);
@@ -534,6 +534,7 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
             is_inline: false,
             in_body: false,
             holds_files: false,
+            inside_message: false,
         },
         flectar_mail_core::models::AttachmentMeta {
             id: 43,
@@ -543,6 +544,7 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
             is_inline: false,
             in_body: false,
             holds_files: false,
+            inside_message: false,
         },
     ];
     render_current(&app, &state, runtime.handle()).unwrap();

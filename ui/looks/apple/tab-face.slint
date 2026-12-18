@@ -1,0 +1,74 @@
+import { AppTheme, LayoutMetrics, MotionSettings } from "../../design-system.slint";
+import { TypeScale } from "../../typography.slint";
+import { Apple } from "apple.slint";
+
+// What one tab of a Tabs looks like in the Apple-style look
+// (docs/design-system.md, Looks): a segment of AppKit's segmented control.
+// The chosen one is a capsule in the accent with its label in white and
+// semibold. Stacked tabs are rows, the chosen one in the accent.
+export component TabFace inherits Rectangle {
+    // The content.
+    in property <string> text;
+    // The room the tab leaves each side of the label.
+    in property <length> padding-x;
+    // The state.
+    in property <bool> current;
+    in property <bool> stacked;
+    // The row switches a view. This look draws such a row as any other.
+    in property <bool> view-switch;
+    in property <bool> hovered;
+    in property <bool> pressed;
+    in property <bool> focus-visible;
+
+    // The size of the whole label. Its width is the one it has in semibold,
+    // so a tab keeps its width when it becomes the chosen one.
+    out property <length> content-width: measure.preferred-width;
+    out property <length> content-height: label.preferred-height;
+
+    border-radius: root.stacked ? LayoutMetrics.corner-radius : min(self.width, self.height) / 2;
+    background: root.current ? (root.pressed ? AppTheme.accent-pressed : AppTheme.accent)
+        : root.pressed ? Apple.tertiary-fill : transparent;
+    animate background { duration: 100ms; easing: ease-out; enabled: MotionSettings.enabled; }
+
+    measure := Text {
+        visible: false;
+        text: root.text;
+        font-size: TypeScale.body;
+        font-weight: 600;
+        accessible-role: none;
+    }
+
+    label := Text {
+        x: root.padding-x;
+        width: parent.width - 2 * root.padding-x;
+        text: root.text;
+        color: root.current ? Apple.on-accent : AppTheme.heading;
+        font-size: TypeScale.body;
+        font-weight: root.current ? 600 : 400;
+        horizontal-alignment: root.stacked ? left : center;
+        vertical-alignment: center;
+        wrap: root.stacked ? word-wrap : no-wrap;
+        accessible-role: none;
+    }
+}
+
+// What the track of a Tabs looks like in the Apple-style look: the gray
+// capsule of a segmented control, which its segments fill from edge to edge.
+// A track of stacked tabs is taller than any row of them, and has a
+// control's corners, as its rows do. Tabs is this track with its tabs put
+// in.
+export component TabTrackFace inherits Rectangle {
+    // The row switches a view. This look draws such a row as any other.
+    in property <bool> view-switch;
+    // The room the track leaves around its tabs, the room each tab leaves
+    // each side of its label, and the weight of the labels, for whoever
+    // measures them.
+    out property <length> inset: 0px;
+    out property <length> padding-x: 12px;
+    out property <int> label-weight: 600;
+
+    border-radius: self.height > 48px ? LayoutMetrics.corner-radius : self.height / 2;
+    background: Apple.secondary-fill;
+
+    @children
+}

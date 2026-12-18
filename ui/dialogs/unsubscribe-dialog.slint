@@ -3,6 +3,8 @@ import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { Button } from "../components/button.slint";
 import { TypeScale } from "../typography.slint";
 import { Unsubscribe } from "../unsubscribe.slint";
+import { DialogBack } from "../dialog-back.slint";
+import { Icons } from "../look.slint";
 
 // Asks before leaving a mailing list, as RFC 2369 and RFC 8058 want, says
 // how it went, and then offers to clear the list's mail out of the inbox
@@ -44,6 +46,9 @@ export component UnsubscribeDialog inherits Rectangle {
             Unsubscribe.close();
         }
     }
+    // Android's back and a mouse's back button close it as Escape does.
+    private property <int> back-presses: DialogBack.presses;
+    changed back-presses => { root.cancel(); }
 
     changed visible => {
         if self.visible {
@@ -97,7 +102,7 @@ export component UnsubscribeDialog inherits Rectangle {
                             y: 11px;
                             width: 20px;
                             height: 20px;
-                            source: @image-url("../icons/lucide/outline/mail-x.svg");
+                            source: Icons.mail-x;
                             colorize: AppTheme.accent;
                             image-fit: contain;
                             accessible-role: none;

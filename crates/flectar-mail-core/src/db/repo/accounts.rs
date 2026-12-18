@@ -495,6 +495,8 @@ pub fn update_password(conn: &Connection, id: i64, a: &NewAccount) -> Result<()>
                 params![id],
             )?;
         }
+        // The old server's contacts stay on this device.
+        super::jmap_contacts::keep_contacts(conn, id)?;
     }
     Ok(())
 }
@@ -602,6 +604,7 @@ pub fn delete(conn: &Connection, id: i64) -> Result<()> {
     )?;
     // Its address books go with it, and their contacts stay on this device.
     super::carddav::note_kept_contacts(conn, id)?;
+    super::jmap_contacts::note_kept_contacts(conn, id)?;
     conn.execute("DELETE FROM accounts WHERE id = ?1", params![id])?;
     Ok(())
 }
@@ -1567,7 +1570,8 @@ mod tests {
             )
             .unwrap()
         });
-        super::super::sync_failures::record_header(&conn, inbox, 4, None, "bad header").unwrap();
+        super::super::sync_failures::record_header(&conn, inbox, 4, None, "bad header", None)
+            .unwrap();
         let states = |conn: &Connection| {
             actions.map(|action| {
                 crate::db::repo::actions::get(conn, action)
