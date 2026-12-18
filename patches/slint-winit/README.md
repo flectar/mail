@@ -130,13 +130,22 @@ presents their frames with their alpha, through a swap chain made for
 composition. In CPU mode a frame's clear pixels came out black: the window's
 own swap chain has no alpha, and neither have GDI's blits.
 
+## Dictation on macOS
+
+On macOS, Dictation's shortcut did nothing in Flectar Mail (Mail #899). AppKit
+starts Dictation from its shortcut only through the Start Dictation item, which
+it adds, with Emoji & Symbols, only to a menu that holds the standard editing
+actions. Slint's default menu bar has only the application menu. Dictation
+also needs winit to report where the cursor is, which the patched winit does
+(Mail #761).
+
 ## Sources and adaptation
 
 `crates/i-slint-backend-winit` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus thirteen patches.
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus fifteen patches.
 `0001-dependency-scanner.patch` lists five dependencies that the release
 declares but does not import, so `cargo machete` can scan the crate. The other
-twelve are ours.
+fourteen are ours.
 
 `0002-wayland-file-drops.patch` gives the clipboard a drop handler that sends
 each drag to the event loop, which finds the window by its Wayland surface and
@@ -269,6 +278,24 @@ isn't available and when `SLINT_SOFTWARE_GDI` is set. Every line the patch
 adds is behind the feature, so a build without it compiles the crate it
 compiled before.
 
+`0014-macos-edit-menu.patch` appends an Edit menu to the default menu bar
+before it becomes the main menu. Its `cut:`, `copy:`, `paste:` and `selectAll:`
+items are hidden and have no key equivalents, which leaves the editing
+shortcuts to the window. Its title is English, like the rest of the default
+menu bar. The backend shares one default menu bar and only installs it if
+it isn't already the main menu. Otherwise AppKit can add hidden shortcuts
+every time the user switches windows
+([Mozilla bug 1808223](https://bugzilla.mozilla.org/show_bug.cgi?id=1808223#c28)).
+A window with a `MenuBar` of its own still gets its own menu.
+
+`0015-macos-password-input.patch` keeps passwords out of Dictation. On macOS
+winit ignores `ImePurpose::Password`, so the backend disables the input method
+for passwords, withholds the text around the cursor and drops queued input
+method events. This also turns off text composition in those fields. Show
+password changes the input type to text, so `LineEdit` keeps correction and
+completion off. The backend treats single-line text fields that opt out of
+both as private.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched manifest.
 
@@ -287,6 +314,7 @@ to plain text through Slint.
 
 ```sh
 python3 scripts/verify-slint-winit.py
+cargo test --locked --test password_field
 ```
 
 The verifier downloads the checksum-pinned archive, checks its revision,
@@ -294,6 +322,15 @@ applies the patches, and compares every file with the vendored crate. It also
 checks that the root, Android and OpenHarmony workspaces patch the crate, that
 their lockfiles resolve it locally for Slint 1.19.1, and the smithay-clipboard
 pin.
+
+On macOS, run the app bundle with Dictation enabled. Switch repeatedly
+between a search field in the main window and a separate composer. The main
+menu should keep the same identity and the Edit menu's item count, including
+hidden items, should stay constant. Check that the Dictation shortcut inserts
+text at each cursor and that Cmd-X, Cmd-C, Cmd-V and Cmd-A still work.
+Try the shortcut in a password field before and after choosing Show password.
+Neither should insert text. Typing and paste should still work, and Dictation
+should work again on returning to search.
 
 When Flectar Mail moves to a Slint release on winit 0.31, the file drop patch
 goes together with smithay-clipboard, as `patches/smithay-clipboard/README.md`
@@ -308,4 +345,8 @@ through a scale change.
 Patch 0012 goes together with the patched winit, as
 `patches/winit/README.md` lists. Patch 0013 stays until a Slint release
 presents a transparent window's software frames with their alpha on Windows.
+Patch 0014 stays until Slint's default menu bar has an Edit menu.
+Patch 0015 stays until the backend protects both masked and revealed passwords
+on macOS. Its input method tests in `tests/password_field.rs` use the patched
+module directly.
 Remove the vendored crate when none is left.
