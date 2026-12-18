@@ -329,7 +329,10 @@ async fn actor(
             }
             // Calendars the server offers sync in the account's calendar
             // task, and those of a CalDAV server on its site in their place.
-            super::calendars::offer(&ctx, config.id, &connected, &mut calendars_offered).await;
+            if keeps_calendars_and_contacts(&config) {
+                super::calendars::offer(&ctx, config.id, &connected, &mut calendars_offered)
+                    .await;
+            }
             Ok::<ConnectedClient, CoreError>(connected)
         }
         .await;
@@ -394,7 +397,7 @@ async fn actor(
                 jmap_client::DataType::EmailSubmission,
             ];
             // Contacts changed elsewhere show at once too.
-            if super::contacts::remote_account(connected).is_some() {
+            if own_contacts(&config, connected).is_some() {
                 types.extend([
                     jmap_client::DataType::AddressBook,
                     jmap_client::DataType::ContactCard,
@@ -450,8 +453,8 @@ async fn actor(
                     None => {
                         if contacts_due {
                             contacts_due = false;
-                            contacts_failed =
-                                !super::contacts::sync(&ctx, config.id, connected).await;
+                            contacts_failed = keeps_calendars_and_contacts(&config)
+                                && !super::contacts::sync(&ctx, config.id, connected).await;
                             contacts.answer();
                         } else if downloading {
                             downloading = match download_bodies(
@@ -587,6 +590,24 @@ where
             }
         };
     }
+}
+
+/// The session account whose contacts the worker of `config` syncs, if the
+/// server offers contacts. A shared mailbox has none: its session is that of
+/// the account it was added from, whose own contacts that account syncs.
+fn own_contacts(config: &AccountConfig, connected: &ConnectedClient) -> Option<String> {
+    if !keeps_calendars_and_contacts(config) {
+        return None;
+    }
+    super::contacts::remote_account(connected)
+}
+
+/// Whether the worker of `config` keeps the calendars and contacts its
+/// session offers. A shared mailbox's session is that of the account it was
+/// added from, whose own calendars and contacts it would offer: that
+/// account keeps them.
+fn keeps_calendars_and_contacts(config: &AccountConfig) -> bool {
+    !config.is_shared_mailbox()
 }
 
 /// Wakes the account's calendar task for a sync. On a task of its own, as
