@@ -1981,6 +1981,29 @@ mod tests {
         assert!(ours.body["settings"].get("keepOnServer").is_none());
     }
 
+    /// The shared accounts a JMAP account declined travel even when none is
+    /// left, or the copy on the server would decline one added again here.
+    #[test]
+    fn declined_shared_accounts_emptied_here_stay_empty() {
+        let conn = testutil::conn();
+        let sync_id = "ef".repeat(16);
+        let local = account(&conn, "me@example.test", &sync_id);
+        let id = sync_id_bytes(&sync_id).unwrap();
+        let mut config = repo::accounts::get_config(&conn, local).unwrap().unwrap();
+        config.settings.declined_shared_accounts.insert("t1".into());
+        repo::accounts::set_settings(&conn, local, &config.settings).unwrap();
+        let theirs = own_record(&conn, id, None);
+        assert_eq!(
+            theirs.body["settings"]["declinedSharedAccounts"],
+            json!(["t1"])
+        );
+
+        config.settings.declined_shared_accounts.clear();
+        repo::accounts::set_settings(&conn, local, &config.settings).unwrap();
+        let ours = own_record(&conn, id, Some(&theirs));
+        assert_eq!(ours.body["settings"]["declinedSharedAccounts"], json!([]));
+    }
+
     #[test]
     fn a_preference_this_version_cannot_read_is_left_alone() {
         let conn = testutil::conn();

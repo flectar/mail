@@ -645,8 +645,11 @@ pub struct AccountSettings {
     pub microsoft_tenant: Option<String>,
     /// For a JMAP account, the shared accounts of its Session, by id, whose
     /// shared mailbox the user removed. They aren't added again by
-    /// themselves, only from Add shared mailbox.
-    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    /// themselves, only from Add shared mailbox. Kept even when empty, as
+    /// Flectar Mail Sync carries a field a record leaves out over from the
+    /// copy it replaces (see `keep_unknown_fields`), so a list emptied here
+    /// would come back.
+    #[serde(default)]
     pub declined_shared_accounts: std::collections::BTreeSet<String>,
 }
 
