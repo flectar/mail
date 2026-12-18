@@ -148,21 +148,22 @@ notices and license texts; the Apache-2.0 license is also included in
 
 ## Spell checking
 
-Flectar Mail uses `spellbook` 0.4.2 from
-[helix-editor/spellbook](https://github.com/helix-editor/spellbook) under
-MPL-2.0. Its license is retained in
-[`crates/spellbook/LICENSE`](crates/spellbook/LICENSE) and
-[`LICENSES/Spellbook-MPL-2.0.txt`](LICENSES/Spellbook-MPL-2.0.txt).
+On Linux, Flectar Mail checks spelling with the locally patched `spellbook`
+0.4.2 crate, used under the MPL-2.0 license, whose text it retains in
+[`crates/spellbook/LICENSE`](crates/spellbook/LICENSE) and packages include as
+[`LICENSES/Spellbook-MPL-2.0.txt`](LICENSES/Spellbook-MPL-2.0.txt). The
+upstream source is <https://github.com/helix-editor/spellbook>. Its word index
+patch, source checksum, and verification are documented in
+[`patches/spellbook/README.md`](patches/spellbook/README.md).
 
-The repository also vendors Hunspell dictionaries under
-`crates/spellbook/vendor`:
+Tests and benchmarks read the Hunspell dictionaries in
+`crates/spellbook/vendor`, which no package includes. Their licenses and
+provenance notes are kept with them:
 
 | Files | Source | Licenses |
 | --- | --- | --- |
-| `crates/spellbook/vendor/en_US` | [JetBrains/hunspell-dictionaries](https://github.com/JetBrains/hunspell-dictionaries) | GPL-2.0 ([`LICENSES/en_US-dictionary-GPL-2.0.txt`](LICENSES/en_US-dictionary-GPL-2.0.txt)) and WordNet 2.1 ([`LICENSES/en_US-dictionary-WordNet.txt`](LICENSES/en_US-dictionary-WordNet.txt)) |
-| `crates/spellbook/vendor/fr_FR` | Dictionnaires orthographiques français 7.0, Olivier R., [Grammalecte](https://grammalecte.net/) | MPL-2.0 ([`LICENSES/fr_FR-dictionary-MPL-2.0.txt`](LICENSES/fr_FR-dictionary-MPL-2.0.txt)) |
-
-Their provenance notes remain with the files under `crates/spellbook/vendor`.
+| `crates/spellbook/vendor/en_US` | [JetBrains/hunspell-dictionaries](https://github.com/JetBrains/hunspell-dictionaries) | GPL 2.0 ([`license.txt`](crates/spellbook/vendor/en_US/license.txt)) and WordNet 2.1 ([`WordNet_license.txt`](crates/spellbook/vendor/en_US/WordNet_license.txt)) |
+| `crates/spellbook/vendor/fr_FR` | Dictionnaires orthographiques français 7.0, Olivier R., [Grammalecte](https://grammalecte.net/) | MPL-2.0 ([`license.txt`](crates/spellbook/vendor/fr_FR/license.txt)) |
 
 ## PDF preview
 
