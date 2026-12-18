@@ -1225,3 +1225,347 @@ async fn html_anchor_meeting_link_survives_pull_and_editor_round_trip() {
         "link discovery must never fetch the href"
     );
 }
+
+#[tokio::test]
+async fn recurring_occurrences_inherit_fields_from_same_page_series_master() {
+    let (_temp, core) = core().await;
+    let occurrence = json!({
+        "id": "occ-1",
+        "type": "occurrence",
+        "seriesMasterId": "master-1",
+        "iCalUId": "series-1@outlook",
+        "start": {"dateTime": "2026-12-07T09:00:00", "timeZone": "UTC"},
+        "end": {"dateTime": "2026-12-07T10:00:00", "timeZone": "UTC"},
+    });
+    let exception = json!({
+        "id": "exc-1",
+        "type": "exception",
+        "seriesMasterId": "master-1",
+        "iCalUId": "series-1@outlook",
+        "subject": "Exception topic",
+        "body": {"contentType": "text", "content": "Exception notes"},
+        "isReminderOn": false,
+        "start": {"dateTime": "2026-12-14T11:00:00", "timeZone": "UTC"},
+        "end": {"dateTime": "2026-12-14T12:00:00", "timeZone": "UTC"},
+    });
+    let master = json!({
+        "id": "master-1",
+        "type": "seriesMaster",
+        "iCalUId": "series-1@outlook",
+        "subject": "Weekly sync",
+        "body": {"contentType": "html", "content": "<p>Master agenda</p>"},
+        "bodyPreview": "Master agenda",
+        "location": {"displayName": "Room 42"},
+        "organizer": {"emailAddress": {"address": "lead@test.dev"}},
+        "attendees": [{"emailAddress": {"address": "alice@test.dev", "name": "Alice"}}],
+        "isReminderOn": true,
+        "reminderMinutesBeforeStart": 15,
+        "categories": ["Work"],
+        "start": {"dateTime": "2026-12-07T09:00:00", "timeZone": "UTC"},
+        "end": {"dateTime": "2026-12-07T10:00:00", "timeZone": "UTC"},
+    });
+    let mut mock = MockGraph::start(vec![Response::json(json!({
+        "value": [occurrence, exception, master],
+        "@odata.deltaLink": "https://graph.microsoft.com/v1.0/delta/recurring",
+    }))])
+    .await;
+    sync_calendar(&core.calendar_db, &mock.token, 1, 1, "calendar-1")
+        .await
+        .unwrap();
+    core.calendar_db
+        .read(|conn| {
+            let rows = repo::calendar::list_range(conn, 0, i64::MAX / 2)?;
+            assert_eq!(rows.len(), 2, "seriesMaster itself must not be stored");
+            let sync_rows: Vec<_> = rows
+                .iter()
+                .map(|row| repo::calendar::sync_row_for(conn, row.id).map(Option::unwrap))
+                .collect::<Result<_>>()?;
+
+            let occ = sync_rows
+                .iter()
+                .find(|row| row.caldav_href.as_deref() == Some("occ-1"))
+                .unwrap();
+            assert_eq!(occ.event.summary.as_deref(), Some("Weekly sync"));
+            assert_eq!(occ.event.location.as_deref(), Some("Room 42"));
+            assert_eq!(occ.event.description.as_deref(), Some("Master agenda"));
+            assert_eq!(occ.event.organizer.as_deref(), Some("lead@test.dev"));
+            assert_eq!(occ.event.attendees.len(), 1);
+            assert_eq!(occ.event.attendees[0].email, "alice@test.dev");
+            let occ_reminder: Option<i64> = conn.query_row(
+                "SELECT reminder_minutes FROM calendar_events WHERE id = ?1",
+                [occ.event.id],
+                |r| r.get(0),
+            )?;
+            assert_eq!(occ_reminder, Some(15));
+            let occ_details = crate::calendar::editor::read(
+                occ.ical_raw.as_deref().unwrap(),
+                &occ.ical_uid,
+                None,
+            );
+            assert_eq!(occ_details.categories, vec!["Work"]);
+
+            let exc = sync_rows
+                .iter()
+                .find(|row| row.caldav_href.as_deref() == Some("exc-1"))
+                .unwrap();
+            assert_eq!(exc.event.summary.as_deref(), Some("Exception topic"));
+            assert_eq!(exc.event.description.as_deref(), Some("Exception notes"));
+            assert_eq!(exc.event.location.as_deref(), Some("Room 42"));
+            let exc_reminder: Option<i64> = conn.query_row(
+                "SELECT reminder_minutes FROM calendar_events WHERE id = ?1",
+                [exc.event.id],
+                |r| r.get(0),
+            )?;
+            assert_eq!(
+                exc_reminder, None,
+                "explicit isReminderOn=false on exception must not inherit master reminder"
+            );
+            let exc_details = crate::calendar::editor::read(
+                exc.ical_raw.as_deref().unwrap(),
+                &exc.ical_uid,
+                None,
+            );
+            assert!(
+                exc_details.html.is_none(),
+                "exception plain-text body must not inherit the master's HTML body"
+            );
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(mock.finish().await.len(), 1);
+}
+
+#[tokio::test]
+async fn recurring_occurrences_inherit_from_series_master_on_later_page() {
+    let (_temp, core) = core().await;
+    let occ_v1 = json!({
+        "id": "occ-page-1",
+        "type": "occurrence",
+        "seriesMasterId": "master-page-2",
+        "iCalUId": "series-cross@outlook",
+        "start": {"dateTime": "2026-12-08T09:00:00", "timeZone": "UTC"},
+        "end": {"dateTime": "2026-12-08T10:00:00", "timeZone": "UTC"},
+    });
+    let exc_page_1 = json!({
+        "id": "exc-page-1",
+        "type": "exception",
+        "seriesMasterId": "master-page-2",
+        "iCalUId": "series-cross@outlook",
+        "subject": "Custom page-1 exception",
+        "start": {"dateTime": "2026-12-15T11:00:00", "timeZone": "UTC"},
+        "end": {"dateTime": "2026-12-15T12:00:00", "timeZone": "UTC"},
+    });
+    let occ_v2 = json!({
+        "id": "occ-page-1",
+        "type": "occurrence",
+        "seriesMasterId": "master-page-2",
+        "iCalUId": "series-cross@outlook",
+        "subject": "Updated on page 2",
+        "start": {"dateTime": "2026-12-08T09:00:00", "timeZone": "UTC"},
+        "end": {"dateTime": "2026-12-08T10:00:00", "timeZone": "UTC"},
+    });
+    let master = json!({
+        "id": "master-page-2",
+        "type": "seriesMaster",
+        "iCalUId": "series-cross@outlook",
+        "subject": "Cross-page standup",
+        "location": {"displayName": "Room 9"},
+        "start": {"dateTime": "2026-12-08T09:00:00", "timeZone": "UTC"},
+        "end": {"dateTime": "2026-12-08T10:00:00", "timeZone": "UTC"},
+    });
+    let mut mock = MockGraph::start(vec![
+        Response::json(json!({
+            "value": [occ_v1, exc_page_1],
+            "@odata.nextLink": "https://graph.microsoft.com/v1.0/pages/second",
+        })),
+        Response::json(json!({
+            "value": [master, occ_v2],
+            "@odata.deltaLink": "https://graph.microsoft.com/v1.0/delta/cross-page",
+        })),
+    ])
+    .await;
+    sync_calendar(&core.calendar_db, &mock.token, 1, 1, "calendar-1")
+        .await
+        .unwrap();
+    core.calendar_db
+        .read(|conn| {
+            let rows = repo::calendar::list_range(conn, 0, i64::MAX / 2)?;
+            assert_eq!(rows.len(), 2);
+            let sync_rows: Vec<_> = rows
+                .iter()
+                .map(|row| repo::calendar::sync_row_for(conn, row.id).map(Option::unwrap))
+                .collect::<Result<_>>()?;
+            let occ = sync_rows
+                .iter()
+                .find(|row| row.caldav_href.as_deref() == Some("occ-page-1"))
+                .unwrap();
+            assert_eq!(
+                occ.event.summary.as_deref(),
+                Some("Updated on page 2"),
+                "page 1 deferred copy must not overwrite page 2 update"
+            );
+            assert_eq!(occ.event.location.as_deref(), Some("Room 9"));
+            let exc = sync_rows
+                .iter()
+                .find(|row| row.caldav_href.as_deref() == Some("exc-page-1"))
+                .unwrap();
+            assert_eq!(
+                exc.event.summary.as_deref(),
+                Some("Custom page-1 exception")
+            );
+            assert_eq!(exc.event.location.as_deref(), Some("Room 9"));
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(mock.finish().await.len(), 2);
+}
+
+#[tokio::test]
+async fn incremental_occurrence_without_master_in_delta_fetches_series_master() {
+    let (_temp, core) = core().await;
+    core.calendar_db
+        .write(|conn| {
+            repo::caldav::set_sync_state(
+                conn,
+                1,
+                None,
+                Some("https://graph.microsoft.com/v1.0/delta/existing"),
+                1000,
+            )
+        })
+        .await
+        .unwrap();
+    let occ_a = json!({
+        "id": "occ-inc-1",
+        "type": "occurrence",
+        "seriesMasterId": "master-inc",
+        "iCalUId": "series-inc@outlook",
+        "start": {"dateTime": "2026-12-09T09:00:00", "timeZone": "UTC"},
+        "end": {"dateTime": "2026-12-09T10:00:00", "timeZone": "UTC"},
+    });
+    let occ_b = json!({
+        "id": "occ-inc-2",
+        "type": "occurrence",
+        "seriesMasterId": "master-inc",
+        "iCalUId": "series-inc@outlook",
+        "start": {"dateTime": "2026-12-16T09:00:00", "timeZone": "UTC"},
+        "end": {"dateTime": "2026-12-16T10:00:00", "timeZone": "UTC"},
+    });
+    let master = json!({
+        "id": "master-inc",
+        "type": "seriesMaster",
+        "iCalUId": "series-inc@outlook",
+        "subject": "Fetched master title",
+        "start": {"dateTime": "2026-12-09T09:00:00", "timeZone": "UTC"},
+        "end": {"dateTime": "2026-12-09T10:00:00", "timeZone": "UTC"},
+    });
+    let mut mock = MockGraph::start(vec![
+        Response::json(json!({
+            "value": [occ_a, occ_b],
+            "@odata.deltaLink": "https://graph.microsoft.com/v1.0/delta/after-inc",
+        })),
+        Response::json(master),
+    ])
+    .await;
+    sync_calendar(&core.calendar_db, &mock.token, 1, 1, "calendar-1")
+        .await
+        .unwrap();
+    core.calendar_db
+        .read(|conn| {
+            let rows = repo::calendar::list_range(conn, 0, i64::MAX / 2)?;
+            assert_eq!(rows.len(), 2);
+            assert!(
+                rows.iter()
+                    .all(|row| row.summary.as_deref() == Some("Fetched master title"))
+            );
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let requests = mock.finish().await;
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[1].path, "/v1.0/me/events/master-inc");
+}
+
+#[tokio::test]
+async fn incremental_master_lookup_handles_404_and_propagates_server_error() {
+    let (_temp, core) = core().await;
+    core.calendar_db
+        .write(|conn| {
+            repo::caldav::set_sync_state(
+                conn,
+                1,
+                None,
+                Some("https://graph.microsoft.com/v1.0/delta/initial"),
+                1000,
+            )
+        })
+        .await
+        .unwrap();
+
+    let occ_404 = json!({
+        "id": "occ-gone-master",
+        "type": "occurrence",
+        "seriesMasterId": "master-404",
+        "iCalUId": "series-404@outlook",
+        "start": {"dateTime": "2026-12-10T09:00:00", "timeZone": "UTC"},
+        "end": {"dateTime": "2026-12-10T10:00:00", "timeZone": "UTC"},
+    });
+    let occ_500 = json!({
+        "id": "occ-err-master",
+        "type": "occurrence",
+        "seriesMasterId": "master-500",
+        "iCalUId": "series-500@outlook",
+        "start": {"dateTime": "2026-12-11T09:00:00", "timeZone": "UTC"},
+        "end": {"dateTime": "2026-12-11T10:00:00", "timeZone": "UTC"},
+    });
+    let mut mock = MockGraph::start(vec![
+        Response::json(json!({
+            "value": [occ_404],
+            "@odata.deltaLink": "https://graph.microsoft.com/v1.0/delta/after-404",
+        })),
+        Response {
+            status: 404,
+            body: json!({"error": {"code": "ErrorItemNotFound"}}),
+        },
+        Response::json(json!({
+            "value": [occ_500],
+            "@odata.deltaLink": "https://graph.microsoft.com/v1.0/delta/must-not-commit",
+        })),
+        Response {
+            status: 500,
+            body: json!({"error": {"code": "InternalServerError"}}),
+        },
+    ])
+    .await;
+
+    sync_calendar(&core.calendar_db, &mock.token, 1, 1, "calendar-1")
+        .await
+        .unwrap();
+
+    let err = sync_calendar(&core.calendar_db, &mock.token, 1, 1, "calendar-1")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, CoreError::Network(_)));
+
+    core.calendar_db
+        .read(|conn| {
+            assert_eq!(
+                repo::caldav::sync_state(conn, 1)?.1.as_deref(),
+                Some("https://graph.microsoft.com/v1.0/delta/after-404"),
+                "master lookup error must prevent advancing deltaLink"
+            );
+            let rows = repo::calendar::list_range(conn, 0, i64::MAX / 2)?;
+            assert_eq!(
+                rows.len(),
+                1,
+                "failed master lookup must not persist untitled row"
+            );
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(mock.finish().await.len(), 4);
+}

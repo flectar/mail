@@ -871,6 +871,7 @@ pub async fn list_calendars(owner: Owner, access_token: &str) -> Result<Vec<Grap
 
 /// One event from a calendarView delta page, reduced to the fields sync
 /// stores. `removed` items carry only the id.
+#[derive(Clone)]
 pub struct DeltaEvent {
     pub id: String,
     pub removed: bool,
@@ -899,10 +900,14 @@ pub struct DeltaEvent {
     /// Minutes before the start that Outlook reminds of it, when it does
     /// (`isReminderOn`, `reminderMinutesBeforeStart`).
     pub reminder_minutes: Option<i64>,
+    /// True when Graph explicitly included `isReminderOn`, distinguishing an
+    /// explicit `false` on an exception from an omitted reminder field.
+    pub reminder_specified: bool,
     pub editor: crate::calendar::editor::EventEditorDetails,
 }
 
 /// One attendee of a delta event.
+#[derive(Clone)]
 pub struct DeltaAttendee {
     pub email: String,
     pub name: Option<String>,
@@ -979,6 +984,38 @@ pub async fn delta_page(owner: Owner, access_token: &str, url: &str) -> Result<O
     }))
 }
 
+/// Fetch one calendar event (`GET /me/events/{id}`), e.g. a `seriesMaster`
+/// omitted from an incremental `calendarView/delta` page. A 404 returns
+/// `Ok(None)` when the master no longer exists remotely.
+pub async fn get_event(
+    owner: Owner,
+    access_token: &str,
+    event_id: &str,
+) -> Result<Option<DeltaEvent>> {
+    let url = graph_resource_url(&["me", "events", event_id])?;
+    let (status, text) = request_raw(
+        owner,
+        reqwest::Method::GET,
+        access_token,
+        url.as_str(),
+        None,
+        Some(r#"outlook.body-content-type="html""#),
+    )
+    .await?;
+    if status == 404 {
+        return Ok(None);
+    }
+    if !(200..300).contains(&status) {
+        return Err(CoreError::Network(format!(
+            "graph event fetch failed ({status}): {}",
+            response_excerpt(&text)
+        )));
+    }
+    let event: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| CoreError::Other(format!("graph event parse: {e}")))?;
+    Ok(parse_delta_event(&event).filter(|ev| !ev.removed))
+}
+
 fn parse_delta_event(v: &serde_json::Value) -> Option<DeltaEvent> {
     let id = v.get("id").and_then(|x| x.as_str())?.to_string();
     if v.get("@removed").is_some() {
@@ -1002,6 +1039,7 @@ fn parse_delta_event(v: &serde_json::Value) -> Option<DeltaEvent> {
             all_day: false,
             cancelled: false,
             reminder_minutes: None,
+            reminder_specified: false,
             editor: Default::default(),
         });
     }
@@ -1056,6 +1094,7 @@ fn parse_delta_event(v: &serde_json::Value) -> Option<DeltaEvent> {
         .or_else(|| s(&["onlineMeetingUrl"]))
         .or_else(|| crate::calendar::meeting_link_in(location.as_deref(), body.as_deref()))
         .or_else(|| v.get("body").and_then(body_meeting_link));
+    let reminder_on = v.get("isReminderOn").and_then(|x| x.as_bool());
     Some(DeltaEvent {
         removed: false,
         ical_uid: s(&["iCalUId"]),
@@ -1098,12 +1137,11 @@ fn parse_delta_event(v: &serde_json::Value) -> Option<DeltaEvent> {
             .get("isCancelled")
             .and_then(|x| x.as_bool())
             .unwrap_or(false),
-        reminder_minutes: v
-            .get("isReminderOn")
-            .and_then(|x| x.as_bool())
+        reminder_minutes: reminder_on
             .filter(|&on| on)
             .and_then(|_| v.get("reminderMinutesBeforeStart")?.as_i64())
             .filter(|&minutes| minutes >= 0),
+        reminder_specified: reminder_on.is_some(),
         id,
     })
 }

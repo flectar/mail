@@ -12,7 +12,7 @@
 //! kept in the calendar's `sync_token` column; a `410 Gone` restarts from a
 //! fresh window.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::caldav::route::PendingPush;
 use crate::caldav::sync::Synced;
@@ -328,6 +328,112 @@ fn description_from_body(body: &str, join_url: Option<&str>) -> Option<String> {
     (!text.is_empty()).then(|| text.to_owned())
 }
 
+/// Inherit missing metadata on a recurring `occurrence` or `exception` from
+/// its `seriesMaster`. Graph `calendarView/delta` often omits `subject`,
+/// `body`, `location`, `organizer`, `attendees`, and reminder properties on
+/// individual occurrences; `exception` items keep any fields they specify.
+fn inherit_master_fields(ev: &mut graph::DeltaEvent, master: &graph::DeltaEvent) {
+    if ev.subject.is_none() {
+        ev.subject = master.subject.clone();
+    }
+    if ev.body.is_none()
+        && ev.body_preview.is_none()
+        && ev
+            .editor
+            .html
+            .as_deref()
+            .is_none_or(|h| h.trim().is_empty())
+    {
+        ev.body = master.body.clone();
+        ev.body_preview = master.body_preview.clone();
+        ev.editor.html = master.editor.html.clone();
+    }
+    if ev.location.is_none() {
+        ev.location = master.location.clone();
+    }
+    if ev.organizer_email.is_none() {
+        ev.organizer_email = master.organizer_email.clone();
+    }
+    if ev.attendees.is_empty() {
+        ev.attendees = master.attendees.clone();
+    }
+    if ev.join_url.is_none() {
+        ev.join_url = master.join_url.clone();
+    }
+    if !ev.reminder_specified && ev.reminder_minutes.is_none() {
+        ev.reminder_minutes = master.reminder_minutes;
+    }
+    if ev.editor.categories.is_empty() {
+        ev.editor.categories = master.editor.categories.clone();
+    }
+}
+
+fn push_new_events(target: &mut Vec<NewEventInfo>, batch: Vec<NewEventInfo>) {
+    let remaining = MAX_NEW_EVENT_NOTIFICATIONS.saturating_sub(target.len());
+    target.extend(batch.into_iter().take(remaining));
+}
+
+async fn persist_upserts(
+    db: &Db,
+    account_id: i64,
+    calendar_id: i64,
+    upserts: Vec<graph::DeltaEvent>,
+) -> Result<Vec<NewEventInfo>> {
+    db.write(move |conn| {
+        let tx = conn.transaction()?;
+        let mut fresh: Vec<NewEventInfo> = Vec::new();
+        for ev in &upserts {
+            let mut ics = ics_event(ev);
+            let master = ev
+                .series_master_id
+                .as_deref()
+                .map(|id| repo::calendar::local_graph_master(&tx, calendar_id, id))
+                .transpose()?
+                .flatten();
+            if let Some(master) = &master {
+                ics.recurrence_id_ms = original_start(ev, master);
+            }
+            ics.url = repo::calendar::message_link_of_remote(
+                &tx,
+                account_id,
+                calendar_id,
+                &ev.id,
+                &ics.uid,
+            )?;
+            let raw = graph_event_copy(&ics, &ev.editor)?;
+            let inserted = repo::calendar::upsert_remote(
+                &tx,
+                account_id,
+                calendar_id,
+                &ev.id,
+                ev.etag.as_deref().unwrap_or(""),
+                &raw,
+                &ics,
+            )?;
+            if inserted && fresh.len() < MAX_NEW_EVENT_NOTIFICATIONS {
+                fresh.push(NewEventInfo {
+                    summary: ics.summary.clone(),
+                    starts_at: ics.starts_at_ms,
+                    all_day: ics.all_day,
+                });
+            }
+            if let Some(master) = &ev.series_master_id {
+                let series = ev
+                    .ical_uid
+                    .as_deref()
+                    .map_or_else(|| master.clone(), series_uid);
+                repo::calendar::set_series_master(&tx, calendar_id, &ev.id, master, &series)?;
+            }
+            if let Some(master) = &master {
+                keep_graph_exception(&tx, master, ev, &ics)?;
+            }
+        }
+        tx.commit()?;
+        Ok(fresh)
+    })
+    .await
+}
+
 async fn sync_calendar(
     db: &Db,
     token: &str,
@@ -353,8 +459,10 @@ async fn sync_calendar(
     let mut changed_any = false;
     let mut new_events: Vec<NewEventInfo> = Vec::new();
     let delta_link: Option<String>;
-    let mut seen_links = std::collections::HashSet::new();
+    let mut seen_links = HashSet::new();
     let mut pages = 0usize;
+    let mut masters: HashMap<String, graph::DeltaEvent> = HashMap::new();
+    let mut deferred: Vec<graph::DeltaEvent> = Vec::new();
 
     loop {
         if pages == MAX_GRAPH_DELTA_PAGES {
@@ -375,6 +483,8 @@ async fn sync_calendar(
             }
             restarted = true;
             incremental = false;
+            masters.clear();
+            deferred.clear();
             url = fresh_url()?;
             continue;
         };
@@ -382,76 +492,49 @@ async fn sync_calendar(
         let (removed, upserts): (Vec<_>, Vec<_>) = page.events.into_iter().partition(|e| e.removed);
 
         if !upserts.is_empty() {
-            changed_any = true;
-            let batch_new = db
-                .write(move |conn| {
-                    let tx = conn.transaction()?;
-                    let mut fresh: Vec<NewEventInfo> = Vec::new();
-                    for ev in &upserts {
-                        if ev.start_ms == 0 || ev.event_type.as_deref() == Some("seriesMaster") {
-                            continue;
-                        }
-                        let mut ics = ics_event(ev);
-                        let master = ev
-                            .series_master_id
-                            .as_deref()
-                            .map(|id| repo::calendar::local_graph_master(&tx, calendar_id, id))
-                            .transpose()?
-                            .flatten();
-                        if let Some(master) = &master {
-                            ics.recurrence_id_ms = original_start(ev, master);
-                        }
-                        ics.url = repo::calendar::message_link_of_remote(
-                            &tx,
-                            account_id,
-                            calendar_id,
-                            &ev.id,
-                            &ics.uid,
-                        )?;
-                        let raw = graph_event_copy(&ics, &ev.editor)?;
-                        let inserted = repo::calendar::upsert_remote(
-                            &tx,
-                            account_id,
-                            calendar_id,
-                            &ev.id,
-                            ev.etag.as_deref().unwrap_or(""),
-                            &raw,
-                            &ics,
-                        )?;
-                        if inserted && fresh.len() < MAX_NEW_EVENT_NOTIFICATIONS {
-                            fresh.push(NewEventInfo {
-                                summary: ics.summary.clone(),
-                                starts_at: ics.starts_at_ms,
-                                all_day: ics.all_day,
-                            });
-                        }
-                        if let Some(master) = &ev.series_master_id {
-                            let series = ev
-                                .ical_uid
-                                .as_deref()
-                                .map_or_else(|| master.clone(), series_uid);
-                            repo::calendar::set_series_master(
-                                &tx,
-                                calendar_id,
-                                &ev.id,
-                                master,
-                                &series,
-                            )?;
-                        }
-                        if let Some(master) = &master {
-                            keep_graph_exception(&tx, master, ev, &ics)?;
-                        }
+            let mut page_events = Vec::with_capacity(upserts.len());
+            for ev in upserts {
+                if ev.event_type.as_deref() == Some("seriesMaster") {
+                    masters.insert(ev.id.clone(), ev);
+                } else if ev.start_ms != 0 {
+                    page_events.push(ev);
+                }
+            }
+
+            let mut ready = Vec::with_capacity(page_events.len());
+            for mut ev in page_events {
+                // A newer delta entry for the same event supersedes any deferred
+                // copy from an earlier page.
+                deferred.retain(|prev| prev.id != ev.id);
+                if let Some(master_id) = ev.series_master_id.as_deref() {
+                    if let Some(master) = masters.get(master_id) {
+                        inherit_master_fields(&mut ev, master);
+                        ready.push(ev);
+                    } else {
+                        deferred.push(ev);
                     }
-                    tx.commit()?;
-                    Ok(fresh)
-                })
-                .await?;
-            let remaining = MAX_NEW_EVENT_NOTIFICATIONS.saturating_sub(new_events.len());
-            new_events.extend(batch_new.into_iter().take(remaining));
+                } else {
+                    ready.push(ev);
+                }
+            }
+
+            if !ready.is_empty() {
+                changed_any = true;
+                push_new_events(
+                    &mut new_events,
+                    persist_upserts(db, account_id, calendar_id, ready).await?,
+                );
+            }
         }
 
         if !removed.is_empty() {
             changed_any = true;
+            for rem in &removed {
+                masters.remove(&rem.id);
+                deferred.retain(|ev| {
+                    ev.id != rem.id && ev.series_master_id.as_deref() != Some(rem.id.as_str())
+                });
+            }
             db.write(move |conn| {
                 let tx = conn.transaction()?;
                 for ev in &removed {
@@ -470,6 +553,40 @@ async fn sync_calendar(
                 break;
             }
         }
+    }
+
+    if !deferred.is_empty() {
+        let mut fetched = HashSet::new();
+        for ev in &deferred {
+            if ev.subject.is_some() {
+                continue;
+            }
+            let Some(master_id) = ev.series_master_id.as_deref() else {
+                continue;
+            };
+            if masters.contains_key(master_id) || !fetched.insert(master_id.to_owned()) {
+                continue;
+            }
+            if let Some(master) =
+                graph::get_event(Owner::Account(account_id), token, master_id).await?
+            {
+                masters.insert(master_id.to_owned(), master);
+            }
+        }
+        for ev in &mut deferred {
+            if let Some(master) = ev
+                .series_master_id
+                .as_deref()
+                .and_then(|id| masters.get(id))
+            {
+                inherit_master_fields(ev, master);
+            }
+        }
+        changed_any = true;
+        push_new_events(
+            &mut new_events,
+            persist_upserts(db, account_id, calendar_id, deferred).await?,
+        );
     }
 
     if !incremental {
@@ -1297,6 +1414,7 @@ mod tests {
             all_day: false,
             cancelled: false,
             reminder_minutes: None,
+            reminder_specified: false,
             editor: Default::default(),
         }
     }
