@@ -371,6 +371,9 @@ pub(crate) struct CharacterStyle {
     pub(crate) align: Alignment,
     /// The image or layout block an object placeholder holds.
     pub(crate) embed: Option<Embed>,
+    /// On a line end: Enter ended a paragraph there, which has room below it. A line end
+    /// Shift+Enter, pasting or opening plain text made only starts the next line.
+    pub(crate) paragraph_end: bool,
     /// The heading level of the paragraph the character is in, 1 to 3, or 0 for body text,
     /// which all of its characters share, as they share its alignment. List items are body
     /// text.
@@ -846,6 +849,9 @@ pub struct RichComposeDocument {
     text_changes_since: u64,
     /// The revision when it was last opened or saved, to tell whether it changed since.
     saved_revision: u64,
+    /// The message goes out as plain text, whose paragraphs have no room below them: Enter
+    /// ends none, and those it ended show none until the message is formatted again.
+    plain: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -858,9 +864,27 @@ enum BlockKind {
 impl RichComposeDocument {
     pub fn reset(&mut self) {
         let revision = self.revision.wrapping_add(1);
+        let plain = self.plain;
         *self = Self::default();
         self.revision = revision;
         self.text_changes_since = revision;
+        self.plain = plain;
+    }
+
+    /// Follows whether the message goes out as plain text. Returns whether that changed, which
+    /// changes how the text is laid out.
+    pub(crate) fn set_plain(&mut self, plain: bool) -> bool {
+        if self.plain == plain {
+            return false;
+        }
+        self.plain = plain;
+        // A new revision lays the text out again, and leaves it as saved as it was.
+        let saved = self.revision == self.saved_revision;
+        self.bump_revision();
+        if saved {
+            self.saved_revision = self.revision;
+        }
+        true
     }
 
     pub fn text(&self) -> &str {
@@ -1091,6 +1115,12 @@ impl RichComposeDocument {
                     &self.text[start..new_end] == "\n"
                 })
             {
+                // Enter ends a paragraph, which gets room below it; Shift+Enter, which comes
+                // without key text, only starts a new line. List items stay close together
+                // whichever ends them, and plain text has no room below a paragraph.
+                if !self.plain {
+                    self.edit_styles(start, start + 1, |style| style.paragraph_end = true);
+                }
                 // Enter at the end of a heading goes on in body text.
                 let next = start + 1;
                 let next_line = self.line_at(next);
@@ -1159,6 +1189,7 @@ impl RichComposeDocument {
         // What's typed next to an image or a layout block is text.
         CharacterStyle {
             embed: None,
+            paragraph_end: false,
             ..self.typing_style_near(cursor)
         }
     }
@@ -1793,6 +1824,7 @@ impl RichComposeDocument {
                             link_is_auto: style.link_is_auto,
                             align: style.align,
                             embed: style.embed.clone(),
+                            paragraph_end: style.paragraph_end,
                             heading: style.heading,
                             ..base.clone()
                         };
@@ -1934,6 +1966,28 @@ impl RichComposeDocument {
     fn line_at(&self, line_start: usize) -> &str {
         let line = &self.text[line_start..];
         &line[..line.find('\n').unwrap_or(line.len())]
+    }
+
+    /// Whether the line end at `newline` ends a paragraph, which has room below it. List
+    /// items stay close together, and plain text has no room below its paragraphs. An empty
+    /// line already parts the paragraphs around it, as Enter pressed twice makes one, so it
+    /// has no room below it, and nor has the paragraph above it.
+    pub(crate) fn ends_paragraph(&self, newline: usize) -> bool {
+        if self.plain
+            || self.text.as_bytes().get(newline) != Some(&b'\n')
+            || !self
+                .style_at(newline)
+                .is_some_and(|style| style.paragraph_end)
+        {
+            return false;
+        }
+        let line_start = self.text[..newline]
+            .rfind('\n')
+            .map_or(0, |index| index + 1);
+        let line = &self.text[line_start..newline];
+        let next = self.line_at(newline + 1);
+        let next_is_last = newline + 1 + next.len() == self.text.len();
+        !(line.trim().is_empty() || next.trim().is_empty() && !next_is_last || is_list_line(line))
     }
 
     /// The alignment of the paragraph starting at `line_start`: that of its first character
@@ -2097,6 +2151,8 @@ impl RichComposeDocument {
             let end = line_start + line.strip_suffix('\r').unwrap_or(line).len();
             let content = (line_start + skip).min(end)..end;
             let align = self.paragraph_alignment(line_start);
+            let newline = line_start + line.len();
+            let spaced = newline < text.len() && self.ends_paragraph(newline);
             match block.map(|(block, _)| block) {
                 Some(LineBlock::Bullet) => {
                     open.list_item(&mut html, indent, None);
@@ -2117,16 +2173,24 @@ impl RichComposeDocument {
                         open.quote = true;
                     }
                     let heading = self.paragraph_heading(line_start);
-                    append_line_html(
-                        &mut html, &self.text, styles, content, align, indent, heading,
-                    );
+                    let block = LineStyle {
+                        align,
+                        spaced,
+                        indent,
+                        heading,
+                    };
+                    append_line_html(&mut html, &self.text, styles, content, block);
                 }
                 None => {
                     open.close(&mut html);
                     let heading = self.paragraph_heading(line_start);
-                    append_line_html(
-                        &mut html, &self.text, styles, content, align, indent, heading,
-                    );
+                    let block = LineStyle {
+                        align,
+                        spaced,
+                        indent,
+                        heading,
+                    };
+                    append_line_html(&mut html, &self.text, styles, content, block);
                 }
             }
             line_start += line.len() + 1;
@@ -2191,6 +2255,7 @@ impl RichComposeDocument {
             revision,
             text_changes_since: revision,
             base: std::mem::take(&mut self.base),
+            plain: self.plain,
             ..Self::default()
         };
         self.auto_link_urls();
@@ -2593,6 +2658,11 @@ impl RichComposeDocument {
         };
         let mut text = String::new();
         let mut runs = Vec::new();
+        // The line ends around it end paragraphs, which have room below them.
+        let paragraph_end = CharacterStyle {
+            paragraph_end: true,
+            ..CharacterStyle::default()
+        };
         if start > 0 && !self.text[..start].ends_with('\n') {
             text.push('\n');
         }
@@ -2600,7 +2670,7 @@ impl RichComposeDocument {
         text.push(OBJECT_PLACEHOLDER);
         runs.push(ComposeStyleRun {
             range: 0..placeholder,
-            style: CharacterStyle::default(),
+            style: paragraph_end.clone(),
         });
         runs.push(ComposeStyleRun {
             range: placeholder..text.len(),
@@ -2609,7 +2679,7 @@ impl RichComposeDocument {
         text.push('\n');
         runs.push(ComposeStyleRun {
             range: text.len() - 1..text.len(),
-            style: CharacterStyle::default(),
+            style: paragraph_end,
         });
         runs.retain(|run| !run.range.is_empty());
         let caret = start + text.len();
@@ -3508,18 +3578,38 @@ fn html_line_block(line: &str) -> Option<(LineBlock, usize)> {
 
 const HEADING_MARGIN_CSS: &str = "margin:0";
 
+/// The room below a paragraph Enter ended, in the CSS the line's `<div>` takes. The composer
+/// shows it as `PARAGRAPH_SPACING_EM` of its text size.
+pub(crate) const PARAGRAPH_SPACING_EM: f32 = 0.75;
+const PARAGRAPH_MARGIN_CSS: &str = "margin-bottom:0.75em";
+
+/// How a line of the text goes out: its paragraph's alignment, whether Enter ended it, which
+/// leaves room below it, its indent in steps and its heading level, 0 for body text.
+#[derive(Clone, Copy)]
+struct LineStyle {
+    align: Alignment,
+    spaced: bool,
+    indent: usize,
+    heading: u8,
+}
+
 /// A centered or right-aligned paragraph is written with both the `align` attribute and
-/// `text-align`, as Outlook writes it: readers that drop one keep the other.
+/// `text-align`, as Outlook writes it: readers that drop one keep the other. The last line
+/// of a paragraph Enter ended has a margin below it.
 fn append_line_html(
     output: &mut String,
     text: &str,
     styles: &[ComposeStyleRun],
     range: Range<usize>,
-    align: Alignment,
-    indent: usize,
-    heading: u8,
+    block: LineStyle,
 ) {
     use std::fmt::Write;
+    let LineStyle {
+        align,
+        spaced,
+        indent,
+        heading,
+    } = block;
     let mut css = Vec::new();
     // A heading has no margins of its own, as a line of the composer has none.
     if heading > 0 {
@@ -3527,6 +3617,9 @@ fn append_line_html(
     }
     if align != Alignment::Left {
         css.push(format!("text-align:{}", align.name()));
+    }
+    if spaced {
+        css.push(PARAGRAPH_MARGIN_CSS.to_owned());
     }
     if indent > 0 {
         css.push(format!("margin-left:{}px", indent * INDENT_PX));
@@ -3925,6 +4018,9 @@ struct HtmlImport {
     /// The alignment of the paragraph being read, and of each line read so far.
     align: Alignment,
     line_aligns: Vec<Alignment>,
+    /// Whether the paragraph being read has room below it, and each line read so far.
+    spaced: bool,
+    line_spaced: Vec<bool>,
 }
 
 /// The color, highlight, size and font a span gives the text in it.
@@ -3955,10 +4051,11 @@ impl SpanStyle {
     }
 }
 
-/// The alignment and indent that `append_line_html` writes for a line, from its `align`
-/// attribute and `style`, or `None` for anything else.
-fn saved_block_style(align: Option<&str>, style: Option<&str>) -> Option<(Alignment, usize)> {
+/// The alignment, room below and indent that `append_line_html` writes for a line, from its
+/// `align` attribute and `style`, or `None` for anything else.
+fn saved_block_style(align: Option<&str>, style: Option<&str>) -> Option<(Alignment, bool, usize)> {
     let mut text_align = None;
+    let mut spaced = false;
     let mut indent = 0;
     for declaration in style
         .unwrap_or_default()
@@ -3966,7 +4063,9 @@ fn saved_block_style(align: Option<&str>, style: Option<&str>) -> Option<(Alignm
         .map(str::trim)
         .filter(|part| !part.is_empty())
     {
-        if declaration.starts_with("text-align:") && text_align.is_none() {
+        if declaration == PARAGRAPH_MARGIN_CSS {
+            spaced = true;
+        } else if declaration.starts_with("text-align:") && text_align.is_none() {
             text_align = Some(declaration);
         } else {
             let px = declaration
@@ -3979,7 +4078,7 @@ fn saved_block_style(align: Option<&str>, style: Option<&str>) -> Option<(Alignm
             indent = px / INDENT_PX;
         }
     }
-    Some((saved_alignment(align, text_align)?, indent))
+    Some((saved_alignment(align, text_align)?, spaced, indent))
 }
 
 /// The alignment `append_line_html` writes for a paragraph, from its `align` attribute and
@@ -4026,6 +4125,7 @@ impl HtmlImport {
                 .unwrap_or_default(),
             align: Alignment::default(),
             embed: None,
+            paragraph_end: false,
             heading: 0,
         }
     }
@@ -4097,6 +4197,7 @@ impl HtmlImport {
         }
         self.lines += 1;
         self.line_aligns.push(self.align);
+        self.line_spaced.push(self.spaced);
         self.line_headings.push(self.heading);
         self.line_open = true;
         self.line_has_text = false;
@@ -4196,7 +4297,7 @@ impl HtmlImport {
                 }
                 "div" if !self.in_item => {
                     self.end_line();
-                    (self.align, self.indent) =
+                    (self.align, self.spaced, self.indent) =
                         saved_block_style(align.as_deref(), style.as_deref())?;
                 }
                 "div" if style.is_some() || align.is_some() => return None,
@@ -4207,7 +4308,7 @@ impl HtmlImport {
                         .as_deref()?
                         .strip_prefix(HEADING_MARGIN_CSS)?
                         .trim_start_matches(';');
-                    (self.align, self.indent) = saved_block_style(
+                    (self.align, self.spaced, self.indent) = saved_block_style(
                         align.as_deref(),
                         Some(rest).filter(|rest| !rest.is_empty()),
                     )?;
@@ -4282,6 +4383,7 @@ impl HtmlImport {
                 "div" | "h1" | "h2" | "h3" => {
                     self.end_line();
                     self.align = Alignment::default();
+                    self.spaced = false;
                     self.indent = 0;
                     self.heading = 0;
                 }
@@ -4338,6 +4440,26 @@ impl HtmlImport {
                 }
             }
             line_start = line_end;
+        }
+        // The line end after the last line of a paragraph with room below it ends that
+        // paragraph.
+        let newlines = self
+            .text
+            .match_indices('\n')
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>();
+        for (newline, _) in newlines
+            .into_iter()
+            .zip(std::mem::take(&mut self.line_spaced))
+            .filter(|(_, spaced)| *spaced)
+        {
+            split_style_run_at(&mut self.styles, newline);
+            split_style_run_at(&mut self.styles, newline + 1);
+            for run in &mut self.styles {
+                if run.range == (newline..newline + 1) {
+                    run.style.paragraph_end = true;
+                }
+            }
         }
         self.styles.dedup_by(|next, previous| {
             if previous.range.end == next.range.start && previous.style == next.style {
@@ -6309,9 +6431,11 @@ mod tests {
         assert_eq!(document.active_marks().align, Alignment::Center);
         document.synchronize_key_edit("Title\nSub", 9, 9, "");
         let centered = "<div align=\"center\" style=\"text-align:center\">";
+        // Enter ended the title's paragraph, which has room below it.
+        let spaced = "<div align=\"center\" style=\"text-align:center;margin-bottom:0.75em\">";
         assert_eq!(
             document.body_html().unwrap(),
-            format!("{centered}Title</div>{centered}Sub</div>")
+            format!("{spaced}Title</div>{centered}Sub</div>")
         );
         let reopened = reopened(&document);
         assert_eq!(reopened.paragraph_alignment(6), Alignment::Center);
@@ -7722,6 +7846,7 @@ mod tests {
         document.synchronize("\tIndented", 9, 9);
         document.synchronize_key_edit("\tIndented\n", 10, 10, "\n");
         assert_eq!(document.text(), "\tIndented\n\t");
+        assert!(document.ends_paragraph(9));
         assert_style_coverage(&document);
     }
 
@@ -7838,7 +7963,7 @@ mod tests {
         assert!(!html.contains("<br></h1>"), "{html}");
         assert_eq!(
             html,
-            "<h1 style=\"margin:0\">Title</h1><div>Line</div><div>--&nbsp;</div><div>Sig</div>"
+            "<h1 style=\"margin:0;margin-bottom:0.75em\">Title</h1><div>Line</div><div>--&nbsp;</div><div>Sig</div>"
         );
         assert_style_coverage(&document);
     }
@@ -7883,6 +8008,70 @@ mod tests {
             .load_html(&html, &text)
             .expect("the draft's own HTML");
         assert_eq!(reopened.text(), text);
+    }
+
+    /// Enter ends a paragraph, which has room below it, wherever the caret is, and Shift+Enter,
+    /// which comes without key text, only starts a new line.
+    #[test]
+    fn enter_ends_a_paragraph_with_text_below() {
+        let mut document = RichComposeDocument::default();
+        document.synchronize("First", 5, 5);
+        document.synchronize_key_edit("First\n", 6, 6, "\n");
+        document.synchronize_key_edit("First\nLast", 10, 10, "");
+        // Enter at the end of the first paragraph, and a paragraph typed there.
+        document.synchronize_key_edit("First\n\nLast", 6, 6, "\n");
+        document.synchronize_key_edit("First\nMiddle\nLast", 12, 12, "");
+        assert!(document.ends_paragraph(5));
+        assert!(document.ends_paragraph(12));
+        // Shift+Enter in the middle one.
+        document.synchronize_key_edit("First\nMid\ndle\nLast", 10, 10, "");
+        assert!(!document.ends_paragraph(9));
+        assert!(document.ends_paragraph(13));
+        let spaced = "<div style=\"margin-bottom:0.75em\">";
+        assert_eq!(
+            document.body_html().unwrap(),
+            format!("{spaced}First</div><div>Mid</div>{spaced}dle</div><div>Last</div>")
+        );
+        assert_eq!(reopened(&document).body_html(), document.body_html());
+        assert_style_coverage(&document);
+    }
+
+    /// Enter pressed twice between paragraphs, as many do in mail, leaves an empty line
+    /// between them, as before Enter left room below a paragraph, and not that line and
+    /// room below both.
+    #[test]
+    fn enter_twice_leaves_an_empty_line_without_room_around_it() {
+        let mut document = RichComposeDocument::default();
+        document.synchronize("First", 5, 5);
+        document.synchronize_key_edit("First\n", 6, 6, "\n");
+        // While the caret waits on the next line, the room below shows.
+        assert!(document.ends_paragraph(5));
+        document.synchronize_key_edit("First\n\n", 7, 7, "\n");
+        document.synchronize_key_edit("First\n\nLast", 11, 11, "");
+        assert!(!document.ends_paragraph(5));
+        assert!(!document.ends_paragraph(6));
+        assert_eq!(
+            document.body_html().unwrap(),
+            "<div>First</div><div><br></div><div>Last</div>"
+        );
+    }
+
+    /// A message going out as plain text has no room below its paragraphs: Enter ends none,
+    /// and those it ended show again once the message is formatted again.
+    #[test]
+    fn plain_text_has_no_room_below_paragraphs() {
+        let mut document = RichComposeDocument::default();
+        document.synchronize("First", 5, 5);
+        document.synchronize_key_edit("First\n", 6, 6, "\n");
+        document.synchronize_key_edit("First\nSecond", 12, 12, "");
+        assert!(document.set_plain(true));
+        assert!(!document.ends_paragraph(5));
+        document.synchronize_key_edit("First\nSecond\n", 13, 13, "\n");
+        document.synchronize_key_edit("First\nSecond\nThird", 18, 18, "");
+        assert!(!document.set_plain(true));
+        assert!(document.set_plain(false));
+        assert!(document.ends_paragraph(5));
+        assert!(!document.ends_paragraph(12));
     }
 
     /// Enter works on any line of a list, not only the last line of the message.

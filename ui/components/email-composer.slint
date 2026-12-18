@@ -921,8 +921,11 @@ export component EmailComposer inherits Rectangle {
                             self.set-selection-offsets(root.selection-start, root.selection-end);
                             return accept;
                         }
+                        // Shift+Enter goes in without key text: the line break it makes doesn't
+                        // end a paragraph, as one Enter makes does.
                         if (!event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta
-                            && root.editor-preedit-text == "" && !root.ime-edit-pending) {
+                            && root.editor-preedit-text == "" && !root.ime-edit-pending
+                            && !(event.modifiers.shift && event.text == Key.Return)) {
                             root.pending-key-text = event.text;
                         }
                         reject

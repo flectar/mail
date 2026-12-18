@@ -983,6 +983,7 @@ impl Reader {
                             family,
                             align: look.align,
                             embed: None,
+                            paragraph_end: false,
                             heading: 0,
                         }
                     }

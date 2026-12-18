@@ -970,6 +970,11 @@ the keyboard, Ctrl+Shift+L, Ctrl+Shift+E and Ctrl+Shift+R align paragraphs
 left, center and right, and Ctrl+\\ removes formatting (Command instead of
 Ctrl on a Mac).
 
+Enter ends a paragraph and leaves room below it, and Shift+Enter starts a new
+line in the same paragraph. Enter pressed twice leaves an empty line between
+paragraphs instead, as in plain text. Plain text has no room below its
+paragraphs.
+
 **Paragraph style** in the toolbar makes a paragraph a heading in one of
 three sizes, or body text again, and so do Ctrl+Alt+1, 2, 3 and 0. Enter at
 the end of a heading goes on in body text. **Increase indent** and **Decrease

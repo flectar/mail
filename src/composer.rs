@@ -3376,7 +3376,7 @@ impl ComposeSession {
                 .as_ref()
                 .map(|edited| document.edit_state(edited.mark))
         };
-        self.follow_plain_edit(&self.document.borrow());
+        self.follow_plain_edit();
         self.check_spelling_soon();
         self.refresh_photos();
         // Undoing Edit puts the drawn original back, and redoing it moves the
