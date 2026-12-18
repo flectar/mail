@@ -3791,7 +3791,9 @@ impl ComposeSession {
                     }
                 }
                 None => attachments.push(NewAttachment {
-                    filename: dropped_attachment_name(&path),
+                    filename: path
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned()),
                     path,
                     import: None,
                 }),
@@ -5154,17 +5156,6 @@ fn read_image_file(path: &std::path::Path, max_bytes: u64) -> Option<Vec<u8>> {
     (bytes.len() as u64 <= max_bytes).then_some(bytes)
 }
 
-/// The name a dropped file is shown under, without bidi controls or other control characters.
-#[cfg(desktop)]
-fn dropped_attachment_name(path: &std::path::Path) -> Option<String> {
-    let name = path.file_name()?.to_string_lossy();
-    let cleaned: String = flectar_mail_core::mime::without_bidi_controls(&name)
-        .chars()
-        .filter(|character| !character.is_control())
-        .collect();
-    (!cleaned.is_empty()).then_some(cleaned)
-}
-
 /// What adding files did, and whether that's an error: none of them went in.
 fn attachments_notice(added: usize, skipped: usize) -> (UiMessage, bool) {
     if skipped == 0 {
@@ -5661,19 +5652,6 @@ mod tests {
         assert_eq!(
             outcome.recv_timeout(std::time::Duration::from_secs(10)),
             Ok(None)
-        );
-    }
-
-    #[cfg(desktop)]
-    #[test]
-    fn dropped_attachment_names_have_no_controls() {
-        assert_eq!(
-            dropped_attachment_name(std::path::Path::new("a\u{202E}b\u{0007}.txt")).as_deref(),
-            Some("ab.txt")
-        );
-        assert_eq!(
-            dropped_attachment_name(std::path::Path::new("\u{202E}")).as_deref(),
-            None
         );
     }
 
