@@ -3288,8 +3288,9 @@ export component AppWindow inherits Window {
 
         // A launch that takes long says so over the mail kept from the last
         // run as well: its rows look ready while nothing takes a click yet.
-        // The other screens say it in the place of what they hold back.
-        if root.startup-slow && !root.startup_ready && !root.startup_failed && root.active_view == "mail" : BusyNotice {
+        // The other screens say it in the place of what they hold back, and
+        // a start over says what it does on the screen that covers the mail.
+        if root.startup-slow && !root.startup_ready && !root.startup_failed && root.startup_start_over == "" && root.active_view == "mail" : BusyNotice {
             text: I18n.loading-local-data();
             width: min(parent.width - 32px, max(240px, self.preferred-width));
             x: (parent.width - self.width) / 2;
