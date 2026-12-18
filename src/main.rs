@@ -136,6 +136,17 @@ mod screenshot_email;
 mod screenshot_frameless;
 #[cfg(test)]
 mod screenshot_fixture;
+// A look's pictures are taken where its font, icons and material are.
+#[cfg(all(
+    test,
+    any(
+        all(linux_desktop, look_flectar),
+        feature = "look-material",
+        system_material,
+        system_symbols
+    )
+))]
+mod screenshot_looks;
 #[cfg(test)]
 mod screenshot_traffic_lights;
 mod remote;
@@ -150,6 +161,7 @@ mod sender_picker;
 mod server_search;
 mod settings_controller;
 mod shared_mailboxes;
+mod shortcuts;
 #[cfg(feature = "remote-content")]
 mod signature_pictures;
 pub mod spelling;
@@ -2156,6 +2168,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let app = renderer_preferences::initialize_step(use_wgpu, AppWindow::new)?;
     #[cfg(system_symbols)]
     look::apple::show(&app);
+    #[cfg(system_material)]
+    look::windows::follow(&app);
     app.global::<MailListNavigation>()
         .on_target(mail_navigation::target);
     app.global::<KeyboardKeys>().on_chord(keyboard_keys::chord);
@@ -2215,15 +2229,30 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // the system picker on mobile. The document entry points (compose
     // attachments, account backups, database snapshots) stay available.
     app.set_document_apis_supported(true);
-    // A sign-in launch stays hidden when the user chose to start minimized
-    // and has a way back to the window; otherwise the window opens. A launch
-    // for a click on a notification stays hidden while the app keeps running
-    // with its window closed: a button needs no window, and a click on the
-    // notification itself shows it.
+    // Accept a second launch before deciding whether the window can stay
+    // hidden. A forwarded launch runs on the UI thread once the loop starts.
     #[cfg(desktop)]
-    let start_hidden = ((background_launch && startup_presentation.start_minimized)
-        || (notifications::launched_for_click() && startup_presentation.close_to_tray))
-        && window_controller::can_start_hidden(&runtime);
+    if let Some(instance) = instance.as_mut() {
+        let app = app.as_weak();
+        instance.serve(&runtime, move |activation| {
+            let _ = app.upgrade_in_event_loop(move |app| {
+                window_controller::activate(&app, activation.activation_token);
+                mailto_links::open(&app, "forwarded", activation.links);
+            });
+        });
+    }
+    #[cfg(desktop)]
+    let instance = instance.map(Rc::new);
+    // Seed the switches before the tray is created, even if the full settings
+    // were consumed for the first frame or could not be read.
+    window_controller::apply_background_settings(&app, startup_presentation.background);
+    // A notification action can run without a window. Clicking the
+    // notification itself will show it.
+    #[cfg(desktop)]
+    let start_hidden = ((background_launch && startup_presentation.background.start_in_background)
+        || (notifications::launched_for_click()
+            && startup_presentation.background.keep_running_on_close))
+        && window_controller::can_reopen(instance.as_deref());
     #[cfg(mobile)]
     let start_hidden = false;
     if start_hidden {
@@ -2315,24 +2344,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         flectar_mail_core::oauth::providers::has_bundled_credentials(Provider::Microsoft),
     );
     startup::show_app_signing(&app);
-    // A start in the tray needs its icon now; a visible start registers it
-    // once full settings are applied, after the first frame.
-    if start_hidden {
-        app.set_close_to_tray(startup_presentation.close_to_tray);
-        app.set_show_tray_icon(true);
-    }
     // Held until the app quits: the icon goes with it.
-    let _tray = create_and_register_window_lifecycle(&app, &runtime)?;
-    #[cfg(desktop)]
-    if let Some(instance) = instance.as_mut() {
-        let app = app.as_weak();
-        instance.serve(&runtime, move |activation| {
-            let _ = app.upgrade_in_event_loop(move |app| {
-                window_controller::activate(&app, activation.activation_token);
-                mailto_links::open(&app, "forwarded", activation.links);
-            });
-        });
-    }
+    let _tray = create_and_register_window_lifecycle(
+        &app,
+        &runtime,
+        #[cfg(desktop)]
+        instance.clone(),
+    )?;
     // They open once the mail store is ready and the composer connected.
     #[cfg(desktop)]
     mailto_links::open(&app, "launch", launch_links.unwrap_or_default());
@@ -4968,7 +4986,20 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let contact_state_for_core_updates = Rc::clone(&contact_state);
     let device_sync_for_core_updates = Rc::clone(&device_sync);
     let ui_task_tx_for_device_sync = ui_task_tx.clone();
-    let store_damage = store_damage::StoreDamageNotice::new(&app, &platform.paths);
+    let repair_state = Rc::clone(&state);
+    let repair_runtime = runtime.clone();
+    let store_damage = store_damage::StoreDamageNotice::new(&app, &platform.paths, move |store| {
+        let core = repair_state.borrow().core.as_ref()?.file_core();
+        let (ended_tx, ended) = tokio::sync::oneshot::channel();
+        let repairing = Arc::clone(&core);
+        repair_runtime.spawn(async move {
+            let _ = ended_tx.send(repairing.repair_store(store).await);
+        });
+        Some(store_damage::Repair {
+            ended,
+            progress: Box::new(move || core.repair_progress(store)),
+        })
+    });
     app.on_drain_core_updates(move || {
         let pending = {
             let mut pending = pending_core_updates_for_ui
@@ -5495,6 +5526,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let startup_paths_for_ui = platform.paths.clone();
     let startup_metrics_for_ui = startup_metrics.clone();
     let startup_benchmark_disable_background = benchmark_disable_background;
+    // A repair of the mail database before the launch could not read the
+    // text of attachment files, and the core that starts takes it again.
+    let attachment_text_lost = Rc::new(Cell::new(false));
+    let startup_attachment_text_lost = Rc::clone(&attachment_text_lost);
     app.on_drain_startup_updates(move || {
         while let Ok(update) = startup_rx.borrow_mut().try_recv() {
             let Some(app) = startup_app.upgrade() else {
@@ -5533,6 +5568,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                             let damaged =
                                 failure.damaged == Some(flectar_mail_core::db::StoreKind::Mail);
                             app.set_startup_damaged(damaged);
+                            app.set_startup_repair("".into());
                             app.set_startup_error(if damaged {
                                 store_damage::launch_message()
                             } else {
@@ -5572,6 +5608,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     let allow_remote_images = remote_images_enabled
                         && cfg!(feature = "remote-content")
                         && !startup_benchmark_disable_background;
+                    if startup_attachment_text_lost.take() {
+                        let core = core.file_core();
+                        startup_runtime
+                            .spawn(async move { core.take_attachment_text_again().await });
+                    }
                     {
                         let mut state = startup_state.borrow_mut();
                         state.core = Some(core.clone());
@@ -5982,6 +6023,61 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             retry_oauth_redirects.clone(),
             retry_tx.clone(),
             retry_metrics.clone(),
+        );
+    });
+    // The launch failure screen repairs the damaged mail database (#948).
+    // No core has it open, and a repair that went well starts the launch
+    // again.
+    let repair_app = app.as_weak();
+    let repair_runtime = runtime.clone();
+    let repair_paths = platform.paths.clone();
+    let repair_looks = Rc::new(Timer::default());
+    app.on_repair_startup(move || {
+        let Some(app) = repair_app.upgrade() else {
+            return;
+        };
+        if app.get_startup_repair() == "repairing" {
+            return;
+        }
+        app.set_startup_repair_progress(0.0);
+        app.set_startup_repair("repairing".into());
+        let (ended_tx, ended) = tokio::sync::oneshot::channel();
+        let paths = repair_paths.clone();
+        let progress = flectar_mail_core::db::repair::Progress::default();
+        let watched = progress.clone();
+        repair_runtime.spawn_blocking(move || {
+            let _ = ended_tx.send(flectar_mail_core::repair_mail_store(&paths, &progress));
+        });
+        let (progress_app, ended_app) = (repair_app.clone(), repair_app.clone());
+        let text_lost = Rc::clone(&attachment_text_lost);
+        store_damage::watch_repair(
+            &repair_looks,
+            store_damage::REPAIR_LOOK,
+            store_damage::Repair {
+                ended,
+                progress: Box::new(move || watched.so_far()),
+            },
+            move |so_far| {
+                if let Some(app) = progress_app.upgrade() {
+                    app.set_startup_repair_progress(so_far);
+                }
+            },
+            move |outcome| {
+                let Some(app) = ended_app.upgrade() else {
+                    return;
+                };
+                let (how, lines) = store_damage::repair_outcome(&outcome);
+                if let Ok(flectar_mail_core::db::repair::Rebuild::Whole(rebuilt)) = &outcome {
+                    text_lost.set(rebuilt.attachment_text_lost);
+                    app.set_startup_repair("".into());
+                    app.invoke_retry_startup();
+                } else {
+                    app.set_diagnostics_text(
+                        format!("{}{lines}", app.get_diagnostics_text()).into(),
+                    );
+                    app.set_startup_repair(how.into());
+                }
+            },
         );
     });
     spawn_startup_load(
@@ -8997,7 +9093,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         // Slint can retain a deferred window-surface error without
         // immediately exiting its event loop. Bound that otherwise blank-window
         // startup; normal GPU rendering marks completion in the notifier above.
-        // A start in the tray creates the surface when the window first opens.
+        // A background start creates the surface when the window first opens.
         let completed = gpu_startup_completed.clone();
         let error = gpu_startup_error.clone();
         window_controller::when_first_shown(&app, move || {
@@ -9142,15 +9238,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         app.invoke_suspend_rendering(true);
     }
 
-    // The main window is already shown above and the independently compiled
-    // tray participates in the same process-wide event loop. This is Slint's
-    // documented multi-component pattern; calling AppWindow::run() here would
-    // redundantly show the main window a second time. A start in the tray has
-    // no visible window, so only an explicit quit may end the loop. Neither
-    // does the Flatpak's closed window, with no tray icon to keep the loop
-    // running in the background; every way out of the app quits explicitly.
+    // On desktop the last window can close without ending the app, even
+    // without a tray icon. The close and quit handlers end the loop.
     startup_metrics.emit("event_loop_entered", serde_json::Value::Null);
-    let event_loop_result = if benchmark_tray || start_hidden || cfg!(feature = "flatpak") {
+    let event_loop_result = if benchmark_tray || cfg!(desktop) {
         slint::run_event_loop_until_quit()
     } else {
         slint::run_event_loop()

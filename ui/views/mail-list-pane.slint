@@ -10,13 +10,12 @@ import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
 import { LabelChip } from "../components/label-chip.slint";
 import { MailboxWords } from "../mailbox-words.slint";
 import { TypeScale } from "../typography.slint";
-import { AppTheme, AvatarTones, LayoutMetrics, MailIconPalette, MailListMetrics, MotionSettings } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, MailIconPalette, MailListMetrics, MotionSettings, RailMetrics } from "../design-system.slint";
 import { ScrollFade } from "../components/scroll-fade.slint";
 import { WorkspaceSearchToolbar } from "../components/workspace-layout.slint";
 import { WorkspaceListLoadingRow, WorkspaceListTransition } from "../components/workspace-list.slint";
 import { TabsUi } from "../components/workspace-navigation.slint";
-import { Shortcuts } from "../shortcuts.slint";
-import { KeyboardKeys } from "../components/kbd.slint";
+import { Shortcut, Shortcuts } from "../shortcuts.slint";
 import { ReaderUi, ReaderWindows } from "../reader-ui.slint";
 import { MessageSource } from "../message-source.slint";
 import { LocalMailUi } from "../local-mail.slint";
@@ -689,91 +688,82 @@ export component MailListPane inherits FocusScope {
     private property <bool> compose-keys: !search-toolbar.search-focused && !ReaderUi.selected_is_draft
         && LocalMailUi.can-send;
 
-    KeyBinding {
-        keys: Shortcuts.archive;
-        enabled: Shortcuts.single-keys;
+    // Whether a key of a mail action works now. Letters typed in search go
+    // there, so keys that type a character need only the Single-key
+    // switch; the others wait while search has focus, as text fields
+    // elsewhere use keys such as Ctrl+Shift+V to paste plain text.
+    pure function mail-key(shortcut: Shortcut) -> bool {
+        shortcut.character ? Shortcuts.single-keys : !search-toolbar.search-focused
+    }
+
+    for shortcut in Shortcuts.archive : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.mail-key(shortcut);
         activated => { root.act-on-messages("archive"); }
     }
-    KeyBinding {
-        keys: Shortcuts.spam;
-        enabled: Shortcuts.single-keys;
+    for shortcut in Shortcuts.spam : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.mail-key(shortcut);
         activated => { root.act-on-messages("spam"); }
     }
-    KeyBinding {
-        keys: Shortcuts.trash;
+    for shortcut in Shortcuts.trash : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.mail-key(shortcut);
         activated => { root.act-on-messages(root.trash_view ? "delete_permanently" : "trash"); }
     }
-    KeyBinding {
-        keys: Shortcuts.move-to;
-        // Not while typing: text fields elsewhere paste plain text with it.
-        enabled: !search-toolbar.search-focused;
+    for shortcut in Shortcuts.move-to : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.mail-key(shortcut);
         activated => { root.pick-folder("move"); }
     }
-    KeyBinding {
-        keys: Shortcuts.copy-to;
-        enabled: !search-toolbar.search-focused;
+    for shortcut in Shortcuts.copy-to : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.mail-key(shortcut);
         activated => { root.pick-folder("copy"); }
     }
-    KeyBinding {
-        keys: Shortcuts.edit-as-new;
-        enabled: !search-toolbar.search-focused;
+    for shortcut in Shortcuts.edit-as-new : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.mail-key(shortcut);
         activated => { root.compose_message_action("edit_as_new"); }
     }
-    KeyBinding {
-        keys: Shortcuts.reply;
-        enabled: root.compose-keys;
+    for shortcut in Shortcuts.reply : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.compose-keys && root.mail-key(shortcut);
         activated => { root.compose_message_action("reply"); }
     }
-    KeyBinding {
-        keys: Shortcuts.reply-all;
-        enabled: root.compose-keys;
+    for shortcut in Shortcuts.reply-all : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.compose-keys && root.mail-key(shortcut);
         activated => { root.compose_message_action("reply_all"); }
     }
-    KeyBinding {
-        keys: Shortcuts.forward;
-        enabled: root.compose-keys;
+    for shortcut in Shortcuts.forward : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.compose-keys && root.mail-key(shortcut);
         activated => { root.compose_message_action("forward"); }
     }
-    KeyBinding {
-        keys: Shortcuts.forward-alternate;
-        enabled: root.compose-keys && !KeyboardKeys.apple;
-        activated => { root.compose_message_action("forward"); }
-    }
-    // Letters typed in search go there, so the letter keys need no check
-    // for it.
-    KeyBinding {
-        keys: Shortcuts.toggle-read;
-        enabled: Shortcuts.single-keys;
+    for shortcut in Shortcuts.toggle-read : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.mail-key(shortcut);
         activated => { root.mark-messages("toggle_read"); }
     }
-    KeyBinding {
-        keys: Shortcuts.toggle-read-alternate;
-        enabled: KeyboardKeys.apple && !search-toolbar.search-focused;
-        activated => { root.mark-messages("toggle_read"); }
-    }
-    KeyBinding {
-        keys: Shortcuts.mark-read;
-        enabled: Shortcuts.single-keys;
+    for shortcut in Shortcuts.mark-read : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.mail-key(shortcut);
         activated => { root.mark-messages("mark_read"); }
     }
-    KeyBinding {
-        keys: Shortcuts.mark-unread;
-        enabled: Shortcuts.single-keys;
+    for shortcut in Shortcuts.mark-unread : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.mail-key(shortcut);
         activated => { root.mark-messages("mark_unread"); }
     }
-    KeyBinding {
-        keys: Shortcuts.toggle-star;
-        enabled: Shortcuts.single-keys;
+    for shortcut in Shortcuts.toggle-star : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.mail-key(shortcut);
         activated => { root.mark-messages("toggle_star"); }
     }
-    KeyBinding {
-        keys: Shortcuts.toggle-star-alternate;
-        enabled: !search-toolbar.search-focused;
-        activated => { root.mark-messages("toggle_star"); }
-    }
-    KeyBinding {
-        keys: Shortcuts.message-source;
-        enabled: !search-toolbar.search-focused;
+    for shortcut in Shortcuts.message-source : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.mail-key(shortcut);
         activated => {
             if MessageSource.shown {
                 MessageSource.shown = false;
@@ -1226,12 +1216,12 @@ export component MailListPane inherits FocusScope {
                                     label: @tr("More message actions");
                                     entries: [
                                         { id: "open-tabs", title: root.selection-count > 1 ? @tr("Open in new tabs") : @tr("Open in new tab"), hidden: !TabsUi.enabled },
-                                        { id: "move", title: @tr("Move to…"), shortcut: KeyboardKeys.text(Shortcuts.move-to), group: 1 },
-                                        { id: "copy", title: @tr("Copy to…"), shortcut: KeyboardKeys.text(Shortcuts.copy-to), group: 1 },
+                                        { id: "move", title: @tr("Move to…"), shortcut: Shortcuts.menu-text(Shortcuts.move-to), group: 1 },
+                                        { id: "copy", title: @tr("Copy to…"), shortcut: Shortcuts.menu-text(Shortcuts.copy-to), group: 1 },
                                         { id: "forward_attachment", title: @tr("Forward as attachment"), group: 1 },
                                         { id: SnoozeUi.view ? "unsnooze" : "snooze", title: SnoozeUi.view ? @tr("Unsnooze") : @tr("Snooze…"), group: 1 },
-                                        { id: "mark_read", title: @tr("Mark as read"), shortcut: Shortcuts.single-keys ? KeyboardKeys.text(Shortcuts.mark-read) : "", group: 1 },
-                                        { id: "mark_unread", title: @tr("Mark as unread"), shortcut: Shortcuts.single-keys ? KeyboardKeys.text(Shortcuts.mark-unread) : "", group: 1 },
+                                        { id: "mark_read", title: @tr("Mark as read"), shortcut: Shortcuts.menu-text(Shortcuts.mark-read), group: 1 },
+                                        { id: "mark_unread", title: @tr("Mark as unread"), shortcut: Shortcuts.menu-text(Shortcuts.mark-unread), group: 1 },
                                         { id: "star", title: @tr("Star message"), group: 1 },
                                         { id: "unstar", title: @tr("Remove star"), group: 1 },
                                     ];
@@ -1303,35 +1293,35 @@ export component MailListPane inherits FocusScope {
                                 if self.has-focus { root.move-cursor("current", 1, false); }
                             }
                             // Only the list itself navigates; focused row controls keep their keys.
-                            KeyBinding {
-                                keys: Shortcuts.next-message;
-                                enabled: list-keyboard.has-focus;
+                            for shortcut in Shortcuts.next-message : KeyBinding {
+                                keys: shortcut.keys;
+                                enabled: list-keyboard.has-focus && Shortcuts.on(shortcut);
                                 activated => { root.move-cursor("next", 1, true); }
                             }
-                            KeyBinding {
-                                keys: Shortcuts.previous-message;
-                                enabled: list-keyboard.has-focus;
+                            for shortcut in Shortcuts.previous-message : KeyBinding {
+                                keys: shortcut.keys;
+                                enabled: list-keyboard.has-focus && Shortcuts.on(shortcut);
                                 activated => { root.move-cursor("previous", 1, true); }
                             }
-                            KeyBinding {
-                                keys: Shortcuts.open-message;
-                                enabled: list-keyboard.has-focus;
+                            for shortcut in Shortcuts.open-message : KeyBinding {
+                                keys: shortcut.keys;
+                                enabled: list-keyboard.has-focus && Shortcuts.on(shortcut);
                                 activated => {
                                     root.move-cursor("current", 1, false);
                                     if root.keyboard-email-id >= 0 { root.open_email(root.keyboard-email-id); }
                                 }
                             }
-                            KeyBinding {
-                                keys: Shortcuts.open-message-in-window;
-                                enabled: list-keyboard.has-focus && ReaderWindows.available;
+                            for shortcut in Shortcuts.open-message-in-window : KeyBinding {
+                                keys: shortcut.keys;
+                                enabled: list-keyboard.has-focus && ReaderWindows.available && Shortcuts.on(shortcut);
                                 activated => {
                                     root.move-cursor("current", 1, false);
                                     if root.keyboard-email-id >= 0 { ReaderWindows.open(root.keyboard-email-id); }
                                 }
                             }
-                            KeyBinding {
-                                keys: Shortcuts.select-message;
-                                enabled: list-keyboard.has-focus;
+                            for shortcut in Shortcuts.select-message : KeyBinding {
+                                keys: shortcut.keys;
+                                enabled: list-keyboard.has-focus && Shortcuts.on(shortcut);
                                 activated => {
                                     root.move-cursor("current", 1, false);
                                     let target = MailListNavigation.target(root.list_entries, root.keyboard-email-id, "current", 1);
@@ -1518,14 +1508,14 @@ export component MailListPane inherits FocusScope {
                                     y: root.avatar-top;
                                     size: root.avatar-size;
                                     source: root.dense ? mail-data.favicon_small : mail-data.favicon;
-                                    has-source: !AvatarTones.senders-as-initials && mail-data.has_favicon;
+                                    has-source: mail-data.has_favicon;
                                     fallback: mail-data.initials;
                                     // The sender keeps their color on a selected row too.
                                     color-tone: mail-data.avatar_tone;
                                     image-fit: contain;
                                     background-color: mail-data.selected ? root.avatar-selected-bg : root.avatar-bg;
                                     foreground-color: mail-data.selected ? root.accent : root.secondary-text;
-                                    avatar-border-width: !AvatarTones.senders-as-initials && mail-data.has_favicon ? 1px : 0px;
+                                    avatar-border-width: mail-data.has_favicon ? 1px : 0px;
                                     avatar-border-color: root.border;
                                 }
 
@@ -2227,12 +2217,14 @@ export component MailListPane inherits FocusScope {
                             }
                         }
 
-                        // From below the bars and above the navigation.
+                        // From below the bars and above the navigation, or to
+                        // the window's edge under a navigation that floats.
                         ScrollFade {
                             x: mail-list-scroll.x;
                             y: mail-list-scroll.y + root.list-top-cover;
                             width: mail-list-scroll.visible-width;
-                            height: max(0px, mail-list-scroll.visible-height - root.list-top-cover - root.navigation-cover);
+                            height: RailMetrics.compact-bar-floats ? max(0px, mail-list-scroll.visible-height - root.list-top-cover)
+                                : max(0px, mail-list-scroll.visible-height - root.list-top-cover - root.navigation-cover);
                             surface-color: root.surface;
                             content-y: mail-list-scroll.content-y;
                             content-height: mail-list-scroll.content-height;
@@ -2246,8 +2238,10 @@ export component MailListPane inherits FocusScope {
                             visible: (MailListMetrics.titled-head ? root.compact : true)
                                 && (root.single-pane-navigation || root.mail_sidebar_collapsed) && LocalMailUi.can-send;
                             x: parent.width - self.width - 16px;
-                            // Above the navigation, riding along as it slides.
-                            y: parent.height - self.height - 16px - root.navigation-cover;
+                            // Above the navigation, riding along as it slides,
+                            // or at the end of one that floats.
+                            y: RailMetrics.compact-bar-floats ? parent.height - self.height - 16px
+                                : parent.height - self.height - 16px - root.navigation-cover;
                             icon: Icons.compose-filled;
                             tooltip-text: @tr("New email");
                             accessible-id: "mail-compose-button";
@@ -2276,29 +2270,28 @@ export component MailListPane inherits FocusScope {
     row-menu := PopupMenu {
         entries: [
             { id: "open-tab", title: @tr("Open in new tab"), hidden: !TabsUi.enabled },
-            { id: "open-window", title: @tr("Open in new window"), shortcut: KeyboardKeys.text(Shortcuts.open-message-in-window), hidden: !ReaderWindows.available },
+            { id: "open-window", title: @tr("Open in new window"), shortcut: Shortcuts.menu-text(Shortcuts.open-message-in-window), hidden: !ReaderWindows.available },
             {
                 id: root.row-menu-starred ? "unstar" : "star",
                 title: root.row-menu-starred ? @tr("Remove star") : @tr("Star message"),
-                shortcut: KeyboardKeys.text(Shortcuts.single-keys ? Shortcuts.toggle-star : Shortcuts.toggle-star-alternate),
+                shortcut: Shortcuts.menu-text(Shortcuts.toggle-star),
                 group: 1,
             },
             {
                 id: root.row-menu-unread ? "mark_read" : "mark_unread",
                 title: root.row-menu-unread ? @tr("Mark as read") : @tr("Mark as unread"),
-                shortcut: Shortcuts.single-keys ? KeyboardKeys.text(Shortcuts.toggle-read)
-                    : KeyboardKeys.apple ? KeyboardKeys.text(Shortcuts.toggle-read-alternate) : "",
+                shortcut: Shortcuts.menu-text(Shortcuts.toggle-read),
                 group: 1,
             },
-            { id: "archive", title: @tr("Archive"), shortcut: Shortcuts.single-keys ? KeyboardKeys.text(Shortcuts.archive) : "", group: 1, hidden: root.row-menu-local },
+            { id: "archive", title: @tr("Archive"), shortcut: Shortcuts.menu-text(Shortcuts.archive), group: 1, hidden: root.row-menu-local },
             { id: SnoozeUi.view ? "unsnooze" : "snooze", title: SnoozeUi.view ? @tr("Unsnooze") : @tr("Snooze…"), group: 1 },
-            { id: "move", title: @tr("Move to…"), shortcut: KeyboardKeys.text(Shortcuts.move-to), group: 1 },
-            { id: "copy", title: @tr("Copy to…"), shortcut: KeyboardKeys.text(Shortcuts.copy-to), group: 1 },
-            { id: "spam", title: @tr("Move to spam"), shortcut: Shortcuts.single-keys ? KeyboardKeys.text(Shortcuts.spam) : "", group: 1, hidden: root.row-menu-local },
+            { id: "move", title: @tr("Move to…"), shortcut: Shortcuts.menu-text(Shortcuts.move-to), group: 1 },
+            { id: "copy", title: @tr("Copy to…"), shortcut: Shortcuts.menu-text(Shortcuts.copy-to), group: 1 },
+            { id: "spam", title: @tr("Move to spam"), shortcut: Shortcuts.menu-text(Shortcuts.spam), group: 1, hidden: root.row-menu-local },
             {
                 id: root.trash_view ? "delete_permanently" : "trash",
                 title: root.trash_view ? @tr("Delete permanently…") : @tr("Move to trash"),
-                shortcut: KeyboardKeys.text(Shortcuts.trash),
+                shortcut: Shortcuts.menu-text(Shortcuts.trash),
                 group: 1,
                 destructive: true,
             },

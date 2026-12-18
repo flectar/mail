@@ -214,21 +214,22 @@ pub(crate) fn register(app: &AppWindow, runtime: &tokio::runtime::Handle) {
     register_desktop_events(app);
 }
 
-/// Control+Q alone, the key `Shortcuts.quit` lists.
+/// One of the keys `Shortcuts.quit` lists, Control+Q unless changed in
+/// Settings. Never while Settings waits for a key to give an action.
 #[cfg(linux_desktop)]
 pub(crate) fn is_quit(
     key: &winit::keyboard::Key,
     modifiers: winit::keyboard::ModifiersState,
 ) -> bool {
-    matches!(key, winit::keyboard::Key::Character(text) if text.eq_ignore_ascii_case("q"))
-        && modifiers == winit::keyboard::ModifiersState::CONTROL
+    !crate::shortcuts::recording()
+        && crate::shortcuts::winit_press(key, modifiers)
+            .is_some_and(|press| crate::shortcuts::pressed(&press, &["quit"]).is_some())
 }
 
-/// Quit for Control+Q pressed in any of the app's windows, as GNOME and KDE
-/// have it. Messages being written go to Drafts as the app ends; only the
-/// calendar editor's unsaved changes keep it from quitting. Control+Q is the
-/// only way out of a Flatpak running in the background where the desktop
-/// lists no background apps. Returns whether it quit.
+/// Quit for Control+Q, or the key Settings gives Quit, pressed in any of
+/// the app's windows, as GNOME and KDE have it. Messages being written go to
+/// Drafts as the app ends. As in Settings, the calendar editor's unsaved
+/// changes keep the app from quitting. Returns whether it quit.
 #[cfg(linux_desktop)]
 pub(crate) fn quit_key(
     app: &AppWindow,
@@ -539,6 +540,7 @@ mod tests {
 
     #[test]
     fn only_control_q_quits() {
+        let _list = crate::shortcuts::use_listed_defaults();
         let control = ModifiersState::CONTROL;
         let q = Key::Character("q".into());
         assert!(is_quit(&q, control));

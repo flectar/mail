@@ -176,9 +176,8 @@ pub struct AccountHandle {
     /// Separate channel + connection for on-demand body reads so opening a
     /// message never waits behind a long bulk-sync cycle on the main actor.
     body_tx: mpsc::Sender<PriorityFetchCmd>,
-    /// Coalesced wake-up for the dedicated submission worker of SMTP and
-    /// Exchange accounts. Gmail and JMAP own their native send queues and
-    /// therefore leave this unset.
+    /// Wake the SMTP or Exchange worker, or let Gmail check for sends
+    /// during a draft upload. One wake-up covers all due sends.
     send_tx: Option<mpsc::Sender<()>>,
     /// Set for accounts whose mail exists only on this device (POP3), where a
     /// message's original file can only be downloaded again from the server.
@@ -539,9 +538,11 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
                     ctx.clone(),
                     config.clone(),
                 ));
-                let mut joins = crate::sync::gmail::spawn(ctx, config, rx, body_rx, settings_rx);
+                let (send_tx, send_rx) = mpsc::channel(1);
+                let mut joins =
+                    crate::sync::gmail::spawn(ctx, config, rx, body_rx, settings_rx, send_rx);
                 joins.push(rules);
-                (joins, None, None)
+                (joins, Some(send_tx), None)
             }
             MailProtocol::Jmap => (
                 crate::jmap::sync::spawn(

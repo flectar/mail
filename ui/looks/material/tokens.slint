@@ -286,10 +286,9 @@ export global RailMetrics {
     out property <bool> names-shown: true;
     // A destination's help starts this far below the top of its row.
     out property <length> tooltip-offset: 14px;
-    // In the navigation bar at the bottom of a phone, the current
-    // destination's icon and name are the color of the text, on the active
-    // indicator (NavigationBarTokens).
-    out property <bool> current-in-accent: false;
+    // The bar at the bottom of a phone runs across the window, and a view's
+    // list and its floating button end above it.
+    out property <bool> compact-bar-floats: false;
     // The destinations stand in the rail, a column beside every workspace.
     // A look that shows them in a place of its own in a pointer layout
     // (switcher.slint) draws them there; the rail and its column are gone
@@ -430,9 +429,6 @@ export global AvatarTones {
     out property <color> ink-4: #ffffff;
     out property <color> ink-5: #ffffff;
     out property <int> initials-weight: 500;
-    // Every sender is initials on their tone, in the message list and in the
-    // reader.
-    out property <bool> senders-as-initials: true;
 }
 
 // A message's header and the toolbar over it in the reader
@@ -441,8 +437,8 @@ export global ReaderMetrics {
     // The sender's avatar, and where the lines beside it start.
     out property <length> avatar-size: 40px;
     out property <length> content-x: 68px;
-    // The room the time has at the end of the sender's line: enough for
-    // "Today at 9:41 AM" in this look's type.
+    // The room the time has at the end of the sender's line: more than a
+    // date with its year takes in this look's type.
     out property <length> time-width: 124px;
     // The sender's weight in a message that is open or unread, and in the
     // others. Floats, as numbers written in a view are.
@@ -544,6 +540,8 @@ export global ControlMetrics {
     // A floating button has its name beside its icon, as Material 3's
     // extended one has.
     out property <bool> floating-button-named: true;
+    // It is a little taller than the touch target.
+    out property <length> floating-button-size: LayoutMetrics.touch-target + 8px;
     // The faces of a button, an icon button and a select draw keyboard focus
     // themselves, each in its own shape, so the control leaves its ring out.
     out property <bool> faces-draw-focus: true;

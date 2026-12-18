@@ -2297,6 +2297,33 @@ impl CoreMailSource {
             .await
     }
 
+    /// Give actions new keys on one operating system: `None` puts an action
+    /// back to its default keys, and an empty list leaves it with none. The
+    /// other actions and systems keep theirs, so a change synced from
+    /// another device meanwhile stays.
+    pub async fn set_keyboard_shortcuts(
+        &self,
+        system: &'static str,
+        changes: Vec<(String, Option<Vec<Vec<String>>>)>,
+    ) -> Result<(), String> {
+        self.update_settings(move |settings| {
+            let keys = settings
+                .keyboard_shortcuts
+                .entry(system.to_owned())
+                .or_default();
+            for (action, change) in changes {
+                match change {
+                    Some(list) => keys.insert(action, list),
+                    None => keys.remove(&action),
+                };
+            }
+            if keys.is_empty() {
+                settings.keyboard_shortcuts.remove(system);
+            }
+        })
+        .await
+    }
+
     pub async fn set_check_for_updates(&self, enabled: bool) -> Result<(), String> {
         self.update_settings(move |settings| settings.check_for_updates = enabled)
             .await
@@ -2765,20 +2792,6 @@ impl CoreMailSource {
             .set_account_color(account_id, color)
             .await
             .map_err(|error| error.to_string())
-    }
-
-    pub async fn set_tray_settings(
-        &self,
-        show_icon: bool,
-        close_to_tray: bool,
-        start_minimized: bool,
-    ) -> Result<(), String> {
-        self.update_settings(move |settings| {
-            settings.show_tray_icon = show_icon;
-            settings.close_to_tray = close_to_tray;
-            settings.start_minimized = Some(start_minimized);
-        })
-        .await
     }
 
     pub async fn set_window_frame(&self, frame: &str) -> Result<(), String> {

@@ -14,6 +14,7 @@ mod cleanup;
 pub mod config;
 pub mod db;
 pub mod device_sync;
+mod draft_files;
 pub mod embed;
 pub mod error;
 mod event_categories;
@@ -200,6 +201,21 @@ const STALE_DRAFT_ATTACHMENTS_SQL: &str = "
         WHERE m.id = draft_attachments.draft_id AND m.is_draft = 0
     )
     RETURNING file_path";
+/// The accounts that own rows of the calendar store. Launch waits for it, and
+/// each part is read from an index that holds the account.
+const CALENDAR_ROW_ACCOUNTS_SQL: &str = "
+    SELECT account_id FROM calendar_events WHERE account_id != 0
+    UNION SELECT account_id FROM calendars WHERE account_id != 0
+    UNION SELECT account_id FROM calendar_connections WHERE account_id != 0
+    UNION SELECT account_id FROM pending_actions WHERE account_id != 0
+    UNION SELECT account_id FROM message_calendars WHERE account_id != 0";
+/// The messages that rows of the calendar store name, some of them twice.
+/// Launch waits for it. SQLite merges a union from parts in the order of
+/// their values, and the kept calendars come in the order of their messages
+/// only from the rows that hold their text, so it would read them all.
+const CALENDAR_ROW_MESSAGES_SQL: &str = "
+    SELECT message_id FROM calendar_events WHERE message_id IS NOT NULL
+    UNION ALL SELECT message_id FROM message_calendars";
 const MAX_CACHED_HEADER_BYTES: usize = 256 * 1024;
 const SEND_START_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 const SEND_STATUS_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
@@ -1312,6 +1328,18 @@ type ServerFound = std::collections::VecDeque<(String, Vec<i64>)>;
 
 /// How many searches' server results [`Core`] keeps.
 const SERVER_FOUND_SEARCHES: usize = 8;
+
+/// Rebuild the mail store's file for a launch its damage stopped
+/// ([`db::repair`]), before a core has it open. It blocks until the rebuild
+/// ends, and `progress` says how far it has got meanwhile. When the text of
+/// attachment files was lost, the core that starts next takes it again with
+/// [`Core::take_attachment_text_again`].
+pub fn repair_mail_store(
+    paths: &Paths,
+    progress: &db::repair::Progress,
+) -> Result<db::repair::Rebuild> {
+    db::repair::rebuild(&paths.db_file(), db::StoreKind::Mail, progress)
+}
 
 /// A launch goes on without a calendar or a files database that SQLite calls
 /// damaged: mail needs neither, the store is told of like any other damaged
@@ -4082,14 +4110,11 @@ impl Core {
         let referenced_message_ids = self
             .calendar_db
             .read(|conn| {
-                let mut statement = conn.prepare(
-                    "SELECT message_id FROM calendar_events WHERE message_id IS NOT NULL
-                     UNION SELECT message_id FROM message_calendars
-                     ORDER BY message_id",
-                )?;
-                Ok(statement
+                let mut statement = conn.prepare(CALENDAR_ROW_MESSAGES_SQL)?;
+                let named = statement
                     .query_map([], |row| row.get::<_, i64>(0))?
-                    .collect::<rusqlite::Result<Vec<_>>>()?)
+                    .collect::<rusqlite::Result<std::collections::BTreeSet<_>>>()?;
+                Ok(named.into_iter().collect::<Vec<_>>())
             })
             .await?;
         if referenced_message_ids.is_empty() {
@@ -4216,6 +4241,7 @@ impl Core {
                 Err(error) => return Err(CoreError::Io(error)),
             }
         }
+        self.forget_damaged_stores().await?;
         self.db
             .write(move |conn| {
                 conn.execute(
@@ -4263,13 +4289,7 @@ impl Core {
         let calendar_accounts = self
             .calendar_db
             .read(|conn| {
-                let mut statement = conn.prepare(
-                    "SELECT account_id FROM calendar_events WHERE account_id != 0
-                     UNION SELECT account_id FROM calendars WHERE account_id != 0
-                     UNION SELECT account_id FROM calendar_connections WHERE account_id != 0
-                     UNION SELECT account_id FROM pending_actions WHERE account_id != 0
-                     UNION SELECT account_id FROM message_calendars WHERE account_id != 0",
-                )?;
+                let mut statement = conn.prepare(CALENDAR_ROW_ACCOUNTS_SQL)?;
                 Ok(statement
                     .query_map([], |row| row.get::<_, i64>(0))?
                     .collect::<rusqlite::Result<Vec<_>>>()?)
@@ -4470,6 +4490,78 @@ impl Core {
         .collect()
     }
 
+    /// Remove the damaged files that rebuilds keep beside the stores
+    /// ([`db::repair`]): what the user removes from the app does not stay on
+    /// the device in them.
+    async fn forget_damaged_stores(&self) -> Result<()> {
+        let paths = self.paths.clone();
+        tokio::task::spawn_blocking(move || {
+            for store in [
+                paths.db_file(),
+                paths.calendar_db_file(),
+                paths.files_db_file(),
+            ] {
+                db::repair::forget_damaged(&store)?;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|error| CoreError::Other(error.to_string()))?
+    }
+
+    fn store(&self, store: db::StoreKind) -> &Db {
+        match store {
+            db::StoreKind::Mail => &self.db,
+            db::StoreKind::Calendar => &self.calendar_db,
+            db::StoreKind::Files => &self.files_db,
+        }
+    }
+
+    /// Rebuild the file of a store SQLite called damaged from what can be
+    /// read of it ([`db::repair`]): whole, with every row of every table, or
+    /// not at all. The store's work waits meanwhile and then goes on with
+    /// the store as the rebuild left it. A store that was rebuilt whole
+    /// tells of new damage as it told of the first
+    /// ([`CoreEvent::StoreDamaged`]).
+    pub async fn repair_store(&self, store: db::StoreKind) -> Result<db::repair::Rebuild> {
+        let outcome = self.store(store).rebuild().await?;
+        if let db::repair::Rebuild::Whole(rebuilt) = &outcome {
+            if rebuilt.attachment_text_lost {
+                let core = self.clone();
+                tokio::spawn(async move { core.take_attachment_text_again().await });
+            }
+            // What the screens could not read of the store, they read again.
+            match store {
+                db::StoreKind::Mail => {
+                    self.bus.emit(CoreEvent::MailUpdated { thread_ids: vec![] });
+                    self.bus.emit(CoreEvent::ContactsUpdated { account_id: 0 });
+                }
+                db::StoreKind::Calendar => {
+                    self.bus.emit(CoreEvent::CalendarUpdated { account_id: 0 });
+                }
+                // The files screens read their store as they open.
+                db::StoreKind::Files => {}
+            }
+        }
+        Ok(outcome)
+    }
+
+    /// How far [`Core::repair_store`] has got with `store`, from 0 to 1.
+    /// `None` while none runs.
+    pub fn repair_progress(&self, store: db::StoreKind) -> Option<f32> {
+        self.store(store).rebuild_progress()
+    }
+
+    /// Take the text of the attachment files on this device for the search
+    /// again, after a rebuild of the mail store that could not read it
+    /// ([`db::repair::Rebuilt::attachment_text_lost`]).
+    pub async fn take_attachment_text_again(&self) {
+        match self.index_cached_attachment_text(None).await {
+            Ok(files) => tracing::info!(files, "took the text of attachment files again"),
+            Err(error) => tracing::warn!(%error, "taking the text of attachment files again"),
+        }
+    }
+
     /// Remove every user-owned record and secret while keeping the live
     /// database connections usable. This is the in-app equivalent of a fresh
     /// profile; it deliberately does not touch anything on provider servers.
@@ -4533,6 +4625,7 @@ impl Core {
                 Ok(())
             })
             .await?;
+        self.forget_damaged_stores().await?;
         // Account id 0 owns app-level secrets such as the optional AI key.
         credentials::delete_all_async(self.credentials.clone(), 0).await?;
         // Connections go back to the default proxy setting.
@@ -5148,6 +5241,7 @@ impl Core {
             };
             mark_shown_attachments(m, &shown);
         }
+        self.show_draft_files(&mut detail.messages).await?;
         // A winmail.dat lists the files inside it, and an Outlook message
         // file the message it holds, the newest mail's first.
         self.unpack_on_open(
@@ -5380,6 +5474,8 @@ impl Core {
             }
         }
         mark_shown_attachments(&mut detail, &shown);
+        self.show_draft_files(std::slice::from_mut(&mut detail))
+            .await?;
         // A winmail.dat lists the files inside it, and an Outlook message
         // file the message it holds.
         self.unpack_on_open(detail.attachments.iter());
@@ -9032,8 +9128,13 @@ impl Core {
     /// their raw MIME; selectively-cached messages download only the requested
     /// IMAP section through the priority reader. A file inside a winmail.dat
     /// comes out of the winmail.dat's copy, and a winmail.dat lists the files
-    /// inside it in its place once it's here (#257).
+    /// inside it in its place once it's here (#257). A file of a draft gives
+    /// the file that the composer attached.
     pub async fn get_attachment(&self, attachment_id: i64) -> Result<String> {
+        // A file of a draft is already here, as the composer attached it.
+        if let Some(row_id) = draft_files::staged_row_id(attachment_id) {
+            return self.staged_file_path(row_id).await;
+        }
         let fetch_lock = self.attachment_lock(attachment_id).await;
         let _fetch_guard = fetch_lock.lock().await;
 
@@ -10009,22 +10110,12 @@ impl Core {
                         schedulings.insert(calendar.connection_id, scheduling);
                     }
                 }
-                let expanded_graph_series = conn
-                    .prepare(
-                        "SELECT DISTINCT master.id FROM calendar_events master
-                     JOIN calendar_events occurrence ON occurrence.calendar_id = master.calendar_id
-                       AND occurrence.series_master_id = master.caldav_href
-                      WHERE master.rrule IS NOT NULL AND occurrence.deleted = 0
-                        AND NOT (master.is_local = 1 AND (master.dirty = 1 OR master.deleted = 1))",
-                    )?
-                    .query_map([], |row| row.get::<_, i64>(0))?
-                    .collect::<rusqlite::Result<HashSet<_>>>()?;
                 Ok((
                     repo::calendar::list_range(conn, start_ms, end_ms)?,
                     repo::calendar::recurring_masters(conn, end_ms)?,
                     calendars,
                     schedulings,
-                    expanded_graph_series,
+                    repo::calendar::series_with_listed_occurrences(conn)?,
                 ))
             })
             .await?;
@@ -20518,6 +20609,46 @@ mod local_data_reset_tests {
             .await
             .unwrap();
         assert_eq!(kept, vec![existing_message_id]);
+    }
+
+    #[test]
+    fn launch_asks_the_calendar_store_only_what_its_indexes_hold() {
+        let conn = db::testutil::calendar_conn();
+        // A thousand events of two accounts, each tenth of them from a mail,
+        // and the calendars that a hundred messages carried.
+        conn.execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000)
+             INSERT INTO calendar_events (account_id, message_id, ical_uid, starts_at)
+             SELECT 1 + i % 2, CASE WHEN i % 10 = 0 THEN i END, 'uid-' || i, i * 1000 FROM n;
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100)
+             INSERT INTO message_calendars (message_id, account_id, calendar)
+             SELECT i * 5, 1 + i % 2, 'BEGIN:VCALENDAR' FROM n;
+             -- A store's open takes the planner's statistics.
+             ANALYZE;",
+        )
+        .unwrap();
+        for sql in [CALENDAR_ROW_ACCOUNTS_SQL, CALENDAR_ROW_MESSAGES_SQL] {
+            let plan = conn
+                .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .unwrap()
+                .query_map([], |row| row.get::<_, String>(3))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap()
+                .join("\n");
+            // No table is read row by row, with the text of each row.
+            let reads = plan
+                .lines()
+                .filter(|step| step.starts_with("SCAN") || step.starts_with("SEARCH"))
+                .collect::<Vec<_>>();
+            assert!(!reads.is_empty(), "{plan}");
+            assert!(
+                reads
+                    .iter()
+                    .all(|step| step.contains("USING COVERING INDEX")),
+                "{plan}"
+            );
+        }
     }
 }
 

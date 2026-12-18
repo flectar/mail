@@ -42,6 +42,12 @@ ICON_SETS = {"flectar": "lucide", "windows": "fluent", "material": "material", "
 # wherever the set has one. It names the marks that stay filled, since being
 # filled is how they say that something is on.
 ONE_WEIGHT = {"apple": {"bell", "screen-full", "star"}}
+# The destinations as the navigation at the bottom of a phone shows them, each
+# by the icon it is the filled drawing of. It is that drawing in every look:
+# iOS fills the glyphs of a tab bar, so a look in ONE_WEIGHT keeps these filled
+# as well.
+NAV_GLYPHS = {"nav-mail": "mail", "nav-calendar": "calendar", "nav-files": "files",
+              "nav-contacts": "contacts"}
 # A look that shows the system's own symbols where the app runs on that
 # system. Its icons are inputs that start as its set's drawings, its
 # host.slint hands them to the Rust code, and its table says which symbol
@@ -78,13 +84,18 @@ def name(path):
 
 
 def roles():
-    """The icons the app names, from the two families of the default look's set."""
+    """The icons the app names: the two families of the default look's set, and
+    the destinations of a phone's navigation (NAV_GLYPHS)."""
     found = []
     for family, suffix in FAMILIES.items():
         for icon in sorted((LUCIDE / family).glob("*.svg")):
             if not re.fullmatch(r"[a-z][a-z0-9-]*", icon.stem):
                 raise SystemExit(f"{name(icon)}: an icon's name is lowercase letters, digits and dashes")
             found.append((icon.stem + suffix, family, icon.name))
+    for role, stem in NAV_GLYPHS.items():
+        if not (LUCIDE / "filled" / f"{stem}.svg").exists():
+            raise SystemExit(f"{role}: {name(LUCIDE / 'filled' / (stem + '.svg'))} isn't there")
+        found.append((role, "filled", f"{stem}.svg"))
     names = [role for role, _, _ in found]
     twice = sorted({role for role in names if names.count(role) > 1})
     if twice:
@@ -105,7 +116,8 @@ def look_icons(look):
     lines, missing = [], []
     for role, family, file in roles():
         if look != DEFAULT and family == "filled":
-            outlined = (stays_filled is not None and pathlib.Path(file).stem not in stays_filled
+            outlined = (stays_filled is not None and role not in NAV_GLYPHS
+                        and pathlib.Path(file).stem not in stays_filled
                         and (UI / "icons" / icon_set / "outline" / file).exists())
             if outlined or not (UI / "icons" / icon_set / family / file).exists():
                 family = "outline"
@@ -116,16 +128,22 @@ def look_icons(look):
     if look == DEFAULT:
         head = ("// The default look's icons by role: Lucide's outlines, and the filled family\n"
                 "// made from them as `-filled` (docs/design-system.md, Looks). The list comes\n"
-                "// from ui/icons/lucide; scripts/check-looks.py --fix writes it.\n")
+                "// from ui/icons/lucide; scripts/check-looks.py --fix writes it. A `nav-` role\n"
+                "// is a destination as the navigation at the bottom of a phone shows it, the\n"
+                "// filled drawing in every look.\n")
     elif stays_filled is not None:
         kept = ", ".join(sorted(stays_filled))
         head = (f"// This look's icons by role, from ui/icons/{icon_set} (docs/design-system.md,\n"
                 "// Looks), in one weight: a filled role shows its outline where the set has\n"
                 "// one. Being filled is how these say something is on, so they stay filled:\n"
-                f"// {kept}. scripts/check-looks.py --fix writes the list.\n")
+                f"// {kept}.\n"
+                "// The `nav-` roles stay filled too: they are the destinations in the\n"
+                "// navigation at the bottom of a phone, and a tab bar's glyphs are filled.\n"
+                "// scripts/check-looks.py --fix writes the list.\n")
     else:
         head = (f"// This look's icons by role, from ui/icons/{icon_set} (docs/design-system.md,\n"
-                "// Looks). A role without a filled drawing there shows its outline.\n"
+                "// Looks). A role without a filled drawing there shows its outline. A `nav-`\n"
+                "// role is a destination as the navigation at the bottom of a phone shows it.\n"
                 "// scripts/check-looks.py --fix writes the list.\n")
     if look.name in SYSTEM_SYMBOLS:
         head += ("// Each is an input: where the app runs on the system this look is made for,\n"

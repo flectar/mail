@@ -8,7 +8,6 @@ import { BoundReadingPane, ReaderUi } from "../reader-ui.slint";
 import { TabsUi } from "../components/workspace-navigation.slint";
 import { Shortcuts } from "../shortcuts.slint";
 import { Notice } from "../notice.slint";
-import { KeyboardKeys } from "../components/kbd.slint";
 import { LocalMailUi } from "../local-mail.slint";
 import { MovePickerUi } from "../dialogs/move-dialog.slint";
 import { DialogArea } from "../components/window-backdrop.slint";
@@ -235,40 +234,37 @@ export component MailView inherits FocusScope {
         }
     }
 
-    KeyBinding {
-        keys: Shortcuts.compose;
-        enabled: LocalMailUi.can-send;
+    // Each action's keys come in a list people can change in Settings. Keys
+    // that type a character wait for the Single-key switch.
+    for shortcut in Shortcuts.compose : KeyBinding {
+        keys: shortcut.keys;
+        enabled: LocalMailUi.can-send && Shortcuts.on(shortcut);
         activated => { root.open_compose(); }
     }
     // Text fields keep Ctrl+Z for their own undo.
-    KeyBinding {
-        keys: Shortcuts.undo;
-        enabled: Notice.can-undo;
+    for shortcut in Shortcuts.undo : KeyBinding {
+        keys: shortcut.keys;
+        enabled: Notice.can-undo && Shortcuts.on(shortcut);
         activated => { Notice.act(); }
     }
-    KeyBinding {
-        keys: Shortcuts.search;
+    for shortcut in Shortcuts.search : KeyBinding {
+        keys: shortcut.keys;
+        enabled: Shortcuts.on(shortcut);
         activated => { root.focus-search(); }
     }
-    KeyBinding {
-        keys: Shortcuts.search-alternate;
-        enabled: Shortcuts.single-keys;
-        activated => { root.focus-search(); }
-    }
-    KeyBinding {
-        keys: Shortcuts.switch-pane;
+    for shortcut in Shortcuts.switch-pane : KeyBinding {
+        keys: shortcut.keys;
+        enabled: Shortcuts.on(shortcut);
         activated => { root.switch-pane(); }
     }
-    KeyBinding {
-        keys: Shortcuts.check-mail;
+    for shortcut in Shortcuts.check-mail : KeyBinding {
+        keys: shortcut.keys;
+        enabled: Shortcuts.on(shortcut);
         activated => { root.check_mail_in_view(); }
     }
-    KeyBinding {
-        keys: Shortcuts.check-all-mail;
-        activated => { root.sync_mail(); }
-    }
-    if KeyboardKeys.apple : KeyBinding {
-        keys: Shortcuts.check-all-mail-alternate;
+    for shortcut in Shortcuts.check-all-mail : KeyBinding {
+        keys: shortcut.keys;
+        enabled: Shortcuts.on(shortcut);
         activated => { root.sync_mail(); }
     }
 

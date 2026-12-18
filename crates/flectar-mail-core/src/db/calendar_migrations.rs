@@ -162,7 +162,8 @@ CREATE INDEX idx_calendar_actions_due
     Migration::Plain(include_str!("migrations/calendar_012_shared_calendars.sql")),
     Migration::Plain(include_str!("migrations/calendar_013_server_copies.sql")),
     Migration::Plain(include_str!("migrations/calendar_014_editor_metadata.sql")),
-    Migration::TableRebuild(include_str!("migrations/calendar_015_jmap_calendars.sql")),
+    Migration::Plain(include_str!("migrations/calendar_015_reads_by_index.sql")),
+    Migration::TableRebuild(include_str!("migrations/calendar_016_jmap_calendars.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -275,6 +276,77 @@ mod tests {
             .query_row("SELECT state FROM pending_actions", [], |row| row.get(0))
             .unwrap();
         assert_eq!(state, "pending");
+        assert!(!foreign_key_violations(&conn));
+    }
+
+    #[test]
+    fn a_calendar_keeps_its_events_when_its_reads_get_their_indexes() {
+        let mut conn = staged(15);
+        // A series, an occurrence of it that the server lists by itself,
+        // another that was removed here, and an invitation from a mail.
+        conn.execute_batch(
+            "INSERT INTO calendar_connections (id, account_id, kind, base_url)
+             VALUES (1, 7, 'microsoft', 'https://graph.test/');
+             INSERT INTO calendars (id, account_id, connection_id, url)
+             VALUES (1, 7, 1, 'graph');
+             INSERT INTO calendar_events
+               (id, account_id, calendar_id, message_id, ical_uid, caldav_href,
+                starts_at, ends_at, rrule, series_master_id, deleted)
+             VALUES (1, 7, 1, NULL, 'series', 'series-href', 1000, 2000, 'FREQ=DAILY', NULL, 0),
+                    (2, 7, 1, NULL, 'listed', 'listed-href', 3000, NULL, NULL, 'series-href', 0),
+                    (3, 7, 1, NULL, 'removed', 'removed-href', 5000, 6000, NULL, 'series-href', 1),
+                    (4, 7, NULL, 40, 'invited', NULL, 7000, 8000, NULL, NULL, 0);
+             INSERT INTO message_calendars (message_id, account_id, calendar)
+             VALUES (40, 7, 'BEGIN:VCALENDAR');",
+        )
+        .unwrap();
+
+        run(&mut conn).unwrap();
+
+        let indexes: BTreeSet<String> = conn
+            .prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'index'
+                   AND tbl_name IN ('calendar_events', 'message_calendars')",
+            )
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        for index in [
+            "idx_events_account",
+            "idx_message_calendars_account",
+            "idx_events_span",
+            "idx_events_repeating",
+            "idx_events_series_occurrences",
+        ] {
+            assert!(indexes.contains(index), "{index} is not in {indexes:?}");
+        }
+        // The index of the starts alone would be chosen over the one that
+        // holds both ends.
+        assert!(!indexes.contains("idx_calendar_starts"), "{indexes:?}");
+
+        let events: Vec<(i64, i64, Option<i64>)> = conn
+            .prepare("SELECT id, starts_at, ends_at FROM calendar_events ORDER BY id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            events,
+            [
+                (1, 1000, Some(2000)),
+                (2, 3000, None),
+                (3, 5000, Some(6000)),
+                (4, 7000, Some(8000)),
+            ]
+        );
+        // Every index holds an entry for each of the rows that it covers.
+        let integrity: String = conn
+            .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(integrity, "ok");
         assert!(!foreign_key_violations(&conn));
     }
 
@@ -698,7 +770,7 @@ mod tests {
 
     #[test]
     fn connections_take_jmap_servers_and_keep_what_they_had() {
-        let mut conn = staged(15);
+        let mut conn = staged(16);
         let schema = |conn: &Connection| -> BTreeSet<(String, String)> {
             conn.prepare(
                 "SELECT type, name FROM sqlite_master
