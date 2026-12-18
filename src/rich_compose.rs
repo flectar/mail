@@ -508,7 +508,7 @@ impl FontFamily {
 
     /// The font with the family name `name`, or `None` for a name the composer can't write
     /// into a style attribute as it is: empty, padded with spaces, over 100 characters, a CSS
-    /// keyword, or with control characters or any of `"&'\,;<>{}`.
+    /// keyword, or with control characters or any of `"&'#\,;<>{}`.
     pub(crate) fn named(name: &str) -> Option<Self> {
         let usable = !name.is_empty()
             && name.trim() == name
@@ -517,7 +517,7 @@ impl FontFamily {
                 character.is_control()
                     || matches!(
                         character,
-                        '"' | '&' | '\'' | '\\' | ',' | ';' | '<' | '>' | '{' | '}'
+                        '"' | '&' | '\'' | '#' | '\\' | ',' | ';' | '<' | '>' | '{' | '}'
                     )
             })
             && !RESERVED_FONT_NAMES
@@ -3094,7 +3094,15 @@ fn append_html_run(
     let css = run_css(style);
     if let Some(css) = &css {
         output.push_str("<span style=\"");
-        output.push_str(css);
+        for character in css.chars() {
+            match character {
+                '&' => output.push_str("&amp;"),
+                '"' => output.push_str("&quot;"),
+                '<' => output.push_str("&lt;"),
+                '>' => output.push_str("&gt;"),
+                _ => output.push(character),
+            }
+        }
         output.push_str("\">");
     }
     let tags = [
@@ -5527,6 +5535,7 @@ mod tests {
             "Arial, Helvetica",
             "Bob's Font",
             "Q&A",
+            "Fira #2",
             "Quoted \"Font\"",
             "Back\\slash",
             "Semi;colon",
@@ -5541,6 +5550,21 @@ mod tests {
         document.load("Hi", 0, 0);
         document.format("family:Arial, Helvetica", "Hi", 0, 2);
         assert_eq!(document.style_at(0).unwrap().family, FontFamily::Default);
+    }
+
+    #[test]
+    fn style_attributes_escape_html_special_characters() {
+        let style = CharacterStyle {
+            family: FontFamily::Named("A&B \"C\" <D>".into()),
+            ..CharacterStyle::default()
+        };
+        let mut output = String::new();
+        let mut after_space = false;
+        append_html_run(&mut output, "x", 0..1, 1, &style, &mut after_space);
+        assert_eq!(
+            output,
+            "<span style=\"font-family:'A&amp;B &quot;C&quot; &lt;D&gt;', sans-serif\">x</span>"
+        );
     }
 
     #[test]
