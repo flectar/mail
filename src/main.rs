@@ -173,6 +173,8 @@ mod single_instance;
 mod startup;
 mod startup_metrics;
 mod store_damage;
+#[cfg(test)]
+mod svg_cache_tests;
 mod sync_controller;
 mod tabs;
 #[cfg(test)]
