@@ -263,11 +263,11 @@ async fn actor(
                     // What the server shares with the account comes with
                     // each Session, and its shared mailboxes follow it. A
                     // shared mailbox's own Session is its owner's.
-                    if !config.is_shared_mailbox() {
+                    if config.opens_shared_mailboxes() {
                         ctx.bus.emit(CoreEvent::SharedAccountsListed(Box::new(
                             crate::events::SharedAccountsListed {
                                 account_id: config.id,
-                                accounts: client::other_mail_accounts(&connected),
+                                accounts: client::other_mail_accounts(&connected).await,
                             },
                         )));
                     }
@@ -4485,7 +4485,7 @@ pub(super) fn filing_request<'a>(
     request
 }
 
-fn identity_matches(identity: &str, from: &str) -> bool {
+pub(super) fn identity_matches(identity: &str, from: &str) -> bool {
     if identity.eq_ignore_ascii_case(from) {
         return true;
     }

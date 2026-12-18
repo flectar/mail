@@ -539,38 +539,146 @@ pub(crate) async fn sign_in(
 }
 
 /// The mail accounts of `connected`'s Session besides the one it opened, such
-/// as a team's, which the server shares with the user who signed in.
-pub fn other_mail_accounts(connected: &ConnectedClient) -> Vec<SessionMailAccount> {
-    let session = connected.client.session();
-    let mut accounts = session
-        .accounts()
-        .filter(|id| **id != connected.account_id)
-        .filter_map(|id| {
-            let account = session.account(id)?;
-            account.capability(MAIL_CAPABILITY)?;
-            Some(SessionMailAccount {
+/// as a team's, which the server shares with the user who signed in, with
+/// the addresses each lets the user send from. Only those the user may
+/// change and send from are asked for their identities (RFC 8621 section
+/// 6), as many in a request as the server takes: accounts a request fails
+/// for are left without addresses, so none of them opens until the Session
+/// is read again.
+pub async fn other_mail_accounts(connected: &ConnectedClient) -> Vec<SessionMailAccount> {
+    let (mut accounts, sending) = {
+        let session = connected.client.session();
+        let mut accounts = Vec::new();
+        let mut sending = Vec::new();
+        for id in session.accounts().filter(|id| **id != connected.account_id) {
+            let Some(account) = session.account(id) else {
+                continue;
+            };
+            if account.capability(MAIL_CAPABILITY).is_none() {
+                continue;
+            }
+            if account_is_eligible(&session, id) {
+                sending.push(id.clone());
+            }
+            accounts.push(SessionMailAccount {
                 id: id.clone(),
                 name: account.name().trim().to_owned(),
                 personal: account.is_personal(),
-                opens: account_is_eligible(&session, id),
+                addresses: Vec::new(),
+            });
+        }
+        (accounts, sending)
+    };
+    let per_request = connected
+        .client
+        .session()
+        .core_capabilities()
+        .map_or(16, |core| core.max_calls_in_request())
+        .max(1);
+    for ids in sending.chunks(per_request) {
+        let calls = ids
+            .iter()
+            .map(|id| {
+                (
+                    "Identity/get",
+                    serde_json::json!({ "accountId": id, "ids": null, "properties": ["email"] }),
+                )
             })
-        })
-        .collect::<Vec<_>>();
+            .collect();
+        match connected
+            .calls(
+                &[CORE_CAPABILITY, MAIL_CAPABILITY, SUBMISSION_CAPABILITY],
+                calls,
+            )
+            .await
+        {
+            Ok(answers) => {
+                for (id, answer) in ids.iter().zip(answers) {
+                    if let Some(account) = accounts.iter_mut().find(|account| account.id == *id) {
+                        account.addresses = sending_addresses(&account.name, &answer);
+                    }
+                }
+            }
+            Err(error) => {
+                tracing::warn!(%error, "JMAP: the identities of shared accounts couldn't be read");
+            }
+        }
+    }
     accounts.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
     accounts
+}
+
+/// The addresses an account named `name` lets the user send from, as its
+/// identities in `answer` say: each mailbox once, as its first identity
+/// spells it, in the server's order but its name first when the user may
+/// send from that. None when the server refused to list them, as Stalwart
+/// up to 0.16 does for an account that only shared folders with the user,
+/// while it offers to submit mail there.
+fn sending_addresses(name: &str, answer: &Answer) -> Vec<String> {
+    let Answer::Done(arguments) = answer else {
+        return Vec::new();
+    };
+    let identities = arguments["list"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|identity| identity["email"].as_str())
+        .filter_map(crate::normalize_account_email)
+        .collect::<Vec<_>>();
+    let mut addresses = Vec::<String>::new();
+    // RFC 8621 §6: `*@domain` is no address of its own, but lets the user
+    // send from any address at the domain.
+    for address in identities.iter().filter(|email| !email.starts_with("*@")) {
+        if !addresses
+            .iter()
+            .any(|known| crate::accounts::same_mailbox(known, address))
+        {
+            addresses.push(address.clone());
+        }
+    }
+    if let Some(at) = addresses
+        .iter()
+        .position(|address| crate::accounts::same_mailbox(address, name))
+    {
+        let named = addresses.remove(at);
+        addresses.insert(0, named);
+    } else if let Some(named) = crate::normalize_account_email(name)
+        && identities
+            .iter()
+            .any(|email| super::sync::identity_matches(email, &named))
+    {
+        addresses.insert(0, named);
+    }
+    addresses
 }
 
 /// A mail account a JMAP Session lists.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionMailAccount {
     pub id: String,
-    /// What the server calls it, usually its address.
+    /// What the server calls it. RFC 8620 makes it only a name to show:
+    /// Stalwart's is the account's address, Cyrus's the user's login.
     pub name: String,
     /// Whether it's the user's own, rather than shared with them.
     pub personal: bool,
-    /// Whether Flectar Mail can open it: it can be written to, and mail sent
-    /// from it.
-    pub opens: bool,
+    /// The addresses the user may send from in it, from its identities: none
+    /// for an account the user may not change and send from, which Flectar
+    /// Mail doesn't open.
+    pub addresses: Vec<String>,
+}
+
+impl SessionMailAccount {
+    /// Whether Flectar Mail opens it: the user may change it and send from
+    /// it.
+    pub fn opens(&self) -> bool {
+        !self.addresses.is_empty()
+    }
+
+    /// The address its shared mailbox has: its name when the user may send
+    /// from that, as on Stalwart, or else its first identity's.
+    pub fn address(&self) -> Option<&str> {
+        self.addresses.first().map(String::as_str)
+    }
 }
 
 /// Connect through the app's proxy settings.
@@ -1120,6 +1228,47 @@ pub(crate) mod tests {
             SUBMISSION_CAPABILITY: {"maxDelayedSend": 0, "submissionExtensions": {}}
         }}}});
         assert_eq!(submission_delay(&none, "u1"), 0);
+    }
+
+    #[test]
+    fn a_shared_account_sends_from_its_identities_and_its_name_first() {
+        let identities = |emails: &[&str]| {
+            Answer::Done(serde_json::json!({
+                "list": emails
+                    .iter()
+                    .map(|email| serde_json::json!({ "email": email }))
+                    .collect::<Vec<_>>(),
+            }))
+        };
+        // Each mailbox once, as its first identity spells it.
+        assert_eq!(
+            sending_addresses(
+                "team@example.test",
+                &identities(&[
+                    "sales@example.test",
+                    "Team@Example.test",
+                    "Sales@example.test",
+                    "team@example.test"
+                ])
+            ),
+            ["Team@example.test", "sales@example.test"]
+        );
+        // `*@domain` is no address, but lets the name be one.
+        let wildcard = identities(&["*@example.test", "help@example.test"]);
+        assert_eq!(
+            sending_addresses("team@example.test", &wildcard),
+            ["team@example.test", "help@example.test"]
+        );
+        assert_eq!(
+            sending_addresses("team@other.test", &wildcard),
+            ["help@example.test"]
+        );
+        assert!(sending_addresses("IT team", &identities(&["*@example.test"])).is_empty());
+        let refused = Answer::Failed {
+            kind: "accountNotSupportedByMethod".into(),
+            description: None,
+        };
+        assert!(sending_addresses("team@example.test", &refused).is_empty());
     }
 
     async fn read_request_head(stream: &mut tokio::net::TcpStream) -> String {

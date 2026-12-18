@@ -499,14 +499,14 @@ mail on this device. A new share shows at the next check of the account's
 mail. The mailbox opens with the JMAP account's password and keeps none of its
 own, and its mail, folders and sent mail stay apart from the account's own.
 Flectar Mail opens a shared mailbox the server lets the account change and
-send from, not one shared for reading only, nor one the server names without
-an email address.
+send from, not one shared for reading only. It takes the address the server
+lets you send from there, which is usually the one the server names it by.
 
 A shared mailbox you remove isn't added again by itself. To bring it back,
 choose **Add…** next to **Shared mailboxes** on the JMAP account's card, or
-**Add shared mailbox…** in its menu in the sidebar, and type the address the
-server shares it under. When the server shares no mailbox at that address,
-Flectar Mail lists the ones it does share.
+**Add shared mailbox…** in its menu in the sidebar, and type an address you
+send from in it. When the server shares no mailbox at that address, Flectar
+Mail lists the ones it does share.
 
 **Edit** on the shared mailbox's card edits the JMAP account it opens with: a
 new password there opens the shared mailboxes too. Removing the JMAP account
