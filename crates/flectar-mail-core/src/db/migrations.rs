@@ -129,7 +129,10 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!("migrations/104_files_of_drafts.sql")),
     Migration::Plain(include_str!("migrations/105_reply_to.sql")),
     Migration::TableRebuild(include_str!("migrations/106_graph_mail.sql")),
-    Migration::Plain(include_str!("migrations/107_gmail_history_threads.sql")),
+    Migration::Plain(include_str!(
+        "migrations/107_notification_preview_waited.sql"
+    )),
+    Migration::Plain(include_str!("migrations/108_gmail_history_threads.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
