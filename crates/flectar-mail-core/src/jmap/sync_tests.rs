@@ -8922,3 +8922,13 @@ async fn a_jmap_body_that_failed_to_download_says_so() {
     body_actor(fixture.ctx.clone(), fixture.config.clone(), requests).await;
     fixture.assert_failed(BodyFailure::Failed).await;
 }
+
+/// A JMAP server that can't be reached says to check the connection.
+#[tokio::test]
+async fn a_jmap_server_out_of_reach_says_to_check_the_connection() {
+    use crate::sync::body_failures::{BodyFailure, testing};
+    let mut fixture = testing::refused("jmap", true).await;
+    let requests = fixture.request();
+    body_actor(fixture.ctx.clone(), fixture.config.clone(), requests).await;
+    fixture.assert_failed(BodyFailure::Unreachable).await;
+}

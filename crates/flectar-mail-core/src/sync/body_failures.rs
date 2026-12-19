@@ -28,15 +28,21 @@ pub enum BodyFailure {
     /// The server couldn't be reached: the device is offline, or the
     /// connection failed or timed out.
     Unreachable,
-    /// The server was reached but didn't send the body.
+    /// The server was reached but didn't send the body, or said to ask
+    /// again later.
     Failed,
 }
 
 impl BodyFailure {
-    /// The failure an error of a body download stands for.
+    /// The failure an error of a body download stands for. A network error
+    /// is often an answer to try again later, such as an HTTP 5xx or an
+    /// Exchange server busy for now, which the connection has nothing to do
+    /// with, so it counts only when it says no connection was made or
+    /// nothing came in time.
     pub fn of(error: &CoreError) -> Self {
         match error {
-            CoreError::Offline | CoreError::Network(_) => Self::Unreachable,
+            CoreError::Offline => Self::Unreachable,
+            CoreError::Network(reason) if never_answered(reason) => Self::Unreachable,
             CoreError::Imap(reason) | CoreError::Jmap(reason)
                 if crate::queue::is_connection_failure(reason) =>
             {
@@ -52,6 +58,25 @@ impl BodyFailure {
             Self::Failed => "failed",
         }
     }
+}
+
+/// Whether a network error, as the transports word one, says the
+/// connection couldn't be made or the server didn't answer in time: an
+/// Exchange connection ("connect mail.example.com: ...", "Exchange didn't
+/// answer within 60s", "... stalled for 60s") or a JMAP request ("could not
+/// connect", "did not answer in time"). Gmail says `Offline` for those.
+fn never_answered(reason: &str) -> bool {
+    let reason = reason.to_ascii_lowercase();
+    reason.starts_with("connect ")
+        || [
+            "could not connect",
+            "did not answer in time",
+            "didn't answer within",
+            "stalled for",
+            "timed out",
+        ]
+        .iter()
+        .any(|words| reason.contains(words))
 }
 
 /// A body that failed to download.
@@ -259,8 +284,8 @@ pub(crate) mod testing {
                     rusqlite::params![
                         protocol,
                         port,
-                        format!("http://127.0.0.1:{port}/"),
-                        format!("http://127.0.0.1:{port}/EWS/Exchange.asmx"),
+                        format!("https://127.0.0.1:{port}/"),
+                        format!("https://127.0.0.1:{port}/EWS/Exchange.asmx"),
                     ],
                 )?;
                 conn.execute(
@@ -346,14 +371,32 @@ mod tests {
             CoreError::Network("connect mail.test.dev:443: refused".into()),
             CoreError::Imap("connect mail.test.dev:993: timed out after 30s".into()),
             CoreError::Jmap("connection closed".into()),
+            CoreError::Network("connect mail.test.dev: timed out after 30s".into()),
+            CoreError::Network("Exchange didn't answer within 60s".into()),
+            CoreError::Network(
+                "JMAP request failed: could not connect (https://mail.test.dev/jmap/): refused"
+                    .into(),
+            ),
+            CoreError::Network(
+                "JMAP message download failed: the server did not answer in time".into(),
+            ),
         ] {
             assert_eq!(BodyFailure::of(&error), BodyFailure::Unreachable, "{error}");
         }
+        // A server that answered, if only to say to ask again later.
         for error in [
             CoreError::NotFound("message 7".into()),
             CoreError::Imap("BODY[] missing from the server's answer".into()),
             CoreError::Exchange("mail.test.dev: ErrorItemNotFound".into()),
             CoreError::NeedsReauth,
+            CoreError::Network("Gmail 503 Service Unavailable: Backend Error".into()),
+            CoreError::Network("invalid Gmail JSON: EOF while parsing a value".into()),
+            CoreError::Network("malformed Gmail batch part".into()),
+            CoreError::Network("connect.test.dev is unavailable for now (502 Bad Gateway)".into()),
+            CoreError::Network(
+                "connect.test.dev: ErrorConnectionFailed: the mailbox server is busy".into(),
+            ),
+            CoreError::Network("mail.test.dev closed the connection before answering".into()),
         ] {
             assert_eq!(BodyFailure::of(&error), BodyFailure::Failed, "{error}");
         }

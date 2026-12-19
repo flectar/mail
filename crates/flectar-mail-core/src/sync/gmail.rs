@@ -6074,7 +6074,16 @@ async fn read_bodies<F, Fut>(
                     }
                     Err(error) => {
                         tracing::warn!(account_id, %thread_id, %error, "Gmail hydration failed");
-                        failed_threads.insert(thread_id, BodyFailure::of(&error));
+                        // Gmail says `Offline` when no connection was made
+                        // or nothing came in time. Its other network errors
+                        // are answers, such as a 5xx, which Google's error
+                        // guide calls the server's own (#1116).
+                        let failure = if matches!(error, CoreError::Offline) {
+                            BodyFailure::Unreachable
+                        } else {
+                            BodyFailure::Failed
+                        };
+                        failed_threads.insert(thread_id, failure);
                     }
                 }
             }
@@ -8886,6 +8895,49 @@ mod body_retry_tests {
         assert_eq!(failures.recorded(811), Some(BodyFailure::Unreachable));
         assert_eq!(failures.recorded(812), Some(BodyFailure::Failed));
         assert_eq!(failures.recorded(813), None);
+    }
+
+    /// A Gmail server error or an answer that isn't JSON came from a
+    /// server that answered, so the reader doesn't say to check the
+    /// connection.
+    #[tokio::test]
+    async fn a_gmail_server_error_is_not_a_connection_problem() {
+        let (_dir, ctx, _config) = gmail_account().await;
+        claimed(
+            &ctx,
+            &[
+                (830, Some("thread-a")),
+                (831, Some("thread-b")),
+                (832, Some("thread-c")),
+            ],
+        )
+        .await;
+
+        read_bodies(&ctx, 1, vec![830, 831, 832], |thread_id| async move {
+            let error =
+                r#"{"error":{"errors":[{"reason":"backendError"}],"message":"Backend Error"}}"#;
+            let (status, body) = match thread_id.as_str() {
+                "thread-a" => (503, error),
+                "thread-b" => (500, error),
+                _ => (200, "<html>not JSON</html>"),
+            };
+            let response = hyper::Response::builder()
+                .status(status)
+                .body(body.to_owned())
+                .unwrap();
+            google_json(reqwest::Response::from(response))
+                .await
+                .map(|_| Vec::new())
+        })
+        .await;
+
+        for id in [830, 831, 832] {
+            assert_eq!(
+                ctx.body_failures.recorded(id),
+                Some(BodyFailure::Failed),
+                "{id}"
+            );
+        }
     }
 
     /// When Gmail asks to wait, the reader stops asking, the account
