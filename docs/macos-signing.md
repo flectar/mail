@@ -24,7 +24,9 @@ dependency. For each architecture, `scripts/sign-macos-release.sh`:
 1. imports the certificate into a temporary keychain, with a key that can sign
    but can't be exported, and deletes the keychain when the script ends,
    whether it succeeds or fails (`scripts/macos-signing-keychain.sh`);
-2. signs every nested code item first, deepest first, then the app, with the
+2. refuses an app ZIP that holds anything but files and folders inside the
+   app's folder (`scripts/check-macos-app-zip.py`), unpacks it, and signs
+   every nested code item first, deepest first, then the app, with the
    hardened runtime and a secure timestamp (`scripts/sign-macos-app.sh`). It
    doesn't use `codesign --deep` to sign;
 3. notarizes the app with `xcrun notarytool submit --wait`, prints the notary

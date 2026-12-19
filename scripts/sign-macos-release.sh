@@ -67,6 +67,10 @@ if [[ -z "${identity:-}" ]]; then
 fi
 
 mkdir "$work/unpacked"
+# The ZIP comes from a job that compiled every dependency, and it is unpacked
+# here next to this job's keys and scripts. The app holds only files and
+# folders, so refuse links and paths out of the folder before ditto runs.
+python3 -I "$scripts/check-macos-app-zip.py" "$adhoc_zip"
 ditto -x -k "$adhoc_zip" "$work/unpacked"
 app="$work/unpacked/Flectar Mail.app"
 bash "$scripts/sign-macos-app.sh" "$app" "$identity" "$team_id"
