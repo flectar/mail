@@ -2879,10 +2879,11 @@ impl CoreMailSource {
         &self,
         owner_id: i64,
         address: &str,
+        open_url: impl FnOnce(String) -> Result<(), String> + Send,
     ) -> Result<Result<Account, flectar_mail_core::shared_mailboxes::SharedMailboxRefusal>, String>
     {
         self.core
-            .add_microsoft_shared_mailbox(owner_id, address)
+            .add_microsoft_shared_mailbox_with_consent(owner_id, address, Some(open_url))
             .await
             .map_err(|error| error.to_string())
     }
@@ -3651,14 +3652,13 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    /// Adds or edits a password account. The error stays whole, so that a
+    /// certificate issued for other names can be shown (#891).
     pub async fn add_password_account(
         &self,
         args: AddPasswordAccountArgs,
-    ) -> Result<Account, String> {
-        self.core
-            .add_account_password(args)
-            .await
-            .map_err(|error| error.to_string())
+    ) -> Result<Account, flectar_mail_core::error::CoreError> {
+        self.core.add_account_password(args).await
     }
 
     pub async fn start_oauth_with_calendar<F>(
@@ -5745,6 +5745,7 @@ mod tests {
             (Provider::Generic, MailProtocol::Imap),
             (Provider::Gmail, MailProtocol::Gmail),
             (Provider::Microsoft, MailProtocol::Imap),
+            (Provider::Microsoft, MailProtocol::Graph),
         ] {
             let mut account = test_account();
             account.provider = provider;

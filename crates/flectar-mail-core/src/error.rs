@@ -53,6 +53,11 @@ pub enum CoreError {
     Smtp(String),
     #[error("tls error: {0}")]
     Tls(String),
+    /// A server's certificate passed every check but the name: it is issued
+    /// for other names, and the account holds no exception that accepts it
+    /// for this server. Its owner may accept it (#891).
+    #[error("tls error: {0}")]
+    CertificateNameMismatch(Box<crate::net::tls::CertificateMismatch>),
     #[error("auth failed: {0}")]
     Auth(String),
     #[error("account needs re-authentication")]
@@ -108,7 +113,7 @@ impl CoreError {
             CoreError::Exchange(_) | CoreError::ExchangeRefused(_) => "exchange",
             CoreError::SendUncertain(_) => "send_uncertain",
             CoreError::Smtp(_) => "smtp",
-            CoreError::Tls(_) => "tls",
+            CoreError::Tls(_) | CoreError::CertificateNameMismatch(_) => "tls",
             CoreError::Auth(_) => "auth",
             CoreError::NeedsReauth => "needs_reauth",
             CoreError::CredentialStoreUnavailable(_) => "credential_store_unavailable",

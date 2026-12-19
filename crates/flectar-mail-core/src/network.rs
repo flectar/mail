@@ -392,6 +392,7 @@ fn incoming_server(config: &AccountConfig) -> Option<(&'static str, String, u16)
                 url.port_or_known_default()?,
             ))
         }
+        MailProtocol::Graph => Some(("https", "graph.microsoft.com".into(), 443)),
         MailProtocol::Gmail => Some(("https", "gmail.googleapis.com".into(), 443)),
         MailProtocol::Local => None,
     }

@@ -9,6 +9,10 @@ import { EmailComposer } from "email-composer.slint";
 // window drives the message moved into it.
 export global ComposerUi {
     in-out property <bool> open: false;
+    // Goes up as each message opens, with `open` set true after it. One
+    // opened in place of a minimized one keeps `open` true throughout, so
+    // the count is what tells the composer a message opened.
+    in property <int> openings: 0;
     // On the desktop the message can wait at the bottom of the window,
     // kept as it is, while the user goes on with the rest of the app.
     in-out property <bool> minimized: false;
@@ -221,6 +225,7 @@ export global ComposerUi {
 // The composer bound to its window's ComposerUi and the application theme.
 export component BoundComposer inherits EmailComposer {
     open: ComposerUi.open;
+    openings: ComposerUi.openings;
     mode: ComposerUi.mode;
     to <=> ComposerUi.to;
     cc <=> ComposerUi.cc;

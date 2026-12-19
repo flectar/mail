@@ -584,7 +584,12 @@ impl Core {
                 .await?;
             if kind == Kind::Oauth {
                 self.tokens.invalidate(account_id).await;
-                match self.tokens.access_token(account_id, account.provider).await {
+                let renewed = if account.mail_protocol == crate::models::MailProtocol::Graph {
+                    self.tokens.graph_mail_token(account_id).await
+                } else {
+                    self.tokens.access_token(account_id, account.provider).await
+                };
+                match renewed {
                     Ok(_) => {}
                     // Revoked or expired: never keep it, and say which one
                     // failed, so a device with another that works shares
