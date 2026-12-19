@@ -104,6 +104,18 @@ moves on, and Escape closes the list and keeps the value. The value changes only
 when one is chosen, so moving through the list or scrolling over it never saves
 anything. Finding a value by typing its first letters isn't there yet.
 
+**Menu button** (`menu-button.slint`) shows what its menu chose and opens that
+menu: the choice's name, its dot where it has one, and a chevron. The menu is
+the app's own and takes its entries as that one does. `on-bar` is for a button
+on a bar, such as the one at the window's top, where a look draws it as that
+bar's own buttons, and `selected` is for a choice that narrows what the view
+shows, which a look may mark. The keys follow the
+[WAI-ARIA menu button](https://www.w3.org/WAI/ARIA/apg/patterns/menu-button/).
+Return, Space and Down open the menu on its first entry, and a press on the
+button of an open menu closes it. The profile switcher is one
+(`profile-switcher.slint`). Its profiles come from the Rust code as entries
+(`ProfileMenu`), because Slint can't make one list out of another.
+
 **Text field** (`LineEdit` in `controls.slint`) and **text area** (`TextEdit`
 in `controls.slint`) take typed text. A text area is at least 80 px tall.
 
@@ -178,6 +190,10 @@ a line between groups, and destructive entries in red.
   sometimes is `hidden`, so one list covers every case. A line separates two
   shown entries whose `group` differs. `model` and `model-titles` add entries
   from a model after the fixed ones, and `trailing` comes after them.
+- An entry can have a `dot` of its own color where an icon would be, such as
+  a profile's, and a `detail`, a few words at its end. With `check-column` the
+  checks keep the first column and the icons and dots have the next one, so an
+  entry shows its check beside its dot, as WinUI's and AppKit's menus do.
 - A submenu is a page. An entry with a `submenu` opens the entries whose
   `parent` names it, in place of the menu and under a Back row, as phone menus
   show them.
@@ -354,6 +370,7 @@ has and the look draws the rest.
 | `IconButton` and the buttons built on it | `IconButtonFace` |
 | `LineEdit`, `TextEdit`, `AddressField`, and through them the date and time fields | `FieldFace` |
 | `Select` | `SelectFace`, and `SelectOptionFace` for a value in its list |
+| `MenuButton` | `MenuButtonFace` |
 | `Tabs` | `TabTrackFace` for the track and `TabFace` for each tab |
 | `Switch`, `CheckBox`, `SelectionCheckBox`, `RadioButton` | `SwitchFace`, `CheckBoxFace`, `SelectionCheckBoxFace`, `RadioButtonFace` |
 | `TextLink`, `Badge` | `TextLinkFace`, `BadgeFace` |
@@ -664,9 +681,10 @@ bar across its top (`TabStripMetrics.bar-for-controls`): the window's buttons
 stand in the panel's head, in a row of the look's height
 (`TabStripMetrics.controls-row`, which `WindowChrome.band-height` hands the
 Rust code that places a Mac's buttons), and the capsule comes after them. Under
-them "All accounts" is a pop-up button with a quiet fill
-(`ProfilePillMetrics.plain-all-in-sidebar`), and words in the bar with the
-tabs. While no sidebar shows, the column of destinations starts under that row.
+them the profile switcher is a pop-up button with a quiet fill, and in the bar
+with the tabs a capsule of glass as tall as the tabs' track (`MenuButtonFace`,
+`TabStripMetrics.profile-height`). While no sidebar shows, the column of
+destinations starts under that row.
 With tabs on, the bar that holds them is the window's. The message list has its
 name over it, with the sidebar's button and the new email's beside it
 (`MailListMetrics.titled-head`, `ListHeadSlot`), so the sidebar's own button

@@ -7451,7 +7451,6 @@ msgid ""
 msgstr ""
 
 #: ui/components/profile-controls.slint
-#: ui/components/profile-switcher.slint
 #: ui/dialogs/settings-dialog.slint
 msgid "Profiles"
 msgstr ""
