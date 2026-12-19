@@ -1,10 +1,6 @@
-//! Minimal Microsoft Graph client: mint a Teams online meeting, write events
-//! into the user's Outlook / Microsoft 365 calendar, and pull calendars +
-//! events back (calendarView delta) for two-way sync - Microsoft has no
-//! CalDAV endpoint, so Graph is the only calendar API for these accounts.
-//!
-//! Auth is a delegated (per-user) Graph access token obtained separately from
-//! the mail token, see `oauth::tokens::TokenProvider::access_token_for_scope`.
+//! Microsoft Graph transport, Outlook mail and calendar, and Teams meetings.
+//! Mail uses a delegated token for the account's mailbox protocol. Optional
+//! features obtain their own scoped tokens through the same token provider.
 
 use crate::error::{CoreError, Result};
 use crate::http_body;
@@ -26,6 +22,33 @@ fn graph_http_client(owner: Owner) -> Result<reqwest::Client> {
     });
     HTTP.get(owner)
         .map_err(|error| CoreError::Network(format!("graph HTTP client: {error}")))
+}
+
+pub(crate) mod mail;
+
+/// Requests always validate the destination before a test can substitute
+/// its loopback server. Production never follows HTTP redirects.
+fn transport(owner: Owner, url: url::Url, _token: &str) -> Result<(url::Url, reqwest::Client)> {
+    #[cfg(test)]
+    let (url, client) = match test_server::endpoint(_token) {
+        Some(origin) => {
+            let mut local = url::Url::parse(&origin).expect("mock origin");
+            local.set_path(url.path());
+            local.set_query(url.query());
+            (
+                local,
+                crate::net::tls::client_builder()
+                    .no_proxy()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()
+                    .unwrap(),
+            )
+        }
+        None => (url, graph_http_client(owner)?),
+    };
+    #[cfg(not(test))]
+    let client = graph_http_client(owner)?;
+    Ok((url, client))
 }
 
 /// A created Teams online meeting (only the fields we surface today).
@@ -85,26 +108,7 @@ async fn request_raw(
     prefer: Option<&str>,
 ) -> Result<(u16, String)> {
     let url = validated_graph_url(path_or_url)?;
-    #[cfg(test)]
-    let (url, client) = match test_server::endpoint(access_token) {
-        Some(origin) => {
-            let mut local = url::Url::parse(&origin).expect("mock origin");
-            local.set_path(url.path());
-            local.set_query(url.query());
-            (
-                local,
-                crate::net::tls::client_builder()
-                    .no_proxy()
-                    .build()
-                    .unwrap(),
-            )
-        }
-        None => (url, graph_http_client(owner)?),
-    };
-    #[cfg(not(test))]
-    let client = graph_http_client(owner)?;
-    // reqwest is built without the `json` feature here, so set the body/headers
-    // by hand rather than `.json()`.
+    let (url, client) = transport(owner, url, access_token)?;
     let mut req = client.request(method, url).bearer_auth(access_token);
     if let Some(prefer) = prefer {
         req = req.header("Prefer", prefer);
@@ -178,11 +182,15 @@ async fn request_json(
 /// A request that never got an answer. Unreachable is offline, as for the
 /// other calendar servers, so calendar sync and its queued changes wait for
 /// the network instead of failing.
+/// URLs may contain delta tokens or pre-authorized upload credentials.
 fn send_error(error: reqwest::Error) -> CoreError {
     if error.is_connect() || error.is_timeout() {
         CoreError::Offline
     } else {
-        CoreError::Network(format!("graph request failed: {error}"))
+        CoreError::Network(format!(
+            "Microsoft Graph request failed: {}",
+            error.without_url()
+        ))
     }
 }
 

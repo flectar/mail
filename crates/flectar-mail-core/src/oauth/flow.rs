@@ -5,7 +5,7 @@
 use crate::error::{CoreError, Result};
 use crate::models::Provider;
 use crate::net::proxy::{Owner, SharedClient};
-use crate::oauth::providers::for_provider;
+use crate::oauth::providers::{self, OAuthProviderConfig};
 use crate::oauth::redirect::{
     LoopbackRedirectBroker, OAUTH_REDIRECT_TIMEOUT, OAuthRedirectBrokerHandle,
 };
@@ -98,9 +98,19 @@ pub async fn authorize_with_broker(
     redirects: OAuthRedirectBrokerHandle,
     open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
 ) -> Result<OAuthOutcome> {
-    let cfg = for_provider(provider)
+    let cfg = providers::for_provider(provider)
         .ok_or_else(|| CoreError::Auth("provider does not use oauth".into()))?;
+    authorize_mail(provider, cfg, extra_scopes, login_hint, redirects, open_url).await
+}
 
+pub(crate) async fn authorize_mail(
+    provider: Provider,
+    cfg: &OAuthProviderConfig,
+    extra_scopes: &[&str],
+    login_hint: Option<&str>,
+    redirects: OAuthRedirectBrokerHandle,
+    open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
+) -> Result<OAuthOutcome> {
     let mut scopes = cfg.scopes.to_vec();
     for extra in extra_scopes {
         if !scopes.contains(extra) {
@@ -369,7 +379,10 @@ mod tests {
     };
 
     /// A platform sign-in service that turns every request down.
-    struct RefusingPlatform;
+    struct RefusingPlatform {
+        expected_provider: Provider,
+        expected_scopes: &'static [&'static str],
+    }
 
     #[async_trait::async_trait]
     impl OAuthRedirectBroker for RefusingPlatform {
@@ -383,10 +396,13 @@ mod tests {
 
         async fn authorize_platform(
             &self,
-            _provider: Provider,
-            _scopes: &[&str],
-            _interactive: bool,
+            provider: Provider,
+            scopes: &[&str],
+            interactive: bool,
         ) -> Option<Result<PlatformAuthorization>> {
+            assert!(interactive);
+            assert_eq!(provider, self.expected_provider);
+            assert_eq!(scopes, self.expected_scopes);
             Some(Err(CoreError::Auth("refused by the platform".into())))
         }
     }
@@ -399,7 +415,10 @@ mod tests {
             Provider::Gmail,
             &[],
             None,
-            std::sync::Arc::new(RefusingPlatform),
+            std::sync::Arc::new(RefusingPlatform {
+                expected_provider: Provider::Gmail,
+                expected_scopes: providers::GOOGLE.scopes,
+            }),
             |_| panic!("a platform sign-in opens no browser"),
         )
         .await
@@ -409,6 +428,35 @@ mod tests {
             matches!(&error, CoreError::Auth(message) if message == "refused by the platform"),
             "{error}"
         );
+    }
+
+    // Exercise the same entry point as the account chooser. Stop before a
+    // browser opens, so a change to the requested resource fails offline.
+    #[tokio::test]
+    async fn adding_outlook_requests_only_graph_mail_and_sign_in_scopes() {
+        use crate::accounts::credentials::DevelopmentFileCredentialStore;
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let core = crate::Core::start_mail_ui_with_platform(
+            crate::config::Paths::for_tests(dir.path()),
+            Arc::new(DevelopmentFileCredentialStore::new(
+                dir.path().join("credentials.json"),
+            )),
+            Arc::new(RefusingPlatform {
+                expected_provider: Provider::Microsoft,
+                expected_scopes: providers::GRAPH_MAIL.scopes,
+            }),
+        )
+        .await
+        .unwrap();
+        let result = core
+            .start_oauth_with_calendar(Provider::Microsoft, false, |_| panic!("unexpected browser"))
+            .await;
+        assert!(
+            matches!(result, Err(CoreError::Auth(message)) if message == "refused by the platform")
+        );
+        assert!(core.list_accounts().await.unwrap().is_empty());
     }
 
     #[test]
