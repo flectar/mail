@@ -57,8 +57,9 @@ export component FoldersDialog inherits Rectangle {
     callback close();
 
     private property <bool> loaded: FolderVisibility.account-id == root.account.id && !FolderVisibility.loading;
-    // IMAP and JMAP accounts choose which folders sync.
-    private property <bool> has-sync: root.account.mail_protocol == "imap" || root.account.mail_protocol == "jmap";
+    // Protocols with per-folder sync settings.
+    private property <bool> has-sync: root.account.mail_protocol == "imap" || root.account.mail_protocol == "jmap"
+        || root.account.mail_protocol == "exchange" || root.account.mail_protocol == "graph";
     // The switches' columns, clear of the scroll bar.
     private property <length> column-width: 52px;
     private property <length> columns-width: (root.has-sync ? 2 : 1) * root.column-width + 6px;

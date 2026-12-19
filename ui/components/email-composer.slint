@@ -679,7 +679,6 @@ export component EmailComposer inherits Rectangle {
         ComposerToolbar {
             compact: root.compact;
             templates-shown: !root.signature-mode;
-            reminder-shown: !root.signature-mode;
             plain-text: root.plain-text;
             format-switch-shown: !root.signature-mode;
             plain-text-chosen(plain) => { root.plain-text-chosen(plain); }
@@ -714,8 +713,6 @@ export component EmailComposer inherits Rectangle {
                 InstalledFonts.search("");
                 root.font-picker-open = true;
             }
-            remind-time: root.remind-time;
-            remind => { root.remind(); }
             translate-shown: root.translate-shown && !root.signature-mode;
             improve-shown: root.improve-shown && !root.signature-mode;
             ai-prompts: root.ai-prompts;
@@ -1339,6 +1336,8 @@ export component EmailComposer inherits Rectangle {
             sending: root.sending;
             shrinking-photos: root.shrinking-photos;
             attaching-files: root.attaching-files;
+            accent-background: root.accent-background;
+            accent-color: root.accent-color;
             control-hover-color: root.control-hover-color;
             muted-color: root.muted-color;
             raised-color: root.raised-color;
@@ -1347,6 +1346,8 @@ export component EmailComposer inherits Rectangle {
             signature: root.signature-mode;
             submit(send-now) => { root.submit(send-now); }
             schedule-send => { root.schedule-send(); }
+            remind-time: root.remind-time;
+            remind => { root.remind(); }
             save-signature => { root.save-signature(); }
             pick-attachments => { root.pick-attachments(); }
             link-sharing: root.link-sharing;

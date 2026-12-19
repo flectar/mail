@@ -7803,7 +7803,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     link_services::install(&app, &state, &runtime, platform.external_urls.clone());
     read_receipts::install(&app, &state, &runtime);
     folder_roles::install(&app, &state, &runtime);
-    shared_mailboxes::install(&app, &state, &runtime, &ui_task_tx);
+    shared_mailboxes::install(
+        &app,
+        &state,
+        &runtime,
+        &ui_task_tx,
+        platform.external_urls.clone(),
+    );
     message_source::install(&app, &state, &runtime, platform.documents.clone());
     folder_visibility::install(&app, &state, &runtime);
     address_books::install(&app, &state, &runtime);
@@ -7860,6 +7866,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     );
 
     dav_discovery::install(&app, &state, &runtime);
+
+    let gmail_form = app.as_weak();
+    app.global::<AccountDiscovery>().on_use_gmail_servers(move || {
+        if let Some(app) = gmail_form.upgrade() {
+            account_discovery::use_gmail_servers(&app);
+        }
+    });
 
     let suggestion_app = app.as_weak();
     let suggestion_state = Rc::clone(&state);
@@ -7984,7 +7997,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     )
                 }
                 MailProtocol::Exchange => (0, 0, UiMessage::plain("Signing in to Exchange…")),
-                MailProtocol::Gmail | MailProtocol::Local => {
+                MailProtocol::Gmail | MailProtocol::Graph | MailProtocol::Local => {
                     unsupported();
                     return;
                 }
@@ -8164,7 +8177,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         app.set_oauth_authorization_url("".into());
         app.set_oauth_browser_error(false);
         app.set_oauth_in_progress(true);
-        let connect_calendar = app.get_connect_calendar_on_add();
+        // Outlook sign-in only asks for mail. Connecting a calendar in
+        // Settings requests its additional permissions when the user asks.
+        let connect_calendar = provider == Provider::Gmail && app.get_connect_calendar_on_add();
         app.set_sync_status(UiMessage::plain(
             "Complete sign-in in your browser, or choose Cancel here.",
         ));
