@@ -347,6 +347,30 @@ it is, because another address is another account. Other addresses an account
 sends from go on its **Signatures** tab, as
 [Sender addresses](#sender-addresses) describes.
 
+## Certificates issued for other names
+
+Some providers serve their own certificate for every domain they host, so a
+school's or company's mail server presents a certificate for the provider's
+name instead of its own. Flectar Mail refuses such a server by default, as
+someone impersonating it would look the same. When connecting fails only for
+that reason, the account form shows the names the certificate is issued for,
+its organization, issuer, validity, SHA-256 fingerprint and certification
+path, with a warning. The focus starts on **Don't trust**, which leaves it
+untrusted, and **Trust this certificate** accepts it for that server and port
+alone. The other checks still apply, so the certificate has to come from an
+authority the device trusts and be within its validity period.
+
+Each trusted certificate is listed in the account's form, where **Remove**
+takes it back. A trusted certificate covers one server and port. When the
+IMAP and SMTP servers present the same certificate, trusting it once covers
+both. When the server presents another certificate later, such as a renewed
+one, the account stops connecting and says the certificate changed. Providers
+renew certificates every few months, and each renewed certificate has to be
+trusted again the same way. Saving the account's form shows the new
+certificate beside the trusted one, with any difference in names,
+organization or issuer marked, and it's trusted only from there. Flectar Mail
+Sync takes trusted certificates to your other devices.
+
 ## Advanced account settings
 
 When you add or edit an IMAP or POP3 account, **Advanced settings** at the end
@@ -432,6 +456,12 @@ until you choose otherwise. Sent and Archive hold mail from an account's first
 days, so they offer no **If not empty**. The Inbox always shows, and so does the
 mailbox you have open, below **More** when it's under it. A mailbox with folders
 in it keeps its row while it's empty.
+
+With more than one account, the **Accounts** heading has a button beside **Add
+account** that collapses every account while any is expanded, and expands them
+all when every account is collapsed. Its tooltip reads **Collapse all accounts**
+or **Expand all accounts**. Expanding brings back each account's previous labels
+and **More** rows; accounts still start expanded.
 
 Mail dragged from the list to a mailbox, folder or label in the sidebar goes
 there. Held for a second over a closed row, such as **More**, an account, or a

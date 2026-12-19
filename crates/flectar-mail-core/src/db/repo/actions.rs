@@ -848,6 +848,47 @@ pub fn request_unsend(conn: &Connection, id: i64, now_ms: i64) -> Result<bool> {
     )? == 1)
 }
 
+/// A cancel of a held send that the store no longer has: the store was made
+/// anew after the user asked for it (`crate::start_over`), and the server
+/// has yet to hear of it. It names no message here, and comes due at once
+/// for the account's JMAP actor like one asked for just now
+/// ([`request_unsend`]). Returns the send, unless one of the submission is
+/// here already.
+pub fn unsend_held_again(
+    conn: &Connection,
+    account_id: i64,
+    submission_id: &str,
+    email_id: &str,
+    send_at: i64,
+    now_ms: i64,
+) -> Result<Option<i64>> {
+    let known: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pending_actions
+           WHERE account_id = ?1 AND kind = 'send'
+             AND json_extract(payload, '$.jmapHeld.submissionId') = ?2)",
+        params![account_id, submission_id],
+        |row| row.get(0),
+    )?;
+    if known {
+        return Ok(None);
+    }
+    let payload = serde_json::json!({
+        "scheduled": true,
+        "sendAt": send_at,
+        "jmapHeld": {"submissionId": submission_id, "emailId": email_id},
+        "unsend": true,
+    });
+    Ok(Some(enqueue(
+        conn,
+        account_id,
+        "send",
+        None,
+        None,
+        &payload,
+        Some(now_ms),
+    )?))
+}
+
 /// The cancel did not reach the server: the send stays held. Returns whether
 /// it was still waiting to be cancelled.
 pub fn withdraw_unsend(conn: &Connection, id: i64) -> Result<bool> {

@@ -154,6 +154,7 @@ export component MailView inherits FocusScope {
     callback select_scope(string);
     callback toggle_folder(int, bool);
     callback toggle_sidebar_section(string, bool);
+    callback toggle_all_accounts();
     callback filter_folders(string);
     callback request_folder_create(int, int, string, string);
     callback request_label_create(int, string, int, string);
@@ -380,6 +381,7 @@ export component MailView inherits FocusScope {
                 muted-color: root.muted-text;
                 select-scope(scope) => { root.select_scope(scope); }
                 toggle-section(key, open) => { root.toggle_sidebar_section(key, open); }
+                toggle-all-accounts => { root.toggle_all_accounts(); }
                 toggle-folder(id, expanded) => { root.toggle_folder(id, expanded); }
                 filter-folders(query) => { root.filter_folders(query); }
                 request-create-folder(account-id, parent-id, parent-name, account-name) => {
@@ -577,6 +579,7 @@ export component MailView inherits FocusScope {
                     root.compact-page = "list";
                 }
                 toggle-section(key, open) => { root.toggle_sidebar_section(key, open); }
+                toggle-all-accounts => { root.toggle_all_accounts(); }
                 toggle-folder(id, expanded) => { root.toggle_folder(id, expanded); }
                 filter-folders(query) => { root.filter_folders(query); }
                 request-create-folder(account-id, parent-id, parent-name, account-name) => {
@@ -817,6 +820,7 @@ export component MailView inherits FocusScope {
                     root.compact-page = "list";
                 }
                 toggle-section(key, open) => { root.toggle_sidebar_section(key, open); }
+                toggle-all-accounts => { root.toggle_all_accounts(); }
                 toggle-folder(id, expanded) => { root.toggle_folder(id, expanded); }
                 filter-folders(query) => { root.filter_folders(query); }
                 request-create-folder(account-id, parent-id, parent-name, account-name) => {

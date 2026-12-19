@@ -8,6 +8,9 @@ use hyper::header::WWW_AUTHENTICATE;
 /// A way of signing in that the server offered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Scheme {
+    /// Kerberos under the Negotiate scheme (RFC 4559): a ticket for the
+    /// server, which Windows clients offer first.
+    Kerberos,
     /// NTLM, signing in each connection once.
     Ntlm,
     /// NTLM's messages under the Negotiate scheme, for servers that offer
@@ -22,7 +25,7 @@ impl Scheme {
     pub(super) fn name(self) -> &'static str {
         match self {
             Self::Ntlm => "NTLM",
-            Self::Negotiate => "Negotiate",
+            Self::Kerberos | Self::Negotiate => "Negotiate",
             Self::Basic => "Basic",
         }
     }
@@ -62,18 +65,25 @@ pub(super) fn challenges(headers: &HeaderMap) -> Vec<Challenge> {
         .collect()
 }
 
-/// The way of signing in to use from what the server offers: NTLM first,
+/// The way of signing in to use from what the server offers: Kerberos
+/// under Negotiate when `kerberos` says the client can try it, then NTLM,
 /// under its own name or Negotiate's, and Basic only when the server offers
 /// neither.
-pub(super) fn choose(offered: &[Challenge]) -> Option<Scheme> {
+pub(super) fn choose(offered: &[Challenge], kerberos: bool) -> Option<Scheme> {
     let offers = |name: &str| {
         offered
             .iter()
             .any(|challenge| challenge.scheme.eq_ignore_ascii_case(name))
     };
-    [Scheme::Ntlm, Scheme::Negotiate, Scheme::Basic]
-        .into_iter()
-        .find(|scheme| offers(scheme.name()))
+    [
+        Scheme::Kerberos,
+        Scheme::Ntlm,
+        Scheme::Negotiate,
+        Scheme::Basic,
+    ]
+    .into_iter()
+    .filter(|scheme| kerberos || *scheme != Scheme::Kerberos)
+    .find(|scheme| offers(scheme.name()))
 }
 
 /// The names of the schemes offered, for a message.
@@ -314,7 +324,7 @@ mod tests {
             Some("app_asserted_user_v1 service_asserted_app_v1")
         );
         assert_eq!(bearer.params.len(), 4);
-        assert_eq!(choose(&offered), Some(Scheme::Ntlm));
+        assert_eq!(choose(&offered, false), Some(Scheme::Ntlm));
         // A broken quoted string is no auth-param.
         assert_eq!(parse(r#"Bearer realm="x\"#), [challenge("Bearer", None)]);
         assert_eq!(super::offered(&offered, "Kerberos"), None);
@@ -353,19 +363,36 @@ mod tests {
             names.iter().map(|name| challenge(name, None)).collect()
         };
         assert_eq!(
-            choose(&offer(&["Negotiate", "NTLM", "Basic"])),
+            choose(&offer(&["Negotiate", "NTLM", "Basic"]), false),
             Some(Scheme::Ntlm)
         );
         assert_eq!(
-            choose(&offer(&["basic", "negotiate"])),
+            choose(&offer(&["basic", "negotiate"]), false),
             Some(Scheme::Negotiate)
         );
-        assert_eq!(choose(&offer(&["Basic"])), Some(Scheme::Basic));
-        assert_eq!(choose(&offer(&["Bearer", "Kerberos"])), None);
+        assert_eq!(choose(&offer(&["Basic"]), false), Some(Scheme::Basic));
+        assert_eq!(choose(&offer(&["Bearer", "Kerberos"]), false), None);
         assert_eq!(
             names(&offer(&["Bearer", "bearer", "Kerberos"])),
             "Bearer, Kerberos"
         );
+    }
+
+    #[test]
+    fn picks_kerberos_first_when_negotiate_is_offered_and_it_can() {
+        let offer = |names: &[&str]| -> Vec<Challenge> {
+            names.iter().map(|name| challenge(name, None)).collect()
+        };
+        assert_eq!(
+            choose(&offer(&["NTLM", "Negotiate", "Basic"]), true),
+            Some(Scheme::Kerberos)
+        );
+        assert_eq!(choose(&offer(&["negotiate"]), true), Some(Scheme::Kerberos));
+        // A ticket goes only under Negotiate (RFC 4559), so a bare
+        // Kerberos challenge isn't one this client answers.
+        assert_eq!(choose(&offer(&["NTLM", "Basic"]), true), Some(Scheme::Ntlm));
+        assert_eq!(choose(&offer(&["Kerberos"]), true), None);
+        assert_eq!(Scheme::Kerberos.name(), "Negotiate");
     }
 
     #[test]

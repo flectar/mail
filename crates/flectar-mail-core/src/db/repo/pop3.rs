@@ -43,6 +43,28 @@ pub fn create_account_state(conn: &Connection, account_id: i64) -> Result<()> {
     Ok(())
 }
 
+/// See that a POP3 account has what [`create_account_state`] gave it, as
+/// where a row of that did not come through a start over
+/// (`crate::start_over`): a folder for each purpose, and its row here.
+pub fn restore_account_state(conn: &Connection, account_id: i64) -> Result<()> {
+    for (path, role) in LOCAL_FOLDERS {
+        if super::folders::by_role(conn, account_id, role)?.is_none() {
+            super::folders::upsert(
+                conn,
+                account_id,
+                path,
+                Some(super::folders::DEVICE_DELIMITER),
+                Some(role),
+            )?;
+        }
+    }
+    conn.execute(
+        "INSERT OR IGNORE INTO pop3_sync_state (account_id) VALUES (?1)",
+        [account_id],
+    )?;
+    Ok(())
+}
+
 /// What the account knows about its server.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SyncState {

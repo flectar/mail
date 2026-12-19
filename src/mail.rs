@@ -714,6 +714,19 @@ impl CoreMailSource {
         })
     }
 
+    /// Whether the notification an account showed for a message is still
+    /// about the message that has its number.
+    pub(crate) async fn notification_names_its_message(
+        &self,
+        account_id: i64,
+        message_id: i64,
+    ) -> Result<bool, String> {
+        self.core
+            .notification_names_its_message(account_id, message_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     pub(crate) fn account_preferences_core(&self) -> Arc<Core> {
         Arc::clone(&self.core)
     }
@@ -3638,14 +3651,13 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    /// Adds or edits a password account. The error stays whole, so that a
+    /// certificate issued for other names can be shown (#891).
     pub async fn add_password_account(
         &self,
         args: AddPasswordAccountArgs,
-    ) -> Result<Account, String> {
-        self.core
-            .add_account_password(args)
-            .await
-            .map_err(|error| error.to_string())
+    ) -> Result<Account, flectar_mail_core::error::CoreError> {
+        self.core.add_account_password(args).await
     }
 
     pub async fn start_oauth_with_calendar<F>(

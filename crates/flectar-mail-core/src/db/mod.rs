@@ -9,6 +9,7 @@ pub mod migrations;
 pub mod repair;
 pub mod repo;
 pub mod snapshot;
+pub mod start_over;
 
 use crate::{
     error::{CoreError, Result},
@@ -488,10 +489,23 @@ fn slow_statement(shape: &str, took: std::time::Duration, scanned: i32) {
 }
 
 fn open_connection(path: &Path, kind: StoreKind) -> Result<Connection> {
-    // Opening a store whose rebuilt file still waits for its name would make
-    // an empty one beside it.
+    // Opening a store whose swap stopped half way would make an empty one in
+    // the place of the file that is its own.
     repair::finish_swap(path)?;
-    let mut conn = Connection::open(path)?;
+    configured(Connection::open(path)?, kind)
+}
+
+/// [`open_connection`] to a file that is there: the new file a rebuild or a
+/// start over has made and filled, which is nobody's store yet. Where that
+/// file is gone this fails. Opening it the way a store is opened would make
+/// a file with nothing in it, and that one would get the store's name.
+fn open_existing(path: &Path, kind: StoreKind) -> Result<Connection> {
+    let there = OpenFlags::default() & !OpenFlags::SQLITE_OPEN_CREATE;
+    configured(Connection::open_with_flags(path, there)?, kind)
+}
+
+/// Set a connection to a store of `kind` up as every one of the app's is.
+fn configured(mut conn: Connection, kind: StoreKind) -> Result<Connection> {
     // Timing every statement costs two clock reads each, so only where
     // someone reads the result.
     if crate::events::diagnostics_enabled() || tracing::enabled!(tracing::Level::WARN) {
@@ -772,6 +786,10 @@ impl Db {
     /// Open the store `damage` is of. No connection thread sees a store that
     /// can't open, so SQLite's word of damage is taken here for it.
     fn open_store(path: &Path, damage: std::sync::Arc<Damage>) -> Result<Self> {
+        // A rebuild or a start over of this store that still runs has its
+        // files to itself until it ends, and this waits for it: what it has
+        // built so far is not something it left.
+        let _alone = repair::alone_with(path);
         // Nothing has the store open yet, so what a rebuild left can go.
         if let Err(error) = repair::tidy(path) {
             tracing::warn!(store = %damage.kind, %error, "could not clear away what a rebuild left");
