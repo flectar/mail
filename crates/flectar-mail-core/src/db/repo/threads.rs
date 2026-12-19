@@ -440,6 +440,23 @@ pub(super) fn in_drafts() -> String {
     )
 }
 
+/// Message `m` is in neither Trash nor Spam as their lists show mail: no
+/// folder of either role holds it, and in a Gmail account no label of either
+/// role is on it. Starred lists only such mail.
+pub(super) fn not_in_trash_or_spam() -> String {
+    format!(
+        "NOT EXISTS (SELECT 1 FROM folders home
+                     WHERE home.id = m.folder_id AND home.role IN ('{trash}', '{spam}'))
+         AND NOT (EXISTS (SELECT 1 FROM accounts ma
+                          WHERE ma.id = m.account_id AND ma.provider = 'gmail')
+                  AND EXISTS (SELECT 1 FROM message_folders mf
+                              JOIN folders lf ON lf.id = mf.folder_id
+                              WHERE mf.message_id = m.id AND lf.role IN ('{trash}', '{spam}')))",
+        trash = roles::TRASH,
+        spam = roles::SPAM,
+    )
+}
+
 /// What the rows of a mail-list scope are read for.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Reading {
@@ -512,8 +529,17 @@ fn build_filter(
             ));
             where_clauses.push("s.thread_id IS NULL".into());
         }
-        View::Starred if messages => where_clauses.push("m.is_starred = 1".into()),
-        View::Starred => where_clauses.push("t.starred_count > 0".into()),
+        // A star doesn't list mail in Trash or Spam here: a conversation
+        // needs a starred message outside them.
+        View::Starred if messages => {
+            where_clauses.push(format!("m.is_starred = 1 AND {}", not_in_trash_or_spam()))
+        }
+        View::Starred => where_clauses.push(format!(
+            "t.starred_count > 0
+             AND EXISTS (SELECT 1 FROM messages m
+                         WHERE m.thread_id = t.id AND m.is_starred = 1 AND {})",
+            not_in_trash_or_spam()
+        )),
         View::Snoozed => where_clauses.push("s.thread_id IS NOT NULL".into()),
         // From the few scheduled sends and the mail in a server's Scheduled
         // mailbox, rather than every conversation.
@@ -1472,6 +1498,82 @@ mod tests {
             2,
             "{plan:?}"
         );
+    }
+
+    #[test]
+    fn starred_leaves_out_mail_in_trash_and_spam() {
+        let conn = crate::db::testutil::conn();
+        crate::db::testutil::seed_account(&conn);
+        conn.execute_batch(
+            "INSERT INTO folders (id, account_id, path, role) VALUES
+             (2, 1, 'Trash', 'trash'), (3, 1, 'Junk', 'spam');
+             INSERT INTO accounts (id, email, provider, auth_kind, username, incoming_host,
+                                   incoming_port, smtp_host, smtp_port, created_at,
+                                   mail_protocol, settings_json)
+             SELECT 2, 'gmail@test.dev', 'gmail', auth_kind, 'gmail', incoming_host,
+                    incoming_port, smtp_host, smtp_port, created_at, 'gmail', settings_json
+             FROM accounts WHERE id = 1;
+             INSERT INTO folders (id, account_id, path, role) VALUES
+             (4, 2, '[Gmail]/All Mail', 'all'), (5, 2, '[Gmail]/Trash', 'trash');",
+        )
+        .unwrap();
+        // A starred message in the inbox, in Trash, in Spam, and in a Gmail
+        // account's All Mail with the Trash label.
+        let starred = |subject: &str, account: i64, folder: i64| {
+            let (thread_id, message_id) =
+                crate::db::testutil::seed_message(&conn, "sender@example.com", subject, false);
+            conn.execute(
+                "UPDATE messages SET account_id = ?1, folder_id = ?2, is_starred = 1
+                 WHERE id = ?3",
+                params![account, folder, message_id],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE threads SET account_id = ?1 WHERE id = ?2",
+                params![account, thread_id],
+            )
+            .unwrap();
+            recompute(&conn, thread_id).unwrap();
+            (thread_id, message_id)
+        };
+        let (kept, kept_message) = starred("Kept", 1, 1);
+        let (trashed, _) = starred("Trashed", 1, 2);
+        let (junk, _) = starred("Junk", 1, 3);
+        let (labelled, labelled_message) = starred("Labelled", 2, 4);
+        conn.execute(
+            "INSERT INTO message_folders (message_id, folder_id) VALUES (?1, 5)",
+            [labelled_message],
+        )
+        .unwrap();
+        // A reply in Trash leaves its conversation in Starred, whose star is
+        // on a message outside Trash.
+        let (own_thread, reply) =
+            crate::db::testutil::seed_message(&conn, "sender@example.com", "Re: Kept", false);
+        conn.execute(
+            "UPDATE messages SET thread_id = ?1, folder_id = 2 WHERE id = ?2",
+            params![kept, reply],
+        )
+        .unwrap();
+        conn.execute("DELETE FROM threads WHERE id = ?1", [own_thread])
+            .unwrap();
+        recompute(&conn, kept).unwrap();
+
+        let thread_ids = |view| {
+            let mut ids = list(&conn, &scope(view))
+                .unwrap()
+                .threads
+                .iter()
+                .map(|thread| thread.id)
+                .collect::<Vec<_>>();
+            ids.sort_unstable();
+            ids
+        };
+        assert_eq!(thread_ids(View::Starred), [kept]);
+        assert_eq!(count(&conn, &scope(View::Starred)).unwrap(), 1);
+        assert_eq!(message_ids(&conn, &scope(View::Starred)), [kept_message]);
+        // The mail keeps its stars where Trash and Spam list it.
+        assert_eq!(thread_ids(View::Trash), [kept, trashed, labelled]);
+        assert_eq!(thread_ids(View::Spam), [junk]);
     }
 
     /// A conversation whose first message is in the inbox and whose reply was

@@ -197,6 +197,31 @@ pub fn due_content(
     due(conn, account_id, "content", now, limit)
 }
 
+/// The headers of new mail that `folder_id`'s scan left here (see
+/// [`SyncFailure::notify_min_uid`]) and that are due at `now`, oldest first,
+/// but those that failed `tries` times or more.
+pub fn due_new_mail(
+    conn: &Connection,
+    folder_id: i64,
+    now: i64,
+    tries: i64,
+    limit: i64,
+) -> Result<Vec<SyncFailure>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, account_id, stage, folder_id, message_id, uid, attempts,
+                next_retry_at, last_error, created_at, updated_at, notify_min_uid
+         FROM sync_failures
+         WHERE stage = 'header' AND folder_id = ?1 AND uid IS NOT NULL
+           AND notify_min_uid IS NOT NULL AND attempts < ?2
+           AND (next_retry_at IS NULL OR next_retry_at <= ?3)
+         ORDER BY updated_at, id LIMIT ?4",
+    )?;
+    let rows = stmt
+        .query_map(params![folder_id, tries, now, limit], from_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
 /// The UIDs of `folder_id` whose headers the ledger tries again by itself.
 pub fn header_uids(conn: &Connection, folder_id: i64) -> Result<std::collections::HashSet<i64>> {
     let mut stmt = conn.prepare(
@@ -265,6 +290,52 @@ mod tests {
         let row = get(&c, id).unwrap().unwrap();
         assert_eq!((row.attempts, row.notify_min_uid), (2, Some(40)));
         assert_eq!(due_headers(&c, 1, 300, 10).unwrap(), vec![row]);
+    }
+
+    /// The live sync takes the new mail of one folder that is due, until it
+    /// has failed too often, and leaves older mail to the history worker
+    /// (#1080).
+    #[test]
+    fn new_mail_is_due_by_folder_until_it_fails_too_often() {
+        let c = testutil::conn();
+        testutil::seed_account(&c);
+        c.execute(
+            "INSERT INTO folders (id, account_id, path) VALUES (2, 1, 'Lists')",
+            [],
+        )
+        .unwrap();
+        let record = |folder_id, uid, retry_at, notify_min_uid, now| {
+            record_header_at(
+                &c,
+                folder_id,
+                uid,
+                Some(retry_at),
+                "NO",
+                notify_min_uid,
+                now,
+            )
+            .unwrap()
+        };
+        let later = record(1, 44, 200, Some(40), 120);
+        let first = record(1, 45, 100, Some(40), 110);
+        record(1, 30, 100, None, 100);
+        record(1, 46, 300, Some(40), 100);
+        record(2, 47, 100, Some(40), 100);
+        let worn = record(1, 48, 100, Some(40), 100);
+        record(1, 48, 100, Some(40), 130);
+        record(1, 48, 100, Some(40), 140);
+        assert_eq!(get(&c, worn).unwrap().unwrap().attempts, 3);
+
+        let due = |tries, limit| {
+            due_new_mail(&c, 1, 200, tries, limit)
+                .unwrap()
+                .into_iter()
+                .map(|row| row.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(due(3, 10), [first, later]);
+        assert_eq!(due(3, 1), [first]);
+        assert_eq!(due(4, 10), [first, later, worn]);
     }
 
     #[test]

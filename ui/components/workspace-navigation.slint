@@ -634,7 +634,6 @@ export component WindowTopBar inherits TabStripSurface {
     in property <color> title-color;
     in property <color> text-color;
     in property <color> accent-color;
-    in property <[MailProfileRow]> profiles;
     in property <MailProfileRow> active-profile;
     in property <int> account-count;
     callback choose-profile(string);
@@ -704,7 +703,7 @@ export component WindowTopBar inherits TabStripSurface {
     profile-pill := ProfileSwitcher {
         x: root.pill-x;
         y: TabMetrics.middle(parent.height) - self.height / 2;
-        profiles: root.profiles;
+        height: TabStripMetrics.profile-height;
         active: root.active-profile;
         account-count: root.account-count;
         choose(id) => { root.choose-profile(id); }

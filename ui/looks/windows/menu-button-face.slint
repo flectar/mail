@@ -1,0 +1,96 @@
+import { AppTheme, MotionSettings } from "../../design-system.slint";
+import { TypeScale } from "../../typography.slint";
+import { Icons } from "icons.slint";
+import { EdgeLine, Win } from "win.slint";
+
+// What a MenuButton looks like in the Windows look (docs/design-system.md,
+// Looks): WinUI's DropDownButton, a Button with its content at the start and
+// a small chevron 8 px after it, at the button's end. In a pane it is the
+// standard one, a flat face inside a faint outline with one stronger line. On
+// a bar it is a subtle button, as a title bar's own are: nothing at rest and
+// a faint fill under the pointer and a press.
+export component MenuButtonFace inherits Rectangle {
+    // The content: the choice's name and its dot.
+    in property <string> text;
+    in property <color> dot;
+    // The variant.
+    in property <bool> on-bar;
+    // The state. This look marks no choice: its dot says it.
+    in property <bool> selected;
+    in property <bool> enabled;
+    in property <bool> hovered;
+    in property <bool> pressed;
+    in property <bool> focus-visible;
+    in property <bool> open;
+    // The width that shows the whole name.
+    public pure function content-width() -> length { row.preferred-width }
+
+    private property <bool> held: root.pressed || root.open;
+
+    // ButtonBackground, at rest, under the pointer, pressed and disabled. On
+    // a bar SubtleFillColorTransparent, Secondary and Tertiary.
+    background: root.on-bar
+        ? (!root.enabled ? transparent : root.held ? Win.subtle-pressed : root.hovered ? Win.subtle-hover : transparent)
+        : !root.enabled ? AppTheme.disabled-bg
+        : root.held ? AppTheme.control-on
+        : root.hovered ? AppTheme.control-hover-bottom : AppTheme.control-face-bottom;
+    border-width: root.on-bar ? 0px : 1px;
+    border-color: AppTheme.control-edge;
+    animate background { duration: 83ms; enabled: MotionSettings.enabled; }
+
+    // ControlElevationBorderBrush, until the button is pressed or disabled.
+    // A subtle button has no outline.
+    if !root.on-bar : EdgeLine {
+        radius: root.border-radius;
+        around-width: root.width;
+        around-height: root.height;
+        top: AppTheme.dark;
+        edge: root.enabled && !root.held ? Win.button-edge : transparent;
+    }
+
+    row := HorizontalLayout {
+        // ButtonPadding, 11,5,11,6: the content sits above the middle.
+        padding-left: 11px;
+        padding-right: 11px;
+        padding-bottom: 1px;
+        spacing: 8px;
+
+        if root.dot.alpha > 0 : Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: 10px;
+            height: 10px;
+            border-radius: self.height / 2;
+            background: root.dot;
+            opacity: root.enabled ? 1 : 0.4;
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.text;
+            // ButtonForeground, Pressed and Disabled.
+            color: !root.enabled ? Win.text-disabled : root.held ? Win.text-secondary : AppTheme.heading;
+            // ControlContentThemeFontSize, and a title bar's caption on a
+            // bar.
+            font-size: root.on-bar ? TypeScale.secondary : TypeScale.body;
+            font-weight: 400;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+
+        // ChevronIcon, 12 px: DropDownButtonForegroundSecondary, which is
+        // TextFillColorSecondary, and TextFillColorTertiary under the pointer
+        // and a press.
+        Image {
+            y: (parent.height - self.height) / 2;
+            width: 12px;
+            height: 12px;
+            source: Icons.chevron-down;
+            colorize: !root.enabled ? Win.text-disabled
+                : root.held || root.hovered ? Win.text-tertiary
+                : Win.text-secondary;
+            image-fit: contain;
+            accessible-role: none;
+        }
+    }
+}
