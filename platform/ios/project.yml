@@ -51,6 +51,7 @@ targets:
           cp "$SRCROOT/../../LICENSE" "$app_license_dir/LICENSE"
           cp -R "$SRCROOT/../../LICENSES" "$app_license_dir/LICENSES"
           cp "$SRCROOT/../../THIRD_PARTY_NOTICES.md" "$app_license_dir/THIRD_PARTY_NOTICES.md"
+          cp "$SRCROOT/../../LICENSING.md" "$app_license_dir/LICENSING.md"
           cp "$SRCROOT/../../resources/fonts/google-sans-flex/OFL.txt" "$google_font_license_dir/OFL.txt"
           cp "$SRCROOT/../../resources/fonts/google-sans-flex/README.md" "$google_font_license_dir/README.md"
           cp "$SRCROOT/../../resources/fonts/noto-emoji/OFL.txt" "$emoji_font_license_dir/OFL.txt"

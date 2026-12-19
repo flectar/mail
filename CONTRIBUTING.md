@@ -25,6 +25,9 @@ another year.
 ## Translations
 
 Translate the application through [Weblate](https://translate.flectar.com/).
+Translations come with the same
+[additional permissions](LICENSING.md#additional-permissions) as code, and
+Weblate asks you to accept them before you translate.
 Weblate owns the catalogs in `lang/*/LC_MESSAGES/` and sends them back as pull
 requests, so other pull requests must not edit them. When a change adds, edits
 or moves translatable strings in `.slint` files, run
@@ -68,8 +71,8 @@ ports.
 ## Contribution licensing
 
 Contributions are licensed under the same license that applies to the files
-being changed, usually `AGPL-3.0-only`. A contribution to files under the AGPL
-also comes with the two
+being changed, usually `AGPL-3.0-only`. By submitting a contribution to files
+under the AGPL, you give it the two
 [additional permissions](LICENSING.md#additional-permissions) in
 `LICENSING.md`, which let the iPhone and iPad app be offered through Apple's App
 Store and TestFlight. Contributors retain copyright and must have the right to
