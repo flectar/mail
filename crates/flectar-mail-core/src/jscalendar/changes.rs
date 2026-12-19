@@ -40,16 +40,20 @@ const JMAP_MEMBERS: [&str; 14] = [
 /// The members an upload leaves to the server: `method`, which no
 /// CalendarEvent has; the product, creation time, last update and
 /// sequence, which the server sets as the event's origin (draft section
-/// 5.9); and the `iCalendar` member of the mapping (its section 5.1), which
-/// Stalwart ignores and Cyrus refuses.
+/// 5.9); and [`ICALENDAR`].
 const SERVER_MEMBERS: [&str; 6] = [
-    "method",
-    "prodId",
-    "created",
-    "updated",
-    "sequence",
-    "iCalendar",
+    "method", "prodId", "created", "updated", "sequence", ICALENDAR,
 ];
+
+/// The member of the mapping (its section 5.1) that keeps what iCalendar
+/// has and JSCalendar doesn't, such as an alarm's DESCRIPTION. Stalwart
+/// ignores it and Cyrus refuses it, in the event and in the objects that
+/// may carry one.
+const ICALENDAR: &str = "iCalendar";
+
+/// The maps of an event whose objects may carry an `iCalendar` member of
+/// their own: alerts, locations and participants (mapping section 5.1).
+const WITH_ICALENDAR: [&str; 3] = ["alerts", "locations", "participants"];
 
 /// The members of an event that are the user's own in a shared calendar
 /// (draft section 5.4), the only ones the user may change in an event whose
@@ -102,19 +106,51 @@ fn event_of(ical: &str, uid: &str) -> Result<Event, Error> {
 }
 
 /// Takes out what an upload leaves to the server or to JMAP, also from the
-/// patches of occurrences.
+/// objects of the event that may carry an `iCalendar` member (see
+/// [`WITH_ICALENDAR`]) and from the patches of occurrences.
 fn strip(event: &mut Map<String, Value>) {
     let left_out =
         |member: &str| JMAP_MEMBERS.contains(&member) || SERVER_MEMBERS.contains(&member);
     event.retain(|member, _| !left_out(member.as_str()));
+    for map in WITH_ICALENDAR {
+        if let Some(objects) = event.get_mut(map) {
+            strip_objects(objects);
+        }
+    }
     if let Some(Value::Object(overrides)) = event.get_mut(OVERRIDES) {
         for patch in overrides.values_mut() {
             if let Value::Object(patch) = patch {
                 patch.retain(|pointer, _| {
-                    patch::tokens(pointer)
-                        .first()
-                        .is_none_or(|first| !left_out(first.as_str()))
+                    let path = patch::tokens(pointer);
+                    let nested = matches!(
+                        path.as_slice(),
+                        [map, _, member, ..]
+                            if WITH_ICALENDAR.contains(&map.as_str()) && member == ICALENDAR
+                    );
+                    !nested && path.first().is_none_or(|first| !left_out(first.as_str()))
                 });
+                for (pointer, value) in patch.iter_mut() {
+                    match patch::tokens(pointer).as_slice() {
+                        [map] if WITH_ICALENDAR.contains(&map.as_str()) => strip_objects(value),
+                        [map, _] if WITH_ICALENDAR.contains(&map.as_str()) => {
+                            if let Value::Object(object) = value {
+                                object.remove(ICALENDAR);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Takes the `iCalendar` member out of each object of a map of them.
+fn strip_objects(objects: &mut Value) {
+    if let Value::Object(objects) = objects {
+        for object in objects.values_mut() {
+            if let Value::Object(object) = object {
+                object.remove(ICALENDAR);
             }
         }
     }
@@ -958,6 +994,51 @@ mod tests {
             .unwrap();
         assert!(!occurrence.contains_key("updated"));
         assert!(creation(&ical, "other@example.com").is_err());
+    }
+
+    /// A reminder as this app writes one (see
+    /// `crate::calendar::edit::with_reminders`), with a DESCRIPTION that
+    /// JSCalendar keeps only in the alert's `iCalendar` member.
+    fn reminder(uid: &str, description: &str) -> String {
+        format!(
+            "BEGIN:VALARM\r\nUID:{uid}\r\nACTION:DISPLAY\r\nDESCRIPTION:{description}\r\n\
+             TRIGGER:-PT15M\r\nEND:VALARM\r\n"
+        )
+    }
+
+    fn has_icalendar(value: &Value) -> bool {
+        match value {
+            Value::Object(object) => object
+                .iter()
+                .any(|(key, value)| key.contains(ICALENDAR) || has_icalendar(value)),
+            Value::Array(values) => values.iter().any(has_icalendar),
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn reminders_go_up_without_what_only_icalendar_keeps() {
+        const ALARM: &str = "1f0e6f4c-5b8e-4d7e-9c3a-2b6d8e9f0a1b";
+        let alarm = reminder(ALARM, "Reminder");
+        let ical = standup(&alarm, &moved("20261214", "110000", &alarm));
+        let event = creation(&ical, UID).unwrap();
+        assert!(!has_icalendar(&Value::Object(event.clone())), "{event:#?}");
+        assert_eq!(event["alerts"][ALARM]["trigger"]["offset"], "-PT15M");
+
+        // Added to the series and to an occurrence moved before.
+        let base = standup("", &moved("20261214", "110000", ""));
+        let patch = patch_of(edits(&base, &ical, &base, &served(&base), UID).unwrap());
+        assert!(!has_icalendar(&Value::Object(patch.clone())), "{patch:#?}");
+        assert!(patch.contains_key("alerts"), "{patch:#?}");
+
+        // An occurrence whose reminder reads otherwise only in iCalendar
+        // has nothing to change.
+        let other = standup(
+            &alarm,
+            &moved("20261214", "110000", &reminder(ALARM, "Leave now")),
+        );
+        let patch = patch_of(edits(&ical, &other, &ical, &served(&ical), UID).unwrap());
+        assert!(patch.is_empty(), "{patch:#?}");
     }
 
     #[test]
