@@ -19,7 +19,7 @@ export component SwitchFace inherits Rectangle {
 
     background: root.checked ? AppTheme.accent : Apple.track;
     opacity: root.enabled ? 1 : 0.4;
-    animate background { duration: 160ms; easing: ease-out; }
+    animate background { duration: 160ms; easing: ease-out; enabled: MotionSettings.enabled; }
 
     Rectangle {
         // The knob keeps 2 px from the track's edge.

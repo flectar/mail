@@ -57,7 +57,7 @@ export component ButtonFace inherits Rectangle {
         : root.destructive ? AppTheme.destructive-shadow : AppTheme.control-shadow;
     opacity: root.enabled ? 1 : 0.5;
     // Every face is a two-stop gradient, so a change fades stop by stop.
-    animate background, border-color, drop-shadow-color { duration: 120ms; easing: ease-out; }
+    animate background, border-color, drop-shadow-color { duration: 120ms; easing: ease-out; enabled: MotionSettings.enabled; }
 
     label-row := HorizontalBox {
         y: root.pressed ? 1px : 0px;

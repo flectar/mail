@@ -1,3 +1,4 @@
+import { MotionSettings } from "../../design-system.slint";
 import { Apple } from "apple.slint";
 import { FocusRing } from "focus-ring.slint";
 import { Glass } from "glass.slint";
@@ -57,7 +58,7 @@ export component IconButtonFace inherits Rectangle {
     drop-shadow-color: root.floating ? transparent : root.shadow-color;
     // A capsule stays whole around a button that is off: its glyph fades.
     opacity: root.enabled || root.grouped ? 1 : 0.35;
-    animate background { duration: 100ms; easing: ease-out; }
+    animate background { duration: 100ms; easing: ease-out; enabled: MotionSettings.enabled; }
 
     // The button's piece of the capsule, with the room its shadow takes:
     // from past the capsule's end, or from the middle of the space to the
@@ -103,7 +104,7 @@ export component IconButtonFace inherits Rectangle {
             background: !root.enabled ? transparent
                 : root.pressed || root.active ? Apple.fill
                 : root.hovered ? Apple.tertiary-fill : transparent;
-            animate background { duration: 100ms; easing: ease-out; }
+            animate background { duration: 100ms; easing: ease-out; enabled: MotionSettings.enabled; }
         }
     }
 
@@ -121,7 +122,7 @@ export component IconButtonFace inherits Rectangle {
             background: !root.enabled ? transparent
                 : root.pressed ? Apple.fill
                 : root.hovered ? Apple.tertiary-fill : transparent;
-            animate background { duration: 100ms; easing: ease-out; }
+            animate background { duration: 100ms; easing: ease-out; enabled: MotionSettings.enabled; }
         }
     }
 

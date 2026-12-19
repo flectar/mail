@@ -26,7 +26,7 @@ export component SwitchFace inherits Rectangle {
         : root.enabled ? M3.surface-container-highest : M3.surface-container-highest.with-alpha(0.12);
     border-width: root.checked ? 0px : 2px;
     border-color: root.enabled ? M3.outline : M3.on-surface.with-alpha(0.12);
-    animate background { duration: 100ms; }
+    animate background { duration: 100ms; enabled: MotionSettings.enabled; }
 
     // StateLayerSize: 40 px around the handle.
     Rectangle {

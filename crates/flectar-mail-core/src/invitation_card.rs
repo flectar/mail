@@ -200,6 +200,9 @@ impl Core {
     }
 
     async fn take_invitation(&self, message_id: i64, user_trusts: bool) -> Result<i64> {
+        if self.mail_links_are_stale() {
+            return Err(CoreError::NotFound("invitation".into()));
+        }
         let text = self
             .calendar_db
             .read(move |conn| repo::calendar::message_calendar(conn, message_id))
@@ -311,6 +314,9 @@ impl Core {
     /// The card above a message that carries a calendar, or None for a
     /// message without one.
     pub async fn invitation_card(&self, message_id: i64) -> Result<Option<InvitationCard>> {
+        if self.mail_links_are_stale() {
+            return Ok(None);
+        }
         let (text, recorded_uid) = self
             .calendar_db
             .read(move |conn| {

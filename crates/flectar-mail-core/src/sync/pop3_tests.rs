@@ -2,11 +2,9 @@ use super::*;
 use crate::accounts::credentials::{CredentialStoreHandle, DevelopmentFileCredentialStore};
 use crate::config::Paths;
 use crate::db::Db;
-use crate::events::EventBus;
 use crate::models::{
     AuthKind, ConnectionSecurity, MailConnectionSettings, MailHistory, MailProtocol, Provider,
 };
-use crate::oauth::tokens::TokenProvider;
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
@@ -241,19 +239,12 @@ async fn fixture(maildrop: Vec<Stored>) -> Fixture {
     let credentials: CredentialStoreHandle = Arc::new(DevelopmentFileCredentialStore::new(
         dir.path().join("credentials.json"),
     ));
-    let ctx = SyncCtx {
-        db: Db::open(&dir.path().join("mail.db")).unwrap(),
-        calendar_db: Db::open_calendar(&dir.path().join("calendar.db")).unwrap(),
-        bus: EventBus::new(),
-        paths: Arc::new(Paths::for_tests(dir.path())),
-        tokens: TokenProvider::new(
-            credentials.clone(),
-            Arc::new(crate::oauth::redirect::LoopbackRedirectBroker::default()),
-        ),
+    let ctx = SyncCtx::for_tests(
+        Db::open(&dir.path().join("mail.db")).unwrap(),
+        Db::open_calendar(&dir.path().join("calendar.db")).unwrap(),
+        Arc::new(Paths::for_tests(dir.path())),
         credentials,
-        pace: Default::default(),
-        metered: Default::default(),
-    };
+    );
     let mut settings = AccountSettings::new(MailConnectionSettings::new(
         ConnectionSecurity::None,
         ConnectionSecurity::None,
@@ -699,6 +690,43 @@ async fn a_refused_message_is_retried_later_and_the_rest_still_arrive() {
     fixture.server.lock().unwrap().refused.clear();
     fixture.sync().await.unwrap();
     assert!(fixture.retrieved().is_empty());
+}
+
+#[tokio::test]
+async fn a_certificate_for_other_names_is_reported_for_pop3() {
+    let fixture = fixture(Vec::new()).await;
+    let certificate = crate::net::tls::PresentedCertificate {
+        sha256: "a".repeat(64),
+        names: vec!["*.provider.example".into()],
+        organization: None,
+        issuer: "Provider CA".into(),
+        not_before: None,
+        not_after: None,
+        path: Vec::new(),
+        completed_by_system: true,
+    };
+    let error = failure(
+        &fixture.config,
+        pop3::Error::CertificateName(Box::new(crate::net::tls::NameMismatch {
+            certificate: certificate.clone(),
+            expected: "127.0.0.1".into(),
+            changed: true,
+        })),
+    )
+    .into_error();
+    let CoreError::CertificateNameMismatch(mismatch) = error else {
+        panic!("{error}");
+    };
+    assert_eq!(
+        *mismatch,
+        crate::net::tls::CertificateMismatch {
+            protocol: "POP3",
+            host: "127.0.0.1".into(),
+            port: fixture.config.incoming_port,
+            certificate,
+            changed: true,
+        }
+    );
 }
 
 #[tokio::test]

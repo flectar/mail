@@ -1003,7 +1003,7 @@ fn most_reminders(kind: Option<CalendarConnectionKind>) -> Option<usize> {
     match kind? {
         CalendarConnectionKind::Microsoft => Some(1),
         CalendarConnectionKind::Google => Some(MAX_DEFAULT_REMINDERS),
-        CalendarConnectionKind::Generic => None,
+        CalendarConnectionKind::Generic | CalendarConnectionKind::Jmap => None,
     }
 }
 

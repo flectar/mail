@@ -63,6 +63,9 @@ pub(crate) fn launch_links(
 const IDENTITY_RETRY: Duration = Duration::from_millis(100);
 const IDENTITY_RETRIES: u32 = 50;
 
+/// More links than this waiting at once are ignored.
+const MAX_PENDING_LINKS: usize = 16;
+
 #[derive(Default)]
 struct Links {
     pending: VecDeque<Mailto>,
@@ -70,6 +73,26 @@ struct Links {
     scheduled: bool,
     /// Retries spent waiting for the open message's sender identity.
     identity_waits: u32,
+}
+
+/// Queues parsed links up to the waiting limit. Returns how many were queued,
+/// unreadable and dropped.
+fn queue_links<S: AsRef<str>>(
+    links: &mut Links,
+    uris: impl IntoIterator<Item = S>,
+) -> (usize, usize, usize) {
+    let (mut queued, mut unreadable, mut dropped) = (0_usize, 0_usize, 0_usize);
+    for uri in uris {
+        match mailto::parse(uri.as_ref()) {
+            Some(message) if links.pending.len() < MAX_PENDING_LINKS => {
+                links.pending.push_back(message);
+                queued += 1;
+            }
+            Some(_) => dropped += 1,
+            None => unreadable += 1,
+        }
+    }
+    (queued, unreadable, dropped)
 }
 
 thread_local! {
@@ -108,32 +131,31 @@ pub(super) fn open<S: AsRef<str>>(
     source: &'static str,
     uris: impl IntoIterator<Item = S>,
 ) {
-    let (mut received, mut unreadable) = (0_usize, 0_usize);
-    LINKS.with(|links| {
+    let (received, unreadable, dropped) = LINKS.with(|links| {
         let mut links = links.borrow_mut();
-        for uri in uris {
-            match mailto::parse(uri.as_ref()) {
-                Some(message) => {
-                    links.pending.push_back(message);
-                    received += 1;
-                }
-                None => unreadable += 1,
-            }
-        }
+        queue_links(&mut links, uris)
     });
-    if received + unreadable > 0 {
+    if received + unreadable + dropped > 0 {
         // Whether a link reached the application, without any of its
         // content, like the FLECTAR_RENDERER lines.
         eprintln!(
             "FLECTAR_MAIL_LINKS {}",
             serde_json::json!({
                 "event": "received", "source": source,
-                "links": received, "unreadable": unreadable,
+                "links": received, "unreadable": unreadable, "dropped": dropped,
             })
         );
     }
-    if unreadable > 0 {
-        app.set_render_status(UiMessage::plain("This email link is too long to open."));
+    if dropped > 0 {
+        crate::undo::warn(
+            app,
+            UiMessage::plain("Too many email links are waiting to open."),
+        );
+    } else if unreadable > 0 {
+        crate::undo::warn(
+            app,
+            UiMessage::plain("This email link is too long to open."),
+        );
     }
     open_pending_soon(app);
 }
@@ -269,7 +291,10 @@ fn compose(
 #[cfg(desktop)]
 pub(super) fn open_from_window(app: &AppWindow, uri: &str) {
     let Some(message) = mailto::parse(uri) else {
-        app.set_render_status(UiMessage::plain("This email link is too long to open."));
+        crate::undo::warn(
+            app,
+            UiMessage::plain("This email link is too long to open."),
+        );
         return;
     };
     let Some(composers) = LINKS.with(|links| links.borrow().composers.clone()) else {
@@ -389,6 +414,27 @@ mod tests {
         }
         let many = vec!["mailto:a@example.com"; MAX_LAUNCH_LINKS + 1];
         assert_eq!(links(&many).unwrap().len(), MAX_LAUNCH_LINKS);
+    }
+
+    #[test]
+    fn waiting_links_are_capped() {
+        let mut links = Links::default();
+        let (queued, unreadable, dropped) = queue_links(
+            &mut links,
+            (0..MAX_PENDING_LINKS + 3).map(|index| format!("mailto:user{index}@example.com")),
+        );
+        assert_eq!((queued, unreadable, dropped), (MAX_PENDING_LINKS, 0, 3));
+        assert_eq!(links.pending.len(), MAX_PENDING_LINKS);
+
+        let (queued, unreadable, dropped) = queue_links(
+            &mut links,
+            [
+                "not a link".to_owned(),
+                "mailto:extra@example.com".to_owned(),
+            ],
+        );
+        assert_eq!((queued, unreadable, dropped), (0, 1, 1));
+        assert_eq!(links.pending.len(), MAX_PENDING_LINKS);
     }
 
     fn mailbox(name: Option<&str>, email: &str) -> Mailbox {

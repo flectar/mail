@@ -25,19 +25,28 @@ pub fn ensure(conn: &Connection) -> Result<i64> {
     if let Some(id) = id(conn)? {
         return Ok(id);
     }
+    let id = super::accounts::next_id(conn)?;
     conn.execute(
-        "INSERT INTO accounts (mail_protocol, created_at) VALUES ('local', ?1)",
-        params![now_ms()],
+        "INSERT INTO accounts (id, mail_protocol, created_at) VALUES (?1, 'local', ?2)",
+        params![id, now_ms()],
     )?;
-    let id = conn.last_insert_rowid();
-    folders::upsert(
-        conn,
-        id,
-        "Trash",
-        Some(folders::DEVICE_DELIMITER),
-        Some(roles::TRASH),
-    )?;
+    restore_folders(conn, id)?;
     Ok(id)
+}
+
+/// See that the account has the folder it cannot be without, as where the
+/// folder's row did not come through a start over (`crate::start_over`).
+pub fn restore_folders(conn: &Connection, id: i64) -> Result<()> {
+    if folders::by_role(conn, id, roles::TRASH)?.is_none() {
+        folders::upsert(
+            conn,
+            id,
+            "Trash",
+            Some(folders::DEVICE_DELIMITER),
+            Some(roles::TRASH),
+        )?;
+    }
+    Ok(())
 }
 
 /// How much mail the account holds.

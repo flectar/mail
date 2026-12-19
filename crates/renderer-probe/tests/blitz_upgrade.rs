@@ -2573,3 +2573,135 @@ fn style_text_keeps_its_character_references() {
     close(width("#b"), 400.0);
     close(width("#c"), 30.0);
 }
+
+#[test]
+fn a_box_in_a_padded_line_is_hit_where_it_is_painted() {
+    // A button's table laid out in the line of a padded cell, as Cloudflare's
+    // mail has it, was hit one padding right of and below where it's painted.
+    let doc = document(
+        "<table style='border-spacing:0'><tr><td id='cell' style='padding:30px 40px'>
+         <table id='button' style='display:inline-block;border-spacing:0'><tr>
+         <td id='label' style='width:100px;height:30px'></td></tr></table></td></tr></table>",
+    );
+    let hits = |x: f32, y: f32, selector: &str| {
+        let mut id = doc.hit(x, y).map(|hit| hit.node_id);
+        while let Some(node) = id.and_then(|id| doc.get_node(id)) {
+            if node.id == self::node(&doc, selector).id {
+                return true;
+            }
+            id = node.parent;
+        }
+        false
+    };
+    let at = node(&doc, "#label").absolute_position(0.0, 0.0);
+    close(at.x, 40.0);
+    close(at.y, 30.0);
+    assert!(hits(at.x + 2.0, at.y + 2.0, "#label"));
+    assert!(hits(at.x + 98.0, at.y + 28.0, "#label"));
+    // Past the right edge is the cell around the button.
+    assert!(!hits(at.x + 110.0, at.y + 15.0, "#button"));
+    assert!(hits(at.x + 110.0, at.y + 15.0, "#cell"));
+}
+
+#[test]
+fn a_details_closed_again_leaves_no_box_pointing_at_a_freed_block() {
+    // An open `<details>` lays out its content in an anonymous block, and
+    // closing it again frees that block. The content it held, as GitHub's
+    // notification in #1035 had it, kept the freed block as its layout parent,
+    // so walking up its containing blocks panicked.
+    let mut doc = document(
+        "<details id=d><summary>AI Summary:</summary><br>
+         <p id=p><strong>Setup:</strong> one</p>
+         <table><tr><td id=c>Idle</td><td>3.5 ms</td></tr></table></details>",
+    );
+    let details = doc.query_selector("#d").unwrap().unwrap();
+    doc.mutate()
+        .set_attribute(details, blitz_dom::qual_name!("open"), "");
+    doc.resolve(0.0);
+    assert!(node(&doc, "#c").final_layout().size.height > 0.0);
+    doc.mutate()
+        .clear_attribute(details, blitz_dom::qual_name!("open"));
+    doc.resolve(0.0);
+
+    let mut ids = Vec::new();
+    doc.visit(|id, _| ids.push(id));
+    for id in ids {
+        let node = doc.get_node(id).unwrap();
+        if let Some(parent) = node.layout_parent.get() {
+            assert!(
+                doc.get_node(parent).is_some(),
+                "{id:?} points at freed {parent:?}"
+            );
+        }
+        if node.is_element() {
+            node.absolute_position(0.0, 0.0);
+        }
+    }
+    assert_eq!(node(&doc, "#p").layout_parent.get(), None);
+}
+
+/// Open and close the `<details id=d>` of `html`, then walk up the containing
+/// blocks of `#i`, as the reader does for an element with a background image.
+fn open_and_close_then_place_inner(html: &str) {
+    let mut doc = document(html);
+    let details = doc.query_selector("#d").unwrap().unwrap();
+    doc.mutate()
+        .set_attribute(details, blitz_dom::qual_name!("open"), "");
+    doc.resolve(0.0);
+    doc.mutate()
+        .clear_attribute(details, blitz_dom::qual_name!("open"));
+    doc.resolve(0.0);
+    let inner = node(&doc, "#i");
+    if let Some(parent) = inner.layout_parent.get() {
+        assert!(
+            doc.get_node(parent).is_some(),
+            "#i points at freed {parent:?}"
+        );
+    }
+    inner.absolute_position(0.0, 0.0);
+}
+
+#[test]
+fn a_details_closed_again_frees_no_parent_of_display_contents_children() {
+    // The section's inline content is laid out by its anonymous slot, which
+    // takes the children of a `display: contents` element as its own.
+    open_and_close_then_place_inner(
+        "<details id=d><summary>s</summary><span style='display:contents'>
+         <span id=i style='background-image:url(x.png)'>t</span></span></details>",
+    );
+}
+
+#[test]
+fn a_details_closed_again_frees_no_parent_of_a_split_elements_content() {
+    // An inline element that holds a block is split around it (0026), and the
+    // content of each part is laid out directly by the part's anonymous block.
+    open_and_close_then_place_inner(
+        "<details id=d><summary>s</summary><span><b id=i style='background-image:url(x.png)'>a</b>
+         <div>b</div></span></details>",
+    );
+}
+
+#[test]
+fn a_details_closed_again_frees_no_parent_of_a_split_elements_pseudo() {
+    // A split element's `::before` is one of its boxes in the first part (0026).
+    let mut doc = document(
+        "<style>#s::before{content:'x';background-image:url(x.png)}</style>
+         <details id=d><summary>s</summary><span id=s>a<div>b</div></span></details>",
+    );
+    let details = doc.query_selector("#d").unwrap().unwrap();
+    doc.mutate()
+        .set_attribute(details, blitz_dom::qual_name!("open"), "");
+    doc.resolve(0.0);
+    doc.mutate()
+        .clear_attribute(details, blitz_dom::qual_name!("open"));
+    doc.resolve(0.0);
+    let before = node(&doc, "#s").before().expect("#s has a ::before");
+    let before = doc.get_node(before).unwrap();
+    if let Some(parent) = before.layout_parent.get() {
+        assert!(
+            doc.get_node(parent).is_some(),
+            "::before points at freed {parent:?}"
+        );
+    }
+    before.absolute_position(0.0, 0.0);
+}

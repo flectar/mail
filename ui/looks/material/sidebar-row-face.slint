@@ -1,3 +1,5 @@
+import { MotionSettings } from "../../design-system.slint";
+
 // What a sidebar row looks like under its icon and label in the Material look
 // (docs/design-system.md, Looks): the full shape of a navigation drawer's
 // item (NavigationDrawerTokens.ActiveIndicatorShape), in the color the row
@@ -16,5 +18,5 @@ export component SidebarRowFace inherits Rectangle {
 
     border-radius: self.height / 2;
     background: root.fill;
-    animate background { duration: 100ms; }
+    animate background { duration: 100ms; enabled: MotionSettings.enabled; }
 }

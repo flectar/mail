@@ -460,6 +460,9 @@ pub(super) fn apply_connected_accounts(
                     .trusted_certificate_pem
                     .clone()
                     .into(),
+                certificate_exceptions: certificate_trust::rows(
+                    &config.settings.connection.certificate_exceptions,
+                ),
                 incoming_host: config.incoming_host.clone().into(),
                 incoming_port: config.incoming_port.to_string().into(),
                 smtp_host: config.smtp_host.clone().into(),
@@ -494,7 +497,11 @@ pub(super) fn apply_connected_accounts(
                     .unwrap_or(-1),
                 calendar_connections: calendar_connection_rows(calendars),
                 provider_calendar_connected: calendars.iter().any(|connection| {
-                    connection.kind != flectar_mail_core::models::CalendarConnectionKind::Generic
+                    matches!(
+                        connection.kind,
+                        flectar_mail_core::models::CalendarConnectionKind::Google
+                            | flectar_mail_core::models::CalendarConnectionKind::Microsoft
+                    )
                 }),
                 provider_calendar_error: calendar_errors
                     .get(&account.id)

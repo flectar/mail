@@ -2566,6 +2566,7 @@ async fn existing_own_caldav_event_edits_and_puts_the_same_resource() {
         )
         .await
         .unwrap()
+        .changed
     );
     core.calendar_db
         .read(move |conn| {
@@ -2778,6 +2779,13 @@ async fn guests_hear_of_an_edit_from_the_server_or_from_here() {
         ),
         (
             "UPDATE calendar_connections SET schedule_addresses = '[\"other@calendar.example\"]'",
+            &["guest@calendar.example", "client@elsewhere.example"],
+        ),
+        // A JMAP server sends nothing for this app's changes, and says
+        // nothing of its scheduling.
+        (
+            "UPDATE calendar_connections \
+             SET kind = 'jmap', remote_account_id = 'a1', schedule_checked_at = NULL",
             &["guest@calendar.example", "client@elsewhere.example"],
         ),
     ] {
@@ -3199,6 +3207,7 @@ async fn chosen_calendar_on_another_account_receives_creation_and_edits_but_not_
             )
             .await
             .unwrap()
+            .changed
         );
     }
     assert_eq!(server.0.lock().unwrap().len(), 2);
