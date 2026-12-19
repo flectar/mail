@@ -14,6 +14,9 @@ separate-locales: false
 # Docks that show the unread count on the icon own com.canonical.Unity; the
 # count is a broadcast that needs no permission, and the name only tells the app
 # when a dock (re)starts, to send it again.
+# Flatpak gives the app a filtered accessibility bus. The screen reader adapter
+# reads org.a11y.Bus's IsEnabled on the session bus to learn whether to serve
+# its tree there, and the session bus hides that name without this permission.
 finish-args:
   - --share=ipc
   - --share=network
@@ -25,6 +28,7 @@ finish-args:
   # used. Flathub's build leaves it out.
   - --talk-name=org.freedesktop.secrets
   - --talk-name=com.canonical.Unity
+  - --talk-name=org.a11y.Bus
 
 cleanup:
   - /include
