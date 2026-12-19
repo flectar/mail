@@ -113,9 +113,18 @@ pub async fn authorize_with_broker(
     // returns a Play-Services-managed access token instead. Play services
     // finds the OAuth client from the app's package and signing certificate,
     // so no client ID is needed or sent.
-    if let Some(result) = redirects.authorize_platform(provider, &scopes, true).await {
+    //
+    // With a login hint the platform authorizes that account only; without
+    // one, as when an account is added, the person picks the account.
+    if let Some(result) = redirects
+        .authorize_platform(provider, &scopes, login_hint, true)
+        .await
+    {
         let token = result?;
         let identity = google_identity_from_access_token(&token.access_token).await?;
+        // The platform doesn't say whose token it returned, so its owner
+        // comes from Google. A token for another account goes no further.
+        platform_identity_matches(login_hint, &identity.email)?;
         return Ok(OAuthOutcome {
             email: identity.email,
             display_name: identity.display_name,
@@ -348,6 +357,19 @@ async fn google_identity_from_access_token(access_token: &str) -> Result<OAuthId
     })
 }
 
+/// Whether a platform token whose owner Google reports as `signed_in` may
+/// be used for the account at `expected`, if the request named one.
+fn platform_identity_matches(expected: Option<&str>, signed_in: &str) -> Result<()> {
+    match expected {
+        Some(expected) if !crate::accounts::same_mailbox(expected, signed_in) => {
+            Err(CoreError::Auth(format!(
+                "signed in as {signed_in} but this account is {expected}"
+            )))
+        }
+        _ => Ok(()),
+    }
+}
+
 pub(crate) fn urlencode(s: &str) -> String {
     let mut out = String::with_capacity(s.len() * 3);
     for b in s.bytes() {
@@ -368,8 +390,12 @@ mod tests {
         OAuthRedirectBroker, OAuthRedirectSession, PlatformAuthorization,
     };
 
-    /// A platform sign-in service that turns every request down.
-    struct RefusingPlatform;
+    /// A platform sign-in service that turns every request down, and keeps
+    /// the account it was asked for.
+    #[derive(Default)]
+    struct RefusingPlatform {
+        asked_for: std::sync::Mutex<Option<Option<String>>>,
+    }
 
     #[async_trait::async_trait]
     impl OAuthRedirectBroker for RefusingPlatform {
@@ -385,8 +411,10 @@ mod tests {
             &self,
             _provider: Provider,
             _scopes: &[&str],
+            account: Option<&str>,
             _interactive: bool,
         ) -> Option<Result<PlatformAuthorization>> {
+            *self.asked_for.lock().unwrap() = Some(account.map(str::to_owned));
             Some(Err(CoreError::Auth("refused by the platform".into())))
         }
     }
@@ -399,7 +427,7 @@ mod tests {
             Provider::Gmail,
             &[],
             None,
-            std::sync::Arc::new(RefusingPlatform),
+            std::sync::Arc::new(RefusingPlatform::default()),
             |_| panic!("a platform sign-in opens no browser"),
         )
         .await
@@ -409,6 +437,38 @@ mod tests {
             matches!(&error, CoreError::Auth(message) if message == "refused by the platform"),
             "{error}"
         );
+    }
+
+    // Adding an account names none, so the person picks one. Signing an
+    // account in again names it, so no other account can answer.
+    #[tokio::test]
+    async fn platform_sign_in_names_the_account_it_is_for() {
+        for hint in [None, Some("reader@example.test")] {
+            let platform = std::sync::Arc::new(RefusingPlatform::default());
+            let _ = authorize_with_broker(Provider::Gmail, &[], hint, platform.clone(), |_| {
+                panic!("a platform sign-in opens no browser")
+            })
+            .await;
+            assert_eq!(
+                platform.asked_for.lock().unwrap().clone(),
+                Some(hint.map(str::to_owned))
+            );
+        }
+    }
+
+    #[test]
+    fn a_platform_token_for_another_account_is_refused() {
+        assert!(platform_identity_matches(None, "other@example.test").is_ok());
+        assert!(
+            platform_identity_matches(Some("reader@example.test"), "Reader@Example.test").is_ok()
+        );
+        // Google's own spellings of one Gmail address are the same account.
+        assert!(
+            platform_identity_matches(Some("john.doe@gmail.com"), "johndoe@googlemail.com").is_ok()
+        );
+        let error = platform_identity_matches(Some("reader@example.test"), "other@example.test")
+            .unwrap_err();
+        assert!(matches!(error, CoreError::Auth(_)), "{error}");
     }
 
     #[test]

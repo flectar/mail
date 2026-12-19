@@ -3653,7 +3653,7 @@ impl CoreMailSource {
         provider: Provider,
         connect_calendar: bool,
         open_url: F,
-    ) -> Result<Account, String>
+    ) -> Result<flectar_mail_core::OAuthAccountAdded, String>
     where
         F: Fn(String) -> Result<(), String> + Clone + Send + 'static,
     {

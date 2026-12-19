@@ -51,10 +51,17 @@ pub trait OAuthRedirectBroker: Send + Sync {
     /// Use a platform-native authorization API when one exists. `None` means
     /// this broker only supports browser redirects. A non-interactive request
     /// must return `NeedsReauth` rather than opening account or consent UI.
+    ///
+    /// `account` is the address of the account the token is for. With one,
+    /// the platform must authorize that account and no other. Without one,
+    /// which only an interactive request for a new account may send, the
+    /// person picks the account, even when the app already holds a grant
+    /// from another one.
     async fn authorize_platform(
         &self,
         _provider: Provider,
         _scopes: &[&str],
+        _account: Option<&str>,
         _interactive: bool,
     ) -> Option<Result<PlatformAuthorization>> {
         None
