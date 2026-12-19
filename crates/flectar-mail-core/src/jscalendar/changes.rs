@@ -287,50 +287,100 @@ pub fn edits(
         merged.remove("mainLocationId");
     }
 
-    let merged = Value::Object(merged);
+    Ok(Edit::Patch(upload_patch(&target, &merged)))
+}
+
+/// The PatchObject that turns the server's event `server` into `changed`:
+/// each member that differs, down to where both have it, and each
+/// occurrence that differs whole, so that a member its patch sets to null
+/// does (draft section 5.9.1).
+pub(super) fn upload_patch(
+    server: &Map<String, Value>,
+    changed: &Map<String, Value>,
+) -> Map<String, Value> {
+    let changed = Value::Object(changed.clone());
     let mut out = Map::new();
-    for (path, value) in patch::diff(&merged, &Value::Object(target)) {
+    for (path, value) in patch::diff(&changed, &Value::Object(server.clone())) {
         let (path, value) = match path.first() {
             Some(first) if first == OVERRIDES && path.len() > 2 => {
                 let path = path[..2].to_vec();
-                let value = find_in(&merged, &path).cloned().unwrap_or(Value::Null);
+                let value = find_in(&changed, &path).cloned().unwrap_or(Value::Null);
                 (path, value)
             }
             _ => (path, value),
         };
         out.insert(patch::pointer(&path), value);
     }
-    Ok(Edit::Patch(out))
+    out
 }
 
-/// Whether the PatchObject `patch` changes only the members of an event
-/// that are the user's own (see [`PER_USER`]), also in its occurrences.
-pub fn per_user_only(patch: &Map<String, Value>) -> bool {
-    let own = |pointer: &str| {
-        patch::tokens(pointer)
-            .first()
+/// The alerts of the event `uid` itself in the iCalendar `ical`, as an
+/// upload sets them whole: null when it has none.
+pub fn alerts_of(ical: &str, uid: &str) -> Result<Value, Error> {
+    Ok(event_of(ical, uid)?.remove("alerts").unwrap_or(Value::Null))
+}
+
+/// Whether the PatchObject `patch` of the server's event `server` changes
+/// only the members of an event that are the user's own (see
+/// [`PER_USER`]), also in its occurrences (see [`changes_only`]).
+pub fn per_user_only(patch: &Map<String, Value>, server: &Map<String, Value>) -> bool {
+    changes_only(patch, server, |path| {
+        path.first()
             .is_some_and(|first| PER_USER.contains(&first.as_str()))
+    })
+}
+
+/// Whether the PatchObject `patch` of the server's event `server` changes
+/// only what `allowed` admits, by the path of each member, in the event or
+/// its occurrences. Occurrences may come whole in a patch, as the event's
+/// map of them or one each (see [`edits`]), so they are told by what they
+/// change of the server's.
+fn changes_only(
+    patch: &Map<String, Value>,
+    server: &Map<String, Value>,
+    allowed: impl Fn(&[String]) -> bool,
+) -> bool {
+    let empty = Map::new();
+    let kept = server
+        .get(OVERRIDES)
+        .and_then(Value::as_object)
+        .unwrap_or(&empty);
+    // Whether the occurrence `key` as `new` has it, none when it goes,
+    // differs from the server's only in what is allowed.
+    let changed_only = |key: &str, new: Option<&Value>| {
+        let new = match new {
+            Some(Value::Object(new)) => new,
+            _ => return false,
+        };
+        let old = kept.get(key).and_then(Value::as_object).unwrap_or(&empty);
+        new.keys()
+            .chain(old.keys())
+            .filter(|member| new.get(*member) != old.get(*member))
+            .all(|member| allowed(&patch::tokens(member)))
     };
     patch.iter().all(|(pointer, value)| {
         let path = patch::tokens(pointer);
-        match path.first().map(String::as_str) {
-            Some(OVERRIDES) if path.len() == 2 => match value {
-                Value::Object(occurrence) => occurrence.keys().all(|key| own(key.as_str())),
-                _ => false,
-            },
-            Some(OVERRIDES) => path.get(2).is_some_and(|member| own(member.as_str())),
-            _ => own(pointer.as_str()),
+        match path.as_slice() {
+            [first] if first == OVERRIDES => value.as_object().is_some_and(|overrides| {
+                overrides
+                    .keys()
+                    .chain(kept.keys())
+                    .all(|key| changed_only(key, overrides.get(key)))
+            }),
+            [first, key] if first == OVERRIDES => changed_only(key, Some(value)),
+            [first, key, member, rest @ ..] if first == OVERRIDES => {
+                kept.contains_key(key) && allowed(&[patch::tokens(member), rest.to_vec()].concat())
+            }
+            _ => allowed(&path),
         }
     })
 }
 
 /// Whether the PatchObject `patch` of the server's event `server` changes
 /// only how the participant whose calendar address is the email `address`
-/// answers (see [`ANSWER`]), in the event or its occurrences: an answer to
-/// an invitation, which a guest may give in an event whose server isn't its
-/// origin (draft section 5.9.2). Occurrences may come whole in a patch, as
-/// the event's map of them or one each (see [`edits`]), so they are told by
-/// what they change of the server's.
+/// answers (see [`ANSWER`]), in the event or its occurrences (see
+/// [`changes_only`]): an answer to an invitation, which a guest may give
+/// in an event whose server isn't its origin (draft section 5.9.2).
 pub fn answer_only(patch: &Map<String, Value>, server: &Map<String, Value>, address: &str) -> bool {
     let theirs: Vec<&str> = server
         .get("participants")
@@ -359,41 +409,7 @@ pub fn answer_only(patch: &Map<String, Value>, server: &Map<String, Value>, addr
         }
         _ => false,
     };
-    let empty = Map::new();
-    let kept = server
-        .get(OVERRIDES)
-        .and_then(Value::as_object)
-        .unwrap_or(&empty);
-    // Whether the occurrence `key` as `new` has it, none when it goes,
-    // differs from the server's only in answers.
-    let answered = |key: &str, new: Option<&Value>| {
-        let new = match new {
-            Some(Value::Object(new)) => new,
-            _ => return false,
-        };
-        let old = kept.get(key).and_then(Value::as_object).unwrap_or(&empty);
-        new.keys()
-            .chain(old.keys())
-            .filter(|member| new.get(*member) != old.get(*member))
-            .all(|member| answers(&patch::tokens(member)))
-    };
-    !patch.is_empty()
-        && patch.iter().all(|(pointer, value)| {
-            let path = patch::tokens(pointer);
-            match path.as_slice() {
-                [first] if first == OVERRIDES => value.as_object().is_some_and(|overrides| {
-                    overrides
-                        .keys()
-                        .chain(kept.keys())
-                        .all(|key| answered(key, overrides.get(key)))
-                }),
-                [first, key] if first == OVERRIDES => answered(key, Some(value)),
-                [first, key, member] if first == OVERRIDES => {
-                    kept.contains_key(key) && answers(&patch::tokens(member))
-                }
-                _ => answers(&path),
-            }
-        })
+    !patch.is_empty() && changes_only(patch, server, answers)
 }
 
 /// The changes that turn `before` into `after`. A map of the event that
@@ -1043,20 +1059,43 @@ mod tests {
 
     #[test]
     fn per_user_changes_are_told_apart() {
+        // A series whose occurrence of 14 December was moved, with alerts of
+        // its own.
+        let server = json!({
+            "title": "Standup",
+            "recurrenceOverrides": {"2026-12-14T09:30:00": {
+                "start": "2026-12-14T11:00:00",
+                "alerts": {"a2": {"trigger": {"offset": "-PT5M"}}},
+            }},
+        });
+        let server = server.as_object().unwrap();
         let own = json!({
             "alerts": {"a1": {"trigger": {"offset": "-PT15M"}}},
             "keywords/work": true,
             "recurrenceOverrides/2026-12-14T09:30:00/alerts": null,
         });
-        assert!(per_user_only(own.as_object().unwrap()));
-        let whole = json!({"recurrenceOverrides/2026-12-14T09:30:00": {"alerts": null}});
-        assert!(per_user_only(whole.as_object().unwrap()));
+        assert!(per_user_only(own.as_object().unwrap(), server));
+        // An occurrence that comes whole is told by what it changes.
+        for whole in [
+            json!({"recurrenceOverrides/2026-12-14T09:30:00": {"start": "2026-12-14T11:00:00"}}),
+            json!({"recurrenceOverrides": {"2026-12-14T09:30:00": {
+                "start": "2026-12-14T11:00:00",
+                "alerts": {"a2": {"trigger": {"offset": "-PT10M"}}},
+            }}}),
+        ] {
+            assert!(per_user_only(whole.as_object().unwrap(), server), "{whole}");
+        }
         for others in [
             json!({"title": "Mine now"}),
             json!({"recurrenceOverrides/2026-12-14T09:30:00": {"start": "2026-12-14T10:00:00"}}),
             json!({"recurrenceOverrides": {"2026-12-14T09:30:00": {"excluded": true}}}),
+            json!({"recurrenceOverrides": {}}),
+            json!({"recurrenceOverrides/2026-12-21T09:30:00/alerts": null}),
         ] {
-            assert!(!per_user_only(others.as_object().unwrap()), "{others}");
+            assert!(
+                !per_user_only(others.as_object().unwrap(), server),
+                "{others}"
+            );
         }
     }
 
