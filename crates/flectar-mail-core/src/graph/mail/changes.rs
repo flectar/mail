@@ -2,11 +2,11 @@
 //! actions so an item moved elsewhere isn't deleted by its immutable ID.
 
 use super::delta::{folder, id_of};
-use super::{Mail, decode, invalid};
+use super::{Mail, decode, invalid, refused};
 use crate::db::repo::ews::TreeFolder;
 use crate::error::{CoreError, Result};
 use crate::exchange::changes::ItemUpdate;
-use reqwest::Method;
+use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 
 enum FolderAction {
@@ -90,18 +90,67 @@ impl Mail {
         Ok(id_of(&moved)?.to_owned())
     }
 
-    pub(crate) async fn delete_message(&self, id: &str, draft: bool) -> Result<()> {
-        // Only a draft in Drafts should be removed after a submission.
-        // Another client might have sent it, keeping the same immutable ID.
-        if draft {
-            return self
-                .delete(&["mailFolders", "drafts", "messages", id])
-                .await;
+    /// Another client might have sent the draft, keeping its immutable ID.
+    pub(crate) async fn delete_draft(&self, id: &str) -> Result<()> {
+        self.delete(&["mailFolders", "drafts", "messages", id])
+            .await
+    }
+
+    /// A mailbox-wide lookup distinguishes a move from a deletion. Only an
+    /// explicit item-not-found response confirms that the item is gone.
+    async fn message_parent(&self, id: &str) -> Result<Option<String>> {
+        let mut url = self.endpoint(&["messages", id])?;
+        url.query_pairs_mut()
+            .append_pair("$select", "id,parentFolderId");
+        let response = self.response(Method::GET, url, None, None).await?;
+        match response.status() {
+            StatusCode::OK => {
+                let item: Value = decode(response).await?;
+                if id_of(&item)? != id {
+                    return Err(invalid("message ID"));
+                }
+                let parent = item["parentFolderId"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| invalid("message folder"))?;
+                Ok(Some(parent.to_owned()))
+            }
+            StatusCode::NOT_FOUND => {
+                let error: Value = decode(response).await?;
+                if error["error"]["code"] == "ErrorItemNotFound" {
+                    return Ok(None);
+                }
+                Err(refused(StatusCode::NOT_FOUND))
+            }
+            status => Err(refused(status)),
         }
-        let url = self.endpoint(&["messages", id, "permanentDelete"])?;
-        match self.request(Method::POST, url, None).await {
-            Ok(_) | Err(CoreError::NotFound(_)) => Ok(()),
-            Err(error) => Err(error),
+    }
+
+    /// Delete only in the queued source folder. Return the new parent if
+    /// another client moved the message, or None once it's gone.
+    pub(crate) async fn delete_permanently(
+        &self,
+        folder: &str,
+        id: &str,
+    ) -> Result<Option<String>> {
+        let url = self.endpoint(&["mailFolders", folder, "messages", id, "permanentDelete"])?;
+        let parent = self.message_parent(id).await?;
+        if parent.as_deref() != Some(folder) {
+            return Ok(parent);
+        }
+        // Scope the write too. A restore can race the lookup above. A 404
+        // here only says the message isn't in that folder, so check again.
+        let response = self.response(Method::POST, url, None, None).await?;
+        match response.status() {
+            StatusCode::NO_CONTENT => Ok(None),
+            StatusCode::NOT_FOUND => {
+                let parent = self.message_parent(id).await?;
+                if parent.as_deref() == Some(folder) {
+                    return Err(refused(StatusCode::NOT_FOUND));
+                }
+                Ok(parent)
+            }
+            status => Err(refused(status)),
         }
     }
 

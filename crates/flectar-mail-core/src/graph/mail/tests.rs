@@ -168,6 +168,7 @@ async fn message_and_folder_changes_target_the_signed_in_mailbox() {
         status(200),
         status(200),
         Reply::json(json!({"id":"id"})),
+        Reply::json(json!({"id":"id","parentFolderId":"child"})),
         status(204),
         status(404),
         status(204),
@@ -184,8 +185,8 @@ async fn message_and_folder_changes_target_the_signed_in_mailbox() {
     mail.update("id", ItemUpdate::Read(true)).await.unwrap();
     mail.update("id", ItemUpdate::Flagged(true)).await.unwrap();
     assert_eq!(mail.move_message("id", "child").await.unwrap(), "id");
-    mail.delete_message("id", false).await.unwrap();
-    mail.delete_message("draft", true).await.unwrap();
+    assert_eq!(mail.delete_permanently("child", "id").await.unwrap(), None);
+    mail.delete_draft("draft").await.unwrap();
     mail.delete_folder("child").await.unwrap();
     let requests = mock.finish().await;
     assert_eq!(requests[0].path, "/v1.0/me/mailFolders/parent/childFolders");
@@ -196,25 +197,78 @@ async fn message_and_folder_changes_target_the_signed_in_mailbox() {
     );
     assert_eq!(requests[3].body["flag"]["flagStatus"], "flagged");
     assert_eq!(requests[4].body["destinationId"], "child");
-    assert_eq!(requests[5].path, "/v1.0/me/messages/id/permanentDelete");
+    assert!(requests[5].path.starts_with("/v1.0/me/messages/id?"));
     assert_eq!(
         requests[6].path,
+        "/v1.0/me/mailFolders/child/messages/id/permanentDelete"
+    );
+    assert_eq!(
+        requests[7].path,
         "/v1.0/me/mailFolders/drafts/messages/draft"
     );
-    assert_eq!(requests[7].path, "/v1.0/me/mailFolders/child");
+    assert_eq!(requests[8].path, "/v1.0/me/mailFolders/child");
     assert_eq!(
         requests
             .iter()
             .map(|r| r.method.as_str())
             .collect::<Vec<_>>(),
         [
-            "POST", "PATCH", "PATCH", "PATCH", "POST", "POST", "DELETE", "DELETE"
+            "POST", "PATCH", "PATCH", "PATCH", "POST", "GET", "POST", "DELETE", "DELETE"
         ]
     );
     for r in requests {
         assert!(r.headers.contains("IdType=\"ImmutableId\""));
         assert!(r.headers.contains(&format!("Bearer {}", mock.token)));
     }
+}
+
+#[tokio::test]
+async fn permanent_delete_needs_a_confirmed_message_and_parent() {
+    let (_dir, mut mock, mail) = mailbox(vec![
+        Reply::json(json!({"id":"wrong","parentFolderId":"junk"})),
+        Reply::json(json!({"id":"id"})),
+        status(403),
+        status(404),
+        Reply::json(json!({"id":"id","parentFolderId":"Junk"})),
+        Reply {
+            status: 404,
+            body: json!({"error":{"code":"ErrorItemNotFound"}}),
+        },
+    ])
+    .await;
+    for _ in 0..4 {
+        assert!(mail.delete_permanently("junk", "id").await.is_err());
+    }
+    // Both message and folder IDs are case sensitive.
+    assert_eq!(
+        mail.delete_permanently("junk", "id")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("Junk")
+    );
+    assert_eq!(mail.delete_permanently("junk", "id").await.unwrap(), None);
+    let requests = mock.finish().await;
+    assert!(
+        requests
+            .iter()
+            .all(|r| r.method == "GET" && r.path.contains("parentFolderId"))
+    );
+}
+
+#[tokio::test]
+async fn a_scoped_404_does_not_confirm_permanent_deletion() {
+    let present = || Reply::json(json!({"id":"m/1","parentFolderId":"f/1"}));
+    let (_dir, mut mock, mail) = mailbox(vec![present(), status(404), present()]).await;
+    assert!(mail.delete_permanently("f/1", "m/1").await.is_err());
+    let requests = mock.finish().await;
+    assert_eq!(requests[0].method, "GET");
+    assert_eq!(requests[1].method, "POST");
+    assert_eq!(
+        requests[1].path,
+        "/v1.0/me/mailFolders/f%2F1/messages/m%2F1/permanentDelete"
+    );
+    assert_eq!(requests[2].method, "GET");
 }
 
 #[tokio::test]

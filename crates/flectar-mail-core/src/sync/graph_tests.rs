@@ -11,6 +11,8 @@ const INBOX: &str =
     "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta?$deltatoken=mail";
 const ARCHIVE: &str =
     "https://graph.microsoft.com/v1.0/me/mailFolders/archive/messages/delta?$deltatoken=archive";
+const TRASH: &str =
+    "https://graph.microsoft.com/v1.0/me/mailFolders/deleteditems/messages/delta?$deltatoken=trash";
 
 async fn graph_fixture(replies: Vec<Response>) -> Fixture<MockGraph> {
     let (dir, ctx) = context();
@@ -90,6 +92,156 @@ fn message(folder: &str) -> Value {
 
 fn count(n: i64) -> Response {
     Response::json(json!({"unreadItemCount":n}))
+}
+
+#[tokio::test]
+async fn a_queued_graph_delete_spares_mail_restored_before_or_during_replay() {
+    let raw = "From: jo@example.com\r\nTo: ana@example.com\r\nSubject: Plan\r\n\r\nKeep this";
+    for race in [false, true] {
+        let mut replies = vec![
+            delta(
+                FOLDERS,
+                vec![folder("inbox", "Inbox"), folder("deleteditems", "Trash")],
+            ),
+            delta(INBOX, vec![]),
+            delta(TRASH, vec![message("deleteditems")]),
+            count(0),
+            count(1),
+            Response::json(json!(raw)),
+        ];
+        if race {
+            // Outlook restores the message between the parent check and the write.
+            replies.push(Response::json(message("deleteditems")));
+            replies.push(Response {
+                status: 404,
+                body: json!({"error":{"code":"ErrorItemNotFound"}}),
+            });
+        }
+        replies.extend([
+            Response::json(message("inbox")),
+            delta(FOLDERS, vec![]),
+            delta(INBOX, vec![message("inbox")]),
+            delta(
+                TRASH,
+                vec![json!({"id":"stable","@removed":{"reason":"deleted"}})],
+            ),
+            count(1),
+            count(0),
+        ]);
+        let mut f = graph_fixture(replies).await;
+        f.pass().await;
+        let id = f.message_id("stable").await.unwrap();
+        fetch_body(&f.ctx, &f.config, &f.session.client, id, BodyFetch::Open)
+            .await
+            .unwrap();
+        let cached = f.body("stable").await;
+        f.act(id, ActionKind::DeletePermanently, None).await;
+        // The worker replays the offline queue before reading the next deltas.
+        f.actions().await;
+        assert!(f.unfinished().await.is_empty());
+        assert_eq!(f.messages().await, [kept("Inbox", "Plan", false, true)]);
+        f.pass().await;
+        assert_eq!(f.message_id("stable").await, Some(id));
+        assert_eq!(f.body("stable").await, cached);
+        assert_eq!(std::fs::read_to_string(cached.1.unwrap()).unwrap(), raw);
+        let requests = f._server.finish().await;
+        let writes: Vec<_> = requests.iter().filter(|r| r.method != "GET").collect();
+        assert_eq!(writes.len(), usize::from(race));
+        if race {
+            assert_eq!(writes[0].method, "POST");
+            assert_eq!(
+                writes[0].path,
+                "/v1.0/me/mailFolders/deleteditems/messages/stable/permanentDelete"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_queued_graph_delete_removes_a_message_still_in_junk() {
+    let junk = "https://graph.microsoft.com/v1.0/me/mailFolders/junkemail/messages/delta?junk";
+    let mut f = graph_fixture(vec![
+        delta(
+            FOLDERS,
+            vec![folder("inbox", "Inbox"), folder("junkemail", "Spam")],
+        ),
+        delta(INBOX, vec![]),
+        delta(junk, vec![message("junkemail")]),
+        count(0),
+        count(1),
+        Response::json(message("junkemail")),
+        Response {
+            status: 204,
+            body: Value::Null,
+        },
+    ])
+    .await;
+    f.pass().await;
+    let id = f.message_id("stable").await.unwrap();
+    f.act(id, ActionKind::DeletePermanently, None).await;
+    f.actions().await;
+    assert!(f.unfinished().await.is_empty());
+    assert!(f.messages().await.is_empty());
+    let requests = f._server.finish().await;
+    let delete = requests.last().unwrap();
+    assert_eq!(delete.method, "POST");
+    assert_eq!(
+        delete.path,
+        "/v1.0/me/mailFolders/junkemail/messages/stable/permanentDelete"
+    );
+}
+
+#[tokio::test]
+async fn graph_deletions_require_the_queued_source_even_after_a_transfer() {
+    let mut f = graph_fixture(vec![
+        delta(
+            FOLDERS,
+            vec![folder("inbox", "Inbox"), folder("archive", "Archive")],
+        ),
+        delta(INBOX, vec![message("inbox")]),
+        delta(ARCHIVE, vec![]),
+        count(1),
+        count(0),
+        Response::json(message("archive")),
+    ])
+    .await;
+    f.pass().await;
+    let id = f.message_id("stable").await.unwrap();
+    let account = f.config.id;
+    let inbox = f.folder_id("Inbox").await;
+    let archive = f.folder_id("Archive").await;
+    f.ctx
+        .db
+        .write(move |conn| {
+            for (kind, payload) in [
+                ("remove_transferred", json!({})),
+                ("remove_transferred", json!({"folderId":archive})),
+                ("delete_permanently", json!({"folderId":inbox})),
+                ("remove_transferred", json!({"folderId":inbox})),
+            ] {
+                repo::actions::enqueue(conn, account, kind, Some(id), None, &payload, None)?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    f.actions().await;
+    let rejected = f.unfinished().await;
+    assert_eq!(rejected.len(), 3);
+    assert!(rejected.iter().all(|(_, state, _)| state == "failed"));
+    assert_eq!(f.message_id("stable").await, Some(id));
+    assert_eq!(f.messages().await, [kept("Archive", "Plan", false, true)]);
+    let requests = f._server.finish().await;
+    assert!(requests.iter().all(|r| r.method == "GET"));
+    assert_eq!(
+        requests
+            .iter()
+            .filter(
+                |r| r.path.contains("parentFolderId") && r.path.starts_with("/v1.0/me/messages/")
+            )
+            .count(),
+        1
+    );
 }
 
 #[tokio::test]

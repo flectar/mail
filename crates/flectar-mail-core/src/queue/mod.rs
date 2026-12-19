@@ -1554,7 +1554,7 @@ async fn send_graph_upload(
     before: crate::exchange::BeforeSend<'_>,
 ) -> Result<String> {
     if let Some(previous) = action.payload["graphDraftId"].as_str() {
-        mail.delete_message(previous, true).await?;
+        mail.delete_draft(previous).await?;
     }
     let id = mail.create_upload_draft(raw, upload).await?;
     let saved = id.clone();
@@ -1583,7 +1583,7 @@ async fn send_graph_upload(
             error,
             CoreError::SendUncertain(_) | CoreError::RateLimited { .. }
         ) {
-            let _ = mail.delete_message(&id, true).await;
+            let _ = mail.delete_draft(&id).await;
         }
         return Err(error);
     }

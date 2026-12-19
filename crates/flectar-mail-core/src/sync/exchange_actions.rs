@@ -1,11 +1,13 @@
 //! Changes to an Exchange account's mail, queued here and carried out over
 //! Microsoft Graph and Exchange Web Services (#809), and EWS sends.
 //!
-//! Exchange gives an item a new id when it moves, so a message's id here is
+//! EWS gives an item a new id when it moves, so a message's id here is
 //! the one the server has it under as long as each move it makes records
 //! the id that comes back. A message the server no longer has under that
 //! id was deleted or moved elsewhere, as on another device: it's forgotten
 //! here, and its folder's sync brings it back from wherever it is now.
+//! Graph keeps the same id across moves, so a queued deletion must also
+//! match the folder the user acted on.
 //!
 //! Nothing marked read here sends the read receipt its sender asked for:
 //! the app asks the user first, and sends its own (see
@@ -227,29 +229,71 @@ async fn move_message(
     Ok(())
 }
 
-/// Deletes a message for good: into the mailbox's Recoverable Items, where
-/// Outlook's Recover Deleted Items finds it, as Outlook deletes for good.
+/// Removes the local copy only after the server confirms the deletion.
 async fn delete(ctx: &SyncCtx, client: &Mailbox, action: &PendingAction) -> Result<()> {
     let Some(message_id) = action.message_id else {
         // A draft this device sent, whose copy in Drafts goes once it
         // went out. The message here is the sent one now.
         if let Some(id) = action.payload["ewsId"].as_str() {
-            delete_item(client, id, true).await?;
+            match client {
+                Mailbox::Graph(graph) => graph.delete_draft(id).await?,
+                Mailbox::Ews(ews) => delete_ews_item(ews, id).await?,
+            }
         }
         return Ok(());
     };
     if let Some(id) = server_id(ctx, client, message_id).await? {
-        delete_item(client, &id, false).await?;
+        match client {
+            Mailbox::Ews(ews) => delete_ews_item(ews, &id).await?,
+            Mailbox::Graph(graph) => {
+                return delete_graph_item(ctx, graph, action, message_id, id).await;
+            }
+        }
     }
     crate::sync::finish_permanent_delete(ctx, Some(message_id)).await
 }
 
-/// Deletes the item `id`, unless it's gone already.
-async fn delete_item(client: &Mailbox, id: &str, draft: bool) -> Result<()> {
-    let client = match client {
-        Mailbox::Graph(graph) => return graph.delete_message(id, draft).await,
-        Mailbox::Ews(client) => client,
+async fn delete_graph_item(
+    ctx: &SyncCtx,
+    graph: &crate::graph::mail::Mail,
+    action: &PendingAction,
+    message_id: i64,
+    id: String,
+) -> Result<()> {
+    let source = action.payload["folderId"]
+        .as_i64()
+        .ok_or_else(|| CoreError::NotFound("source folder of a queued deletion".into()))?;
+    let account_id = action.account_id;
+    let transferred = action.kind == "remove_transferred";
+    let folder = ctx
+        .db
+        .read(move |conn| {
+            repo::ews::graph_delete_source(conn, account_id, message_id, source, transferred)
+        })
+        .await?
+        .ok_or_else(|| CoreError::NotFound("message in the original folder".into()))?;
+    let Some(parent) = graph.delete_permanently(&folder, &id).await? else {
+        return crate::sync::finish_permanent_delete(ctx, Some(message_id)).await;
     };
+
+    let thread = ctx
+        .db
+        .write(move |conn| {
+            let tx = conn.transaction()?;
+            let thread =
+                repo::ews::reconcile_graph_move(&tx, account_id, message_id, source, &id, &parent)?;
+            tx.commit()?;
+            Ok(thread)
+        })
+        .await?;
+    if let Some(thread) = thread {
+        crate::sync::exchange::publish(ctx, vec![thread], Vec::new()).await;
+    }
+    Ok(())
+}
+
+/// Deletes the item `id`, unless it's gone already.
+async fn delete_ews_item(client: &Client, id: &str) -> Result<()> {
     match first(client.delete_items(&[id.to_owned()]).await?)? {
         Ok(()) => Ok(()),
         Err(problem) if problem.code() == ITEM_NOT_FOUND => Ok(()),

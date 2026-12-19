@@ -765,6 +765,60 @@ pub fn folder_ews_id(conn: &Connection, account_id: i64, folder_id: i64) -> Resu
         .flatten())
 }
 
+/// A queued Graph deletion can only act in its original folder. Ordinary
+/// permanent deletes are limited to Trash and Junk. Removing the source
+/// after a confirmed cross-account transfer can start in any folder.
+pub fn graph_delete_source(
+    conn: &Connection,
+    account_id: i64,
+    message_id: i64,
+    folder_id: i64,
+    transferred: bool,
+) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT f.ews_id FROM messages m JOIN folders f ON m.folder_id = f.id
+             WHERE m.account_id = ?1 AND f.account_id = ?1 AND m.id = ?2 AND f.id = ?3
+               AND f.ews_id IS NOT NULL AND (?4 OR f.role IN ('trash', 'spam'))",
+            params![account_id, message_id, folder_id, transferred],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+/// A pending delete may have kept a previous delta from applying a move.
+/// Preserve the local row and cached MIME, and respect any newer local move.
+pub fn reconcile_graph_move(
+    conn: &Connection,
+    account_id: i64,
+    message_id: i64,
+    source: i64,
+    remote_id: &str,
+    destination: &str,
+) -> Result<Option<i64>> {
+    let Some(target) = by_ews_id(conn, account_id, destination)? else {
+        // A newly created folder will arrive with its own listing.
+        return Ok(None);
+    };
+    if super::actions::has_active_move_from(conn, message_id, source)? {
+        return Ok(None);
+    }
+    let thread = conn
+        .query_row(
+            "UPDATE messages SET folder_id = ?1, ews_unlisted = 0
+         WHERE account_id = ?2 AND id = ?3 AND folder_id = ?4 AND ews_id = ?5
+         RETURNING thread_id",
+            params![target, account_id, message_id, source, remote_id],
+            |row| row.get::<_, Option<i64>>(0),
+        )
+        .optional()?
+        .flatten();
+    if let Some(id) = thread {
+        super::threads::recompute(conn, id)?;
+    }
+    Ok(thread)
+}
+
 /// Forgets that the server has the message `id`: it's gone from there
 /// under the id it was known by, as another device deleted it or moved it
 /// where its folder's sync finds it. Work queued on it can't be done
