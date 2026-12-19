@@ -45,6 +45,10 @@ pub enum Error {
     Timeout(Duration),
     #[error("{0}")]
     Tls(String),
+    /// The server's certificate passed every check but the name, and no
+    /// exception accepts it for this server (#891).
+    #[error("{0}")]
+    CertificateName(Box<net::tls::NameMismatch>),
     #[error("unexpected server response: {0}")]
     Protocol(String),
     #[error("{command} was refused{}", detail(.text))]
@@ -188,6 +192,8 @@ pub struct Server<'a> {
     pub security: ConnectionSecurity,
     /// Additional trusted certificates of the account, as PEM.
     pub trusted_certificate_pem: &'a str,
+    /// The certificates the account accepts despite their names (#891).
+    pub certificate_exceptions: &'a [crate::models::CertificateException],
     /// How to sign in, with SASL PLAIN when announced and USER and PASS
     /// otherwise, or only the way the account was set to (#252).
     pub login: crate::models::LoginMethod,
@@ -216,8 +222,13 @@ impl Session {
     }
 
     async fn open(server: &Server<'_>, user: &str, password: &str) -> Result<Self> {
-        let connector = net::tls::connector(server.trusted_certificate_pem)
-            .map_err(|error| Error::Tls(error.to_string()))?;
+        let connector = net::tls::connector(
+            server.trusted_certificate_pem,
+            server.certificate_exceptions,
+            server.host,
+            server.port,
+        )
+        .map_err(|error| Error::Tls(error.to_string()))?;
         let scheme = if server.security == ConnectionSecurity::Tls {
             "pop3s"
         } else {
@@ -638,7 +649,10 @@ impl Session {
 async fn tls_handshake(connector: &TlsConnector, tcp: TcpStream, host: &str) -> Result<MailStream> {
     let tls = net::tls::handshake(connector, tcp, host)
         .await
-        .map_err(|error| Error::Tls(format!("{error}. {}", net::tls::handshake_advice(&error))))?;
+        .map_err(|error| match net::tls::name_mismatch(&error) {
+            Some(mismatch) => Error::CertificateName(Box::new(mismatch.clone())),
+            None => Error::Tls(format!("{error}. {}", net::tls::handshake_advice(&error))),
+        })?;
     Ok(MailStream::Tls(Box::new(tls)))
 }
 
