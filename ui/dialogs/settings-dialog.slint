@@ -5696,6 +5696,10 @@ export component SettingsDialog inherits Rectangle {
                 drop-shadow-blur: 24px;
                 drop-shadow-offset-y: 8px;
                 drop-shadow-color: #00000055;
+                // Phone-width dialogs stack the buttons when a label does not
+                // fit in half the row.
+                property <bool> buttons-stacked: root.compact && max(cancel-measure.content-width, save-measure.content-width) * 2 + 8px
+                    > self.width - account-content.padding-left - account-content.padding-right;
 
                 account-focus := FocusScope {
                     key-pressed(event) => {
@@ -5874,16 +5878,15 @@ export component SettingsDialog inherits Rectangle {
                         }
 
                         // Phone-width dialogs give the whole row to the buttons
-                        // and stack them when a label does not fit in half of it.
-                        GridLayout {
-                            property <bool> stacked: root.compact && max(cancel-account.content-width, save-account.content-width) * 2 + self.spacing
-                                > account-panel.width - account-content.padding-left - account-content.padding-right;
+                        // and stack them when a label does not fit in half of
+                        // it, the main one on top and Cancel at the bottom.
+                        if !account-panel.buttons-stacked : GridLayout {
                             spacing: 8px;
                             if !root.compact : Rectangle { row: 0; col: 0; horizontal-stretch: 1; }
-                            cancel-account := Button { row: 0; col: root.compact ? 0 : 1; height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height; label-overflow: elide; text: @tr("Cancel"); clicked => { root.account_form_open = false; } }
-                            save-account := Button {
-                                row: parent.stacked ? 1 : 0;
-                                col: parent.stacked ? 0 : root.compact ? 1 : 2;
+                            Button { row: 0; col: root.compact ? 0 : 1; height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height; label-overflow: elide; text: @tr("Cancel"); clicked => { root.account_form_open = false; } }
+                            Button {
+                                row: 0;
+                                col: root.compact ? 1 : 2;
                                 height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                                 label-overflow: elide;
                                 text: root.account_setup_in_progress ? @tr("Connecting…") : root.account_editing ? @tr("Save account") : @tr("Connect account");
@@ -5895,7 +5898,29 @@ export component SettingsDialog inherits Rectangle {
                                 }
                             }
                         }
+                        if account-panel.buttons-stacked : VerticalLayout {
+                            spacing: 8px;
+                            Button {
+                                height: max(LayoutMetrics.touch-target, self.label-height);
+                                wrap-label: true;
+                                text: root.account_setup_in_progress ? @tr("Connecting…") : root.account_editing ? @tr("Save account") : @tr("Connect account");
+                                primary: true;
+                                enabled: root.account_form_valid && !root.account_setup_in_progress;
+                                clicked => {
+                                    root.show_account_status = true;
+                                    root.add_password_account(root.account_protocol, root.account_email, root.account_username, root.account_password, root.jmap_url, root.incoming_host, root.incoming_port, root.smtp_host, root.smtp_port);
+                                }
+                            }
+                            Button { height: max(LayoutMetrics.touch-target, self.label-height); wrap-label: true; text: @tr("Cancel"); clicked => { root.account_form_open = false; } }
+                        }
                     }
+                }
+                // The two labels whole, as the face measures them. Hidden, so
+                // they are in no focus chain and no screen reader reads them.
+                HorizontalLayout {
+                    visible: false;
+                    cancel-measure := Button { width: self.content-width; text: @tr("Cancel"); }
+                    save-measure := Button { width: self.content-width; primary: true; text: root.account_setup_in_progress ? @tr("Connecting…") : root.account_editing ? @tr("Save account") : @tr("Connect account"); }
                 }
             }
         }
