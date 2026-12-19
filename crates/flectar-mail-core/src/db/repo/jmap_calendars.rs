@@ -728,6 +728,10 @@ pub struct RowEvents {
     pub series: Option<(String, String, Option<String>)>,
     /// The iCalendar the row shows of them.
     pub ical: Option<String>,
+    /// Those of them also in calendars this app can't take them out of,
+    /// as calendars that don't show here or are read-only: their ids, with
+    /// the calendars that this app can take them out of.
+    pub elsewhere: Vec<(String, Vec<String>)>,
 }
 
 /// What the server has of the events the row `event_id` shows, nothing for
@@ -763,12 +767,26 @@ pub fn row_events(
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    // The calendars the user may take events out of here.
+    let writable: HashSet<String> = caldav::connection_calendars(conn, connection.id)?
+        .into_iter()
+        .filter(|calendar| calendar.enabled && !calendar.read_only)
+        .map(|calendar| calendar.url)
+        .collect();
     let mut events = RowEvents::default();
     let mut members = Vec::new();
     for (remote_id, recurrence_id, calendar_ids, object, ical) in objects {
         let calendar_ids: Vec<String> = serde_json::from_str(&calendar_ids).unwrap_or_default();
         if settle.home(&calendar_ids) != Some(calendar_id) {
             continue;
+        }
+        if !calendar_ids.iter().all(|id| writable.contains(id)) {
+            let here = calendar_ids
+                .iter()
+                .filter(|id| writable.contains(*id))
+                .cloned()
+                .collect();
+            events.elsewhere.push((remote_id.clone(), here));
         }
         events.ids.push(remote_id.clone());
         if recurrence_id.is_none() && events.series.is_none() {

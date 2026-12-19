@@ -8190,6 +8190,83 @@ async fn jmap_edits_of_events_gone_from_the_server_go_up_anew() {
 }
 
 #[tokio::test]
+async fn jmap_deletions_leave_events_in_calendars_this_app_cant_take_them_out_of() {
+    let (_dir, ctx, _config) = fixture().await;
+    let mut private = writable_calendar("private", "Private", 3);
+    private["isSubscribed"] = json!(false);
+    let (server, calendars) = calendars_server(
+        vec![
+            writable_calendar("work", "Work", 1),
+            jmap_calendar("archive", "Archive", 2),
+            private,
+        ],
+        vec![
+            calendar_event("e1", &["work", "archive"], "Standup"),
+            calendar_event("e2", &["work", "private"], "Lunch"),
+        ],
+    );
+    let mock = server.start().await;
+    let connection = calendars_offered(&ctx, &mock).await;
+    calendar_sync(&ctx, &mock, connection).await;
+    let (standup, lunch) = (
+        event_id(&ctx, "Standup").await,
+        event_id(&ctx, "Lunch").await,
+    );
+    ctx.calendar_db
+        .write(move |conn| {
+            repo::calendar::mark_deleted(conn, standup)?;
+            repo::calendar::mark_deleted(conn, lunch)
+        })
+        .await
+        .unwrap();
+    let synced = calendar_upload(&ctx, &mock, connection).await;
+    assert_eq!(synced.calendar_error, None);
+    // They go only out of the calendar they show in here, one read-only
+    // and the other not subscribed to.
+    let sets = mock.calls("CalendarEvent/set");
+    assert_eq!(sets.len(), 1);
+    assert_eq!(sets[0].get("destroy"), None);
+    assert_eq!(
+        sets[0]["update"],
+        json!({"e1": {"calendarIds/work": null}, "e2": {"calendarIds/work": null}})
+    );
+    let kept = calendars
+        .lock()
+        .unwrap()
+        .events
+        .iter()
+        .map(|event| (event["id"].clone(), event["calendarIds"].clone()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        kept,
+        [
+            (json!("e1"), json!({"archive": true})),
+            (json!("e2"), json!({"private": true}))
+        ]
+    );
+    // Here the one read-only shows where the server keeps it, as no new
+    // event, and the other no longer shows.
+    assert!(synced.new_events.is_empty());
+    assert_eq!(
+        events_here(&ctx).await,
+        [("Standup".to_owned(), true, false)]
+    );
+    let archive = ctx
+        .calendar_db
+        .read(move |conn| {
+            Ok(repo::caldav::connection_calendars(conn, connection)?
+                .into_iter()
+                .find(|calendar| calendar.url == "archive")
+                .map(|calendar| calendar.id))
+        })
+        .await
+        .unwrap();
+    let row = event_row(&ctx, event_id(&ctx, "Standup").await).await;
+    assert_eq!(row.event.calendar_id, archive);
+    mock.task.abort();
+}
+
+#[tokio::test]
 async fn jmap_edits_the_server_has_already_take_its_copy() {
     let (_dir, ctx, _config) = fixture().await;
     let (server, calendars) = calendars_server(

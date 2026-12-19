@@ -507,8 +507,13 @@ enum SendKind {
         remote_id: String,
         patch: Map<String, Value>,
     },
-    /// The events of the row that the server has.
-    Destroy(Vec<String>),
+    /// The events of the row that the server has: `destroy` destroyed, and
+    /// those also in calendars this app can't take them out of only taken
+    /// out of the others, by these patches.
+    Delete {
+        destroy: Vec<String>,
+        leave: Vec<(String, Map<String, Value>)>,
+    },
 }
 
 /// What became of a change, to record.
@@ -530,8 +535,9 @@ enum Outcome {
     Destroyed(i64),
     /// The server no longer has the event an edit went to: it goes up anew.
     Lost(i64),
-    /// The server changed the event since it was deleted here: it stays, as
-    /// the server has it.
+    /// The event deleted here stays, as the server has it: the server
+    /// changed it since, or it is also in calendars this app can't take it
+    /// out of.
     Restored(i64),
     /// The server changed what an edit here changes: its copy wins, and the
     /// edit stays as an event of its own (see [`keep_conflict_copy`]).
@@ -556,7 +562,13 @@ impl Sending {
         let object = match &self.kind {
             SendKind::Create(event) => event,
             SendKind::Update { patch, .. } => patch,
-            SendKind::Destroy(ids) => return ids.iter().map(|id| id.len() + 3).sum(),
+            SendKind::Delete { destroy, leave } => {
+                let patches = leave.iter().map(|(id, patch)| {
+                    id.len() + serde_json::to_string(patch).map_or(0, |json| json.len()) + 4
+                });
+                return destroy.iter().map(|id| id.len() + 3).sum::<usize>()
+                    + patches.sum::<usize>();
+            }
         };
         serde_json::to_string(object).map_or(0, |json| json.len()) + 32
     }
@@ -604,8 +616,32 @@ fn sending_of(
         if changed {
             return Plan::Record(Outcome::Restored(row.event.id));
         }
+        // An event also in calendars this app can't take it out of, as
+        // those that don't show here (draft section 5: an event belongs to
+        // one or more calendars), stays in them.
+        let mut destroy = Vec::new();
+        let mut leave = Vec::new();
+        for id in events.ids {
+            match events.elsewhere.iter().find(|(kept, _)| *kept == id) {
+                None => destroy.push(id),
+                Some((_, here)) if !here.is_empty() => {
+                    let patch = here
+                        .iter()
+                        .map(|calendar| {
+                            let path = ["calendarIds", calendar.as_str()];
+                            (crate::jsconvert::patch::pointer(&path), Value::Null)
+                        })
+                        .collect();
+                    leave.push((id, patch));
+                }
+                Some(_) => {}
+            }
+        }
+        if destroy.is_empty() && leave.is_empty() {
+            return Plan::Record(Outcome::Restored(row.event.id));
+        }
         return Plan::Send(Sending {
-            kind: SendKind::Destroy(events.ids),
+            kind: SendKind::Delete { destroy, leave },
             body: String::new(),
             push,
         });
@@ -676,15 +712,19 @@ fn result(response: &Value, sending: &Sending) -> std::result::Result<Value, Val
     let (done, failed, key) = match &sending.kind {
         SendKind::Create(_) => ("created", "notCreated", sending.creation_id()),
         SendKind::Update { remote_id, .. } => ("updated", "notUpdated", remote_id.clone()),
-        SendKind::Destroy(ids) => {
+        SendKind::Delete { destroy, leave } => {
             let destroyed = strings(&response["destroyed"]);
-            for id in ids {
-                match response["notDestroyed"].get(id) {
-                    Some(error) if error["type"] != "notFound" => return Err(error.clone()),
-                    Some(_) => {}
-                    None if destroyed.contains(id) => {}
-                    None => return Err(Value::Null),
-                }
+            let gone = |id: &String, failed: &str, done: bool| match response[failed].get(id) {
+                Some(error) if error["type"] != "notFound" => Err(error.clone()),
+                Some(_) => Ok(()),
+                None if done => Ok(()),
+                None => Err(Value::Null),
+            };
+            for id in destroy {
+                gone(id, "notDestroyed", destroyed.contains(id))?;
+            }
+            for (id, _) in leave {
+                gone(id, "notUpdated", response["updated"].get(id).is_some())?;
             }
             return Ok(Value::Null);
         }
@@ -702,7 +742,12 @@ fn result(response: &Value, sending: &Sending) -> std::result::Result<Value, Val
 fn taken_outcome(sending: Sending, server: &Value) -> Option<Outcome> {
     let Sending { push, body, kind } = sending;
     let remote_id = match kind {
-        SendKind::Destroy(_) => return Some(Outcome::Destroyed(push.row.event.id)),
+        // One left in calendars this app can't take it out of stays as the
+        // server has it, and the next pull takes it where it is now.
+        SendKind::Delete { leave, .. } if !leave.is_empty() => {
+            return Some(Outcome::Restored(push.row.event.id));
+        }
+        SendKind::Delete { .. } => return Some(Outcome::Destroyed(push.row.event.id)),
         SendKind::Update { remote_id, .. } => remote_id,
         // Without its id the event can't be told apart. The next sync
         // brings it, and its UID links it to the event here.
@@ -988,7 +1033,15 @@ impl Source<'_> {
                 SendKind::Update { remote_id, patch } => {
                     update.insert(remote_id.clone(), Value::Object(patch.clone()));
                 }
-                SendKind::Destroy(ids) => destroy.extend(ids.iter().cloned().map(Value::String)),
+                SendKind::Delete {
+                    destroy: ids,
+                    leave,
+                } => {
+                    destroy.extend(ids.iter().cloned().map(Value::String));
+                    for (id, patch) in leave {
+                        update.insert(id.clone(), Value::Object(patch.clone()));
+                    }
+                }
             }
         }
         let mut arguments = json!({"accountId": self.remote, "sendSchedulingMessages": false});
