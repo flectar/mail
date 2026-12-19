@@ -398,8 +398,6 @@ export component ComposerToolbar inherits Rectangle {
     in property <bool> can-link: false;
     // Templates are messages to start from, which signatures don't have.
     in property <bool> templates-shown: true;
-    // Reminders wait for replies to a message, which signatures don't get.
-    in property <bool> reminder-shown: true;
     // The message goes out as plain text, with no formatting to apply; signatures always have it.
     in property <bool> plain-text: false;
     in property <bool> format-switch-shown: true;
@@ -417,10 +415,6 @@ export component ComposerToolbar inherits Rectangle {
     callback plain-text-chosen(bool);
     callback insert-image();
     callback open-templates();
-    // When the message reminds the user unless someone replies, as shown,
-    // or empty.
-    in property <string> remind-time;
-    callback remind();
     // A translation service is set up (#240).
     in property <bool> translate-shown: false;
     callback open-translate();
@@ -646,18 +640,6 @@ export component ComposerToolbar inherits Rectangle {
             if root.templates-shown && !root.plain-text : Rectangle { width: 1px; height: 18px; background: root.subtle-border-color; }
 
             if root.templates-shown : ToolbarButton { icon: Icons.book; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Email templates"); clicked => { root.open-templates(); } }
-            // "Remind me if no reply", for the message being written.
-            if root.reminder-shown : ToolbarButton {
-                icon: root.remind-time != "" ? Icons.bell-filled : Icons.bell;
-                icon-color: root.remind-time != "" ? root.accent-color : root.secondary-color;
-                active: root.remind-time != "";
-                hover-background: root.control-hover-color;
-                active-background: root.accent-background;
-                tooltip-text: root.remind-time != ""
-                    ? @tr("Reminds you {} if nobody replies", root.remind-time)
-                    : @tr("Remind me if no reply");
-                clicked => { root.remind(); }
-            }
             if root.translate-shown && !root.improve-shown : ToolbarButton { icon: Icons.languages; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Translate"); clicked => { root.open-translate(); } }
         }
     }
@@ -946,6 +928,8 @@ export component ComposerFooter inherits Rectangle {
     // A signature saves to Settings or is left, with nothing to send or attach.
     in property <bool> signature: false;
     callback save-signature();
+    in property <color> accent-background;
+    in property <color> accent-color;
     in property <color> control-hover-color;
     in property <color> muted-color;
     in property <color> raised-color;
@@ -954,6 +938,10 @@ export component ComposerFooter inherits Rectangle {
     callback submit(bool);
     // Pick when the message goes out.
     callback schedule-send();
+    // When the message reminds the user unless someone replies, as shown,
+    // or empty.
+    in property <string> remind-time;
+    callback remind();
     callback pick-attachments();
     // A storage service is there to send files by link from.
     in property <bool> link-sharing: false;
@@ -963,6 +951,15 @@ export component ComposerFooter inherits Rectangle {
     // How important the message says it is: 1 high, -1 low, 0 normal.
     in-out property <int> importance: 0;
     callback request-close();
+
+    // "Remind me if no reply" stays beside Schedule send while the bar has
+    // room for it with Attach and Share by link, and More options has it
+    // otherwise, as on phones. The buttons are 32 px, with 2 px between
+    // those that go together and 8 px between groups.
+    private property <length> reminder-room-needed: schedule-button.x + schedule-button.width + 2px + 32px
+        + (root.attachment-picker-supported ? 8px + 32px : 0px)
+        + (root.link-sharing && root.attachment-picker-supported ? 2px + 32px : 0px) + 8px;
+    private property <bool> reminder-in-bar: !root.compact && root.reminder-room-needed <= save-draft.x;
 
             height: 54px;
             background: root.raised-color;
@@ -1025,9 +1022,28 @@ export component ComposerFooter inherits Rectangle {
                 clicked => { root.schedule-send(); }
             }
 
+            // "Remind me if no reply", for the message being written.
+            remind-button := IconButton {
+                visible: !root.signature && root.reminder-in-bar;
+                x: schedule-button.x + schedule-button.width + 2px;
+                y: schedule-button.y;
+                width: schedule-button.width;
+                height: schedule-button.height;
+                icon: root.remind-time != "" ? Icons.bell-filled : Icons.bell;
+                icon-color: root.remind-time != "" ? root.accent-color : root.secondary-color;
+                active: root.remind-time != "";
+                hover-background: root.control-hover-color;
+                active-background: root.accent-background;
+                tooltip-text: root.remind-time != ""
+                    ? @tr("Reminds you {} if nobody replies", root.remind-time)
+                    : @tr("Remind me if no reply");
+                clicked => { root.remind(); }
+            }
+
             attach-button := IconButton {
                 visible: root.attachment-picker-supported && !root.signature;
-                x: schedule-button.x + schedule-button.width + (root.compact ? 4px : 8px);
+                x: (remind-button.visible ? remind-button.x + remind-button.width : schedule-button.x + schedule-button.width)
+                    + (root.compact ? 4px : 8px);
                 y: root.compact ? 5px : 11px;
                 width: root.compact ? 44px : 32px;
                 height: root.compact ? 44px : 32px;
@@ -1098,14 +1114,22 @@ export component ComposerFooter inherits Rectangle {
                     compact: root.compact;
                     label: @tr("More options");
                     entries: [
-                        { id: "receipt", title: @tr("Request a read receipt"), checkable: true, checked: root.request-receipt },
-                        { id: "high", title: @tr("High importance"), checkable: true, checked: root.importance > 0 },
-                        { id: "low", title: @tr("Low importance"), checkable: true, checked: root.importance < 0 },
-                        { id: "share-link", title: @tr("Share files by link"), hidden: !(root.compact && root.link-sharing && root.attachment-picker-supported) },
-                        { id: "discard", title: @tr("Discard"), group: 1, hidden: !root.compact },
+                        {
+                            id: "remind",
+                            title: root.remind-time != "" ? @tr("Change reminder…") : @tr("Remind me if no reply…"),
+                            icon: root.remind-time != "" ? Icons.bell-filled : Icons.bell,
+                            hidden: root.reminder-in-bar,
+                        },
+                        { id: "receipt", title: @tr("Request a read receipt"), checkable: true, checked: root.request-receipt, group: 1 },
+                        { id: "high", title: @tr("High importance"), checkable: true, checked: root.importance > 0, group: 1 },
+                        { id: "low", title: @tr("Low importance"), checkable: true, checked: root.importance < 0, group: 1 },
+                        { id: "share-link", title: @tr("Share files by link"), group: 1, hidden: !(root.compact && root.link-sharing && root.attachment-picker-supported) },
+                        { id: "discard", title: @tr("Discard"), group: 2, hidden: !root.compact },
                     ];
                     activated(id, index) => {
-                        if id == "receipt" {
+                        if id == "remind" {
+                            root.remind();
+                        } else if id == "receipt" {
                             root.request-receipt = !root.request-receipt;
                         } else if id == "high" {
                             root.importance = root.importance > 0 ? 0 : 1;

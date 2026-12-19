@@ -1242,7 +1242,8 @@ cancel it.
 
 ## Reply reminders
 
-**Remind me if no reply**, the bell in the composer, picks a time:
+**Remind me if no reply**, the bell beside **Schedule send** in the composer,
+or under **More options** on phones and in narrow windows, picks a time:
 **Tomorrow**, **In 3 days**, **In a week**, or your own. If nobody has replied
 by then, the conversation comes back to the top of the Inbox, marked **No
 reply yet**.
