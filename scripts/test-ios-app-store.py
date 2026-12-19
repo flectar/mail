@@ -93,16 +93,19 @@ class ArchiveTests(unittest.TestCase):
             "CFBundleShortVersionString": "0.1.0", "DTXcode": "2660",
         }, fmt=plistlib.FMT_BINARY))
 
-    def test_sets_the_build_number_and_the_mark(self):
+    def test_sets_the_build_number(self):
         store.prepare_archive(self.archive, "1001002.1234.1")
         data = (self.app / "Info.plist").read_bytes()
         self.assertTrue(data.startswith(b"bplist"))
         app = plistlib.loads(data)
         self.assertEqual(app["CFBundleVersion"], "1001002.1234.1")
         self.assertEqual(app["CFBundleShortVersionString"], "0.1.0")
-        self.assertEqual(app["FlectarDistribution"], "app-store")
         archive = plistlib.loads((self.archive / "Info.plist").read_bytes())
         self.assertEqual(archive["ApplicationProperties"]["CFBundleVersion"], "1001002.1234.1")
+
+    def test_refuses_a_build_number_of_another_version(self):
+        with self.assertRaisesRegex(ValueError, "must start with 1001002"):
+            store.prepare_archive(self.archive, "1001003.1234.1")
 
     def test_refuses_a_build_from_an_older_xcode(self):
         info = plistlib.loads((self.app / "Info.plist").read_bytes())
@@ -148,11 +151,8 @@ class ArchiveTests(unittest.TestCase):
                 problems = store.check_app(app, TEAM, "1001002.1234.1", entitlements, uuid)
                 self.assertTrue(any(message in problem for problem in problems), problems)
         (app / "embedded.mobileprovision").unlink()
-        info = plistlib.loads((app / "Info.plist").read_bytes())
-        del info["FlectarDistribution"]
-        (app / "Info.plist").write_bytes(plistlib.dumps(info))
         problems = store.check_app(app, TEAM, "1001002.1234.2", self.entitlements(), UUID)
-        self.assertEqual(len(problems), 3, problems)
+        self.assertEqual(len(problems), 2, problems)
 
 
 if __name__ == "__main__":

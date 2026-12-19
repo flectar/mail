@@ -6,20 +6,22 @@
       VERSION, then the workflow's run number and attempt, as in
       1001002.1234.1. Each upload gets its own, and they only grow: a later
       release has a higher code, and a later run of one version a higher run
-      number. The sideloading IPA keeps the bare version code.
+      number. The sideloading IPA keeps the bare version code. Run numbers
+      restart if native-platforms.yml is renamed, so keep its name.
   export-options OUTPUT --team TEAM --profile UUID --destination export|upload [--internal-only]
       Write the -exportOptionsPlist for xcodebuild -exportArchive: App Store
       Connect distribution, signed by hand with the Apple Distribution
       certificate and the given profile. --internal-only marks the build for
       internal TestFlight testers only.
   prepare-archive ARCHIVE --build-version BUILD
-      Set the App Store build number in the archived app and the archive, and
-      mark the app as an App Store copy (FlectarDistribution), before it is
-      signed.
+      Set the App Store build number in the archived app and the archive
+      before it is signed. BUILD must start with the version code the archive
+      was built with, so an earlier run's archive gets a number of its own
+      version.
   check-app APP --team TEAM --build-version BUILD --entitlements FILE --profile-uuid UUID
       Check the exported app: this App ID, no debugging entitlement, the
-      embedded profile, the build number and the mark. FILE holds the
-      entitlements codesign printed.
+      embedded profile and the build number. FILE holds the entitlements
+      codesign printed.
 
 docs/ios-app-store.md describes the job that runs them.
 """
@@ -34,9 +36,6 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parent.parent
 BUNDLE_ID = "com.flectar.mail"
 APP_NAME = "FlectarMail.app"
-# Read by the app: a copy carrying it came from the App Store or TestFlight.
-DISTRIBUTION_KEY = "FlectarDistribution"
-DISTRIBUTION_VALUE = "app-store"
 # The options this writes. scripts/check-ios-export-options.sh checks them
 # against `xcodebuild -help` on the Xcode that CI uses.
 OPTION_KEYS = (
@@ -93,8 +92,11 @@ def prepare_archive(archive: Path, build: str) -> None:
     if not xcode.isdigit() or int(xcode) < 2600:
         raise ValueError(f"The app was built with Xcode {xcode or 'unknown'}; App Store Connect takes only "
                          "iOS apps built with Xcode 26 or later.")
+    built = str(app_info.get("CFBundleVersion", ""))
+    if build.split(".")[0] != built:
+        raise ValueError(f"The archive is build {built or 'unknown'}, so its App Store build number must start "
+                         f"with {built}, not {build}.")
     app_info["CFBundleVersion"] = build
-    app_info[DISTRIBUTION_KEY] = DISTRIBUTION_VALUE
     properties = info.get("ApplicationProperties")
     if not isinstance(properties, dict):
         raise ValueError(f"{info_path} has no ApplicationProperties; is it an app archive?")
@@ -110,8 +112,6 @@ def check_app(app: Path, team: str, build: str, entitlements: Path, profile_uuid
         problems.append(f"the bundle ID is {info.get('CFBundleIdentifier')!r}")
     if info.get("CFBundleVersion") != build:
         problems.append(f"the build number is {info.get('CFBundleVersion')!r}, not {build}")
-    if info.get(DISTRIBUTION_KEY) != DISTRIBUTION_VALUE:
-        problems.append(f"it lacks {DISTRIBUTION_KEY}, which keeps the web checkout out of store copies")
     granted = plistlib.loads(entitlements.read_bytes()) if entitlements.stat().st_size else {}
     if granted.get("application-identifier") != f"{team}.{BUNDLE_ID}":
         problems.append(f"its App ID entitlement is {granted.get('application-identifier')!r}")
