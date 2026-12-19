@@ -3,32 +3,59 @@ import { AppTheme } from "../../design-system.slint";
 // The stronger line of a WinUI control's outline: the darker one under a
 // button in the light theme and the lighter one over it in the dark
 // (ControlElevationBorderBrush), the strong line under a text box and its
-// accent line while it has the focus. It is the control's own outline again
-// in another color, shown only over its last or its first pixels, so it
-// follows the corners. The faces of this look place it; nothing else imports
-// this file.
-export component EdgeLine inherits Rectangle {
+// accent line while it has the focus (TextControlElevationBorderBrush). WinUI
+// paints the whole outline with a brush that has the stronger color over the
+// outline's last rows only and is back at the outline's own color a row or
+// two further in. So the line is straight, and it follows a corner no further
+// than those rows reach. This is the control's own outline again in the
+// stronger color, shown over `solid` rows, and at half that strength over
+// `fade` more, where the brush is on its way back. The faces of this look
+// place it; nothing else imports this file.
+export component EdgeLine {
     in property <length> radius: 4px;
     in property <length> thickness: 1px;
-    in property <length> reach: 2px;
+    in property <length> solid: 1px;
+    in property <length> fade: 1px;
     in property <color> edge;
-    // Over the control's first pixels instead of its last.
+    // Over the control's first rows instead of its last.
     in property <bool> top;
     in property <length> around-width;
     in property <length> around-height;
-    y: root.top ? 0px : root.around-height - root.reach;
+
     width: root.around-width;
-    height: root.reach;
-    clip: true;
-    accessible-role: none;
+    height: root.around-height;
 
     Rectangle {
-        y: root.top ? 0px : root.reach - root.around-height;
+        y: root.top ? 0px : root.around-height - root.solid;
         width: root.around-width;
-        height: root.around-height;
-        border-radius: root.radius;
-        border-width: root.thickness;
-        border-color: root.edge;
+        height: root.solid;
+        clip: true;
+        accessible-role: none;
+
+        Rectangle {
+            y: root.top ? 0px : root.solid - root.around-height;
+            width: root.around-width;
+            height: root.around-height;
+            border-radius: root.radius;
+            border-width: root.thickness;
+            border-color: root.edge;
+        }
+    }
+    Rectangle {
+        y: root.top ? root.solid : root.around-height - root.solid - root.fade;
+        width: root.around-width;
+        height: root.fade;
+        clip: true;
+        accessible-role: none;
+
+        Rectangle {
+            y: root.top ? -root.solid : root.solid + root.fade - root.around-height;
+            width: root.around-width;
+            height: root.around-height;
+            border-radius: root.radius;
+            border-width: root.thickness;
+            border-color: root.edge.transparentize(0.5);
+        }
     }
 }
 

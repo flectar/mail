@@ -326,7 +326,12 @@ for the default look:
   `SidebarMetrics.group-labels-in-capitals ? @tr("ACCOUNTS") : @tr("Accounts")`,
   or such a value joined to the condition an element already has. Slint keeps
   the side this look takes, and the other look's text never reaches the build
-  or its translations.
+  or its translations. Both sides have one type: a color beside
+  `color.with-alpha()`, which is a brush, leaves a conversion in the default
+  look's code. Slint also settles which bindings are constant before it folds
+  a choice. So where the other look's side reads a property of the view, the
+  choice stands in each binding that uses it and not in a property of its
+  own, and a binding that others read stays as it was.
 - A face or a surface that stands where an element stood.
 - A part, which stands where a control stood (see below).
 - A slot, which stands around what a view already has (see below).
@@ -453,6 +458,8 @@ differ.
 | --- | --- | --- | --- |
 | The head of a list | `ListHeadSlot` | The message list's toolbar | The list's name and what its filter leaves out, with the sidebar's button and the new email's as round buttons beside them |
 | The destinations | `SwitcherSlot` | The workspaces, in `ui/app.slint` | The rail's destinations as one capsule in the head of the sidebar's panel, and as a column of round buttons at the window's edge while no sidebar shows |
+| The tabs' track | `TabsSlot` | The tabs of the tab strip | The gray capsule a Mac's tabs stand in, behind them. The active tab is a pill inside it, which `ActiveTab` draws |
+| The new-tab button's ground | `NewTabSlot` | The icon of the tab strip's new-tab button | The round button of glass the icon stands on, with the wash that follows the pointer |
 
 The Windows-style look draws something in the second one too: the layer the
 workspaces are on, under them, and the layer's edge, which lies in the rail's

@@ -251,9 +251,11 @@ pub fn insert_with_sync_state(
     // the UI must not offer a mutation the server may reject. Other
     // protocols validate the operation when it is attempted.
     let can_create_top_level_mailbox = match a.mail_protocol {
-        MailProtocol::Gmail | MailProtocol::Imap | MailProtocol::Pop3 | MailProtocol::Exchange => {
-            true
-        }
+        MailProtocol::Gmail
+        | MailProtocol::Imap
+        | MailProtocol::Pop3
+        | MailProtocol::Exchange
+        | MailProtocol::Graph => true,
         MailProtocol::Jmap => false,
         MailProtocol::Local => {
             return Err(crate::error::CoreError::Other(
@@ -303,7 +305,11 @@ pub fn insert_with_sync_state(
     match a.mail_protocol {
         MailProtocol::Pop3 => super::pop3::create_account_state(conn, account_id)?,
         // Folders come from the server.
-        MailProtocol::Gmail | MailProtocol::Imap | MailProtocol::Jmap | MailProtocol::Exchange => {}
+        MailProtocol::Gmail
+        | MailProtocol::Imap
+        | MailProtocol::Jmap
+        | MailProtocol::Exchange
+        | MailProtocol::Graph => {}
         MailProtocol::Local => unreachable!("refused above"),
     }
     Ok(account_id)
@@ -367,6 +373,11 @@ pub fn update_password(conn: &Connection, id: i64, a: &NewAccount) -> Result<()>
     if (old_protocol == MailProtocol::Exchange) != (a.mail_protocol == MailProtocol::Exchange) {
         return Err(crate::error::CoreError::Other(
             "an account can't switch between Exchange and other protocols yet".into(),
+        ));
+    }
+    if (old_protocol == MailProtocol::Graph) != (a.mail_protocol == MailProtocol::Graph) {
+        return Err(crate::error::CoreError::Other(
+            "an account can't switch between Microsoft Graph and other protocols".into(),
         ));
     }
     let jmap_identity_changed = (old_protocol == MailProtocol::Jmap
