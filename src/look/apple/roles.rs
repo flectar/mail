@@ -160,8 +160,8 @@ pub(super) fn set(icons: &Icons<'_>, symbol: impl Fn(&'static [&'static str]) ->
     icons.set_text_size(symbol(&["textformat.size"]));
     icons.set_trash(symbol(&["trash"]));
     icons.set_trash_filled(symbol(&["trash"]));
-    icons.set_underline(symbol(&["textformat.alt"]));
-    icons.set_underline_filled(symbol(&["textformat.alt"]));
+    icons.set_underline(symbol(&["underline"]));
+    icons.set_underline_filled(symbol(&["underline"]));
     icons.set_undo(symbol(&["arrow.uturn.backward"]));
     icons.set_upload(symbol(&["arrow.up.to.line"]));
     icons.set_x(symbol(&["xmark"]));
