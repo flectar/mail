@@ -33,6 +33,9 @@ pub struct TokenProvider {
     refresh_locks: Arc<Mutex<HashMap<i64, Arc<Mutex<()>>>>>,
     credentials: CredentialStoreHandle,
     oauth_platform: OAuthRedirectBrokerHandle,
+    /// Where an account's address is read, which a platform refresh names
+    /// so that the platform answers for that account and no other.
+    accounts: Option<crate::db::Db>,
 }
 
 const PLATFORM_GOOGLE_PREFIX: &str = "flectar-platform-google-v1:";
@@ -201,7 +204,30 @@ impl TokenProvider {
             refresh_locks: Arc::default(),
             credentials,
             oauth_platform,
+            accounts: None,
         }
+    }
+
+    /// Read each account's address from `db`, which a refresh through the
+    /// platform needs.
+    pub fn with_accounts(mut self, db: crate::db::Db) -> Self {
+        self.accounts = Some(db);
+        self
+    }
+
+    /// The address of the account with id `account_id`, which a platform
+    /// refresh asks the platform for.
+    async fn platform_account(&self, account_id: i64) -> Result<String> {
+        let db = self.accounts.clone().ok_or_else(|| {
+            CoreError::Auth(
+                "platform-managed Google authorization needs the account's address".into(),
+            )
+        })?;
+        db.read(move |conn| crate::db::repo::accounts::get(conn, account_id))
+            .await?
+            .map(|account| account.email)
+            .filter(|email| !email.trim().is_empty())
+            .ok_or_else(|| CoreError::NotFound(format!("account {account_id}")))
     }
 
     /// Drop a provider-rejected access token. The next request performs a
@@ -424,9 +450,13 @@ impl TokenProvider {
             && let Some(scopes) = platform_google_scopes(&oauth.refresh_token)
         {
             let scope_refs = scopes.iter().map(String::as_str).collect::<Vec<_>>();
+            // Name the account: without one, the platform answers for
+            // whichever account it picks, which with two Google accounts on
+            // the device can be the other one.
+            let account = self.platform_account(account_id).await?;
             let result = self
                 .oauth_platform
-                .authorize_platform(provider, &scope_refs, false)
+                .authorize_platform(provider, &scope_refs, Some(&account), false)
                 .await
                 .ok_or_else(|| {
                     CoreError::Auth("platform-managed Google authorization is unavailable".into())
@@ -902,6 +932,124 @@ mod tests {
                     .is_err()
             );
         }
+    }
+
+    /// A platform that answers every request with a token, and keeps what
+    /// it was asked for.
+    #[derive(Default)]
+    struct RecordingPlatform {
+        asked: std::sync::Mutex<Vec<(Option<String>, bool)>>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::oauth::redirect::OAuthRedirectBroker for RecordingPlatform {
+        async fn begin(
+            &self,
+            _provider: Provider,
+            _expected_state: &str,
+        ) -> Result<Box<dyn crate::oauth::redirect::OAuthRedirectSession>> {
+            panic!("a platform refresh opens no browser")
+        }
+
+        async fn authorize_platform(
+            &self,
+            _provider: Provider,
+            _scopes: &[&str],
+            account: Option<&str>,
+            interactive: bool,
+        ) -> Option<Result<crate::oauth::redirect::PlatformAuthorization>> {
+            self.asked
+                .lock()
+                .unwrap()
+                .push((account.map(str::to_owned), interactive));
+            Some(Ok(crate::oauth::redirect::PlatformAuthorization {
+                access_token: "platform-access".into(),
+                expires_in: Some(3600),
+            }))
+        }
+    }
+
+    /// Two Gmail accounts whose tokens come from the platform.
+    async fn platform_accounts(
+        directory: &std::path::Path,
+        with_accounts: bool,
+    ) -> (TokenProvider, Arc<RecordingPlatform>) {
+        let db = crate::db::Db::open(&directory.join("mail.db")).unwrap();
+        db.write(|conn| {
+            for (id, email) in [(7, "first@gmail.com"), (8, "second@gmail.com")] {
+                conn.execute(
+                    "INSERT INTO accounts (id, email, provider, auth_kind, username,
+                     incoming_host, incoming_port, smtp_host, smtp_port, created_at,
+                     mail_protocol, settings_json)
+                     VALUES (?1, ?2, 'gmail', 'oauth2', ?2, 'imap.gmail.com', 993,
+                     'smtp.gmail.com', 465, 0, 'gmail',
+                     '{\"connection\":{\"incomingSecurity\":\"tls\",\"smtpSecurity\":\"tls\"}}')",
+                    rusqlite::params![id, email],
+                )?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let credentials: CredentialStoreHandle = Arc::new(
+            credentials::DevelopmentFileCredentialStore::new(directory.join("credentials.json")),
+        );
+        let platform = Arc::new(RecordingPlatform::default());
+        let mut provider = TokenProvider::new(credentials, platform.clone());
+        if with_accounts {
+            provider = provider.with_accounts(db);
+        }
+        let marker = platform_google_marker(&["https://mail.google.com/", "email"]).unwrap();
+        for id in [7, 8] {
+            provider
+                .store_initial(
+                    id,
+                    "signed-in-access".into(),
+                    Some(3600),
+                    Some(marker.clone()),
+                    PLATFORM_GOOGLE_CLIENT.into(),
+                    None,
+                )
+                .await
+                .unwrap();
+            provider.invalidate(id).await;
+        }
+        (provider, platform)
+    }
+
+    // With two Google accounts on the device, a refresh that named none
+    // could come back with the other account's token.
+    #[tokio::test]
+    async fn a_platform_refresh_names_the_account_it_is_for() {
+        let directory = tempfile::tempdir().unwrap();
+        let (provider, platform) = platform_accounts(directory.path(), true).await;
+
+        assert_eq!(
+            provider.access_token(8, Provider::Gmail).await.unwrap(),
+            "platform-access"
+        );
+        assert_eq!(
+            provider.access_token(7, Provider::Gmail).await.unwrap(),
+            "platform-access"
+        );
+        assert_eq!(
+            *platform.asked.lock().unwrap(),
+            vec![
+                (Some("second@gmail.com".to_owned()), false),
+                (Some("first@gmail.com".to_owned()), false),
+            ]
+        );
+    }
+
+    // Without the account's address there is nothing to name, so the
+    // platform is not asked at all.
+    #[tokio::test]
+    async fn a_platform_refresh_without_the_address_asks_nobody() {
+        let directory = tempfile::tempdir().unwrap();
+        let (provider, platform) = platform_accounts(directory.path(), false).await;
+
+        assert!(provider.access_token(7, Provider::Gmail).await.is_err());
+        assert!(platform.asked.lock().unwrap().is_empty());
     }
 
     #[cfg(desktop)]

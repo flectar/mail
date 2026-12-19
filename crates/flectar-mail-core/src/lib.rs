@@ -887,6 +887,15 @@ fn is_apple_mailbox(email: &str, host: &str) -> bool {
 /// addresses and treats googlemail.com as gmail.com, so an imported login can
 /// be another spelling of the address Google reports. Addresses that differ
 /// only in case keep the stored spelling.
+/// The account an OAuth sign-in for a new account ended with.
+#[derive(Debug, Clone)]
+pub struct OAuthAccountAdded {
+    pub account: Account,
+    /// The person signed in with an account that was here already, which
+    /// signed in again instead of being added a second time.
+    pub already_added: bool,
+}
+
 fn sign_in_respells(provider: Provider, stored: &str, signed_in: &str) -> Result<bool> {
     if signed_in.eq_ignore_ascii_case(stored) {
         Ok(false)
@@ -1483,7 +1492,8 @@ impl Core {
         // Read before any account worker starts, as each records how far it
         // caught up.
         let missed_since = db.read(|conn| repo::accounts::caught_up(conn)).await?;
-        let tokens = TokenProvider::new(credentials.clone(), oauth_redirects.clone());
+        let tokens = TokenProvider::new(credentials.clone(), oauth_redirects.clone())
+            .with_accounts(db.clone());
         let cal_tasks = caldav::task::CalTasks::new(
             calendar_db.clone(),
             db.clone(),
@@ -3559,7 +3569,9 @@ impl Core {
         provider: Provider,
         open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
     ) -> Result<Account> {
-        self.start_oauth_with_scopes(provider, &[], open_url).await
+        self.start_oauth_with_scopes(provider, &[], open_url)
+            .await
+            .map(|added| added.account)
     }
 
     /// Connect mail and, when explicitly requested in account settings,
@@ -3570,14 +3582,15 @@ impl Core {
         provider: Provider,
         connect_calendar: bool,
         open_url: F,
-    ) -> Result<Account>
+    ) -> Result<OAuthAccountAdded>
     where
         F: Fn(String) -> std::result::Result<(), String> + Clone + Send + 'static,
     {
         let consent_extra = oauth_calendar_scopes(provider, connect_calendar);
-        let account = self
+        let added = self
             .start_oauth_with_scopes(provider, consent_extra, open_url.clone())
             .await?;
+        let account = &added.account;
         if connect_calendar {
             match provider {
                 Provider::Gmail => {
@@ -3593,7 +3606,7 @@ impl Core {
                 Provider::Generic => {}
             }
         }
-        Ok(account)
+        Ok(added)
     }
 
     async fn start_oauth_with_scopes(
@@ -3601,7 +3614,7 @@ impl Core {
         provider: Provider,
         consent_extra: &[&str],
         open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
-    ) -> Result<Account> {
+    ) -> Result<OAuthAccountAdded> {
         let servers = match provider {
             Provider::Gmail => &accounts::providers::GMAIL,
             Provider::Microsoft => &accounts::providers::MICROSOFT,
@@ -3638,7 +3651,12 @@ impl Core {
                     existing.provider.as_str()
                 )));
             }
-            return self.reconnect(existing, outcome).await;
+            // The account the person picked is here already: it signs in
+            // again rather than being added twice.
+            return Ok(OAuthAccountAdded {
+                account: self.reconnect(existing, outcome).await?,
+                already_added: true,
+            });
         }
 
         let display_name = outcome.display_name.clone();
@@ -3704,10 +3722,15 @@ impl Core {
             .ok_or_else(|| CoreError::NotFound("account".into()))?;
         self.spawn_actor(cfg).await;
 
-        self.db
+        let account = self
+            .db
             .read(move |conn| repo::accounts::get(conn, id))
             .await?
-            .ok_or_else(|| CoreError::NotFound("account".into()))
+            .ok_or_else(|| CoreError::NotFound("account".into()))?;
+        Ok(OAuthAccountAdded {
+            account,
+            already_added: false,
+        })
     }
 
     /// Re-run the OAuth consent for an existing account whose refresh token was

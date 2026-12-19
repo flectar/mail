@@ -1,5 +1,6 @@
 package com.flectar.mail;
 
+import android.accounts.Account;
 import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
@@ -26,17 +27,36 @@ final class GoogleAuthorization {
             long expiresInSeconds,
             String error);
 
+    /** The Google account type on Android. */
+    private static final String GOOGLE_ACCOUNT_TYPE = "com.google";
+
+    /**
+     * A request for `requestedScopes` for the Google account named
+     * `accountName`, and for no other. With no name, the person picks the
+     * account: otherwise Play services answers for the account it already
+     * authorized this app with, and a second account could never be added.
+     */
+    static AuthorizationRequest buildRequest(String[] requestedScopes, String accountName) {
+        List<Scope> scopes = new ArrayList<>(requestedScopes.length);
+        for (String scope : requestedScopes) {
+            scopes.add(new Scope(scope));
+        }
+        AuthorizationRequest.Builder builder = AuthorizationRequest.builder()
+                .setRequestedScopes(scopes);
+        if (accountName != null && !accountName.isEmpty()) {
+            builder.setAccount(new Account(accountName, GOOGLE_ACCOUNT_TYPE));
+        } else {
+            builder.setPrompt(AuthorizationRequest.Prompt.SELECT_ACCOUNT);
+        }
+        return builder.build();
+    }
+
     /** Called from Rust. Returns at once; Play Services answers later. */
-    static void authorize(Context context, String[] requestedScopes, long requestId) {
+    static void authorize(
+            Context context, String[] requestedScopes, String accountName, long requestId) {
         new Handler(Looper.getMainLooper()).post(() -> {
-            List<Scope> scopes = new ArrayList<>(requestedScopes.length);
-            for (String scope : requestedScopes) {
-                scopes.add(new Scope(scope));
-            }
-            AuthorizationRequest request = AuthorizationRequest.builder()
-                    .setRequestedScopes(scopes)
-                    .build();
             try {
+                AuthorizationRequest request = buildRequest(requestedScopes, accountName);
                 Identity.getAuthorizationClient(context)
                         .authorize(request)
                         .addOnSuccessListener(result -> deliver(requestId, result))
