@@ -3312,4 +3312,40 @@ mod tests {
             [2]
         );
     }
+
+    #[test]
+    fn gmail_history_upgrade_keeps_notification_preview_deadlines() {
+        let mut conn = staged(107);
+        seed_mail_graph(&conn);
+        conn.execute(
+            "INSERT INTO notification_outbox (
+               account_id, message_id, notified_message_id, preview_deadline, created_at
+             ) VALUES (1, 1, 1, 42, 0)",
+            [],
+        )
+        .unwrap();
+        upgrade_to(&mut conn, 108).unwrap();
+        let deadline: i64 = conn
+            .query_row(
+                "SELECT preview_deadline FROM notification_outbox WHERE message_id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(deadline, 42);
+        conn.execute(
+            "INSERT INTO gmail_history_threads (account_id, thread_id) VALUES (1, 't1')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(foreign_key_violations(&conn).unwrap(), 0);
+        conn.execute("DELETE FROM accounts WHERE id = 1", [])
+            .unwrap();
+        let left: i64 = conn
+            .query_row("SELECT COUNT(*) FROM gmail_history_threads", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(left, 0);
+    }
 }
