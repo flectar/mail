@@ -511,23 +511,13 @@ pub fn rule_end(value: &str) -> Option<(i64, bool)> {
     super::parse_dt(value)
 }
 
-/// Reuse the expander to check the civil DTSTART, without exceptions or UNTIL.
+/// Whether the rule `rule` itself makes the civil date `date` as its start.
+/// A rule this doesn't read passes.
 pub fn rule_includes_date(rule: &str, date: &str) -> bool {
     let Some((start, _)) = super::parse_dt(&date.replace('-', "")) else {
         return false;
     };
-    let rule = rule
-        .split(';')
-        .filter(|part| !part.starts_with("UNTIL="))
-        .collect::<Vec<_>>()
-        .join(";");
-    crate::caldav::rrule::expand(&rule, start, 1, true, None, start, start + 86_400_000).is_none_or(
-        |occurrences| {
-            occurrences
-                .iter()
-                .any(|occurrence| occurrence.original == start)
-        },
-    )
+    crate::caldav::rrule::makes_start(rule, start, true).unwrap_or(true)
 }
 
 pub(crate) fn time_zone(raw: &str, uid: &str) -> Option<String> {
