@@ -112,7 +112,9 @@ bar's own buttons, and `selected` is for a choice that narrows what the view
 shows, which a look may mark. The keys follow the
 [WAI-ARIA menu button](https://www.w3.org/WAI/ARIA/apg/patterns/menu-button/).
 Return, Space and Down open the menu on its first entry, and a press on the
-button of an open menu closes it.
+button of an open menu closes it. The profile switcher is one
+(`profile-switcher.slint`). Its profiles come from the Rust code as entries
+(`ProfileMenu`), because Slint can't make one list out of another.
 
 **Text field** (`LineEdit` in `controls.slint`) and **text area** (`TextEdit`
 in `controls.slint`) take typed text. A text area is at least 80 px tall.
@@ -669,9 +671,10 @@ bar across its top (`TabStripMetrics.bar-for-controls`): the window's buttons
 stand in the panel's head, in a row of the look's height
 (`TabStripMetrics.controls-row`, which `WindowChrome.band-height` hands the
 Rust code that places a Mac's buttons), and the capsule comes after them. Under
-them "All accounts" is a pop-up button with a quiet fill
-(`ProfilePillMetrics.plain-all-in-sidebar`), and words in the bar with the
-tabs. While no sidebar shows, the column of destinations starts under that row.
+them the profile switcher is a pop-up button with a quiet fill, and in the bar
+with the tabs a capsule of glass as tall as the tabs' track (`MenuButtonFace`,
+`TabStripMetrics.profile-height`). While no sidebar shows, the column of
+destinations starts under that row.
 With tabs on, the bar that holds them is the window's. The message list has its
 name over it, with the sidebar's button and the new email's beside it
 (`MailListMetrics.titled-head`, `ListHeadSlot`), so the sidebar's own button

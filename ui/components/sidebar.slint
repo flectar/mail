@@ -17,9 +17,9 @@ import { SidebarAction } from "../look-parts.slint";
 
 // The profile switcher across a sidebar, as tall as its buttons.
 component SidebarProfileSwitcher inherits Rectangle {
-    in property <[MailProfileRow]> profiles;
     in property <MailProfileRow> active;
     in property <int> account-count;
+    in property <bool> compact;
     callback choose(string);
     callback create-profile();
     callback manage-profiles();
@@ -32,7 +32,7 @@ component SidebarProfileSwitcher inherits Rectangle {
         height: parent.height;
         fill-width: true;
         widest: parent.width;
-        profiles: root.profiles;
+        compact: root.compact;
         active: root.active;
         account-count: root.account-count;
         choose(id) => { root.choose(id); }
@@ -192,7 +192,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
         // The phone drawer opens on the profile, once there are profiles.
         if root.show-profiles && root.touch-mode && root.profiles.length > 0 : SidebarProfileSwitcher {
             width: parent.width;
-            profiles: root.profiles;
+            compact: true;
             active: root.active-profile;
             account-count: root.account-count;
             choose(id) => { root.choose-profile(id); }
@@ -224,7 +224,6 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
         // there, below the sidebar's main action.
         if root.show-profiles && !root.touch-mode : SidebarProfileSwitcher {
             width: parent.width;
-            profiles: root.profiles;
             active: root.active-profile;
             account-count: root.account-count;
             choose(id) => { root.choose-profile(id); }
