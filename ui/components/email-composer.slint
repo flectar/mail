@@ -304,8 +304,19 @@ export component EmailComposer inherits Rectangle {
     private property <int> contact-highlighted: 0;
     private property <bool> contact-suggestions-dismissed: false;
     private property <int> contact-accept-revision: 0;
+    private property <int> contact-active-field: 0;
     private property <length> contact-menu-y: 0px;
     private property <length> contact-suggestion-pitch: 46px;
+
+    function apply-contact-selection(index: int, field: int) {
+        if (field == 1) {
+            root.cc = root.select-contact(index, root.cc);
+        } else if (field == 2) {
+            root.bcc = root.select-contact(index, root.bcc);
+        } else {
+            root.to = root.select-contact(index, root.to);
+        }
+    }
 
     // Copies or cuts the selection with its formatting, or as plain text where the clipboard
     // takes only that.
@@ -634,12 +645,17 @@ export component EmailComposer inherits Rectangle {
             // row starts the copy of its open state, and the menu reads its
             // place and row height again whenever it opens, since suggestions
             // found for a new From account can open it without a search from To.
-            init => { root.contact-menu-open = self.contact-menu-open; }
+            init => {
+                root.contact-menu-open = self.contact-menu-open;
+                root.contact-active-field = self.active-recipient-field;
+            }
             changed contact-menu-open => {
                 root.contact-menu-open = self.contact-menu-open;
                 root.contact-menu-y = self.menu-y;
                 root.contact-suggestion-pitch = self.suggestion-pitch;
+                root.contact-active-field = self.active-recipient-field;
             }
+            changed active-recipient-field => { root.contact-active-field = self.active-recipient-field; }
             changed menu-y => { root.contact-menu-y = self.menu-y; }
             changed suggestion-pitch => { root.contact-suggestion-pitch = self.suggestion-pitch; }
             search-contacts(value) => {
@@ -647,9 +663,10 @@ export component EmailComposer inherits Rectangle {
                 root.contact-menu-open = self.contact-menu-open;
                 root.contact-menu-y = self.menu-y;
                 root.contact-suggestion-pitch = self.suggestion-pitch;
+                root.contact-active-field = self.active-recipient-field;
             }
-            contact-selected(index) => {
-                root.to = root.select-contact(index, root.to);
+            contact-selected(index, field) => {
+                root.apply-contact-selection(index, field);
             }
         }
 
@@ -1532,7 +1549,7 @@ export component EmailComposer inherits Rectangle {
         muted-color: root.muted-color;
         title-color: root.title-color;
         selected(index) => {
-            root.to = root.select-contact(index, root.to);
+            root.apply-contact-selection(index, root.contact-active-field);
             root.contact-suggestions-dismissed = true;
             root.contact-menu-open = false;
             root.contact-accept-revision += 1;

@@ -132,11 +132,17 @@ export component RecipientRow inherits Rectangle {
     in property <color> chip-bg: AppTheme.control-bg;
     in property <color> chip-border: AppTheme.border;
     in property <bool> suggestions-open: false;
+    in property <int> accept-revision: 0;
     out property <bool> has-focus: field.has-focus;
     callback edited(string);
     callback move-suggestion(int);
     callback accept-suggestion();
     callback dismiss-suggestions();
+
+    changed accept-revision => {
+        field.focus();
+        self.move-caret-to-end();
+    }
 
     // The text, split into the chips' entries and the one being typed.
     private property <string> committed-text: "";
