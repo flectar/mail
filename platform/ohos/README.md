@@ -287,6 +287,13 @@ handled (and asserted) in the script, do not "simplify" them away:
   (`OH_GetMarketName`, or `OH_GetProductModel` when there is none), so Flectar
   Mail Sync lists this device by a name people know instead of "Unnamed
   device".
+- **Installed fonts**: on the 2in1 form factor, Settings → General → Writing →
+  Font and the composer's Font menu list the system font families read from
+  `/system/fonts` with cosmic-text's fontdb. Choosing one names it in
+  `FontFamily::Named`, writes it into the message CSS with a generic fallback
+  (`'Family', sans-serif|serif|monospace`), and renders it in the composer.
+  Other form factors keep the default/serif/fixed-width choices and preserve a
+  named font chosen on another device.
 
 ## Lint
 
@@ -316,6 +323,10 @@ HarmonyOS 7.0.0.111 (API 26), 2-in-1 (HUAWEI MateBook Pro):
   attachment preview through the bundled PDFium.
 - Fresh install signed with the AGC release and debug profiles under the AGC
   bundle.
+- Installed font selection in Settings and the composer: the system font list
+  populates from `/system/fonts`, the chosen font is saved as the new-message
+  default, and the composer Font menu applies a system family to selected
+  text (verified with FT GreisSans and FT KliphSerif).
 
 ## Known limitations
 

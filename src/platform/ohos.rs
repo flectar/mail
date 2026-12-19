@@ -134,6 +134,20 @@ pub(crate) fn email_fonts() -> Option<&'static super::EmailFonts> {
     EMAIL_FONTS.get()
 }
 
+/// Whether this form factor offers the system's installed fonts by name. The
+/// 2in1 desktop lists them; the host sets this before the application starts.
+static LISTS_INSTALLED_FONTS: AtomicBool = AtomicBool::new(false);
+
+/// Say whether this device lists its installed fonts (2in1), before the
+/// application starts.
+pub fn configure_installed_fonts(offered: bool) {
+    LISTS_INSTALLED_FONTS.store(offered, Ordering::Relaxed);
+}
+
+pub(crate) fn lists_installed_fonts() -> bool {
+    LISTS_INSTALLED_FONTS.load(Ordering::Relaxed)
+}
+
 /// Google sign-in here names its OAuth client by client ID, whatever key
 /// signed the app.
 pub(crate) fn app_signing() -> Option<&'static super::AppSigning> {

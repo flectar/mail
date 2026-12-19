@@ -282,6 +282,11 @@ pub(crate) fn email_fonts() -> Option<&'static super::EmailFonts> {
     None
 }
 
+/// iOS's fonts aren't files the composer reads by family name.
+pub(crate) fn lists_installed_fonts() -> bool {
+    false
+}
+
 /// Google sign-in here names its OAuth client by client ID, whatever key
 /// signed the app.
 pub(crate) fn app_signing() -> Option<&'static super::AppSigning> {
