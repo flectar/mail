@@ -2,13 +2,13 @@
 //!
 //! NetStack's `OH_NetStack_CreateAndVerifySortedCertChain` (API 26) builds
 //! and verifies a server chain against the system and user-installed CA
-//! stores, and checks the host name. Older releases keep the WebPKI checks
-//! the desktop builds use, so a device without the newer symbol still
-//! connects with the same roots as before.
+//! stores. Older releases keep the WebPKI checks the desktop builds use, so a
+//! device without the newer symbol still connects with the same roots as
+//! before.
 //!
 //! The core installs this through `use_platform_trust` before the first
-//! connection; it checks the server name and the handshake signatures itself,
-//! as it does for the Android TrustManager.
+//! connection; it checks the server name, the certificate's purpose and the
+//! handshake signatures itself, as it does for the Android TrustManager.
 
 use flectar_mail::flectar_mail_core::net::tls::{
     PlatformTrust, PlatformTrustError, use_platform_trust,
@@ -178,7 +178,7 @@ impl PlatformTrust for OhosTrust {
         match &self.backend {
             Backend::System(system) => {
                 system
-                    .check(end_entity, intermediates, host)
+                    .check(end_entity, intermediates)
                     .or_else(|error| match error {
                         PlatformTrustError::Unavailable(reason) => {
                             slint_ohos_backend::ohos_info!(
@@ -208,16 +208,7 @@ impl System {
         &self,
         end_entity: &[u8],
         intermediates: &[&[u8]],
-        host: &str,
     ) -> std::result::Result<(), PlatformTrustError> {
-        // NetStack's X509_check_host checks DNS names and never matches the
-        // certificate's IP address entries; for an IP literal let it skip the
-        // name check (null host name), and the core checks the name itself.
-        let host = if host.parse::<std::net::IpAddr>().is_ok() {
-            None
-        } else {
-            Some(CString::new(host).map_err(|_| PlatformTrustError::BadEncoding)?)
-        };
         let mut blobs = Vec::with_capacity(intermediates.len() + 1);
         blobs.push(CertBlob {
             kind: CERT_TYPE_DER,
@@ -233,18 +224,25 @@ impl System {
             });
         }
         let mut sorted_count = 0usize;
+        // No host name: NetStack would check it with X509_check_host, which
+        // never matches a certificate's IP addresses, and report a wrong name
+        // as a refusal like any other. The core checks the name after this,
+        // and reports a wrong one as such, so that a certificate the user
+        // accepted for the server can apply. NetStack uses the host name for
+        // nothing else but the trust anchors and pins of a network security
+        // config, which this app doesn't have.
+        //
         // SAFETY: every blob points at `chain` for the duration of the call;
         // `out_sorted_chain` is null, as the header allows, so NetStack
         // allocates no sorted chain to free, while `out_sorted_count` stays
         // non-null as the API requires. `ca_cert` null means the system and
-        // user-installed stores; a null host name skips NetStack's name check
-        // for an IP literal, which the core checks afterwards.
+        // user-installed stores, and a null host name skips the name check.
         let code = unsafe {
             (self.verify)(
                 blobs.as_ptr(),
                 blobs.len(),
                 std::ptr::null(),
-                host.as_ref().map_or(std::ptr::null(), |host| host.as_ptr()),
+                std::ptr::null(),
                 std::ptr::null_mut(),
                 &mut sorted_count,
             )
@@ -271,16 +269,22 @@ fn webpki_check(
         .collect();
     let server_name =
         ServerName::try_from(host.to_owned()).map_err(|_| PlatformTrustError::BadEncoding)?;
-    verifier
-        .verify_server_cert(
-            &end_entity,
-            &intermediates,
-            &server_name,
-            ocsp.unwrap_or(&[]),
-            UnixTime::now(),
-        )
-        .map(|_| ())
-        .map_err(webpki_refusal)
+    match verifier.verify_server_cert(
+        &end_entity,
+        &intermediates,
+        &server_name,
+        ocsp.unwrap_or(&[]),
+        UnixTime::now(),
+    ) {
+        // WebPKI checks the name after the chain, so a wrong name means the
+        // chain passed. The core checks the name itself, as for NetStack.
+        Ok(_)
+        | Err(rustls::Error::InvalidCertificate(
+            rustls::CertificateError::NotValidForName
+            | rustls::CertificateError::NotValidForNameContext { .. },
+        )) => Ok(()),
+        Err(error) => Err(webpki_refusal(error)),
+    }
 }
 
 fn webpki_refusal(error: rustls::Error) -> PlatformTrustError {
@@ -314,7 +318,6 @@ fn refusal(code: u32) -> PlatformTrustError {
         2305006 => PlatformTrustError::Untrusted("the issuer public key is invalid".into()),
         2305024 => PlatformTrustError::Untrusted("the certificate authority is invalid".into()),
         2305027 => PlatformTrustError::Untrusted("the certificate is untrusted".into()),
-        2305062 => PlatformTrustError::Untrusted("the certificate's host name is wrong".into()),
         401 | 2305999 | 2305001 => {
             PlatformTrustError::Unavailable("NetStack could not verify the certificate".into())
         }
@@ -334,7 +337,9 @@ mod tests {
         assert_eq!(refusal(2305010), PlatformTrustError::Expired);
         assert_eq!(refusal(2305023), PlatformTrustError::Revoked);
         assert!(matches!(refusal(2305027), PlatformTrustError::Untrusted(_)));
-        assert!(matches!(refusal(2305062), PlatformTrustError::Untrusted(_)));
-        assert!(matches!(refusal(2305999), PlatformTrustError::Unavailable(_)));
+        assert!(matches!(
+            refusal(2305999),
+            PlatformTrustError::Unavailable(_)
+        ));
     }
 }
