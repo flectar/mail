@@ -768,15 +768,55 @@ fn offer_join_link(best: &mut Option<(u8, String)>, rank: u8, url: &str) {
     }
 }
 
-/// A DESCRIPTION value as the text it reads as. Google Calendar writes the
-/// HTML of its formatted descriptions there instead of plain text (RFC 5545
-/// section 3.8.1.5), with no alternative representation, so a description
+/// Whether an iCalendar object's PRODID (RFC 5545 section 3.7.3) names
+/// Google Calendar, which writes a formatted description as HTML in
+/// DESCRIPTION, with no alternative representation: its Calendar API has
+/// the description as one field that "can contain HTML". Its CalDAV
+/// copies and the invitations it sends carry this PRODID.
+pub(crate) fn from_google(prod_id: &str) -> bool {
+    prod_id
+        .trim()
+        .get(..30)
+        .is_some_and(|start| start.eq_ignore_ascii_case("-//Google Inc//Google Calendar"))
+}
+
+/// Whether the calendar property `line`, unfolded, is a PRODID naming
+/// Google Calendar.
+fn google_prod_id(line: &str) -> bool {
+    split_prop(line).is_some_and(|(key, _, value)| key == "PRODID" && from_google(&unescape(value)))
+}
+
+/// Whether the calendar whose unfolded lines are `lines` says Google
+/// Calendar wrote it, in a PRODID of its own rather than of a component.
+fn google_wrote(lines: &[Cow<'_, str>]) -> bool {
+    let mut depth = 0usize;
+    lines.iter().any(|line| {
+        let starts = |prefix: &str| {
+            line.get(..prefix.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+        };
+        if starts("BEGIN:") {
+            depth += 1;
+            false
+        } else if starts("END:") {
+            depth = depth.saturating_sub(1);
+            false
+        } else {
+            depth == 1 && google_prod_id(line)
+        }
+    })
+}
+
+/// A DESCRIPTION value with no formatted alternative as the text it reads
+/// as. DESCRIPTION is plain text (RFC 5545 section 3.8.1.5), and stays as
+/// written, but Google Calendar writes the HTML of its formatted
+/// descriptions there (see [`from_google`]). From Google, a description
 /// that clearly is HTML reads as its text: a line for each line and list
 /// item, entities decoded and each link's address after it. This is what
 /// the HTML of an alternative description reads as too (see
 /// [`editor::html_plain_text`]).
-pub(crate) fn description_text(value: String) -> String {
-    if crate::mime::description_is_html(&value) {
+pub(crate) fn description_text(value: String, google: bool) -> String {
+    if google && crate::mime::description_is_html(&value) {
         editor::html_plain_text(&raw_breaks_as_html(&value))
             .trim()
             .to_owned()
@@ -795,7 +835,14 @@ pub(crate) fn raw_breaks_as_html(html: &str) -> String {
 }
 
 pub fn parse_ics(text: &str) -> Vec<IcsEvent> {
+    parse_ics_as(text, None)
+}
+
+/// [`parse_ics`], reading descriptions as Google's HTML when `google`
+/// says so, or by the calendar's PRODID when it is `None`.
+pub(crate) fn parse_ics_as(text: &str, google: Option<bool>) -> Vec<IcsEvent> {
     let lines = unfold(text);
+    let google = google.unwrap_or_else(|| google_wrote(&lines));
     let tztable = parse_vtimezones(&lines);
     let mut method: Option<String> = None;
     let mut events = Vec::new();
@@ -831,7 +878,10 @@ pub fn parse_ics(text: &str) -> Vec<IcsEvent> {
                 if let Some(mut ev) = current.take() {
                     ev.method = method.clone();
                     if !alternative {
-                        ev.description = ev.description.take().map(description_text);
+                        ev.description = ev
+                            .description
+                            .take()
+                            .map(|text| description_text(text, google));
                     }
                     if ev.ends_at_ms.is_none()
                         && let Some(duration) = duration_ms
@@ -1432,6 +1482,11 @@ struct CalendarParts {
 }
 
 impl CalendarParts {
+    /// Whether Google Calendar wrote this calendar (see [`from_google`]).
+    fn written_by_google(&self) -> bool {
+        self.properties.iter().any(|line| google_prod_id(line))
+    }
+
     fn parse(text: &str) -> Self {
         let mut parts = Self::default();
         let mut current: Option<Component> = None;
@@ -2370,7 +2425,8 @@ mod tests {
     fn line_breaks_written_as_is_stay_line_breaks() {
         let read = |lines: &str| {
             let raw = format!(
-                "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:a@example.com\r\n\
+                "BEGIN:VCALENDAR\r\nPRODID:-//Google Inc//Google Calendar 70.9054//EN\r\n\
+                 BEGIN:VEVENT\r\nUID:a@example.com\r\n\
                  DTSTART:20261214T090000Z\r\n{lines}END:VEVENT\r\nEND:VCALENDAR\r\n"
             );
             parse_ics(&raw).remove(0).description
@@ -2380,7 +2436,7 @@ mod tests {
             read("DESCRIPTION:<b>Agenda</b>\\nDeploy &amp\\; verify\r\n").as_deref(),
             Some("Agenda\nDeploy & verify")
         );
-        // Plain text with an escaped character in it keeps its lines too.
+        // Text with an escaped character in it keeps its lines too.
         assert_eq!(
             read("DESCRIPTION:Room 4 &amp\\; 5\\nSecond line\\n\\nIt&#39\\;s fine\r\n").as_deref(),
             Some("Room 4 & 5\nSecond line\n\nIt's fine")
@@ -2388,10 +2444,55 @@ mod tests {
     }
 
     #[test]
+    fn only_a_calendar_google_wrote_has_html_in_description() {
+        let description = "Discuss the <b>literal</b> syntax\\nUse &amp\\; here\\n\
+            https://example.com/r?id=1&notify=yes";
+        let text = "Discuss the <b>literal</b> syntax\nUse &amp; here\n\
+            https://example.com/r?id=1&notify=yes";
+        let read = |head: &str, event: &str| {
+            let raw = format!(
+                "BEGIN:VCALENDAR\r\n{head}BEGIN:VEVENT\r\nUID:a@example.com\r\n\
+                 DTSTART:20261214T090000Z\r\n{event}DESCRIPTION:{description}\r\n\
+                 END:VEVENT\r\nEND:VCALENDAR\r\n"
+            );
+            parse_ics(&raw).remove(0).description.unwrap()
+        };
+        // Plain text, as RFC 5545 has it, from any other producer, and with
+        // no PRODID.
+        for head in [
+            "",
+            "PRODID:-//Example Corp//Calendar//EN\r\n",
+            "PRODID:-//Apple Inc.//macOS 26.2//EN\r\n",
+            "PRODID:-//FlectarMail//FlectarMail Calendar//EN\r\n",
+            "X-PRODID:-//Google Inc//Google Calendar 70.9054//EN\r\n",
+        ] {
+            assert_eq!(read(head, ""), text, "{head}");
+        }
+        // Only the calendar's own PRODID counts, not one in an event.
+        assert_eq!(
+            read("", "PRODID:-//Google Inc//Google Calendar 70.9054//EN\r\n"),
+            text
+        );
+        // Google's, in any case.
+        for head in [
+            "PRODID:-//Google Inc//Google Calendar 70.9054//EN\r\n",
+            "VERSION:2.0\r\nprodid:-//GOOGLE INC//GOOGLE CALENDAR 70.9054//EN\r\n",
+        ] {
+            let read = read(head, "");
+            assert!(
+                read.starts_with("Discuss the literal syntax\nUse & here\nhttps://"),
+                "{head}: {read}"
+            );
+        }
+    }
+
+    #[test]
     fn a_description_with_a_formatted_copy_beside_it_is_plain_text() {
+        // Even from Google, which otherwise writes HTML there.
         let read = |lines: &str| {
             let raw = format!(
-                "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:a@example.com\r\n\
+                "BEGIN:VCALENDAR\r\nPRODID:-//Google Inc//Google Calendar 70.9054//EN\r\n\
+                 BEGIN:VEVENT\r\nUID:a@example.com\r\n\
                  DTSTART:20261214T090000Z\r\n{lines}END:VEVENT\r\nEND:VCALENDAR\r\n"
             );
             parse_ics(&raw).remove(0).description

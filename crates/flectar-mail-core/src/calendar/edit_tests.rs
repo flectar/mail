@@ -17,6 +17,15 @@ fn calendar(lines: &str, rest: &str) -> String {
     )
 }
 
+/// [`calendar`] as Google Calendar writes it, which keeps a formatted
+/// description as HTML in DESCRIPTION.
+fn google_calendar(lines: &str, rest: &str) -> String {
+    calendar(lines, rest).replace(
+        "PRODID:-//Example Corp//Calendar//EN",
+        "PRODID:-//Google Inc//Google Calendar 70.9054//EN",
+    )
+}
+
 fn at(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> i64 {
     Utc.with_ymd_and_hms(year, month, day, hour, minute, 0)
         .unwrap()
@@ -1473,7 +1482,7 @@ fn a_description_google_formatted_keeps_its_html_in_description() {
         html: Some(html.into()),
         ..Default::default()
     };
-    let google = calendar(
+    let google = google_calendar(
         "DTSTART:20261214T090000Z\r\nSUMMARY:Release\r\n\
          DESCRIPTION:<b>Agenda</b><br><ul><li>Deploy &amp\\; verify</li></ul>\
          Notes in <a href=\"https://example.com/doc\">the doc</a>\r\n",
@@ -1578,7 +1587,7 @@ fn a_description_goes_back_as_html_only_where_it_keeps_its_text() {
         html: Some(html.into()),
         ..Default::default()
     };
-    let html_copy = calendar(
+    let html_copy = google_calendar(
         "DTSTART:20261214T090000Z\r\nSUMMARY:Release\r\nDESCRIPTION:<b>Agenda</b><br>Deploy\r\n",
         "",
     );
@@ -1591,7 +1600,7 @@ fn a_description_goes_back_as_html_only_where_it_keeps_its_text() {
         (edited(raw, &edit).unwrap(), text.clone())
     };
 
-    // Another server keeps the standard form, whatever its copy held.
+    // Another server keeps the standard form, even for a copy Google wrote.
     let html = "<div><b>Agenda</b></div><div>Deploy now</div>";
     let (plain, text) = edited_with(&html_copy, html);
     let saved = apply_edited(&html_copy, &plain, uid, None, &html_patch(html), false).unwrap();
@@ -1636,7 +1645,7 @@ fn a_description_goes_back_as_html_only_where_it_keeps_its_text() {
     );
 
     // One occurrence edited on its own keeps the series' HTML form on Google.
-    let series = calendar(
+    let series = google_calendar(
         "DTSTART:20261214T090000Z\r\nDTEND:20261214T100000Z\r\nSUMMARY:Release\r\n\
          RRULE:FREQ=WEEKLY;COUNT=4\r\nDESCRIPTION:<b>Agenda</b><br>Deploy\r\n",
         "",
@@ -1678,5 +1687,99 @@ fn a_description_goes_back_as_html_only_where_it_keeps_its_text() {
     assert_eq!(
         override_description(&elsewhere).as_deref(),
         Some("Agenda moved\nDeploy")
+    );
+}
+
+/// DESCRIPTION is plain text (RFC 5545 section 3.8.1.5). From any calendar
+/// Google did not write, text that only looks like HTML stays as written
+/// wherever the event is read, opened or edited.
+#[test]
+fn a_plain_description_keeps_its_markup_as_text() {
+    use crate::caldav::task::{OccurrenceChange, QueuedOccurrence};
+    use crate::calendar::editor::{EventEditorPatch, apply_edited, read};
+    let uid = "a@example.com";
+    let text = "Discuss the <b>literal</b> syntax\nUse &amp; here\n\
+        Notes: https://example.com/r?id=1&notify=yes&lang=en";
+    let written = "DESCRIPTION:Discuss the <b>literal</b> syntax\\nUse &amp\\; here\\n\
+        Notes: https://example.com/r?id=1&notify=yes&lang=en\r\n";
+    let description = |raw: &str| {
+        lines(raw)
+            .into_iter()
+            .filter(|line| line.starts_with("DESCRIPTION") || line.starts_with("X-ALT-DESC"))
+            .collect::<Vec<_>>()
+    };
+    let series = calendar(
+        &format!(
+            "DTSTART:20261214T090000Z\r\nDTEND:20261214T100000Z\r\nSUMMARY:Syntax\r\n\
+             RRULE:FREQ=WEEKLY;COUNT=4\r\n{written}"
+        ),
+        "",
+    );
+    // As sync reads it, and again on the next sync.
+    let before = event_of(&series);
+    assert_eq!(before.description.as_deref(), Some(text));
+    assert_eq!(event_of(&series).description, before.description);
+    // The editor opens it as its text, not formatted.
+    assert_eq!(read(&series, uid, None).html, None);
+
+    // An edit of another field leaves it be.
+    let mut edit = unchanged(&before);
+    edit.summary = Some("Syntax, part 2");
+    let renamed = edited(&series, &edit).unwrap();
+    assert_eq!(description(&renamed), description(&series));
+    assert_eq!(event_of(&renamed).description.as_deref(), Some(text));
+    let categorized = apply_edited(
+        &series,
+        &renamed,
+        uid,
+        None,
+        &EventEditorPatch {
+            categories: Some(vec!["Work".into()]),
+            ..Default::default()
+        },
+        false,
+    )
+    .unwrap();
+    assert_eq!(description(&categorized), description(&series));
+    assert_eq!(event_of(&categorized).description.as_deref(), Some(text));
+
+    // One occurrence renamed on its own, as a queued change is replayed on
+    // a newer copy, keeps the series' description.
+    let occurrence = at(2026, 12, 21, 9, 0);
+    let queued = QueuedOccurrence {
+        event_id: 1,
+        occurrence,
+        at: at(2026, 12, 15, 0, 0),
+        change: Some(OccurrenceChange {
+            summary: Some("Syntax, moved".into()),
+            editor: Some(EventEditorPatch {
+                categories: Some(vec!["Work".into()]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        schedule: false,
+    };
+    for google in [false, true] {
+        let replayed = queued.applied(&series, uid, google).unwrap();
+        let own = parse_ics(&replayed)
+            .into_iter()
+            .find(|event| event.recurrence_id_ms == Some(occurrence))
+            .unwrap();
+        assert_eq!(own.summary.as_deref(), Some("Syntax, moved"));
+        assert_eq!(own.description.as_deref(), Some(text));
+        assert_eq!(event_of(&replayed).description.as_deref(), Some(text));
+        assert!(!replayed.contains("X-ALT-DESC"), "{replayed}");
+    }
+
+    // The same text from Google reads as the HTML Google means by it.
+    let google = google_calendar(
+        "DTSTART:20261214T090000Z\r\n\
+         DESCRIPTION:Discuss the <b>literal</b> syntax\\nUse &amp\\; here\r\n",
+        "",
+    );
+    assert_eq!(
+        event_of(&google).description.as_deref(),
+        Some("Discuss the literal syntax\nUse & here")
     );
 }

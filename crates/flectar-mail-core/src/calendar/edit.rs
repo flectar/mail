@@ -1021,8 +1021,15 @@ fn read_alone(parts: &CalendarParts, index: usize) -> Option<IcsEvent> {
     if component.kind != "VEVENT" {
         return None;
     }
+    // The PRODID says how its description reads (see
+    // `super::description_text`).
     let alone = CalendarParts {
-        properties: Vec::new(),
+        properties: parts
+            .properties
+            .iter()
+            .filter(|line| property_is(line, &["PRODID"]))
+            .cloned()
+            .collect(),
         components: parts
             .components
             .iter()

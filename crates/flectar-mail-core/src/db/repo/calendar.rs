@@ -2246,7 +2246,7 @@ pub(crate) fn reread_descriptions(conn: &Connection) -> Result<()> {
             let raw: String = conn
                 .prepare_cached("SELECT ical_raw FROM calendar_events WHERE id = ?1")?
                 .query_row(params![id], |row| row.get(0))?;
-            let text = crate::calendar::description_text(description);
+            let text = crate::calendar::description_text(description, true);
             // The row is the whole event, or the one occurrence it stands
             // for, and says what the server's copy says.
             let events = crate::calendar::parse_ics(&raw);
@@ -2261,6 +2261,85 @@ pub(crate) fn reread_descriptions(conn: &Connection) -> Result<()> {
                     params![id, text],
                 )?;
             }
+        }
+    }
+}
+
+/// Read again the descriptions that were read as HTML from calendars
+/// Google did not write, as [`crate::calendar::parse_ics`] reads them now:
+/// as the plain text they are (RFC 5545 section 3.8.1.5), with the meeting
+/// link found in them. A description or link changed here since, sent or
+/// not, stays as it is.
+pub(crate) fn reread_plain_descriptions(conn: &Connection) -> Result<()> {
+    struct Stored {
+        id: i64,
+        starts_at: i64,
+        description: String,
+        join_url: Option<String>,
+    }
+    // The row is the whole event, or the one occurrence it stands for.
+    fn event_of(events: Vec<IcsEvent>, starts_at: i64) -> Option<IcsEvent> {
+        let index = events
+            .iter()
+            .position(|event| event.recurrence_id_ms.is_none())
+            .or_else(|| {
+                events
+                    .iter()
+                    .position(|event| event.starts_at_ms == starts_at)
+            })?;
+        events.into_iter().nth(index)
+    }
+    let mut after = 0;
+    loop {
+        let rows = conn
+            .prepare_cached(
+                "SELECT id, starts_at, description, join_url FROM calendar_events
+                 WHERE id > ?1 AND description IS NOT NULL AND ical_raw IS NOT NULL
+                 ORDER BY id LIMIT 200",
+            )?
+            .query_map(params![after], |row| {
+                Ok(Stored {
+                    id: row.get(0)?,
+                    starts_at: row.get(1)?,
+                    description: row.get(2)?,
+                    join_url: row.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let Some(last) = rows.last() else {
+            return Ok(());
+        };
+        after = last.id;
+        for row in rows {
+            let raw: String = conn
+                .prepare_cached("SELECT ical_raw FROM calendar_events WHERE id = ?1")?
+                .query_row(params![row.id], |r| r.get(0))?;
+            let Some(now) = event_of(crate::calendar::parse_ics(&raw), row.starts_at) else {
+                continue;
+            };
+            if now.description.as_deref() == Some(row.description.as_str()) {
+                continue;
+            }
+            // As the copy read when every description that looked like HTML
+            // was read as HTML.
+            let Some(was) = event_of(
+                crate::calendar::parse_ics_as(&raw, Some(true)),
+                row.starts_at,
+            ) else {
+                continue;
+            };
+            if was.description.as_deref() != Some(row.description.as_str()) {
+                continue;
+            }
+            let join_url = if row.join_url == was.join_url {
+                now.join_url
+            } else {
+                row.join_url
+            };
+            conn.execute(
+                "UPDATE calendar_events SET description = ?2, join_url = ?3 WHERE id = ?1",
+                params![row.id, now.description, join_url],
+            )?;
         }
     }
 }
@@ -3574,7 +3653,8 @@ mod tests {
         let c = testutil::calendar_conn();
         let raw = |description: &str| {
             format!(
-                "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:a@example.com\r\nDTSTART:19700101T000005Z\r\n\
+                "BEGIN:VCALENDAR\r\nPRODID:-//Google Inc//Google Calendar 70.9054//EN\r\n\
+                 BEGIN:VEVENT\r\nUID:a@example.com\r\nDTSTART:19700101T000005Z\r\n\
                  DESCRIPTION:{description}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
             )
         };
@@ -3620,6 +3700,129 @@ mod tests {
         // Read again, nothing changes.
         reread_descriptions(&c).unwrap();
         assert_eq!(descriptions(), once);
+    }
+
+    #[test]
+    fn plain_descriptions_read_as_html_are_read_again_as_written() {
+        let c = testutil::calendar_conn();
+        let raw = |prod_id: &str, summary: &str, description: &str| {
+            format!(
+                "BEGIN:VCALENDAR\r\nPRODID:{prod_id}\r\nBEGIN:VEVENT\r\nUID:a@example.com\r\n\
+                 DTSTART:19700101T000005Z\r\nSUMMARY:{summary}\r\n\
+                 DESCRIPTION:{description}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            )
+        };
+        let other = "-//Example Corp//Calendar//EN";
+        let google = "-//Google Inc//Google Calendar 70.9054//EN";
+        let written = "Discuss the <b>literal</b> syntax\\nUse &amp\\; here\\n\
+            https://zoom.us/j/123?pwd=a&amp\\;b=c";
+        let text = "Discuss the <b>literal</b> syntax\nUse &amp; here\n\
+            https://zoom.us/j/123?pwd=a&amp;b=c";
+        // As the copy read when anything that looked like HTML was HTML.
+        let as_html = "Discuss the literal syntax\nUse & here\nhttps://zoom.us/j/123?pwd=a&b=c";
+        // (description and meeting link as stored, summary, dirty, ical_raw)
+        let rows = [
+            // Read as HTML though Google did not write it.
+            (
+                as_html,
+                Some("https://zoom.us/j/123?pwd=a&b=c"),
+                "Syntax",
+                0,
+                raw(other, "Syntax", written),
+            ),
+            // The same, with another field's change here not yet sent.
+            (
+                as_html,
+                Some("https://zoom.us/j/123?pwd=a&b=c"),
+                "Renamed here",
+                1,
+                raw(other, "Renamed here", written),
+            ),
+            // Its description changed here, not yet sent.
+            (
+                "My own words",
+                None,
+                "Syntax",
+                1,
+                raw(other, "Syntax", written),
+            ),
+            // Google's HTML stays read as such.
+            (
+                as_html,
+                Some("https://zoom.us/j/123?pwd=a&b=c"),
+                "Syntax",
+                0,
+                raw(google, "Syntax", written),
+            ),
+            // Plain text read as such already.
+            ("a < b", None, "Maths", 0, raw(other, "Maths", "a < b")),
+        ];
+        for (description, join_url, summary, dirty, ical_raw) in &rows {
+            c.execute(
+                "INSERT INTO calendar_events
+                   (account_id, ical_uid, starts_at, summary, description, join_url, dirty, ical_raw)
+                 VALUES (1, 'a@example.com', 5000, ?1, ?2, ?3, ?4, ?5)",
+                params![summary, description, join_url, dirty, ical_raw],
+            )
+            .unwrap();
+        }
+        let stored = || {
+            c.prepare(
+                "SELECT description, join_url, summary, dirty FROM calendar_events ORDER BY id",
+            )
+            .unwrap()
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, i64>(3)?,
+                ))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+        };
+        let link = |url: &str| Some(url.to_owned());
+        reread_plain_descriptions(&c).unwrap();
+        let once = stored();
+        assert_eq!(
+            once,
+            [
+                (
+                    text.to_owned(),
+                    link("https://zoom.us/j/123?pwd=a&amp;b=c"),
+                    "Syntax".to_owned(),
+                    0
+                ),
+                (
+                    text.to_owned(),
+                    link("https://zoom.us/j/123?pwd=a&amp;b=c"),
+                    "Renamed here".to_owned(),
+                    1
+                ),
+                ("My own words".to_owned(), None, "Syntax".to_owned(), 1),
+                (
+                    as_html.to_owned(),
+                    link("https://zoom.us/j/123?pwd=a&b=c"),
+                    "Syntax".to_owned(),
+                    0
+                ),
+                ("a < b".to_owned(), None, "Maths".to_owned(), 0),
+            ]
+        );
+        // Read again, nothing changes.
+        reread_plain_descriptions(&c).unwrap();
+        assert_eq!(stored(), once);
+        // And the copies read so from now on.
+        for (.., ical_raw) in &rows[..2] {
+            assert_eq!(
+                crate::calendar::parse_ics(ical_raw)[0]
+                    .description
+                    .as_deref(),
+                Some(text)
+            );
+        }
     }
 
     #[test]

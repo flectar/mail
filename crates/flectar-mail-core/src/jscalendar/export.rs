@@ -1028,7 +1028,12 @@ impl Writer {
             noted(converted, "title", &mut line, &["LANGUAGE"]);
             out.push(line);
         }
-        description(event, &ical, &mut out);
+        description(
+            event,
+            &ical,
+            crate::calendar::from_google(&self.prod_id),
+            &mut out,
+        );
         let vlocations = locations(event, converted, &mut out);
         virtual_locations(event, converted, &mut out);
         participants(event, converted, &mut out);
@@ -1213,12 +1218,15 @@ impl Writer {
 }
 
 /// DESCRIPTION, or STYLED-DESCRIPTION with a plain DESCRIPTION derived from
-/// it (section 3.2, remarks on Table 23).
-fn description(event: &Map<String, Value>, ical: &Ical, out: &mut Component) {
+/// it (section 3.2, remarks on Table 23). Under Google Calendar's PRODID
+/// (`google`), whose DESCRIPTION readers take for HTML (see
+/// [`crate::calendar::description_text`]), a description of the default
+/// type says it is plain text (RFC 8984 section 4.2.3) as STYLED-DESCRIPTION.
+fn description(event: &Map<String, Value>, ical: &Ical, google: bool, out: &mut Component) {
     let Some(description) = string(event, "description").filter(|text| text_ok(text)) else {
         return;
     };
-    let format = string(event, "descriptionContentType");
+    let format = string(event, "descriptionContentType").or(google.then_some("text/plain"));
     let styled = match format {
         None => ical.origin("description") == Some("styled-description"),
         Some(format) => param_ok(format) && format.trim().to_ascii_lowercase().starts_with("text/"),

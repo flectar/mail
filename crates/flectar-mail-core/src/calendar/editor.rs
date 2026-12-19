@@ -625,11 +625,13 @@ pub(crate) fn event_copy(event: &super::IcsEvent, details: &EventEditorDetails) 
 /// Sync must round-trip the original HTML. The editor sanitizes its
 /// own copy when it opens the event in `read`.
 pub(crate) fn graph_event_details(raw: &str) -> EventEditorDetails {
-    CalendarParts::parse(raw)
+    let parts = CalendarParts::parse(raw);
+    let google = parts.written_by_google();
+    parts
         .components
         .iter()
         .find(|component| component.kind == "VEVENT")
-        .map(values)
+        .map(|component| values(component, google))
         .unwrap_or_default()
 }
 
@@ -641,8 +643,9 @@ fn index(parts: &CalendarParts, uid: &str, occurrence: Option<i64>) -> Option<us
     })
 }
 
-/// The event's DESCRIPTION as it reads, as [`super::parse_ics`] reads it.
-fn description(component: &Component) -> Option<String> {
+/// The event's DESCRIPTION as it reads, as [`super::parse_ics`] reads it
+/// in a calendar Google wrote (`google`) or another.
+fn description(component: &Component, google: bool) -> Option<String> {
     let alternative = has_alternative(component);
     component.own_lines().find_map(|line| {
         let (key, _, value) = split_prop(line)?;
@@ -651,7 +654,7 @@ fn description(component: &Component) -> Option<String> {
             if alternative {
                 value
             } else {
-                super::description_text(value)
+                super::description_text(value, google)
             }
         })
     })
@@ -673,6 +676,9 @@ fn has_alternative(component: &Component) -> bool {
 /// DESCRIPTION, as Google Calendar does, rather than beside plain text.
 fn html_in_description(raw: &str, uid: &str, occurrence: Option<i64>) -> bool {
     let parts = CalendarParts::parse(raw);
+    if !parts.written_by_google() {
+        return false;
+    }
     let Some(index) = index(&parts, uid, occurrence).or_else(|| index(&parts, uid, None)) else {
         return false;
     };
@@ -692,7 +698,9 @@ fn recurrence_rule(component: &Component) -> Option<&str> {
     })
 }
 
-fn values(component: &Component) -> EventEditorDetails {
+/// The editor's details of the event `component`, in a calendar Google
+/// wrote (`google`) or another.
+fn values(component: &Component, google: bool) -> EventEditorDetails {
     let mut result = EventEditorDetails::default();
     let alternative = has_alternative(component);
     let mut html_description = None;
@@ -713,8 +721,22 @@ fn values(component: &Component) -> EventEditorDetails {
                 }
                 result.categories.push(unescape(&value[start..]));
             }
-            "X-ALT-DESC" | "STYLED-DESCRIPTION" => result.html = Some(unescape(value)),
-            "DESCRIPTION" if !alternative => {
+            // Only an HTML alternative opens formatted; another type, such
+            // as the plain text a JSCalendar description may say it is
+            // (RFC 8984 section 4.2.3), opens as the text DESCRIPTION has.
+            "X-ALT-DESC" | "STYLED-DESCRIPTION"
+                if super::param(&params, "FMTTYPE").is_none_or(|format| {
+                    format
+                        .split(';')
+                        .next()
+                        .unwrap_or_default()
+                        .trim()
+                        .eq_ignore_ascii_case("text/html")
+                }) =>
+            {
+                result.html = Some(unescape(value))
+            }
+            "DESCRIPTION" if !alternative && google => {
                 let value = unescape(value);
                 if crate::mime::description_is_html(&value) {
                     html_description = Some(super::raw_breaks_as_html(&value));
@@ -735,8 +757,8 @@ fn values(component: &Component) -> EventEditorDetails {
 
 /// A stale alternate body must never replace a newer plain DESCRIPTION.
 /// Only insignificant line-ending/outer whitespace differences are ignored.
-fn consistent_html(component: &Component, html: &str) -> bool {
-    let plain = description(component).unwrap_or_default();
+fn consistent_html(component: &Component, html: &str, google: bool) -> bool {
+    let plain = description(component, google).unwrap_or_default();
     html_plain_text(html).replace("\r\n", "\n").trim() == plain.replace("\r\n", "\n").trim()
 }
 
@@ -752,7 +774,7 @@ pub fn html_plain_text(html: &str) -> String {
 pub(crate) fn category_names(raw: &str, uid: &str) -> Vec<String> {
     let parts = CalendarParts::parse(raw);
     index(&parts, uid, None)
-        .map(|index| values(&parts.components[index]).categories)
+        .map(|index| values(&parts.components[index], false).categories)
         .unwrap_or_default()
 }
 
@@ -828,14 +850,15 @@ pub(crate) fn with_occurrence_copy(
 
 pub fn read(raw: &str, uid: &str, occurrence: Option<i64>) -> EventEditorDetails {
     let parts = CalendarParts::parse(raw);
+    let google = parts.written_by_google();
     let mut result = index(&parts, uid, occurrence)
         .or_else(|| index(&parts, uid, None))
         .map(|i| {
             let component = &parts.components[i];
-            let mut details = values(component);
+            let mut details = values(component, google);
             details.html = details
                 .html
-                .filter(|html| consistent_html(component, html))
+                .filter(|html| consistent_html(component, html, google))
                 .map(|html| sanitize_html(&html));
             details
         })
@@ -931,6 +954,7 @@ fn apply_in_form(
         ));
     }
     let mut parts = CalendarParts::parse(raw);
+    let google = parts.written_by_google();
     let master = index(&parts, uid, None)
         .ok_or_else(|| CoreError::NotFound("event's calendar copy".into()))?;
     let existing_rule = recurrence_rule(&parts.components[master]);
@@ -996,15 +1020,15 @@ fn apply_in_form(
             parts.components.len() - 1
         }
     };
-    let before = values(&parts.components[selected]);
+    let before = values(&parts.components[selected], google);
     if let Some(html) = patch.html.as_deref().filter(|html| !html.is_empty())
-        && !consistent_html(&parts.components[selected], html)
+        && !consistent_html(&parts.components[selected], html, google)
     {
         return Err(CoreError::Other(
             "the formatted description does not match the event text".into(),
         ));
     }
-    let before_description = description(&parts.components[selected]);
+    let before_description = description(&parts.components[selected], google);
     let inherited = if occurrence.is_none() {
         parts
             .components
@@ -1012,7 +1036,7 @@ fn apply_in_form(
             .filter_map(|component| {
                 let key = CalendarParts::event_key(component, &zones)?;
                 let original = key.recurrence_id_ms.filter(|_| key.uid == uid)?;
-                let own = values(component);
+                let own = values(component, google);
                 Some((
                     original,
                     EventEditorPatch {
@@ -1021,7 +1045,8 @@ fn apply_in_form(
                             .clone()
                             .filter(|_| own.categories == before.categories),
                         html: patch.html.clone().filter(|_| {
-                            own.html == before.html && description(component) == before_description
+                            own.html == before.html
+                                && description(component, google) == before_description
                         }),
                         ..Default::default()
                     },
@@ -1054,11 +1079,11 @@ fn apply_in_form(
         .as_deref()
         .filter(|html| keep_html && !html.is_empty())
         .map(google_html)
-        .filter(|google| {
-            super::description_text(google.trim().to_owned())
+        .filter(|written| {
+            super::description_text(written.trim().to_owned(), true)
                 == html_plain_text(patch.html.as_deref().unwrap_or_default()).trim()
         })
-        .map(|google| format!("DESCRIPTION:{}", escape(&google)));
+        .map(|written| format!("DESCRIPTION:{}", escape(&written)));
     if let Some(html) = &patch.html
         && !html.is_empty()
         && html_line.is_none()
@@ -1069,6 +1094,7 @@ fn apply_in_form(
     // formatting changed. With a formatted copy beside it DESCRIPTION reads
     // as plain text, so it becomes the text the formatted copy reads as.
     if html_line.is_none()
+        && google
         && let Some(html) = patch.html.as_deref().filter(|html| !html.is_empty())
         && parts.components[selected].own_lines().any(|line| {
             split_prop(line).is_some_and(|(key, _, value)| {
@@ -1526,7 +1552,7 @@ mod tests {
         };
         let raw = event_copy(&event, &details).unwrap();
         let parts = CalendarParts::parse(&raw);
-        let imported = values(&parts.components[0]);
+        let imported = values(&parts.components[0], parts.written_by_google());
         assert_eq!(imported.categories, details.categories);
         assert_eq!(imported.html.as_deref(), Some(html.as_str()));
         assert_eq!(parse_ics(&raw)[0].description, event.description);
@@ -1650,9 +1676,12 @@ mod tests {
         );
         let parts = CalendarParts::parse(&formatted);
         assert_eq!(
-            values(&parts.components[index(&parts, "test", Some(own)).unwrap()])
-                .html
-                .as_deref(),
+            values(
+                &parts.components[index(&parts, "test", Some(own)).unwrap()],
+                false
+            )
+            .html
+            .as_deref(),
             Some("<b>Agenda</b>")
         );
         assert_eq!(
@@ -1682,9 +1711,12 @@ mod tests {
         );
         let parts = CalendarParts::parse(&cleared);
         assert_eq!(
-            values(&parts.components[index(&parts, "test", Some(own)).unwrap()])
-                .html
-                .as_deref(),
+            values(
+                &parts.components[index(&parts, "test", Some(own)).unwrap()],
+                false
+            )
+            .html
+            .as_deref(),
             Some("<b>Agenda</b>")
         );
         let external = master.replace(
