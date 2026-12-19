@@ -1423,6 +1423,22 @@ impl MailPlan<'_> {
             )
         });
 
+        // Where a start over before this one may have left the files as
+        // they went out, each one it kept has a copy as well, under the name
+        // made of what it holds, in the folder of the account that one gave
+        // the message to. That start over had the rows and the sends that
+        // said whose the message was, so its copy is the one to file.
+        let filed_before: HashMap<String, PathBuf> =
+            if self.earlier.unknown || self.earlier.left.mail_files {
+                files
+                    .iter()
+                    .filter(|(account, name, _)| is_original(name) && !removing.contains(account))
+                    .map(|(_, name, file)| (name.clone(), file.clone()))
+                    .collect()
+            } else {
+                HashMap::new()
+            };
+
         let mut kept: Vec<Kept> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
         let mut local: Option<i64> = None;
@@ -1483,7 +1499,19 @@ impl MailPlan<'_> {
             let name = match original {
                 true => name,
                 false => match read_message(&file) {
-                    Ok(raw) => name_of(&raw),
+                    Ok(raw) => {
+                        let name = name_of(&raw);
+                        // The copy has its turn, as its account's own. One
+                        // that does not hold the same is no copy of this.
+                        if row.is_none()
+                            && filed_before.get(&name).is_some_and(|copy| {
+                                read_message(copy).is_ok_and(|copy| copy == raw)
+                            })
+                        {
+                            continue;
+                        }
+                        name
+                    }
                     Err(error) => {
                         tracing::warn!(%error, "a message kept on this device does not read");
                         self.kept.unreadable += 1;
@@ -3265,6 +3293,29 @@ mod tests {
                 sent_copies(&conn, profile.local, "waiting")
             ),
             (0, 1)
+        );
+    }
+
+    #[test]
+    fn what_an_earlier_start_over_filed_is_its_accounts_own_after_the_next() {
+        let profile = profile();
+        let store = profile.paths.db_file();
+        let (_, conn) = started_over(&profile);
+        assert_eq!(filed(&conn, "dahlia").1, profile.pop3);
+        drop(conn);
+        // No launch has removed the file as it went out, and the rows of
+        // the messages the first start over filed do not read.
+        assert!(profile.sent.exists());
+        lose(&store, root(&store, "messages"));
+        let (kept, conn) = started_over(&profile);
+        assert_eq!(kept.messages, 4);
+        assert_eq!(filed(&conn, "dahlia").1, profile.pop3);
+        assert_eq!(
+            (
+                sent_copies(&conn, profile.pop3, "dahlia"),
+                sent_copies(&conn, profile.local, "dahlia")
+            ),
+            (1, 0)
         );
     }
 
