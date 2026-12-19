@@ -24,12 +24,16 @@ const MAX_CANDIDATES: usize = 100_000;
 const MAX_OCCURRENCES: usize = 250;
 /// The periods (years, months, weeks, days, hours, minutes or seconds) one
 /// expansion walks at most, so that a rule that never matches, such as
-/// February 30, stops.
+/// February 30, stops. A rule with COUNT is walked from its start.
 const MAX_PERIODS: usize = 1_000_000;
+/// The starts one expansion makes at most, those before the window too,
+/// so that a rule with many starts a day can't fill memory.
+const MAX_WALLS: usize = 1_000_000;
 /// How far before the window a series without COUNT starts its walk, so that
-/// an occurrence moved on its own from a little earlier still shows. A day,
-/// for rules that repeat within one.
+/// an occurrence moved on its own from a little earlier still shows.
 const LEAD_MS: i64 = 366 * 86_400_000;
+/// The same lead for rules that repeat within a day.
+const SUB_DAILY_LEAD_MS: i64 = 86_400_000;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Occurrence {
@@ -470,7 +474,13 @@ impl Rule {
         let start = self.period_start(unit)?;
         let mut starts = Vec::new();
         if self.freq >= Freq::Daily {
-            for date in self.days(unit, start.date())? {
+            let days = self.days(unit, start.date())?;
+            let per_day = self.by_hour.len() * self.by_minute.len() * self.by_second.len();
+            // A period with more starts than one view may hold ends the walk.
+            if days.len().saturating_mul(per_day) > MAX_CANDIDATES {
+                return None;
+            }
+            for date in days {
                 for hour in &self.by_hour {
                     for minute in &self.by_minute {
                         for second in &self.by_second {
@@ -579,7 +589,7 @@ impl Rule {
                 }
                 // With the start, COUNT walls are all there may be.
                 let full = self.count.is_some_and(|count| out.len() + 1 >= count);
-                if wall > horizon || counted >= MAX_CANDIDATES || full {
+                if wall > horizon || counted >= MAX_CANDIDATES || out.len() >= MAX_WALLS || full {
                     return out;
                 }
                 counted += usize::from(wall >= shown);
@@ -605,19 +615,19 @@ fn until_wall(until: Until, clock: &SeriesClock) -> Option<NaiveDateTime> {
     }
 }
 
-/// Whether the rule `rrule` itself makes the start `dtstart_ms`, read on this
-/// device's clock or, for an all-day event, as a UTC date. An event's start
-/// is always its first occurrence (see [`expand`]); this tells whether the
-/// rule agrees. None when the rule isn't read.
-pub fn makes_start(rrule: &str, dtstart_ms: i64, all_day: bool) -> Option<bool> {
-    let clock = if all_day {
-        SeriesClock::utc()
-    } else {
-        SeriesClock::device()
-    };
-    let start = clock.wall(dtstart_ms)?;
-    let rule = parse_rule(rrule)?.anchored(start);
-    Some(rule.period(rule.unit_of(start))?.starts.contains(&start))
+/// Whether the rule `rrule` itself makes a start on the civil date `date`,
+/// at any time of that day. An event's start is always its first
+/// occurrence (see [`expand`]); this tells whether the rule agrees on its
+/// day. None when the rule isn't read.
+pub fn makes_date(rrule: &str, date: NaiveDate) -> Option<bool> {
+    let midnight = date.and_time(chrono::NaiveTime::MIN);
+    let rule = parse_rule(rrule)?.anchored(midnight);
+    if rule.freq < Freq::Daily {
+        // Some hour of a day the rule allows will do.
+        return Some(rule.day_matches(date));
+    }
+    let period = rule.period(rule.unit_of(midnight))?;
+    Some(period.starts.iter().any(|wall| wall.date() == date))
 }
 
 /// Expand a recurring master into concrete occurrences overlapping
@@ -662,7 +672,7 @@ pub fn expand(
     // Without COUNT, nothing before the window changes what it holds, so
     // the walk can start a little before it.
     let lead = if rule.freq < Freq::Daily {
-        86_400_000
+        SUB_DAILY_LEAD_MS
     } else {
         LEAD_MS
     };

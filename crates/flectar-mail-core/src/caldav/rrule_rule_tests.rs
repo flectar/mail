@@ -807,18 +807,17 @@ fn the_start_is_the_first_occurrence_and_counts() {
         ),
         list(&["20261202T0900", "20261207T0900"])
     );
-    assert_eq!(
-        super::makes_start("FREQ=WEEKLY;BYDAY=MO", ny("20261202T0900"), false),
-        Some(false)
-    );
-    assert_eq!(
-        super::makes_start("FREQ=WEEKLY;BYDAY=WE", ny("20261202T0900"), false),
-        Some(true)
-    );
-    assert_eq!(
-        super::makes_start("FREQ=YEARLY;RSCALE=HEBREW", 0, false),
-        None
-    );
+    let wednesday = NaiveDate::from_ymd_opt(2026, 12, 2).unwrap();
+    for (rule, made) in [
+        ("FREQ=WEEKLY;BYDAY=MO", Some(false)),
+        ("FREQ=WEEKLY;BYDAY=WE", Some(true)),
+        ("FREQ=WEEKLY;BYDAY=WE;BYHOUR=9", Some(true)),
+        ("FREQ=HOURLY;BYDAY=WE;BYHOUR=9", Some(true)),
+        ("FREQ=HOURLY;BYDAY=TH", Some(false)),
+        ("FREQ=YEARLY;RSCALE=HEBREW", None),
+    ] {
+        assert_eq!(super::makes_date(rule, wednesday), made, "{rule}");
+    }
 }
 
 #[test]
@@ -1003,4 +1002,30 @@ fn rules_within_a_day_fill_the_view_at_most_to_the_cap() {
     .unwrap();
     assert_eq!(month.len(), super::MAX_OCCURRENCES);
     assert_eq!(month[0].start, ny("20261201T0000"));
+}
+
+#[test]
+fn rules_with_many_starts_a_day_stay_bounded() {
+    let all = |n: u32| (0..n).map(|v| v.to_string()).collect::<Vec<_>>().join(",");
+    let (hours, minutes) = (all(24), all(60));
+    for rule in [
+        format!("FREQ=DAILY;BYHOUR={hours};BYMINUTE={minutes};BYSECOND={minutes};COUNT=4000000000"),
+        format!(
+            "FREQ=YEARLY;BYDAY=MO,TU,WE,TH,FR,SA,SU;BYHOUR={hours};BYMINUTE={minutes};BYSECOND={minutes}"
+        ),
+        format!("FREQ=DAILY;BYHOUR={hours};BYMINUTE={minutes}"),
+    ] {
+        let raw = calendar("20000101T0000", &rule, "");
+        let found = expand(
+            &rule,
+            ny("20000101T0000"),
+            1_000,
+            false,
+            Some(&raw),
+            ny("20261201T0000"),
+            ny("20261208T0000"),
+        )
+        .unwrap();
+        assert!(found.len() <= super::MAX_OCCURRENCES, "{rule}");
+    }
 }
