@@ -266,6 +266,7 @@ pub fn list_connections(conn: &Connection) -> Result<Vec<CalendarConnection>> {
             username: cfg.username,
             enabled: cfg.enabled,
             last_error: cfg.last_error.or_else(|| failures.remove(&cfg.id)),
+            switches_to_jmap: false,
         })
         .collect())
 }
@@ -455,6 +456,40 @@ pub fn forget_calendar(conn: &Connection, calendar_id: i64) -> Result<()> {
          WHERE calendar_id = ?1
            AND (message_id IS NOT NULL OR (dirty = 1 AND deleted = 0))",
         params![calendar_id],
+    )?;
+    conn.execute(
+        "DELETE FROM calendar_events WHERE calendar_id = ?1",
+        params![calendar_id],
+    )?;
+    conn.execute("DELETE FROM calendars WHERE id = ?1", params![calendar_id])?;
+    Ok(())
+}
+
+/// Hands a collection's events to the JMAP connection `to`, whose server
+/// has the same calendars, as a switch to it does. The server's events wait
+/// unfiled, with their ids, until the connection's first listing finds them
+/// by their UIDs (see [`super::calendar::upsert_remote`]); those it doesn't
+/// find go then (see [`super::jmap_calendars::settle_switched`]). What
+/// exists only here stays as [`forget_calendar`] keeps it, and deletions
+/// that never reached the server are undone there, as its event stays.
+/// Edits of the server's events that never reached it must have been dealt
+/// with first, or they stay as new events of the user's own.
+pub fn hand_over_calendar(conn: &Connection, calendar_id: i64, to: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE calendar_events
+         SET calendar_id = NULL, caldav_href = NULL, etag = NULL, dirty = 0, edited_fields = 0,
+             server_raw = NULL,
+             is_local = CASE WHEN message_id IS NULL THEN 1 ELSE is_local END
+         WHERE calendar_id = ?1
+           AND (message_id IS NOT NULL OR (dirty = 1 AND deleted = 0))",
+        params![calendar_id],
+    )?;
+    conn.execute(
+        "UPDATE calendar_events
+         SET calendar_id = NULL, caldav_href = NULL, etag = NULL, server_raw = NULL,
+             switched_to = ?2
+         WHERE calendar_id = ?1 AND dirty = 0 AND deleted = 0",
+        params![calendar_id, to],
     )?;
     conn.execute(
         "DELETE FROM calendar_events WHERE calendar_id = ?1",
