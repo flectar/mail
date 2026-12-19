@@ -1,10 +1,11 @@
 # macOS signing and notarization
 
 Release builds of the macOS app are signed with Flectar's Developer ID and
-notarized by Apple once the credentials below are in GitHub. Until then, and in
-every run that can't see them (pull requests, forks, scheduled runs and runs
-dispatched on other branches), the app keeps the ad-hoc signature that
-`scripts/package-macos.sh` gives it. The release notes say which one shipped.
+notarized by Apple once the credentials below are in GitHub. Until then, the
+app keeps the ad-hoc signature that `scripts/package-macos.sh` gives it, and so
+do forks and runs dispatched on other branches, which can't see the
+credentials. Pull requests and nightly runs build no macOS app. The release
+notes say which signing shipped.
 
 ## How a release is signed
 
@@ -16,26 +17,33 @@ only notarization and the Gatekeeper checks are left out there.
 
 The `macos-release` job runs for release tags and for runs dispatched on
 `main` with macOS included. It uses the `macos-release` environment, which
-holds the credentials, and compiles nothing. For each architecture,
-`scripts/sign-macos-release.sh`:
+holds the credentials. It compiles nothing and never runs the app or anything
+else from the build, because the app comes from a job that compiled every
+dependency. For each architecture, `scripts/sign-macos-release.sh`:
 
-1. imports the certificate into a temporary keychain and deletes it when the
-   job ends (`scripts/macos-signing-keychain.sh`);
+1. imports the certificate into a temporary keychain, with a key that can sign
+   but can't be exported, and deletes the keychain when the script ends,
+   whether it succeeds or fails (`scripts/macos-signing-keychain.sh`);
 2. signs every nested code item first, deepest first, then the app, with the
    hardened runtime and a secure timestamp (`scripts/sign-macos-app.sh`). It
    doesn't use `codesign --deep` to sign;
-3. runs the PDF preview test on the signed app;
-4. notarizes the app with `xcrun notarytool submit --wait`, prints the notary
+3. notarizes the app with `xcrun notarytool submit --wait`, prints the notary
    log, and staples the ticket to the app;
-5. builds the ZIP and the disk image from the stapled app, signs the disk
+4. builds the ZIP and the disk image from the stapled app, signs the disk
    image, notarizes it and staples it;
-6. checks both downloads: `codesign --verify --strict`, `xcrun stapler
+5. checks both downloads: `codesign --verify --strict`, `xcrun stapler
    validate`, and Gatekeeper's `spctl --assess` (type execute for the app from
    the ZIP, type open with the primary signature for the disk image). Any
    failure fails the job, and the release with it.
 
-A ZIP can't hold a stapled ticket, which is why the app is stapled before it
+A ticket can't be stapled to a ZIP, which is why the app is stapled before it
 is zipped. The two notarizations usually take a few minutes each.
+
+Then the `macos-release-check` job, which can't see any secret, unpacks each
+ZIP as people get it and runs the PDF preview test on the app inside. No job
+that holds the secrets runs the app. A release publishes only when both
+architectures pass. These jobs must stay on GitHub-hosted runners, which
+start clean for every job.
 
 ### Library validation
 
@@ -47,8 +55,8 @@ validation "prevents a program from loading frameworks, plug-ins, or libraries
 unless they're either signed by Apple or signed with the same Team ID as the
 main executable". One Team ID signs the app and PDFium, so PDFium loads with
 library validation on. `sign-macos-app.sh` fails if any signature has another
-Team ID or if the app still carries the entitlement, and step 3 above runs the
-worker to show that PDFium loads.
+Team ID or if the app still carries the entitlement, and `macos-release-check`
+runs the worker to show that PDFium loads.
 
 ## One-time setup
 
@@ -138,26 +146,35 @@ outside the checkout.
    from it, and checks the .p8 key. On a Mac with Xcode's tools it also asks
    the notary service whether it accepts the key; elsewhere the run in step 4
    shows that. It runs on macOS, Linux and Windows, and `--openssl PATH`
-   names the OpenSSL program if it isn't on the PATH. Then it creates the `macos-release` environment (see below) and
-   uploads the secrets with `gh`, over stdin. It prints and saves no secret.
-   Without `--upload` it only checks.
+   names the OpenSSL program if it isn't on the PATH. Then it creates or
+   checks the `macos-release` environment (see below), uploads the secrets
+   with `gh` over stdin, and sets the repository variable. It prints and saves
+   no secret. Without `--upload` it only checks.
 4. **Run it once before the next release.** Dispatch **Native platform
-   artifacts** on `main` with **Build macOS packages** on, and approve the
-   `macos-release` jobs. Both must finish green, and their logs show the
-   notary service's answer and Gatekeeper's `source=Notarized Developer ID`.
-   Download a DMG from the run's artifacts and open it on a Mac to see that
-   macOS opens the app without a warning.
+   artifacts** on `main` with only **Build macOS packages** on and every other
+   box off; the defaults would also run the Android release signing and its
+   approval. Approve the `macos-release` jobs. Both must finish green, and
+   their logs show the notary service's answer and Gatekeeper's
+   `source=Notarized Developer ID`. The `macos-release-check` jobs then run
+   the PDF preview test on the signed apps and must pass too. Download a DMG
+   from the run's artifacts and open it on a Mac to see that macOS opens the
+   app without a warning.
 
 Keep the .p12, its password and the .p8 in your secure backup. GitHub secrets
 can't be read back.
 
 ### The environment
 
-`macos-release` admits only the default branch and `v*` tags, and each run
-waits for a reviewer's approval, as `android-release` does. If the
-environment exists with branch rules, the script keeps them. If GitHub created
-it without rules (a workflow run that names a missing environment does that),
-the script adds the rules and keeps its reviewers.
+`macos-release` admits only the default branch and `v*` tags, each run waits
+for a reviewer's approval, and administrators can't bypass those rules, as with
+`android-release`. Run the setup script before the first release that includes
+this job. If a release ran first, GitHub created the environment without any
+rules, and the script adds them before it uploads anything. The script refuses
+to upload while the environment admits any other branch or tag, has no
+reviewer, or lets administrators bypass its rules. GitHub's API can't turn that
+last one off, so clear **Allow administrators to bypass configured protection
+rules** under **Settings › Environments › macos-release**, then run the script
+again. Never add these secrets by hand.
 
 | Name | Kind | Value |
 | --- | --- | --- |
@@ -166,10 +183,13 @@ the script adds the rules and keeps its reviewers.
 | `FLECTAR_MACOS_NOTARY_KEY_ID` | Secret | The team API key's ID |
 | `FLECTAR_MACOS_NOTARY_ISSUER_ID` | Secret | The Issuer ID |
 | `FLECTAR_MACOS_NOTARY_KEY_BASE64` | Secret | Base64 of `AuthKey_<key ID>.p8` |
-| `FLECTAR_MACOS_TEAM_ID` | Variable | The Team ID read from the certificate |
+| `FLECTAR_MACOS_TEAM_ID` | Repository variable | The Team ID read from the certificate |
 
 The job signs only when all six are set, and fails when only some are. The
-certificate must carry the Team ID in `FLECTAR_MACOS_TEAM_ID`.
+certificate must carry the Team ID in `FLECTAR_MACOS_TEAM_ID`. That one is a
+repository variable, not an environment one. Where it is set, a release fails
+unless all five secrets are there, so this repository can't ship an ad-hoc
+build by accident. Forks don't have it and keep the ad-hoc build.
 
 ## Renewal and loss
 
@@ -178,8 +198,24 @@ expires within 30 days. Apple's [Developer ID](https://developer.apple.com/suppo
 page says that as long as the certificate "was valid when you compiled your
 app, then users can download and run your app, even after the expiration date
 of the certificate". Create the next one before it expires, export it, and run
-the setup script again. If a key is lost or leaked, revoke the certificate or
-API key in Apple's portal, create a new one and run the script again.
+the setup script again.
+
+A Developer ID certificate can't be revoked in the developer account. Apple's
+[Revoking privileges](https://developer.apple.com/help/account/reference/revoking-privileges)
+page says to ask product-security@apple.com instead, and that once it is
+revoked, "users can no longer install apps that have been signed with that
+certificate". An account can hold up to five Developer ID Application
+certificates.
+
+- **The .p12 or its password is lost.** Create a new Developer ID Application
+  certificate and run the setup script again. Don't revoke the old one.
+- **The private key leaked.** Ask Apple at product-security@apple.com to revoke
+  the certificate. That stops installs of every copy signed with it, older
+  releases included. Then create a new certificate, run the setup script
+  again, and publish a release signed with the new one.
+- **The .p8 is lost or leaked.** Revoke it under **Users and Access ›
+  Integrations › App Store Connect API**, create a new team key and run the
+  setup script again.
 
 On a Mac that ran an ad-hoc build, the first Developer ID build may ask once
 for access to the account passwords it stored in the keychain, as each ad-hoc
