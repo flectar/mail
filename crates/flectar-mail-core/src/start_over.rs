@@ -222,7 +222,12 @@ fn asides() -> Vec<Aside> {
             name: WAITING,
             columns: &["account_id", "kind", "message_id", "state", "payload"],
             newer: &[],
-            only: Some("kind IN ('send', 'append_sent') AND state <> 'done'"),
+            // A row whose kind or state is not text is not as the app wrote
+            // it, and may be one of them ([`Waiting::read`]).
+            only: Some(
+                "(typeof(kind) <> 'text' OR kind IN ('send', 'append_sent'))
+                 AND (typeof(state) <> 'text' OR state <> 'done')",
+            ),
         },
         Aside {
             table: "pop3_sync_state",
@@ -1168,7 +1173,8 @@ struct Kept {
 /// again (`repo::actions::mirror_held`). One its server took went out
 /// (`repo::actions::SEND_TAKEN`), and only its filing was left.
 struct Waiting {
-    /// Nothing says which those were: their rows did not all read.
+    /// Nothing says which those were: their rows did not all read, or one
+    /// of them is not as the app wrote it.
     unknown: bool,
     /// Each send by its account and the row of its message, with whether it
     /// still waited: one that was cancelled did not.
@@ -1215,13 +1221,15 @@ impl Waiting {
         ))?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
-            // A row of another kind than the app writes says nothing. A send
-            // its server holds may name no message here.
-            let (Ok(account), Ok(kind), Ok(state)) = (
-                row.get::<_, i64>(0),
-                row.get::<_, String>(1),
-                row.get::<_, String>(3),
+            // A row that is not as the app wrote it may be a send that
+            // waited, and does not say which: a store hands out a value
+            // whose kind a damaged page changed as if it were whole.
+            let (Ok(Value::Integer(account)), Ok(Value::Text(kind)), Ok(Value::Text(state))) = (
+                row.get::<_, Value>(0),
+                row.get::<_, Value>(1),
+                row.get::<_, Value>(3),
             ) else {
+                waiting.unknown = true;
                 continue;
             };
             let (held, scheduled, taken, unsend): (bool, bool, bool, bool) =
@@ -1243,8 +1251,14 @@ impl Waiting {
                 }
                 continue;
             }
-            let Ok(message) = row.get::<_, i64>(2) else {
-                continue;
+            let message = match row.get::<_, Value>(2) {
+                Ok(Value::Integer(message)) => message,
+                // The message it named is gone.
+                Ok(Value::Null) => continue,
+                _ => {
+                    waiting.unknown = true;
+                    continue;
+                }
             };
             match kind.as_str() {
                 // It went out, and what was left only filed it.
@@ -3251,6 +3265,59 @@ mod tests {
                 sent_copies(&conn, profile.local, "waiting")
             ),
             (0, 1)
+        );
+    }
+
+    #[test]
+    fn what_went_out_is_kept_where_a_send_is_not_as_the_app_wrote_it() {
+        let kept: Vec<(&str, u64, bool)> = ["account_id", "kind", "message_id", "state"]
+            .into_iter()
+            .map(|field| {
+                let profile = profile();
+                {
+                    let conn = Connection::open(profile.paths.db_file()).unwrap();
+                    conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+                    let (id, _) = sent_as(&conn, &profile.paths, 1, 1, "garbled");
+                    conn.execute("UPDATE messages SET uid = 500 WHERE id = ?1", [id])
+                        .unwrap();
+                    to_do(&conn, 1, "send", id, "pending");
+                    // What a changed bit in the row's page leaves: a value
+                    // of another kind, which the store hands out as it is.
+                    conn.pragma_update(None, "foreign_keys", "OFF").unwrap();
+                    conn.pragma_update(None, "ignore_check_constraints", "ON")
+                        .unwrap();
+                    conn.execute(
+                        &format!(
+                            "UPDATE pending_actions SET {field} = x'00'
+                             WHERE id = last_insert_rowid()"
+                        ),
+                        [],
+                    )
+                    .unwrap();
+                }
+                let (kept, conn) = started_over(&profile);
+                // With the mail kept on this device, as what may not have
+                // gone out.
+                let with_the_kept = conn
+                    .query_row(
+                        "SELECT account_id = ?1 FROM messages WHERE subject = 'About garbled'",
+                        [profile.local],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .unwrap()
+                    .unwrap_or(false);
+                (field, kept.messages, with_the_kept)
+            })
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                ("account_id", 5, true),
+                ("kind", 5, true),
+                ("message_id", 5, true),
+                ("state", 5, true)
+            ]
         );
     }
 
