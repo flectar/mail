@@ -11978,8 +11978,10 @@ impl Core {
     }
 
     /// Delete an event. Organized events with attendees email a METHOD:CANCEL
-    /// when `notify`; CalDAV-backed rows become tombstones deleted at the next
-    /// push, purely local rows disappear immediately.
+    /// when `notify` to each guest that no calendar server tells and that is
+    /// not one of the user's own addresses (see [`guests_of`]); CalDAV-backed
+    /// rows become tombstones deleted at the next push, purely local rows
+    /// disappear immediately.
     pub async fn delete_event(&self, event_id: i64, notify: bool) -> Result<()> {
         let ev = self
             .calendar_db
@@ -11988,54 +11990,86 @@ impl Core {
             .ok_or_else(|| CoreError::NotFound("event".into()))?;
 
         if notify && ev.is_local && !ev.attendees.is_empty() {
+            let (mut row, calendar, scheduling) = self.edit_context(event_id).await?;
             let account_id = ev.account_id;
-            let account = self
+            let (account, mut own) = self
                 .db
-                .read(move |conn| repo::accounts::get(conn, account_id))
-                .await?
-                .ok_or_else(|| CoreError::NotFound("account".into()))?;
-            let (uid, sequence) = self
-                .calendar_db
-                .read(move |conn| repo::calendar::uid_and_sequence(conn, event_id))
-                .await?
-                .ok_or_else(|| CoreError::NotFound("event".into()))?;
-            let organizer = Address {
-                name: account.display_name.clone(),
-                email: account.email.clone(),
-            };
-            let to: Vec<Address> = ev
-                .attendees
-                .iter()
-                .map(|a| Address {
-                    name: a.name.clone(),
-                    email: a.email.clone(),
+                .read(move |conn| {
+                    Ok((
+                        repo::accounts::get(conn, account_id)?,
+                        repo::sender_identities::own_addresses(conn, account_id)?,
+                    ))
                 })
-                .collect();
-            let title = ev.summary.clone().unwrap_or_else(|| "(no title)".into());
-            let ics = calendar::build_cancel_ics(&calendar::InviteSpec {
-                uid: &uid,
-                sequence: sequence + 1,
-                summary: &title,
-                description: None,
-                location: ev.location.as_deref(),
-                join_url: None,
-                organizer: &organizer,
-                attendees: &to,
-                starts_at_ms: ev.starts_at,
-                ends_at_ms: ev.ends_at.unwrap_or(ev.starts_at + 1_800_000),
-                dtstamp_ms: now_ms(),
-            });
-            self.send_calendar_mail(CalendarMail {
-                account_id,
-                from: None,
-                to,
-                subject: format!("Cancelled: {title}"),
-                body_text: format!("{title} has been cancelled."),
-                ics: &ics,
-                method: "CANCEL",
-                in_reply_to: None,
-            })
-            .await?;
+                .await?;
+            let account = account.ok_or_else(|| CoreError::NotFound("account".into()))?;
+            if row
+                .event
+                .organizer
+                .as_deref()
+                .is_none_or(|organizer| organizer.trim().is_empty())
+            {
+                row.event.organizer = Some(account.email.clone());
+            }
+            let organizer_email = row
+                .event
+                .organizer
+                .clone()
+                .unwrap_or_else(|| account.email.clone());
+            own.insert(organizer_email.clone());
+            let to = guests_of(
+                &row,
+                calendar.as_ref(),
+                scheduling.as_ref(),
+                &own,
+                &account.email,
+            );
+            if !to.is_empty() {
+                let identities = self.list_sender_identities(account_id).await?;
+                let from = sender_identities::reply_sender(
+                    &identities,
+                    [&Address {
+                        name: None,
+                        email: organizer_email.clone(),
+                    }],
+                )
+                .map(|email| {
+                    let name = identities
+                        .iter()
+                        .find(|identity| identity.email.eq_ignore_ascii_case(&email))
+                        .and_then(|identity| identity.display_name.clone())
+                        .or_else(|| account.display_name.clone());
+                    Address { name, email }
+                });
+                let organizer = from.clone().unwrap_or_else(|| Address {
+                    name: account.display_name.clone(),
+                    email: organizer_email,
+                });
+                let title = ev.summary.clone().unwrap_or_else(|| "(no title)".into());
+                let ics = calendar::build_cancel_ics(&calendar::InviteSpec {
+                    uid: &row.ical_uid,
+                    sequence: row.sequence + 1,
+                    summary: &title,
+                    description: None,
+                    location: ev.location.as_deref(),
+                    join_url: None,
+                    organizer: &organizer,
+                    attendees: &to,
+                    starts_at_ms: ev.starts_at,
+                    ends_at_ms: ev.ends_at.unwrap_or(ev.starts_at + 1_800_000),
+                    dtstamp_ms: now_ms(),
+                });
+                self.send_calendar_mail(CalendarMail {
+                    account_id,
+                    from,
+                    to,
+                    subject: format!("Cancelled: {title}"),
+                    body_text: format!("{title} has been cancelled."),
+                    ics: &ics,
+                    method: "CANCEL",
+                    in_reply_to: None,
+                })
+                .await?;
+            }
         }
 
         // CalDAV rows need the server-side DELETE; keep a tombstone and let

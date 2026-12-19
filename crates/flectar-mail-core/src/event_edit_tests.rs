@@ -3563,3 +3563,162 @@ async fn answers_heard_here_go_up_for_guests_the_server_leaves_to_the_organizer(
         .unwrap();
     assert!(sent_up("", own).await.is_empty());
 }
+
+#[tokio::test]
+async fn deleting_a_meeting_cancels_only_guests_the_server_does_not_tell() {
+    // On a CalDAV server that schedules for the organizer, deleting a meeting
+    // made here queues the server delete without mailing a duplicate cancel.
+    let (_temp, core, _) = core(EVENT).await;
+    let event = core.create_event(planning(Some(1))).await.unwrap();
+    core.delete_event(event.id, true).await.unwrap();
+    assert!(mailed(&core).await.is_empty());
+    let deleted = core
+        .calendar_db
+        .read(move |conn| {
+            Ok(repo::calendar::sync_row_for(conn, event.id)?
+                .unwrap()
+                .deleted)
+        })
+        .await
+        .unwrap();
+    assert!(deleted);
+
+    // Microsoft 365 calendars handle cancellations server-side as well.
+    core.calendar_db
+        .write(|conn| {
+            conn.execute("UPDATE calendar_connections SET kind = 'microsoft'", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let event = core.create_event(planning(Some(1))).await.unwrap();
+    core.delete_event(event.id, true).await.unwrap();
+    assert!(mailed(&core).await.is_empty());
+
+    // On a scheduling server, an attendee marked SCHEDULE-AGENT=CLIENT still
+    // receives a cancellation by mail while server-scheduled guests and the
+    // organizer do not.
+    core.calendar_db
+        .write(|conn| {
+            conn.execute(
+                "UPDATE calendar_connections SET kind = 'generic', auto_schedule = 1",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let mut mixed_args = planning(Some(1));
+    mixed_args.attendees.push(Address {
+        name: Some("Client".into()),
+        email: "client@elsewhere.example".into(),
+    });
+    let mixed = core.create_event(mixed_args).await.unwrap();
+    let mixed_id = mixed.id;
+    core.calendar_db
+        .write(move |conn| {
+            let row = repo::calendar::sync_row_for(conn, mixed_id)?.unwrap();
+            let raw = crate::caldav::push::build_put_body(&row, Some("owner@calendar.example"))
+                .replace(
+                    ":mailto:client@elsewhere.example",
+                    ";SCHEDULE-AGENT=CLIENT:mailto:client@elsewhere.example",
+                );
+            conn.execute(
+                "UPDATE calendar_events SET ical_raw = ?2 WHERE id = ?1",
+                rusqlite::params![mixed_id, raw],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    core.delete_event(mixed_id, true).await.unwrap();
+    let sent = mailed(&core).await;
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let (to, subject, cancel) = &sent[0];
+    assert!(to.contains("client@elsewhere.example"), "{to}");
+    assert!(!to.contains("guest@elsewhere.example"), "{to}");
+    assert!(!to.contains("owner@calendar.example"), "{to}");
+    assert_eq!(subject, "Cancelled: Planning");
+    assert!(cancel.contains("METHOD:CANCEL"), "{cancel}");
+    assert!(cancel.contains("STATUS:CANCELLED"), "{cancel}");
+    assert!(
+        cancel.contains("ATTENDEE:mailto:client@elsewhere.example"),
+        "{cancel}"
+    );
+    assert!(
+        !cancel.contains("ATTENDEE:mailto:owner@calendar.example"),
+        "{cancel}"
+    );
+}
+
+#[tokio::test]
+async fn deleting_a_meeting_skips_the_organizer_and_own_aliases_when_mailing_cancels() {
+    let (_temp, core, _) = core(EVENT).await;
+    // Register a verified sender alias for the organizer's account.
+    core.db
+        .write(|conn| {
+            conn.execute(
+                "INSERT INTO sender_identities (account_id, email, verification_status)
+                 VALUES (1, 'alias@calendar.example', 'accepted')",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    // On a non-scheduling CalDAV server, cancellations go out by mail only to
+    // outside guests, never to the organizer or another verified alias.
+    core.calendar_db
+        .write(|conn| {
+            conn.execute(
+                "UPDATE calendar_connections SET kind = 'generic', auto_schedule = 0",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let mut args = planning(Some(1));
+    args.attendees.push(Address {
+        name: Some("Owner Alias".into()),
+        email: "alias@calendar.example".into(),
+    });
+    let event = core.create_event(args).await.unwrap();
+    assert_eq!(mailed(&core).await.len(), 1);
+    core.delete_event(event.id, true).await.unwrap();
+    let sent = mailed(&core).await;
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    let (to, subject, cancel) = &sent[1];
+    assert!(to.contains("guest@elsewhere.example"), "{to}");
+    assert!(!to.contains("owner@calendar.example"), "{to}");
+    assert!(!to.contains("alias@calendar.example"), "{to}");
+    assert_eq!(subject, "Cancelled: Planning");
+    assert!(cancel.contains("METHOD:CANCEL"), "{cancel}");
+    assert!(cancel.contains("STATUS:CANCELLED"), "{cancel}");
+    assert!(
+        cancel.contains("ATTENDEE:mailto:guest@elsewhere.example"),
+        "{cancel}"
+    );
+    assert!(
+        !cancel.contains("ATTENDEE:mailto:owner@calendar.example"),
+        "{cancel}"
+    );
+    assert!(
+        !cancel.contains("ATTENDEE:mailto:alias@calendar.example"),
+        "{cancel}"
+    );
+
+    // A meeting whose only attendee is the organizer sends no cancellation mail.
+    let self_only = core
+        .create_event(CreateEventArgs {
+            attendees: vec![Address {
+                name: None,
+                email: "owner@calendar.example".into(),
+            }],
+            ..planning(Some(1))
+        })
+        .await
+        .unwrap();
+    core.delete_event(self_only.id, true).await.unwrap();
+    assert_eq!(mailed(&core).await.len(), 2);
+}
