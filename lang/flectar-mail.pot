@@ -7994,11 +7994,11 @@ msgid "Add account"
 msgstr ""
 
 #: ui/components/sidebar.slint
-msgid "Expand all accounts"
+msgid "Collapse all accounts"
 msgstr ""
 
 #: ui/components/sidebar.slint
-msgid "Collapse all accounts"
+msgid "Expand all accounts"
 msgstr ""
 
 #: ui/components/sidebar.slint

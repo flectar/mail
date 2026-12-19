@@ -627,8 +627,8 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         action-tooltip: @tr("Add account");
                         action => { root.manage-accounts(); }
                         has-toggle: true;
-                        toggle-icon: entry.open ? Icons.chevron-down : Icons.chevron-up;
-                        toggle-tooltip: entry.open ? @tr("Expand all accounts") : @tr("Collapse all accounts");
+                        toggle-icon: entry.open ? Icons.chevron-up : Icons.chevron-down;
+                        toggle-tooltip: entry.open ? @tr("Collapse all accounts") : @tr("Expand all accounts");
                         toggle => { root.toggle-all-accounts(); }
                     }
 
