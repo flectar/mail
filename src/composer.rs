@@ -640,6 +640,10 @@ fn new_window(app: &AppWindow) -> Option<Host> {
     crate::date_fields_ui::install(&window, crate::date_format::current);
     crate::date_fields_ui::set_today(&window, chrono::Local::now().date_naive());
     crate::installed_fonts::connect(&window);
+    // The toolbar's More tools names keys as the platform does.
+    window
+        .global::<KeyboardKeys>()
+        .on_chord(crate::keyboard_keys::chord);
     // At the size the last message's window had (#254).
     crate::window_places::restore(crate::window_places::Kind::Composer, &window);
     window.set_attachment_picker_supported(app.get_document_apis_supported());
@@ -688,6 +692,15 @@ pub(super) fn services_changed() {
             }
         }
     });
+}
+
+/// Opens the message `ui` holds, which focuses where it is written and lays
+/// the editor out. Putting a minimized message away and opening another in
+/// one go leaves `open` true throughout, so the count of openings is what
+/// the composer goes by.
+fn open_composer(ui: &ComposerUi<'_>) {
+    ui.set_openings(ui.get_openings().wrapping_add(1));
+    ui.set_open(true);
 }
 
 /// Everything a composer shows, for a message moving to another window.
@@ -1863,7 +1876,7 @@ impl ComposeSession {
         ui.set_minimized(false);
         ui.set_maximized(false);
         // Opening last focuses the first field and lays the editor out.
-        ui.set_open(true);
+        open_composer(&ui);
         self.apply_document(&host);
     }
 
@@ -1909,7 +1922,7 @@ impl ComposeSession {
         // The surfaces draw again at the new window's scale factor.
         self.editor.borrow_mut().reset();
         *self.quote_renderer.borrow_mut() = None;
-        window.ui().set_open(true);
+        open_composer(&window.ui());
         self.apply_document(&window);
     }
 
@@ -1958,7 +1971,7 @@ impl ComposeSession {
         self.connect();
         self.editor.borrow_mut().reset();
         *self.quote_renderer.borrow_mut() = None;
-        main.ui().set_open(true);
+        open_composer(&main.ui());
         self.apply_document(&main);
         main.ui().set_notice(
             UiMessage::plain("Could not open the message in its own window."),
@@ -5857,6 +5870,43 @@ mod tests {
         );
     }
 
+    /// A message opened in place of a minimized one keeps `open` true
+    /// throughout, so the count of openings is what tells the composer to
+    /// focus where it is written (#1134). A minimized message brought back
+    /// up is not counted again.
+    #[test]
+    fn a_message_opened_over_a_minimized_one_is_counted() {
+        let Setup {
+            app,
+            composers,
+            _runtime,
+            _dir,
+        } = setup();
+        let main = app.global::<ComposerUi>();
+
+        app.invoke_open_compose("".into());
+        assert_eq!(main.get_openings(), 1);
+        main.set_minimized(true);
+
+        // A minimized message with nothing in it goes, and a forward opens
+        // in its place.
+        let forward = composers.open(&app).unwrap();
+        forward.show("forward", None);
+        assert!(main.get_open());
+        assert!(!main.get_minimized());
+        assert_eq!(main.get_mode(), "forward");
+        assert_eq!(main.get_openings(), 2);
+
+        // One with something in it goes to Drafts first. Saving can't here,
+        // so it comes back up as it was instead.
+        main.set_subject("Plans".into());
+        main.set_minimized(true);
+        assert!(composers.open(&app).is_none());
+        assert!(!main.get_minimized());
+        assert_eq!(main.get_subject(), "Plans");
+        assert_eq!(main.get_openings(), 2);
+    }
+
     #[test]
     fn a_message_pops_out_into_its_own_window_and_frees_the_main_one() {
         let Setup {
@@ -5870,6 +5920,7 @@ mod tests {
         // A new message opens in the main window, which offers to pop it out.
         app.invoke_open_compose("first@example.com".into());
         assert!(main.get_open());
+        assert_eq!(main.get_openings(), 1, "a message that opens is counted once");
         assert!(main.get_can_pop_out());
         assert_eq!(open_windows(), 0);
         main.set_subject("Plans".into());
@@ -5884,6 +5935,11 @@ mod tests {
         let popped = first.host().unwrap();
         assert!(matches!(popped, HostRef::Window(_)));
         assert!(popped.ui().get_open());
+        assert_eq!(
+            popped.ui().get_openings(),
+            1,
+            "popping out opens it once in its window"
+        );
         assert!(!popped.ui().get_can_pop_out());
         assert_eq!(popped.ui().get_to(), "first@example.com");
         assert_eq!(popped.ui().get_subject(), "Plans");
@@ -5902,6 +5958,7 @@ mod tests {
         // Another message opens in the main window and pops out beside it.
         app.invoke_open_compose("".into());
         assert!(main.get_open());
+        assert_eq!(main.get_openings(), 2);
         main.invoke_pop_out();
         assert_eq!(open_windows(), 2);
         let sessions = composers.sessions.borrow().clone();

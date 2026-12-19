@@ -328,6 +328,15 @@ fn failure(config: &AccountConfig, error: pop3::Error) -> Failure {
         pop3::Error::Tls(message) => {
             Failure::Other(CoreError::Tls(format!("POP3 {host}:{port}: {message}")))
         }
+        pop3::Error::CertificateName(mismatch) => Failure::Other(
+            CoreError::CertificateNameMismatch(Box::new(crate::net::tls::CertificateMismatch {
+                protocol: "POP3",
+                host: host.to_owned(),
+                port,
+                certificate: mismatch.certificate,
+                changed: mismatch.changed,
+            })),
+        ),
         pop3::Error::Refused {
             command: "STLS", ..
         } => Failure::Other(CoreError::Tls(format!(
@@ -368,6 +377,7 @@ async fn connect(
         port: config.incoming_port,
         security: connection.incoming_security,
         trusted_certificate_pem: &connection.trusted_certificate_pem,
+        certificate_exceptions: &connection.certificate_exceptions,
         login: connection.incoming_login,
         timeout: connection.server_timeout(),
     };

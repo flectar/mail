@@ -49,6 +49,8 @@ pub enum AuthKind {
 pub enum MailProtocol {
     /// The Gmail REST API for synchronization, labels, drafts, and sending.
     Gmail,
+    /// Microsoft Graph for an Outlook or Microsoft 365 mailbox.
+    Graph,
     /// IMAP access with SMTP submission.
     Imap,
     /// RFC 8620/8621 JMAP Mail and EmailSubmission.
@@ -74,6 +76,7 @@ impl MailProtocol {
             Self::Pop3 => "pop3",
             Self::Local => "local",
             Self::Exchange => "exchange",
+            Self::Graph => "graph",
         }
     }
 
@@ -85,6 +88,7 @@ impl MailProtocol {
             "pop3" => Some(Self::Pop3),
             "local" => Some(Self::Local),
             "exchange" => Some(Self::Exchange),
+            "graph" => Some(Self::Graph),
             _ => None,
         }
     }
@@ -95,7 +99,7 @@ impl MailProtocol {
     pub const fn has_multi_mailbox_messages(self) -> bool {
         match self {
             Self::Gmail | Self::Jmap => true,
-            Self::Imap | Self::Pop3 | Self::Local | Self::Exchange => false,
+            Self::Imap | Self::Pop3 | Self::Local | Self::Exchange | Self::Graph => false,
         }
     }
 }
@@ -316,6 +320,11 @@ pub struct MailConnectionSettings {
     /// validity checks still apply. Contains public certificates, never keys.
     #[serde(default)]
     pub trusted_certificate_pem: String,
+    /// Server certificates the user accepted for this account although they
+    /// don't name its servers (#891). Each covers one certificate on one
+    /// host and port, and waives only the name check.
+    #[serde(default)]
+    pub certificate_exceptions: Vec<CertificateException>,
     /// The proxy the account's connections go through: the app's, none, or
     /// its own (#250).
     #[serde(default)]
@@ -348,6 +357,7 @@ impl MailConnectionSettings {
             incoming_security,
             smtp_security,
             trusted_certificate_pem: String::new(),
+            certificate_exceptions: Vec::new(),
             proxy: crate::net::proxy::AccountProxy::App,
             incoming_login: LoginMethod::Automatic,
             smtp_login: LoginMethod::Automatic,
@@ -363,6 +373,41 @@ impl MailConnectionSettings {
             .map_or(crate::net::timeouts::STANDARD, |seconds| {
                 std::time::Duration::from_secs(u64::from(seconds))
             })
+    }
+}
+
+/// A server certificate the user accepted for one of an account's servers
+/// although it is issued for other names, as when a hosting provider serves
+/// its own certificate for every domain it hosts (#891). The certificate's
+/// chain and validity period are still checked, and a new certificate,
+/// such as a renewed one, needs to be accepted again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CertificateException {
+    /// The server's host name as the account names it.
+    pub host: String,
+    pub port: u16,
+    /// SHA-256 of the server's certificate (DER), as lowercase hex.
+    pub sha256: String,
+    /// What the certificate says, to show beside a new certificate the
+    /// server presents later: the DNS names it's issued for, the
+    /// organization it's issued to and who issued it.
+    #[serde(default)]
+    pub names: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub organization: Option<String>,
+    #[serde(default)]
+    pub issuer: String,
+    /// When the certificate expires, in seconds since 1970, to show.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_after: Option<i64>,
+}
+
+impl CertificateException {
+    /// Whether this exception is for the server at `host` and `port`. Host
+    /// names compare without regard to case, as DNS names do.
+    pub fn is_for(&self, host: &str, port: u16) -> bool {
+        self.port == port && self.host.eq_ignore_ascii_case(host)
     }
 }
 
@@ -1228,7 +1273,7 @@ impl AccountConfig {
     pub fn opens_shared_mailboxes(&self) -> bool {
         self.provider == Provider::Microsoft
             && self.auth_kind == AuthKind::Oauth2
-            && self.mail_protocol == MailProtocol::Imap
+            && matches!(self.mail_protocol, MailProtocol::Imap | MailProtocol::Graph)
             && !self.is_shared_mailbox()
             && !self.personal_microsoft_account()
     }
@@ -1249,6 +1294,7 @@ impl AccountConfig {
     pub fn opens_shared_mailbox(&self, shared: &AccountConfig) -> bool {
         shared.shared_mailbox_owner().is_some_and(|owner| {
             self.provider == Provider::Microsoft
+                && self.mail_protocol == shared.mail_protocol
                 && self.auth_kind == AuthKind::Oauth2
                 && !self.is_shared_mailbox()
                 && crate::accounts::same_mailbox(&self.email, owner)
@@ -1279,7 +1325,10 @@ impl AccountConfig {
     pub fn sends_mail(&self) -> bool {
         match self.mail_protocol {
             MailProtocol::Imap | MailProtocol::Pop3 => !self.smtp_host.is_empty(),
-            MailProtocol::Gmail | MailProtocol::Jmap | MailProtocol::Exchange => true,
+            MailProtocol::Gmail
+            | MailProtocol::Jmap
+            | MailProtocol::Exchange
+            | MailProtocol::Graph => true,
             MailProtocol::Local => false,
         }
     }
@@ -5212,6 +5261,7 @@ mod tests {
             MailProtocol::Pop3,
             MailProtocol::Local,
             MailProtocol::Exchange,
+            MailProtocol::Graph,
         ] {
             assert_eq!(MailProtocol::parse(protocol.as_str()), Some(protocol));
         }

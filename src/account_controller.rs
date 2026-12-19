@@ -59,8 +59,14 @@ fn gmail_mail_transport(address: &str, protocol: MailProtocol) -> Option<Account
     {
         return None;
     }
+    Some(gmail_imap_config(address))
+}
+
+/// The same fixed TLS endpoints for address-based suggestions and for
+/// someone who explicitly chose Gmail on the welcome screen.
+pub(super) fn gmail_imap_config(address: &str) -> AccountConfig {
     let servers = &flectar_mail_core::accounts::providers::GMAIL;
-    Some(AccountConfig {
+    AccountConfig {
         id: 0,
         email: address.trim().into(),
         display_name: None,
@@ -78,7 +84,7 @@ fn gmail_mail_transport(address: &str, protocol: MailProtocol) -> Option<Account
         smtp_host: servers.smtp_host.into(),
         smtp_port: servers.smtp_port,
         settings: flectar_mail_core::models::AccountSettings::new(servers.connection()),
-    })
+    }
 }
 
 /// The servers to fill in for a new manual account. The user's other
@@ -460,6 +466,9 @@ pub(super) fn apply_connected_accounts(
                     .trusted_certificate_pem
                     .clone()
                     .into(),
+                certificate_exceptions: certificate_trust::rows(
+                    &config.settings.connection.certificate_exceptions,
+                ),
                 incoming_host: config.incoming_host.clone().into(),
                 incoming_port: config.incoming_port.to_string().into(),
                 smtp_host: config.smtp_host.clone().into(),
