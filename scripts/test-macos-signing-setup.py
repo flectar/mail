@@ -141,6 +141,10 @@ class FakeGitHub:
         if arguments == [ENDPOINT]:
             return {"name": "macos-release", **self.environment}
         if arguments == [f"{ENDPOINT}/deployment-branch-policies", "--paginate"]:
+            # GitHub answers 404 here unless custom branch policies are on.
+            policy = (self.environment or {}).get("deployment_branch_policy") or {}
+            if not policy.get("custom_branch_policies"):
+                raise subprocess.CalledProcessError(1, ["gh", "api", *arguments])
             return [{"total_count": len(self.policies), "branch_policies": list(self.policies)}]
         if arguments == ["--method", "POST", f"{ENDPOINT}/deployment-branch-policies"]:
             self.policies.append(dict(body))
@@ -178,6 +182,13 @@ class UploadTests(unittest.TestCase):
 
     def assert_nothing_uploaded(self):
         self.assertEqual(self.run_command.call_args_list, [])
+
+    def test_paginated_output_is_read_page_by_page(self):
+        pages = '{"environments": [{"name": "a"}]}\n{"environments": [\n {"name": "b"}]}\n'
+        with patch.object(configure.subprocess, "run",
+                          return_value=subprocess.CompletedProcess([], 0, stdout=pages)):
+            result = configure.github_json(["repos/owner/repo/environments", "--paginate"])
+        self.assertEqual([item["name"] for page in result for item in page["environments"]], ["a", "b"])
 
     def test_a_protected_environment_gets_the_secrets_over_stdin(self):
         github = FakeGitHub(protected(), [("main", "branch"), ("v*", "tag")])
