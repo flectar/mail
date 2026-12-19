@@ -2257,9 +2257,8 @@ mod interaction_tests {
         }
     }
 
-    /// The centre of the shown control labelled `label`, so the clicks follow
-    /// the sidebars' layout rather than fixed coordinates.
-    fn control_centre(app: &AppWindow, label: &str) -> (f32, f32) {
+    /// Bounds of the visible control in window coordinates.
+    fn control_bounds(app: &AppWindow, label: &str) -> [f32; 4] {
         use i_slint_core::accessibility::AccessibleStringProperty;
         use i_slint_core::item_tree::ItemRc;
         use i_slint_core::items::AccessibleRole;
@@ -2286,10 +2285,12 @@ mod interaction_tests {
             .unwrap_or_else(|| panic!("no control labelled {label:?}"));
         let geometry = item.geometry();
         let origin = item.map_to_window(geometry.origin);
-        (
-            origin.x + geometry.width() / 2.,
-            origin.y + geometry.height() / 2.,
-        )
+        [origin.x, origin.y, geometry.width(), geometry.height()]
+    }
+
+    fn control_centre(app: &AppWindow, label: &str) -> (f32, f32) {
+        let [x, y, width, height] = control_bounds(app, label);
+        (x + width / 2., y + height / 2.)
     }
 
     #[test]
@@ -2515,6 +2516,18 @@ mod interaction_tests {
         let categories = control_centre(&app, "Categories");
         click(categories.0, categories.1);
         assert!(collapsed.borrow().contains("categories"));
+        let target = app.global::<LayoutMetrics>().get_touch_target();
+        let [x, y, width, height] = control_bounds(&app, "Collapse all accounts");
+        let [add_x, _, add_width, add_height] = control_bounds(&app, "Add account");
+        assert!(width >= target && height >= target);
+        assert!(add_width >= target && add_height >= target);
+        assert!(x + width <= add_x);
+        // A clipped heading can report the right size but lose the tap.
+        let toggled = Rc::new(Cell::new(false));
+        let clicked = toggled.clone();
+        app.on_toggle_all_accounts(move || clicked.set(true));
+        click(x + 1., y + 1.);
+        assert!(toggled.get());
         click(340., 200.); // Close the drawer through its backdrop.
         click(31., 29.);
         let account = control_centre(&app, "Large account");

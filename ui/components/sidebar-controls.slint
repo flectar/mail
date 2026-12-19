@@ -734,6 +734,7 @@ export component SidebarSectionHeader inherits SidebarRowSurface {
 export component SidebarGroupLabel inherits Rectangle {
     in property <string> label;
     in property <color> label-color: AppTheme.secondary;
+    in property <bool> touch-mode: false;
     in property <bool> first: false;
     in property <bool> has-action: false;
     in property <image> action-icon: Icons.plus;
@@ -746,50 +747,49 @@ export component SidebarGroupLabel inherits Rectangle {
     in property <string> toggle-tooltip;
     callback toggle();
 
+    private property <length> action-size: root.touch-mode ? LayoutMetrics.touch-target : 24px;
     height: (root.first ? 0px : SidebarStyle.group-gap) + SidebarStyle.group-label-height;
 
-    Text {
+    HorizontalLayout {
         x: SidebarMetrics.group-label-inset;
-        y: parent.height - SidebarStyle.group-label-height;
+        y: parent.height - self.height - SidebarStyle.group-label-below;
         width: parent.width - SidebarMetrics.group-label-inset
-            - (root.has-action || root.has-toggle ? SidebarMetrics.group-action-end : 0px)
-            - (root.has-action ? 28px : 0px)
-            - (root.has-toggle ? 28px : 0px);
-        height: SidebarStyle.group-label-height - SidebarStyle.group-label-below;
-        text: root.label;
-        color: root.label-color;
-        font-size: SidebarMetrics.group-label-size;
-        font-weight: 600;
-        letter-spacing: SidebarMetrics.group-label-tracking;
-        vertical-alignment: center;
-        overflow: elide;
-        accessible-role: none;
-    }
+            - (root.has-action || root.has-toggle ? SidebarMetrics.group-action-end : 0px);
+        height: root.touch-mode ? root.action-size : SidebarStyle.group-label-height - SidebarStyle.group-label-below;
+        spacing: 4px;
 
-    if root.has-toggle : IconButton {
-        x: root.has-action
-            ? parent.width - self.width - SidebarMetrics.group-action-end - 28px
-            : parent.width - self.width - SidebarMetrics.group-action-end;
-        y: parent.height - SidebarStyle.group-label-height + (SidebarStyle.group-label-height - SidebarStyle.group-label-below - self.height) / 2;
-        width: 24px;
-        height: 24px;
-        icon: root.toggle-icon;
-        icon-size: 16px;
-        icon-color: AppTheme.secondary;
-        tooltip-text: root.toggle-tooltip;
-        clicked => { root.toggle(); }
-    }
+        Text {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            text: root.label;
+            color: root.label-color;
+            font-size: SidebarMetrics.group-label-size;
+            font-weight: 600;
+            letter-spacing: SidebarMetrics.group-label-tracking;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
 
-    if root.has-action : IconButton {
-        x: parent.width - self.width - SidebarMetrics.group-action-end;
-        y: parent.height - SidebarStyle.group-label-height + (SidebarStyle.group-label-height - SidebarStyle.group-label-below - self.height) / 2;
-        width: 24px;
-        height: 24px;
-        icon: root.action-icon;
-        icon-size: 16px;
-        icon-color: AppTheme.secondary;
-        tooltip-text: root.action-tooltip;
-        clicked => { root.action(); }
+        if root.has-toggle : IconButton {
+            width: root.action-size;
+            height: root.action-size;
+            icon: root.toggle-icon;
+            icon-size: 16px;
+            icon-color: AppTheme.secondary;
+            tooltip-text: root.toggle-tooltip;
+            clicked => { root.toggle(); }
+        }
+
+        if root.has-action : IconButton {
+            width: root.action-size;
+            height: root.action-size;
+            icon: root.action-icon;
+            icon-size: 16px;
+            icon-color: AppTheme.secondary;
+            tooltip-text: root.action-tooltip;
+            clicked => { root.action(); }
+        }
     }
 }
 
