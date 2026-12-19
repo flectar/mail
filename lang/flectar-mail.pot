@@ -7451,7 +7451,6 @@ msgid ""
 msgstr ""
 
 #: ui/components/profile-controls.slint
-#: ui/components/profile-switcher.slint
 #: ui/dialogs/settings-dialog.slint
 msgid "Profiles"
 msgstr ""
@@ -13752,6 +13751,131 @@ msgid "{n} hour"
 msgid_plural "{n} hours"
 msgstr[0] ""
 msgstr[1] ""
+
+#: ui/file-words.slint
+msgctxt "kind of file"
+msgid "Folder"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "kind of file"
+msgid "Text document"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "kind of file"
+msgid "PDF document"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "kind of file"
+msgid "Email message"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "kind of file"
+msgid "Calendar file"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "kind of file"
+msgid "Document"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "kind of file"
+msgid "Spreadsheet"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "kind of file"
+msgid "Presentation"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "kind of file"
+msgid "Image"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "kind of file"
+msgid "Video"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "kind of file"
+msgid "Audio"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "kind of file"
+msgid "Archive"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "kind of file"
+msgid "File"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "kind of file, after its format's name, such as Word"
+msgid "{} document"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "kind of file, after its format's name, such as Excel"
+msgid "{} spreadsheet"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "kind of file, after its format's name, such as PowerPoint"
+msgid "{} presentation"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "kind of file, after its format's name, such as PNG"
+msgid "{} image"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "kind of file, after its format's name, such as MP4"
+msgid "{} video"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "kind of file, after its format's name, such as MP3"
+msgid "{} audio"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "kind of file, after its format's name, such as ZIP"
+msgid "{} archive"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "kind of file, after its format's name, such as JSON"
+msgid "{} file"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "when a file or folder last changed"
+msgid "Modified today"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "when a file or folder last changed"
+msgid "Modified yesterday"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "when a file or folder last changed, on a date such as Sep 7"
+msgid "Modified {}"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "what a file or folder is, then when it last changed"
+msgid "{0} · {1}"
+msgstr ""
 
 #: ui/folder-roles.slint
 msgid ""

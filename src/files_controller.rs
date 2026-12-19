@@ -3,7 +3,9 @@
 use crate::date_format::{self, DateFormats, DateStyle};
 use crate::document_preview::{Preview, preview};
 use crate::documents::safe_name;
-use crate::{AppWindow, FileRow, FilesUi, InboxState, OperationRow};
+use crate::file_kinds;
+use crate::{AppWindow, FileDay, FileRow, FilesUi, InboxState, OperationRow};
+use chrono::{Datelike, NaiveDate};
 use flectar_mail_core::files::{
     self, FileClient,
     service::{
@@ -575,7 +577,7 @@ struct Snapshot {
 }
 
 /// The local day of a file's date. Snapshots are built off the UI thread,
-/// which formats it with the current language in `Snapshot::apply`.
+/// which words it in the current language in `Snapshot::apply`.
 fn iso_day(date: chrono::DateTime<chrono::Local>) -> String {
     date.format("%Y-%m-%d").to_string()
 }
@@ -588,20 +590,51 @@ fn modified_day(modified: &str) -> Option<String> {
         .map(|date| iso_day(date.with_timezone(&chrono::Local)))
 }
 
-fn file_date(formats: &DateFormats, iso_date: &str) -> SharedString {
-    chrono::NaiveDate::parse_from_str(iso_date, "%Y-%m-%d")
-        .map(|date| formats.date(DateStyle::Medium, date).into())
-        .unwrap_or_default()
+/// Which day a file last changed, as its row words it, and that day written
+/// out as the mail list writes its dates: without the year within this one.
+/// Today and yesterday are named instead, and a file whose storage doesn't
+/// say when it changed has no day to write.
+fn modified_words(
+    formats: &DateFormats,
+    iso_date: &str,
+    today: NaiveDate,
+) -> (FileDay, SharedString) {
+    let Ok(date) = NaiveDate::parse_from_str(iso_date, "%Y-%m-%d") else {
+        return (FileDay::Dated, SharedString::default());
+    };
+    let day = match today.signed_duration_since(date).num_days() {
+        0 => FileDay::Today,
+        1 => FileDay::Yesterday,
+        _ => FileDay::Dated,
+    };
+    let style = if date.year() == today.year() {
+        DateStyle::ShortDayMonth
+    } else {
+        DateStyle::Short
+    };
+    (day, formats.date(style, date).into())
 }
 
-/// Rewrites the listed files' dates after the date formats changed.
+/// What a stored file is: a folder, or the kind and the format's name that
+/// `file_kinds::named_kind` reads from its media type and its name.
+fn stored_kind(directory: bool, name: &str, media_type: Option<&str>) -> (&'static str, String) {
+    if directory {
+        ("folder", String::new())
+    } else {
+        file_kinds::named_kind(name, &file_kinds::media_essence(media_type.unwrap_or("")))
+    }
+}
+
+/// Words the listed files' days again after the date formats changed.
 pub(crate) fn refresh_dates(app: &AppWindow) {
     let rows = app.global::<FilesUi>().get_rows();
     let formats = date_format::current();
+    let today = chrono::Local::now().date_naive();
     for index in 0..rows.row_count() {
         if let Some(mut row) = rows.row_data(index) {
-            let date = file_date(&formats, &row.iso_date);
-            if row.date != date {
+            let (day, date) = modified_words(&formats, &row.iso_date, today);
+            if row.day != day || row.date != date {
+                row.day = day;
                 row.date = date;
                 rows.set_row_data(index, row);
             }
@@ -635,37 +668,44 @@ impl Snapshot {
                     readable: true,
                     ..Default::default()
                 },
-                Entry::Remote(n) => FileRow {
-                    identity: format!("storage:{}:{}:{}", dir.account, dir.settings.endpoint, n.id)
+                Entry::Remote(n) => {
+                    let (kind, format) =
+                        stored_kind(n.is_directory(), &n.name, n.media_type.as_deref());
+                    FileRow {
+                        identity: format!(
+                            "storage:{}:{}:{}",
+                            dir.account, dir.settings.endpoint, n.id
+                        )
                         .into(),
-                    created: n.created.clone().unwrap_or_default().into(),
-                    modified: n.modified.clone().unwrap_or_default().into(),
-                    accessed: n.accessed.clone().unwrap_or_default().into(),
-                    executable: n.executable,
-                    subscribed: n.is_subscribed.unwrap_or(true),
-                    name: n.name.clone().into(),
-                    detail: if n.is_directory() {
-                        "Folder".into()
-                    } else {
-                        n.media_type.clone().unwrap_or_default().into()
-                    },
-                    size: n.size.map(size).unwrap_or_default().into(),
-                    iso_date: n
-                        .modified
-                        .as_deref()
-                        .and_then(modified_day)
-                        .unwrap_or_default()
-                        .into(),
-                    directory: n.is_directory(),
-                    readable: n.my_rights.may_read,
-                    writable: n.my_rights.modify(),
-                    renameable: n.my_rights.rename(),
-                    deletable: n.my_rights.delete(),
-                    shareable: n.my_rights.may_share,
-                    locked: n.locked,
-                    owns_lock: matches!(&dir.client,Some(FileClient::Dav(c)) if c.owns_lock(&n.id)),
-                    ..Default::default()
-                },
+                        created: n.created.clone().unwrap_or_default().into(),
+                        modified: n.modified.clone().unwrap_or_default().into(),
+                        accessed: n.accessed.clone().unwrap_or_default().into(),
+                        executable: n.executable,
+                        subscribed: n.is_subscribed.unwrap_or(true),
+                        name: n.name.clone().into(),
+                        kind: kind.into(),
+                        format: format.into(),
+                        size: n.size.map(size).unwrap_or_default().into(),
+                        iso_date: n
+                            .modified
+                            .as_deref()
+                            .and_then(modified_day)
+                            .unwrap_or_default()
+                            .into(),
+                        directory: n.is_directory(),
+                        readable: n.my_rights.may_read,
+                        writable: n.my_rights.modify(),
+                        renameable: n.my_rights.rename(),
+                        deletable: n.my_rights.delete(),
+                        shareable: n.my_rights.may_share,
+                        locked: n.locked,
+                        owns_lock: matches!(
+                            &dir.client,
+                            Some(FileClient::Dav(c)) if c.owns_lock(&n.id)
+                        ),
+                        ..Default::default()
+                    }
+                }
             })
             .collect();
         let (spaces, space) = if dir.offline {
@@ -731,8 +771,9 @@ impl Snapshot {
     }
     fn apply(mut self, ui: &FilesUi) {
         let formats = date_format::current();
+        let today = chrono::Local::now().date_naive();
         for row in &mut self.rows {
-            row.date = file_date(&formats, &row.iso_date);
+            (row.day, row.date) = modified_words(&formats, &row.iso_date, today);
         }
         // Reuse Mail's reconciliation so appending pages retains the viewport
         // and existing row delegates instead of rebuilding the entire list.
@@ -788,6 +829,11 @@ mod tests {
     use super::*;
     use crate::date_format::HourCycle;
 
+    /// The day the demo data calls today.
+    fn demo_today() -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 9, 9).unwrap()
+    }
+
     #[test]
     fn file_dates_read_jmap_and_webdav_times() {
         let noon = chrono::DateTime::parse_from_rfc3339("2026-10-22T12:00:00Z")
@@ -797,9 +843,208 @@ mod tests {
         assert_eq!(modified_day("2026-10-22T12:00:00Z"), Some(day.clone()));
         assert_eq!(modified_day("Thu, 22 Oct 2026 12:00:00 GMT"), Some(day));
         assert_eq!(modified_day("yesterday"), None);
+    }
 
+    #[test]
+    fn a_file_names_today_and_yesterday_and_dates_any_other_day() {
         let formats = DateFormats::english(HourCycle::TwentyFour);
-        assert_eq!(file_date(&formats, "2026-10-22"), "Oct 22, 2026");
-        assert_eq!(file_date(&formats, ""), "");
+        let words = |iso_date: &str| {
+            let (day, date) = modified_words(&formats, iso_date, demo_today());
+            (day, date.to_string())
+        };
+        assert_eq!(words("2026-09-09"), (FileDay::Today, "Sep 9".to_owned()));
+        assert_eq!(
+            words("2026-09-08"),
+            (FileDay::Yesterday, "Sep 8".to_owned())
+        );
+        assert_eq!(words("2026-09-07"), (FileDay::Dated, "Sep 7".to_owned()));
+        assert_eq!(words("2026-01-01"), (FileDay::Dated, "Jan 1".to_owned()));
+        // With its year once that is another, as the mail list does.
+        assert_eq!(
+            words("2025-12-31"),
+            (FileDay::Dated, "Dec 31, 2025".to_owned())
+        );
+        // A clock that runs ahead dates its files too.
+        assert_eq!(words("2026-09-10"), (FileDay::Dated, "Sep 10".to_owned()));
+        // The storage doesn't say when.
+        assert_eq!(words(""), (FileDay::Dated, String::new()));
+    }
+
+    #[test]
+    fn a_stored_file_is_a_folder_or_what_its_type_and_name_say() {
+        assert_eq!(
+            stored_kind(true, "Research", None),
+            ("folder", String::new())
+        );
+        // Some servers type a folder as well, and a folder's name may end as
+        // a file's does.
+        assert_eq!(
+            stored_kind(true, "Scans.pdf", Some("httpd/unix-directory")),
+            ("folder", String::new())
+        );
+        assert_eq!(
+            stored_kind(false, "Launch plan.pdf", Some("application/pdf")),
+            ("pdf", String::new())
+        );
+        // A media type arrives with its parameters and in any case.
+        assert_eq!(
+            stored_kind(false, "Project brief", Some("Text/Plain; charset=utf-8")),
+            ("text", String::new())
+        );
+        // Without one, the name tells.
+        assert_eq!(
+            stored_kind(false, "Inbox concepts.png", None),
+            ("image", "PNG".to_owned())
+        );
+    }
+
+    /// The pictures of the Files view show the rows that
+    /// resources/screenshots/demo-data.json spells out. Each stays what
+    /// this file makes of a file of that name, changed on that day.
+    #[test]
+    fn the_demo_rows_are_what_the_app_makes_of_their_files() {
+        #[derive(serde::Deserialize)]
+        struct Demo {
+            #[serde(rename = "FilesUi")]
+            files: DemoFiles,
+        }
+        #[derive(serde::Deserialize)]
+        struct DemoFiles {
+            rows: Vec<DemoRow>,
+        }
+        #[derive(serde::Deserialize)]
+        struct DemoRow {
+            name: String,
+            directory: bool,
+            kind: String,
+            format: String,
+            day: String,
+            date: String,
+            #[serde(rename = "iso-date")]
+            iso_date: String,
+        }
+        let demo: Demo =
+            serde_json::from_str(include_str!("../resources/screenshots/demo-data.json"))
+                .expect("valid shared screenshot fixture");
+        let formats = DateFormats::english(HourCycle::Twelve);
+        assert!(!demo.files.rows.is_empty());
+        for row in &demo.files.rows {
+            let (kind, format) = stored_kind(row.directory, &row.name, None);
+            assert_eq!(
+                (kind, format.as_str()),
+                (row.kind.as_str(), row.format.as_str()),
+                "{}",
+                row.name
+            );
+            let (day, date) = modified_words(&formats, &row.iso_date, demo_today());
+            let day = match day {
+                FileDay::Dated => "dated",
+                FileDay::Yesterday => "yesterday",
+                FileDay::Today => "today",
+            };
+            assert_eq!(
+                (day, date.as_str()),
+                (row.day.as_str(), row.date.as_str()),
+                "{}",
+                row.name
+            );
+        }
+    }
+
+    /// The line under a stored file's name, in the words of
+    /// ui/file-words.slint.
+    #[test]
+    fn a_row_says_what_a_file_is_and_when_it_changed() {
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        struct Headless(Rc<MinimalSoftwareWindow>);
+        impl slint::platform::Platform for Headless {
+            fn create_window_adapter(
+                &self,
+            ) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
+                Ok(self.0.clone())
+            }
+        }
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(window))).unwrap();
+        let app = AppWindow::new().unwrap();
+        slint::select_bundled_translation("en").unwrap();
+        let words = app.global::<crate::FileWords>();
+        let formats = DateFormats::english(HourCycle::Twelve);
+        let line = |(kind, format): (&str, String), iso_date: &str| {
+            let (day, date) = modified_words(&formats, iso_date, demo_today());
+            words.invoke_summary(kind.into(), format.into(), day, date)
+        };
+        assert_eq!(
+            line(stored_kind(true, "Brand assets", None), "2026-09-08"),
+            "Folder · Modified yesterday"
+        );
+        for (name, iso_date, shown) in [
+            (
+                "Project brief.txt",
+                "2026-09-09",
+                "Text document · Modified today",
+            ),
+            (
+                "Launch plan.pdf",
+                "2026-09-07",
+                "PDF document · Modified Sep 7",
+            ),
+            (
+                "Inbox concepts.png",
+                "2026-09-05",
+                "PNG image · Modified Sep 5",
+            ),
+            (
+                "Release notes.md",
+                "2026-09-03",
+                "Markdown document · Modified Sep 3",
+            ),
+            (
+                "budget.xlsx",
+                "2025-12-31",
+                "Excel spreadsheet · Modified Dec 31, 2025",
+            ),
+            (
+                "deck.pptx",
+                "2026-09-01",
+                "PowerPoint presentation · Modified Sep 1",
+            ),
+            ("clip.mov", "2026-09-01", "MOV video · Modified Sep 1"),
+            ("voice memo.m4a", "2026-09-01", "M4A audio · Modified Sep 1"),
+            ("config.json", "2026-09-01", "JSON file · Modified Sep 1"),
+            ("data.bin", "2026-09-01", "BIN file · Modified Sep 1"),
+            (
+                "Original message.eml",
+                "2026-09-01",
+                "Email message · Modified Sep 1",
+            ),
+            ("invite.ics", "2026-09-01", "Calendar file · Modified Sep 1"),
+            // Only what it is where the storage doesn't say when it changed.
+            ("site.zip", "", "ZIP archive"),
+        ] {
+            assert_eq!(
+                line(stored_kind(false, name, None), iso_date),
+                shown,
+                "{name}"
+            );
+        }
+        // A kind stands alone where the format has no name to go with it.
+        for (kind, shown) in [
+            ("document", "Document"),
+            ("spreadsheet", "Spreadsheet"),
+            ("presentation", "Presentation"),
+            ("image", "Image"),
+            ("video", "Video"),
+            ("audio", "Audio"),
+            ("archive", "Archive"),
+            ("code", "File"),
+            ("file", "File"),
+        ] {
+            assert_eq!(
+                words.invoke_kind(kind.into(), SharedString::default()),
+                shown,
+                "{kind}"
+            );
+        }
     }
 }

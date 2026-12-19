@@ -11,7 +11,7 @@ import { TabRow, TabsUi, WorkspaceIcon } from "tabs-ui.slint";
 import { MailboxWords } from "../mailbox-words.slint";
 import { PopupMenu } from "popup-menu.slint";
 import { CompactNavItemFace, CompactNavSurface, Icons, TabStripSurface } from "../look.slint";
-import { ActiveTab, RailButton } from "../look-parts.slint";
+import { ActiveTab, NewTabSlot, RailButton, TabsSlot } from "../look-parts.slint";
 import { TabMetrics } from "tab-shape.slint";
 
 export { TabRow, TabsUi }
@@ -303,11 +303,18 @@ component TabItem inherits Rectangle {
         : (root.saved-title != "" ? root.saved-title : root.workspace-name);
     // Narrow tabs keep only their icon, as in a browser.
     private property <bool> labelled: root.width >= 72px;
-    private property <bool> truncated: !root.labelled || label.preferred-width > label.width;
+    // The room a tab has for its label.
+    private property <length> label-room: max(0px, root.width - TabStripMetrics.label-x - TabStripMetrics.label-end);
+    private property <bool> truncated: !root.labelled || label.preferred-width > root.label-room;
     private property <bool> tooltip-due;
     // A click hides the tooltip until the pointer leaves.
     private property <bool> tooltip-dismissed;
     private property <length> offset: hit.dragging ? hit.travel : root.shift;
+    // How far the icon and the label stand in from their places in a look
+    // that centres them on the tab: until the two are as far from the tab's
+    // end as from its start, and not at all once the label needs that room.
+    private property <length> lead: max(0px,
+        (root.width - TabStripMetrics.icon-x - TabStripMetrics.label-x - label.preferred-width) / 2);
 
     function close() {
         tooltip.hide();
@@ -374,7 +381,8 @@ component TabItem inherits Rectangle {
             background: root.divider-color;
         }
         WorkspaceIcon {
-            x: root.labelled ? 12px : (parent.width - self.width) / 2;
+            x: root.labelled ? TabStripMetrics.icon-x + (TabStripMetrics.centered ? root.lead : 0px)
+                : (parent.width - self.width) / 2;
             y: TabMetrics.middle(parent.height) - self.height / 2;
             width: TabStripMetrics.icon-size;
             height: TabStripMetrics.icon-size;
@@ -384,7 +392,7 @@ component TabItem inherits Rectangle {
         }
         label := Text {
             visible: root.labelled;
-            x: TabStripMetrics.label-x;
+            x: TabStripMetrics.label-x + (TabStripMetrics.centered ? root.lead : 0px);
             y: TabMetrics.middle(parent.height) - self.height / 2;
             width: max(0px, parent.width - self.x - TabStripMetrics.label-end);
             height: 2 * (parent.height - TabMetrics.middle(parent.height));
@@ -472,8 +480,11 @@ component TabItem inherits Rectangle {
             }
 
             // Inside the tab's hit area, so pointing at it keeps the tab hovered.
+            // It stands at the tab's end, or in a look that says so at its
+            // start.
             if root.labelled && (TabStripMetrics.close-always-shown || root.entry.active || root.hovered) : Rectangle {
-                x: root.offset + parent.width - (TabStripMetrics.close-width + 8px);
+                x: TabStripMetrics.close-at-start ? root.offset + TabStripMetrics.close-inset
+                    : root.offset + parent.width - (TabStripMetrics.close-width + TabStripMetrics.close-inset);
                 y: TabMetrics.middle(parent.height) - self.height / 2;
                 width: TabStripMetrics.close-width;
                 height: TabStripMetrics.close-height;
@@ -561,20 +572,26 @@ component NewTabButton inherits Rectangle {
     in property <color> icon-color;
     out property <bool> hovered: hit.has-hover;
 
-    width: 32px;
+    width: TabStripMetrics.new-tab-width;
     height: TabStripMetrics.new-tab-height;
     border-radius: LayoutMetrics.corner-radius - TabStripMetrics.new-tab-corner-inset;
     background: hit.has-hover ? root.hover-background : transparent;
     animate background { duration: MotionSettings.enabled ? 120ms : 0ms; easing: ease-out; }
 
-    Image {
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        width: TabStripMetrics.button-icon-size;
-        height: TabStripMetrics.button-icon-size;
-        source: Icons.plus;
-        colorize: root.icon-color;
-        accessible-role: none;
+    // A look draws here what its button stands on, under the icon.
+    NewTabSlot {
+        hovered: hit.has-hover;
+        pressed: hit.pressed;
+
+        Image {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: TabStripMetrics.button-icon-size;
+            height: TabStripMetrics.button-icon-size;
+            source: Icons.plus;
+            colorize: root.icon-color;
+            accessible-role: none;
+        }
     }
     hit := TouchArea {
         mouse-cursor: pointer;
@@ -617,7 +634,6 @@ export component WindowTopBar inherits TabStripSurface {
     in property <color> title-color;
     in property <color> text-color;
     in property <color> accent-color;
-    in property <[MailProfileRow]> profiles;
     in property <MailProfileRow> active-profile;
     in property <int> account-count;
     callback choose-profile(string);
@@ -625,6 +641,7 @@ export component WindowTopBar inherits TabStripSurface {
     callback manage-profiles();
 
     background: root.background-color;
+    tabbed: TabsUi.enabled;
     accessible-role: window-title-bar;
     accessible-label: @tr("Flectar Mail");
 
@@ -686,7 +703,7 @@ export component WindowTopBar inherits TabStripSurface {
     profile-pill := ProfileSwitcher {
         x: root.pill-x;
         y: TabMetrics.middle(parent.height) - self.height / 2;
-        profiles: root.profiles;
+        height: TabStripMetrics.profile-height;
         active: root.active-profile;
         account-count: root.account-count;
         choose(id) => { root.choose-profile(id); }
@@ -705,54 +722,57 @@ export component WindowTopBar inherits TabStripSurface {
         accessible-label: @tr("Tabs");
         accessible-item-count: root.count;
 
-        for tab-row[index] in TabsUi.rows : TabItem {
-            x: index * root.slot-width;
-            width: root.slot-width;
-            height: parent.height;
-            entry: tab-row;
-            index: index;
-            count: root.count;
-            live-workspace: root.live-workspace;
-            live-title: root.live-title;
-            reordering: root.drag-index >= 0;
-            shift: root.drag-index < 0 || index == root.drag-index ? 0px
-                : index > root.drag-index && index <= root.drop-index ? -root.slot-width
-                : index < root.drag-index && index >= root.drop-index ? root.slot-width
-                : 0px;
-            // Rules only separate two resting tabs.
-            divided: index < root.count - 1 && root.drag-index < 0
-                && !tab-row.active && !TabsUi.rows[index + 1].active
-                && root.hovered-index != index && root.hovered-index != index + 1;
-            title-color: root.title-color;
-            text-color: root.text-color;
-            accent-color: root.accent-color;
-            active-background: root.active-tab-background;
-            hover-background: root.hover-background;
-            divider-color: root.divider-color;
-            changed hovered => {
-                if self.hovered {
-                    root.hovered-index = index;
-                } else if root.hovered-index == index {
-                    root.hovered-index = -1;
+        // A look draws here what its tabs stand in, behind them.
+        TabsSlot {
+            for tab-row[index] in TabsUi.rows : TabItem {
+                x: index * root.slot-width;
+                width: root.slot-width;
+                height: parent.height;
+                entry: tab-row;
+                index: index;
+                count: root.count;
+                live-workspace: root.live-workspace;
+                live-title: root.live-title;
+                reordering: root.drag-index >= 0;
+                shift: root.drag-index < 0 || index == root.drag-index ? 0px
+                    : index > root.drag-index && index <= root.drop-index ? -root.slot-width
+                    : index < root.drag-index && index >= root.drop-index ? root.slot-width
+                    : 0px;
+                // Rules only separate two resting tabs.
+                divided: index < root.count - 1 && root.drag-index < 0
+                    && !tab-row.active && !TabsUi.rows[index + 1].active
+                    && root.hovered-index != index && root.hovered-index != index + 1;
+                title-color: root.title-color;
+                text-color: root.text-color;
+                accent-color: root.accent-color;
+                active-background: root.active-tab-background;
+                hover-background: root.hover-background;
+                divider-color: root.divider-color;
+                changed hovered => {
+                    if self.hovered {
+                        root.hovered-index = index;
+                    } else if root.hovered-index == index {
+                        root.hovered-index = -1;
+                    }
                 }
-            }
-            dragged(travel) => {
-                root.drag-index = travel == 0px ? -1 : index;
-                root.drag-travel = travel;
-            }
-            dropped(travel) => {
-                root.drag-index = index;
-                root.drag-travel = travel;
-                let target = root.drop-index;
-                root.drag-index = -1;
-                root.drag-travel = 0px;
-                if target != index {
-                    TabsUi.move(tab-row.id, target);
+                dragged(travel) => {
+                    root.drag-index = travel == 0px ? -1 : index;
+                    root.drag-travel = travel;
                 }
-            }
-            closing => {
-                root.held-slot-width = root.slot-width;
-                root.held-strip-width = strip.width;
+                dropped(travel) => {
+                    root.drag-index = index;
+                    root.drag-travel = travel;
+                    let target = root.drop-index;
+                    root.drag-index = -1;
+                    root.drag-travel = 0px;
+                    if target != index {
+                        TabsUi.move(tab-row.id, target);
+                    }
+                }
+                closing => {
+                    root.held-slot-width = root.slot-width;
+                    root.held-strip-width = strip.width;
+                }
             }
         }
     }
