@@ -102,7 +102,9 @@ provides these crate-internal items, which shared code calls without a `cfg`:
 | `clipboard_html()` | The HTML on the clipboard, which a formatted paste in the composer uses. It is called only when the user pastes, and returns `None` where the host has no reader, so the paste is plain text. The OpenHarmony host supplies its reader with `configure_clipboard_html`, which leaves out HTML longer than `platform::MAX_CLIPBOARD_HTML_BYTES`, since a paste doesn't use it. |
 
 Hosts that launch through `src/desktop.rs` (`app_executable`: desktop and
-iOS) also provide `platform::launch_context()`.
+iOS) also provide `platform::launch_context()`. Hosts that receive mail links
+on another thread can pass them to `flectar_mail::open_external_links`; links
+wait until the app and its composers are ready.
 
 `DocumentProvider::export()` receives files from two app-private places:
 generated files below the cache directory, and database snapshots, which are
