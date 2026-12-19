@@ -101,6 +101,7 @@ pub(super) fn carry_selected_detail(
     summary.to = std::mem::take(&mut selected_detail.to);
     summary.to_people = std::mem::take(&mut selected_detail.to_people);
     summary.cc_people = std::mem::take(&mut selected_detail.cc_people);
+    summary.reply_to_line = selected_detail.reply_to_line.take();
     summary.attachments = std::mem::take(&mut selected_detail.attachments);
     summary.body_pending = false;
 }
@@ -2633,6 +2634,7 @@ mod tests {
             to: String::new(),
             to_people: Vec::new(),
             cc_people: Vec::new(),
+            reply_to_line: None,
             label: String::new(),
             unread: false,
             starred: false,
@@ -2698,6 +2700,61 @@ mod tests {
         );
         assert_eq!(rows(details.cc), ["edsger@example.com"]);
         assert!(details.date.contains("2025"), "{}", details.date);
+    }
+
+    #[test]
+    fn the_details_say_where_replies_go_and_whether_to_warn() {
+        use flectar_mail_core::models::Address;
+        use flectar_mail_core::reply_to_line::ReplyToLine;
+        let mut email = message(1);
+        let details = super::super::mail_render_projection::message_details(&email);
+        assert_eq!(details.reply_to.row_count(), 0);
+        assert_eq!(details.reply_to_addresses, "");
+        assert!(!details.reply_to_warning);
+
+        email.reply_to_line = Some(ReplyToLine {
+            addresses: vec![
+                Address {
+                    name: Some("Billing".into()),
+                    email: "collect@elsewhere.test".into(),
+                },
+                Address {
+                    name: None,
+                    email: " desk@elsewhere.test ".into(),
+                },
+            ],
+            warning: true,
+        });
+        let details = super::super::mail_render_projection::message_details(&email);
+        assert_eq!(
+            details.reply_to.row_data(0).unwrap(),
+            "Billing <collect@elsewhere.test>"
+        );
+        assert_eq!(
+            details.reply_to_addresses,
+            "collect@elsewhere.test, desk@elsewhere.test"
+        );
+        assert!(details.reply_to_warning);
+    }
+
+    #[test]
+    fn a_refreshed_row_keeps_the_open_messages_reply_to() {
+        use flectar_mail_core::models::Address;
+        use flectar_mail_core::reply_to_line::ReplyToLine;
+        let line = ReplyToLine {
+            addresses: vec![Address {
+                name: None,
+                email: "desk@example.com".into(),
+            }],
+            warning: false,
+        };
+        let mut open = message(1);
+        open.body_pending = false;
+        open.reply_to_line = Some(line.clone());
+        let mut old = vec![open];
+        let mut refreshed = vec![message(1)];
+        carry_selected_detail(&mut old, &mut refreshed, Some(1));
+        assert_eq!(refreshed[0].reply_to_line, Some(line));
     }
 
     #[test]

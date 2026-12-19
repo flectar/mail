@@ -106,6 +106,9 @@ pub struct MailMessage {
     /// reader's details. Mail-list pages know only the To recipients.
     pub to_people: Vec<Address>,
     pub cc_people: Vec<Address>,
+    /// Where Reply sends an answer, when the reader shows it under the
+    /// sender (#1111). Loaded with the message.
+    pub reply_to_line: Option<flectar_mail_core::reply_to_line::ReplyToLine>,
     pub label: String,
     pub unread: bool,
     pub starred: bool,
@@ -183,6 +186,7 @@ impl MailMessage {
             to: email.to.to_owned(),
             to_people: Vec::new(),
             cc_people: Vec::new(),
+            reply_to_line: None,
             label: email.label.to_owned(),
             unread: email.unread,
             starred: email.starred,
@@ -4951,6 +4955,7 @@ fn summary_to_message(
         to: String::new(),
         to_people: Vec::new(),
         cc_people: Vec::new(),
+        reply_to_line: None,
         label: if thread.unread_count > 0 {
             "UNREAD".to_owned()
         } else {
@@ -5081,6 +5086,7 @@ fn message_summary_to_message(
         to: recipients_line(&message.to, &[]),
         to_people: message.to.clone(),
         cc_people: Vec::new(),
+        reply_to_line: None,
         label: if message.is_draft {
             "DRAFT".to_owned()
         } else if !message.is_read {
@@ -5200,6 +5206,7 @@ fn detail_to_message(row: &MailMessage, message: &MessageDetail, body_loaded: bo
         to: recipients_line(&message.to, &message.cc),
         to_people: message.to.clone(),
         cc_people: message.cc.clone(),
+        reply_to_line: flectar_mail_core::reply_to_line::reply_to_line(message),
         label: if message.is_draft {
             "DRAFT".to_owned()
         } else if message.is_outgoing {
