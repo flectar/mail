@@ -2072,7 +2072,12 @@ fn measure_email(email: &mut PreparedEmail, size: (u32, u32, u32, u32, u32), zoo
 
 fn content_surface_width(document: &HtmlDocument, viewport: f32) -> f32 {
     let mut width = viewport;
-    document.visit(|_, node| {
+    // Only laid out boxes count. A section closed again keeps the geometry its
+    // content had while open, and the document's own children still reach it.
+    for node in layout_nodes(document)
+        .into_iter()
+        .filter_map(|id| document.get_node(id))
+    {
         if node.try_stylo_element_data().is_some() && visible(node) {
             let layout = node.final_layout();
             let right = node.absolute_position(0.0, 0.0).x
@@ -2081,7 +2086,7 @@ fn content_surface_width(document: &HtmlDocument, viewport: f32) -> f32 {
                 width = width.max(right);
             }
         }
-    });
+    }
     width.clamp(viewport, viewport.max(4096.0))
 }
 
