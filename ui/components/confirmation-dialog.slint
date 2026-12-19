@@ -73,10 +73,11 @@ export component ConfirmationDialog inherits Rectangle {
     }
 
     // Move the chosen button to the next one, or with `back` the one before,
-    // around the row.
+    // around the row. Stacked buttons run the other way, the one that
+    // confirms on top and Cancel at the bottom, and Tab goes down them.
     function step(back: bool) {
         if root.has-alternative {
-            root.chosen = mod(root.chosen + (back ? 2 : 1), 3);
+            root.chosen = mod(root.chosen + (back != root.stacked ? 2 : 1), 3);
         } else {
             root.chosen = root.chosen == 2 ? 0 : 2;
         }
@@ -172,12 +173,22 @@ export component ConfirmationDialog inherits Rectangle {
                     if root.action-label != "" && root.action-status != "" : Text { text: root.action-status; color: root.body-color; font-size: TypeScale.caption; wrap: word-wrap; }
                     Rectangle { vertical-stretch: 1; }
 
-                    GridLayout {
-                        height: root.stacked ? (root.has-alternative ? 118px : 76px) : 34px;
+                    // A row ends with the button that confirms. A stack starts
+                    // with it and ends with Cancel, in the order screen
+                    // readers read too.
+                    if !root.stacked : GridLayout {
+                        height: 34px;
                         spacing: 8px;
                         Button { row: 0; col: 0; height: LayoutMetrics.medium-control-height; text: root.cancel-label; label-overflow: elide; selected: root.chosen == 0; clicked => { root.cancel(); } }
-                        if root.has-alternative : Button { row: root.stacked ? 1 : 0; col: root.stacked ? 0 : 1; height: LayoutMetrics.medium-control-height; text: root.alternative-label; label-overflow: elide; selected: root.chosen == 1; clicked => { root.confirm-alternative(); } }
-                        Button { row: root.stacked ? (root.has-alternative ? 2 : 1) : 0; col: root.stacked ? 0 : (root.has-alternative ? 2 : 1); height: LayoutMetrics.medium-control-height; text: root.confirm-label; label-overflow: elide; destructive: root.destructive; primary: !root.destructive; clicked => { root.confirm(); } }
+                        if root.has-alternative : Button { row: 0; col: 1; height: LayoutMetrics.medium-control-height; text: root.alternative-label; label-overflow: elide; selected: root.chosen == 1; clicked => { root.confirm-alternative(); } }
+                        Button { row: 0; col: root.has-alternative ? 2 : 1; height: LayoutMetrics.medium-control-height; text: root.confirm-label; label-overflow: elide; destructive: root.destructive; primary: !root.destructive; clicked => { root.confirm(); } }
+                    }
+                    if root.stacked : GridLayout {
+                        height: root.has-alternative ? 118px : 76px;
+                        spacing: 8px;
+                        Button { row: 0; col: 0; height: LayoutMetrics.medium-control-height; text: root.confirm-label; label-overflow: elide; destructive: root.destructive; primary: !root.destructive; clicked => { root.confirm(); } }
+                        if root.has-alternative : Button { row: 1; col: 0; height: LayoutMetrics.medium-control-height; text: root.alternative-label; label-overflow: elide; selected: root.chosen == 1; clicked => { root.confirm-alternative(); } }
+                        Button { row: root.has-alternative ? 2 : 1; col: 0; height: LayoutMetrics.medium-control-height; text: root.cancel-label; label-overflow: elide; selected: root.chosen == 0; clicked => { root.cancel(); } }
                     }
                 }
             }
