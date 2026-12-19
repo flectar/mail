@@ -210,7 +210,12 @@ impl LayoutBlock {
     pub(crate) fn new(html: &str) -> Option<Self> {
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         let html = flectar_mail_core::signatures::sanitize_html(html);
-        crate::compose_paste::styled_text(&html, &CharacterStyle::default())?;
+        // A horizontal line shows, though it holds no text.
+        if crate::compose_paste::styled_text(&html, &CharacterStyle::default()).is_none()
+            && !html.contains("<hr")
+        {
+            return None;
+        }
         Some(Self {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             html: html.into(),
@@ -366,6 +371,26 @@ pub(crate) struct CharacterStyle {
     pub(crate) align: Alignment,
     /// The image or layout block an object placeholder holds.
     pub(crate) embed: Option<Embed>,
+    /// On a line end: Enter ended a paragraph there, which has room below it. A line end
+    /// Shift+Enter, pasting or opening plain text made only starts the next line.
+    pub(crate) paragraph_end: bool,
+    /// The heading level of the paragraph the character is in, 1 to 3, or 0 for body text,
+    /// which all of its characters share, as they share its alignment. List items are body
+    /// text.
+    pub(crate) heading: u8,
+}
+
+/// The heading levels the composer offers.
+pub(crate) const MAX_HEADING: u8 = 3;
+
+/// The size a heading's text shows at against normal text, as readers show `<h1>` to `<h3>`.
+pub(crate) fn heading_scale(level: u8) -> f32 {
+    match level {
+        1 => 2.0,
+        2 => 1.5,
+        3 => 1.17,
+        _ => 1.0,
+    }
 }
 
 impl CharacterStyle {
@@ -783,6 +808,13 @@ pub struct ActiveMarks {
     pub(crate) family: Option<FontFamily>,
     /// The alignment of the paragraph the selection starts in.
     pub(crate) align: Alignment,
+    /// Whether the selection starts in an item of a bulleted or numbered list, where Tab
+    /// and Shift+Tab move it in and out.
+    pub(crate) list: bool,
+    /// How many steps in the paragraph the selection starts in is.
+    pub(crate) indent: usize,
+    /// The heading level of the paragraph the selection starts in, or 0.
+    pub(crate) heading: u8,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -817,6 +849,9 @@ pub struct RichComposeDocument {
     text_changes_since: u64,
     /// The revision when it was last opened or saved, to tell whether it changed since.
     saved_revision: u64,
+    /// The message goes out as plain text, whose paragraphs have no room below them: Enter
+    /// ends none, and those it ended show none until the message is formatted again.
+    plain: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -829,9 +864,27 @@ enum BlockKind {
 impl RichComposeDocument {
     pub fn reset(&mut self) {
         let revision = self.revision.wrapping_add(1);
+        let plain = self.plain;
         *self = Self::default();
         self.revision = revision;
         self.text_changes_since = revision;
+        self.plain = plain;
+    }
+
+    /// Follows whether the message goes out as plain text. Returns whether that changed, which
+    /// changes how the text is laid out.
+    pub(crate) fn set_plain(&mut self, plain: bool) -> bool {
+        if self.plain == plain {
+            return false;
+        }
+        self.plain = plain;
+        // A new revision lays the text out again, and leaves it as saved as it was.
+        let saved = self.revision == self.saved_revision;
+        self.bump_revision();
+        if saved {
+            self.saved_revision = self.revision;
+        }
+        true
     }
 
     pub fn text(&self) -> &str {
@@ -1014,14 +1067,20 @@ impl RichComposeDocument {
         cursor: i32,
         key_text: &str,
     ) -> ComposeSelection {
-        let continuation = continue_list_edit(&self.text, new_text);
+        let continuation = continue_list_edit(&self.text, new_text, valid_offset(new_text, cursor));
+        let continued = continuation.is_some();
         let (effective_text, anchor, cursor) = match continuation {
             Some((text, position)) => (Cow::Owned(text), position, position),
             None => (Cow::Borrowed(new_text), anchor, cursor),
         };
 
         if effective_text.as_ref() != self.text {
-            let (start, old_end, new_end) = text_change_ranges(&self.text, &effective_text);
+            let (start, old_end, new_end) = anchored_at_caret(
+                &self.text,
+                &effective_text,
+                valid_offset(&effective_text, cursor),
+                text_change_ranges(&self.text, &effective_text),
+            );
             let inserted_len = new_end - start;
             let inserted = ComposeStyleRun {
                 range: 0..inserted_len,
@@ -1048,6 +1107,39 @@ impl RichComposeDocument {
                 self.edit_styles(marker_end - marker_len, marker_end, |style| {
                     *style = CharacterStyle::default();
                 });
+            }
+            if key_text == "\n"
+                && (if continued {
+                    self.text[start..new_end].starts_with('\n')
+                } else {
+                    &self.text[start..new_end] == "\n"
+                })
+            {
+                // Enter ends a paragraph, which gets room below it; Shift+Enter, which comes
+                // without key text, only starts a new line. List items stay close together
+                // whichever ends them, and plain text has no room below a paragraph.
+                if !self.plain {
+                    self.edit_styles(start, start + 1, |style| style.paragraph_end = true);
+                }
+                // Enter at the end of a heading goes on in body text.
+                let next = start + 1;
+                let next_line = self.line_at(next);
+                if line_prefix_len(next_line) == next_line.len()
+                    && next + next_line.len() < self.text.len()
+                {
+                    let end = next + next_line.len() + 1;
+                    self.edit_styles(next, end, |style| style.heading = 0);
+                }
+                self.typing_style.heading = self.paragraph_heading(next);
+            }
+            let (mut anchor, mut cursor) = (anchor, cursor);
+            if continued {
+                // An item Enter adds or moves out within a list shifts the numbers below it.
+                let caret = valid_offset(&self.text, cursor);
+                let renumbering = list_renumbering(&self.text, caret..caret);
+                let mut offsets = [valid_offset(&self.text, anchor), caret];
+                splice_plain(&mut self.text, &mut self.styles, &renumbering, &mut offsets);
+                (anchor, cursor) = (to_i32(offsets[0]), to_i32(offsets[1]));
             }
             self.auto_link_urls();
             self.normalize_alignment(start..new_end);
@@ -1097,6 +1189,7 @@ impl RichComposeDocument {
         // What's typed next to an image or a layout block is text.
         CharacterStyle {
             embed: None,
+            paragraph_end: false,
             ..self.typing_style_near(cursor)
         }
     }
@@ -1107,8 +1200,7 @@ impl RichComposeDocument {
         let line_end = self.text[cursor..]
             .find('\n')
             .map_or(self.text.len(), |index| cursor + index);
-        let content_start = line_start
-            + block_prefix_text(&self.text[line_start..line_end]).map_or(0, |(_, bytes)| bytes);
+        let content_start = line_start + line_prefix_len(&self.text[line_start..line_end]);
         if cursor > content_start {
             return self
                 .style_at(cursor - 1)
@@ -1123,9 +1215,11 @@ impl RichComposeDocument {
             .and_then(|line_end_above| self.style_at(line_end_above))
             .map_or_else(
                 || self.base.clone(),
+                // A new line after the last starts as body text, also below a heading.
                 |style| CharacterStyle {
                     link: None,
                     link_is_auto: false,
+                    heading: 0,
                     ..style.clone()
                 },
             )
@@ -1683,6 +1777,11 @@ impl RichComposeDocument {
                     self.set_alignment(start, end, align);
                 }
             }
+            Some(("heading", value)) => {
+                if let Ok(level) = value.trim().parse::<u8>() {
+                    self.set_heading(start, end, level);
+                }
+            }
             Some(("image-size", value)) => {
                 if let Some(size) = ImageSize::from_name(value) {
                     self.edit_images(start, end, |image| {
@@ -1725,6 +1824,8 @@ impl RichComposeDocument {
                             link_is_auto: style.link_is_auto,
                             align: style.align,
                             embed: style.embed.clone(),
+                            paragraph_end: style.paragraph_end,
+                            heading: style.heading,
                             ..base.clone()
                         };
                     });
@@ -1740,6 +1841,9 @@ impl RichComposeDocument {
                 "bullet" => return self.toggle_block(BlockKind::Bullet, start, end),
                 "number" => return self.toggle_block(BlockKind::Number, start, end),
                 "quote" => return self.toggle_block(BlockKind::Quote, start, end),
+                "indent" => return self.indent_lines(start, end, false),
+                "rule" => return self.insert_rule(start, end),
+                "outdent" => return self.indent_lines(start, end, true),
                 _ => {}
             },
         }
@@ -1848,18 +1952,68 @@ impl RichComposeDocument {
             } else {
                 self.paragraph_alignment(line_start)
             },
+            list: is_list_line(self.line_at(line_start)),
+            indent: indent_of(self.line_at(line_start)),
+            heading: if start == end && line_start == self.text.len() {
+                self.typing_style.heading
+            } else {
+                self.paragraph_heading(line_start)
+            },
         }
+    }
+
+    /// The line that starts at `line_start`, without its line end.
+    fn line_at(&self, line_start: usize) -> &str {
+        let line = &self.text[line_start..];
+        &line[..line.find('\n').unwrap_or(line.len())]
+    }
+
+    /// Whether the line end at `newline` ends a paragraph, which has room below it. List
+    /// items stay close together, and plain text has no room below its paragraphs. An empty
+    /// line already parts the paragraphs around it, as Enter pressed twice makes one, so it
+    /// has no room below it, and nor has the paragraph above it.
+    pub(crate) fn ends_paragraph(&self, newline: usize) -> bool {
+        if self.plain
+            || self.text.as_bytes().get(newline) != Some(&b'\n')
+            || !self
+                .style_at(newline)
+                .is_some_and(|style| style.paragraph_end)
+        {
+            return false;
+        }
+        let line_start = self.text[..newline]
+            .rfind('\n')
+            .map_or(0, |index| index + 1);
+        let line = &self.text[line_start..newline];
+        let next = self.line_at(newline + 1);
+        let next_is_last = newline + 1 + next.len() == self.text.len();
+        !(line.trim().is_empty() || next.trim().is_empty() && !next_is_last || is_list_line(line))
     }
 
     /// The alignment of the paragraph starting at `line_start`: that of its first character
     /// after any list or quote marker, or of its line end when it holds nothing else.
     pub(crate) fn paragraph_alignment(&self, line_start: usize) -> Alignment {
-        let line = &self.text[line_start..];
-        let line = &line[..line.find('\n').unwrap_or(line.len())];
-        let marker = block_prefix_text(line).map_or(0, |(_, bytes)| bytes);
+        self.paragraph_style(line_start)
+            .map_or_else(Alignment::default, |style| style.align)
+    }
+
+    /// The heading level of the paragraph starting at `line_start`, or 0 for body text, as
+    /// list items always are.
+    pub(crate) fn paragraph_heading(&self, line_start: usize) -> u8 {
+        if is_list_line(self.line_at(line_start)) {
+            return 0;
+        }
+        self.paragraph_style(line_start)
+            .map_or(0, |style| style.heading.min(MAX_HEADING))
+    }
+
+    /// The style a paragraph's own settings are read from: that of its first character after
+    /// any indent and list or quote marker, or of its line end when it holds nothing else.
+    fn paragraph_style(&self, line_start: usize) -> Option<&CharacterStyle> {
+        let line = self.line_at(line_start);
+        let marker = line_prefix_len(line);
         self.style_at(line_start + marker)
             .or_else(|| self.style_at(line_start))
-            .map_or_else(Alignment::default, |style| style.align)
     }
 
     pub fn active_link(&self) -> Option<&str> {
@@ -1979,67 +2133,69 @@ impl RichComposeDocument {
         }
 
         let mut html = String::with_capacity(text.len());
-        let mut open = None;
+        let mut open = OpenHtmlBlocks::default();
         let mut line_start = 0;
 
         for line in text.split('\n') {
             if let Some((_, extra)) = inserted.filter(|(at, _)| line_start >= *at) {
-                close_html_block(&mut html, &mut open);
+                open.close(&mut html);
                 html.push_str(extra);
                 inserted = None;
             }
             let block = html_line_block(line);
-            let skip = block.map_or(0, |(_, bytes)| bytes);
+            let indent = indent_of(line);
+            let skip = block.map_or(indent, |(_, bytes)| bytes);
+            // Tab and Indent go no further in, though pasted text can.
+            let indent = indent.min(MAX_INDENT);
             // Text pasted from Windows ends its lines with CRLF.
             let end = line_start + line.strip_suffix('\r').unwrap_or(line).len();
             let content = (line_start + skip).min(end)..end;
             let align = self.paragraph_alignment(line_start);
+            let newline = line_start + line.len();
+            let spaced = newline < text.len() && self.ends_paragraph(newline);
             match block.map(|(block, _)| block) {
                 Some(LineBlock::Bullet) => {
-                    if open != Some(OpenHtmlBlock::Bullets) {
-                        close_html_block(&mut html, &mut open);
-                        html.push_str("<ul>");
-                        open = Some(OpenHtmlBlock::Bullets);
-                    }
+                    open.list_item(&mut html, indent, None);
                     append_list_item_start(&mut html, align);
-                    append_inline_html(&mut html, &self.text, styles, content);
-                    html.push_str("</li>");
+                    append_inline_html(&mut html, &self.text, styles, content, false);
                 }
                 Some(LineBlock::Number(number)) => {
                     // Recipients see the numbers shown in the composer: a
                     // number that does not continue the list starts a new one.
-                    let number = u64::from(number);
-                    if open != Some(OpenHtmlBlock::Numbers { next: number }) {
-                        close_html_block(&mut html, &mut open);
-                        if number == 1 {
-                            html.push_str("<ol>");
-                        } else {
-                            use std::fmt::Write;
-                            write!(html, "<ol start=\"{number}\">")
-                                .expect("writing to a String cannot fail");
-                        }
-                    }
-                    open = Some(OpenHtmlBlock::Numbers { next: number + 1 });
+                    open.list_item(&mut html, indent, Some(u64::from(number)));
                     append_list_item_start(&mut html, align);
-                    append_inline_html(&mut html, &self.text, styles, content);
-                    html.push_str("</li>");
+                    append_inline_html(&mut html, &self.text, styles, content, false);
                 }
                 Some(LineBlock::Quote) => {
-                    if open != Some(OpenHtmlBlock::Quote) {
-                        close_html_block(&mut html, &mut open);
+                    open.close_lists(&mut html, 0);
+                    if !open.quote {
                         html.push_str("<blockquote>");
-                        open = Some(OpenHtmlBlock::Quote);
+                        open.quote = true;
                     }
-                    append_line_html(&mut html, &self.text, styles, content, align);
+                    let heading = self.paragraph_heading(line_start);
+                    let block = LineStyle {
+                        align,
+                        spaced,
+                        indent,
+                        heading,
+                    };
+                    append_line_html(&mut html, &self.text, styles, content, block);
                 }
                 None => {
-                    close_html_block(&mut html, &mut open);
-                    append_line_html(&mut html, &self.text, styles, content, align);
+                    open.close(&mut html);
+                    let heading = self.paragraph_heading(line_start);
+                    let block = LineStyle {
+                        align,
+                        spaced,
+                        indent,
+                        heading,
+                    };
+                    append_line_html(&mut html, &self.text, styles, content, block);
                 }
             }
             line_start += line.len() + 1;
         }
-        close_html_block(&mut html, &mut open);
+        open.close(&mut html);
         if let Some((_, extra)) = inserted {
             html.push_str(extra);
         }
@@ -2099,6 +2255,7 @@ impl RichComposeDocument {
             revision,
             text_changes_since: revision,
             base: std::mem::take(&mut self.base),
+            plain: self.plain,
             ..Self::default()
         };
         self.auto_link_urls();
@@ -2218,6 +2375,62 @@ impl RichComposeDocument {
         self.commit_style_edit(first, before);
     }
 
+    /// Makes the paragraphs from `start_byte` to `end_byte` headings at `level`, or body text
+    /// at 0 or when all of them are already at that level. List items stay body text.
+    fn set_heading(&mut self, start_byte: usize, end_byte: usize, level: u8) {
+        let first = self.text[..start_byte]
+            .rfind('\n')
+            .map_or(0, |index| index + 1);
+        let end_probe = if end_byte > start_byte && self.text[..end_byte].ends_with('\n') {
+            end_byte - 1
+        } else {
+            end_byte
+        };
+        let last = self.text[end_probe..]
+            .find('\n')
+            .map_or(self.text.len(), |index| end_probe + index + 1);
+        let mut lines = Vec::new();
+        let mut line_start = first;
+        loop {
+            let line_end = self.text[line_start..]
+                .find('\n')
+                .map_or(self.text.len(), |index| line_start + index + 1);
+            if !is_list_line(self.line_at(line_start)) {
+                lines.push(line_start..line_end);
+            }
+            if line_end >= last || line_end <= line_start {
+                break;
+            }
+            line_start = line_end;
+        }
+        let at_end = first == self.text.len();
+        let current = |document: &Self, line: &Range<usize>| {
+            if line.is_empty() && at_end {
+                document.typing_style.heading
+            } else {
+                document.paragraph_heading(line.start)
+            }
+        };
+        let level = level.min(MAX_HEADING);
+        let level = if level > 0 && lines.iter().all(|line| current(self, line) == level) {
+            0
+        } else {
+            level
+        };
+        self.typing_style.heading = level;
+        if first == last {
+            self.typing_override = Some(start_byte);
+            self.bump_revision();
+            return;
+        }
+        let before = self.begin_style_edit(first..last);
+        for line in lines {
+            self.edit_styles(line.start, line.end, |style| style.heading = level);
+        }
+        self.bump_revision();
+        self.commit_style_edit(first, before);
+    }
+
     /// Gives every character of the paragraphs from `range.start` to `range.end` its
     /// paragraph's alignment, after an edit that may have joined or split them.
     fn normalize_alignment(&mut self, range: Range<usize>) {
@@ -2230,23 +2443,27 @@ impl RichComposeDocument {
                 .find('\n')
                 .map_or(self.text.len(), |index| line_start + index + 1);
             let align = self.paragraph_alignment(line_start);
+            let heading = self.paragraph_heading(line_start);
             let first = self
                 .styles
                 .partition_point(|run| run.range.end <= line_start);
             if self.styles[first..]
                 .iter()
                 .take_while(|run| run.range.start < line_end)
-                .any(|run| run.style.align != align)
+                .any(|run| run.style.align != align || run.style.heading != heading)
             {
-                changes.push((line_start..line_end, align));
+                changes.push((line_start..line_end, align, heading));
             }
             if line_end > range.end {
                 break;
             }
             line_start = line_end;
         }
-        for (line, align) in changes {
-            self.edit_styles(line.start, line.end, |style| style.align = align);
+        for (line, align, heading) in changes {
+            self.edit_styles(line.start, line.end, |style| {
+                style.align = align;
+                style.heading = heading;
+            });
         }
     }
 
@@ -2311,14 +2528,14 @@ impl RichComposeDocument {
                 start = text.len();
             }
             let selected = (start_line..=end_line).contains(&index);
-            let skip = if selected {
-                block_prefix_text(line).map_or(0, |(_, bytes)| bytes)
-            } else {
-                0
-            };
-            if selected && !all_target {
+            let skip = if selected { line_prefix_len(line) } else { 0 };
+            if selected {
+                // The line keeps its indent.
                 let byte = text.len();
-                append_block_marker(&mut text, kind, index - start_line + 1);
+                text.extend(std::iter::repeat_n(INDENT, indent_of(line)));
+                if !all_target {
+                    append_block_marker(&mut text, kind, index - start_line + 1);
+                }
                 push_style_run(&mut styles, byte..text.len(), CharacterStyle::default());
             }
             let content_start = source_start + skip;
@@ -2342,6 +2559,11 @@ impl RichComposeDocument {
             }
             source_start += line.len() + 1;
         }
+        // Numbered items count on from those above them at their indent.
+        let renumbering = list_renumbering(&text, start..end);
+        let mut offsets = [start, end];
+        splice_plain(&mut text, &mut styles, &renumbering, &mut offsets);
+        let [start, end] = offsets;
         self.text = text;
         self.styles = styles;
         // Markers come in plain, and take their paragraphs' alignment.
@@ -2353,6 +2575,115 @@ impl RichComposeDocument {
             start: to_i32(start),
             end: to_i32(end),
         }
+    }
+
+    /// Moves the paragraphs from `start_byte` to `end_byte` a step in, or out when `outward`, as
+    /// Indent and Outdent do. A list item goes in as an item of a list nested in the one
+    /// above it, and its list's numbers follow.
+    fn indent_lines(
+        &mut self,
+        start_byte: usize,
+        end_byte: usize,
+        outward: bool,
+    ) -> ComposeSelection {
+        let first = self.text[..start_byte]
+            .rfind('\n')
+            .map_or(0, |index| index + 1);
+        // A selection that ends where a paragraph starts leaves that paragraph alone.
+        let end_probe = if end_byte > start_byte && self.text[..end_byte].ends_with('\n') {
+            end_byte - 1
+        } else {
+            end_byte
+        };
+        let mut edits = Vec::new();
+        let mut line_start = first;
+        loop {
+            let line_end = self.text[line_start..]
+                .find('\n')
+                .map_or(self.text.len(), |index| line_start + index);
+            let indent = indent_of(&self.text[line_start..line_end]);
+            if outward && indent > 0 {
+                edits.push((line_start..line_start + 1, String::new()));
+            } else if !outward && indent < MAX_INDENT {
+                edits.push((line_start..line_start, INDENT.to_string()));
+            }
+            if line_end >= end_probe || line_end == self.text.len() {
+                break;
+            }
+            line_start = line_end + 1;
+        }
+        let selection = (
+            valid_offset(&self.text, self.selection.0),
+            valid_offset(&self.text, self.selection.1),
+        );
+        if edits.is_empty() {
+            return self.selection();
+        }
+        let before = self.take_snapshot();
+        let mut text = before.text.clone();
+        let mut styles = before.styles.clone();
+        let mut offsets = [start_byte, end_byte, selection.0, selection.1];
+        // Lines that a selection starts at go in whole.
+        splice_plain(&mut text, &mut styles, &edits, &mut offsets);
+        for (offset, original) in offsets.iter_mut().zip([start_byte, end_byte]) {
+            if original == first {
+                *offset = first;
+            }
+        }
+        let renumbering = list_renumbering(&text, offsets[0]..offsets[1]);
+        splice_plain(&mut text, &mut styles, &renumbering, &mut offsets);
+        let [start, end, _, cursor] = offsets;
+        self.text = text;
+        self.styles = styles;
+        self.typing_override = None;
+        self.normalize_alignment(start..end);
+        self.bump_revision();
+        let (anchor, cursor) = if start_byte == end_byte {
+            (cursor, cursor)
+        } else if selection.0 <= selection.1 {
+            (start, end)
+        } else {
+            (end, start)
+        };
+        self.selection = (to_i32(anchor), to_i32(cursor));
+        self.commit_edit(before);
+        self.selection()
+    }
+
+    /// Puts a horizontal line in place of the selection, on a line of its own, and the caret
+    /// on the line after it.
+    fn insert_rule(&mut self, start: usize, end: usize) -> ComposeSelection {
+        let Some(block) = LayoutBlock::new(RULE_HTML) else {
+            return self.selection();
+        };
+        let mut text = String::new();
+        let mut runs = Vec::new();
+        // The line ends around it end paragraphs, which have room below them.
+        let paragraph_end = CharacterStyle {
+            paragraph_end: true,
+            ..CharacterStyle::default()
+        };
+        if start > 0 && !self.text[..start].ends_with('\n') {
+            text.push('\n');
+        }
+        let placeholder = text.len();
+        text.push(OBJECT_PLACEHOLDER);
+        runs.push(ComposeStyleRun {
+            range: 0..placeholder,
+            style: paragraph_end.clone(),
+        });
+        runs.push(ComposeStyleRun {
+            range: placeholder..text.len(),
+            style: layout_style(block),
+        });
+        text.push('\n');
+        runs.push(ComposeStyleRun {
+            range: text.len() - 1..text.len(),
+            style: paragraph_end,
+        });
+        runs.retain(|run| !run.range.is_empty());
+        let caret = start + text.len();
+        self.replace_runs(start..end, &text, &runs, caret)
     }
 
     fn auto_link_urls(&mut self) {
@@ -2632,6 +2963,65 @@ fn replaced_style_runs(
     styles
 }
 
+/// Replaces each range of `text` in `edits`, which come in order and don't overlap, with its
+/// text in the default style, as markers and indents are, and moves `offsets` with the text
+/// around them. An offset in a replaced range stays at most as far into it as what goes in.
+fn splice_plain(
+    text: &mut String,
+    styles: &mut Vec<ComposeStyleRun>,
+    edits: &[(Range<usize>, String)],
+    offsets: &mut [usize],
+) {
+    for (range, inserted) in edits.iter().rev() {
+        let runs = [ComposeStyleRun {
+            range: 0..inserted.len(),
+            style: CharacterStyle::default(),
+        }];
+        let runs = if inserted.is_empty() {
+            &runs[..0]
+        } else {
+            &runs[..]
+        };
+        *styles = replaced_style_runs(styles, range.start, range.end, runs);
+        text.replace_range(range.clone(), inserted);
+        for offset in offsets.iter_mut() {
+            if *offset >= range.end {
+                *offset = *offset - range.len() + inserted.len();
+            } else if *offset > range.start {
+                *offset = range.start + (*offset - range.start).min(inserted.len());
+            }
+        }
+    }
+}
+
+/// `change`, a pure insertion as [`text_change_ranges`] finds it, moved to end at `caret` when
+/// the same text inserted there gives `after` too. Typing a character the text already has
+/// next to it, as Enter at the end of a line before another does, reads either way, and the
+/// caret says where it went.
+fn anchored_at_caret(
+    before: &str,
+    after: &str,
+    caret: usize,
+    change: (usize, usize, usize),
+) -> (usize, usize, usize) {
+    let (start, old_end, new_end) = change;
+    let len = new_end - start;
+    if old_end != start || len == 0 || caret < len || caret > after.len() || caret - len == start {
+        return change;
+    }
+    let at = caret - len;
+    if after.is_char_boundary(at)
+        && after.is_char_boundary(caret)
+        && before.is_char_boundary(at)
+        && after[..at] == before[..at]
+        && after[caret..] == before[at..]
+    {
+        (at, at, caret)
+    } else {
+        change
+    }
+}
+
 fn text_change_ranges(before: &str, after: &str) -> (usize, usize, usize) {
     let before_bytes = before.as_bytes();
     let after_bytes = after.as_bytes();
@@ -2862,16 +3252,19 @@ fn normalize_link(value: &str) -> Option<String> {
 /// Extends a block marker when the only edit is pressing Enter at the end of
 /// a list/quote line. Enter on an empty item exits the block, matching common
 /// mail editors.
-fn continue_list_edit(old_text: &str, new_text: &str) -> Option<(String, i32)> {
+/// `caret` is where the caret is in `new_text`, after the line end Enter typed.
+fn continue_list_edit(old_text: &str, new_text: &str, caret: usize) -> Option<(String, i32)> {
     if new_text.len() != old_text.len() + 1 {
         return None;
     }
-    let insertion = old_text
-        .as_bytes()
-        .iter()
-        .zip(new_text.as_bytes())
-        .take_while(|(old, new)| old == new)
-        .count();
+    // Enter at the end of a line before another reads as a line end after that line's own,
+    // so the caret says which line it ended.
+    let (insertion, _, _) = anchored_at_caret(
+        old_text,
+        new_text,
+        caret,
+        text_change_ranges(old_text, new_text),
+    );
     if !old_text.is_char_boundary(insertion)
         || new_text.as_bytes().get(insertion) != Some(&b'\n')
         || old_text[insertion..] != new_text[insertion + 1..]
@@ -2881,8 +3274,32 @@ fn continue_list_edit(old_text: &str, new_text: &str) -> Option<(String, i32)> {
 
     let line_start = old_text[..insertion].rfind('\n').map_or(0, |byte| byte + 1);
     let line = &old_text[line_start..insertion];
-    let (kind, prefix_len) = block_prefix_text(line)?;
+    let indent = indent_of(line);
+    let Some((kind, prefix_len)) = block_prefix_text(line) else {
+        // An indented paragraph's next line starts as far in.
+        if indent == 0 || insertion == line_start {
+            return None;
+        }
+        let mut text = String::with_capacity(new_text.len() + indent);
+        text.push_str(&new_text[..insertion + 1]);
+        text.extend(std::iter::repeat_n(INDENT, indent));
+        text.push_str(&new_text[insertion + 1..]);
+        return Some((text, to_i32(insertion + 1 + indent)));
+    };
     let content_is_empty = line[prefix_len..].chars().all(char::is_whitespace);
+    if content_is_empty && indent > 0 && kind != BlockKind::Quote {
+        // Enter in an empty item of a nested list moves it out a step, as the next item of the
+        // list around it.
+        let (kind, number) =
+            outer_item(&old_text[..line_start.saturating_sub(1)], indent - 1).unwrap_or((kind, 1));
+        let mut text = String::with_capacity(new_text.len());
+        text.push_str(&new_text[..line_start]);
+        text.extend(std::iter::repeat_n(INDENT, indent - 1));
+        append_block_marker(&mut text, kind, number as usize);
+        let caret = text.len();
+        text.push_str(&new_text[insertion + 1..]);
+        return Some((text, to_i32(caret)));
+    }
     if content_is_empty {
         let mut text = String::with_capacity(new_text.len() - (insertion + 1 - line_start));
         text.push_str(&new_text[..line_start]);
@@ -2891,19 +3308,34 @@ fn continue_list_edit(old_text: &str, new_text: &str) -> Option<(String, i32)> {
     }
 
     let number = if kind == BlockKind::Number {
-        line[..prefix_len.saturating_sub(2)]
-            .parse::<usize>()
-            .unwrap_or(1)
-            .saturating_add(1)
+        item_number(line).map_or(1, |(number, _)| number.saturating_add(1)) as usize
     } else {
         1
     };
-    let marker_len = block_marker_len(kind, number);
+    let marker_len = indent + block_marker_len(kind, number);
     let mut text = String::with_capacity(new_text.len() + marker_len);
     text.push_str(&new_text[..insertion + 1]);
+    text.extend(std::iter::repeat_n(INDENT, indent));
     append_block_marker(&mut text, kind, number);
     text.push_str(&new_text[insertion + 1..]);
     Some((text, to_i32(insertion + 1 + marker_len)))
+}
+
+/// The kind and number of an item that goes at `indent` below `above`, in the list above:
+/// that of the last item at that indent, one on if it's numbered, or `None` when the list has
+/// none there.
+fn outer_item(above: &str, indent: usize) -> Option<(BlockKind, u64)> {
+    for line in above.split('\n').rev() {
+        if !is_list_line(line) || indent_of(line) < indent {
+            break;
+        }
+        if indent_of(line) == indent {
+            let (kind, _) = block_prefix_text(line)?;
+            let number = item_number(line).map_or(1, |(number, _)| number.saturating_add(1));
+            return Some((kind, number));
+        }
+    }
+    None
 }
 
 fn block_marker_len(kind: BlockKind, number: usize) -> usize {
@@ -2925,8 +3357,37 @@ fn append_block_marker(text: &mut String, kind: BlockKind, number: usize) {
     }
 }
 
-// Prefix lengths are UTF-8 byte offsets into the borrowed line.
+/// The HTML of the horizontal line Insert horizontal line puts in, as a layout block.
+/// It draws its own thin line, without margins, as the room around it comes from the
+/// paragraphs it ends and starts: a layout block shows on the reader's page color.
+const RULE_HTML: &str = "<hr style=\"border:0;border-top:1px solid #b4b4b4;margin:0\">";
+
+/// A line starts with one tab for each step it's indented, before any list or quote marker.
+pub(crate) const INDENT: char = '\t';
+/// How far in Tab and Indent take a line, in steps.
+const MAX_INDENT: usize = 8;
+/// How far one step of indent takes a line in the HTML that goes out.
+const INDENT_PX: usize = 40;
+
+/// How many steps `line` is indented: the tabs it starts with, a byte each.
+fn indent_of(line: &str) -> usize {
+    line.bytes().take_while(|&byte| byte == b'\t').count()
+}
+
+/// The bytes a line's indent and its list or quote marker take, before what it says.
+fn line_prefix_len(line: &str) -> usize {
+    block_prefix_text(line).map_or_else(|| indent_of(line), |(_, bytes)| bytes)
+}
+
+/// The marker a line has after its indent, and the bytes both take. Prefix lengths are UTF-8
+/// byte offsets into the borrowed line.
 fn block_prefix_text(text: &str) -> Option<(BlockKind, usize)> {
+    let indent = indent_of(text);
+    let (kind, bytes) = marker_text(&text[indent..])?;
+    Some((kind, indent + bytes))
+}
+
+fn marker_text(text: &str) -> Option<(BlockKind, usize)> {
     if text.starts_with("• ") {
         return Some((BlockKind::Bullet, "• ".len()));
     }
@@ -2940,6 +3401,78 @@ fn block_prefix_text(text: &str) -> Option<(BlockKind, usize)> {
     None
 }
 
+/// The number a numbered line shows, and where its digits are in it.
+fn item_number(line: &str) -> Option<(u64, Range<usize>)> {
+    let indent = indent_of(line);
+    let (kind, bytes) = marker_text(&line[indent..])?;
+    if kind != BlockKind::Number {
+        return None;
+    }
+    let digits = indent..indent + bytes - 2;
+    // A number too long to read continues as 2, as typed lists always have.
+    Some((line[digits.clone()].parse().unwrap_or(1), digits))
+}
+
+/// Whether `line` is an item of a bulleted or numbered list.
+fn is_list_line(line: &str) -> bool {
+    matches!(
+        block_prefix_text(line),
+        Some((BlockKind::Bullet | BlockKind::Number, _))
+    )
+}
+
+/// The numbers the numbered items of the list around `range` should show, where they show
+/// others: each counts on from the item above it at its indent, in the same list, and the
+/// first one of a nested list is 1. The first number of the list itself stays. Returns the
+/// digits to replace, in order.
+fn list_renumbering(text: &str, range: Range<usize>) -> Vec<(Range<usize>, String)> {
+    let mut lines = Vec::new();
+    let mut offset = 0;
+    for line in text.split('\n') {
+        lines.push((offset, line));
+        offset += line.len() + 1;
+    }
+    let line_of = |byte: usize| {
+        lines
+            .partition_point(|(start, _)| *start <= byte)
+            .saturating_sub(1)
+    };
+    let mut first = line_of(range.start);
+    let mut last = line_of(range.end);
+    while first > 0 && is_list_line(lines[first - 1].1) {
+        first -= 1;
+    }
+    while last + 1 < lines.len() && is_list_line(lines[last + 1].1) {
+        last += 1;
+    }
+    let mut counters: Vec<Option<u64>> = Vec::new();
+    let mut changes = Vec::new();
+    for &(start, line) in &lines[first..=last] {
+        if !is_list_line(line) {
+            counters.clear();
+            continue;
+        }
+        let indent = indent_of(line);
+        counters.truncate(indent + 1);
+        counters.resize(indent + 1, None);
+        match item_number(line) {
+            Some((number, digits)) => {
+                let wanted = match counters[indent] {
+                    Some(previous) => previous.saturating_add(1),
+                    None if indent == 0 => number,
+                    None => 1,
+                };
+                if wanted != number {
+                    changes.push((start + digits.start..start + digits.end, wanted.to_string()));
+                }
+                counters[indent] = Some(wanted);
+            }
+            None => counters[indent] = None,
+        }
+    }
+    changes
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LineBlock {
     Bullet,
@@ -2947,11 +3480,81 @@ enum LineBlock {
     Quote,
 }
 
+/// A list open in the HTML being written, with an item open in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum OpenHtmlBlock {
-    Bullets,
-    Numbers { next: u64 },
-    Quote,
+struct OpenList {
+    /// The number its next item shows, or none for bullets.
+    next: Option<u64>,
+}
+
+/// The lists, each nested in an item of the one before it, and the quote open in the HTML
+/// being written.
+#[derive(Default)]
+struct OpenHtmlBlocks {
+    lists: Vec<OpenList>,
+    quote: bool,
+}
+
+impl OpenHtmlBlocks {
+    /// Closes the lists nested deeper than `depth`.
+    fn close_lists(&mut self, html: &mut String, depth: usize) {
+        while self.lists.len() > depth {
+            let list = self.lists.pop().expect("a list is open");
+            html.push_str("</li>");
+            html.push_str(if list.next.is_some() {
+                "</ol>"
+            } else {
+                "</ul>"
+            });
+        }
+    }
+
+    fn close(&mut self, html: &mut String) {
+        self.close_lists(html, 0);
+        if std::mem::take(&mut self.quote) {
+            html.push_str("</blockquote>");
+        }
+    }
+
+    /// Opens what an item `indent` steps in needs, numbered `number` or with a bullet: the
+    /// list it's in, nested in the item above it, once the item before it at that indent is
+    /// closed. A list skipped over between them is opened with an item that shows no marker.
+    fn list_item(&mut self, html: &mut String, indent: usize, number: Option<u64>) {
+        if std::mem::take(&mut self.quote) {
+            html.push_str("</blockquote>");
+        }
+        self.close_lists(html, indent + 1);
+        if let Some(open) = self.lists.last()
+            && self.lists.len() == indent + 1
+        {
+            if open.next.is_some() == number.is_some()
+                && open.next.is_none_or(|next| Some(next) == number)
+            {
+                html.push_str("</li>");
+            } else {
+                self.close_lists(html, indent);
+            }
+        }
+        while self.lists.len() < indent {
+            html.push_str("<ul><li style=\"list-style-type:none\">");
+            self.lists.push(OpenList { next: None });
+        }
+        if self.lists.len() == indent {
+            match number {
+                None => html.push_str("<ul>"),
+                Some(1) => html.push_str("<ol>"),
+                Some(number) => {
+                    use std::fmt::Write;
+                    write!(html, "<ol start=\"{number}\">")
+                        .expect("writing to a String cannot fail");
+                }
+            }
+            self.lists.push(OpenList { next: None });
+        }
+        if let Some(open) = self.lists.last_mut() {
+            open.next = number.map(|number| number.saturating_add(1));
+        }
+    }
 }
 
 /// A numbered line stays a paragraph when an HTML list would show another
@@ -2962,7 +3565,7 @@ fn html_line_block(line: &str) -> Option<(LineBlock, usize)> {
         BlockKind::Bullet => LineBlock::Bullet,
         BlockKind::Quote => LineBlock::Quote,
         BlockKind::Number => {
-            let digits = &line[..bytes - 2];
+            let digits = &line[indent_of(line)..bytes - 2];
             if digits.len() > 1 && digits.starts_with('0') {
                 return None;
             }
@@ -2973,40 +3576,77 @@ fn html_line_block(line: &str) -> Option<(LineBlock, usize)> {
     Some((block, bytes))
 }
 
-fn close_html_block(html: &mut String, open: &mut Option<OpenHtmlBlock>) {
-    match open.take() {
-        Some(OpenHtmlBlock::Bullets) => html.push_str("</ul>"),
-        Some(OpenHtmlBlock::Numbers { .. }) => html.push_str("</ol>"),
-        Some(OpenHtmlBlock::Quote) => html.push_str("</blockquote>"),
-        None => {}
-    }
+const HEADING_MARGIN_CSS: &str = "margin:0";
+
+/// The room below a paragraph Enter ended, in the CSS the line's `<div>` takes. The composer
+/// shows it as `PARAGRAPH_SPACING_EM` of its text size.
+pub(crate) const PARAGRAPH_SPACING_EM: f32 = 0.75;
+const PARAGRAPH_MARGIN_CSS: &str = "margin-bottom:0.75em";
+
+/// How a line of the text goes out: its paragraph's alignment, whether Enter ended it, which
+/// leaves room below it, its indent in steps and its heading level, 0 for body text.
+#[derive(Clone, Copy)]
+struct LineStyle {
+    align: Alignment,
+    spaced: bool,
+    indent: usize,
+    heading: u8,
 }
 
 /// A centered or right-aligned paragraph is written with both the `align` attribute and
-/// `text-align`, as Outlook writes it: readers that drop one keep the other.
+/// `text-align`, as Outlook writes it: readers that drop one keep the other. The last line
+/// of a paragraph Enter ended has a margin below it.
 fn append_line_html(
     output: &mut String,
     text: &str,
     styles: &[ComposeStyleRun],
     range: Range<usize>,
-    align: Alignment,
+    block: LineStyle,
 ) {
-    match align {
-        Alignment::Left => output.push_str("<div>"),
-        align => {
-            output.push_str("<div align=\"");
-            output.push_str(align.name());
-            output.push_str("\" style=\"text-align:");
-            output.push_str(align.name());
-            output.push_str("\">");
-        }
+    use std::fmt::Write;
+    let LineStyle {
+        align,
+        spaced,
+        indent,
+        heading,
+    } = block;
+    let mut css = Vec::new();
+    // A heading has no margins of its own, as a line of the composer has none.
+    if heading > 0 {
+        css.push(HEADING_MARGIN_CSS.to_owned());
     }
+    if align != Alignment::Left {
+        css.push(format!("text-align:{}", align.name()));
+    }
+    if spaced {
+        css.push(PARAGRAPH_MARGIN_CSS.to_owned());
+    }
+    if indent > 0 {
+        css.push(format!("margin-left:{}px", indent * INDENT_PX));
+    }
+    let tag = match heading {
+        1 => "h1",
+        2 => "h2",
+        3 => "h3",
+        _ => "div",
+    };
+    output.push('<');
+    output.push_str(tag);
+    if align != Alignment::Left {
+        let _ = write!(output, " align=\"{}\"", align.name());
+    }
+    if !css.is_empty() {
+        let _ = write!(output, " style=\"{}\"", css.join(";"));
+    }
+    output.push('>');
     if range.is_empty() {
         output.push_str("<br>");
     } else {
-        append_inline_html(output, text, styles, range);
+        append_inline_html(output, text, styles, range, heading > 0);
     }
-    output.push_str("</div>");
+    output.push_str("</");
+    output.push_str(tag);
+    output.push('>');
 }
 
 /// An image as `<img>`, with its file in a `data:` URI, which goes out as an inline part. Its
@@ -3084,11 +3724,14 @@ fn run_css(style: &CharacterStyle) -> Option<String> {
     (!css.is_empty()).then_some(css)
 }
 
+/// The HTML for the text in `range`. A heading's text takes the heading's size, and none
+/// of its own.
 fn append_inline_html(
     output: &mut String,
     text: &str,
     styles: &[ComposeStyleRun],
     range: Range<usize>,
+    heading: bool,
 ) {
     let first = styles.partition_point(|run| run.range.end <= range.start);
     // HTML collapses repeated spaces and drops them at either end of a line,
@@ -3100,14 +3743,17 @@ fn append_inline_html(
     {
         let start = run.range.start.max(range.start);
         let end = run.range.end.min(range.end);
-        append_html_run(
-            output,
-            text,
-            start..end,
-            range.end,
-            &run.style,
-            &mut after_space,
-        );
+        let sized;
+        let style = if heading && run.style.size != TextSize::Normal {
+            sized = CharacterStyle {
+                size: TextSize::Normal,
+                ..run.style.clone()
+            };
+            &sized
+        } else {
+            &run.style
+        };
+        append_html_run(output, text, start..end, range.end, style, &mut after_space);
     }
 }
 
@@ -3356,9 +4002,15 @@ struct HtmlImport {
     links: Vec<Option<Arc<str>>>,
     /// The styles of the spans the text is in, innermost last: none for a span without one.
     spans: Vec<Option<SpanStyle>>,
-    list: Option<ImportedList>,
+    /// The lists the text is in, innermost last.
+    lists: Vec<ImportedList>,
     in_item: bool,
     in_quote: bool,
+    /// How many steps in the paragraph being read is.
+    indent: usize,
+    /// The heading level of the paragraph being read, and of each line read so far.
+    heading: u8,
+    line_headings: Vec<u8>,
     lines: usize,
     line_open: bool,
     line_has_text: bool,
@@ -3366,6 +4018,9 @@ struct HtmlImport {
     /// The alignment of the paragraph being read, and of each line read so far.
     align: Alignment,
     line_aligns: Vec<Alignment>,
+    /// Whether the paragraph being read has room below it, and each line read so far.
+    spaced: bool,
+    line_spaced: Vec<bool>,
 }
 
 /// The color, highlight, size and font a span gives the text in it.
@@ -3394,6 +4049,36 @@ impl SpanStyle {
         }
         Some(span)
     }
+}
+
+/// The alignment, room below and indent that `append_line_html` writes for a line, from its
+/// `align` attribute and `style`, or `None` for anything else.
+fn saved_block_style(align: Option<&str>, style: Option<&str>) -> Option<(Alignment, bool, usize)> {
+    let mut text_align = None;
+    let mut spaced = false;
+    let mut indent = 0;
+    for declaration in style
+        .unwrap_or_default()
+        .split(';')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+    {
+        if declaration == PARAGRAPH_MARGIN_CSS {
+            spaced = true;
+        } else if declaration.starts_with("text-align:") && text_align.is_none() {
+            text_align = Some(declaration);
+        } else {
+            let px = declaration
+                .strip_prefix("margin-left:")
+                .and_then(|value| value.strip_suffix("px"))
+                .and_then(|value| value.parse::<usize>().ok())
+                .filter(|px| {
+                    indent == 0 && *px > 0 && px % INDENT_PX == 0 && px / INDENT_PX <= MAX_INDENT
+                })?;
+            indent = px / INDENT_PX;
+        }
+    }
+    Some((saved_alignment(align, text_align)?, spaced, indent))
 }
 
 /// The alignment `append_line_html` writes for a paragraph, from its `align` attribute and
@@ -3440,6 +4125,8 @@ impl HtmlImport {
                 .unwrap_or_default(),
             align: Alignment::default(),
             embed: None,
+            paragraph_end: false,
+            heading: 0,
         }
     }
 
@@ -3510,9 +4197,15 @@ impl HtmlImport {
         }
         self.lines += 1;
         self.line_aligns.push(self.align);
+        self.line_spaced.push(self.spaced);
+        self.line_headings.push(self.heading);
         self.line_open = true;
         self.line_has_text = false;
         self.pending_space = None;
+        if self.indent > 0 {
+            let indent = INDENT.to_string().repeat(self.indent);
+            self.push(&indent, CharacterStyle::default());
+        }
         if self.in_quote {
             self.push(QUOTE_MARKER, CharacterStyle::default());
         }
@@ -3571,9 +4264,20 @@ impl HtmlImport {
             HtmlToken::Start {
                 name, style, align, ..
             } if (style.is_some() || align.is_some())
-                && !matches!(name.as_str(), "span" | "div" | "li") =>
+                && !matches!(name.as_str(), "span" | "div" | "li" | "h1" | "h2" | "h3") =>
             {
                 return None;
+            }
+            // The item that holds a list nested more than a step in the one around it.
+            HtmlToken::Start {
+                name, style, align, ..
+            } if name == "li"
+                && align.is_none()
+                && style.as_deref() == Some("list-style-type:none") =>
+            {
+                self.lists.last()?;
+                self.end_line();
+                self.in_item = true;
             }
             HtmlToken::Start {
                 name,
@@ -3593,44 +4297,67 @@ impl HtmlImport {
                 }
                 "div" if !self.in_item => {
                     self.end_line();
-                    self.align = saved_alignment(align.as_deref(), style.as_deref())?;
+                    (self.align, self.spaced, self.indent) =
+                        saved_block_style(align.as_deref(), style.as_deref())?;
                 }
                 "div" if style.is_some() || align.is_some() => return None,
+                // A heading, as `append_line_html` writes it.
+                "h1" | "h2" | "h3" if !self.in_item && self.heading == 0 => {
+                    self.end_line();
+                    let rest = style
+                        .as_deref()?
+                        .strip_prefix(HEADING_MARGIN_CSS)?
+                        .trim_start_matches(';');
+                    (self.align, self.spaced, self.indent) = saved_block_style(
+                        align.as_deref(),
+                        Some(rest).filter(|rest| !rest.is_empty()),
+                    )?;
+                    self.heading = name[1..].parse().ok()?;
+                }
                 "br" if !self.in_item => {
                     if !self.line_open {
                         self.start_line();
                     }
                     self.end_line();
                 }
-                "ul" | "ol" if self.list.is_none() && !self.in_quote => {
+                // A list, or one nested in an item of the list around it.
+                "ul" | "ol"
+                    if !self.in_quote
+                        && (self.lists.is_empty() || self.in_item)
+                        && self.lists.len() <= MAX_INDENT =>
+                {
                     self.end_line();
-                    self.list = Some(ImportedList {
+                    self.lists.push(ImportedList {
                         ordered: name == "ol",
                         next: start
                             .and_then(|start| start.trim().parse().ok())
                             .unwrap_or(1),
                     });
+                    self.in_item = false;
                 }
                 "li" => {
-                    let list = self.list?;
-                    if align.is_some() {
+                    let list = *self.lists.last()?;
+                    if align.is_some() || self.in_item {
                         return None;
                     }
                     self.end_line();
                     self.align = saved_alignment(None, style.as_deref())?;
                     self.start_line();
+                    let indent = INDENT.to_string().repeat(self.lists.len() - 1);
                     if list.ordered {
-                        self.push(&format!("{}. ", list.next), CharacterStyle::default());
-                        self.list = Some(ImportedList {
-                            next: list.next.saturating_add(1),
-                            ..list
-                        });
+                        self.push(
+                            &format!("{indent}{}. ", list.next),
+                            CharacterStyle::default(),
+                        );
+                        if let Some(list) = self.lists.last_mut() {
+                            list.next = list.next.saturating_add(1);
+                        }
                     } else {
-                        self.push("• ", CharacterStyle::default());
+                        self.push(&format!("{indent}• "), CharacterStyle::default());
                     }
                     self.in_item = true;
                 }
-                "blockquote" if !self.in_quote && self.list.is_none() => {
+                "blockquote" if !self.in_quote && self.lists.is_empty() => {
                     self.end_line();
                     self.in_quote = true;
                 }
@@ -3653,9 +4380,12 @@ impl HtmlImport {
                 "span" => {
                     self.spans.pop();
                 }
-                "div" => {
+                "div" | "h1" | "h2" | "h3" => {
                     self.end_line();
                     self.align = Alignment::default();
+                    self.spaced = false;
+                    self.indent = 0;
+                    self.heading = 0;
                 }
                 "li" => {
                     self.in_item = false;
@@ -3663,8 +4393,9 @@ impl HtmlImport {
                     self.align = Alignment::default();
                 }
                 "ul" | "ol" => {
-                    self.list = None;
-                    self.in_item = false;
+                    self.lists.pop();
+                    // Back in the item that holds it, if it's nested.
+                    self.in_item = !self.lists.is_empty();
                     self.end_line();
                 }
                 "blockquote" => {
@@ -3687,22 +4418,48 @@ impl HtmlImport {
         if self.lines == 0 {
             return None;
         }
-        // Each line, with the line end after it, takes its paragraph's alignment.
+        // Each line, with the line end after it, takes its paragraph's alignment and heading
+        // level.
         let mut line_start = 0;
-        for align in std::mem::take(&mut self.line_aligns) {
+        let headings = std::mem::take(&mut self.line_headings);
+        for (align, heading) in std::mem::take(&mut self.line_aligns)
+            .into_iter()
+            .zip(headings)
+        {
             let line_end = self.text[line_start..]
                 .find('\n')
                 .map_or(self.text.len(), |index| line_start + index + 1);
-            if align != Alignment::default() {
+            if align != Alignment::default() || heading != 0 {
                 split_style_run_at(&mut self.styles, line_start);
                 split_style_run_at(&mut self.styles, line_end);
                 for run in &mut self.styles {
                     if run.range.start >= line_start && run.range.end <= line_end {
                         run.style.align = align;
+                        run.style.heading = heading;
                     }
                 }
             }
             line_start = line_end;
+        }
+        // The line end after the last line of a paragraph with room below it ends that
+        // paragraph.
+        let newlines = self
+            .text
+            .match_indices('\n')
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>();
+        for (newline, _) in newlines
+            .into_iter()
+            .zip(std::mem::take(&mut self.line_spaced))
+            .filter(|(_, spaced)| *spaced)
+        {
+            split_style_run_at(&mut self.styles, newline);
+            split_style_run_at(&mut self.styles, newline + 1);
+            for run in &mut self.styles {
+                if run.range == (newline..newline + 1) {
+                    run.style.paragraph_end = true;
+                }
+            }
         }
         self.styles.dedup_by(|next, previous| {
             if previous.range.end == next.range.start && previous.style == next.style {
@@ -3808,6 +4565,7 @@ fn is_plain_style(style: &CharacterStyle, base: &CharacterStyle) -> bool {
         && style.size == base.size
         && style.family == base.family
         && style.align == Alignment::Left
+        && style.heading == 0
         && style.embed.is_none()
         && (style.link.is_none() || style.link_is_auto)
 }
@@ -3982,15 +4740,34 @@ fn sent_document(
 ) -> Option<(String, Vec<ComposeStyleRun>, usize)> {
     let (written, styles) = import_body_html(html)?;
     let sent = with_plain_text_quotes(&plain_text_of(&written, &styles, true, 0).0);
-    let (sent, _) = text_as_html_reads_it(&sent);
-    let (expected, offsets) = text_as_html_reads_it(text);
-    let (sent_kept, _, _) = without_line_end_spaces(&sent);
-    let (expected_kept, _, expected_from) = without_line_end_spaces(&expected);
-    let rest = expected_kept.strip_prefix(sent_kept.as_str())?;
-    if !(rest.is_empty() || !whole && rest.starts_with('\n')) {
-        return None;
-    }
-    Some((written, styles, offsets[expected_from[sent_kept.len()]]))
+    [Indents::Kept, Indents::Spaced]
+        .into_iter()
+        .find_map(|indents| {
+            let (sent, _) = text_as_html_reads_it(&sent, indents);
+            let (expected, offsets) = text_as_html_reads_it(text, indents);
+            let (sent_kept, _, _) = without_line_end_spaces(&sent);
+            let (expected_kept, _, expected_from) = without_line_end_spaces(&expected);
+            let rest = expected_kept.strip_prefix(sent_kept.as_str())?;
+            if !(rest.is_empty() || !whole && rest.starts_with('\n')) {
+                return None;
+            }
+            Some((
+                written.clone(),
+                styles.clone(),
+                offsets[expected_from[sent_kept.len()]],
+            ))
+        })
+}
+
+/// How [`text_as_html_reads_it`] reads the tabs a line starts with.
+#[derive(Clone, Copy)]
+enum Indents {
+    /// As the indent the HTML keeps them as.
+    Kept,
+    /// As four spaces each, as HTML written before indents were kept reads them: a draft saved
+    /// then with a line starting with a tab, as pasted text has, still reopens with its
+    /// formatting.
+    Spaced,
 }
 
 /// The formatting `html` gives `text`, when the HTML holds that text, all
@@ -4002,13 +4779,17 @@ fn sent_document(
 /// difference means the HTML belongs to other text.
 fn saved_styles(html: &str, text: &str, whole: bool) -> Option<(usize, Vec<ComposeStyleRun>)> {
     let (imported, styles) = import_body_html(html)?;
-    let (expected, offsets) = text_as_html_reads_it(text);
     let (imported_kept, imported_at, _) = without_line_end_spaces(&imported);
-    let (expected_kept, _, expected_from) = without_line_end_spaces(&expected);
-    let rest = expected_kept.strip_prefix(imported_kept.as_str())?;
-    if !(rest.is_empty() || !whole && rest.starts_with('\n')) {
-        return None;
-    }
+    let (offsets, expected_from) =
+        [Indents::Kept, Indents::Spaced]
+            .into_iter()
+            .find_map(|indents| {
+                let (expected, offsets) = text_as_html_reads_it(text, indents);
+                let (expected_kept, _, expected_from) = without_line_end_spaces(&expected);
+                let rest = expected_kept.strip_prefix(imported_kept.as_str())?;
+                (rest.is_empty() || !whole && rest.starts_with('\n'))
+                    .then_some((offsets, expected_from))
+            })?;
     let in_text = |imported_offset: usize| offsets[expected_from[imported_at[imported_offset]]];
     let styles = styles
         .into_iter()
@@ -4094,14 +4875,24 @@ fn without_line_end_spaces(text: &str) -> (String, Vec<usize>, Vec<usize>) {
     (kept, at, from)
 }
 
-/// `text` as its HTML imports back, with the byte offset in `text` where
-/// each byte of the result comes from, plus one for the end.
-fn text_as_html_reads_it(text: &str) -> (String, Vec<usize>) {
+/// `text` as its HTML imports back, reading the tabs lines start with as `indents` says, with
+/// the byte offset in `text` where each byte of the result comes from, plus one for the end.
+fn text_as_html_reads_it(text: &str, indents: Indents) -> (String, Vec<usize>) {
     let mut read = String::with_capacity(text.len());
     let mut offsets = Vec::with_capacity(text.len() + 1);
     let mut characters = text.char_indices().peekable();
+    // The tabs a line starts with are its indent, which the HTML keeps as such, as far in as
+    // it goes.
+    let mut line_start = true;
+    let mut steps = 0;
     while let Some((offset, character)) = characters.next() {
+        let indent = character == '\t' && line_start && matches!(indents, Indents::Kept);
+        // A CR only ends a line before an LF, which goes with it.
+        line_start = indent || matches!(character, '\n' | '\r');
+        steps = if indent { steps + 1 } else { 0 };
         match character {
+            '\t' if indent && steps > MAX_INDENT => {}
+            '\t' if indent => read.push('\t'),
             '\t' => read.push_str("    "),
             '\u{a0}' => read.push(' '),
             // The LF of a CRLF stands at the CR, so formatting that ends
@@ -4377,13 +5168,15 @@ mod tests {
     fn long_list_continuation_preserves_unicode_and_number_overflow() {
         let old = format!("• {}", "界".repeat(350_000));
         let entered = format!("{old}\n");
-        let (continued, cursor) = continue_list_edit(&old, &entered).unwrap();
+        let (continued, cursor) = continue_list_edit(&old, &entered, entered.len()).unwrap();
         assert_eq!(continued, format!("{old}\n• "));
         assert_eq!(cursor as usize, continued.len());
         let old = format!("{}. é👩‍🚀", usize::MAX);
-        let (continued, _) = continue_list_edit(&old, &format!("{old}\n")).unwrap();
+        let entered = format!("{old}\n");
+        let (continued, _) = continue_list_edit(&old, &entered, entered.len()).unwrap();
         assert_eq!(continued, format!("{old}\n{}. ", usize::MAX));
-        let (empty, cursor) = continue_list_edit("│ \u{2003}", "│ \u{2003}\n").unwrap();
+        let (empty, cursor) =
+            continue_list_edit("│ \u{2003}", "│ \u{2003}\n", "│ \u{2003}\n".len()).unwrap();
         assert!(empty.is_empty());
         assert_eq!(cursor, 0);
     }
@@ -5653,9 +6446,11 @@ mod tests {
         assert_eq!(document.active_marks().align, Alignment::Center);
         document.synchronize_key_edit("Title\nSub", 9, 9, "");
         let centered = "<div align=\"center\" style=\"text-align:center\">";
+        // Enter ended the title's paragraph, which has room below it.
+        let spaced = "<div align=\"center\" style=\"text-align:center;margin-bottom:0.75em\">";
         assert_eq!(
             document.body_html().unwrap(),
-            format!("{centered}Title</div>{centered}Sub</div>")
+            format!("{spaced}Title</div>{centered}Sub</div>")
         );
         let reopened = reopened(&document);
         assert_eq!(reopened.paragraph_alignment(6), Alignment::Center);
@@ -6978,5 +7773,382 @@ mod tests {
             reopened.style_at(0).unwrap().family,
             FontFamily::Named("Comic Sans MS".into())
         );
+    }
+
+    fn indented(text: &str, at: usize, kind: &str) -> RichComposeDocument {
+        let mut document = RichComposeDocument::default();
+        document.load(text, 0, 0);
+        document.format(kind, text, at as i32, at as i32);
+        assert_style_coverage(&document);
+        document
+    }
+
+    #[test]
+    fn indent_nests_an_item_in_the_list_above_and_renumbers() {
+        let text = "1. a\n2. b\n3. c";
+        let mut document = indented(text, 7, "indent");
+        assert_eq!(document.text(), "1. a\n\t1. b\n2. c");
+        assert_eq!(document.selection().start, 8);
+        assert_eq!(
+            document.body_html().as_deref(),
+            Some("<ol><li>a<ol><li>b</li></ol></li><li>c</li></ol>")
+        );
+        let current = document.text().to_owned();
+        document.format("outdent", &current, 8, 8);
+        assert_eq!(document.text(), text);
+        document.history("undo").unwrap();
+        assert_eq!(document.text(), "1. a\n\t1. b\n2. c");
+        assert_style_coverage(&document);
+    }
+
+    #[test]
+    fn indent_moves_every_selected_line_and_stops_at_the_edge() {
+        let mut document = RichComposeDocument::default();
+        document.load("one\ntwo\nthree", 0, 0);
+        document.format("indent", "one\ntwo\nthree", 0, 7);
+        assert_eq!(document.text(), "\tone\n\ttwo\nthree");
+        assert_eq!(document.selection(), ComposeSelection { start: 0, end: 9 });
+        let text = document.text().to_owned();
+        document.format("outdent", &text, 0, 9);
+        document.format("outdent", "one\ntwo\nthree", 0, 7);
+        assert_eq!(document.text(), "one\ntwo\nthree");
+        assert_style_coverage(&document);
+    }
+
+    #[test]
+    fn nested_lists_and_indented_paragraphs_go_out_and_reopen() {
+        for text in [
+            "• a\n\t• b\n\t\t1. c\n\t\t2. d\n• e",
+            "1. a\n\t• b\n2. c",
+            "\tIndented\nPlain\n\t\tFurther",
+            "\t\t• deep\n• top",
+            "│ quoted\n\t│ further",
+        ] {
+            let mut document = RichComposeDocument::default();
+            document.load(text, 0, 0);
+            let html = document.body_html().unwrap();
+            let mut reopened = RichComposeDocument::default();
+            assert!(reopened.load_html(&html, text).is_some(), "{html}");
+            assert_eq!(reopened.text(), text, "{html}");
+        }
+        assert_eq!(
+            html_for("\tIndented\nPlain"),
+            "<div style=\"margin-left:40px\">Indented</div><div>Plain</div>"
+        );
+        assert_eq!(
+            html_for("\t\t• deep"),
+            "<ul><li style=\"list-style-type:none\"><ul><li style=\"list-style-type:none\"><ul><li>deep</li></ul></li></ul></li></ul>"
+        );
+        assert_eq!(
+            html_for("• a\n\t1. b\n\t2. c\n• d"),
+            "<ul><li>a<ol><li>b</li><li>c</li></ol></li><li>d</li></ul>"
+        );
+    }
+
+    #[test]
+    fn enter_keeps_the_indent_and_leaves_a_nested_list_a_step_at_a_time() {
+        let mut document = RichComposeDocument::default();
+        document.synchronize("1. a\n\t1. b", 10, 10);
+        document.synchronize_key_edit("1. a\n\t1. b\n", 11, 11, "\n");
+        assert_eq!(document.text(), "1. a\n\t1. b\n\t2. ");
+        let text = format!("{}\n", document.text());
+        let at = text.len() as i32;
+        let selection = document.synchronize_key_edit(&text, at, at, "\n");
+        assert_eq!(document.text(), "1. a\n\t1. b\n2. ");
+        assert_eq!(selection.start as usize, document.text().len());
+
+        document.reset();
+        document.synchronize("\tIndented", 9, 9);
+        document.synchronize_key_edit("\tIndented\n", 10, 10, "\n");
+        assert_eq!(document.text(), "\tIndented\n\t");
+        assert!(document.ends_paragraph(9));
+        assert_style_coverage(&document);
+    }
+
+    #[test]
+    fn list_buttons_keep_the_indent() {
+        let document = indented("\tone\n\ttwo", 1, "bullet");
+        assert_eq!(document.text(), "\t• one\n\ttwo");
+        let mut document = RichComposeDocument::default();
+        document.load("\t• one\n\t• two", 0, 0);
+        document.format("number", "\t• one\n\t• two", 0, 12);
+        assert_eq!(document.text(), "\t1. one\n\t2. two");
+        document.format("number", "\t1. one\n\t2. two", 0, 14);
+        assert_eq!(document.text(), "\tone\n\ttwo");
+    }
+
+    #[test]
+    fn active_marks_tell_list_items_and_indent() {
+        let mut document = RichComposeDocument::default();
+        document.load("plain\n\t\t• item", 0, 0);
+        document.update_selection(10, 10);
+        let marks = document.active_marks();
+        assert!(marks.list);
+        assert_eq!(marks.indent, 2);
+        document.update_selection(1, 1);
+        assert!(!document.active_marks().list);
+    }
+
+    #[test]
+    fn headings_go_out_as_heading_tags_and_reopen() {
+        let mut document = RichComposeDocument::default();
+        let text = "Title\nBody\n• item";
+        document.load(text, 0, 0);
+        document.format("heading:1", text, 2, 2);
+        assert_eq!(document.paragraph_heading(0), 1);
+        assert_eq!(document.active_marks().heading, 1);
+        // List items stay body text.
+        document.format("heading:2", text, 0, text.len() as i32);
+        assert_eq!(document.paragraph_heading(0), 2);
+        assert_eq!(document.paragraph_heading(6), 2);
+        assert_eq!(document.paragraph_heading(11), 0);
+        document.format("heading:2", text, 6, 6);
+        assert_eq!(document.paragraph_heading(6), 0);
+        let html = document.body_html().unwrap();
+        assert_eq!(
+            html,
+            "<h2 style=\"margin:0\">Title</h2><div>Body</div><ul><li>item</li></ul>"
+        );
+        let mut reopened = RichComposeDocument::default();
+        reopened.load_html(&html, text).unwrap();
+        assert_eq!(reopened.paragraph_heading(0), 2);
+        assert_eq!(reopened.paragraph_heading(6), 0);
+        assert_eq!(reopened.body_html().unwrap(), html);
+        assert_style_coverage(&reopened);
+    }
+
+    #[test]
+    fn a_heading_keeps_alignment_indent_and_room_below() {
+        let mut document = RichComposeDocument::default();
+        document.load("\tTitle", 0, 0);
+        document.format("align:center", "\tTitle", 2, 2);
+        document.format("heading:3", "\tTitle", 2, 2);
+        let html = document.body_html().unwrap();
+        assert_eq!(
+            html,
+            "<h3 align=\"center\" style=\"margin:0;text-align:center;margin-left:40px\">Title</h3>"
+        );
+        let mut reopened = RichComposeDocument::default();
+        reopened.load_html(&html, "\tTitle").unwrap();
+        assert_eq!(reopened.body_html().unwrap(), html);
+    }
+
+    #[test]
+    fn enter_at_the_end_of_a_heading_goes_on_in_body_text() {
+        let mut document = RichComposeDocument::default();
+        document.synchronize("Title", 5, 5);
+        document.format("heading:1", "Title", 5, 5);
+        document.synchronize_key_edit("Title\n", 6, 6, "\n");
+        assert_eq!(document.paragraph_heading(0), 1);
+        assert_eq!(document.active_marks().heading, 0);
+        document.synchronize_key_edit("Title\nBody", 10, 10, "");
+        assert_eq!(document.paragraph_heading(6), 0);
+
+        // In the middle of a text, too.
+        let mut document = RichComposeDocument::default();
+        document.synchronize("Title\nBody", 5, 5);
+        document.format("heading:1", "Title\nBody", 5, 5);
+        document.synchronize_key_edit("Title\n\nBody", 6, 6, "\n");
+        assert_eq!(document.paragraph_heading(0), 1);
+        assert_eq!(document.paragraph_heading(6), 0);
+        assert_eq!(document.paragraph_heading(7), 0);
+        // Enter inside a heading splits it into two.
+        let mut document = RichComposeDocument::default();
+        document.synchronize("Title", 2, 2);
+        document.format("heading:1", "Title", 2, 2);
+        document.synchronize_key_edit("Ti\ntle", 3, 3, "\n");
+        assert_eq!(document.paragraph_heading(3), 1);
+        assert_style_coverage(&document);
+    }
+
+    /// Enter at the end of a line with more below types a line end the text already has next
+    /// to it: it goes in at the caret, so the line it starts takes the style typed there and
+    /// not the line below it.
+    #[test]
+    fn enter_above_a_signature_goes_on_in_body_text() {
+        let mut document = RichComposeDocument::default();
+        document.synchronize("Title\n-- \nSig", 5, 5);
+        document.format("heading:1", "Title\n-- \nSig", 5, 5);
+        document.synchronize_key_edit("Title\n\n-- \nSig", 6, 6, "\n");
+        document.synchronize_key_edit("Title\nLine\n-- \nSig", 10, 10, "");
+        assert_eq!(document.paragraph_heading(0), 1);
+        assert_eq!(document.paragraph_heading(6), 0);
+        assert_eq!(document.paragraph_heading(11), 0);
+        let html = document.body_html().unwrap();
+        assert!(!html.contains("<br></h1>"), "{html}");
+        assert_eq!(
+            html,
+            "<h1 style=\"margin:0;margin-bottom:0.75em\">Title</h1><div>Line</div><div>--&nbsp;</div><div>Sig</div>"
+        );
+        assert_style_coverage(&document);
+    }
+
+    /// A draft saved before indents were kept wrote a tab as four no-break spaces, which read
+    /// back as spaces. One with a line that starts with a tab, as pasted text has, still
+    /// reopens with its formatting.
+    #[test]
+    fn a_draft_saved_before_indents_reopens_with_its_formatting() {
+        let mut document = RichComposeDocument::default();
+        document.synchronize("x\tPasted", 8, 8);
+        document.format("bold", "x\tPasted", 2, 8);
+        let html = document.body_html().unwrap();
+        let older = html.replacen("<div>x", "<div>", 1);
+        assert_ne!(older, html);
+        let mut reopened = RichComposeDocument::default();
+        reopened
+            .load_html(&older, "\tPasted")
+            .expect("the draft's own HTML, read the old way");
+        assert_eq!(reopened.text(), "\tPasted");
+        assert!(
+            reopened
+                .style_at(1)
+                .is_some_and(|style| style.marks & BOLD != 0)
+        );
+    }
+
+    /// A line more steps in than Indent goes goes out as far in as it does, and the draft
+    /// reopens with its formatting.
+    #[test]
+    fn a_line_indented_past_the_deepest_step_reopens() {
+        let text = format!("{}Deep\n{}• Item", "\t".repeat(10), "\t".repeat(9));
+        let mut document = RichComposeDocument::default();
+        document.synchronize(&text, 0, 0);
+        let html = document.body_html().unwrap();
+        assert!(
+            html.contains(&format!("margin-left:{}px", MAX_INDENT * INDENT_PX)),
+            "{html}"
+        );
+        let mut reopened = RichComposeDocument::default();
+        reopened
+            .load_html(&html, &text)
+            .expect("the draft's own HTML");
+        assert_eq!(reopened.text(), text);
+    }
+
+    /// Enter ends a paragraph, which has room below it, wherever the caret is, and Shift+Enter,
+    /// which comes without key text, only starts a new line.
+    #[test]
+    fn enter_ends_a_paragraph_with_text_below() {
+        let mut document = RichComposeDocument::default();
+        document.synchronize("First", 5, 5);
+        document.synchronize_key_edit("First\n", 6, 6, "\n");
+        document.synchronize_key_edit("First\nLast", 10, 10, "");
+        // Enter at the end of the first paragraph, and a paragraph typed there.
+        document.synchronize_key_edit("First\n\nLast", 6, 6, "\n");
+        document.synchronize_key_edit("First\nMiddle\nLast", 12, 12, "");
+        assert!(document.ends_paragraph(5));
+        assert!(document.ends_paragraph(12));
+        // Shift+Enter in the middle one.
+        document.synchronize_key_edit("First\nMid\ndle\nLast", 10, 10, "");
+        assert!(!document.ends_paragraph(9));
+        assert!(document.ends_paragraph(13));
+        let spaced = "<div style=\"margin-bottom:0.75em\">";
+        assert_eq!(
+            document.body_html().unwrap(),
+            format!("{spaced}First</div><div>Mid</div>{spaced}dle</div><div>Last</div>")
+        );
+        assert_eq!(reopened(&document).body_html(), document.body_html());
+        assert_style_coverage(&document);
+    }
+
+    /// Enter pressed twice between paragraphs, as many do in mail, leaves an empty line
+    /// between them, as before Enter left room below a paragraph, and not that line and
+    /// room below both.
+    #[test]
+    fn enter_twice_leaves_an_empty_line_without_room_around_it() {
+        let mut document = RichComposeDocument::default();
+        document.synchronize("First", 5, 5);
+        document.synchronize_key_edit("First\n", 6, 6, "\n");
+        // While the caret waits on the next line, the room below shows.
+        assert!(document.ends_paragraph(5));
+        document.synchronize_key_edit("First\n\n", 7, 7, "\n");
+        document.synchronize_key_edit("First\n\nLast", 11, 11, "");
+        assert!(!document.ends_paragraph(5));
+        assert!(!document.ends_paragraph(6));
+        assert_eq!(
+            document.body_html().unwrap(),
+            "<div>First</div><div><br></div><div>Last</div>"
+        );
+    }
+
+    /// A message going out as plain text has no room below its paragraphs: Enter ends none,
+    /// and those it ended show again once the message is formatted again.
+    #[test]
+    fn plain_text_has_no_room_below_paragraphs() {
+        let mut document = RichComposeDocument::default();
+        document.synchronize("First", 5, 5);
+        document.synchronize_key_edit("First\n", 6, 6, "\n");
+        document.synchronize_key_edit("First\nSecond", 12, 12, "");
+        assert!(document.set_plain(true));
+        assert!(!document.ends_paragraph(5));
+        document.synchronize_key_edit("First\nSecond\n", 13, 13, "\n");
+        document.synchronize_key_edit("First\nSecond\nThird", 18, 18, "");
+        assert!(!document.set_plain(true));
+        assert!(document.set_plain(false));
+        assert!(document.ends_paragraph(5));
+        assert!(!document.ends_paragraph(12));
+    }
+
+    /// Enter works on any line of a list, not only the last line of the message.
+    #[test]
+    fn enter_continues_and_leaves_a_list_with_text_below() {
+        let enter = |text: &str, caret: usize| {
+            let mut document = RichComposeDocument::default();
+            document.synchronize(text, to_i32(caret), to_i32(caret));
+            let entered = format!("{}\n{}", &text[..caret], &text[caret..]);
+            let at = to_i32(caret + 1);
+            let selection = document.synchronize_key_edit(&entered, at, at, "\n");
+            assert_style_coverage(&document);
+            (document.text().to_owned(), selection.start as usize)
+        };
+        assert_eq!(
+            enter("• a\n• b", "• a".len()),
+            ("• a\n• \n• b".to_owned(), "• a\n• ".len())
+        );
+        // The numbers below follow.
+        assert_eq!(enter("1. a\n2. b", 4), ("1. a\n2. \n3. b".to_owned(), 8));
+        // An empty nested item moves out as the next item of the list around it, numbered
+        // as that list is, and the numbers below follow.
+        assert_eq!(
+            enter("1. a\n\t1. \n2. c", 9),
+            ("1. a\n2. \n3. c".to_owned(), 8)
+        );
+        assert_eq!(
+            enter("1. a\n\t• \n2. c", "1. a\n\t• ".len()),
+            ("1. a\n2. \n3. c".to_owned(), 8)
+        );
+        // An indented paragraph's next line starts as far in.
+        assert_eq!(
+            enter("\tIndented\nSig", 9),
+            ("\tIndented\n\t\nSig".to_owned(), 11)
+        );
+    }
+
+    #[test]
+    fn a_horizontal_line_goes_in_on_its_own_line_and_reopens() {
+        let mut document = RichComposeDocument::default();
+        document.load("Above", 0, 0);
+        let selection = document.format("rule", "Above", 5, 5);
+        assert_eq!(document.text(), "Above\n\u{fffc}\n");
+        assert_eq!(selection.start as usize, document.text().len());
+        let html = document.body_html().unwrap();
+        assert!(html.contains("<hr style="), "{html}");
+        let mut reopened = RichComposeDocument::default();
+        assert!(
+            reopened.load_html(&html, document.text()).is_some(),
+            "{html}"
+        );
+        assert_eq!(reopened.text(), document.text());
+        assert_style_coverage(&reopened);
+    }
+
+    #[test]
+    fn pasted_nested_lists_keep_their_indent() {
+        let (text, _) = crate::compose_paste::styled_text(
+            "<ul><li>a<ul><li>b</li></ul></li><li>c</li></ul>",
+            &CharacterStyle::default(),
+        )
+        .unwrap();
+        assert_eq!(text, "• a\n\t• b\n• c");
     }
 }

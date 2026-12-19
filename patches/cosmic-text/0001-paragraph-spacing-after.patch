@@ -1,0 +1,165 @@
+diff --git i/crates/cosmic-text/src/buffer.rs w/crates/cosmic-text/src/buffer.rs
+index f8fa5ff3..c6f15a0e 100644
+--- i/crates/cosmic-text/src/buffer.rs
++++ w/crates/cosmic-text/src/buffer.rs
+@@ -50,6 +50,9 @@ pub struct LayoutRun<'a> {
+     pub line_top: f32,
+     /// Y offset to next line
+     pub line_height: f32,
++    /// Extra room below this run, before the next one: a paragraph's spacing after its last
++    /// line, which [`Buffer::hit`] counts as this run's.
++    pub spacing_after: f32,
+     /// Width of line
+     pub line_w: f32,
+ }
+@@ -252,7 +255,12 @@ impl<'b> Iterator for LayoutRunIter<'b> {
+                 self.layout_i += 1;
+ 
+                 let line_height = layout_line.line_height_opt.unwrap_or(self.line_height);
+-                self.total_height += line_height;
++                let spacing_after = if self.layout_i == layout.len() {
++                    line.spacing_after()
++                } else {
++                    0.0
++                };
++                self.total_height += line_height + spacing_after;
+ 
+                 let line_top = self.line_top - self.scroll;
+                 let glyph_height = layout_line.max_ascent + layout_line.max_descent;
+@@ -263,7 +271,7 @@ impl<'b> Iterator for LayoutRunIter<'b> {
+                         return None;
+                     }
+                 }
+-                self.line_top += line_height;
++                self.line_top += line_height + spacing_after;
+                 if line_y + layout_line.max_descent < 0.0 {
+                     continue;
+                 }
+@@ -277,6 +285,7 @@ impl<'b> Iterator for LayoutRunIter<'b> {
+                     line_y,
+                     line_top,
+                     line_height,
++                    spacing_after,
+                     line_w: layout_line.w,
+                 });
+             }
+@@ -476,6 +485,7 @@ impl Buffer {
+ 
+         let mut layout_y = 0.0;
+         let mut total_height = {
++            let spacing_after = self.lines[layout_cursor.line].spacing_after();
+             let layout = self
+                 .line_layout(font_system, layout_cursor.line)
+                 .expect("shape_until_cursor failed to scroll forwards");
+@@ -488,6 +498,11 @@ impl Buffer {
+                 + layout[layout_cursor.layout]
+                     .line_height_opt
+                     .unwrap_or(metrics.line_height)
++                + if layout_cursor.layout + 1 == layout.len() {
++                    spacing_after
++                } else {
++                    0.0
++                }
+         };
+ 
+         if self.scroll.line > layout_cursor.line
+@@ -507,6 +522,7 @@ impl Buffer {
+             } else {
+                 while line_i > self.scroll.line {
+                     line_i -= 1;
++                    total_height += self.lines[line_i].spacing_after();
+                     let layout = self
+                         .line_layout(font_system, line_i)
+                         .expect("shape_until_cursor failed to scroll forwards");
+@@ -587,8 +603,9 @@ impl Buffer {
+             while self.scroll.vertical < 0.0 {
+                 if self.scroll.line > 0 {
+                     let line_i = self.scroll.line - 1;
++                    let spacing_after = self.lines[line_i].spacing_after();
+                     if let Some(layout) = self.line_layout(font_system, line_i) {
+-                        let mut layout_height = 0.0;
++                        let mut layout_height = spacing_after;
+                         for layout_line in layout {
+                             layout_height +=
+                                 layout_line.line_height_opt.unwrap_or(metrics.line_height);
+@@ -624,7 +641,9 @@ impl Buffer {
+                     break;
+                 }
+ 
+-                let mut layout_height = 0.0;
++                let spacing_after = self.lines[line_i].spacing_after();
++                let mut layout_height = spacing_after;
++                total_height += spacing_after;
+                 let layout = self
+                     .line_layout(font_system, line_i)
+                     .expect("shape_until_scroll invalid line");
+@@ -1157,7 +1176,7 @@ impl Buffer {
+                 first_run = false;
+                 let new_cursor = Cursor::new(run.line_i, 0);
+                 new_cursor_opt = Some(new_cursor);
+-            } else if y >= line_top && y < line_top + line_height {
++            } else if y >= line_top && y < line_top + line_height + run.spacing_after {
+                 let mut new_cursor_glyph = run.glyphs.len();
+                 let mut new_cursor_char = 0;
+                 let mut new_cursor_affinity = Affinity::After;
+diff --git i/crates/cosmic-text/src/buffer_line.rs w/crates/cosmic-text/src/buffer_line.rs
+index 45486044..8e89c988 100644
+--- i/crates/cosmic-text/src/buffer_line.rs
++++ w/crates/cosmic-text/src/buffer_line.rs
+@@ -20,6 +20,8 @@ pub struct BufferLine {
+     layout_opt: Cached<Vec<LayoutLine>>,
+     shaping: Shaping,
+     metadata: Option<usize>,
++    /// Extra room below the line's last layout line, as a paragraph's spacing.
++    spacing_after: f32,
+ }
+ 
+ impl BufferLine {
+@@ -41,6 +43,7 @@ impl BufferLine {
+             layout_opt: Cached::Empty,
+             shaping,
+             metadata: None,
++            spacing_after: 0.0,
+         }
+     }
+ 
+@@ -62,6 +65,7 @@ impl BufferLine {
+         self.layout_opt.set_unused();
+         self.shaping = shaping;
+         self.metadata = None;
++        self.spacing_after = 0.0;
+     }
+ 
+     /// Get current text
+@@ -286,6 +290,23 @@ impl BufferLine {
+         LayoutRunIter::from_lines(core::slice::from_ref(self), height_opt, line_height, 0.0, 0)
+     }
+ 
++    /// Extra room below the line's last layout line.
++    pub const fn spacing_after(&self) -> f32 {
++        self.spacing_after
++    }
++
++    /// Sets the extra room below the line's last layout line. Returns true if it changed.
++    /// It needs no new layout: only where the lines below start moves.
++    pub fn set_spacing_after(&mut self, spacing: f32) -> bool {
++        let spacing = spacing.max(0.0);
++        if self.spacing_after == spacing {
++            false
++        } else {
++            self.spacing_after = spacing;
++            true
++        }
++    }
++
+     /// Get line metadata. This will be None if [`BufferLine::set_metadata`] has not been called
+     /// after the last reset of shaping and layout caches
+     pub const fn metadata(&self) -> Option<usize> {
+@@ -310,6 +331,7 @@ impl BufferLine {
+             layout_opt: Cached::Empty,
+             shaping: Shaping::Advanced,
+             metadata: None,
++            spacing_after: 0.0,
+         }
+     }
+ 

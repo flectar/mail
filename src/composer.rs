@@ -635,6 +635,10 @@ fn new_window(app: &AppWindow) -> Option<Host> {
         }
     };
     copy_appearance(app, &window);
+    // Menus show their keys as this platform names them.
+    window
+        .global::<crate::KeyboardKeys>()
+        .on_chord(crate::keyboard_keys::chord);
     #[cfg(system_symbols)]
     crate::look::apple::show(&window);
     crate::date_fields_ui::install(&window, crate::date_format::current);
@@ -732,6 +736,9 @@ fn copy_composer(from: &ComposerUi<'_>, to: &ComposerUi<'_>) {
     to.set_active_size(from.get_active_size());
     to.set_active_family(from.get_active_family());
     to.set_active_align(from.get_active_align());
+    to.set_active_list(from.get_active_list());
+    to.set_active_indent(from.get_active_indent());
+    to.set_active_heading(from.get_active_heading());
     to.set_active_image_size(from.get_active_image_size());
     to.set_active_image_alt(from.get_active_image_alt());
     to.set_active_image_width(from.get_active_image_width());
@@ -3369,7 +3376,7 @@ impl ComposeSession {
                 .as_ref()
                 .map(|edited| document.edit_state(edited.mark))
         };
-        self.follow_plain_edit(&self.document.borrow());
+        self.follow_plain_edit();
         self.check_spelling_soon();
         self.refresh_photos();
         // Undoing Edit puts the drawn original back, and redoing it moves the
@@ -4789,7 +4796,8 @@ impl ComposeSession {
         names.extend(signatures.iter().map(|s| SharedString::from(&s.name)));
         preferences.set_composer_signature_names(ModelRc::new(VecModel::from(names)));
         *self.signatures.borrow_mut() = signatures.clone();
-        self.signature_separator.set(config.settings.signature_separator);
+        self.signature_separator
+            .set(config.settings.signature_separator);
         preferences.set_composer_security(
             account_mail_preferences::security_state(&config.settings.security).into(),
         );

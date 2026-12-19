@@ -710,13 +710,17 @@ impl Reader {
             self.quote_has_text = false;
         }
         if name == "li" || word_list_item {
+            // An item of a nested list is indented a step for each list around it.
+            let indent = crate::rich_compose::INDENT
+                .to_string()
+                .repeat(self.lists.len().saturating_sub(1).min(8));
             self.marker = Some(match self.lists.last_mut() {
                 Some(list) if list.ordered => {
                     let number = list.next;
                     list.next += 1;
-                    format!("{number}. ")
+                    format!("{indent}{number}. ")
                 }
-                _ => "• ".to_owned(),
+                _ => format!("{indent}• "),
             });
         }
         let item = name == "li" || word_list_item;
@@ -979,6 +983,8 @@ impl Reader {
                             family,
                             align: look.align,
                             embed: None,
+                            paragraph_end: false,
+                            heading: 0,
                         }
                     }
                 };

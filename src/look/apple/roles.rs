@@ -86,11 +86,15 @@ pub(super) fn set(icons: &Icons<'_>, symbol: impl Fn(&'static [&'static str]) ->
     icons.set_globe(symbol(&["globe"]));
     icons.set_globe_filled(symbol(&["globe"]));
     icons.set_grip_vertical(symbol(&["line.3.horizontal"]));
+    icons.set_heading(symbol(&["h.square"]));
     icons.set_highlight(symbol(&["highlighter"]));
     icons.set_history(symbol(&["clock.arrow.circlepath"]));
+    icons.set_horizontal_rule(symbol(&["minus"]));
     icons.set_inbox_filled(symbol(&["tray"]));
     icons.set_inbox_flectar_filled(symbol(&["tray.2"]));
     icons.set_inbox_flectar_old_filled(symbol(&["tray.full"]));
+    icons.set_indent_decrease(symbol(&["decrease.indent"]));
+    icons.set_indent_increase(symbol(&["increase.indent"]));
     icons.set_info(symbol(&["info.circle"]));
     icons.set_info_filled(symbol(&["info.circle"]));
     icons.set_insert_image(symbol(&["photo"]));

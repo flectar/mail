@@ -2,8 +2,7 @@ use crate::message_appearance::EmailAppearance;
 use crate::renderer::LayoutPicture;
 use crate::rich_compose::{
     Alignment, BOLD, CODE, CharacterStyle, ComposeSelection, Embed, Followed, FontFamily, ITALIC,
-    InlineImage, LayoutBlock, OBJECT_PLACEHOLDER, Rgb, RichComposeDocument, STRIKE, TextSize,
-    UNDERLINE,
+    InlineImage, LayoutBlock, OBJECT_PLACEHOLDER, Rgb, RichComposeDocument, STRIKE, UNDERLINE,
 };
 use cosmic_text::{
     Action, Align, Attrs, AttrsList, BidiParagraphs, Buffer, BufferLine, Color as CosmicColor,
@@ -791,6 +790,18 @@ impl CosmicComposeEditor {
             }
         };
         let lines = rich_lines(&spans, &default_attrs, align_at);
+        // Room below each paragraph Enter ended, by the line end after its last line.
+        let paragraph_spacing = crate::rich_compose::PARAGRAPH_SPACING_EM * metrics.font_size;
+        let line_spacing = text
+            .match_indices('\n')
+            .map(|(newline, _)| {
+                if document.ends_paragraph(newline) {
+                    paragraph_spacing
+                } else {
+                    0.0
+                }
+            })
+            .collect::<Vec<_>>();
         let font_system = &mut self.font_system;
         self.editor.with_buffer_mut(|buffer| {
             buffer.set_metrics_and_size(metrics, Some(physical_width as f32), None);
@@ -804,13 +815,20 @@ impl CosmicComposeEditor {
             for line in replaced {
                 buffer.line_layout(font_system, line);
             }
+            for (line, spacing) in buffer
+                .lines
+                .iter_mut()
+                .zip(line_spacing.into_iter().chain(std::iter::repeat(0.0)))
+            {
+                line.set_spacing_after(spacing);
+            }
             buffer.set_redraw(true);
         });
         self.editor.shape_as_needed(&mut self.font_system, false);
         self.content_height_physical = self.editor.with_buffer(|buffer| {
             buffer
                 .layout_runs()
-                .map(|run| run.line_top + run.line_height)
+                .map(|run| run.line_top + run.line_height + run.spacing_after)
                 .fold(metrics.line_height, f32::max)
         });
         self.layout_key = Some(key);
@@ -1594,8 +1612,14 @@ fn character_attrs<'a>(
     if style.marks & CODE != 0 || look.fixed_width {
         attrs = attrs.family(Family::Monospace);
     }
-    if style.size != TextSize::Normal {
-        let scale = style.size.scale();
+    // A heading shows bold at its own size, whatever size its text has, as it goes out.
+    let scale = if style.heading > 0 {
+        attrs = attrs.weight(Weight::BOLD);
+        crate::rich_compose::heading_scale(style.heading)
+    } else {
+        style.size.scale()
+    };
+    if scale != 1.0 {
         attrs = attrs.metrics(Metrics::new(
             look.metrics.font_size * scale,
             look.metrics.line_height * scale,
@@ -2203,6 +2227,41 @@ mod tests {
         let mut pixel = [0, 0, 0, 0];
         blend_premultiplied(&mut pixel, CosmicColor::rgba(200, 100, 50, 128));
         assert_eq!(pixel, [100, 50, 25, 128]);
+    }
+
+    /// The line after a paragraph Enter ended starts lower by the room below it, and the line
+    /// after one Shift+Enter ended doesn't (#1092). That room comes from the cosmic-text patch.
+    #[test]
+    fn enter_leaves_room_below_a_paragraph_and_shift_enter_none() {
+        let mut document = RichComposeDocument::default();
+        document.synchronize("One", 3, 3);
+        // Shift+Enter, then Enter.
+        document.synchronize_key_edit("One\n", 4, 4, "");
+        document.synchronize_key_edit("One\nTwo", 7, 7, "");
+        document.synchronize_key_edit("One\nTwo\n", 8, 8, "\n");
+        document.synchronize_key_edit("One\nTwo\nThree", 13, 13, "");
+        let style = ComposeEditorStyle {
+            text: Color::from_rgb_u8(30, 30, 30),
+            link: Color::from_rgb_u8(0, 90, 180),
+            selection: Color::from_argb_u8(140, 60, 120, 220),
+            selected_text: Color::from_rgb_u8(255, 255, 255),
+            misspelling: Color::from_rgb_u8(183, 55, 49),
+            fixed_width: false,
+            layout_colors: EmailAppearance::default(),
+        };
+        let mut surface = CosmicComposeEditor::default();
+        surface.ensure_layout(&document, document.selection(), 400.0, 1.0, style, "");
+        let tops = surface.editor.with_buffer(|buffer| {
+            buffer
+                .layout_runs()
+                .map(|run| (run.line_top, run.line_height))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(tops.len(), 3);
+        let (first, height) = tops[0];
+        let room = tops[2].0 - tops[1].0 - height;
+        assert!((tops[1].0 - first - height).abs() < 0.01, "{tops:?}");
+        assert!(room > 0.25 * height, "{tops:?}");
     }
 
     #[test]

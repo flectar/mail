@@ -82,12 +82,13 @@ impl ComposeSession {
 
     /// Undoing the edit that made the message plain text makes it formatted again, and redoing
     /// it plain text again.
-    pub(super) fn follow_plain_edit(&self, document: &RichComposeDocument) {
-        let state = self
-            .plain_edit
-            .borrow()
-            .as_ref()
-            .map(|made| (document.edit_state(made.mark), made.signature.clone()));
+    pub(super) fn follow_plain_edit(&self) {
+        let state = self.plain_edit.borrow().as_ref().map(|made| {
+            (
+                self.document.borrow().edit_state(made.mark),
+                made.signature.clone(),
+            )
+        });
         let (plain, signature) = match state {
             Some((EditState::Applied, signature)) => (true, signature),
             Some((EditState::Undone, signature)) => (false, signature),
@@ -110,11 +111,25 @@ impl ComposeSession {
     /// Show whether the message is plain text: its toolbar, and the original below the editor
     /// as the text that goes out.
     pub(super) fn show_format(&self) {
+        let plain = self.plain_text.get();
+        // Plain text's paragraphs have no room below them, so the text is laid out again.
+        let relaid = self
+            .document
+            .try_borrow_mut()
+            .is_ok_and(|mut document| document.set_plain(plain));
         let Some(host) = self.host() else {
             return;
         };
+        if relaid {
+            let document = self.document.borrow();
+            apply_rich_compose(
+                &host.view(),
+                &document,
+                document.selection(),
+                &mut self.editor.borrow_mut(),
+            );
+        }
         let ui = host.ui();
-        let plain = self.plain_text.get();
         if ui.get_plain_text() == plain {
             return;
         }
