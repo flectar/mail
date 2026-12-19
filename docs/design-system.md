@@ -597,6 +597,34 @@ color (`ReaderMetrics.paper-card`), the list of Settings' pages stands on the
 page (`SettingsMetrics.sidebar-on-page`) and a chip's name is of regular
 weight (`MailListMetrics.chip-weight`).
 
+Under the bar at the window's top the layer is the commanding layer Microsoft
+lays on Mica Alt (`LayerOnMicaBaseAltFillColorDefault`), which lets the ground
+show, and what a pane lists is on the content layer on that
+(`LayerFillColorDefault`), which lets it show as well, so the window is one
+material from the tabs down. `TabStripMetrics.layered` says so,
+`TabStripMetrics.layer` is the commanding layer's fill, which `SwitcherSlot`
+draws once, and `TabStripMetrics.content` is the content layer's. A view
+leaves the commanding layer to be seen by a choice in a ground it has,
+`TabStripMetrics.layered ? transparent : root.surface`: in a sidebar, in a
+pane's bars and in the canvas around a message, a contact or a page of
+Settings. The ground of a list or a grid takes the content layer once,
+`TabStripMetrics.layered ? TabStripMetrics.content : root.surface`, and what
+stands on that ground in the same color, a row at rest, a header or a cell,
+is clear there, since a second coat of a color that lets the ground show
+would darken it. A card of Settings is on the content layer too, which
+`CardSurface` sees to for the cards it draws. What stands in a card on the
+raised color takes a control's fill there. A document, a message's paper or a
+file's preview, and whatever opens over the window, a dialog or a menu, keep
+their colors, as does any ground that makes no such choice. An edge fade is to
+a color, so the fade of a pane that lets the ground show has no height there.
+The active tab has the commanding layer's fill and opens into it, so the line
+along the layer's top stops at the tab. The tab draws the line on each side of
+it (`ActiveTab`), and the strip's surface draws it while the strip has no
+tabs, which the bar tells it (`tabbed`). What covers a workspace with a color
+of its own, as the files' transfers do, has the tab in that color while it
+shows. The other looks have no such layers: `layered` is false in them, and
+each choice folds to what the view had.
+
 The Material-style look, `ui/looks/material`, is built in with the Cargo
 feature `look-material`. Its measures, colors and states are Material 3's,
 each named in a comment by the token it is. Its colors are Material 3's

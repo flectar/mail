@@ -407,6 +407,12 @@ export global TabStripMetrics {
     out property <bool> in-track: false;
     out property <color> track-hover: transparent;
     out property <color> track-rule: transparent;
+    // No layer of the look's own lies under the strip. A pane's bars and the
+    // canvas a document stands on have the pane's own colors, and the active
+    // tab opens into those.
+    out property <bool> layered: false;
+    out property <color> layer: transparent;
+    out property <color> content: transparent;
     // What a strip on the window stands on.
     out property <color> ground: AppTheme.page-bg;
     // The line under the strip, which the active tab opens.
