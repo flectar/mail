@@ -4282,9 +4282,7 @@ async fn save_remote_draft(
     draft_id: i64,
 ) -> Result<()> {
     if agent_draft_replaced(ctx, api, GMAIL_API, draft_id).await? {
-        // Sync gets the version of the user.
-        drop_agent_save(ctx, draft_id).await?;
-        return Ok(());
+        return take_users_draft(ctx, config, api, draft_id).await;
     }
     let prepared = prepare_draft(ctx, config, api, draft_id).await?;
     let value = match api
@@ -4340,6 +4338,87 @@ async fn save_remote_draft(
         // Trash stays there. An edit takes such a draft back to Drafts, so it
         // leaves Trash on Gmail too, unless the user has put it back since.
         api.untrash_message(&saved_message_id).await?;
+    }
+    Ok(())
+}
+
+/// Drop the save of an agent whose draft `draft_id` was changed or thrown
+/// away in another app, and store the draft's conversation as Gmail has it.
+/// The history may have told of that change while the save waited, and sync
+/// leaves a draft with a queued save as it is, so no later sync would read it
+/// (#1024). The conversation is read before anything changes here, so a
+/// failure to read it leaves the save for its next try.
+async fn take_users_draft(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    api: &GmailApi,
+    draft_id: i64,
+) -> Result<()> {
+    let account_id = config.id;
+    let provider_thread_id = ctx
+        .db
+        .read(move |conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT gm_thrid FROM messages WHERE id = ?1",
+                    params![draft_id],
+                    |row| row.get::<_, Option<String>>(0),
+                )
+                .optional()?
+                .flatten())
+        })
+        .await?;
+    let Some(provider_thread_id) = provider_thread_id else {
+        drop_agent_save(ctx, draft_id).await?;
+        return Ok(());
+    };
+    let resources = match api.thread(&provider_thread_id, false).await {
+        Ok(mut thread) => Some(
+            thread
+                .get_mut("messages")
+                .and_then(Value::as_array_mut)
+                .map(std::mem::take)
+                .unwrap_or_default(),
+        ),
+        Err(CoreError::NotFound(_)) => None,
+        Err(error) => return Err(error),
+    };
+    if resources
+        .as_ref()
+        .is_some_and(|resources| resources.len() > MAX_MESSAGES_PER_THREAD)
+    {
+        return Err(CoreError::Network(format!(
+            "Gmail thread returned more than {MAX_MESSAGES_PER_THREAD} messages"
+        )));
+    }
+    if !drop_agent_save(ctx, draft_id).await? {
+        return Ok(());
+    }
+    // The save is dropped now: an error must not bring it back for another
+    // try, which would upload what is left of the agent's draft here.
+    let stored = match resources {
+        Some(resources) => store_resources(
+            ctx,
+            config,
+            &resources,
+            None,
+            true,
+            false,
+            None,
+            Arrivals::None,
+        )
+        .await
+        .map(|outcome| outcome.touched_threads),
+        None => remove_provider_thread(ctx, account_id, provider_thread_id).await,
+    };
+    match stored {
+        Ok(thread_ids) if !thread_ids.is_empty() => {
+            ctx.bus.emit(CoreEvent::MailUpdated { thread_ids });
+        }
+        Ok(_) => {}
+        Err(error) => {
+            tracing::warn!(account_id, draft_id, %error, "could not store a draft as Gmail has it");
+        }
     }
     Ok(())
 }
@@ -6871,8 +6950,8 @@ mod tests {
     }
 
     /// A dropped save of an agent leaves the draft to Gmail. The text of the
-    /// agent goes, and so do its saves not uploaded yet, but a save of the
-    /// user here since stays.
+    /// agent goes, and so do its saves not uploaded yet, the upload that drops
+    /// it included, but a save of the user here since stays.
     #[tokio::test]
     async fn a_dropped_agent_save_leaves_the_draft_to_gmail() {
         let (_dir, ctx, _config) = gmail_account().await;
@@ -6897,7 +6976,10 @@ mod tests {
                 }
                 conn.execute("UPDATE messages SET is_draft = 1", [])?;
                 repo::agent_drafts::record(conn, 1, "Test agent")?;
-                Ok((save(conn, 1, "Second")?, save(conn, 2, "Mine")?))
+                let uploading = save(conn, 1, "Second")?;
+                repo::actions::set_state(conn, uploading, "inflight", None)?;
+                let agents = (uploading, save(conn, 1, "Third")?);
+                Ok((agents, save(conn, 2, "Mine")?))
             })
             .await
             .unwrap();
@@ -6924,7 +7006,8 @@ mod tests {
         );
         assert!(drop_agent_save(&ctx, 1).await.unwrap());
         let dropped = ("cancelled".to_owned(), "none".to_owned(), None);
-        assert_eq!(state(agents).await.unwrap(), dropped);
+        assert_eq!(state(agents.0).await.unwrap(), dropped);
+        assert_eq!(state(agents.1).await.unwrap(), dropped);
         assert_eq!(state(others).await.unwrap(), kept);
         let theirs = ctx
             .db
