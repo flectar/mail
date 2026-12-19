@@ -1328,9 +1328,11 @@ else:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "scripts").mkdir()
-            for name in ("package-ios.sh", "ios-release.py", "android-version-code.py"):
+            for name in ("package-ios.sh", "ios-release.py", "android-version-code.py",
+                         "check-ios-privacy-manifest.py"):
                 shutil.copyfile(SCRIPTS / name, root / "scripts" / name)
             (root / "Cargo.toml").write_text('[package]\nname = "flectar-mail"\nversion = "0.1.0-alpha.8"\n')
+            manifest = SCRIPTS.parent / "platform/ios/PrivacyInfo.xcprivacy"
             tools = root / "bin"
             tools.mkdir()
             calls = root / "calls.log"
@@ -1348,6 +1350,7 @@ app = Path(arguments[arguments.index("-archivePath") + 1], "Products/Application
 for name in ("FlectarMail", "Frameworks/PDFium.framework/PDFium"):
     (app / name).write_bytes(b"binary")
     (app / name).chmod(0o755)
+(app / "PrivacyInfo.xcprivacy").write_bytes(Path({str(manifest)!r}).read_bytes())
 (app / "Info.plist").write_bytes(plistlib.dumps({{
     "CFBundleExecutable": "FlectarMail",
     "CFBundleIdentifier": "com.flectar.mail",
@@ -1358,15 +1361,21 @@ for name in ("FlectarMail", "Frameworks/PDFium.framework/PDFium"):
 """)
             # `codesign --display` fails for unsigned code.
             (tools / "codesign").write_text('#!/bin/sh\n[ "${FAKE_SIGNED:-}" = 1 ]\n')
+            # The stand-in binaries import nothing.
+            (tools / "nm").write_text("#!/bin/sh\n")
             for tool in tools.iterdir():
                 tool.chmod(0o755)
             environment = {**os.environ, "PATH": f"{tools}:{os.environ['PATH']}"}
             environment.pop("SOURCE_DATE_EPOCH", None)
+            environment.pop("NM", None)
             result = subprocess.run(
                 ["bash", "scripts/package-ios.sh", "out"], cwd=root, env=environment,
                 capture_output=True, text=True,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("declares every required reason API it uses", result.stdout)
+            with zipfile.ZipFile(root / "out/flectar-mail-ios-arm64.ipa") as archive:
+                self.assertIn("Payload/FlectarMail.app/PrivacyInfo.xcprivacy", archive.namelist())
             with zipfile.ZipFile(root / "out/flectar-mail-ios-arm64.ipa") as archive:
                 info = plistlib.loads(archive.read("Payload/FlectarMail.app/Info.plist"))
             # Prereleases share the numeric version; the build number orders them.
