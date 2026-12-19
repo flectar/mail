@@ -20,6 +20,14 @@ android {
             .orElse("0.1.0").get()
     }
 
+    // Without these, AGP compiles for Java 8, which javac 21 calls obsolete.
+    // The release jobs run on JDK 21, so a toolchain would need a JDK 17
+    // installed or downloaded as well.
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
     sourceSets["main"].jniLibs.srcDir(repositoryAndroidTarget.dir("gradle-jni"))
     sourceSets["main"].res.srcDir(layout.buildDirectory.dir("generated/flectar-res"))
     sourceSets["main"].assets.srcDirs(
