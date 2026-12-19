@@ -287,6 +287,14 @@ handled (and asserted) in the script, do not "simplify" them away:
   (`OH_GetMarketName`, or `OH_GetProductModel` when there is none), so Flectar
   Mail Sync lists this device by a name people know instead of "Unnamed
   device".
+- **App icon**: API 26 exposes alternate app icons
+  (`bundleManager.setAlternateIcon`). `AppScope/app.json5` declares the five
+  alternate icons; the host resolves their `iconId`s while packaging, and the
+  Settings picker switches the launcher/taskbar icon, cancelling the alternate
+  icon for Orange (API 26 reports error 17700309 when Orange is already the
+  active icon). The alternate PNGs are copies of
+  `resources/app-icon/variants/*-512.png` from the shared repository. The
+  saved choice is stored by the shared app and replayed at startup.
 
 ## Lint
 
@@ -316,6 +324,8 @@ HarmonyOS 7.0.0.111 (API 26), 2-in-1 (HUAWEI MateBook Pro):
   attachment preview through the bundled PDFium.
 - Fresh install signed with the AGC release and debug profiles under the AGC
   bundle.
+- Alternate app icon switching in Settings General, including persistence
+  across a cold start and restoring the default icon.
 
 ## Known limitations
 
@@ -328,6 +338,9 @@ HarmonyOS 7.0.0.111 (API 26), 2-in-1 (HUAWEI MateBook Pro):
   nothing can be dragged in.
 - The soft keyboard is summoned explicitly (Alt+Shift on 2-in-1) because the
   system suppresses it for native surfaces with a physical keyboard.
+- Alternate app icons require API 26 (they are ignored on older builds), and
+  the window title bar keeps the primary icon while the launcher/taskbar uses
+  the alternate one.
 - The email renderer runs on the CPU (upstream enables the GPU path only on
   desktop).
 

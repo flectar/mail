@@ -114,12 +114,25 @@ pub(crate) fn lower_current_thread_priority() {
 /// Preview lifecycle is owned by the ArkTS shell.
 pub(crate) fn install_preview_lifecycle() {}
 
-/// Switching the home screen icon is a system API on OpenHarmony
-/// (`bundleManager.enableDynamicIcon`), so Settings does not offer the choice.
-pub(crate) const SWITCHES_APP_ICON: bool = false;
+type AppIconSink = Box<dyn Fn(AppIcon) + Send + Sync>;
 
-/// Only the default icon reaches here; see [`SWITCHES_APP_ICON`].
-pub(crate) fn show_app_icon(_icon: AppIcon) {}
+static APP_ICON_SINK: OnceLock<AppIconSink> = OnceLock::new();
+
+/// Supply the host's app icon switch. The host maps each icon to the
+/// alternate icon declared in app.json5 (`bundleManager.setAlternateIcon`).
+pub fn configure_app_icon(sink: impl Fn(AppIcon) + Send + Sync + 'static) {
+    let _ = APP_ICON_SINK.set(Box::new(sink));
+}
+
+/// OpenHarmony 26 lets apps switch to icons declared as alternateIcons, so
+/// Settings offers the choice.
+pub(crate) const SWITCHES_APP_ICON: bool = true;
+
+pub(crate) fn show_app_icon(icon: AppIcon) {
+    if let Some(sink) = APP_ICON_SINK.get() {
+        sink(icon);
+    }
+}
 
 static EMAIL_FONTS: OnceLock<super::EmailFonts> = OnceLock::new();
 
