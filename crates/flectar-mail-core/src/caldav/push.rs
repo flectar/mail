@@ -49,17 +49,21 @@ pub async fn push_routed(
     Ok(synced)
 }
 
+fn push_error(push: &PendingPush, error: CoreError) -> String {
+    let detail = match error {
+        CoreError::CalDav(message) => message,
+        other => other.to_string(),
+    };
+    push_failure(push, &detail)
+}
+
 /// Settings lets users copy this diagnostic. Identify the calendar and
 /// operation without including the event title or resource URL.
-fn push_error(push: &PendingPush, error: CoreError) -> String {
+pub(crate) fn push_failure(push: &PendingPush, detail: &str) -> String {
     let (action, preposition) = if push.row.deleted {
         ("delete", "from")
     } else {
         ("upload", "to")
-    };
-    let detail = match error {
-        CoreError::CalDav(message) => message,
-        other => other.to_string(),
     };
     match push.calendar.display_name.as_deref().map(str::trim) {
         Some(name) if !name.is_empty() => {
@@ -723,6 +727,42 @@ async fn push_delete(db: &Db, t: &dyn Transport, row: &SyncRow, calendar: &Calen
     }
 }
 
+/// Keeps the user's version of `row`, an edit its server's copy won over,
+/// as a new event of its own that only this device has, titled as the
+/// conflict copy it is.
+pub(crate) fn keep_conflict_copy(tx: &rusqlite::Connection, row: &SyncRow) -> Result<()> {
+    let conflict_uid = format!("{}-conflict-{}", row.ical_uid, now_ms());
+    let conflict_id = repo::calendar::insert_local(
+        tx,
+        0,
+        None,
+        &conflict_uid,
+        &format!(
+            "{} (conflict copy)",
+            row.event.summary.clone().unwrap_or_default()
+        ),
+        row.event.location.as_deref(),
+        row.event.description.as_deref(),
+        row.event.join_url.as_deref(),
+        row.event.url.as_deref(),
+        row.event.organizer.as_deref().unwrap_or_default(),
+        &row.event.attendees,
+        row.event.starts_at,
+        row.event.ends_at.unwrap_or(row.event.starts_at + 1_800_000),
+        row.event.all_day,
+    )?;
+    let copy = crate::calendar::editor::detached_copy(
+        &build_put_body(row, None),
+        &row.ical_uid,
+        &conflict_uid,
+    );
+    repo::calendar::set_series_copy(tx, conflict_id, &copy, row.event.rrule.as_deref())?;
+    if let Some(minutes) = &row.chosen_reminders {
+        repo::event_reminders::choose(tx, conflict_id, minutes)?;
+    }
+    Ok(())
+}
+
 /// 412/409 on PUT: replace the local row with `server`, the server's copy
 /// as fetched then, and keep the user's version as a detached local-only
 /// conflict copy.
@@ -752,38 +792,7 @@ async fn resolve_conflict(
                 .ok_or_else(|| super::err("could not read the conflicting event"))?;
             let tx = conn.transaction()?;
             // Preserve the user's edit as a new local-only event first.
-            let conflict_uid = format!("{}-conflict-{}", row2.ical_uid, now_ms());
-            let atts = row2.event.attendees.clone();
-            let conflict_id = repo::calendar::insert_local(
-                &tx,
-                0,
-                None,
-                &conflict_uid,
-                &format!(
-                    "{} (conflict copy)",
-                    row2.event.summary.clone().unwrap_or_default()
-                ),
-                row2.event.location.as_deref(),
-                row2.event.description.as_deref(),
-                row2.event.join_url.as_deref(),
-                row2.event.url.as_deref(),
-                row2.event.organizer.as_deref().unwrap_or_default(),
-                &atts,
-                row2.event.starts_at,
-                row2.event
-                    .ends_at
-                    .unwrap_or(row2.event.starts_at + 1_800_000),
-                row2.event.all_day,
-            )?;
-            let copy = crate::calendar::editor::detached_copy(
-                &build_put_body(&row2, None),
-                &row2.ical_uid,
-                &conflict_uid,
-            );
-            repo::calendar::set_series_copy(&tx, conflict_id, &copy, row2.event.rrule.as_deref())?;
-            if let Some(minutes) = &row2.chosen_reminders {
-                repo::event_reminders::choose(&tx, conflict_id, minutes)?;
-            }
+            keep_conflict_copy(&tx, &row2)?;
             // Then let the server version replace the original row.
             tx.execute(
                 "UPDATE calendar_events SET dirty = 0, edited_fields = 0, deleted = 0

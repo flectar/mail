@@ -1130,7 +1130,7 @@ impl Cycle<'_> {
             } => {
                 super::push::put_reminders(self.db, transport, &row, &calendar, &minutes).await?;
             }
-            // JMAP calendars are only read here, so the choice stays on
+            // The reminders chosen for the events of JMAP calendars stay on
             // this device.
             Session::Jmap { .. } => return Ok(false),
         }
@@ -1297,9 +1297,16 @@ impl Cycle<'_> {
                     )
                     .await
                 }
-                Session::Jmap { .. } => Err(CoreError::Other(
-                    "the occurrence's calendar is read-only".into(),
-                )),
+                Session::Jmap { client } => {
+                    crate::jmap::calendars::change_occurrence(
+                        self.db,
+                        client,
+                        calendar.connection_id,
+                        &row,
+                        &queued,
+                    )
+                    .await
+                }
             }
         }
         .await;
@@ -1373,7 +1380,8 @@ impl Cycle<'_> {
                 false,
             )),
             Session::Jmap { client } => Ok((
-                crate::jmap::calendars::sync(self.db, client, cfg.id).await?,
+                crate::jmap::calendars::sync(self.db, self.bus, client, cfg.id, pushes, self_email)
+                    .await?,
                 false,
             )),
         }
