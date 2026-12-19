@@ -400,6 +400,8 @@ export global TabStripMetrics {
     out property <length> new-tab-height: 32px;
     out property <length> new-tab-corner-inset: 2px;
     out property <length> new-tab-gap: 0px;
+    // The profile switcher before the tabs is a dense row's control.
+    out property <length> profile-height: LayoutMetrics.small-control-height;
     // The strip is a darker shade of the sidebar's tint.
     out property <bool> on-page: false;
     // The tabs stand on the strip itself, so the fill under the pointer and
@@ -407,6 +409,12 @@ export global TabStripMetrics {
     out property <bool> in-track: false;
     out property <color> track-hover: transparent;
     out property <color> track-rule: transparent;
+    // No layer of the look's own lies under the strip. A pane's bars and the
+    // canvas a document stands on have the pane's own colors, and the active
+    // tab opens into those.
+    out property <bool> layered: false;
+    out property <color> layer: transparent;
+    out property <color> content: transparent;
     // What a strip on the window stands on.
     out property <color> ground: AppTheme.page-bg;
     // The line under the strip, which the active tab opens.
@@ -584,23 +592,6 @@ export global SettingsMetrics {
     // The list of pages is a sidebar like every workspace's, on the sidebar's
     // ground with a line beside it.
     out property <bool> sidebar-on-page: false;
-}
-
-// The pill that names the profile the mail shows, in the title bar and across
-// a sidebar (ui/components/profile-switcher.slint).
-export global ProfilePillMetrics {
-    // "All accounts" has a quiet fill; a profile has its color.
-    out property <bool> plain-all: false;
-    out property <bool> plain-all-in-sidebar: false;
-    // Its corners in the title bar, and how much less than a button's they
-    // are across a sidebar.
-    out property <length> radius: 7px;
-    out property <length> sidebar-corner-inset: 2px;
-    out property <relative-font-size> label-size: TypeScale.secondary;
-    out property <int> label-weight: 600;
-    // The chevron, and its room at the pill's end.
-    out property <length> chevron-size: 16px;
-    out property <length> chevron-end: 5px;
 }
 
 // What a control is in every view, where its face alone can't say it

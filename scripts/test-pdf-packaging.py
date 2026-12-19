@@ -174,6 +174,7 @@ class PackagingTests(unittest.TestCase):
             root = pathlib.Path(directory)
             for name in (
                 "scripts/package-macos.sh",
+                "scripts/macos-disk-image.sh",
                 "platform/macos/Info.plist.in",
                 "platform/macos/com.flectar.mail.login.plist",
                 "platform/macos/flectar-mail.entitlements",

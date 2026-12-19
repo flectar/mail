@@ -341,6 +341,9 @@ export global TabStripMetrics {
     out property <length> new-tab-height: 28px;
     out property <length> new-tab-corner-inset: LayoutMetrics.corner-radius - root.new-tab-height / 2;
     out property <length> new-tab-gap: 4px;
+    // The profile switcher before the tabs is a capsule of glass, as tall as
+    // the tabs' track and the new-tab button.
+    out property <length> profile-height: root.new-tab-height;
     // The strip is the window itself: a Mac's bar has no fill and no line of
     // its own, and what is in it floats over the window.
     out property <bool> on-page: true;
@@ -352,6 +355,12 @@ export global TabStripMetrics {
     out property <bool> in-track: true;
     out property <color> track-hover: Apple.tertiary-fill;
     out property <color> track-rule: Apple.separator-wash;
+    // No layer of the look's own lies under the strip. A pane's bars and the
+    // canvas a document stands on have the pane's own colors, and the active
+    // tab opens into those.
+    out property <bool> layered: false;
+    out property <color> layer: transparent;
+    out property <color> content: transparent;
     // With the tabs switched off there is no bar, and the window's buttons
     // stand in the head of the sidebar's panel, as a Mac's do
     // (switcher.slint). They share the toolbars' row, which is this tall.
@@ -523,25 +532,6 @@ export global SettingsMetrics {
     // The list of pages is a sidebar like every workspace's, on the sidebar's
     // ground with a line beside it.
     out property <bool> sidebar-on-page: false;
-}
-
-// The pill that names the profile the mail shows, in the title bar and across
-// a sidebar (ui/components/profile-switcher.slint).
-export global ProfilePillMetrics {
-    // "All accounts" is words in the title bar, filled only under the
-    // pointer; a profile has its color. In the sidebar's panel it is a
-    // pop-up button, with a quiet fill.
-    out property <bool> plain-all: true;
-    out property <bool> plain-all-in-sidebar: false;
-    // A control's corners, in both places.
-    out property <length> radius: LayoutMetrics.corner-radius;
-    out property <length> sidebar-corner-inset: 0px;
-    // The title bar's small text.
-    out property <relative-font-size> label-size: TypeScale.caption;
-    out property <int> label-weight: 500;
-    // The chevron, and its room at the pill's end.
-    out property <length> chevron-size: 12px;
-    out property <length> chevron-end: 6px;
 }
 
 // What a control is in every view, where its face alone can't say it

@@ -5890,14 +5890,16 @@ impl Core {
             .await
     }
 
-    async fn request_body(&self, account_id: i64, message_id: i64) {
+    async fn request_body(&self, account_id: i64, message_id: i64) -> bool {
         let claimed = self
             .db
             .write(move |conn| repo::messages::begin_body_fetch(conn, message_id))
             .await
             .unwrap_or(false);
         if !claimed {
-            return;
+            // Another caller already started the fetch, or it finished while
+            // this request was in flight.
+            return true;
         }
         let sent = self
             .handles
@@ -5911,6 +5913,7 @@ impl Core {
                 .write(move |conn| repo::messages::cancel_body_fetch(conn, message_id))
                 .await;
         }
+        sent
     }
 
     /// A message to read, with the images its body shows drawn in, each
@@ -15424,6 +15427,49 @@ impl Core {
         let settings = Arc::new(self.get_settings().await?);
         loop {
             let now = now_ms();
+            // IMAP delivers headers before bodies. When the account downloads
+            // message bodies ahead of time (and downloads aren't waiting on a
+            // metered connection), give the body fetch a short moment so the
+            // notification can carry the first line. Only rows `decide` would
+            // publish take part, and at most a few at a time, so a catch-up run
+            // doesn't fetch bodies for hidden mail or tie up the reader.
+            // Headers-only accounts fetch a body when it is opened, so the
+            // query skips them and no body is fetched early here. One wait per
+            // row: the next dispatch publishes with whatever is available then.
+            if !self.metered.downloads_wait() {
+                let preview_settings = Arc::clone(&settings);
+                let preview_waits = self
+                    .db
+                    .read(move |conn| {
+                        repo::notifications::due_preview_waits(
+                            conn,
+                            &preview_settings,
+                            now,
+                            repo::notifications::PREVIEW_WAIT_LIMIT,
+                        )
+                    })
+                    .await?;
+                let mut waiting = Vec::new();
+                for wait in &preview_waits {
+                    let fetching = wait.body_state == "fetching"
+                        || (wait.body_state == "none"
+                            && self.request_body(wait.account_id, wait.message_id).await);
+                    if fetching {
+                        waiting.push(wait.outbox_id);
+                    }
+                }
+                if !waiting.is_empty() {
+                    let deadline = now + repo::notifications::PREVIEW_WAIT_MS;
+                    self.db
+                        .write(move |conn| {
+                            for id in waiting {
+                                repo::notifications::mark_preview_waited(conn, id, deadline)?;
+                            }
+                            Ok(())
+                        })
+                        .await?;
+                }
+            }
             let batch_settings = Arc::clone(&settings);
             let (read, claimed, summarized) = self
                 .db

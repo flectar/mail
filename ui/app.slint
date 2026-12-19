@@ -85,6 +85,7 @@ export { KeyboardKeys, KeyChord } from "components/kbd.slint";
 import { FunctionalCalendarView } from "components/calendar.slint";
 import { CompactProductNav, ProductRail, WindowTopBar } from "components/workspace-navigation.slint";
 export { TabsUi, TabRow } from "components/workspace-navigation.slint";
+export { ProfileMenu } from "components/profile-switcher.slint";
 import { TabsUi } from "components/workspace-navigation.slint";
 import { TabOverview } from "components/tab-overview.slint";
 import { WorkspaceFrame } from "components/workspace-layout.slint";
@@ -139,6 +140,7 @@ import { MailView } from "views/mail-view.slint";
 export { MessageColors } from "message-colors.slint";
 import { MessageColors } from "message-colors.slint";
 export { FilesUi, FileRow, OperationRow } from "views/files-view.slint";
+export { FileDay, FileWords } from "file-words.slint";
 import { FilesView, FilesUi } from "views/files-view.slint";
 import { ContactsView } from "views/contacts-view.slint";
 import { OnboardingView } from "views/onboarding-view.slint";
@@ -2979,8 +2981,10 @@ export component AppWindow inherits Window {
             page-bg: root.page-bg;
             secondary-text: root.secondary-text;
             // The same sidebar as every workspace's, or the page's own
-            // ground in a look whose list of pages stands on the page.
-            sidebar-bg: SettingsMetrics.sidebar-on-page ? root.surface-raised : root.sidebar-bg;
+            // ground in a look whose list of pages stands on the page. Under
+            // the strip a look's own layer may show there instead.
+            sidebar-bg: TabStripMetrics.layered ? transparent
+                : SettingsMetrics.sidebar-on-page ? root.surface-raised : root.sidebar-bg;
             // Where a look's cards are boxes on the page, the two grounds change
             // places: the page is the plain surface and a card the raised one.
             surface: SettingsMetrics.boxed-cards ? root.surface-raised : root.surface;
@@ -3988,9 +3992,12 @@ export component AppWindow inherits Window {
             : root.display_scope_title;
         background-color: root.tab-strip-bg;
         // The active tab opens into what lies under the strip: the raised
-        // surface across Settings, the plain one across every workspace.
-        active-tab-background: root.settings-open
-            ? (SettingsMetrics.boxed-cards ? root.surface : root.surface-raised) : root.surface;
+        // surface across Settings, the plain one across every workspace, and
+        // the layer of a look that has one of its own there. The transfers
+        // of the files cover that layer as they cover the workspace.
+        active-tab-background: TabStripMetrics.layered
+            ? (root.active_view == "files" && FilesUi.transfers-open ? root.surface : TabStripMetrics.layer)
+            : root.settings-open ? (SettingsMetrics.boxed-cards ? root.surface : root.surface-raised) : root.surface;
         // Tabs that stand in a track of the look's own take the fill under
         // the pointer and the rule between two tabs from the look, which
         // knows what shows on its track.
@@ -4000,7 +4007,6 @@ export component AppWindow inherits Window {
         title-color: root.title-color;
         text-color: root.secondary-text;
         accent-color: root.accent;
-        profiles: root.mail_profiles;
         active-profile: root.active_mail_profile;
         account-count: root.connected_accounts.length;
         choose-profile(id) => { root.select_mail_profile(id); }
