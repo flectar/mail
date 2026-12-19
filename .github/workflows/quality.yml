@@ -128,6 +128,8 @@ jobs:
           python3 scripts/test-android-jni.py
           python3 scripts/test-android-oauth.py
           python3 scripts/test-android-signing.py
+          python3 scripts/test-macos-signing-setup.py
+          python3 scripts/test-check-macos-app-zip.py
           python3 scripts/test-store-listing.py
           python3 scripts/test-google-play.py
           python3 scripts/check-store-listing.py
