@@ -58,6 +58,7 @@ pub mod pop3;
 mod prefetch;
 pub mod queue;
 mod read_receipts;
+pub mod reply_to_line;
 pub mod route;
 pub mod rules;
 pub mod scheduler;
@@ -5818,8 +5819,9 @@ impl Core {
 
     /// The Reply-To of the original kept on this device, stored for the
     /// message: mail stored before Reply-To was kept has none in its row.
-    /// Empty when there is no original, or it names none.
-    async fn kept_reply_to(&self, message_id: i64) -> Result<Vec<Address>> {
+    /// Empty when there is no original, or it names none. It reads only the
+    /// original's headers, and downloads nothing.
+    pub async fn kept_reply_to(&self, message_id: i64) -> Result<Vec<Address>> {
         let Some(raw_path) = self
             .db
             .read(move |conn| {
@@ -25249,6 +25251,104 @@ mod body_read_again_tests {
             assert!(source.reply_to.is_empty());
             assert_eq!(source.text_body.as_deref(), Some("Hi."));
         }
+    }
+
+    /// Seeds a cached message from `noreply@service.example` whose
+    /// original is kept at `raw_path`, with no Reply-To in its row.
+    async fn seed_kept_original(core: &Core, raw_path: String) -> i64 {
+        core.db
+            .write(move |conn| {
+                db::testutil::seed_account(conn);
+                let (_, id) =
+                    db::testutil::seed_message(conn, "noreply@service.example", "Ticket", false);
+                conn.execute(
+                    "UPDATE messages SET body_state = 'cached', raw_path = ?2 WHERE id = ?1",
+                    rusqlite::params![id, raw_path],
+                )?;
+                conn.execute(
+                    "INSERT INTO message_bodies (message_id, text_body) VALUES (?1, 'Hi.')",
+                    [id],
+                )?;
+                Ok(id)
+            })
+            .await
+            .unwrap()
+    }
+
+    async fn stored_reply_to(core: &Core, id: i64) -> Option<String> {
+        core.db
+            .read(move |conn| {
+                Ok(
+                    conn.query_row("SELECT reply_to FROM messages WHERE id = ?1", [id], |row| {
+                        row.get::<_, Option<String>>(0)
+                    })?,
+                )
+            })
+            .await
+            .unwrap()
+    }
+
+    /// An original that names no Reply-To gives none, and leaves the row as
+    /// it was, so nothing claims the message has one (#1111).
+    #[tokio::test]
+    async fn issue_1111_an_original_without_reply_to_stores_nothing() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let original = temp.path().join("kept.eml");
+        std::fs::write(
+            &original,
+            "From: noreply@service.example\r\nTo: me@test.dev\r\nSubject: Ticket\r\n\r\nHi.\r\n",
+        )
+        .unwrap();
+        let id = seed_kept_original(&core, original.to_string_lossy().into_owned()).await;
+
+        assert!(core.kept_reply_to(id).await.unwrap().is_empty());
+        assert!(
+            core.get_body_for_compose(id)
+                .await
+                .unwrap()
+                .reply_to
+                .is_empty()
+        );
+        assert_eq!(stored_reply_to(&core, id).await, None);
+    }
+
+    /// Once read from the original, the Reply-To is the row's: the next load
+    /// gets the same addresses from it, though the original is gone (#1111).
+    #[tokio::test]
+    async fn issue_1111_a_reply_to_read_once_comes_from_the_row_after() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let original = temp.path().join("kept.eml");
+        std::fs::write(
+            &original,
+            "From: noreply@service.example\r\n\
+             Reply-To: Support Team <support@service.example>\r\n\
+             To: me@test.dev\r\n\
+             Subject: Ticket\r\n\
+             \r\n\
+             Hi.\r\n",
+        )
+        .unwrap();
+        let id = seed_kept_original(&core, original.to_string_lossy().into_owned()).await;
+        let expected = vec![Address {
+            name: Some("Support Team".into()),
+            email: "support@service.example".into(),
+        }];
+
+        assert_eq!(core.kept_reply_to(id).await.unwrap(), expected);
+        assert!(stored_reply_to(&core, id).await.is_some());
+        std::fs::remove_file(&original).unwrap();
+        assert!(core.kept_reply_to(id).await.unwrap().is_empty());
+        assert_eq!(core.get_body(id).await.unwrap().reply_to, expected);
+        assert_eq!(
+            core.get_body_for_compose(id).await.unwrap().reply_to,
+            expected
+        );
     }
 
     #[tokio::test]
