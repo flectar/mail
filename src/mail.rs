@@ -2761,6 +2761,16 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    pub async fn set_exclude_spam_trash_from_account_unread(
+        &self,
+        enabled: bool,
+    ) -> Result<(), String> {
+        self.update_settings(move |settings| {
+            settings.exclude_spam_trash_from_account_unread = enabled;
+        })
+        .await
+    }
+
     pub async fn set_time_format(
         &self,
         format: flectar_mail_core::models::TimeFormat,

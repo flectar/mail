@@ -333,6 +333,7 @@ pub(super) fn refresh_sidebar_with_motion(state: &Rc<RefCell<InboxState>>, anima
         } else {
             &state.collapsed_folder_ids
         },
+        state.exclude_spam_trash_from_account_unread,
     );
     let statuses = crate::account_status::statuses(&state);
     for mailbox in mailboxes.iter_mut() {
@@ -382,6 +383,7 @@ pub(super) fn refresh_sidebar_with_motion(state: &Rc<RefCell<InboxState>>, anima
                 &state.profile_avatar_images,
                 &state.labels,
                 &no_collapsed_folders,
+                state.exclude_spam_trash_from_account_unread,
             ),
             labels,
             &gmail_account_ids,

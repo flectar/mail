@@ -592,6 +592,7 @@ export component SettingsDialog inherits Rectangle {
     in property <bool> spelling_installed: false;
     in property <string> spelling_system: "";
     in-out property <bool> group_mail_by_date: true;
+    in-out property <bool> exclude_spam_trash_from_account_unread: false;
     in-out property <bool> conversation_view: true;
     in-out property <bool> keep_messages_open: false;
     in-out property <bool> show_account_markers: false;
@@ -770,6 +771,7 @@ export component SettingsDialog inherits Rectangle {
     callback save_show_tabs(bool);
     callback save_spelling_enabled(bool);
     callback save_group_mail_by_date(bool);
+    callback save_exclude_spam_trash_from_account_unread(bool);
     callback save_conversation_view(bool);
     callback save_keep_messages_open(bool);
     callback choose_download_directory();
@@ -1186,6 +1188,8 @@ export component SettingsDialog inherits Rectangle {
                 + " " + @tr("message list density compact comfortable rows preview lines")
             : card == 4 ? @tr("Sidebar")
                 + " " + @tr("sidebar mailboxes show hide more if not empty starred snoozed sent scheduled archive spam junk trash drafts")
+                + " " + @tr("Leave Spam and Trash out of account unread counts")
+                + " " + @tr("spam trash unread count collapsed account badge exclude")
             : card == 5 ? @tr("Inbox behavior") + " " + @tr("Unified Inbox") + " " + @tr("Group messages by date")
                 + " " + @tr("Conversation view") + " " + @tr("Keep messages open") + " " + @tr("Mark messages as read")
                 + " " + @tr("Show messages as") + " " + @tr("Plain text in a fixed-width font") + " " + @tr("Read receipts")
@@ -2234,6 +2238,19 @@ export component SettingsDialog inherits Rectangle {
                                                 monochrome: root.monochrome_sidebar_icons;
                                                 title-color: root.body-text;
                                                 neutral-icon-color: root.secondary-text;
+                                            }
+                                        }
+                                        Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
+                                        SettingsSwitchRow {
+                                            compact: root.compact;
+                                            title: @tr("Leave Spam and Trash out of account unread counts");
+                                            description: @tr("When an account is collapsed, its unread badge leaves out messages in Spam and Trash. Open accounts still show each folder's own count.");
+                                            checked: root.exclude_spam_trash_from_account_unread;
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            toggled(checked) => {
+                                                root.exclude_spam_trash_from_account_unread = checked;
+                                                root.save_exclude_spam_trash_from_account_unread(checked);
                                             }
                                         }
                                     }
