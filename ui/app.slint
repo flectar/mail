@@ -84,6 +84,7 @@ export { KeyboardKeys, KeyChord } from "components/kbd.slint";
 import { FunctionalCalendarView } from "components/calendar.slint";
 import { CompactProductNav, ProductRail, WindowTopBar } from "components/workspace-navigation.slint";
 export { TabsUi, TabRow } from "components/workspace-navigation.slint";
+export { ProfileMenu } from "components/profile-switcher.slint";
 import { TabsUi } from "components/workspace-navigation.slint";
 import { TabOverview } from "components/tab-overview.slint";
 import { WorkspaceFrame } from "components/workspace-layout.slint";
@@ -138,6 +139,7 @@ import { MailView } from "views/mail-view.slint";
 export { MessageColors } from "message-colors.slint";
 import { MessageColors } from "message-colors.slint";
 export { FilesUi, FileRow, OperationRow } from "views/files-view.slint";
+export { FileDay, FileWords } from "file-words.slint";
 import { FilesView, FilesUi } from "views/files-view.slint";
 import { ContactsView } from "views/contacts-view.slint";
 import { OnboardingView } from "views/onboarding-view.slint";
@@ -1257,6 +1259,9 @@ export component AppWindow inherits Window {
     callback select_scope(string);
     callback toggle_folder(int, bool);
     callback toggle_sidebar_section(string, bool);
+    // Collapse every account while any is open, or expand them all when every
+    // account is collapsed.
+    callback toggle_all_accounts();
     callback filter_folders(string);
     callback create_folder(int, int, string);
     // Create a folder at the top of the mail kept on this device, which
@@ -2609,6 +2614,7 @@ export component AppWindow inherits Window {
             set_mail_oldest_first(oldest) => { root.set_mail_oldest_first(oldest); }
             select_scope(scope) => { root.select_scope(scope); }
             toggle_sidebar_section(key, open) => { root.toggle_sidebar_section(key, open); }
+            toggle_all_accounts => { root.toggle_all_accounts(); }
             toggle_folder(id, expanded) => { root.toggle_folder(id, expanded); }
             filter_folders(query) => { root.filter_folders(query); }
             request_folder_create(account-id, parent-id, parent-name, account-name) => {
@@ -2974,8 +2980,10 @@ export component AppWindow inherits Window {
             page-bg: root.page-bg;
             secondary-text: root.secondary-text;
             // The same sidebar as every workspace's, or the page's own
-            // ground in a look whose list of pages stands on the page.
-            sidebar-bg: SettingsMetrics.sidebar-on-page ? root.surface-raised : root.sidebar-bg;
+            // ground in a look whose list of pages stands on the page. Under
+            // the strip a look's own layer may show there instead.
+            sidebar-bg: TabStripMetrics.layered ? transparent
+                : SettingsMetrics.sidebar-on-page ? root.surface-raised : root.sidebar-bg;
             // Where a look's cards are boxes on the page, the two grounds change
             // places: the page is the plain surface and a card the raised one.
             surface: SettingsMetrics.boxed-cards ? root.surface-raised : root.surface;
@@ -3705,7 +3713,6 @@ export component AppWindow inherits Window {
         }
         status: root.sync_status;
         page-bg: root.page-bg;
-        surface: root.surface;
         hover-surface: root.muted-control-bg;
         title-color: root.title-color;
         body-text: root.body-text;
@@ -3747,15 +3754,9 @@ export component AppWindow inherits Window {
             root.start_oauth(provider);
         }
         cancel-oauth => { root.cancel_oauth(); }
-        join-sync(method) => {
+        join-sync => {
             root.welcome-join = true;
-            SyncUi.join-method = method;
-            SyncUi.dialog = "join";
-            if method == "qr" {
-                SyncUi.join-show-qr();
-            } else if method == "scan" {
-                SyncUi.scan();
-            }
+            SyncUi.open-join("choose");
         }
         import-accounts => { root.import_accounts(); }
         privacy-policy-url: root.privacy-policy-url;
@@ -3990,15 +3991,21 @@ export component AppWindow inherits Window {
             : root.display_scope_title;
         background-color: root.tab-strip-bg;
         // The active tab opens into what lies under the strip: the raised
-        // surface across Settings, the plain one across every workspace.
-        active-tab-background: root.settings-open
-            ? (SettingsMetrics.boxed-cards ? root.surface : root.surface-raised) : root.surface;
-        hover-background: TabStripMetrics.on-page ? AppTheme.fill-hover : AppTheme.sidebar-tint.mix(AppTheme.title, 0.90);
-        divider-color: root.border;
+        // surface across Settings, the plain one across every workspace, and
+        // the layer of a look that has one of its own there. The transfers
+        // of the files cover that layer as they cover the workspace.
+        active-tab-background: TabStripMetrics.layered
+            ? (root.active_view == "files" && FilesUi.transfers-open ? root.surface : TabStripMetrics.layer)
+            : root.settings-open ? (SettingsMetrics.boxed-cards ? root.surface : root.surface-raised) : root.surface;
+        // Tabs that stand in a track of the look's own take the fill under
+        // the pointer and the rule between two tabs from the look, which
+        // knows what shows on its track.
+        hover-background: TabStripMetrics.in-track ? TabStripMetrics.track-hover
+            : TabStripMetrics.on-page ? AppTheme.fill-hover : AppTheme.sidebar-tint.mix(AppTheme.title, 0.90);
+        divider-color: TabStripMetrics.in-track ? TabStripMetrics.track-rule : root.border;
         title-color: root.title-color;
         text-color: root.secondary-text;
         accent-color: root.accent;
-        profiles: root.mail_profiles;
         active-profile: root.active_mail_profile;
         account-count: root.connected_accounts.length;
         choose-profile(id) => { root.select_mail_profile(id); }

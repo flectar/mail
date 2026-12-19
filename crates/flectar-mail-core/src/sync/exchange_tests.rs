@@ -13,15 +13,32 @@ use crate::models::{
 use std::sync::Arc;
 use tokio::sync::broadcast;
 
-struct Fixture {
+#[path = "graph_tests.rs"]
+mod graph_tests;
+
+struct Fixture<T = FakeExchange> {
     _dir: tempfile::TempDir,
-    _server: FakeExchange,
+    _server: T,
     ctx: SyncCtx,
     config: AccountConfig,
     session: Session,
     live_since: i64,
     counted: HashSet<i64>,
     events: broadcast::Receiver<CoreEvent>,
+}
+
+fn context() -> (tempfile::TempDir, SyncCtx) {
+    let dir = tempfile::tempdir().unwrap();
+    let credentials: CredentialStoreHandle = Arc::new(DevelopmentFileCredentialStore::new(
+        dir.path().join("credentials.json"),
+    ));
+    let ctx = SyncCtx::for_tests(
+        Db::open(&dir.path().join("mail.db")).unwrap(),
+        Db::open_calendar(&dir.path().join("calendar.db")).unwrap(),
+        Arc::new(Paths::for_tests(dir.path())),
+        credentials,
+    );
+    (dir, ctx)
 }
 
 async fn fixture(mailbox: &Mailbox) -> Fixture {
@@ -34,16 +51,7 @@ async fn fixture_with(mailbox: &Mailbox, history: MailHistory) -> Fixture {
         ..Setup::ntlm()
     })
     .await;
-    let dir = tempfile::tempdir().unwrap();
-    let credentials: CredentialStoreHandle = Arc::new(DevelopmentFileCredentialStore::new(
-        dir.path().join("credentials.json"),
-    ));
-    let ctx = SyncCtx::for_tests(
-        Db::open(&dir.path().join("mail.db")).unwrap(),
-        Db::open_calendar(&dir.path().join("calendar.db")).unwrap(),
-        Arc::new(Paths::for_tests(dir.path())),
-        credentials,
-    );
+    let (dir, ctx) = context();
     let mut settings = AccountSettings::new(MailConnectionSettings {
         trusted_certificate_pem: CERT.into(),
         ..MailConnectionSettings::new(ConnectionSecurity::Tls, ConnectionSecurity::Tls)
@@ -86,7 +94,7 @@ async fn fixture_with(mailbox: &Mailbox, history: MailHistory) -> Fixture {
     .await
     .unwrap();
     let session = Session {
-        client: connect(&ctx, &config).await.unwrap(),
+        client: super::Mailbox::open(&ctx, &config).await.unwrap(),
         folders: None,
     };
     let events = ctx.bus.subscribe();
@@ -110,7 +118,7 @@ fn kept(path: &str, subject: &str, read: bool, starred: bool) -> Kept {
     (path.into(), subject.into(), read, starred)
 }
 
-impl Fixture {
+impl<T> Fixture<T> {
     async fn pass(&mut self) -> Pass {
         self.pass_checking(&HashSet::new()).await
     }

@@ -251,6 +251,32 @@ pub fn due_calendar(
     Ok(rows)
 }
 
+/// Due actions of the kind `kind` in every account, oldest first.
+pub fn due_kind(conn: &Connection, kind: &str, now: i64, limit: i64) -> Result<Vec<PendingAction>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, account_id, kind, message_id, thread_id, payload, state,
+                attempts, not_before, created_at
+         FROM pending_actions
+         WHERE kind = ?1 AND state = 'pending' AND (not_before IS NULL OR not_before <= ?2)
+         ORDER BY created_at ASC, id ASC LIMIT ?3",
+    )?;
+    let rows = stmt
+        .query_map(params![kind, now, limit], from_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// Whether an action of the kind `kind` is due in the account `account_id`.
+pub fn has_due_kind(conn: &Connection, account_id: i64, kind: &str, now: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pending_actions
+                        WHERE account_id = ?1 AND kind = ?2 AND state = 'pending'
+                          AND (not_before IS NULL OR not_before <= ?3))",
+        params![account_id, kind, now],
+        |row| row.get(0),
+    )?)
+}
+
 /// How many of these actions are still to be tried, or being tried: waiting
 /// without an error from an earlier try, or in flight. One that is gone
 /// counts as tried.
