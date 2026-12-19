@@ -18,7 +18,7 @@ import { RenderingInfoDialog } from "../dialogs/rendering-info-dialog.slint";
 import { MovePickerUi } from "../dialogs/move-dialog.slint";
 import { ReminderUi, SendLaterUi, SnoozeUi } from "../dialogs/when-dialog.slint";
 import { TypeScale } from "../typography.slint";
-import { AppTheme, LayoutMetrics, MailIconPalette, MotionSettings, ReaderMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, MailIconPalette, MotionSettings, ReaderMetrics, TabStripMetrics } from "../design-system.slint";
 import { MessageColors } from "../message-colors.slint";
 import { WindowChrome, WindowControlsClearance } from "../window-chrome.slint";
 import { Shortcut, Shortcuts } from "../shortcuts.slint";
@@ -1410,7 +1410,10 @@ export component MailReadingPane inherits FocusScope {
                 // In a pointer layout a look's canvas can be the list's surface
                 // (ReaderMetrics.plain-canvas), here and in what stands on it: the
                 // toolbar, the heading, the scroll's fade and the empty reader.
-                Rectangle { background: ReaderMetrics.plain-canvas && !root.compact ? root.surface : root.surface-raised; }
+                Rectangle {
+                    background: TabStripMetrics.layered ? transparent
+                        : ReaderMetrics.plain-canvas && !root.compact ? root.surface : root.surface-raised;
+                }
 
                 VerticalBox {
                     visible: root.has_selected;
@@ -1500,7 +1503,8 @@ export component MailReadingPane inherits FocusScope {
                         height: root.compact ? LayoutMetrics.compact-header-height : LayoutMetrics.desktop-mail-toolbar-height;
                         // Under the tab strip the toolbar shares the list's
                         // surface, so the band below the tabs is one color.
-                        background: (ReaderMetrics.plain-canvas && !root.compact) || WindowChrome.top-bar ? root.surface : root.surface-raised;
+                        background: TabStripMetrics.layered ? transparent
+                            : (ReaderMetrics.plain-canvas && !root.compact) || WindowChrome.top-bar ? root.surface : root.surface-raised;
                         private property <length> inset: root.compact ? 8px : 14px;
                         // Width left for buttons once integrated window
                         // controls are accounted for. Copied on change so the
@@ -1926,7 +1930,8 @@ export component MailReadingPane inherits FocusScope {
                             bars-opacity: heading-scroll.bars-opacity;
 
                             Rectangle {
-                                background: ReaderMetrics.plain-canvas && !root.compact ? root.surface : root.surface-raised;
+                                background: TabStripMetrics.layered ? transparent
+                                    : ReaderMetrics.plain-canvas && !root.compact ? root.surface : root.surface-raised;
 
                                 heading-layout := VerticalLayout {
                                     padding-top: root.compact ? 14px : 20px;
@@ -3271,7 +3276,8 @@ export component MailReadingPane inherits FocusScope {
                                 message-fade := ScrollFade {
                                     y: root.heading-cover;
                                     width: email-scroll.visible-width;
-                                    height: email-scroll.visible-height - root.heading-cover;
+                                    // No fade to a color where a look's own layer shows in the canvas.
+                                    height: TabStripMetrics.layered ? 0px : email-scroll.visible-height - root.heading-cover;
                                     surface-color: ReaderMetrics.plain-canvas && !root.compact ? root.surface : root.surface-raised;
                                     content-y: email-scroll.content-y;
                                     content-height: email-scroll.content-height;
@@ -3336,7 +3342,8 @@ export component MailReadingPane inherits FocusScope {
                     height: parent.height;
                     // The raised canvas frames a message; under the tab strip
                     // an empty reader shares the list's surface instead.
-                    background: (ReaderMetrics.plain-canvas && !root.compact) || WindowChrome.top-bar ? root.surface : root.surface-raised;
+                    background: TabStripMetrics.layered ? transparent
+                        : (ReaderMetrics.plain-canvas && !root.compact) || WindowChrome.top-bar ? root.surface : root.surface-raised;
                     DetailEmptyState {
                         width: parent.width;
                         height: parent.height;
