@@ -2302,6 +2302,46 @@ async fn a_check_fetches_the_ledgers_new_mail_twenty_at_a_time() {
     server.await.unwrap();
 }
 
+/// The ledger takes only the message it asked for from a FETCH. Another's
+/// change the server sends along is neither stored nor kept to fetch again,
+/// and a FETCH with only that in it means the message is gone (#1080).
+#[tokio::test]
+async fn the_ledger_takes_only_the_message_it_asked_for() {
+    let stray = "* 7 FETCH (UID 99 FLAGS (\\Seen))\r\n";
+    let (port, _commands, server) = cutting_short_server("", move |set, tag| match set {
+        "44" => format!(
+            "{stray}{}{tag} OK fetched\r\n",
+            arriving_header_reply(2, 44, "")
+        ),
+        "45" => format!("{stray}{tag} OK fetched\r\n"),
+        other => panic!("unexpected UID set {other}"),
+    })
+    .await;
+    let (_dir, ctx, config, folder) = deleted_mail_context(port).await;
+    let inbox = folder.id;
+    ctx.db
+        .write(move |conn| {
+            for uid in [44, 45] {
+                repo::sync_failures::record_header(conn, inbox, uid, Some(0), "NO", Some(43))?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let folder = seen_through(&ctx, inbox, 45).await;
+    let mut session = connect(&ctx, &config).await.unwrap();
+
+    assert!(
+        !retry_new_mail(&ctx, &config, &mut session, &folder)
+            .await
+            .unwrap()
+    );
+    assert_eq!(stored_uids(&ctx, inbox).await, [44]);
+    assert!(header_failures(&ctx, config.id).await.is_empty());
+    imap::logout(session).await;
+    server.await.unwrap();
+}
+
 /// A header from the Inbox's scan that fails to parse waits in the ledger
 /// with the scan's first live UID, and one from older mail without, so the
 /// retry sorts and notifies only new mail (#995).

@@ -3622,7 +3622,12 @@ async fn store_retried_header(
 ) -> Result<bool> {
     let folder_id = folder.id;
     let headers = match fetched {
-        Ok(headers) => headers,
+        // Only the message asked for counts. The server may send changes to
+        // others along with it, which the sync picks up by itself.
+        Ok(headers) => headers
+            .into_iter()
+            .filter(|header| i64::from(header.uid) == uid)
+            .collect::<Vec<_>>(),
         // Try again later, by when the folder list may no longer have a
         // folder deleted on the server. A message that makes the server close
         // the session waits its turn too, rather than coming first again and
