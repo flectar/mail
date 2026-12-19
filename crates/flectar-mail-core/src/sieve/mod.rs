@@ -51,6 +51,10 @@ pub(crate) fn server(config: &AccountConfig) -> Server<'_> {
             ConnectionSecurity::Tls | ConnectionSecurity::Starttls => ConnectionSecurity::Starttls,
         },
         trusted_certificate_pem: &connection.trusted_certificate_pem,
+        host_has_exception: connection
+            .certificate_exceptions
+            .iter()
+            .any(|exception| exception.host.eq_ignore_ascii_case(&config.incoming_host)),
         timeout: connection.server_timeout(),
     }
 }

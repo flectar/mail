@@ -333,6 +333,7 @@ msgid ""
 msgstr ""
 
 #: ui/ai.slint
+#: ui/certificate-trust.slint
 #: ui/network.slint
 msgid "Server"
 msgstr ""
@@ -432,6 +433,7 @@ msgid "Make it shorter, keeping what matters."
 msgstr ""
 
 #: ui/ai.slint
+#: ui/certificate-trust.slint
 #: ui/components/account-mail-preferences.slint
 #: ui/components/composer-actions.slint
 #: ui/components/composer-controls.slint
@@ -445,6 +447,7 @@ msgid "Remove"
 msgstr ""
 
 #: ui/ai.slint
+#: ui/certificate-trust.slint
 #: ui/components/composer-controls.slint
 #: ui/translation.slint
 msgid "Remove {}"
@@ -4305,6 +4308,114 @@ msgstr ""
 #: ui/auto-replies.slint
 #: ui/device-sync.slint
 msgid "Turn off"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "{0}, trusted {1}, new {2}, changed"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "{0}, trusted {1}, new {2}"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "Trusted"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "New"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "The certificate of {}:{} changed"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "The certificate of {} is issued for other names"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid ""
+"The server presents a different certificate from the one you trusted, and it "
+"isn't issued for {}. Your provider may have renewed it, or someone may be "
+"impersonating the server to read your mail and password. Trust it only if "
+"your provider confirms that its servers use it."
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid ""
+"The certificate is otherwise valid, but it's issued for other names. It may "
+"belong to the company that hosts your mail, or someone may be impersonating "
+"the server to read your mail and password. Trust it only if your provider "
+"confirms that its servers use this certificate."
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "Issued for"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "Organization"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "Issued by"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "Valid"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "{} to {}"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "SHA-256"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "Certification path"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "{}, a root this device trusts"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "{0}, issued by {1}"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid ""
+"The system completed the rest of the path, up to a root this device trusts."
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "Trust this certificate"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "Don't trust"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "Trusted certificates for other names"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid ""
+"These servers' connections are encrypted, but their certificates are issued "
+"for other names, so their identity rests on your decision. A new certificate "
+"has to be trusted again here."
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "Issued for {}"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "Issued for {0}, valid until {1}"
 msgstr ""
 
 #: ui/components/account-calendars.slint
