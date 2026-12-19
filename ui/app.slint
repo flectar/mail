@@ -1257,6 +1257,9 @@ export component AppWindow inherits Window {
     callback select_scope(string);
     callback toggle_folder(int, bool);
     callback toggle_sidebar_section(string, bool);
+    // Collapse every account while any is open, or expand them all when every
+    // account is collapsed.
+    callback toggle_all_accounts();
     callback filter_folders(string);
     callback create_folder(int, int, string);
     // Create a folder at the top of the mail kept on this device, which
@@ -2609,6 +2612,7 @@ export component AppWindow inherits Window {
             set_mail_oldest_first(oldest) => { root.set_mail_oldest_first(oldest); }
             select_scope(scope) => { root.select_scope(scope); }
             toggle_sidebar_section(key, open) => { root.toggle_sidebar_section(key, open); }
+            toggle_all_accounts => { root.toggle_all_accounts(); }
             toggle_folder(id, expanded) => { root.toggle_folder(id, expanded); }
             filter_folders(query) => { root.filter_folders(query); }
             request_folder_create(account-id, parent-id, parent-name, account-name) => {
@@ -3705,7 +3709,6 @@ export component AppWindow inherits Window {
         }
         status: root.sync_status;
         page-bg: root.page-bg;
-        surface: root.surface;
         hover-surface: root.muted-control-bg;
         title-color: root.title-color;
         body-text: root.body-text;
@@ -3747,15 +3750,9 @@ export component AppWindow inherits Window {
             root.start_oauth(provider);
         }
         cancel-oauth => { root.cancel_oauth(); }
-        join-sync(method) => {
+        join-sync => {
             root.welcome-join = true;
-            SyncUi.join-method = method;
-            SyncUi.dialog = "join";
-            if method == "qr" {
-                SyncUi.join-show-qr();
-            } else if method == "scan" {
-                SyncUi.scan();
-            }
+            SyncUi.open-join("choose");
         }
         import-accounts => { root.import_accounts(); }
         privacy-policy-url: root.privacy-policy-url;

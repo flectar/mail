@@ -649,6 +649,8 @@ mod tests {
         }
     }
 
+    // Only these hosts add autostart folders in `program_folders`.
+    #[cfg(any(linux_desktop, target_os = "macos", windows))]
     #[test]
     fn autostart_folders_are_closed() {
         let root = tempfile::tempdir().unwrap();
