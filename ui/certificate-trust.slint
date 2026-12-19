@@ -49,6 +49,9 @@ export struct UntrustedCertificate {
     // last.
     path: [CertificatePathRow],
     path-end: CertificatePathEnd,
+    // The account's other servers that trusting this certificate also
+    // covers, if they present it too, as "SMTP smtp.example.com:465".
+    also-covers: string,
     // The account had trusted another certificate for this server.
     changed: bool,
     previous-names: string,
@@ -315,6 +318,13 @@ export component CertificateTrustPanel inherits VerticalLayout {
                     font-size: TypeScale.caption;
                     wrap: word-wrap;
                 }
+            }
+            if root.certificate.also-covers != "" : Text {
+                // {} is the account's other server, as "SMTP smtp.example.com:465".
+                text: @tr("Trusting it also covers {}, if that server presents this same certificate.", root.certificate.also-covers);
+                color: AppTheme.body;
+                font-size: TypeScale.caption;
+                wrap: word-wrap;
             }
             HorizontalLayout {
                 spacing: 8px;

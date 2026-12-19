@@ -8047,6 +8047,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 },
             };
             app.set_account_setup_in_progress(true);
+            // The certificate the user just trusted, if this is the form
+            // connecting again with it.
+            let consent = certificate_trust::take_consent();
             certificate_trust::dismiss(&app);
             let updates = ui_task_tx_for_account.clone();
             let window = app.as_weak();
@@ -8061,8 +8064,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         // A certificate issued for other names is shown in
                         // the form, which may accept it (#891). The one the
                         // user just trusted for the account's other server
-                        // is accepted for this one too, and the setup runs
-                        // again: each round adds an exception, so it ends.
+                        // is accepted for this one too, when the form said it
+                        // would be, and the setup runs again: each round adds
+                        // an exception, so it ends.
                         let flectar_mail_core::error::CoreError::CertificateNameMismatch(mismatch) =
                             &error
                         else {
@@ -8072,6 +8076,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         if let Some(exceptions) = certificate_trust::trusted_elsewhere(
                             &args.connection.certificate_exceptions,
                             &mismatch,
+                            consent.as_ref(),
                         ) {
                             args.connection.certificate_exceptions = exceptions.clone();
                             let _ = window.upgrade_in_event_loop(move |app| {
@@ -8079,8 +8084,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                             });
                             continue;
                         }
+                        let servers = certificate_trust::other_servers(&args, &mismatch);
                         let _ = window.upgrade_in_event_loop(move |app| {
-                            certificate_trust::show(&app, mismatch);
+                            certificate_trust::show(&app, mismatch, servers);
                         });
                         break Err(UiMessage::detail("Account setup failed: {}", error));
                     },

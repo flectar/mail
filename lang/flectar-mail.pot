@@ -4378,16 +4378,28 @@ msgid "Certification path"
 msgstr ""
 
 #: ui/certificate-trust.slint
-msgid "{}, a root this device trusts"
-msgstr ""
-
-#: ui/certificate-trust.slint
 msgid "{0}, issued by {1}"
 msgstr ""
 
+#. A path's root, from the list of roots built into the app.
+#: ui/certificate-trust.slint
+msgid "{}, a root built into the app"
+msgstr ""
+
+#. A path's root that the user imported in the account's settings.
+#: ui/certificate-trust.slint
+msgid "{}, a certificate imported for this account"
+msgstr ""
+
+#. Below the server's certificate when no path above it was found.
+#: ui/certificate-trust.slint
+msgid "The rest of the path couldn't be shown."
+msgstr ""
+
+#. {} is the account's other server, as "SMTP smtp.example.com:465".
 #: ui/certificate-trust.slint
 msgid ""
-"The system completed the rest of the path, up to a root this device trusts."
+"Trusting it also covers {}, if that server presents this same certificate."
 msgstr ""
 
 #: ui/certificate-trust.slint

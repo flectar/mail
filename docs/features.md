@@ -364,9 +364,9 @@ and port. The other checks still apply, so the certificate has to come from an
 authority the device trusts and be within its validity period.
 
 Each trusted certificate is listed in the account's form, where **Remove**
-takes it back. A trusted certificate covers one server and port. When the
-IMAP and SMTP servers present the same certificate, trusting it once covers
-both. When the server presents another certificate later, such as a renewed
+takes it back. A trusted certificate covers one server and port. The warning
+also names the account's other server, and when that server presents the
+same certificate, trusting it once covers both. When the server presents another certificate later, such as a renewed
 one, the account stops connecting and says the certificate changed. Providers
 renew certificates every few months, and each renewed certificate has to be
 trusted again the same way. Saving the account's form shows the new
