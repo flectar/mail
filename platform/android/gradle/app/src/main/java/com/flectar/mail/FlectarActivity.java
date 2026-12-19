@@ -483,7 +483,7 @@ public final class FlectarActivity extends NativeActivity {
         runOnUiThread(() -> {
             try {
                 AuthorizationRequest request =
-                        GoogleAuthorization.request(requestedScopes, accountName);
+                        GoogleAuthorization.buildRequest(requestedScopes, accountName);
                 Identity.getAuthorizationClient(this)
                         .authorize(request)
                         .addOnSuccessListener(

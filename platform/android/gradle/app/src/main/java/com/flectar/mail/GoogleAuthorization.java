@@ -36,7 +36,7 @@ final class GoogleAuthorization {
      * account: otherwise Play services answers for the account it already
      * authorized this app with, and a second account could never be added.
      */
-    static AuthorizationRequest request(String[] requestedScopes, String accountName) {
+    static AuthorizationRequest buildRequest(String[] requestedScopes, String accountName) {
         List<Scope> scopes = new ArrayList<>(requestedScopes.length);
         for (String scope : requestedScopes) {
             scopes.add(new Scope(scope));
@@ -56,7 +56,7 @@ final class GoogleAuthorization {
             Context context, String[] requestedScopes, String accountName, long requestId) {
         new Handler(Looper.getMainLooper()).post(() -> {
             try {
-                AuthorizationRequest request = request(requestedScopes, accountName);
+                AuthorizationRequest request = buildRequest(requestedScopes, accountName);
                 Identity.getAuthorizationClient(context)
                         .authorize(request)
                         .addOnSuccessListener(result -> deliver(requestId, result))
