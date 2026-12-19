@@ -30,7 +30,10 @@ archive packaged as `target/ios/flectar-mail-ios-arm64.ipa`, stamped with the
 `Cargo.toml` version. `CFBundleShortVersionString` takes only numbers, so
 prereleases share it, and `CFBundleVersion` follows the Android version
 sequence (`0.1.0-beta.1` is build `1001001`), which AltStore and SideStore
-compare to offer updates.
+compare to offer updates. It also packages the archive itself,
+`flectar-mail-ios-archive.zip`, which a separate job signs for the App Store
+and uploads to TestFlight without building again
+([iOS App Store and TestFlight](../../docs/ios-app-store.md)).
 
 ## Accounts and sign-in
 
