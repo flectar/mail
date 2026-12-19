@@ -460,6 +460,9 @@ pub(super) fn apply_connected_accounts(
                     .trusted_certificate_pem
                     .clone()
                     .into(),
+                certificate_exceptions: certificate_trust::rows(
+                    &config.settings.connection.certificate_exceptions,
+                ),
                 incoming_host: config.incoming_host.clone().into(),
                 incoming_port: config.incoming_port.to_string().into(),
                 smtp_host: config.smtp_host.clone().into(),

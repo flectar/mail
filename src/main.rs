@@ -33,6 +33,7 @@ mod calendar_editor;
 mod calendar_editor_times;
 mod calendar_form;
 mod calendar_layout;
+mod certificate_trust;
 mod compose_controller;
 mod compose_editor;
 mod compose_paste;
@@ -6411,6 +6412,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 app.set_incoming_security("tls".into());
                 app.set_smtp_security("tls".into());
                 app.set_trusted_certificate_pem("".into());
+                app.global::<CertificateTrust>()
+                    .set_exceptions(ModelRc::default());
+                certificate_trust::dismiss(&app);
                 app.set_account_email("".into());
                 app.set_account_username("".into());
                 app.set_account_password("".into());
@@ -7835,6 +7839,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         platform.external_urls.clone(),
     );
     mail_setup::register(&app, &runtime, &platform.documents);
+    certificate_trust::register(&app);
     contact_import::install(
         &app,
         &state,
@@ -8010,6 +8015,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     .filter(|password| !password.is_empty()),
                 connection: MailConnectionSettings {
                     trusted_certificate_pem: app.get_trusted_certificate_pem().to_string(),
+                    certificate_exceptions: certificate_trust::form_exceptions(&app),
                     incoming_login,
                     smtp_login,
                     smtp_username: Some(app.get_smtp_username().trim().to_owned())
@@ -8018,15 +8024,43 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 },
             };
             app.set_account_setup_in_progress(true);
+            certificate_trust::dismiss(&app);
             let updates = ui_task_tx_for_account.clone();
             let window = app.as_weak();
             runtime_for_account.spawn(async move {
                 let mut args = args;
                 let added = match exchange_setup::find_web_services(&window, &mut args).await {
-                    Ok(()) => core
-                        .add_password_account(args)
-                        .await
-                        .map_err(|error| UiMessage::detail("Account setup failed: {}", error)),
+                    Ok(()) => loop {
+                        let error = match core.add_password_account(args.clone()).await {
+                            Ok(account) => break Ok(account),
+                            Err(error) => error,
+                        };
+                        // A certificate issued for other names is shown in
+                        // the form, which may accept it (#891). The one the
+                        // user just trusted for the account's other server
+                        // is accepted for this one too, and the setup runs
+                        // again: each round adds an exception, so it ends.
+                        let flectar_mail_core::error::CoreError::CertificateNameMismatch(mismatch) =
+                            &error
+                        else {
+                            break Err(UiMessage::detail("Account setup failed: {}", error));
+                        };
+                        let mismatch = (**mismatch).clone();
+                        if let Some(exceptions) = certificate_trust::trusted_elsewhere(
+                            &args.connection.certificate_exceptions,
+                            &mismatch,
+                        ) {
+                            args.connection.certificate_exceptions = exceptions.clone();
+                            let _ = window.upgrade_in_event_loop(move |app| {
+                                certificate_trust::set_exceptions(&app, &exceptions);
+                            });
+                            continue;
+                        }
+                        let _ = window.upgrade_in_event_loop(move |app| {
+                            certificate_trust::show(&app, mismatch);
+                        });
+                        break Err(UiMessage::detail("Account setup failed: {}", error));
+                    },
                     Err(message) => Err(message),
                 };
                 let update = match added {
