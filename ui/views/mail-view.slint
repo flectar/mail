@@ -73,7 +73,7 @@ export component MailView inherits FocusScope {
     in-out property <int> settings_sign_in_account: -1;
     // The account whose settings Settings shows open.
     in-out property <int> settings_open_account: -1;
-    // A work Outlook account Settings adds a shared mailbox to once it shows
+    // An Outlook or JMAP account Settings adds a shared mailbox to once it shows
     // the account.
     in-out property <int> settings_add_shared_account: -1;
     in-out property <string> compact-page: "list";
@@ -312,7 +312,7 @@ export component MailView inherits FocusScope {
         root.open-settings("Accounts");
     }
 
-    // An Outlook account heading's Add shared mailbox: Settings opens on
+    // An Outlook or JMAP account heading's Add shared mailbox: Settings opens on
     // Accounts with the dialog that adds one to that account.
     function add-shared-mailbox(account-id: int) {
         root.settings_add_shared_account = account-id;
