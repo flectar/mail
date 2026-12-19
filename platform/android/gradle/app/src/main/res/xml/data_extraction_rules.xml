@@ -1,8 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Android 12 and later read this instead of android:allowBackup, which on
-     some devices still lets a new phone copy the app's data during setup.
-     Mail, accounts and settings stay on this device: nothing goes to cloud
-     backup or device-to-device transfer. -->
+<!-- On Android 12 and later, android:allowBackup="false" doesn't stop
+     device-to-device transfer on some devices. These rules keep mail,
+     accounts and settings out of both cloud backup and device transfer. -->
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="root" path="." />
