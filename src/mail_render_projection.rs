@@ -161,9 +161,6 @@ pub(super) fn clear_reader_projection(host: &ReaderRef) {
     ui.set_has_selection(false);
 }
 
-/// A name and address as one mailbox for the clipboard, as a header writes it
-/// (RFC 5322 section 3.4): a name that isn't plain words is quoted, so it
-/// pastes back as one recipient. Non-ASCII names stay as they are (RFC 6532).
 /// Ask again for a body that couldn't be downloaded. The reader shows it
 /// loading until the core's update loads the message again (#1116).
 pub(super) fn retry_body(
@@ -179,6 +176,9 @@ pub(super) fn retry_body(
     runtime.spawn(async move { core.retry_body(i64::from(message_id)).await });
 }
 
+/// A name and address as one mailbox for the clipboard, as a header writes it
+/// (RFC 5322 section 3.4): a name that isn't plain words is quoted, so it
+/// pastes back as one recipient. Non-ASCII names stay as they are (RFC 6532).
 pub(super) fn mailbox_text(name: &str, address: &str) -> String {
     let address = address.trim();
     let name = name.chars().filter(|c| !c.is_control()).collect::<String>();
