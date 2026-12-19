@@ -458,8 +458,8 @@ pub fn run(conn: &mut Connection) -> Result<()> {
     upgrade_to(conn, LATEST_VERSION)
 }
 
-/// A store left at `version` by an older build.
-#[cfg(test)]
+/// Bring a store to `version` and no further: the schema an older build
+/// left a store at.
 pub(crate) fn run_to(conn: &mut Connection, version: i64) -> Result<()> {
     upgrade_to(conn, version)
 }

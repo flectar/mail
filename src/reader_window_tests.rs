@@ -257,3 +257,31 @@ fn a_notification_selects_its_message_and_follows_the_lists_grouping() {
         window(id).invoke_request_close();
     }
 }
+
+/// The rows of a mail database that starts over (#948) are other rows' in
+/// the new one, so no window names a conversation by a number from before:
+/// none opens from the rows that show before the launch has the mail open,
+/// and the ones that are open close.
+#[test]
+fn no_window_names_a_conversation_by_a_number_from_before_a_start_over() {
+    let inbox = inbox();
+    let app = &inbox.app;
+    let state = &inbox.state;
+    let rows = state.borrow().messages.clone();
+    let windows = app.global::<ReaderWindows>();
+
+    // The launch has not opened the mail: the rows are the ones the last run
+    // left.
+    let core = state.borrow_mut().core.take();
+    assert!(core.is_some());
+    windows.invoke_open(rows[0].id);
+    assert_eq!(reader_window::open_windows(), 0);
+    state.borrow_mut().core = core;
+
+    windows.invoke_open(rows[0].id);
+    windows.invoke_open(rows[1].id);
+    assert_eq!(reader_window::open_windows(), 2);
+    reader_window::close_all();
+    assert_eq!(reader_window::open_windows(), 0);
+    assert!(reader_window::host(1).is_none() && reader_window::host(2).is_none());
+}

@@ -68,6 +68,7 @@ pub mod shared_mailboxes;
 mod sieve;
 pub mod signatures;
 pub mod smtp;
+pub mod start_over;
 pub mod sync;
 mod transfer;
 pub mod translate;
@@ -276,6 +277,21 @@ fn normalize_mail_profile_name(value: &str) -> Result<String> {
         ));
     }
     Ok(value.to_owned())
+}
+
+/// Take an account that is gone out of the settings that name accounts.
+fn forget_account_in_settings(settings: &mut Settings, account_id: i64) {
+    for profile in &mut settings.mail_profiles {
+        profile.account_ids.retain(|id| *id != account_id);
+    }
+    retire_active_mail_profile(settings);
+    let account_key = account_id.to_string();
+    settings.account_colors.remove(&account_key);
+    settings.account_themes.remove(&account_key);
+    settings.signature_defaults.remove(&account_key);
+    settings
+        .signature_list
+        .retain(|signature| signature.account_id != account_id);
 }
 
 /// The mail view only shows a profile that exists and has accounts. Drop it
@@ -1331,6 +1347,9 @@ pub struct Core {
     /// it with its own matches. Only the last few searches are kept, and none
     /// past a restart.
     server_found: Arc<std::sync::Mutex<ServerFound>>,
+    /// Set while the calendar store may name messages of a mail store that
+    /// started over ([`Core::mail_links_are_stale`]).
+    stale_mail_links: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Searches of the servers and the messages each found, newest search first.
@@ -1507,6 +1526,7 @@ impl Core {
             accounts_started: Arc::new(tokio::sync::watch::Sender::new(false)),
             missed_since: Arc::new(std::sync::Mutex::new(Some(missed_since))),
             server_found: Arc::default(),
+            stale_mail_links: Arc::default(),
         };
 
         // Finish any destructive operation interrupted between the mail and
@@ -4245,17 +4265,7 @@ impl Core {
                     [format!("files:{account_id}")],
                 )?;
                 let mut settings = repo::settings::get(conn)?;
-                for profile in &mut settings.mail_profiles {
-                    profile.account_ids.retain(|id| *id != account_id);
-                }
-                retire_active_mail_profile(&mut settings);
-                let account_key = account_id.to_string();
-                settings.account_colors.remove(&account_key);
-                settings.account_themes.remove(&account_key);
-                settings.signature_defaults.remove(&account_key);
-                settings
-                    .signature_list
-                    .retain(|signature| signature.account_id != account_id);
+                forget_account_in_settings(&mut settings, account_id);
                 repo::settings::set(conn, &settings)?;
                 // Notifications keep their sender and subject, so they go
                 // too, all but those on screen, which go as they come down.
@@ -4289,7 +4299,370 @@ impl Core {
         Ok(())
     }
 
+    /// Do what a start over of the mail store left for the launch after it
+    /// ([`start_over::Aftermath`]), before anything writes mail or adds an
+    /// account. Each part stays to do until it is done, and the files come
+    /// first: nothing may take one of them for a new message's.
+    ///
+    /// What the calendar store and the files store say is seen to apart. One
+    /// of them that SQLite calls damaged keeps its own part waiting, and
+    /// nothing else: its repair comes back here ([`Core::repair_store`]).
+    async fn finish_start_over(&self) -> Result<()> {
+        let Some(mut left) = self
+            .db
+            .read(|conn| start_over::Aftermath::left(conn))
+            .await?
+        else {
+            return Ok(());
+        };
+        tracing::info!(
+            lost_accounts = left.lost_accounts.len(),
+            "finishing a start over of the mail database"
+        );
+        // Until the calendar store names no message of the store that was
+        // damaged, what it says of a message's number is not trusted.
+        self.stale_mail_links
+            .store(left.mail_links, std::sync::atomic::Ordering::Relaxed);
+        if left.mail_files {
+            let named = self
+                .db
+                .read(|conn| {
+                    let mut statement =
+                        conn.prepare("SELECT raw_path FROM messages WHERE raw_path IS NOT NULL")?;
+                    let mut rows = statement.query([])?;
+                    let mut named = HashSet::new();
+                    while let Some(row) = rows.next()? {
+                        let path: String = row.get(0)?;
+                        if let Some(name) = std::path::Path::new(&path).file_name() {
+                            named.insert(name.to_owned());
+                        }
+                    }
+                    Ok(named)
+                })
+                .await?;
+            let paths = self.paths.clone();
+            let unread = left.unread_files.clone();
+            let (removed, unread) = tokio::task::spawn_blocking(move || {
+                // Those that did not read get their names first: no message
+                // names them either.
+                let unread = start_over::keep_unread_files(&paths, &unread);
+                start_over::forget_unnamed_mail_files(&paths, &named, &unread)
+                    .map(|removed| (removed, unread))
+            })
+            .await
+            .map_err(|error| CoreError::Other(error.to_string()))??;
+            tracing::info!(
+                removed,
+                "removed mail files of the database that was damaged"
+            );
+            left.mail_files = false;
+            left.unread_files = unread;
+            self.leave_of_start_over(&left).await?;
+        } else if !left.unread_files.is_empty() {
+            let paths = self.paths.clone();
+            let unread = left.unread_files.clone();
+            left.unread_files =
+                tokio::task::spawn_blocking(move || start_over::keep_unread_files(&paths, &unread))
+                    .await
+                    .map_err(|error| CoreError::Other(error.to_string()))?;
+            self.leave_of_start_over(&left).await?;
+        }
+        if left.attachment_files {
+            let paths = self.paths.clone();
+            let gone =
+                tokio::task::spawn_blocking(move || start_over::forget_attachment_files(&paths))
+                    .await
+                    .map_err(|error| CoreError::Other(error.to_string()))?;
+            if gone {
+                left.attachment_files = false;
+                self.leave_of_start_over(&left).await?;
+            }
+        }
+        // Then what the calendar and files stores say, before the launch
+        // removes from them what belongs to accounts the mail store does
+        // not have ([`Core::recover_cross_store_state`]).
+        let in_calendar = self.finish_start_over_in_calendar(&mut left).await;
+        let in_files = self.finish_start_over_in_files(&mut left).await;
+        let mut still_there = Vec::new();
+        for account_id in std::mem::take(&mut left.lost_accounts) {
+            // The store's own word comes first: nothing of an account that
+            // is there goes.
+            if self
+                .db
+                .read(move |conn| repo::accounts::protocol(conn, account_id))
+                .await?
+                .is_some()
+            {
+                continue;
+            }
+            // What stays of an account nobody can sign in to keeps no
+            // launch from going on: a keyring that does not answer now is
+            // asked again by the next one. No account gets the number
+            // meanwhile.
+            let unread = left.unread_files.clone();
+            if let Err(error) = self.forget_lost_account(account_id, unread).await {
+                tracing::warn!(account_id, %error, "what a lost account left stays for now");
+                still_there.push(account_id);
+            }
+        }
+        left.lost_accounts = still_there;
+        self.db
+            .write(move |conn| match left.is_done() {
+                true => start_over::Aftermath::done(conn),
+                false => left.leave(conn),
+            })
+            .await?;
+        in_calendar.and(in_files)
+    }
+
+    /// Keep what is left to do of a start over.
+    async fn leave_of_start_over(&self, left: &start_over::Aftermath) -> Result<()> {
+        let left = left.clone();
+        self.db.write(move |conn| left.leave(conn)).await
+    }
+
+    /// The calendar store's part of what a start over left to do, in this
+    /// order: an account may be named by nothing but an event that is no
+    /// account's after the second step, and the calendars of an account that
+    /// is gone go with those of every account the mail store does not have
+    /// ([`Core::recover_cross_store_state`]).
+    async fn finish_start_over_in_calendar(&self, left: &mut start_over::Aftermath) -> Result<()> {
+        let Some(there) = Self::store_is_there(self.paths.calendar_db_file()).await else {
+            return Ok(());
+        };
+        if left.calendar_accounts {
+            let named = match there {
+                true => {
+                    self.calendar_db
+                        .read(|conn| {
+                            let mut statement = conn.prepare(
+                                "SELECT account_id FROM calendar_events
+                                 UNION SELECT account_id FROM calendars
+                                 UNION SELECT account_id FROM calendar_connections
+                                 UNION SELECT account_id FROM pending_actions
+                                 UNION SELECT account_id FROM message_calendars",
+                            )?;
+                            Ok(statement
+                                .query_map([], |row| row.get::<_, i64>(0))?
+                                .collect::<rusqlite::Result<Vec<_>>>()?)
+                        })
+                        .await?
+                }
+                false => Vec::new(),
+            };
+            self.lose_accounts_another_store_names(left, named, |left| {
+                left.calendar_accounts = false;
+            })
+            .await?;
+        }
+        if left.device_events {
+            if there {
+                self.keep_device_events_of_accounts_that_are_gone().await?;
+            }
+            let mut rest = left.clone();
+            rest.device_events = false;
+            self.leave_of_start_over(&rest).await?;
+            *left = rest;
+        }
+        if left.mail_links {
+            if there {
+                self.calendar_db
+                    .write(|conn| {
+                        let tx = conn.transaction()?;
+                        tx.execute(
+                            "UPDATE calendar_events SET message_id = NULL
+                             WHERE message_id IS NOT NULL",
+                            [],
+                        )?;
+                        tx.execute("DELETE FROM message_calendars", [])?;
+                        tx.commit()?;
+                        Ok(())
+                    })
+                    .await?;
+            }
+            let mut rest = left.clone();
+            rest.mail_links = false;
+            self.leave_of_start_over(&rest).await?;
+            *left = rest;
+        }
+        self.stale_mail_links
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// The files store's part of what a start over left to do.
+    async fn finish_start_over_in_files(&self, left: &mut start_over::Aftermath) -> Result<()> {
+        if !left.files_accounts {
+            return Ok(());
+        }
+        let Some(there) = Self::store_is_there(self.paths.files_db_file()).await else {
+            return Ok(());
+        };
+        let named = match there {
+            true => {
+                self.files_db
+                    .read(|conn| {
+                        let mut statement =
+                            conn.prepare("SELECT DISTINCT account_id FROM connections")?;
+                        Ok(statement
+                            .query_map([], |row| row.get::<_, i64>(0))?
+                            .collect::<rusqlite::Result<Vec<_>>>()?)
+                    })
+                    .await?
+            }
+            false => Vec::new(),
+        };
+        self.lose_accounts_another_store_names(left, named, |left| {
+            left.files_accounts = false;
+        })
+        .await
+    }
+
+    /// Whether one of the other stores has a file to read, for what a start
+    /// over left to do in it. A store whose rebuilt file still waits for
+    /// its name is there: it takes the name first, as it does when it opens
+    /// ([`db::repair::finish_swap`]). Where nothing says whether the store
+    /// is there, its part waits for a launch that can tell.
+    async fn store_is_there(path: std::path::PathBuf) -> Option<bool> {
+        let there = tokio::task::spawn_blocking(move || {
+            db::repair::finish_swap(&path)?;
+            path.try_exists()
+        })
+        .await;
+        match there {
+            Ok(Ok(there)) => Some(there),
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "what a start over left in another database waits");
+                None
+            }
+            Err(error) => {
+                tracing::warn!(%error, "what a start over left in another database waits");
+                None
+            }
+        }
+    }
+
+    /// Whether the calendar store may still name messages of a mail store
+    /// that started over, by numbers that are other messages' now
+    /// ([`start_over::Aftermath::mail_links`]). What it says of a message's
+    /// number is nothing until it no longer does.
+    pub(crate) fn mail_links_are_stale(&self) -> bool {
+        self.stale_mail_links
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The accounts the mail store has, and those whose removal the launch
+    /// ends as it was begun. Nothing of any other account stays in a store.
+    async fn accounts_that_stay(&self) -> Result<HashSet<i64>> {
+        self.db
+            .read(|conn| {
+                let mut statement = conn.prepare(
+                    "SELECT id FROM accounts
+                     UNION SELECT account_id FROM cross_store_operations
+                           WHERE kind = 'remove_account'",
+                )?;
+                Ok(statement
+                    .query_map([], |row| row.get::<_, i64>(0))?
+                    .collect::<rusqlite::Result<HashSet<_>>>()?)
+            })
+            .await
+    }
+
+    /// After a start over that did not read every account: the accounts
+    /// another store still names (`named`) and the mail store does not have
+    /// are gone too, and what they left outside the stores goes with what
+    /// the others left ([`start_over::Aftermath::lost_accounts`]). `read`
+    /// notes that the store's names are read.
+    async fn lose_accounts_another_store_names(
+        &self,
+        left: &mut start_over::Aftermath,
+        mut named: Vec<i64>,
+        read: impl FnOnce(&mut start_over::Aftermath),
+    ) -> Result<()> {
+        let accounts = self.accounts_that_stay().await?;
+        named.retain(|account_id| {
+            (1..=start_over::HIGHEST_ACCOUNT).contains(account_id)
+                && !accounts.contains(account_id)
+                && !left.lost_accounts.contains(account_id)
+        });
+        named.sort_unstable();
+        named.dedup();
+        let highest = named.last().copied();
+        let mut rest = left.clone();
+        rest.lost_accounts.append(&mut named);
+        read(&mut rest);
+        let kept = rest.clone();
+        self.db
+            .write(move |conn| {
+                // No account takes the number of one of them meanwhile.
+                if let Some(highest) = highest {
+                    repo::accounts::numbers_taken_up_to(conn, highest)?;
+                }
+                kept.leave(conn)
+            })
+            .await?;
+        *left = rest;
+        Ok(())
+    }
+
+    /// After a start over: an event that is on this device alone would go
+    /// with its account, and nothing has another copy of it. It is no
+    /// account's from now on, as an event made without an account is.
+    async fn keep_device_events_of_accounts_that_are_gone(&self) -> Result<()> {
+        let accounts = self.accounts_that_stay().await?;
+        let there = serde_json::to_string(&accounts.iter().collect::<Vec<_>>())?;
+        let kept = self
+            .calendar_db
+            .write(move |conn| {
+                Ok(conn.execute(
+                    "UPDATE calendar_events SET account_id = 0, message_id = NULL
+                     WHERE account_id <> 0 AND calendar_id IS NULL AND is_local = 1
+                       AND deleted = 0
+                       AND account_id NOT IN (SELECT value FROM json_each(?1))",
+                    [there],
+                )?)
+            })
+            .await?;
+        if kept > 0 {
+            tracing::info!(
+                kept,
+                "kept the events on this device of accounts that are gone"
+            );
+        }
+        Ok(())
+    }
+
+    /// Remove what an account that a start over could not read left outside
+    /// the mail store: its sign-ins and its folders beside the store. The
+    /// files of its mail that did not read stay, `unread` among them, which
+    /// still wait for the names they are kept under
+    /// ([`start_over::forget_mail_folder`]).
+    async fn forget_lost_account(&self, account_id: i64, unread: Vec<(i64, String)>) -> Result<()> {
+        self.tokens.forget_account(account_id).await;
+        Self::forget_account_proxy(account_id);
+        credentials::delete_all_async(self.credentials.clone(), account_id).await?;
+        let paths = self.paths.clone();
+        tokio::task::spawn_blocking(move || {
+            start_over::forget_mail_folder(&paths, account_id, &unread)
+        })
+        .await
+        .map_err(|error| CoreError::Other(error.to_string()))??;
+        for directory in [
+            self.paths.attachments_dir(account_id),
+            self.paths.files_cache_dir(account_id),
+            self.paths.files_staging_dir(account_id),
+        ] {
+            match tokio::fs::remove_dir_all(directory).await {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(CoreError::Io(error)),
+            }
+        }
+        Ok(())
+    }
+
     async fn recover_cross_store_state(&self) -> Result<()> {
+        self.finish_start_over().await?;
         let pending = self
             .db
             .read(|conn| {
@@ -4564,6 +4937,13 @@ impl Core {
                 let core = self.clone();
                 tokio::spawn(async move { core.take_attachment_text_again().await });
             }
+            // What a start over of the mail store left to do in this store
+            // waited for it to read again.
+            if store != db::StoreKind::Mail
+                && let Err(error) = self.finish_start_over().await
+            {
+                tracing::warn!(%error, "what a start over left to do stays for the next launch");
+            }
             // What the screens could not read of the store, they read again.
             match store {
                 db::StoreKind::Mail => {
@@ -4578,6 +4958,41 @@ impl Core {
             }
         }
         Ok(outcome)
+    }
+
+    /// What the latest start over of the mail store kept
+    /// ([`start_over::mail`]), until the user has been told
+    /// ([`Core::start_over_told`]). The app tells it once a launch is over:
+    /// the one that started over, or the first after it that got that far.
+    ///
+    /// It names the damaged file only where that file stays for its time.
+    /// The file goes with an account whose removal ends, so while a removal
+    /// that this launch could not end waits for one that can, none is named.
+    pub async fn started_over(&self) -> Result<Option<start_over::MailKept>> {
+        let damaged_file = db::repair::damaged_file(&self.paths.db_file());
+        self.db
+            .read(move |conn| {
+                let Some(mut kept) = start_over::MailKept::left(conn)? else {
+                    return Ok(None);
+                };
+                let removal_waits: bool = conn.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM cross_store_operations
+                                    WHERE kind = 'remove_account')",
+                    [],
+                    |row| row.get(0),
+                )?;
+                if !removal_waits {
+                    kept.damaged_file = damaged_file;
+                }
+                Ok(Some(kept))
+            })
+            .await
+    }
+
+    /// The user has been told what a start over kept
+    /// ([`Core::started_over`]).
+    pub async fn start_over_told(&self) -> Result<()> {
+        self.db.write(|conn| start_over::MailKept::told(conn)).await
     }
 
     /// How far [`Core::repair_store`] has got with `store`, from 0 to 1.
@@ -4604,6 +5019,25 @@ impl Core {
         // settings while it runs would delete them on every device.
         if let Err(error) = self.device_sync_leave_for_reset().await {
             tracing::warn!(%error, "could not turn Flectar Mail Sync off");
+        }
+        // What a start over left to do is known from the settings alone,
+        // which go below: the sign-ins and the folders of the accounts it
+        // could not read go here, with those of the accounts that are there.
+        if let Err(error) = self.finish_start_over().await {
+            tracing::warn!(%error, "what a start over left to do is not all done");
+        }
+        let lost = self
+            .db
+            .read(|conn| {
+                Ok(start_over::Aftermath::left(conn)?
+                    .map(|left| left.lost_accounts)
+                    .unwrap_or_default())
+            })
+            .await?;
+        for account_id in lost {
+            // Every folder of mail goes below, the files that did not read
+            // among them.
+            self.forget_lost_account(account_id, Vec::new()).await?;
         }
         let account_ids = self
             .db
@@ -4633,8 +5067,14 @@ impl Core {
                      DELETE FROM ai_usage_events;
                      DELETE FROM blocked_senders;
                      DELETE FROM link_services;
-                     DELETE FROM agent_activity;
-                     DELETE FROM app_settings;",
+                     DELETE FROM agent_activity;",
+                )?;
+                // An account that a start over could not read, and that
+                // nothing named, may still have sign-ins under its number:
+                // no account gets one of those numbers after this either.
+                conn.execute(
+                    "DELETE FROM app_settings WHERE key <> ?1",
+                    [repo::accounts::NUMBERS_TAKEN],
                 )?;
                 Ok(())
             })
@@ -4660,6 +5100,13 @@ impl Core {
             })
             .await?;
         self.forget_damaged_stores().await?;
+        // Nothing is left that a start over was asked to keep, nor a file
+        // of mail that one could not read.
+        db::start_over::forget_ask(&self.paths.db_file())?;
+        let paths = self.paths.clone();
+        tokio::task::spawn_blocking(move || start_over::forget_mail_folders(&paths))
+            .await
+            .map_err(|error| CoreError::Other(error.to_string()))??;
         // Account id 0 owns app-level secrets such as the optional AI key.
         credentials::delete_all_async(self.credentials.clone(), 0).await?;
         // Connections go back to the default proxy setting.
@@ -7341,6 +7788,9 @@ impl Core {
     }
 
     async fn forget_invitations(&self, message_ids: Vec<i64>) -> Result<()> {
+        if self.mail_links_are_stale() {
+            return Ok(());
+        }
         let owners = self
             .db
             .read(move |conn| {
@@ -10689,7 +11139,10 @@ impl Core {
             // to the invitation's topic, so it joins its conversation, as
             // does its copy in the sent mail. An event whose invitation mail
             // is not here gives its title.
-            let invitation_subject = match ev.message_id {
+            // The number of the invitation's mail is another message's
+            // until what a start over left in the calendar store is done.
+            let invitation_mail = ev.message_id.filter(|_| !self.mail_links_are_stale());
+            let invitation_subject = match invitation_mail {
                 Some(id) => {
                     self.db
                         .read(move |conn| {
@@ -10731,7 +11184,7 @@ impl Core {
                 body_text,
                 ics: &ics,
                 method: "REPLY",
-                in_reply_to: ev.message_id,
+                in_reply_to: invitation_mail,
             })
             .await?;
         }
@@ -14800,6 +15253,20 @@ impl Core {
         self.db.read(|conn| repo::notifications::shown(conn)).await
     }
 
+    /// Whether the notification `account_id` showed for `message_id` is
+    /// still about that message (see
+    /// [`repo::notifications::names_its_message`]). What a notification asks
+    /// for is done only where this holds.
+    pub async fn notification_names_its_message(
+        &self,
+        account_id: i64,
+        message_id: i64,
+    ) -> Result<bool> {
+        self.db
+            .read(move |conn| repo::notifications::names_its_message(conn, account_id, message_id))
+            .await
+    }
+
     /// Record that the host took back the notifications of `withdrawal`.
     pub async fn notifications_withdrawn(&self, withdrawal: &Withdrawal) -> Result<usize> {
         let ids = withdrawal.ids.clone();
@@ -15608,22 +16075,31 @@ fn schedule_shared_send(
 const UNHOLD_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// Remove the `originals` no message in `store` refers to, returning how
-/// many.
+/// many. One that did not read as the store started over is none of them:
+/// it is the only copy of a message still, and waits for a name of its own
+/// ([`start_over::Aftermath::unread_files`]).
 async fn remove_unreferenced_originals(
     store: rusqlite::Connection,
     originals: Vec<std::path::PathBuf>,
 ) -> Result<usize> {
     let stored = tokio::task::spawn_blocking(move || -> Result<HashSet<std::ffi::OsString>> {
-        let mut statement = store.prepare(
-            "SELECT raw_path FROM messages
-             WHERE raw_path LIKE '%' || ?1 OR raw_path LIKE '%' || ?2",
-        )?;
-        let mut rows = statement.query(DURABLE_ORIGINAL_SUFFIXES)?;
         let mut stored = HashSet::new();
-        while let Some(row) = rows.next()? {
-            let path: String = row.get(0)?;
-            if let Some(name) = std::path::Path::new(&path).file_name() {
-                stored.insert(name.to_owned());
+        {
+            let mut statement = store.prepare(
+                "SELECT raw_path FROM messages
+                 WHERE raw_path LIKE '%' || ?1 OR raw_path LIKE '%' || ?2",
+            )?;
+            let mut rows = statement.query(DURABLE_ORIGINAL_SUFFIXES)?;
+            while let Some(row) = rows.next()? {
+                let path: String = row.get(0)?;
+                if let Some(name) = std::path::Path::new(&path).file_name() {
+                    stored.insert(name.to_owned());
+                }
+            }
+        }
+        if let Some(left) = start_over::Aftermath::left(&store)? {
+            for (_, name) in left.unread_files {
+                stored.insert(name.into());
             }
         }
         Ok(stored)
@@ -20288,6 +20764,39 @@ mod store_damage_tests {
         std::fs::write(path, [0xA5; 2 * 4096]).unwrap();
     }
 
+    /// A calendar store at `path` with an event that came with message 41.
+    fn calendar_store_with_an_invitation(path: &std::path::Path) {
+        let mut conn = rusqlite::Connection::open(path).unwrap();
+        db::calendar_migrations::run(&mut conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO calendar_events (account_id, ical_uid, starts_at, is_local, message_id)
+             VALUES (1, 'invited', 1000, 1, 41);
+             INSERT INTO message_calendars (message_id, account_id, calendar)
+             VALUES (41, 1, 'BEGIN:VCALENDAR');",
+        )
+        .unwrap();
+    }
+
+    /// How many events of the calendar store name a message, and how many
+    /// invitations it keeps by a message's number.
+    async fn named_by_message(core: &Core) -> (i64, i64) {
+        core.calendar_db
+            .read(|conn| {
+                Ok((
+                    conn.query_row(
+                        "SELECT COUNT(*) FROM calendar_events WHERE message_id IS NOT NULL",
+                        [],
+                        |row| row.get(0),
+                    )?,
+                    conn.query_row("SELECT COUNT(*) FROM message_calendars", [], |row| {
+                        row.get(0)
+                    })?,
+                ))
+            })
+            .await
+            .unwrap()
+    }
+
     #[tokio::test]
     async fn a_store_found_damaged_is_told_of_once() {
         let temp = tempfile::tempdir().unwrap();
@@ -20405,6 +20914,128 @@ mod store_damage_tests {
         std::fs::remove_file(paths.calendar_db_file()).unwrap();
         core.recover_cross_store_state().await.unwrap();
         assert_eq!(pending(&core).await, (0, 0));
+    }
+
+    /// A start over of the mail store beside a calendar store that SQLite
+    /// calls damaged: what it left to do in that store waits, nothing else
+    /// does, and nothing the calendar store says of a message's number is
+    /// taken for the message that has the number now.
+    #[tokio::test]
+    async fn what_a_start_over_left_waits_for_a_damaged_store_alone() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = Paths::for_tests(temp.path());
+        let core = start(&paths).await.unwrap();
+        let folder = paths.mail_dir(1);
+        std::fs::create_dir_all(&folder).unwrap();
+        let read_from_a_server = folder.join("1-17.eml");
+        std::fs::write(&read_from_a_server, b"a message").unwrap();
+        std::fs::create_dir_all(paths.mail_dir(7)).unwrap();
+        credentials::store_async(core.credentials.clone(), 7, Slot::Password, "secret".into())
+            .await
+            .unwrap();
+        core.db
+            .write(|conn| {
+                db::testutil::seed_account(conn);
+                start_over::Aftermath {
+                    mail_files: true,
+                    unread_files: Vec::new(),
+                    attachment_files: true,
+                    lost_accounts: vec![7],
+                    mail_links: true,
+                    device_events: true,
+                    calendar_accounts: true,
+                    files_accounts: true,
+                }
+                .leave(conn)
+            })
+            .await
+            .unwrap();
+        let left = |core: &Core| {
+            let db = core.db.clone();
+            async move {
+                db.read(|conn| start_over::Aftermath::left(conn))
+                    .await
+                    .unwrap()
+            }
+        };
+
+        write_garbage(&paths.calendar_db_file());
+        without_a_damaged_side_store(core.recover_cross_store_state().await).unwrap();
+        // The files, the account that is gone and the files store's part
+        // are done.
+        assert!(!read_from_a_server.exists());
+        assert!(!paths.mail_dir(7).exists());
+        assert!(
+            credentials::load_async(core.credentials.clone(), 7, Slot::Password)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            left(&core).await,
+            Some(start_over::Aftermath {
+                mail_links: true,
+                device_events: true,
+                calendar_accounts: true,
+                ..Default::default()
+            })
+        );
+        // Meanwhile no message has the invitation of the one that had its
+        // number.
+        assert!(core.mail_links_are_stale());
+        assert!(core.invitation_card(1).await.unwrap().is_none());
+        assert!(matches!(
+            core.add_invitation(1).await,
+            Err(CoreError::NotFound(_))
+        ));
+
+        // The first launch that reads the calendar store does the rest.
+        std::fs::remove_file(paths.calendar_db_file()).unwrap();
+        calendar_store_with_an_invitation(&paths.calendar_db_file());
+        core.recover_cross_store_state().await.unwrap();
+        assert_eq!(left(&core).await, None);
+        assert!(!core.mail_links_are_stale());
+        assert_eq!(named_by_message(&core).await, (0, 0));
+    }
+
+    /// A calendar store whose rebuilt file still waits for its name, as a
+    /// repair that stopped in its swap leaves it, is there. What
+    /// a start over left to do in it is done in it, and not taken for done
+    /// because no file has the store's name yet.
+    #[tokio::test]
+    async fn what_a_start_over_left_is_done_in_a_store_that_waits_for_its_name() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = Paths::for_tests(temp.path());
+        let core = start(&paths).await.unwrap();
+        assert!(!core.calendar_db.is_open());
+        calendar_store_with_an_invitation(&db::repair::tests::rebuilt(&paths.calendar_db_file()));
+        assert!(!paths.calendar_db_file().exists());
+        core.db
+            .write(|conn| {
+                db::testutil::seed_account(conn);
+                start_over::Aftermath {
+                    mail_links: true,
+                    device_events: true,
+                    calendar_accounts: true,
+                    files_accounts: true,
+                    ..Default::default()
+                }
+                .leave(conn)
+            })
+            .await
+            .unwrap();
+
+        core.recover_cross_store_state().await.unwrap();
+
+        assert!(paths.calendar_db_file().exists());
+        assert_eq!(named_by_message(&core).await, (0, 0));
+        assert!(!core.mail_links_are_stale());
+        assert!(
+            core.db
+                .read(|conn| start_over::Aftermath::left(conn))
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 }
 
@@ -20618,6 +21249,296 @@ mod local_data_reset_tests {
     }
 
     #[tokio::test]
+    async fn startup_recovery_finishes_a_start_over() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = Paths::for_tests(temp.path());
+        let core = start_test_core(&paths).await;
+        // The store as a start over leaves it: account 1 came through with
+        // a message kept on this device, and account 7 did not.
+        let folder = paths.mail_dir(1);
+        std::fs::create_dir_all(folder.join("tmp")).unwrap();
+        let kept = folder.join("00000000000000000000000000000005.imported.eml");
+        let unnamed = folder.join("00000000000000000000000000000006.pop3.eml");
+        let sent = folder.join("3.outgoing.eml");
+        let read_from_a_server = folder.join("1-17.eml");
+        let under_way = folder.join("tmp").join("9.part");
+        // Two files of mail kept on this device did not read: one that was
+        // on its way out, and one of the account that is gone. Another that
+        // did not read at an earlier start over has its name from then.
+        let unread_sent = folder.join("4.outgoing.eml");
+        let unread_before = folder.join("4.outgoing.eml.unreadable");
+        let unread_of_lost = paths
+            .mail_dir(7)
+            .join("00000000000000000000000000000009.pop3.eml");
+        std::fs::create_dir_all(paths.mail_dir(7)).unwrap();
+        for file in [
+            &kept,
+            &unnamed,
+            &sent,
+            &read_from_a_server,
+            &under_way,
+            &unread_sent,
+            &unread_before,
+            &unread_of_lost,
+        ] {
+            std::fs::write(file, b"a message").unwrap();
+        }
+        let gone = [
+            paths.attachments_dir(7),
+            paths.files_cache_dir(7),
+            paths.files_staging_dir(7),
+        ];
+        for directory in gone.iter().chain([&paths.mail_dir(7)]) {
+            std::fs::create_dir_all(directory.join("inside")).unwrap();
+            std::fs::write(directory.join("left"), b"left").unwrap();
+        }
+        // An attachment that was opened before, which another program held
+        // on to as the start over removed the others.
+        let opened = paths.attachments_dir(1).join("9").join("a.txt");
+        std::fs::create_dir_all(opened.parent().unwrap()).unwrap();
+        std::fs::write(&opened, b"opened").unwrap();
+        // Account 12 did not read either, and only the calendar store still
+        // names it.
+        for account_id in [7, 12] {
+            credentials::store_async(
+                core.credentials.clone(),
+                account_id,
+                Slot::Password,
+                "secret".into(),
+            )
+            .await
+            .unwrap();
+        }
+        let named = kept.to_string_lossy().into_owned();
+        core.db
+            .write(move |conn| {
+                db::testutil::seed_account(conn);
+                let (_, message) =
+                    db::testutil::seed_message(conn, "ann@example.test", "Kept here", false);
+                conn.execute(
+                    "UPDATE messages SET uid = NULL, raw_path = ?2 WHERE id = ?1",
+                    rusqlite::params![message, named],
+                )?;
+                start_over::Aftermath {
+                    mail_files: true,
+                    unread_files: vec![
+                        (1, "4.outgoing.eml".into()),
+                        (7, "00000000000000000000000000000009.pop3.eml".into()),
+                        // Names nothing in a folder of mail.
+                        (1, "../../flectar-mail.db".into()),
+                    ],
+                    attachment_files: true,
+                    lost_accounts: vec![7],
+                    mail_links: true,
+                    device_events: true,
+                    calendar_accounts: true,
+                    files_accounts: true,
+                }
+                .leave(conn)
+            })
+            .await
+            .unwrap();
+        core.calendar_db
+            .write(|conn| {
+                // The accounts that are gone had events on this device
+                // alone, and one that came with a message.
+                conn.execute(
+                    "INSERT INTO calendar_events
+                     (account_id, ical_uid, starts_at, is_local, message_id)
+                     VALUES (1, 'invited', 1000, 1, 41),
+                            (7, 'mine', 1000, 1, 42),
+                            (7, 'theirs', 1000, 0, 43),
+                            (12, 'alone', 1000, 1, NULL)",
+                    [],
+                )?;
+                conn.execute(
+                    "INSERT INTO message_calendars (message_id, account_id, calendar)
+                     VALUES (41, 1, 'BEGIN:VCALENDAR')",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        core.recover_cross_store_state().await.unwrap();
+
+        // What was named by the number of a row is gone, and nothing that
+        // is the only copy of a message.
+        assert!(!sent.exists() && !read_from_a_server.exists());
+        assert!(kept.exists() && unnamed.exists() && under_way.exists());
+        assert!(gone.iter().all(|directory| !directory.exists()));
+        assert!(!opened.exists());
+        // The files that did not read stay, under names no row's number is
+        // part of and nothing removes: the one of the account that is gone
+        // is all that is left of its folder.
+        let names = |folder: &std::path::Path| {
+            let mut names: Vec<String> = std::fs::read_dir(folder)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
+        };
+        assert_eq!(
+            names(&folder),
+            [
+                "00000000000000000000000000000005.imported.eml",
+                "00000000000000000000000000000006.pop3.eml",
+                "4.outgoing.eml.1.unreadable",
+                "4.outgoing.eml.unreadable",
+                "tmp",
+            ]
+        );
+        assert_eq!(
+            names(&paths.mail_dir(7)),
+            ["00000000000000000000000000000009.pop3.eml.unreadable"]
+        );
+        assert!(paths.db_file().exists());
+        for account_id in [7, 12] {
+            assert!(
+                credentials::load_async(core.credentials.clone(), account_id, Slot::Password)
+                    .await
+                    .is_err(),
+                "{account_id}"
+            );
+        }
+        // No account gets the number of one that is gone.
+        let taken: String = core
+            .db
+            .read(|conn| {
+                Ok(conn.query_row(
+                    "SELECT value FROM app_settings WHERE key = 'accounts.numbers_taken'",
+                    [],
+                    |row| row.get(0),
+                )?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(taken, "12");
+        // The events that were on this device alone are no account's now.
+        // What else those accounts had in the calendar went with them.
+        let owned: Vec<(i64, String)> = core
+            .calendar_db
+            .read(|conn| {
+                Ok(conn
+                    .prepare("SELECT account_id, ical_uid FROM calendar_events ORDER BY ical_uid")?
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect::<rusqlite::Result<_>>()?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            owned,
+            [
+                (0, "alone".to_owned()),
+                (1, "invited".to_owned()),
+                (0, "mine".to_owned())
+            ]
+        );
+        let (events, linked, calendars) = core
+            .calendar_db
+            .read(|conn| {
+                Ok((
+                    conn.query_row("SELECT COUNT(*) FROM calendar_events", [], |row| {
+                        row.get::<_, i64>(0)
+                    })?,
+                    conn.query_row(
+                        "SELECT COUNT(*) FROM calendar_events WHERE message_id IS NOT NULL",
+                        [],
+                        |row| row.get::<_, i64>(0),
+                    )?,
+                    conn.query_row("SELECT COUNT(*) FROM message_calendars", [], |row| {
+                        row.get::<_, i64>(0)
+                    })?,
+                ))
+            })
+            .await
+            .unwrap();
+        assert_eq!((events, linked, calendars), (3, 0, 0));
+        // And it is done once.
+        assert!(
+            core.db
+                .read(|conn| start_over::Aftermath::left(conn))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        std::fs::write(&sent, b"a message on its way out").unwrap();
+        core.recover_cross_store_state().await.unwrap();
+        assert!(sent.exists());
+        // Launches go through the folders of mail for what interrupted
+        // writes left, and take none of the files that did not read for
+        // that.
+        std::fs::remove_file(folder.join("tmp").join("swept")).ok();
+        let (_, behind_launch) = core.interrupted_mail_files().await.unwrap();
+        if let Some(behind_launch) = behind_launch {
+            behind_launch.await;
+        }
+        assert!(folder.join("4.outgoing.eml.unreadable").exists());
+        assert!(
+            paths
+                .mail_dir(7)
+                .join("00000000000000000000000000000009.pop3.eml.unreadable")
+                .exists()
+        );
+    }
+
+    /// Everything goes with the profile: what a start over left to do is
+    /// done first, as nothing says what that was afterwards.
+    #[tokio::test]
+    async fn delete_all_local_data_forgets_what_a_start_over_could_not_read() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = Paths::for_tests(temp.path());
+        let core = start_test_core(&paths).await;
+        let unread = paths
+            .mail_dir(7)
+            .join("00000000000000000000000000000009.pop3.eml.unreadable");
+        std::fs::create_dir_all(paths.mail_dir(7)).unwrap();
+        std::fs::write(&unread, b"a message").unwrap();
+        credentials::store_async(core.credentials.clone(), 7, Slot::Password, "secret".into())
+            .await
+            .unwrap();
+        core.db
+            .write(|conn| {
+                db::testutil::seed_account(conn);
+                repo::accounts::numbers_taken_up_to(conn, 1007)?;
+                start_over::Aftermath {
+                    lost_accounts: vec![7],
+                    ..Default::default()
+                }
+                .leave(conn)
+            })
+            .await
+            .unwrap();
+
+        core.delete_all_local_data().await.unwrap();
+
+        assert!(
+            credentials::load_async(core.credentials.clone(), 7, Slot::Password)
+                .await
+                .is_err()
+        );
+        assert!(!paths.mail_dir(7).exists());
+        // All that is left of the settings: no account gets the number of
+        // one that could not be read and that nothing named.
+        let settings: Vec<(String, String)> = core
+            .db
+            .read(|conn| {
+                Ok(conn
+                    .prepare("SELECT key, value FROM app_settings")?
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect::<rusqlite::Result<_>>()?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            settings,
+            [("accounts.numbers_taken".to_owned(), "1007".to_owned())]
+        );
+    }
+
+    #[tokio::test]
     async fn originals_no_message_referred_to_at_launch_are_removed() {
         let temp = tempfile::tempdir().unwrap();
         let paths = Paths::for_tests(temp.path());
@@ -20632,6 +21553,9 @@ mod local_data_reset_tests {
         let stored = file("00000000000000000000000000000001.pop3.eml");
         let downloaded = file("00000000000000000000000000000002.pop3.eml");
         let imported = file("00000000000000000000000000000003.imported.eml");
+        // One that did not read as the store started over, and has the name
+        // it had still.
+        let unread = file("00000000000000000000000000000004.pop3.eml");
         let stored_path = stored.to_string_lossy().into_owned();
         let message = core
             .db
@@ -20642,6 +21566,11 @@ mod local_data_reset_tests {
                     "UPDATE messages SET raw_path = ?2 WHERE id = ?1",
                     rusqlite::params![message, stored_path],
                 )?;
+                start_over::Aftermath {
+                    unread_files: vec![(1, "00000000000000000000000000000004.pop3.eml".into())],
+                    ..start_over::Aftermath::default()
+                }
+                .leave(conn)?;
                 Ok(message)
             })
             .await
@@ -20659,7 +21588,12 @@ mod local_data_reset_tests {
             })
             .await
             .unwrap();
-        let originals = vec![stored.clone(), downloaded.clone(), imported.clone()];
+        let originals = vec![
+            stored.clone(),
+            downloaded.clone(),
+            imported.clone(),
+            unread.clone(),
+        ];
         assert_eq!(
             remove_unreferenced_originals(store, originals)
                 .await
@@ -20669,6 +21603,7 @@ mod local_data_reset_tests {
         assert!(stored.exists());
         assert!(!downloaded.exists());
         assert!(!imported.exists());
+        assert!(unread.exists());
     }
 
     #[tokio::test]
@@ -23537,6 +24472,34 @@ mod invitation_tests {
             .await
             .unwrap();
         assert_eq!(newest_draft(&core).await.0, "Declined: Design review");
+    }
+
+    /// After a start over of the mail store, the number an event has for
+    /// its invitation's mail is another message's until the launch has seen
+    /// to the calendar store. An answer takes nothing from that message.
+    #[tokio::test]
+    async fn an_answer_takes_nothing_from_a_message_number_that_went_stale() {
+        let subject =
+            "Invitation: Design review @ Fri Nov 20, 2026 9am - 10am (UTC) (alice@example.com)";
+        let (core, _temp, id) = invited_as(subject).await;
+        let event = invitations(&core, id).await[0].id;
+        let other_thread = core
+            .db
+            .read(move |conn| Ok(repo::messages::get_row(conn, id)?.unwrap().thread_id))
+            .await
+            .unwrap();
+        core.stale_mail_links
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        core.rsvp_event(answer(event, "tentative", None))
+            .await
+            .unwrap();
+        let (sent, thread) = newest_draft(&core).await;
+        assert_eq!(sent, "Tentative: Design review");
+        assert_ne!(
+            Some(thread),
+            other_thread,
+            "the answer joins no conversation by a number"
+        );
     }
 }
 
