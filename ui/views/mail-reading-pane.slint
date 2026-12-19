@@ -2303,6 +2303,10 @@ export component MailReadingPane inherits FocusScope {
                                                     SourceBar {
                                                         // Its one-line probe mustn't widen the card.
                                                         min-width: 0px;
+                                                        // A screen reader names the button's group
+                                                        // with what went wrong.
+                                                        accessible-role: groupbox;
+                                                        accessible-label: self.text;
                                                         compact: root.compact;
                                                         text: EmailReader.body-failure == "unreachable"
                                                             ? @tr("This message couldn't be downloaded. Check the connection and try again.")

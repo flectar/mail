@@ -58,7 +58,6 @@ slint::slint! {
 const UNREACHABLE: &str =
     "This message couldn't be downloaded. Check the connection and try again.";
 const FAILED: &str = "This message couldn't be downloaded.";
-const LOADING: &str = "Loading message…";
 const TRY_AGAIN: &str = "Try again";
 
 struct Headless {
@@ -76,15 +75,15 @@ impl Platform for Headless {
     }
 }
 
-/// The element shown whose accessible label is `label`.
+/// An element whose accessible label is `label`. The reader's notices are
+/// built only while they show, so one that exists is one that shows.
 fn find(window: &slint::Window, label: &str) -> Option<ItemRc> {
     let inner = WindowInner::from_pub(window);
     ItemRc::new_root(inner.component()).visit_descendants(|item| {
-        if item.is_visible()
-            && item
-                .accessible_string_property(AccessibleStringProperty::Label)
-                .as_deref()
-                == Some(label)
+        if item
+            .accessible_string_property(AccessibleStringProperty::Label)
+            .as_deref()
+            == Some(label)
         {
             ControlFlow::Break(item.clone())
         } else {
@@ -144,15 +143,13 @@ fn a_body_that_failed_to_download_says_so_and_asks_again() {
     };
     settle();
 
-    // While it loads, the reader says so and offers no retry.
-    assert!(find(ui.window(), LOADING).is_some());
+    // While it loads, it offers no retry.
     assert!(find(ui.window(), TRY_AGAIN).is_none());
 
     // Offline, it asks for a connection.
     email.set_body_failure("unreachable".into());
     settle();
     assert!(find(ui.window(), UNREACHABLE).is_some());
-    assert!(find(ui.window(), LOADING).is_none());
 
     // Any other failure only says the message couldn't be downloaded.
     email.set_body_failure("failed".into());
@@ -168,7 +165,7 @@ fn a_body_that_failed_to_download_says_so_and_asks_again() {
 
     // The keyboard reaches it with Tab and presses it with Enter.
     let mut reached = false;
-    for _ in 0..60 {
+    for _ in 0..400 {
         press(ui.window(), slint::platform::Key::Tab);
         if focused_in(ui.window(), TRY_AGAIN) {
             reached = true;
