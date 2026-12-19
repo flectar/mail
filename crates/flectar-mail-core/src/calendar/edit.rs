@@ -115,10 +115,10 @@ pub(crate) fn edited(raw: &str, edit: &EventEdit<'_>) -> Option<String> {
 
 /// The time zone a series that was all day goes on as it gets a time of
 /// day: this device's, as for a series given its rule here (see
-/// [`super::editor::apply`]), so that its occurrences keep their time of
-/// day when clocks change, which in UTC they wouldn't. None for an event
-/// that doesn't repeat, which goes in UTC, and on a device without a known
-/// time zone.
+/// [`super::editor::apply_edited`]), so that its occurrences keep their
+/// time of day when clocks change, which in UTC they wouldn't. None for an
+/// event that doesn't repeat, which goes in UTC, and on a device without a
+/// known time zone.
 fn timed_series_zone(series: &Component) -> Option<String> {
     if !repeats(series) {
         return None;

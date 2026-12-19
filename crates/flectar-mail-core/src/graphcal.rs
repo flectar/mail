@@ -859,7 +859,7 @@ pub(crate) async fn change_occurrence(
                 .unwrap_or(baseline);
     }
     let raw = queued
-        .applied(&baseline, &master.ical_uid)
+        .applied(&baseline, &master.ical_uid, false)
         .ok_or_else(|| CoreError::Other("this occurrence cannot be written to Outlook".into()))?;
     let occurrence = crate::calendar::edit::occurrence_read(&raw, &master.ical_uid, original)
         .ok_or_else(|| CoreError::Other("this occurrence is no longer in the series".into()))?;

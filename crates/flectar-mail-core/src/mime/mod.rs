@@ -24,7 +24,7 @@ pub use embedded::{
     EmbeddedHeaders, EmbeddedMessage, is_message_type, message_file_name, message_file_stem,
 };
 pub(crate) use embedded::{message_text, planned_messages, with_messages};
-pub(crate) use html_text::{html_description, html_to_text};
+pub(crate) use html_text::{description_is_html, html_description, html_to_text};
 
 /// Retains our submission identity when a provider replaces Message-ID.
 pub const SUBMISSION_ID_HEADER: &str = "X-Flectar-Submission-ID";

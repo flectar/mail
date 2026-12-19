@@ -466,7 +466,8 @@ pub(crate) async fn put_occurrence(
     };
     // The copy here has the change already, unless a pull brought the
     // server's since: either way it goes up as `applied` reads.
-    let Some(body) = queued.applied(raw, &row.ical_uid) else {
+    let google = super::google_calendar_id(&calendar.url).is_some();
+    let Some(body) = queued.applied(raw, &row.ical_uid, google) else {
         return Ok(false);
     };
     let url = super::discovery::resolve(&calendar.url, href)?;
@@ -495,7 +496,7 @@ pub(crate) async fn put_occurrence(
         // from, and it goes up next itself.
         let now = repo::calendar::sync_row_for(conn, event_id)?.and_then(|row| row.ical_raw);
         let copy = match now {
-            Some(now) if now != before => queued.applied(&now, &uid).unwrap_or(now),
+            Some(now) if now != before => queued.applied(&now, &uid, google).unwrap_or(now),
             _ => body,
         };
         repo::calendar::set_occurrence_copy(conn, event_id, etag.as_deref(), &copy)

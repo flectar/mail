@@ -11307,7 +11307,11 @@ impl Core {
                     .collect::<serde_json::Result<Vec<_>>>()?,
             );
             copy = queued
-                .applied(&copy, &row.ical_uid)
+                .applied(
+                    &copy,
+                    &row.ical_uid,
+                    event_editor::on_google(conn, row.event.calendar_id)?,
+                )
                 .ok_or_else(|| CoreError::NotFound("occurrence".into()))?;
             let microsoft = row
                 .event
@@ -11435,7 +11439,11 @@ impl Core {
                         at,
                     };
                     let copy = queued
-                        .applied(&raw, &row.ical_uid)
+                        .applied(
+                            &raw,
+                            &row.ical_uid,
+                            event_editor::on_google(conn, row.event.calendar_id)?,
+                        )
                         .ok_or_else(|| CoreError::NotFound("occurrence".into()))?;
                     if let Some(minutes) = &details.reminders {
                         repo::event_reminders::choose(conn, event_id, minutes)?;
