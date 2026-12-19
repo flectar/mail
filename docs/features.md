@@ -1118,6 +1118,8 @@ upload back, and a draft keeps its links.
 Flectar Mail underlines misspelled words as you write. On Windows, macOS, iOS
 and Android it uses the system's own spell checker, and on Linux the Hunspell
 dictionaries installed on your system, the ones other apps there use too.
+OpenHarmony has no system spell checker for apps, so it bundles English
+(`en_US`) and French (`fr_FR`) Hunspell dictionaries in the app.
 Right-click an underlined word for corrections, **Add to dictionary**, or
 **Ignore**, which accepts it in that message. With the keyboard, the menu key
 or Shift+F10 opens the same menu for the word at the cursor. The menu also

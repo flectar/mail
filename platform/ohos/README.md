@@ -18,8 +18,8 @@ operating-system name. OpenHarmony is one of the `mobile` platforms:
   target_env = "ohos")` and keeps OHOS out of `desktop`/`linux_desktop`.
 - `src/platform/ohos.rs` is the application-side platform module: the items
   of the host contract in [platform/README.md](../README.md) (PDFium location,
-  renderer name, PDF worker priority, preview lifecycle, app icon) plus the
-  system font directory for the email renderer.
+  renderer name, PDF worker priority, preview lifecycle, app icon, bundled
+  spell checking) plus the system font directory for the email renderer.
 - This tree is the only place that may name OpenHarmony: the host builds a
   [`PlatformContext`](../README.md) (app-private paths, a document provider, a
   credential store and an OAuth redirect broker) and calls
@@ -287,6 +287,11 @@ handled (and asserted) in the script, do not "simplify" them away:
   (`OH_GetMarketName`, or `OH_GetProductModel` when there is none), so Flectar
   Mail Sync lists this device by a name people know instead of "Unnamed
   device".
+- **Spell checking**: OpenHarmony has no system spell-checking service for
+  third-party apps, so the app bundles the `en_US` and `fr_FR` Hunspell
+  dictionaries (from `crates/spellbook/vendor`) and checks with
+  `flectar-spell`. The host supplies cache and data directories; words added
+  to the dictionary persist under the app's private files.
 
 ## Lint
 
@@ -328,6 +333,8 @@ HarmonyOS 7.0.0.111 (API 26), 2-in-1 (HUAWEI MateBook Pro):
   nothing can be dragged in.
 - The soft keyboard is summoned explicitly (Alt+Shift on 2-in-1) because the
   system suppresses it for native surfaces with a physical keyboard.
+- Spell checking includes only the bundled `en_US` and `fr_FR` dictionaries;
+  adding other system dictionaries is not wired up.
 - The email renderer runs on the CPU (upstream enables the GPU path only on
   desktop).
 
