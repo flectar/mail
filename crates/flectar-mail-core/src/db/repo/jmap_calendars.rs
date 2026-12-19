@@ -816,7 +816,7 @@ pub fn take_server_copy(
     conn.execute(
         "UPDATE calendar_events
          SET dirty = 0, deleted = 0, edited_fields = 0, status = NULL, ical_raw = NULL,
-             server_raw = NULL
+             server_raw = NULL, server_schedules = 0
          WHERE id = ?1",
         [event_id],
     )?;

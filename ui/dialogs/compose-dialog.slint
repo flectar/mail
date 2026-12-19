@@ -35,13 +35,19 @@ export component ComposeDialog inherits Rectangle {
         }
     }
 
+    // The message opened last when this one was minimized.
+    private property <int> minimized-opening: ComposerUi.openings;
     changed minimized => {
         if root.minimized {
             // Keyboard focus follows the message down to its bar.
+            root.minimized-opening = ComposerUi.openings;
             bar-focus.focus();
-        } else {
+        } else if ComposerUi.openings == root.minimized-opening {
+            // The same message comes back up, ready to go on writing.
             composer.focus-body();
         }
+        // Otherwise a new message replaced it and took its opening focus,
+        // whichever of the two changed callbacks runs first.
     }
 
     // Keep the workspace visible for context. While the composer is up it
