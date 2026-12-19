@@ -17677,7 +17677,15 @@ mod replaced_worker_tests {
 
     pub(super) async fn core_with_message() -> (tempfile::TempDir, Core, i64, i64) {
         let tmp = tempfile::tempdir().unwrap();
-        let core = Core::start(Paths::for_tests(tmp.path())).await.unwrap();
+        // A file for passwords: removing an account deletes them.
+        let core = Core::start_mail_ui_with_credentials(
+            Paths::for_tests(tmp.path()),
+            Arc::new(credentials::DevelopmentFileCredentialStore::new(
+                tmp.path().join("credentials.json"),
+            )),
+        )
+        .await
+        .unwrap();
         let (thread_id, message_id) = core
             .db
             .write(|conn| {
