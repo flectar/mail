@@ -459,7 +459,8 @@ pub(crate) async fn change_occurrence(
     if !origin_takes(&server, &patch) {
         return Err(CoreError::Jmap(NOT_ORIGIN.into()));
     }
-    let mut schedule = queued.schedule && has_guests(&server) && !changes::per_user_only(&patch);
+    let mut schedule =
+        queued.schedule && has_guests(&server) && !changes::per_user_only(&patch, &server);
     let mut owed = false;
     loop {
         let arguments = json!({
@@ -704,7 +705,7 @@ fn unreadable() -> CoreError {
 /// change only their own members (draft section 5.9), which the servers
 /// leave to the client.
 fn origin_takes(server: &Map<String, Value>, patch: &Map<String, Value>) -> bool {
-    server.get("isOrigin") != Some(&Value::Bool(false)) || changes::per_user_only(patch)
+    server.get("isOrigin") != Some(&Value::Bool(false)) || changes::per_user_only(patch, server)
 }
 
 /// What uploading changes came to.
@@ -1017,7 +1018,8 @@ fn schedules(row: &SyncRow, kind: &SendKind, server: Option<&Map<String, Value>>
         && match kind {
             SendKind::Create(event) => has_guests(event),
             SendKind::Update { patch, .. } => {
-                !changes::per_user_only(patch) && (guests_here || server.is_some_and(has_guests))
+                !changes::per_user_only(patch, server.unwrap_or(&Map::new()))
+                    && (guests_here || server.is_some_and(has_guests))
             }
             SendKind::Delete { leave, .. } => {
                 leave.is_empty()
