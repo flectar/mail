@@ -978,6 +978,8 @@ struct MockContacts {
     refuse_conversion: bool,
     /// How many more ContactCard/set calls find the cards in another state.
     mismatches: usize,
+    /// How many more ContactCard/query calls fail before answering.
+    fail_queries: usize,
     /// How many cards ContactCard/set created.
     created: usize,
     /// How many address books AddressBook/set created.
@@ -1280,6 +1282,10 @@ impl MockContacts {
             "get" => logged_get(objects, log, args),
             "changes" => logged_changes(log, forgotten, args)?,
             "query" => {
+                if method == "ContactCard/query" && self.fail_queries > 0 {
+                    self.fail_queries -= 1;
+                    return Err(json!({"type": "serverFail"}));
+                }
                 // No filter, a uid, or an OR of uids.
                 let uids = match &args["filter"] {
                     Value::Null => None,
@@ -5703,6 +5709,71 @@ async fn contacts_are_listed_then_follow_their_changes() {
         .count();
     assert_eq!(listings, 1);
     assert_eq!(mock.calls("AddressBook/changes").len(), 5);
+}
+
+#[tokio::test]
+async fn contacts_list_again_after_failing_to_list_resubscribed_book() {
+    let (_dir, ctx, _config) = fixture().await;
+    let (mock, server) = contacts_server(
+        vec![
+            address_book("personal", "Personal", true),
+            address_book("team", "Team", false),
+        ],
+        vec![
+            contact_card("ada", "Ada Lovelace", "ada@example.test", &["personal"]),
+            contact_card("bob", "Bob", "bob@example.test", &["team"]),
+        ],
+    );
+    let mock = mock.start().await;
+    assert!(super::super::contacts::sync(&ctx, 1, &mock.connected).await);
+    assert_eq!(
+        saved_contacts(&ctx).await,
+        [saved("Ada Lovelace", "ada@example.test", "Personal")]
+    );
+    let initial_book_state = ctx
+        .db
+        .read(|conn| repo::jmap_contacts::account(conn, 1))
+        .await
+        .unwrap()
+        .unwrap()
+        .book_state;
+
+    // Resubscribing on another device widens the books; if the card listing
+    // then fails, card_state must already be cleared so the next sync retries
+    // a full listing instead of only following card changes.
+    {
+        let mut server = server.lock().unwrap();
+        server.put_book(address_book("team", "Team", true));
+        server.fail_queries = 1;
+    }
+    assert!(!super::super::contacts::sync(&ctx, 1, &mock.connected).await);
+    let after_failure = ctx
+        .db
+        .read(|conn| repo::jmap_contacts::account(conn, 1))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(after_failure.book_state, initial_book_state);
+    assert_eq!(after_failure.card_state, None);
+
+    // The next sync lists every card again and finds Bob even without any
+    // card change on the server.
+    assert!(super::super::contacts::sync(&ctx, 1, &mock.connected).await);
+    let after_retry = ctx
+        .db
+        .read(|conn| repo::jmap_contacts::account(conn, 1))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(after_retry.card_state.is_some());
+    assert_eq!(mock.calls("ContactCard/query").len(), 3);
+    assert_eq!(
+        saved_contacts(&ctx).await,
+        [
+            saved("Ada Lovelace", "ada@example.test", "Personal"),
+            saved("Bob", "bob@example.test", "Team"),
+        ]
+    );
 }
 
 #[tokio::test]
