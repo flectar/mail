@@ -46,7 +46,8 @@ export component ComposeDialog inherits Rectangle {
             // The same message comes back up, ready to go on writing.
             composer.focus-body();
         }
-        // Otherwise a new message replaced it and took its opening focus.
+        // Otherwise a new message replaced it and took its opening focus,
+        // whichever of the two changed callbacks runs first.
     }
 
     // Keep the workspace visible for context. While the composer is up it
