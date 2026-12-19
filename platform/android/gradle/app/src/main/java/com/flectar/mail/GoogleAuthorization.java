@@ -8,6 +8,8 @@ import android.os.Looper;
 import com.google.android.gms.auth.api.identity.AuthorizationRequest;
 import com.google.android.gms.auth.api.identity.AuthorizationResult;
 import com.google.android.gms.auth.api.identity.Identity;
+import com.google.android.gms.common.api.ApiException;
+import com.google.android.gms.common.api.CommonStatusCodes;
 import com.google.android.gms.common.api.Scope;
 
 import java.util.ArrayList;
@@ -83,11 +85,30 @@ final class GoogleAuthorization {
     }
 
     private static void fail(long requestId, Exception error) {
+        nativeResult(requestId, "", 0, failureText(error));
+    }
+
+    /** Marks a failure as being about the account a request named. */
+    static final String ACCOUNT_UNAVAILABLE = "account_unavailable:";
+
+    /**
+     * What Rust is told of a failed authorization. Play services reports an
+     * account it can't use, as one that isn't on the device, as
+     * INVALID_ACCOUNT or SIGN_IN_REQUIRED, which Rust answers by letting
+     * the person pick the account.
+     */
+    static String failureText(Exception error) {
         String detail = error.getMessage();
-        nativeResult(
-                requestId,
-                "",
-                0,
-                detail == null || detail.isEmpty() ? error.getClass().getSimpleName() : detail);
+        if (detail == null || detail.isEmpty()) {
+            detail = error.getClass().getSimpleName();
+        }
+        if (error instanceof ApiException) {
+            int status = ((ApiException) error).getStatusCode();
+            if (status == CommonStatusCodes.INVALID_ACCOUNT
+                    || status == CommonStatusCodes.SIGN_IN_REQUIRED) {
+                return ACCOUNT_UNAVAILABLE + detail;
+            }
+        }
+        return detail;
     }
 }

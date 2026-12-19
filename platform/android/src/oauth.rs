@@ -501,6 +501,12 @@ fn deliver_google_result(
     let result = if !error.is_empty() {
         if error.starts_with("needs_reauth:") {
             Err(CoreError::NeedsReauth)
+        } else if error.starts_with("account_unavailable:") {
+            // Play services can't use the account the request named.
+            Err(CoreError::Auth(
+                flectar_mail::flectar_mail_core::oauth::redirect::PLATFORM_ACCOUNT_UNAVAILABLE
+                    .into(),
+            ))
         } else {
             Err(CoreError::Auth(format!(
                 "Google authorization failed: {error}"

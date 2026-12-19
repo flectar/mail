@@ -154,14 +154,43 @@ fn is_missing_credential(error: &CoreError) -> bool {
     crate::accounts::credentials::is_missing(error)
 }
 
-pub fn platform_google_marker(scopes: &[&str]) -> std::result::Result<String, &'static str> {
+/// The longest address a Play services marker keeps.
+const MAX_PLATFORM_ACCOUNT_BYTES: usize = 320;
+
+/// What a Play services sign-in stores in place of a refresh token: the
+/// scopes it was granted and, when known, the Google account it was for,
+/// spelled as Google reported it. That is how the device names the account,
+/// which a stored address imported with other capitals or dots may not be.
+/// A marker without an account, as sign-ins before it was kept wrote, still
+/// reads.
+pub fn platform_google_marker(
+    scopes: &[&str],
+    account: Option<&str>,
+) -> std::result::Result<String, &'static str> {
     if scopes.is_empty() || scopes.iter().any(|scope| scope.contains('\n')) {
         return Err("invalid platform OAuth scopes");
     }
-    Ok(format!(
+    let engine = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let mut marker = format!(
         "{PLATFORM_GOOGLE_PREFIX}{}",
-        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(scopes.join("\n"))
-    ))
+        engine.encode(scopes.join("\n"))
+    );
+    if let Some(account) = account {
+        if !valid_platform_account(account) {
+            return Err("invalid platform OAuth account");
+        }
+        // The base64url alphabet has no dot, so it can't be mistaken for
+        // part of the scopes.
+        marker.push('.');
+        marker.push_str(&engine.encode(account));
+    }
+    Ok(marker)
+}
+
+fn valid_platform_account(account: &str) -> bool {
+    !account.trim().is_empty()
+        && account.len() <= MAX_PLATFORM_ACCOUNT_BYTES
+        && !account.chars().any(char::is_control)
 }
 
 /// Whether a stored OAuth bundle holds a Play services marker instead of a
@@ -171,18 +200,38 @@ pub(crate) fn is_platform_managed(bundle: &str) -> bool {
         .is_ok_and(|bundle| bundle.refresh_token.starts_with(PLATFORM_GOOGLE_PREFIX))
 }
 
-fn platform_google_scopes(marker: &str) -> Option<Vec<String>> {
+/// What a Play services marker holds.
+#[derive(Debug, PartialEq, Eq)]
+struct PlatformGrant {
+    scopes: Vec<String>,
+    /// The Google account as Google spelled it, if the sign-in kept it.
+    account: Option<String>,
+}
+
+fn platform_google_grant(marker: &str) -> Option<PlatformGrant> {
+    let engine = base64::engine::general_purpose::URL_SAFE_NO_PAD;
     let encoded = marker.strip_prefix(PLATFORM_GOOGLE_PREFIX)?;
-    let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(encoded)
-        .ok()?;
-    let decoded = String::from_utf8(decoded).ok()?;
+    let (encoded_scopes, encoded_account) = match encoded.split_once('.') {
+        Some((scopes, account)) => (scopes, Some(account)),
+        None => (encoded, None),
+    };
+    let decoded = String::from_utf8(engine.decode(encoded_scopes).ok()?).ok()?;
     let scopes = decoded
         .split('\n')
         .filter(|scope| !scope.is_empty())
         .map(str::to_owned)
         .collect::<Vec<_>>();
-    (!scopes.is_empty()).then_some(scopes)
+    if scopes.is_empty() {
+        return None;
+    }
+    let account = match encoded_account {
+        Some(encoded) => {
+            let account = String::from_utf8(engine.decode(encoded).ok()?).ok()?;
+            Some(valid_platform_account(&account).then_some(account)?)
+        }
+        None => None,
+    };
+    Some(PlatformGrant { scopes, account })
 }
 
 #[derive(serde::Deserialize)]
@@ -447,13 +496,17 @@ impl TokenProvider {
         let mut oauth = self.oauth_credentials(account_id, Some(provider)).await?;
 
         if provider == Provider::Gmail
-            && let Some(scopes) = platform_google_scopes(&oauth.refresh_token)
+            && let Some(grant) = platform_google_grant(&oauth.refresh_token)
         {
-            let scope_refs = scopes.iter().map(String::as_str).collect::<Vec<_>>();
+            let scope_refs = grant.scopes.iter().map(String::as_str).collect::<Vec<_>>();
             // Name the account: without one, the platform answers for
             // whichever account it picks, which with two Google accounts on
-            // the device can be the other one.
-            let account = self.platform_account(account_id).await?;
+            // the device can be the other one. Google's own spelling from
+            // the sign-in comes first, as the device names the account so.
+            let account = match grant.account {
+                Some(account) => account,
+                None => self.platform_account(account_id).await?,
+            };
             let result = self
                 .oauth_platform
                 .authorize_platform(provider, &scope_refs, Some(&account), false)
@@ -662,11 +715,30 @@ mod platform_marker_tests {
 
     #[test]
     fn platform_google_marker_round_trips_scopes() {
-        let marker = platform_google_marker(&["openid", "scope/a"]).unwrap();
+        let marker = platform_google_marker(&["openid", "scope/a"], None).unwrap();
         assert_eq!(
-            platform_google_scopes(&marker).unwrap(),
-            vec!["openid".to_owned(), "scope/a".to_owned()]
+            platform_google_grant(&marker).unwrap(),
+            PlatformGrant {
+                scopes: vec!["openid".to_owned(), "scope/a".to_owned()],
+                account: None,
+            }
         );
+    }
+
+    #[test]
+    fn platform_google_marker_keeps_the_account_as_google_spelled_it() {
+        let marker =
+            platform_google_marker(&["openid", "scope/a"], Some("john.doe@gmail.com")).unwrap();
+        assert_eq!(
+            platform_google_grant(&marker).unwrap(),
+            PlatformGrant {
+                scopes: vec!["openid".to_owned(), "scope/a".to_owned()],
+                account: Some("john.doe@gmail.com".to_owned()),
+            }
+        );
+        assert!(platform_google_marker(&["openid"], Some("a\nb@gmail.com")).is_err());
+        // A marker whose account part is damaged is no marker at all.
+        assert!(platform_google_grant(&format!("{marker}!")).is_none());
     }
 }
 
@@ -999,7 +1071,7 @@ mod tests {
         if with_accounts {
             provider = provider.with_accounts(db);
         }
-        let marker = platform_google_marker(&["https://mail.google.com/", "email"]).unwrap();
+        let marker = platform_google_marker(&["https://mail.google.com/", "email"], None).unwrap();
         for id in [7, 8] {
             provider
                 .store_initial(
@@ -1038,6 +1110,42 @@ mod tests {
                 (Some("second@gmail.com".to_owned()), false),
                 (Some("first@gmail.com".to_owned()), false),
             ]
+        );
+    }
+
+    // A stored address imported with other capitals isn't how the device
+    // names the account: the spelling Google reported at sign-in is.
+    #[tokio::test]
+    async fn a_platform_refresh_names_the_account_as_google_spelled_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let (provider, platform) = platform_accounts(directory.path(), false).await;
+        let marker = platform_google_marker(
+            &["https://mail.google.com/", "email"],
+            Some("first@gmail.com"),
+        )
+        .unwrap();
+        provider
+            .store_initial(
+                7,
+                "signed-in-access".into(),
+                Some(3600),
+                Some(marker),
+                PLATFORM_GOOGLE_CLIENT.into(),
+                None,
+            )
+            .await
+            .unwrap();
+        provider.invalidate(7).await;
+
+        // No address store is attached, so the name can only come from the
+        // marker.
+        assert_eq!(
+            provider.access_token(7, Provider::Gmail).await.unwrap(),
+            "platform-access"
+        );
+        assert_eq!(
+            *platform.asked.lock().unwrap(),
+            vec![(Some("first@gmail.com".to_owned()), false)]
         );
     }
 

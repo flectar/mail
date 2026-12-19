@@ -559,11 +559,7 @@ public final class FlectarActivity extends NativeActivity {
     }
 
     private static void deliverFailure(long requestId, Exception error) {
-        String detail = error.getMessage();
         nativeGoogleAuthorizationResult(
-                requestId,
-                "",
-                0,
-                detail == null || detail.isEmpty() ? error.getClass().getSimpleName() : detail);
+                requestId, "", 0, GoogleAuthorization.failureText(error));
     }
 }

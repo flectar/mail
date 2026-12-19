@@ -21,6 +21,18 @@ pub struct PlatformAuthorization {
     pub expires_in: Option<i64>,
 }
 
+/// What a platform authorization fails with when it named an account the
+/// platform can't use, as one that isn't on the device or is spelled
+/// otherwise there. An interactive request then lets the person pick.
+pub const PLATFORM_ACCOUNT_UNAVAILABLE: &str =
+    "this Google account isn't on this device; add it in the device's settings, or sign in again";
+
+/// Whether `error` says the account a platform authorization named can't
+/// be used there.
+pub fn is_platform_account_unavailable(error: &CoreError) -> bool {
+    matches!(error, CoreError::Auth(message) if message == PLATFORM_ACCOUNT_UNAVAILABLE)
+}
+
 #[async_trait]
 pub trait OAuthRedirectSession: Send {
     fn redirect_uri(&self) -> &str;
