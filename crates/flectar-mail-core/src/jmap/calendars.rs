@@ -724,9 +724,10 @@ fn taken_outcome(sending: Sending, server: &Value) -> Option<Outcome> {
     })
 }
 
-/// A new event, `kind`, that the server refused for vendor members (those
-/// with a colon in their names) it doesn't take, such as Cyrus, without
-/// them.
+/// A new event, `kind`, that the server refused for vendor members it
+/// doesn't take, such as Cyrus, without them: members of the event itself
+/// with a colon in their names, rather than paths into it, such as an
+/// override's, whose keys are times.
 fn adapted(kind: &SendKind, error: &Value) -> Option<SendKind> {
     let SendKind::Create(event) = kind else {
         return None;
@@ -735,7 +736,10 @@ fn adapted(kind: &SendKind, error: &Value) -> Option<SendKind> {
         return None;
     }
     let properties = strings(&error["properties"]);
-    if properties.is_empty() || !properties.iter().all(|property| property.contains(':')) {
+    let vendor = |property: &String| {
+        property.contains(':') && !property.contains('/') && event.contains_key(property)
+    };
+    if properties.is_empty() || !properties.iter().all(vendor) {
         return None;
     }
     let mut event = event.clone();
@@ -1659,6 +1663,11 @@ mod tests {
         );
         // Not for members of its own, nor for changes of events.
         assert!(adapted(&kind(), &refused(json!(["title", "example.com:mood"]))).is_none());
+        // Nor for paths into it, such as an override's, whose keys are
+        // times, nor for members it doesn't have.
+        let path = "recurrenceOverrides/2026-12-14T09:30:00";
+        assert!(adapted(&kind(), &refused(json!([path]))).is_none());
+        assert!(adapted(&kind(), &refused(json!(["example.com:tone"]))).is_none());
         assert!(adapted(&kind(), &json!({"type": "forbidden"})).is_none());
         let update = SendKind::Update {
             remote_id: "e1".into(),
