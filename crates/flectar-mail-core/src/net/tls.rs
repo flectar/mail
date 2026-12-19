@@ -1,8 +1,11 @@
 //! TLS trust for every connection the app makes, mail protocols and HTTP:
 //! the operating system's certificate verifier, certificates a user imported
-//! for one account, and the development switch that disables verification.
+//! for one account, the certificates a user accepted for one of its servers
+//! despite their names, and the development switch that disables
+//! verification.
 
 use crate::error::{CoreError, Result};
+use crate::models::CertificateException;
 use rustls::client::WebPkiServerVerifier;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::CryptoProvider;
@@ -33,6 +36,12 @@ fn provider() -> Arc<CryptoProvider> {
     });
     PROVIDER.clone()
 }
+
+mod exceptions;
+pub use exceptions::{
+    CertificateMismatch, NameMismatch, PathCertificate, PresentedCertificate, fingerprint,
+    name_mismatch, retain_for_servers, validate as validate_exceptions,
+};
 
 #[cfg(any(platform_trust, test))]
 mod platform;
@@ -264,15 +273,32 @@ pub fn client_builder() -> reqwest::ClientBuilder {
         .no_gzip()
 }
 
+/// The system's verifier, or none with the development switch.
+fn default_verifier() -> Arc<dyn ServerCertVerifier> {
+    if insecure() {
+        tracing::warn!("FLECTAR_MAIL_TLS_INSECURE=1: TLS certificate verification is DISABLED");
+        Arc::new(NoVerify(provider()))
+    } else {
+        system_verifier()
+    }
+}
+
 fn system_config() -> Arc<rustls::ClientConfig> {
+    static CONFIG: LazyLock<Arc<rustls::ClientConfig>> =
+        LazyLock::new(|| Arc::new(client_config(default_verifier())));
+    CONFIG.clone()
+}
+
+/// `system_config` for mail servers, whose name mismatches carry the
+/// certificate. Kept, like it, for every connection, so that they resume
+/// TLS sessions.
+fn mail_config() -> Arc<rustls::ClientConfig> {
     static CONFIG: LazyLock<Arc<rustls::ClientConfig>> = LazyLock::new(|| {
-        let verifier = if insecure() {
-            tracing::warn!("FLECTAR_MAIL_TLS_INSECURE=1: TLS certificate verification is DISABLED");
-            Arc::new(NoVerify(provider()))
-        } else {
-            system_verifier()
-        };
-        Arc::new(client_config(verifier))
+        Arc::new(client_config(exceptions::verifier(
+            default_verifier(),
+            Vec::new(),
+            Vec::new(),
+        )))
     });
     CONFIG.clone()
 }
@@ -305,10 +331,28 @@ pub fn trusted_certificates(pem: &str) -> Result<Vec<rustls::pki_types::Certific
     Ok(certificates)
 }
 
-/// The TLS client of an account: the operating system's trust, plus any
-/// certificates the user imported for this account.
-pub fn connector(pem: &str) -> Result<TlsConnector> {
-    account_config(pem).map(TlsConnector::from)
+/// The TLS client of an account's mail server at `host` and `port`: the
+/// operating system's trust, plus any certificates the user imported for
+/// this account, plus the certificates its `exceptions` accept for this
+/// server despite their names (#891).
+pub fn connector(
+    pem: &str,
+    exceptions: &[CertificateException],
+    host: &str,
+    port: u16,
+) -> Result<TlsConnector> {
+    let accepted = exceptions::accepted(exceptions, host, port);
+    if pem.is_empty() && accepted.is_empty() {
+        return Ok(TlsConnector::from(mail_config()));
+    }
+    let verifier = if pem.is_empty() {
+        default_verifier()
+    } else {
+        account_verifier(pem)?
+    };
+    Ok(TlsConnector::from(Arc::new(client_config(
+        exceptions::verifier(verifier, accepted, trusted_certificates(pem)?),
+    ))))
 }
 
 /// `connector` for an account's own HTTPS connections, offering only
@@ -324,6 +368,11 @@ fn account_config(pem: &str) -> Result<Arc<rustls::ClientConfig>> {
     if pem.is_empty() {
         return Ok(system_config());
     }
+    Ok(Arc::new(client_config(account_verifier(pem)?)))
+}
+
+/// The verifier of an account with imported certificates, `pem`.
+fn account_verifier(pem: &str) -> Result<Arc<dyn ServerCertVerifier>> {
     let imported = trusted_certificates(pem)?;
     let mut roots = rustls::RootCertStore::empty();
     for cert in &imported {
@@ -334,12 +383,11 @@ fn account_config(pem: &str) -> Result<Arc<rustls::ClientConfig>> {
     let imported_roots = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider())
         .build()
         .map_err(|e| CoreError::Tls(e.to_string()))?;
-    let config = client_config(Arc::new(AccountVerifier {
+    Ok(Arc::new(AccountVerifier {
         system: system_verifier(),
         imported_roots,
         imported,
-    }));
-    Ok(Arc::new(config))
+    }))
 }
 
 /// What the user can do about a failed handshake, for the end of an error
@@ -364,6 +412,11 @@ fn certificate_or_version_advice(error: &std::io::Error) -> Option<&'static str>
         Some(rustls::Error::InvalidCertificate(
             CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. },
         )) => "Use the server name shown on its certificate.",
+        Some(rustls::Error::InvalidCertificate(CertificateError::Other(other)))
+            if other.0.is::<NameMismatch>() =>
+        {
+            "Use the server name shown on its certificate."
+        }
         Some(rustls::Error::InvalidCertificate(
             CertificateError::Expired
             | CertificateError::ExpiredContext { .. }
@@ -397,6 +450,30 @@ fn certificate_or_version_advice(error: &std::io::Error) -> Option<&'static str>
     Some(advice)
 }
 
+/// The error of a failed handshake with an account's `protocol` server at
+/// `host` and `port`. A certificate issued for other names comes back as
+/// such, so that the user can be offered to accept it for this server.
+pub fn handshake_error(
+    protocol: &'static str,
+    host: &str,
+    port: u16,
+    error: &std::io::Error,
+) -> CoreError {
+    match name_mismatch(error) {
+        Some(mismatch) => CoreError::CertificateNameMismatch(Box::new(CertificateMismatch {
+            protocol,
+            host: host.to_owned(),
+            port,
+            certificate: mismatch.certificate.clone(),
+            changed: mismatch.changed,
+        })),
+        None => CoreError::Tls(format!(
+            "{protocol} {host}:{port}: {error}. {}",
+            handshake_advice(error)
+        )),
+    }
+}
+
 /// Complete a TLS handshake on `tcp`, verifying the certificate for `host`.
 pub async fn handshake(
     connector: &TlsConnector,
@@ -422,6 +499,132 @@ mod tests {
 
     fn certificate(error: CertificateError) -> std::io::Error {
         failed(rustls::Error::InvalidCertificate(error))
+    }
+
+    /// Serve a certificate issued for localhost by a root only the test
+    /// trusts on a local port, for as many connections as come.
+    async fn serve_school() -> u16 {
+        serve(include_str!(
+            "../../tests/fixtures/tls/inspected-server.pem"
+        ))
+        .await
+    }
+
+    /// Serve `certificate` on a local port, for as many connections as come.
+    async fn serve(certificate: &str) -> u16 {
+        use rustls::pki_types::PrivateKeyDer;
+        use rustls::pki_types::pem::PemObject;
+        const KEY: &str = include_str!("../../tests/fixtures/tls/server-key.pem");
+        let config = rustls::ServerConfig::builder_with_provider(provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![CertificateDer::from_pem_slice(certificate.as_bytes()).unwrap()],
+                PrivateKeyDer::from_pem_slice(KEY.as_bytes()).unwrap(),
+            )
+            .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let _ = acceptor.accept(tcp).await;
+            }
+        });
+        port
+    }
+
+    /// Connect to the server on `port` as the account's IMAP server
+    /// `imap.school.example` with `exceptions`.
+    async fn connect_to_school(port: u16, exceptions: &[CertificateException]) -> Result<()> {
+        const ROOT: &str = include_str!("../../tests/fixtures/tls/inspection-ca.pem");
+        connect_with(ROOT, port, exceptions).await
+    }
+
+    /// `connect_to_school` for an account that imported `root`.
+    async fn connect_with(
+        root: &str,
+        port: u16,
+        exceptions: &[CertificateException],
+    ) -> Result<()> {
+        let host = "imap.school.example";
+        let connector = connector(root, exceptions, host, port)?;
+        let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        handshake(&connector, tcp, host)
+            .await
+            .map(drop)
+            .map_err(|error| handshake_error("IMAP", host, port, &error))
+    }
+
+    #[tokio::test]
+    async fn an_exception_holds_for_its_port_alone() {
+        let port = serve_school().await;
+        let error = connect_to_school(port, &[]).await.unwrap_err();
+        let CoreError::CertificateNameMismatch(mismatch) = error else {
+            panic!("{error}");
+        };
+        let elsewhere = CertificateException {
+            port: port.wrapping_add(1),
+            ..mismatch.exception()
+        };
+        let error = connect_to_school(port, &[elsewhere]).await.unwrap_err();
+        let CoreError::CertificateNameMismatch(mismatch) = &error else {
+            panic!("{error}");
+        };
+        assert!(!mismatch.changed);
+    }
+
+    #[tokio::test]
+    async fn a_certificate_for_a_wildcard_alone_can_be_accepted_for_a_server() {
+        const ROOT: &str = include_str!("../../tests/fixtures/tls/path-root.pem");
+        let port = serve(include_str!("../../tests/fixtures/tls/wildcard.pem")).await;
+        let error = connect_with(ROOT, port, &[]).await.unwrap_err();
+        let CoreError::CertificateNameMismatch(mismatch) = &error else {
+            panic!("{error}");
+        };
+        assert_eq!(mismatch.certificate.names, ["*.provider.example"]);
+        connect_with(ROOT, port, &[mismatch.exception()])
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_certificate_for_other_names_can_be_accepted_for_its_server() {
+        let port = serve_school().await;
+        let error = connect_to_school(port, &[]).await.unwrap_err();
+        let CoreError::CertificateNameMismatch(mismatch) = &error else {
+            panic!("{error}");
+        };
+        assert_eq!(
+            (mismatch.protocol, mismatch.host.as_str()),
+            ("IMAP", "imap.school.example")
+        );
+        assert_eq!(mismatch.certificate.names, ["localhost"]);
+        assert_eq!(error.code(), "tls");
+        assert!(
+            error.to_string().contains(
+                "the server's certificate is issued for localhost, not imap.school.example"
+            ),
+            "{error}"
+        );
+        let accepted = mismatch.exception();
+        assert_eq!(accepted.port, mismatch.port);
+        connect_to_school(port, std::slice::from_ref(&accepted))
+            .await
+            .unwrap();
+        // With another certificate accepted for this server, the server's
+        // certificate changed, and the error says so.
+        let replaced = CertificateException {
+            sha256: "0".repeat(64),
+            ..accepted
+        };
+        let error = connect_to_school(port, &[replaced]).await.unwrap_err();
+        let CoreError::CertificateNameMismatch(mismatch) = &error else {
+            panic!("{error}");
+        };
+        assert!(mismatch.changed);
+        assert!(error.to_string().contains("certificate changed"), "{error}");
     }
 
     #[test]

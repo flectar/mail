@@ -478,6 +478,7 @@ async fn read_contact_file(
 
 pub(crate) fn validate_portable_account(config: &PortableAccountConfig) -> Result<()> {
     net::tls::trusted_certificates(&config.settings.connection.trusted_certificate_pem)?;
+    net::tls::validate_exceptions(&config.settings.connection.certificate_exceptions)?;
     let email = config.email.trim();
     if email.len() > 320 || !email.contains('@') {
         return Err(CoreError::Other(format!(
@@ -616,6 +617,7 @@ fn restored_account(mut config: PortableAccountConfig) -> PortableAccountConfig 
         connection.incoming_security = servers.incoming_security;
         connection.smtp_security = servers.smtp_security;
         connection.trusted_certificate_pem.clear();
+        connection.certificate_exceptions.clear();
     }
     config.settings.connection.proxy = net::proxy::AccountProxy::App;
     config
@@ -3000,6 +3002,7 @@ impl Core {
 
     pub async fn add_account_password(&self, args: AddPasswordAccountArgs) -> Result<Account> {
         net::tls::trusted_certificates(&args.connection.trusted_certificate_pem)?;
+        net::tls::validate_exceptions(&args.connection.certificate_exceptions)?;
         let email = normalize_account_email(&args.email)
             .ok_or_else(|| CoreError::Auth("enter a valid email address".into()))?;
         let mut args = AddPasswordAccountArgs {
@@ -3050,6 +3053,14 @@ impl Core {
         if args.connection.incoming_login == LoginMethod::None {
             args.connection.incoming_login = LoginMethod::Automatic;
         }
+        // Exceptions are kept for the servers the account still has (#891).
+        net::tls::retain_for_servers(
+            &mut args.connection.certificate_exceptions,
+            &[
+                (&args.incoming_host, args.incoming_port),
+                (&args.smtp_host, args.smtp_port),
+            ],
+        );
         if args.username.len() > 512
             || args
                 .connection
