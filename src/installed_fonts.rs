@@ -3,8 +3,9 @@
 //! by searching their names, as the sender picker finds an address, and opens on the font in
 //! use.
 //!
-//! Desktops list them. Phones don't: Android's and iOS's fonts aren't files the composer
-//! reads, and HarmonyOS's are the system's own.
+//! Desktops and OpenHarmony's 2in1 form factor list them. Phones don't: Android's and
+//! iOS's fonts aren't files the composer reads, HarmonyOS's are the system's own, and
+//! OpenHarmony phones and tablets don't expose `/system/fonts` as installed fonts.
 //!
 //! Listing them reads every font file's names, so it happens once. A compose editor loads the
 //! system's fonts anyway, and lists them from its own database when it's made. Without one,
@@ -28,6 +29,11 @@ fn cached_families() -> Option<Arc<[SharedString]>> {
 pub(crate) fn system_fonts() -> Database {
     let mut db = Database::new();
     db.load_system_fonts();
+    // OpenHarmony has no Fontconfig, so load its system font directory
+    // explicitly, as the compose editor does.
+    if let Some(fonts) = crate::platform::email_fonts() {
+        db.load_fonts_dir(fonts.dir);
+    }
     if cfg!(target_os = "macos") {
         remove_bitmap_only_monospace_fonts(&mut db);
     }
@@ -201,7 +207,7 @@ where
     T: ComponentHandle + 'static,
     for<'a> InstalledFonts<'a>: slint::Global<'a, T>,
 {
-    if !cfg!(desktop) {
+    if !crate::platform::lists_installed_fonts() {
         return;
     }
     let fonts = window.global::<InstalledFonts>();
