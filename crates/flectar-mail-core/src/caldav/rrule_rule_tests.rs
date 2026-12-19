@@ -1,5 +1,6 @@
 //! The recurrence examples of RFC 5545 section 3.8.5.3, each with the dates
 //! the RFC lists for it, in America/New_York at 09:00 unless a time is given.
+//! The hourly example uses the UNTIL of RFC erratum 3883.
 
 use chrono::{Duration, NaiveDate};
 
@@ -477,9 +478,40 @@ fn vectors() -> Vec<Vector> {
             false,
         ),
         v(
+            "every 3 hours on one day",
+            "19970902T0900",
+            "FREQ=HOURLY;INTERVAL=3;UNTIL=19970902T210000Z",
+            at("19970902", &["0900", "1200", "1500"]),
+            true,
+        ),
+        v(
+            "every 15 minutes, 6 occurrences",
+            "19970902T0900",
+            "FREQ=MINUTELY;INTERVAL=15;COUNT=6",
+            at(
+                "19970902",
+                &["0900", "0915", "0930", "0945", "1000", "1015"],
+            ),
+            true,
+        ),
+        v(
+            "every hour and a half, 4 occurrences",
+            "19970902T0900",
+            "FREQ=MINUTELY;INTERVAL=90;COUNT=4",
+            at("19970902", &["0900", "1030", "1200", "1330"]),
+            true,
+        ),
+        v(
             "every 20 minutes from 9:00 to 16:40, daily",
             "19970902T0900",
             "FREQ=DAILY;BYHOUR=9,10,11,12,13,14,15,16;BYMINUTE=0,20,40",
+            every_20_minutes(),
+            false,
+        ),
+        v(
+            "every 20 minutes from 9:00 to 16:40, minutely",
+            "19970902T0900",
+            "FREQ=MINUTELY;INTERVAL=20;BYHOUR=9,10,11,12,13,14,15,16",
             every_20_minutes(),
             false,
         ),
@@ -858,12 +890,73 @@ fn dates_added_left_out_and_moved() {
 }
 
 #[test]
+fn hours_and_minutes_keep_their_wall_clock_across_dst() {
+    // Clocks go forward from 02:00 to 03:00 on March 8, 2026, so 02:00 is
+    // read as 03:00 and the two make one occurrence, and 02:30 as 03:30.
+    assert_eq!(
+        starts("20260308T0000", "FREQ=HOURLY;COUNT=5", "", "20260309T0000"),
+        list(&[
+            "20260308T0000",
+            "20260308T0100",
+            "20260308T0300",
+            "20260308T0400"
+        ])
+    );
+    assert_eq!(
+        starts(
+            "20260308T0100",
+            "FREQ=MINUTELY;INTERVAL=45;COUNT=4",
+            "",
+            "20260309T0000"
+        ),
+        list(&[
+            "20260308T0100",
+            "20260308T0145",
+            "20260308T0315",
+            "20260308T0330"
+        ])
+    );
+    // Back from 02:00 to 01:00 on November 1, 2026: 01:00 is read as the
+    // first of the two.
+    let found = occurrences(
+        "20261101T0000",
+        "FREQ=HOURLY;COUNT=4",
+        &calendar("20261101T0000", "FREQ=HOURLY;COUNT=4", ""),
+        ny("20261101T0000"),
+        ny("20261102T0000"),
+    )
+    .unwrap();
+    let hours: Vec<i64> = found
+        .windows(2)
+        .map(|pair| (pair[1].0 - pair[0].0) / HOUR)
+        .collect();
+    assert_eq!(hours, [1, 2, 1]);
+    assert_eq!(
+        starts(
+            "20261101T0900",
+            "FREQ=SECONDLY;INTERVAL=1800;BYHOUR=9,10;COUNT=5",
+            "",
+            "20261103T0000"
+        ),
+        list(&[
+            "20261101T0900",
+            "20261101T0930",
+            "20261101T1000",
+            "20261101T1030",
+            "20261102T0900"
+        ])
+    );
+}
+
+#[test]
 fn rules_that_never_match_stop() {
     let start = ny("20260115T0900");
     for rule in [
         "FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30",
         "FREQ=MONTHLY;BYMONTHDAY=31;BYMONTH=4;COUNT=5",
         "FREQ=DAILY;BYMONTH=2;BYMONTHDAY=30",
+        "FREQ=HOURLY;BYMONTH=2;BYMONTHDAY=30",
+        "FREQ=SECONDLY;BYMONTH=2;BYMONTHDAY=30",
         "FREQ=YEARLY;BYWEEKNO=53;BYMONTH=6",
         "FREQ=MONTHLY;BYDAY=MO;BYSETPOS=6",
     ] {
@@ -875,4 +968,39 @@ fn rules_that_never_match_stop() {
             "{rule}"
         );
     }
+}
+
+#[test]
+fn rules_within_a_day_fill_the_view_at_most_to_the_cap() {
+    let start = ny("20200101T0000");
+    let raw = calendar("20200101T0000", "FREQ=MINUTELY;INTERVAL=15", "");
+    // An old series still reaches today's window, a day of it whole.
+    let day = expand(
+        "FREQ=MINUTELY;INTERVAL=15",
+        start,
+        15 * 60_000,
+        false,
+        Some(&raw),
+        ny("20261215T0000"),
+        ny("20261216T0000"),
+    )
+    .unwrap();
+    assert_eq!(day.len(), 96);
+    assert_eq!(
+        walls([day[0].start, day[95].start]),
+        list(&["20261215T0000", "20261215T2345"])
+    );
+    // A month of it stops at the cap, from the window's start.
+    let month = expand(
+        "FREQ=SECONDLY",
+        start,
+        1_000,
+        false,
+        Some(&calendar("20200101T0000", "FREQ=SECONDLY", "")),
+        ny("20261201T0000"),
+        ny("20270101T0000"),
+    )
+    .unwrap();
+    assert_eq!(month.len(), super::MAX_OCCURRENCES);
+    assert_eq!(month[0].start, ny("20261201T0000"));
 }

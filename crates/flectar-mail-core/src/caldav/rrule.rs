@@ -1,5 +1,5 @@
 //! Recurrence expansion as RFC 5545 section 3.3.10 defines it: every
-//! frequency from DAILY to YEARLY, with INTERVAL, COUNT, UNTIL, WKST and
+//! frequency from SECONDLY to YEARLY, with INTERVAL, COUNT, UNTIL, WKST and
 //! every BYxxx part, BYSETPOS included. The rule's dates are added to by
 //! RDATE and left out by EXDATE, and occurrences changed on their own
 //! (RECURRENCE-ID) take their own times, all read from the raw VCALENDAR.
@@ -22,12 +22,13 @@ use crate::calendar::{SeriesClock, added_dates, parse_dt, parse_ics, repetition}
 const MAX_HORIZON_MS: i64 = 548 * 86_400_000; // ~18 months
 const MAX_CANDIDATES: usize = 100_000;
 const MAX_OCCURRENCES: usize = 250;
-/// The periods (years, months, weeks or days) one
+/// The periods (years, months, weeks, days, hours, minutes or seconds) one
 /// expansion walks at most, so that a rule that never matches, such as
 /// February 30, stops.
 const MAX_PERIODS: usize = 1_000_000;
 /// How far before the window a series without COUNT starts its walk, so that
-/// an occurrence moved on its own from a little earlier still shows.
+/// an occurrence moved on its own from a little earlier still shows. A day,
+/// for rules that repeat within one.
 const LEAD_MS: i64 = 366 * 86_400_000;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -41,6 +42,9 @@ pub struct Occurrence {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Freq {
+    Secondly,
+    Minutely,
+    Hourly,
     Daily,
     Weekly,
     Monthly,
@@ -181,6 +185,9 @@ fn parse_rule(rrule: &str) -> Option<Rule> {
             "FREQ" => {
                 saw_freq = true;
                 rule.freq = match value.to_ascii_uppercase().as_str() {
+                    "SECONDLY" => Freq::Secondly,
+                    "MINUTELY" => Freq::Minutely,
+                    "HOURLY" => Freq::Hourly,
                     "DAILY" => Freq::Daily,
                     "WEEKLY" => Freq::Weekly,
                     "MONTHLY" => Freq::Monthly,
@@ -268,6 +275,14 @@ fn epoch() -> NaiveDate {
     NaiveDate::from_ymd_opt(1970, 1, 1).unwrap_or_default()
 }
 
+/// What one period of a rule makes.
+struct Period {
+    starts: Vec<NaiveDateTime>,
+    /// The first unit worth walking to next, when the period's day, hour or
+    /// minute is ruled out as a whole.
+    skip_to: Option<i64>,
+}
+
 impl Rule {
     /// The rule with what it leaves to its start `start` filled in (RFC
     /// 5545 section 3.3.10): the day, and the time of day.
@@ -289,13 +304,13 @@ impl Rule {
                 _ => {}
             }
         }
-        if self.by_hour.is_empty() {
+        if self.freq >= Freq::Daily && self.by_hour.is_empty() {
             self.by_hour = vec![start.hour()];
         }
-        if self.by_minute.is_empty() {
+        if self.freq >= Freq::Hourly && self.by_minute.is_empty() {
             self.by_minute = vec![start.minute()];
         }
-        if self.by_second.is_empty() {
+        if self.freq >= Freq::Minutely && self.by_second.is_empty() {
             self.by_second = vec![start.second()];
         }
         for list in [&mut self.by_hour, &mut self.by_minute, &mut self.by_second] {
@@ -307,7 +322,7 @@ impl Rule {
 
     /// The period `wall` falls in, as a count of the frequency's units: the
     /// year, the month since year 0, the day (of the week's first day, for a
-    /// week) since 1970.
+    /// week) since 1970, or the hour, minute or second since 1970.
     fn unit_of(&self, wall: NaiveDateTime) -> i64 {
         let day = (wall.date() - epoch()).num_days();
         match self.freq {
@@ -320,6 +335,12 @@ impl Rule {
                 day - i64::from(back)
             }
             Freq::Daily => day,
+            Freq::Hourly => day * 24 + i64::from(wall.hour()),
+            Freq::Minutely => (day * 24 + i64::from(wall.hour())) * 60 + i64::from(wall.minute()),
+            Freq::Secondly => {
+                ((day * 24 + i64::from(wall.hour())) * 60 + i64::from(wall.minute())) * 60
+                    + i64::from(wall.second())
+            }
         }
     }
 
@@ -349,6 +370,13 @@ impl Rule {
             )
             .map(|date| date.and_time(chrono::NaiveTime::MIN)),
             Freq::Weekly | Freq::Daily => day(unit),
+            Freq::Hourly => {
+                day(unit.div_euclid(24))?.checked_add_signed(Duration::hours(unit.rem_euclid(24)))
+            }
+            Freq::Minutely => day(unit.div_euclid(1440))?
+                .checked_add_signed(Duration::minutes(unit.rem_euclid(1440))),
+            Freq::Secondly => day(unit.div_euclid(86_400))?
+                .checked_add_signed(Duration::seconds(unit.rem_euclid(86_400))),
         }
     }
 
@@ -438,15 +466,61 @@ impl Rule {
     }
 
     /// The starts the period `unit` makes, in order, BYSETPOS applied.
-    fn period(&self, unit: i64) -> Option<Vec<NaiveDateTime>> {
+    fn period(&self, unit: i64) -> Option<Period> {
         let start = self.period_start(unit)?;
         let mut starts = Vec::new();
-        for date in self.days(unit, start.date())? {
-            for hour in &self.by_hour {
-                for minute in &self.by_minute {
-                    for second in &self.by_second {
-                        starts.extend(date.and_hms_opt(*hour, *minute, *second));
+        if self.freq >= Freq::Daily {
+            for date in self.days(unit, start.date())? {
+                for hour in &self.by_hour {
+                    for minute in &self.by_minute {
+                        for second in &self.by_second {
+                            starts.extend(date.and_hms_opt(*hour, *minute, *second));
+                        }
                     }
+                }
+            }
+        } else {
+            // A sub-daily period is one hour, minute or second, which the
+            // day parts and the larger time parts limit.
+            let date = start.date();
+            if !self.day_matches(date) {
+                let skip_to = Some(self.unit_of(date.succ_opt()?.and_time(chrono::NaiveTime::MIN)));
+                return Some(Period { starts, skip_to });
+            }
+            if !self.by_hour.is_empty() && !self.by_hour.contains(&start.hour()) {
+                let skip_to =
+                    Some(self.unit_of(start.with_minute(0)?.with_second(0)? + Duration::hours(1)));
+                return Some(Period { starts, skip_to });
+            }
+            if self.freq < Freq::Hourly
+                && !self.by_minute.is_empty()
+                && !self.by_minute.contains(&start.minute())
+            {
+                let skip_to = Some(self.unit_of(start.with_second(0)? + Duration::minutes(1)));
+                return Some(Period { starts, skip_to });
+            }
+            let minutes = if self.freq == Freq::Hourly {
+                self.by_minute.clone()
+            } else {
+                vec![start.minute()]
+            };
+            let seconds = if self.freq == Freq::Secondly {
+                let second = start.second();
+                if self.by_second.is_empty() || self.by_second.contains(&second) {
+                    vec![second]
+                } else {
+                    Vec::new()
+                }
+            } else {
+                self.by_second.clone()
+            };
+            for minute in minutes {
+                for second in &seconds {
+                    starts.extend(
+                        start
+                            .with_minute(minute)
+                            .and_then(|at| at.with_second(*second)),
+                    );
                 }
             }
         }
@@ -464,7 +538,10 @@ impl Rule {
             kept.dedup();
             starts = kept;
         }
-        Some(starts)
+        Some(Period {
+            starts,
+            skip_to: None,
+        })
     }
 
     /// The starts the rule makes after `start`, in order, up to `horizon`,
@@ -493,10 +570,10 @@ impl Rule {
             if period_start - Duration::days(7) > horizon {
                 break;
             }
-            let Some(starts) = self.period(unit) else {
+            let Some(period) = self.period(unit) else {
                 break;
             };
-            for wall in starts {
+            for wall in period.starts {
                 if wall <= start {
                     continue;
                 }
@@ -508,7 +585,10 @@ impl Rule {
                 counted += usize::from(wall >= shown);
                 out.push(wall);
             }
-            k += 1;
+            k = match period.skip_to {
+                Some(to) => (k + 1).max((to - base + step - 1).div_euclid(step)),
+                None => k + 1,
+            };
         }
         out
     }
@@ -581,9 +661,14 @@ pub fn expand(
     }
     // Without COUNT, nothing before the window changes what it holds, so
     // the walk can start a little before it.
+    let lead = if rule.freq < Freq::Daily {
+        86_400_000
+    } else {
+        LEAD_MS
+    };
     let from = window_start
         .saturating_sub(duration_ms.max(0))
-        .saturating_sub(LEAD_MS);
+        .saturating_sub(lead);
     let from = rule
         .count
         .is_none()
@@ -606,7 +691,7 @@ pub fn expand(
         .map(|start| (start, None))
         .collect();
     // A time in the hour clocks skip reads as the hour after, which may
-    // come after a later time or be one too (BYHOUR).
+    // come after a later time or be one too.
     instances.sort_by_key(|(start, _)| *start);
     instances.dedup_by_key(|(start, _)| *start);
     if let Some(raw) = ical_raw {
@@ -1176,7 +1261,6 @@ mod tests {
             // no FREQ
             "COUNT=3",
             "FREQ=FORTNIGHTLY",
-            "FREQ=HOURLY",
             "FREQ=WEEKLY;BYDAY=🦀",
             "FREQ=MONTHLY;BYDAY=1é",
             "FREQ=MONTHLY;BYDAY=0MO",
