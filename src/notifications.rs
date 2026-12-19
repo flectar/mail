@@ -700,9 +700,11 @@ fn core_opened(runtime: &tokio::runtime::Handle, core: &Arc<Core>) {
 /// came while it wasn't running: that is no news for a check in the
 /// background ([`flectar_mail_core::Core::forget_missed`]). The store open
 /// now forgets it, and so does the window's as it opens. A store a check
-/// opens later doesn't: the user hasn't seen what came since.
+/// opens later doesn't: the user hasn't seen what came since. Gmail accounts
+/// wait for new mail in IDLE from now on, until [`app_left_the_front`].
 #[cfg(background_checks)]
 pub(crate) fn app_became_active() {
+    flectar_mail_core::foreground::set_in_front(true);
     FORGET_WHEN_THE_WINDOW_OPENS.store(true, Ordering::Relaxed);
     let ready = ERRANDS
         .lock()
@@ -712,6 +714,13 @@ pub(crate) fn app_became_active() {
     if let Some((_, core)) = ready {
         core.forget_missed();
     }
+}
+
+/// The app is no longer in front of the user, so what runs from now on is
+/// only what the system lets it finish or wakes it for.
+#[cfg(background_checks)]
+pub(crate) fn app_left_the_front() {
+    flectar_mail_core::foreground::set_in_front(false);
 }
 
 /// The app came to the front before the window's store opened.

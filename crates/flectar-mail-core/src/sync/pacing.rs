@@ -53,8 +53,8 @@ const QUOTA_WINDOW: Duration = Duration::from_secs(60);
 /// to [`REFUSED_MOST`]. The same sign-in won't work if tried again unchanged
 /// (RFC 9051 7.1), and fail2ban bans an address after 5 failures in 10
 /// minutes by default.
-const REFUSED_FIRST: Duration = Duration::from_secs(5 * 60);
-const REFUSED_MOST: Duration = Duration::from_secs(5 * 60 * 60);
+pub(crate) const REFUSED_FIRST: Duration = Duration::from_secs(5 * 60);
+pub(crate) const REFUSED_MOST: Duration = Duration::from_secs(5 * 60 * 60);
 
 /// Accounts that start together connect at once up to this many; the rest
 /// take turns.
@@ -138,14 +138,14 @@ impl Backoff {
 }
 
 /// `first`, doubled `times` times, at most `most`.
-fn doubled(first: Duration, most: Duration, times: u32) -> Duration {
+pub(crate) fn doubled(first: Duration, most: Duration, times: u32) -> Duration {
     first
         .checked_mul(1u32.checked_shl(times.min(31)).unwrap_or(u32::MAX))
         .map_or(most, |wait| wait.min(most))
 }
 
 /// `wait`, longer or shorter by up to a quarter.
-fn spread(wait: Duration, random: f64) -> Duration {
+pub(crate) fn spread(wait: Duration, random: f64) -> Duration {
     wait.mul_f64(1.0 - SPREAD + 2.0 * SPREAD * random.clamp(0.0, 1.0))
 }
 

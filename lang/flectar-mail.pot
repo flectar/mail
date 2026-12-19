@@ -8399,10 +8399,6 @@ msgid "Could not turn on sync: {}"
 msgstr ""
 
 #: ui/device-sync.slint
-msgid "Enter the sync server's address, such as https://sync.example.com."
-msgstr ""
-
-#: ui/device-sync.slint
 msgid "Could not remove the device: {}"
 msgstr ""
 
@@ -8503,14 +8499,6 @@ msgstr ""
 #: ui/device-sync.slint
 #: ui/views/onboarding-view.slint
 msgid "Recovery code"
-msgstr ""
-
-#: ui/device-sync.slint
-msgid "Sync server"
-msgstr ""
-
-#: ui/device-sync.slint
-msgid "Leave empty to use Flectar Mail Sync, or enter your own server."
 msgstr ""
 
 #: ui/device-sync.slint
@@ -8935,9 +8923,7 @@ msgid "The code expired. Get a new one on your other device."
 msgstr ""
 
 #: ui/device-sync.slint
-msgid ""
-"No sync on this server uses these words. Check each word, and the server "
-"address."
+msgid "No sync uses these words. Check each word."
 msgstr ""
 
 #: ui/device-sync.slint
