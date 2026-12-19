@@ -26,6 +26,7 @@ from the real components. Open it with
 | Control corners | 8 px, four fifths of the base | `LayoutMetrics.corner-radius` |
 | Card and tab track corners | 10 px, the base | `LayoutMetrics.container-radius` |
 | Small corners, such as a menu row | 6 px, three fifths of the base | `LayoutMetrics.small-radius` |
+| Checkbox corners | 4 px, two fifths of the base, from 2 to 4.5 px | `LayoutMetrics.check-radius` |
 | Button label room | 12 px each side | `LayoutMetrics.button-padding` |
 | Field and select text room | 12 px each side | `LayoutMetrics.field-padding` |
 | Edge of a button | 1 px of the text color at 13%, white at 12% in dark mode | `AppTheme.control-edge` |
@@ -59,8 +60,10 @@ Corners picks it: Square, Small, Default, Large or Larger set the base to 0, 5,
 corner that isn't one of the named values is the base times its share, such as
 `LayoutMetrics.corner-base * 1.2` for a 12 px corner at the default. Things
 round by nature stay round, such as avatars, a switch's track, a radio button,
-dots and progress bars, with `self.height / 2`. `scripts/check-design-corners.py`
-fails the build when any file has a corner written in fixed pixels.
+dots and progress bars, with `self.height / 2`. A checkbox never turns round.
+Its corner stays between 2 and 4.5 px (`LayoutMetrics.check-radius`), so it
+can't pass for a radio button. `scripts/check-design-corners.py` fails the
+build when any file has a corner written in fixed pixels.
 
 ## Controls
 

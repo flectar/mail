@@ -7,6 +7,9 @@ use flectar_mail_core::error::{CoreError, Result};
 use flectar_mail_core::models::{SaveDraftArgs, View};
 use gmail_support::{Gmail, start_core, start_gmail, subjects, sync, trust_server};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::oneshot;
+use tokio::time::timeout;
 
 #[path = "support/gmail.rs"]
 mod gmail_support;
@@ -73,16 +76,26 @@ fn an_agent_changes_its_gmail_draft_until_the_user_does() {
         assert!(core.agent_draft_unchanged(quote).await.unwrap());
 
         // The user edits one draft in another app and moves one to Trash
-        // there. The agent saves both before the next sync.
+        // there. The agent saves both before the next sync. The first save
+        // starts a sync to upload it, and the second comes while that sync
+        // reads what changed on Gmail (#1024).
         let edited = "Subject: beach\r\nFrom: me@gmail.example\r\n\r\nMine";
         gmail.lock().unwrap().write("holiday", edited);
         gmail.lock().unwrap().change("invoice", &["TRASH"], &[]);
         let trashed = mime("invoice");
         let calls = gmail.lock().unwrap().calls.len();
-        for (subject, draft) in [("holiday", holiday), ("invoice", invoice)] {
-            let saved = save(&core, Some(draft), subject, "Second").await;
-            assert_eq!(saved.unwrap(), draft);
-        }
+        let (started, reading) = oneshot::channel();
+        let (resume, paused) = oneshot::channel();
+        gmail.lock().unwrap().hold_history = Some((started, paused));
+        let saved = save(&core, Some(holiday), "holiday", "Second").await;
+        assert_eq!(saved.unwrap(), holiday);
+        timeout(Duration::from_secs(10), reading)
+            .await
+            .unwrap()
+            .unwrap();
+        let saved = save(&core, Some(invoice), "invoice", "Second").await;
+        assert_eq!(saved.unwrap(), invoice);
+        resume.send(()).unwrap();
         sync(&core).await;
         assert!(gmail.lock().unwrap().calls[calls..].is_empty());
         assert_eq!(mime("holiday"), edited);

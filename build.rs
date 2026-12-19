@@ -20,6 +20,10 @@ fn main() {
         // The system may start the app without its window, for a check for
         // new mail or a button on a notification.
         background_engine: { target_os = "android" },
+        // The system starts the app by running the flectar-mail binary,
+        // src/desktop.rs. Android and OpenHarmony load the library into a
+        // host of their own instead.
+        app_executable: { any(desktop, target_os = "ios") },
         // The build's look shows the system's own symbols as its icons:
         // the Apple-style look, on Apple's systems.
         system_symbols: { all(feature = "look-apple", any(target_os = "macos", target_os = "ios")) },

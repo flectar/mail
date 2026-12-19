@@ -2001,6 +2001,50 @@ mod tests {
         assert_eq!(super::super::store::track(&conn, &pref, &clock).unwrap(), 0);
     }
 
+    /// A version that didn't know a preference left another device's value
+    /// alone, keeping no hash for it. Updated, the device takes that value
+    /// on instead of putting its own default over every device's (#1125).
+    #[test]
+    fn an_updated_device_takes_on_the_value_of_a_preference_new_to_it() {
+        use super::super::store::{load_mirror, track, untracked};
+        let conn = testutil::conn();
+        let id = [7u8; 16];
+        let mut names = Names::default();
+        names.insert(pref_name("removeLinkTracking"), id);
+        let theirs = entry(PREF, json!({"key": "removeLinkTracking", "value": false}));
+        mirror_row(&conn, &id, &theirs);
+        let mirror = load_mirror(&conn).unwrap();
+        let before = snapshot(&conn, &names, &mirror, ([1; 16], json!({}))).unwrap();
+        let pref = BTreeMap::from([(id, before[&id].clone())]);
+        assert_eq!(pref[&id].body["value"], true);
+
+        // Nothing goes up, and a check that doesn't pull finds nothing to do.
+        let clock = Clock::new([1; 16], None);
+        assert!(!untracked(&conn, &pref, &mirror).unwrap());
+        assert_eq!(track(&conn, &pref, &clock).unwrap(), 0);
+
+        // The next pull takes it on with the other records this device
+        // hasn't taken on yet.
+        let waiting = BTreeMap::from([(id, theirs)]);
+        let applied = apply(&conn, &BTreeMap::new(), &waiting, &before, &before).unwrap();
+        let after = snapshot(&conn, &names, &mirror, ([1; 16], json!({}))).unwrap();
+        settle(&conn, &applied.settled, &after).unwrap();
+        assert!(applied.settings_changed);
+        assert!(!repo::settings::get(&conn).unwrap().remove_link_tracking);
+        let pref = BTreeMap::from([(id, after[&id].clone())]);
+        assert!(!untracked(&conn, &pref, &mirror).unwrap());
+        assert_eq!(track(&conn, &pref, &clock).unwrap(), 0);
+
+        // From then on, a change here goes up as usual.
+        let mut settings = repo::settings::get(&conn).unwrap();
+        settings.remove_link_tracking = true;
+        repo::settings::set(&conn, &settings).unwrap();
+        let edited = snapshot(&conn, &names, &mirror, ([1; 16], json!({}))).unwrap();
+        let pref = BTreeMap::from([(id, edited[&id].clone())]);
+        assert!(untracked(&conn, &pref, &mirror).unwrap());
+        assert_eq!(track(&conn, &pref, &clock).unwrap(), 1);
+    }
+
     #[test]
     fn one_mailbox_added_on_two_devices_ends_under_the_smaller_id() {
         let smaller = "11".repeat(16);

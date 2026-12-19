@@ -25,6 +25,7 @@ pub mod events;
 pub mod exchange;
 mod file_io;
 pub mod files;
+pub mod foreground;
 pub mod googlecal;
 pub mod graph;
 pub mod graphcal;
@@ -1297,7 +1298,7 @@ pub struct Core {
     /// What each account's server asked of sync, kept while the app runs
     /// and across restarts of an account's worker.
     pace: Arc<sync::pacing::Pace>,
-    cal_handles: Arc<RwLock<HashMap<i64, caldav::task::CalTaskHandle>>>,
+    cal_tasks: caldav::task::CalTasks,
     card_handles: Arc<RwLock<HashMap<i64, carddav::task::CardDavTaskHandle>>>,
     /// Per-attachment single-flight locks. Concurrent preview/open/save calls
     /// share one remote fetch and cannot race the same `.download.part` file.
@@ -1381,9 +1382,14 @@ fn without_a_damaged_side_store(step: Result<()>) -> Result<()> {
 }
 
 impl Core {
-    #[cfg(desktop)]
+    #[cfg(any(desktop, test))]
     pub async fn start(paths: Paths) -> Result<Core> {
+        #[cfg(desktop)]
         let credentials = Arc::new(credentials::SystemCredentialStore::for_profile(&paths));
+        #[cfg(not(desktop))]
+        let credentials: CredentialStoreHandle = Arc::new(
+            credentials::DevelopmentFileCredentialStore::for_profile(&paths),
+        );
         Self::start_with_platform(
             paths,
             credentials,
@@ -1397,9 +1403,14 @@ impl Core {
     /// folder discovery, and keyword search stay fully enabled, while the
     /// optional local embedding model is left unloaded until a host that
     /// exposes semantic search asks for it.
-    #[cfg(desktop)]
+    #[cfg(any(desktop, test))]
     pub async fn start_mail_ui(paths: Paths) -> Result<Core> {
+        #[cfg(desktop)]
         let credentials = Arc::new(credentials::SystemCredentialStore::for_profile(&paths));
+        #[cfg(not(desktop))]
+        let credentials: CredentialStoreHandle = Arc::new(
+            credentials::DevelopmentFileCredentialStore::for_profile(&paths),
+        );
         Self::start_mail_ui_with_credentials(paths, credentials).await
     }
 
@@ -1470,6 +1481,14 @@ impl Core {
         // Read before any account worker starts, as each records how far it
         // caught up.
         let missed_since = db.read(|conn| repo::accounts::caught_up(conn)).await?;
+        let tokens = TokenProvider::new(credentials.clone(), oauth_redirects.clone());
+        let cal_tasks = caldav::task::CalTasks::new(
+            calendar_db.clone(),
+            db.clone(),
+            bus.clone(),
+            tokens.clone(),
+            credentials.clone(),
+        );
         let core = Core {
             db,
             calendar_db,
@@ -1477,12 +1496,12 @@ impl Core {
             file_work_lock: Arc::new(tokio::sync::Mutex::new(())),
             bus,
             paths: Arc::new(paths),
-            tokens: TokenProvider::new(credentials.clone(), oauth_redirects.clone()),
+            tokens,
             credentials,
             oauth_redirects,
             handles: Arc::new(RwLock::new(HashMap::new())),
             pace: Arc::default(),
-            cal_handles: Arc::new(RwLock::new(HashMap::new())),
+            cal_tasks,
             card_handles: Arc::new(RwLock::new(HashMap::new())),
             attachment_locks: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             #[cfg(feature = "local-embeddings")]
@@ -1670,7 +1689,7 @@ impl Core {
             core.calendar_db.clone(),
             core.bus.clone(),
             core.handles.clone(),
-            core.cal_handles.clone(),
+            core.cal_tasks.clone(),
             scheduler_has_existing_work,
         );
 
@@ -1879,6 +1898,7 @@ impl Core {
             credentials: self.credentials.clone(),
             pace: self.pace.clone(),
             metered: self.metered.clone(),
+            calendars: self.cal_tasks.clone(),
         }
     }
 
@@ -1916,40 +1936,13 @@ impl Core {
     }
 
     async fn spawn_cal_task(&self, account_id: i64) {
-        let handle = caldav::task::spawn(
-            self.calendar_db.clone(),
-            self.db.clone(),
-            self.bus.clone(),
-            self.tokens.clone(),
-            self.credentials.clone(),
-            account_id,
-        );
-        self.cal_handles.write().await.insert(account_id, handle);
+        self.cal_tasks.start(account_id).await;
     }
 
     /// Keep the account's calendar task running exactly while one of its
-    /// connections syncs. Runs after a change was saved, so a failed read
-    /// leaves the task as it is rather than failing that change.
+    /// connections syncs.
     async fn refresh_cal_task(&self, account_id: i64) {
-        let syncing = self
-            .calendar_db
-            .read(move |conn| {
-                Ok(repo::caldav::account_connections(conn, account_id)?
-                    .iter()
-                    .any(|connection| connection.enabled))
-            })
-            .await;
-        match syncing {
-            Ok(false) => {
-                self.cal_handles.write().await.remove(&account_id);
-            }
-            Ok(true) => {
-                if !self.cal_handles.read().await.contains_key(&account_id) {
-                    self.spawn_cal_task(account_id).await;
-                }
-            }
-            Err(error) => tracing::warn!(account_id, "reading calendar connections: {error}"),
-        }
+        self.cal_tasks.refresh(account_id).await;
     }
 
     /// Move CalDAV passwords saved before an account could sync several
@@ -2063,19 +2056,7 @@ impl Core {
     }
 
     async fn nudge_cal(&self, account_id: Option<i64>) {
-        let handles = self.cal_handles.read().await;
-        match account_id {
-            Some(id) => {
-                if let Some(h) = handles.get(&id) {
-                    h.nudge();
-                }
-            }
-            None => {
-                for h in handles.values() {
-                    h.nudge();
-                }
-            }
-        }
+        self.cal_tasks.nudge(account_id).await;
     }
 
     async fn nudge(&self, account_id: Option<i64>, cmd_for: impl Fn() -> SyncCmd) {
@@ -2413,9 +2394,9 @@ impl Core {
         .await
     }
 
-    /// Choose whether an IMAP or JMAP account's server tells of new mail as
-    /// it arrives (IMAP IDLE, JMAP's event source), or the account checks at
-    /// its interval instead (#251).
+    /// Choose whether an IMAP, JMAP or Gmail account's server tells of new
+    /// mail as it arrives (IMAP IDLE, JMAP's event source; #677 for Gmail),
+    /// or the account checks at its interval instead (#251).
     pub async fn set_account_push(&self, account_id: i64, push: bool) -> Result<()> {
         self.update_sync_settings(account_id, move |settings| settings.push = push)
             .await
@@ -3334,6 +3315,30 @@ impl Core {
                 }
                 return Err(error);
             }
+            // A JMAP server's calendars go with it when the account reads its
+            // mail another way. Those of a new JMAP server or account take
+            // their place once its mail finds them offered.
+            if args.mail_protocol != MailProtocol::Jmap {
+                match self
+                    .calendar_db
+                    .write(move |conn| {
+                        let tx = conn.transaction()?;
+                        let withdrawn = repo::jmap_calendars::withdraw(&tx, id)?;
+                        tx.commit()?;
+                        Ok(withdrawn)
+                    })
+                    .await
+                {
+                    Ok(true) => {
+                        self.refresh_cal_task(id).await;
+                        self.bus.emit(CoreEvent::CalendarUpdated { account_id: id });
+                    }
+                    Ok(false) => {}
+                    Err(error) => {
+                        tracing::warn!(account_id = id, %error, "JMAP calendars stayed after the account left JMAP")
+                    }
+                }
+            }
 
             id
         } else {
@@ -4207,7 +4212,7 @@ impl Core {
             h.abort();
         }
         self.pace.forget(account_id);
-        self.cal_handles.write().await.remove(&account_id);
+        self.cal_tasks.stop(account_id).await;
         if let Some(handle) = self.card_handles.write().await.remove(&account_id) {
             handle.abort();
         }
@@ -5791,8 +5796,51 @@ impl Core {
     /// as Thunderbird leaves attached messages out of what it quotes
     /// (`mail.reply_quote_inline`) (#257).
     pub async fn get_body_for_compose(&self, message_id: i64) -> Result<MessageDetail> {
-        self.load_body(message_id, None, InlineImageLimits::QUOTE, false)
-            .await
+        let mut detail = self
+            .load_body(message_id, None, InlineImageLimits::QUOTE, false)
+            .await?;
+        if detail.reply_to.is_empty() {
+            detail.reply_to = self.kept_reply_to(message_id).await?;
+        }
+        Ok(detail)
+    }
+
+    /// The Reply-To of the original kept on this device, stored for the
+    /// message: mail stored before Reply-To was kept has none in its row.
+    /// Empty when there is no original, or it names none.
+    async fn kept_reply_to(&self, message_id: i64) -> Result<Vec<Address>> {
+        let Some(raw_path) = self
+            .db
+            .read(move |conn| {
+                Ok(repo::messages::get_row(conn, message_id)?.and_then(|row| row.raw_path))
+            })
+            .await?
+        else {
+            return Ok(Vec::new());
+        };
+        let Ok(raw) =
+            crate::file_io::read_headers(&raw_path, MAX_CACHED_HEADER_BYTES, "cached headers")
+                .await
+        else {
+            return Ok(Vec::new());
+        };
+        let Ok(headers) = crate::mime::parse_header_block(&raw) else {
+            return Ok(Vec::new());
+        };
+        let reply_to = headers.reply_to;
+        if !reply_to.is_empty() {
+            let stored = reply_to.clone();
+            // Keeping it saves reading the original next time. The reply
+            // answers it either way.
+            if let Err(error) = self
+                .db
+                .write(move |conn| repo::messages::fill_reply_to(conn, message_id, &stored))
+                .await
+            {
+                tracing::warn!(message_id, %error, "could not keep the Reply-To read from the original");
+            }
+        }
+        Ok(reply_to)
     }
 
     /// Read a kept body again when it was read before the body showed the
@@ -8758,6 +8806,7 @@ impl Core {
                             to: args.to.clone(),
                             cc: args.cc.clone(),
                             bcc: args.bcc.clone(),
+                            reply_to: Vec::new(),
                             date: now_ms(),
                             internal_date: None,
                             is_read: true,
@@ -11721,7 +11770,11 @@ impl Core {
                     .collect::<serde_json::Result<Vec<_>>>()?,
             );
             copy = queued
-                .applied(&copy, &row.ical_uid)
+                .applied(
+                    &copy,
+                    &row.ical_uid,
+                    event_editor::on_google(conn, row.event.calendar_id)?,
+                )
                 .ok_or_else(|| CoreError::NotFound("occurrence".into()))?;
             let microsoft = row
                 .event
@@ -11849,7 +11902,11 @@ impl Core {
                         at,
                     };
                     let copy = queued
-                        .applied(&raw, &row.ical_uid)
+                        .applied(
+                            &raw,
+                            &row.ical_uid,
+                            event_editor::on_google(conn, row.event.calendar_id)?,
+                        )
                         .ok_or_else(|| CoreError::NotFound("occurrence".into()))?;
                     if let Some(minutes) = &details.reminders {
                         repo::event_reminders::choose(conn, event_id, minutes)?;
@@ -12126,6 +12183,7 @@ impl Core {
                         let tx = conn.transaction()?;
                         repo::caldav::update_connection(&tx, &connection)?;
                         store_discovered_calendars(&tx, &connection, &calendars)?;
+                        jmap::calendars::give_way(&tx, account_id, &connection.base_url)?;
                         tx.commit()?;
                         Ok(())
                     })
@@ -12135,6 +12193,7 @@ impl Core {
             None => {
                 // A new connection waits, paused, until its password is saved.
                 connection.enabled = false;
+                let caldav_url = connection.base_url.clone();
                 let connection_id = self
                     .calendar_db
                     .write(move |conn| {
@@ -12167,7 +12226,11 @@ impl Core {
                 }
                 self.calendar_db
                     .write(move |conn| {
-                        repo::caldav::set_connection_enabled(conn, connection_id, true).map(|_| ())
+                        let tx = conn.transaction()?;
+                        repo::caldav::set_connection_enabled(&tx, connection_id, true)?;
+                        jmap::calendars::give_way(&tx, account_id, &caldav_url)?;
+                        tx.commit()?;
+                        Ok(())
                     })
                     .await?;
                 connection_id
@@ -12496,6 +12559,13 @@ impl Core {
             .read(move |conn| repo::caldav::get_connection(conn, connection_id))
             .await?
             .ok_or_else(|| CoreError::NotFound("calendar connection".into()))?;
+        // A JMAP account's calendars come and go with what its server
+        // offers, and pausing them stops their sync.
+        if connection.kind == CalendarConnectionKind::Jmap {
+            return Err(CoreError::Other(
+                "the calendars of a JMAP account can be paused, not removed".into(),
+            ));
+        }
         let account_id = connection.account_id;
         self.delete_connection_password(&connection).await?;
         self.calendar_db
@@ -12509,6 +12579,16 @@ impl Core {
             .await?;
         self.refresh_cal_task(account_id).await;
         self.bus.emit(CoreEvent::CalendarUpdated { account_id });
+        // A JMAP account's server syncs its calendars again once no CalDAV
+        // server on its site does, which its mail finds out in a pass.
+        let jmap = self
+            .db
+            .read(move |conn| repo::accounts::get_config(conn, account_id))
+            .await?
+            .is_some_and(|config| config.mail_protocol == MailProtocol::Jmap);
+        if connection.kind == CalendarConnectionKind::Generic && jmap {
+            self.nudge(Some(account_id), || SyncCmd::RunActions).await;
+        }
         Ok(())
     }
 
@@ -12550,7 +12630,15 @@ impl Core {
 
     pub async fn set_calendar_enabled(&self, calendar_id: i64, enabled: bool) -> Result<()> {
         self.calendar_db
-            .write(move |conn| repo::caldav::set_calendar_enabled(conn, calendar_id, enabled))
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                repo::caldav::set_calendar_enabled(&tx, calendar_id, enabled)?;
+                // An event in several calendars of a JMAP account shows in
+                // one of them that shows.
+                repo::jmap_calendars::rehome(&tx, calendar_id)?;
+                tx.commit()?;
+                Ok(())
+            })
             .await?;
         let cal = self
             .calendar_db
@@ -12621,8 +12709,7 @@ impl Core {
     /// where the store closes soon after. Call [`Self::start_accounts_now`]
     /// first.
     pub async fn sync_calendars_now(&self) {
-        let handles: Vec<caldav::task::CalTaskHandle> =
-            self.cal_handles.read().await.values().cloned().collect();
+        let handles = self.cal_tasks.handles().await;
         futures::future::join_all(handles.iter().map(caldav::task::CalTaskHandle::sync_now)).await;
     }
 
@@ -15008,9 +15095,7 @@ impl Core {
         for handle in self.handles.read().await.values() {
             handle.send(SyncCmd::SyncNow { complete: None });
         }
-        for handle in self.cal_handles.read().await.values() {
-            handle.nudge();
-        }
+        self.cal_tasks.nudge(None).await;
         for handle in self.card_handles.read().await.values() {
             handle.nudge();
         }
@@ -16726,6 +16811,9 @@ impl AnswerRoute {
             Some(CalendarConnectionKind::Microsoft | CalendarConnectionKind::Google) => {
                 Self::Server
             }
+            // Answers to the events of JMAP calendars go by mail, and the
+            // server's copy stays as it was.
+            Some(CalendarConnectionKind::Jmap) => Self::Mail { store: false },
             Some(CalendarConnectionKind::Generic) => {
                 if !client_schedules
                     && scheduling.is_some_and(|scheduling| scheduling.answers_for(attendee))
@@ -22079,7 +22167,7 @@ mod calendar_connection_tests {
         );
         assert_eq!(shared.username, "me");
         assert!(own.enabled && shared.enabled);
-        assert!(core.cal_handles.read().await.contains_key(&1));
+        assert!(core.cal_tasks.is_running(1).await);
 
         // One calendar syncs through one connection per account, however
         // its address is written.
@@ -22208,11 +22296,11 @@ mod calendar_connection_tests {
         core.set_calendar_connection_enabled(shared.id, false)
             .await
             .unwrap();
-        assert!(!core.cal_handles.read().await.contains_key(&1));
+        assert!(!core.cal_tasks.is_running(1).await);
         core.set_calendar_connection_enabled(shared.id, true)
             .await
             .unwrap();
-        assert!(core.cal_handles.read().await.contains_key(&1));
+        assert!(core.cal_tasks.is_running(1).await);
 
         // Removing the account takes the connection passwords along, which
         // the system keyring could not list by itself.
@@ -24442,6 +24530,11 @@ mod answer_route_tests {
             route(Some(calendar(Google)), None, false),
             AnswerRoute::Server
         );
+        // A JMAP calendar is read here, so mail answers for it.
+        assert_eq!(
+            route(Some(calendar(Jmap)), None, false),
+            AnswerRoute::Mail { store: false }
+        );
         let scheduled = || Some(scheduling(&["me@example.com"]));
         assert_eq!(
             route(Some(calendar(Generic)), scheduled(), false),
@@ -24487,7 +24580,7 @@ mod answer_route_tests {
             AnswerRoute::Mail { store: false },
             "nothing to keep"
         );
-        for provider in [Google, Microsoft] {
+        for provider in [Google, Microsoft, Jmap] {
             assert_eq!(
                 route(Some(calendar(provider)), "ACCEPTED"),
                 AnswerRoute::Mail { store: false }
@@ -25045,6 +25138,106 @@ mod body_read_again_tests {
         // The reader shows the message below it.
         let shown = core.get_body(id).await.unwrap();
         assert!(shown.text_body.unwrap().ends_with("Forwarded body."));
+    }
+
+    /// Mail stored before Reply-To was kept is answered at the Reply-To of
+    /// its original kept here, which the message keeps from then on (#767).
+    #[tokio::test]
+    async fn issue_767_a_reply_reads_reply_to_from_the_kept_original() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let original = temp.path().join("kept.eml");
+        std::fs::write(
+            &original,
+            "From: Support Bot <noreply@service.example>\r\n\
+             Reply-To: Support Team <support@service.example>\r\n\
+             To: me@test.dev\r\n\
+             Subject: Ticket\r\n\
+             \r\n\
+             Please reply.\r\n",
+        )
+        .unwrap();
+        let raw_path = original.to_string_lossy().into_owned();
+        let id = core
+            .db
+            .write(move |conn| {
+                db::testutil::seed_account(conn);
+                let (_, id) =
+                    db::testutil::seed_message(conn, "noreply@service.example", "Ticket", false);
+                conn.execute(
+                    "UPDATE messages SET body_state = 'cached', raw_path = ?2 WHERE id = ?1",
+                    rusqlite::params![id, raw_path],
+                )?;
+                conn.execute(
+                    "INSERT INTO message_bodies (message_id, text_body) VALUES (?1, 'Please reply.')",
+                    [id],
+                )?;
+                Ok(id)
+            })
+            .await
+            .unwrap();
+        async fn stored(core: &Core, id: i64) -> Vec<Address> {
+            core.db
+                .read(move |conn| Ok(repo::messages::detail(conn, id)?.reply_to))
+                .await
+                .unwrap()
+        }
+        assert!(stored(&core, id).await.is_empty());
+
+        let source = core.get_body_for_compose(id).await.unwrap();
+
+        let expected = vec![Address {
+            name: Some("Support Team".into()),
+            email: "support@service.example".into(),
+        }];
+        assert_eq!(source.reply_to, expected);
+        assert_eq!(stored(&core, id).await, expected);
+    }
+
+    /// An original that is gone, or none kept, gives no Reply-To, and the
+    /// reply goes to From (#767).
+    #[tokio::test]
+    async fn issue_767_no_kept_original_gives_no_reply_to() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let gone = temp.path().join("gone.eml").to_string_lossy().into_owned();
+        let (missing, none) = core
+            .db
+            .write(move |conn| {
+                db::testutil::seed_account(conn);
+                let (_, missing) =
+                    db::testutil::seed_message(conn, "noreply@service.example", "Gone", false);
+                let (_, none) =
+                    db::testutil::seed_message(conn, "noreply@service.example", "None", false);
+                conn.execute(
+                    "UPDATE messages SET body_state = 'cached', raw_path = ?2 WHERE id = ?1",
+                    rusqlite::params![missing, gone],
+                )?;
+                conn.execute(
+                    "UPDATE messages SET body_state = 'cached' WHERE id = ?1",
+                    [none],
+                )?;
+                for id in [missing, none] {
+                    conn.execute(
+                        "INSERT INTO message_bodies (message_id, text_body) VALUES (?1, 'Hi.')",
+                        [id],
+                    )?;
+                }
+                Ok((missing, none))
+            })
+            .await
+            .unwrap();
+
+        for id in [missing, none] {
+            assert!(core.kept_reply_to(id).await.unwrap().is_empty());
+            let source = core.get_body_for_compose(id).await.unwrap();
+            assert!(source.reply_to.is_empty());
+            assert_eq!(source.text_body.as_deref(), Some("Hi."));
+        }
     }
 
     #[tokio::test]

@@ -1,15 +1,20 @@
 //! Measure core-only startup and mailbox query memory on an existing fixture.
 //! The fixture is copied before use and is never modified in place.
 
+#[cfg(desktop)]
 use flectar_mail_core::{
     Core,
     config::Paths,
     models::{SearchCursor, View},
 };
+#[cfg(desktop)]
 use serde_json::json;
+#[cfg(desktop)]
 use std::path::Path;
+#[cfg(desktop)]
 use std::time::Instant;
 
+#[cfg(desktop)]
 fn memory() -> std::io::Result<serde_json::Value> {
     let rollup = std::fs::read_to_string("/proc/self/smaps_rollup")?;
     let mut values = serde_json::Map::new();
@@ -30,6 +35,7 @@ fn memory() -> std::io::Result<serde_json::Value> {
     Ok(serde_json::Value::Object(values))
 }
 
+#[cfg(desktop)]
 async fn sample(core: &Core) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     Ok(json!({
         "process": memory()?,
@@ -42,6 +48,7 @@ async fn sample(core: &Core) -> Result<serde_json::Value, Box<dyn std::error::Er
     }))
 }
 
+#[cfg(desktop)]
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let source = std::env::args()
@@ -394,4 +401,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }))?
     );
     Ok(())
+}
+
+#[cfg(not(desktop))]
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    Err("core_startup_probe runs on desktop hosts only".into())
 }

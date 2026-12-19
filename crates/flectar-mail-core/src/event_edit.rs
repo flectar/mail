@@ -13,11 +13,12 @@ use crate::models::{Address, Calendar, CalendarConnectionKind, CalendarEvent};
 ///
 /// That is an appointment no one else is invited to, or a meeting the user
 /// organizes, in the user's own calendar on a CalDAV server whose
-/// scheduling is known, so that its guests hear of the change from the
-/// server or from this app (see [`crate::Core::update_event`]). The user's
-/// meetings in another's calendar are that person's copies of them, which
-/// only they change. A cancelled event is only taken off the calendar, and
-/// one occurrence of a series whose rule isn't here can't be edited apart.
+/// scheduling is known, or on a JMAP server, so that its guests hear of the
+/// change from the server or from this app (see
+/// [`crate::Core::update_event`]). The user's meetings in another's
+/// calendar are that person's copies of them, which only they change. A
+/// cancelled event is only taken off the calendar, and one occurrence of a
+/// series whose rule isn't here can't be edited apart.
 ///
 /// `own` are the account's addresses and `scheduling` what the calendar's
 /// server said of its scheduling, with the addresses it schedules for. The
@@ -41,7 +42,9 @@ pub(crate) fn allowed(
     let Some(calendar) = calendar.filter(|calendar| {
         matches!(
             calendar.kind,
-            CalendarConnectionKind::Generic | CalendarConnectionKind::Google
+            CalendarConnectionKind::Generic
+                | CalendarConnectionKind::Google
+                | CalendarConnectionKind::Jmap
         )
     }) else {
         return false;
@@ -76,11 +79,16 @@ pub(crate) fn allowed(
         .attendees
         .iter()
         .any(|attendee| !is_own(&attendee.email));
+    // A JMAP server sends no scheduling messages for this app's changes, so
+    // this app tells the guests (see `jmap::calendars`), and the
+    // calendars of the account it syncs are the user's own.
     !invites
         || (organizer.is_some()
-            && calendar.kind == CalendarConnectionKind::Generic
-            && !calendar.shared_in
-            && scheduling.is_some())
+            && match calendar.kind {
+                CalendarConnectionKind::Generic => !calendar.shared_in && scheduling.is_some(),
+                CalendarConnectionKind::Jmap => true,
+                _ => false,
+            })
 }
 
 /// The guests that this app tells of a change to the meeting `organizer`

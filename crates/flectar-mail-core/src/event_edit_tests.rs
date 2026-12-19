@@ -2781,6 +2781,13 @@ async fn guests_hear_of_an_edit_from_the_server_or_from_here() {
             "UPDATE calendar_connections SET schedule_addresses = '[\"other@calendar.example\"]'",
             &["guest@calendar.example", "client@elsewhere.example"],
         ),
+        // A JMAP server sends nothing for this app's changes, and says
+        // nothing of its scheduling.
+        (
+            "UPDATE calendar_connections \
+             SET kind = 'jmap', remote_account_id = 'a1', schedule_checked_at = NULL",
+            &["guest@calendar.example", "client@elsewhere.example"],
+        ),
     ] {
         let (_temp, core, id) = core(&meeting()).await;
         core.calendar_db

@@ -417,12 +417,24 @@ codegen-units = 1
 panic = "unwind"
 strip = "symbols"
 
-# Full DWARF for this renderer/protocol dependency graph consumes many GiB and
-# makes every integration-test binary expensive to link. Line tables preserve
-# useful file/line backtraces while keeping development builds substantially
-# smaller and less memory-hungry.
+# Debug info as Cargo's build performance guide recommends. Full DWARF for
+# this renderer and protocol dependency graph takes many GiB and makes every
+# test binary expensive to link. Workspace crates keep line tables, enough for
+# file and line numbers in panic backtraces. Dependencies get no debug info.
+# The test profile inherits all of this, package overrides included.
+#
+# For a debugger session with variables and types, build with
+# `--profile debugging`. It inherits the dependency override too, and a package
+# override wins over the profile's own setting, so it sets both to full.
 [profile.dev]
-debug = 1
+debug = "line-tables-only"
 
-[profile.test]
-debug = 1
+[profile.dev.package."*"]
+debug = false
+
+[profile.debugging]
+inherits = "dev"
+debug = true
+
+[profile.debugging.package."*"]
+debug = true
