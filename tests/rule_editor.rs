@@ -217,14 +217,15 @@ fn editor_opens_for_every_place_with_its_buttons_inside() {
         tops.is_sorted_by(|above, below| above < below),
         "the buttons stack, Save rule first, with large text: {tops:?}",
     );
-    // Tab and screen readers meet them in the same order. The hidden row
-    // that measures the labels draws nothing.
+    // Tab and screen readers meet them in the same order. Each label's first
+    // element in the tree is the stack's: the hidden row that measures the
+    // labels comes after it. The bottom of the stack can be scrolled out of
+    // view, so this doesn't ask for it to be shown.
     let mut read = Vec::new();
     editor.visit_descendants(|item| {
         if let Some(label) = item.accessible_string_property(AccessibleStringProperty::Label)
             && stack.contains(&label.as_str())
-            && item.is_visible()
-            && read.last() != Some(&label)
+            && !read.contains(&label)
         {
             read.push(label);
         }
