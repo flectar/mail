@@ -47,6 +47,28 @@ jobs** signs the same archive again.
 Apple processes a build for a few minutes to an hour after the upload. It
 then shows under **TestFlight** in App Store Connect.
 
+### Apple's agreement and GitHub
+
+Apple's [Developer Program License Agreement](https://developer.apple.com/support/terms/apple-developer-program-license-agreement/)
+limits who may hold the certificate. Section 5.1 says "You will not upload Your
+Apple Certificate for App Store distribution to a cloud repository for use by a
+third party", and its Service Provider exception says "You are prohibited from
+providing or transferring Your Apple Certificates that are used for
+distribution or submission to the App Store to a Service Provider". Section 2.9
+says "You may not use a Service Provider to submit an Application to the App
+Store or use TestFlight on Your behalf."
+
+Flectar reads these as not applying to this job. GitHub only runs Flectar's own
+workflow in the protected `app-store-release` environment, on a runner that
+starts clean and is discarded after the job. GitHub doesn't use the certificate
+itself and submits nothing. The upload is Flectar's own, with Flectar's own API
+key, and a person at Flectar submits for review and manages TestFlight testers
+in App Store Connect. GitHub's guide
+[Installing an Apple certificate on macOS runners for Xcode development](https://docs.github.com/en/actions/how-tos/deploy/deploy-to-third-party-platforms/sign-xcode-applications)
+stores the certificate and profile as GitHub secrets the same way. The same
+reading covers the Developer ID certificate of the
+[macOS signing setup](macos-signing.md).
+
 ### Build numbers
 
 The App Store shows `CFBundleShortVersionString`, which holds only the
