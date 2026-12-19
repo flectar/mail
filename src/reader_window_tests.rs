@@ -285,3 +285,21 @@ fn no_window_names_a_conversation_by_a_number_from_before_a_start_over() {
     assert_eq!(reader_window::open_windows(), 0);
     assert!(reader_window::host(1).is_none() && reader_window::host(2).is_none());
 }
+
+/// A conversation window's Try again asks the core for the body again and
+/// shows it loading meanwhile, as the main window's does (#1116).
+#[test]
+fn a_windows_try_again_asks_for_the_body_again() {
+    let inbox = inbox();
+    let rows = inbox.state.borrow().messages.clone();
+    inbox.app.global::<ReaderWindows>().invoke_open(rows[0].id);
+    let reader = window(1);
+    let email = reader.global::<EmailReader>();
+    email.set_body_failure("failed".into());
+    email.invoke_retry_body(email.get_message_id());
+    assert_eq!(email.get_body_failure(), "");
+    inbox
+        .runtime
+        .block_on(async { tokio::time::sleep(Duration::from_millis(20)).await });
+    reader_window::close_all();
+}

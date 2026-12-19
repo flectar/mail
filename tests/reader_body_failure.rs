@@ -186,7 +186,7 @@ fn a_body_that_failed_to_download_says_so_and_asks_again() {
     }
     assert_eq!(*asked.borrow(), [7]);
 
-    // The keyboard reaches it with Tab and presses it with Enter.
+    // The keyboard reaches it with Tab and presses it with Enter or Space.
     let mut reached = false;
     for _ in 0..400 {
         press(ui.window(), slint::platform::Key::Tab);
@@ -198,6 +198,8 @@ fn a_body_that_failed_to_download_says_so_and_asks_again() {
     assert!(reached, "Tab reaches the button");
     press(ui.window(), slint::platform::Key::Return);
     assert_eq!(*asked.borrow(), [7, 7]);
+    press(ui.window(), slint::platform::Key::Space);
+    assert_eq!(*asked.borrow(), [7, 7, 7]);
 
     // Once the body is stored, neither shows.
     email.set_body_pending(false);
