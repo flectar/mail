@@ -317,6 +317,11 @@ fn open_message(
             Ok(())
         }))
         .unwrap();
+    load_message(inbox, id)
+}
+
+/// Loads message `id` of conversation `id` as the reader opens it.
+fn load_message(inbox: &Inbox, id: i64) -> MailMessage {
     let mut row = inbox.state.borrow().messages[0].clone();
     row.id = i32::try_from(id).unwrap();
     row.thread_id = Some(id);
@@ -399,6 +404,13 @@ fn the_reply_to_line_reads_the_kept_original_of_older_mail() {
     assert_eq!(line.addresses[0].email, "collect@elsewhere.test");
     assert_eq!(message.reply_to_people[0].name.as_deref(), Some("Desk"));
 
+    // The Reply-To read is the row's now: the next load shows the same line,
+    // though the original is gone.
+    std::fs::remove_file(&original).unwrap();
+    let again = load_message(&inbox, 3);
+    assert_eq!(again.reply_to_line, Some(line));
+    assert_eq!(again.reply_to_people, message.reply_to_people);
+
     // Without a kept original there is nothing to read.
     let plain = open_message(
         &inbox,
@@ -410,4 +422,43 @@ fn the_reply_to_line_reads_the_kept_original_of_older_mail() {
     );
     assert_eq!(plain.reply_to_line, None);
     assert!(plain.reply_to_people.is_empty());
+}
+
+/// An original that is gone, or one that names no Reply-To, leaves the
+/// reader without a line, and the message opens as before (#1111).
+#[test]
+fn the_reply_to_line_stays_out_without_a_reply_to_to_read() {
+    let inbox = inbox();
+    let gone = inbox._dir.path().join("gone.eml");
+    let missing = open_message(
+        &inbox,
+        3,
+        "billing@bank.example",
+        "fixture@example.test",
+        None,
+        Some(gone.to_string_lossy().into_owned()),
+    );
+    assert_eq!(missing.reply_to_line, None);
+    assert!(missing.reply_to_people.is_empty());
+
+    let original = inbox._dir.path().join("kept.eml");
+    std::fs::write(
+        &original,
+        "From: Billing <billing@bank.example>\r\n\
+         To: fixture@example.test\r\n\
+         Subject: Invoice\r\n\
+         \r\n\
+         Please pay.\r\n",
+    )
+    .unwrap();
+    let without = open_message(
+        &inbox,
+        4,
+        "billing@bank.example",
+        "fixture@example.test",
+        None,
+        Some(original.to_string_lossy().into_owned()),
+    );
+    assert_eq!(without.reply_to_line, None);
+    assert!(without.reply_to_people.is_empty());
 }
