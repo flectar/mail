@@ -13,6 +13,7 @@ export component ButtonFace inherits Rectangle {
     // The content.
     in property <string> text;
     in property <image> icon;
+    in property <length> trailing-space;
     in property <bool> has-icon;
     in property <bool> colorize-icon;
     in property <length> icon-size;
@@ -63,9 +64,9 @@ export component ButtonFace inherits Rectangle {
         y: root.pressed ? 1px : 0px;
         animate y { duration: 140ms; easing: spring(0); enabled: MotionSettings.movement; }
         padding-left: LayoutMetrics.button-padding;
-        padding-right: LayoutMetrics.button-padding;
+        padding-right: LayoutMetrics.button-padding + root.trailing-space;
         spacing: 7px;
-        alignment: center;
+        alignment: root.trailing-space > 0px ? start : center;
         cross-axis-alignment: center;
 
         if root.has-icon : Image {
@@ -82,7 +83,7 @@ export component ButtonFace inherits Rectangle {
             color: root.foreground;
             font-size: TypeScale.body;
             font-weight: 500;
-            horizontal-alignment: center;
+            horizontal-alignment: root.trailing-space > 0px ? left : center;
             vertical-alignment: center;
             overflow: root.label-overflow;
             wrap: root.wrap-label ? word-wrap : no-wrap;

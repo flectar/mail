@@ -4462,18 +4462,20 @@ mod tests {
             MailProtocol::Imap => Some("uid"),
             MailProtocol::Gmail => Some("gm_msgid"),
             MailProtocol::Jmap => Some("jmap_id"),
-            MailProtocol::Exchange => Some("ews_id"),
+            MailProtocol::Exchange | MailProtocol::Graph => Some("ews_id"),
             MailProtocol::Pop3 | MailProtocol::Local => None,
         }
     }
 
     #[test]
     fn mail_a_server_names_is_not_kept_here_whatever_names_it() {
-        let names: Vec<&str> = [
+        // Graph and EWS share a column. Seed one message per distinct column.
+        let names: std::collections::BTreeSet<&str> = [
             MailProtocol::Imap,
             MailProtocol::Gmail,
             MailProtocol::Jmap,
             MailProtocol::Exchange,
+            MailProtocol::Graph,
             MailProtocol::Pop3,
             MailProtocol::Local,
         ]

@@ -128,6 +128,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!("migrations/103_ledger_new_mail.sql")),
     Migration::Plain(include_str!("migrations/104_files_of_drafts.sql")),
     Migration::Plain(include_str!("migrations/105_reply_to.sql")),
+    Migration::TableRebuild(include_str!("migrations/106_graph_mail.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -2073,6 +2074,7 @@ mod tests {
             (3, "generic", "password", "pop3"),
             (4, "gmail", "oauth2", "gmail"),
             (5, "microsoft", "oauth2", "imap"),
+            (6, "microsoft", "oauth2", "graph"),
         ] {
             insert(id, provider, auth, protocol).unwrap();
         }
@@ -2083,6 +2085,8 @@ mod tests {
             (13, "microsoft", "oauth2", "jmap"),
             (14, "microsoft", "oauth2", "pop3"),
             (15, "generic", "password", "smtp"),
+            (16, "generic", "oauth2", "graph"),
+            (17, "microsoft", "password", "graph"),
         ] {
             assert!(
                 insert(id, provider, auth, protocol).is_err(),
@@ -2101,6 +2105,48 @@ mod tests {
             .is_err(),
             "settings are always written explicitly"
         );
+    }
+
+    #[test]
+    fn graph_upgrade_preserves_existing_accounts_and_mail() {
+        let mut conn = staged(105);
+        seed_mail_graph(&conn);
+        conn.execute_batch(
+            r#"UPDATE messages SET reply_to = '[{"email":"team@example.test"}]' WHERE id = 1;
+             INSERT INTO pending_actions (account_id, kind, message_id, thread_id, payload, created_at)
+               VALUES (1, 'star', 1, 1, '{}', 1);
+             INSERT INTO accounts (
+                email, provider, auth_kind, mail_protocol, username, ews_url, incoming_host,
+                incoming_port, smtp_host, smtp_port, created_at, settings_json
+             ) VALUES
+                ('work@example.test', 'microsoft', 'oauth2', 'imap', 'me', '', 'imap', 993, 'smtp', 587, 1, '{}'),
+                ('home@example.test', 'generic', 'password', 'exchange', 'me', 'https://home.test/EWS/Exchange.asmx', '', 0, '', 0, 2, '{}');
+             CREATE TEMP TABLE old_accounts AS SELECT * FROM accounts;"#,
+        )
+        .unwrap();
+        let before = account_dependents(&conn);
+        upgrade_to(&mut conn, 106).unwrap();
+        assert_eq!(account_dependents(&conn), before);
+        assert_eq!(foreign_key_violations(&conn).unwrap(), 0);
+        let lost: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM (SELECT * FROM old_accounts EXCEPT SELECT * FROM accounts)",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(lost, 0);
+        let recipient: String = conn
+            .query_row(
+                "SELECT json_extract(m.reply_to, '$[0].email')
+                 FROM pending_actions a JOIN messages m ON m.id = a.message_id
+                 WHERE a.kind = 'star' AND m.uid = 7 AND m.graph_draft_key IS NULL",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(recipient, "team@example.test");
+        conn.prepare("SELECT * FROM directory_accounts").unwrap();
     }
 
     #[test]
