@@ -2,7 +2,6 @@
 //! stay with gpg-agent; account settings contain only public fingerprints.
 use crate::{
     Core,
-    caldav::err,
     db::{Db, repo},
     error::{CoreError, Result},
     models::Address,
@@ -19,7 +18,7 @@ use pgp::{
         hash::HashAlgorithm,
         sym::SymmetricKeyAlgorithm,
     },
-    packet::{Signature, SignatureType},
+    packet::{PacketTrait, Signature, SignatureType},
     types::{CompressionAlgorithm, KeyDetails, KeyVersion},
 };
 use serde::{Deserialize, Serialize};
@@ -120,16 +119,46 @@ pub trait OpenPGPKey {
 
     // Associated functions
 
-    fn get_good_encryption_subkeys(key: &SignedPublicKey) -> Result<Vec<SignedPublicSubKey>> {
+    fn get_good_encryption_subkey(key: &SignedPublicKey) -> Result<SignedPublicSubKey> {
         let mut good_subkeys: Vec<SignedPublicSubKey> = Vec::new();
         let now = SystemTime::now();
 
+        // Make sure the public key is cryptographically sound, return an error if not.
+        match key.verify_bindings() {
+            Ok(()) => {}
+            Err(e) => {
+                return Err(error(
+                    &format!("Error verifying the public key bindings: {}", e).to_string(),
+                ));
+            }
+        };
+
+        // Check primary key expiration and revocation
+        if key.details.revocation_signatures.len() != 0 {
+            return Err(error("Primary key has been revoked"));
+        };
+
+        for sig in &key.details.direct_signatures {
+            if let Some(expire) = Some(sig.key_expiration_time()) {
+                let created: SystemTime = sig.created().unwrap().into();
+                let now = SystemTime::now();
+                if SystemTime::from(created)
+                    + Duration::from_secs(u64::from(expire.unwrap().as_secs().unwrap()))
+                    > now
+                {
+                    return Err(error("Primary key has expired"));
+                }
+            };
+        }
+
+        // Check subkeys for revocation and expiration
         for subkey in &key.public_subkeys {
             let can_encrypt = subkey.algorithm().can_encrypt();
-            let is_not_revoked = !subkey
+            let is_revoked = subkey
                 .signatures
                 .iter()
-                .any(|sig| sig.typ() == Some(SignatureType::CertRevocation));
+                .any(|sig| sig.typ() == Some(SignatureType::SubkeyRevocation));
+
             let created_at: SystemTime = subkey.created_at().into();
 
             let binding_sigs = subkey
@@ -138,19 +167,26 @@ pub trait OpenPGPKey {
                 .filter(|sig| sig.typ() == Some(pgp::packet::SignatureType::SubkeyBinding));
 
             for sig in binding_sigs {
-                let has_not_expired: bool = match sig.key_expiration_time() {
+                let has_expired: bool = match sig.key_expiration_time() {
                     Some(et) => {
                         now >= created_at + Duration::from_secs(u64::from(et.as_secs().unwrap()))
                     }
                     None => false,
                 };
-                if can_encrypt && has_not_expired && is_not_revoked {
+                if can_encrypt && !has_expired && !is_revoked {
                     good_subkeys.push(subkey.clone());
                 }
             }
         }
 
-        Ok(good_subkeys)
+        if good_subkeys.len() == 0 {
+            return Err(error("No good subkeys"));
+        } else {
+            return Ok(good_subkeys
+                .into_iter()
+                .max_by_key(|s| s.created_at())
+                .unwrap());
+        }
     }
 
     // Check if a key supports SERIDv2
@@ -203,7 +239,7 @@ pub trait OpenPGPKey {
                             match Self::check_seipdv2(&recipient.key) {
                                 Ok(b) => {
                                     if !b {
-                                        return Err(err(
+                                        return Err(error(
                                             "Sender key is V6 but a recipient key does not advertise SEIPDv2",
                                         ));
                                     }
