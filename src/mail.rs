@@ -1639,11 +1639,7 @@ impl CoreMailSource {
     ) -> Result<MailConversation, String> {
         // A row of a list without conversations opens only its message.
         if let Some(message_id) = row.message_id {
-            let message = self
-                .core
-                .get_body(message_id)
-                .await
-                .map_err(|error| error.to_string())?;
+            let message = self.reader_body(message_id).await?;
             let reply_to_line = self.reply_to_line(&message).await;
             let mut message = detail_to_conversation_message(row, &message, true)
                 .ok_or_else(|| "message id is out of range".to_owned())?;
@@ -1665,11 +1661,7 @@ impl CoreMailSource {
             .filter(|id| thread.messages.iter().any(|message| message.id == *id))
             .or_else(|| thread.messages.last().map(|message| message.id))
             .ok_or_else(|| "thread has no messages".to_owned())?;
-        let selected = self
-            .core
-            .get_body(selected_message_id)
-            .await
-            .map_err(|error| error.to_string())?;
+        let selected = self.reader_body(selected_message_id).await?;
         let reply_to_line = self.reply_to_line(&selected).await;
         if let Some(message) = thread
             .messages
@@ -1699,6 +1691,25 @@ impl CoreMailSource {
             message.reply_to_line = reply_to_line;
         }
         Ok(MailConversation { messages })
+    }
+
+    /// The message the reader opens, with the Reply-To that Reply answers:
+    /// mail stored before Reply-To was kept has it only in the original kept
+    /// on this device, which Reply reads, so the reader reads it too.
+    async fn reader_body(&self, message_id: i64) -> Result<MessageDetail, String> {
+        let mut message = self
+            .core
+            .get_body(message_id)
+            .await
+            .map_err(|error| error.to_string())?;
+        if message.reply_to.is_empty() {
+            message.reply_to = self
+                .core
+                .kept_reply_to(message_id)
+                .await
+                .unwrap_or_default();
+        }
+        Ok(message)
     }
 
     /// Where Reply would send an answer to `message`, when the reader says

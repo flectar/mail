@@ -5808,8 +5808,9 @@ impl Core {
 
     /// The Reply-To of the original kept on this device, stored for the
     /// message: mail stored before Reply-To was kept has none in its row.
-    /// Empty when there is no original, or it names none.
-    async fn kept_reply_to(&self, message_id: i64) -> Result<Vec<Address>> {
+    /// Empty when there is no original, or it names none. It reads only the
+    /// original's headers, and downloads nothing.
+    pub async fn kept_reply_to(&self, message_id: i64) -> Result<Vec<Address>> {
         let Some(raw_path) = self
             .db
             .read(move |conn| {

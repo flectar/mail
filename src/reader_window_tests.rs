@@ -285,3 +285,88 @@ fn no_window_names_a_conversation_by_a_number_from_before_a_start_over() {
     assert_eq!(reader_window::open_windows(), 0);
     assert!(reader_window::host(1).is_none() && reader_window::host(2).is_none());
 }
+
+/// Opens message `id` of conversation `id` in the account's inbox: from
+/// `from`, to `to`, with the Reply-To `reply_to` stored, and, when given,
+/// the original kept at `raw_path`.
+fn open_message(
+    inbox: &Inbox,
+    id: i64,
+    from: &str,
+    to: &str,
+    reply_to: Option<&str>,
+    raw_path: Option<String>,
+) -> MailMessage {
+    // SQL text: the values here hold no quotes.
+    let text =
+        |value: Option<String>| value.map_or("NULL".to_owned(), |value| format!("'{value}'"));
+    let address = |email: &str| format!("[{{\"name\":null,\"email\":\"{email}\"}}]");
+    let sql = format!(
+        "INSERT INTO threads (id,account_id,subject_norm,last_message_at,message_count,unread_count)
+         VALUES ({id},1,'Invoice',{id},1,0);
+         INSERT INTO messages (id,account_id,thread_id,folder_id,uid,subject,from_addr,to_json,reply_to,raw_path,date,is_read,body_state)
+         VALUES ({id},1,{id},1,{id},'Invoice','{from}',{to},{reply_to},{raw_path},{id},1,'cached');",
+        to = text(Some(address(to))),
+        reply_to = text(reply_to.map(address)),
+        raw_path = text(raw_path),
+    );
+    inbox
+        .runtime
+        .block_on(inbox.core.file_core().db.write(move |conn| {
+            conn.execute_batch(&sql)?;
+            Ok(())
+        }))
+        .unwrap();
+    let mut row = inbox.state.borrow().messages[0].clone();
+    row.id = i32::try_from(id).unwrap();
+    row.thread_id = Some(id);
+    row.message_id = Some(id);
+    let mut loaded = inbox
+        .runtime
+        .block_on(inbox.core.load_conversation(&row, Some(id)))
+        .unwrap();
+    assert_eq!(loaded.messages.len(), 1);
+    loaded.messages.remove(0)
+}
+
+/// Mail stored before Reply-To was kept has it only in the original kept on
+/// this device, which Reply reads, so the reader reads it too (#1111).
+#[test]
+fn the_reply_to_line_reads_the_kept_original_of_older_mail() {
+    let inbox = inbox();
+    let original = inbox._dir.path().join("kept.eml");
+    std::fs::write(
+        &original,
+        "From: Billing <billing@bank.example>\r\n\
+         Reply-To: Desk <collect@elsewhere.test>\r\n\
+         To: fixture@example.test\r\n\
+         Subject: Invoice\r\n\
+         \r\n\
+         Please reply.\r\n",
+    )
+    .unwrap();
+    let message = open_message(
+        &inbox,
+        3,
+        "billing@bank.example",
+        "fixture@example.test",
+        None,
+        Some(original.to_string_lossy().into_owned()),
+    );
+    let line = message.reply_to_line.expect("a Reply-To line");
+    assert!(line.warning);
+    assert_eq!(line.addresses[0].email, "collect@elsewhere.test");
+    assert_eq!(message.reply_to_people[0].name.as_deref(), Some("Desk"));
+
+    // Without a kept original there is nothing to read.
+    let plain = open_message(
+        &inbox,
+        4,
+        "billing@bank.example",
+        "fixture@example.test",
+        None,
+        None,
+    );
+    assert_eq!(plain.reply_to_line, None);
+    assert!(plain.reply_to_people.is_empty());
+}
