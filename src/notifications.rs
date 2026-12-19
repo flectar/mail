@@ -1012,9 +1012,8 @@ fn dispatch_through(
             // A preview wait postpones a notification by at most two seconds.
             // Keep a flush unfinished until the next pass has shown it, so a
             // background check doesn't report done before its notification is up.
-            let preview_pending = wait.is_some_and(|wait| {
-                wait <= Duration::from_millis(PREVIEW_WAIT_MS.unsigned_abs())
-            });
+            let preview_pending = wait
+                .is_some_and(|wait| wait <= Duration::from_millis(PREVIEW_WAIT_MS.unsigned_abs()));
             let mut counting = false;
             if let Some(host) = host.as_deref()
                 && host.controls().badge
