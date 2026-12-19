@@ -326,6 +326,14 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+      # Gradle's downloads come from main's cache. Only main saves it, and the
+      # signed release build never restores it (native-platforms.yml).
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+        id: gradle
+        if: matrix.name == 'Android'
+        with:
+          cache-disabled: ${{ github.ref_type == 'tag' }}
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
       - name: Configure Android NDK compiler
         if: matrix.name == 'Android'
         run: |
@@ -363,6 +371,24 @@ jobs:
           RUSTFLAGS="-D warnings"
           cargo clippy -p flectar-mail-core --all-targets --locked
           --target aarch64-linux-android -- -D warnings
+      # Nothing else compiles the app's Java before a release. These tasks
+      # don't build the Rust library, so they take a few minutes. The step runs
+      # after a failed clippy step, but never with a wrapper that failed
+      # setup-gradle's checksum validation.
+      - name: Compile and lint the Android app's Java
+        if: matrix.name == 'Android' && !cancelled() && steps.gradle.outcome == 'success'
+        run: >-
+          ./platform/android/gradle/gradlew --no-daemon -p platform/android/gradle
+          :app:compileDebugJavaWithJavac
+          :app:compileDebugAndroidTestJavaWithJavac
+          :app:lintDebug
+      - name: Upload the Android lint report
+        if: matrix.name == 'Android' && failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: android-lint-report
+          path: target/android/gradle/app/reports/lint-results-debug.*
+          if-no-files-found: ignore
 
   apple:
     # Main, release tags and dispatched runs lint the Apple targets every time.
