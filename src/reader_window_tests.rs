@@ -329,6 +329,47 @@ fn open_message(
     loaded.messages.remove(0)
 }
 
+/// The reader's Reply-To line tells the account's own addresses as Reply
+/// does (#1111): a From of one's own is anyone's to write, so it gets no
+/// pass, while one's own message to someone else is followed up with them
+/// and shows no line, and one's own address in Reply-To is left out.
+#[test]
+fn the_reply_to_line_knows_the_accounts_own_addresses() {
+    let inbox = inbox();
+    let own = "fixture@example.test";
+
+    // A message from and to one's own address, whose replies go elsewhere.
+    let forged = open_message(&inbox, 3, own, own, Some("collect@elsewhere.test"), None);
+    let line = forged.reply_to_line.expect("a Reply-To line");
+    assert!(line.warning);
+    assert_eq!(line.addresses[0].email, "collect@elsewhere.test");
+
+    // One's own message to someone else: Reply follows it up with them.
+    let sent = open_message(
+        &inbox,
+        4,
+        own,
+        "ana@example.org",
+        Some("desk@elsewhere.test"),
+        None,
+    );
+    assert_eq!(sent.reply_to_line, None);
+    // The details still list it.
+    assert_eq!(sent.reply_to_people[0].email, "desk@elsewhere.test");
+
+    // One's own address in Reply-To is left out, as Reply leaves it out, and
+    // replies then go to the sender alone.
+    let mine = open_message(
+        &inbox,
+        5,
+        "ana@example.org",
+        "team@example.org",
+        Some(own),
+        None,
+    );
+    assert_eq!(mine.reply_to_line, None);
+}
+
 /// Mail stored before Reply-To was kept has it only in the original kept on
 /// this device, which Reply reads, so the reader reads it too (#1111).
 #[test]
