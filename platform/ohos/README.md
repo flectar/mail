@@ -190,11 +190,11 @@ copied into `shell/entry/src/main/ets/pages/` first.
 The platform is tier 3: it is built by a manually dispatched workflow
 (`.github/workflows/ohos.yml`), not on every pull request. The HarmonyOS SDK
 and hvigor are not anonymously downloadable, so the build job targets a
-self-hosted runner with the prerequisites above. The workflow only builds. It
-checks formatting and clippy, runs the script with `SKIP_SIGN=1` for the
-flavour chosen at dispatch and uploads the unsigned hap under a name that
-carries the flavour. It never receives signing material, so release signing
-stays the local `RELEASE_SIGN=1` step above.
+self-hosted runner with the prerequisites above. The workflow checks formatting
+and clippy, runs the backend library tests, then runs the script with
+`SKIP_SIGN=1` for the flavour chosen at dispatch and uploads the unsigned hap
+under a name that carries the flavour. It never receives signing material, so
+release signing stays the local `RELEASE_SIGN=1` step above.
 
 ## Why the hap is re-packed by hand
 

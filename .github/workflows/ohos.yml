@@ -5,8 +5,8 @@ name: OpenHarmony hap
 # anonymously downloadable, so the build job targets a self-hosted runner with
 # the toolchain described in platform/ohos/README.md.
 #
-# This workflow is build-only. It never receives signing material; release
-# signing stays a local, explicit step outside CI.
+# This workflow tests and builds the OHOS workspace. It never receives
+# signing material; release signing stays a local, explicit step outside CI.
 
 on:
   workflow_dispatch:
@@ -72,6 +72,13 @@ jobs:
         run: >-
           RUSTFLAGS="-D warnings" cargo clippy
           --manifest-path platform/ohos/Cargo.toml --locked -- -D warnings
+
+      - name: Test the OHOS backend
+        env:
+          CARGO_BUILD_JOBS: "4"
+        run: >-
+          cargo test --manifest-path platform/ohos/Cargo.toml
+          -p slint-ohos-backend --lib --locked
 
       - name: Build the hap
         env:
