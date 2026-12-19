@@ -296,8 +296,12 @@ fn back_closes_the_welcome_screens_join_dialog() {
     let cancelled = Rc::new(Cell::new(0));
     let count = cancelled.clone();
     sync.on_cancel_pairing(move || count.set(count.get() + 1));
+    shown(&app, "Sync with another device")
+        .expect("the welcome screen offers device sync")
+        .accessible_action(&AccessibilityAction::Default);
+    draw();
     shown(&app, "Enter code")
-        .expect("the welcome screen offers Enter code")
+        .expect("device sync offers Enter code")
         .accessible_action(&AccessibilityAction::Default);
     draw();
     assert_eq!(sync.get_dialog(), "join");

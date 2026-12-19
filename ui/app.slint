@@ -3705,7 +3705,6 @@ export component AppWindow inherits Window {
         }
         status: root.sync_status;
         page-bg: root.page-bg;
-        surface: root.surface;
         hover-surface: root.muted-control-bg;
         title-color: root.title-color;
         body-text: root.body-text;
@@ -3747,15 +3746,9 @@ export component AppWindow inherits Window {
             root.start_oauth(provider);
         }
         cancel-oauth => { root.cancel_oauth(); }
-        join-sync(method) => {
+        join-sync => {
             root.welcome-join = true;
-            SyncUi.join-method = method;
-            SyncUi.dialog = "join";
-            if method == "qr" {
-                SyncUi.join-show-qr();
-            } else if method == "scan" {
-                SyncUi.scan();
-            }
+            SyncUi.open-join("choose");
         }
         import-accounts => { root.import_accounts(); }
         privacy-policy-url: root.privacy-policy-url;

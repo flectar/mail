@@ -451,11 +451,13 @@ sign-in page marks the app as unverified, and a work or school account may need
 an administrator to approve the app first, as the
 [installation guide](docs/install.md#signing-in-to-gmail-and-outlook) explains.
 
-Gmail, and Outlook in builds without Flectar Mail's registration, need app
-keys of your own. Use the **Sign-in settings** cog on the welcome screen to add
-your own Google or Microsoft app registration, or connect an IMAP, POP3, or
-JMAP account. On Android, Gmail sign-in through your own Google project needs a
-copy of the app signed with your own key, as the
+The welcome screen offers **Use a Gmail app password** when Google sign-in
+isn't configured. Google requires 2-Step Verification for
+[app passwords](https://support.google.com/accounts/answer/185833).
+Use the **Sign-in settings** cog to add your own Google or Microsoft app
+registration, or **Connect another provider** for IMAP, POP3 or JMAP.
+On Android, Gmail sign-in through your own Google project needs a copy of
+the app signed with your own key, as the
 [installation guide](docs/install.md#using-your-own-google-cloud-project) describes.
 
 The [installation guide](docs/install.md) covers install commands, the Linux

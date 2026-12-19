@@ -15,6 +15,7 @@ use crate::mime::ParsedHeaders;
 use crate::models::{Address, Importance};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use std::collections::HashMap;
 use std::time::Duration;
 
 /// Items or folders one GetItem or GetFolder request reads, as Microsoft
@@ -94,6 +95,19 @@ pub(crate) struct FolderInfo {
     /// subclasses, or none, as the system folders that hold mail have.
     pub(crate) mail: bool,
     pub(crate) hidden: bool,
+}
+
+pub(crate) enum Delta<T> {
+    Page(T),
+    Expired,
+    Missing,
+}
+
+/// Graph returns message properties inline. EWS fills them in with GetItem
+/// only after the worker applies the account's history setting.
+pub(crate) struct MessagePage {
+    pub(crate) page: ItemPage,
+    pub(crate) items: HashMap<String, Item>,
 }
 
 /// A page of changes to the items of a folder.
@@ -182,6 +196,8 @@ pub(crate) struct Item {
     pub(crate) has_attachments: bool,
     pub(crate) importance: Option<Importance>,
     pub(crate) is_draft: bool,
+    /// The version of a remote draft in Microsoft Graph.
+    pub(crate) graph_draft_key: Option<String>,
     pub(crate) is_read: bool,
     pub(crate) flag: Option<FlagStatus>,
     pub(crate) from: Option<Address>,
@@ -813,6 +829,7 @@ fn item(message: &Element) -> Outcome<Item> {
             _ => None,
         }),
         is_draft: item.text_of("IsDraft").is_some_and(flag),
+        graph_draft_key: None,
         is_read: item.text_of("IsRead").is_some_and(flag),
         flag: item
             .grandchild("Flag", "FlagStatus")
