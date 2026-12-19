@@ -8,15 +8,34 @@ const TAG = 'FlectarOhos';
 
 export default class EntryAbility extends UIAbility {
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    this.deliverMailto(want);
     this.deliverNotification(want).catch((error: BusinessError): void => {
       hilog.error(0x0000, TAG, 'notification payload failed: %{public}s', error.message);
     });
   }
 
   onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    this.deliverMailto(want);
     this.deliverNotification(want).catch((error: BusinessError): void => {
       hilog.error(0x0000, TAG, 'notification payload failed: %{public}s', error.message);
     });
+  }
+
+  // A mailto: link from another app or the system browser reaches the
+  // ability as its Want URI. Keep it for a page that is still loading and
+  // emit it to one already listening; the native side validates and parses
+  // it before opening the composer.
+  private deliverMailto(want: Want): void {
+    const uri = want.uri;
+    if (typeof uri !== 'string' || !uri.toLowerCase().startsWith('mailto:')) {
+      return;
+    }
+    hilog.info(0x0000, TAG, 'mailto link received');
+    const queued = AppStorage.get<string[]>('flectarMailtoLinks') ?? [];
+    if (queued.length < 16) {
+      AppStorage.setOrCreate('flectarMailtoLinks', queued.concat([uri]));
+    }
+    this.context.eventHub.emit('flectarMailtoLink', uri);
   }
 
   // A notification's tap or button carries the shared app's payload in the

@@ -228,6 +228,10 @@ unsafe fn register_module_functions(env: napi_env, exports: napi_value) {
                 &b"notificationResponse\0"[..],
                 bridge::notification_response_napi as ffi::napi_callback,
             ),
+            (
+                &b"mailtoLink\0"[..],
+                bridge::mailto_link_napi as ffi::napi_callback,
+            ),
         ] {
             let mut function: napi_value = core::ptr::null_mut();
             let rc = ffi::napi_create_function(
