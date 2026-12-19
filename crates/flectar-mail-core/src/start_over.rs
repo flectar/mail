@@ -3325,6 +3325,37 @@ mod tests {
     }
 
     #[test]
+    fn what_an_earlier_start_over_filed_is_kept_where_its_copy_holds_something_else() {
+        let profile = profile();
+        let store = profile.paths.db_file();
+        let went_out = std::fs::read(&profile.sent).unwrap();
+        let (_, conn) = started_over(&profile);
+        let copy = filed(&conn, "dahlia").5;
+        drop(conn);
+        // The copy is a file of its own that holds another message by now,
+        // and the rows of the messages the first start over filed do not
+        // read.
+        assert_ne!(copy, profile.sent);
+        std::fs::remove_file(&copy).unwrap();
+        std::fs::write(&copy, message("aster", "pop@example.com")).unwrap();
+        lose(&store, root(&store, "messages"));
+        let (kept, conn) = started_over(&profile);
+        assert_eq!(kept.messages, 4);
+        // The file as it went out is the message. Nothing says any more
+        // that it went out, so it is with the mail kept on this device.
+        let dahlia = filed(&conn, "dahlia");
+        assert_eq!(dahlia.1, profile.local);
+        assert_eq!(std::fs::read(&dahlia.5).unwrap(), went_out);
+        assert_eq!(
+            count(
+                &conn,
+                "SELECT count(*) FROM messages WHERE subject = 'About aster'"
+            ),
+            0
+        );
+    }
+
+    #[test]
     fn what_went_out_is_kept_where_a_send_is_not_as_the_app_wrote_it() {
         let kept: Vec<(&str, u64, bool)> = ["account_id", "kind", "message_id", "state"]
             .into_iter()
