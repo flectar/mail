@@ -672,6 +672,7 @@ export component ComposerFromRow inherits Rectangle {
 
 export component ComposerRecipients inherits Rectangle {
     in property <bool> open: false;
+    in property <int> openings: 0;
     in-out property <string> to;
     in-out property <string> cc;
     in-out property <string> bcc;
@@ -728,15 +729,31 @@ export component ComposerRecipients inherits Rectangle {
         }
     }
 
-    changed open => {
+    // A message that already has recipients, such as a reply, a draft or
+    // one moved into its own window, goes on in its body.
+    function take-opening-focus() {
+        if root.to == "" {
+            to-row.focus();
+        }
+    }
+
+    // Created open, as the main window's composer is, `changed` is not
+    // called for the starting value.
+    init => {
         if root.open {
-            // A message that already has recipients, such as a reply, a
-            // draft or one moved into its own window, goes on in its body.
-            if root.to == "" {
-                to-row.focus();
-            }
-        } else {
+            root.take-opening-focus();
+        }
+    }
+    changed open => {
+        if !root.open {
             root.suggestions-dismissed = true;
+        }
+    }
+    // Each message that opens, also one opened in place of a minimized one
+    // with `open` true all along.
+    changed openings => {
+        if root.open {
+            root.take-opening-focus();
         }
     }
 

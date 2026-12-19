@@ -154,6 +154,7 @@ export component MailView inherits FocusScope {
     callback select_scope(string);
     callback toggle_folder(int, bool);
     callback toggle_sidebar_section(string, bool);
+    callback toggle_all_accounts();
     callback filter_folders(string);
     callback request_folder_create(int, int, string, string);
     callback request_label_create(int, string, int, string);
@@ -380,6 +381,7 @@ export component MailView inherits FocusScope {
                 muted-color: root.muted-text;
                 select-scope(scope) => { root.select_scope(scope); }
                 toggle-section(key, open) => { root.toggle_sidebar_section(key, open); }
+                toggle-all-accounts => { root.toggle_all_accounts(); }
                 toggle-folder(id, expanded) => { root.toggle_folder(id, expanded); }
                 filter-folders(query) => { root.filter_folders(query); }
                 request-create-folder(account-id, parent-id, parent-name, account-name) => {
@@ -577,6 +579,7 @@ export component MailView inherits FocusScope {
                     root.compact-page = "list";
                 }
                 toggle-section(key, open) => { root.toggle_sidebar_section(key, open); }
+                toggle-all-accounts => { root.toggle_all_accounts(); }
                 toggle-folder(id, expanded) => { root.toggle_folder(id, expanded); }
                 filter-folders(query) => { root.filter_folders(query); }
                 request-create-folder(account-id, parent-id, parent-name, account-name) => {
@@ -615,7 +618,7 @@ export component MailView inherits FocusScope {
                 height: parent.height;
                 opacity: root.compact-page == "list" ? 1 : 0;
                 animate x { duration: 260ms; easing: spring(0); enabled: MotionSettings.movement; }
-                animate opacity { duration: 170ms; easing: ease-out; }
+                animate opacity { duration: 170ms; easing: ease-out; enabled: MotionSettings.enabled; }
                 compact: root.compact;
                 single-pane-navigation: root.compact;
                 preview-on-navigation: false;
@@ -703,7 +706,7 @@ export component MailView inherits FocusScope {
                 height: parent.height;
                 opacity: root.compact-page == "message" ? 1 : 0;
                 animate x { duration: 260ms; easing: spring(0); enabled: MotionSettings.movement; }
-                animate opacity { duration: 170ms; easing: ease-out; }
+                animate opacity { duration: 170ms; easing: ease-out; enabled: MotionSettings.enabled; }
                 compact: root.compact;
                 window-width: self.width;
                 has_selected: root.has_selected;
@@ -750,7 +753,7 @@ export component MailView inherits FocusScope {
                 z: 100;
                 background: #00000055;
                 opacity: root.folders-open ? 1 : 0;
-                animate opacity { duration: 180ms; easing: ease-out; }
+                animate opacity { duration: 180ms; easing: ease-out; enabled: MotionSettings.enabled; }
                 TouchArea {
                     enabled: root.folders-open;
                     accessible-role: button;
@@ -772,7 +775,7 @@ export component MailView inherits FocusScope {
                 drop-shadow-offset-x: 6px;
                 drop-shadow-color: #00000035;
                 animate x { duration: 260ms; easing: spring(0.08); enabled: MotionSettings.movement; }
-                animate opacity { duration: 180ms; easing: ease-out; }
+                animate opacity { duration: 180ms; easing: ease-out; enabled: MotionSettings.enabled; }
                 animate drop-shadow-blur { duration: 180ms; easing: ease-out; enabled: MotionSettings.movement; }
                 touch-mode: true;
                 show-profiles: true;
@@ -817,6 +820,7 @@ export component MailView inherits FocusScope {
                     root.compact-page = "list";
                 }
                 toggle-section(key, open) => { root.toggle_sidebar_section(key, open); }
+                toggle-all-accounts => { root.toggle_all_accounts(); }
                 toggle-folder(id, expanded) => { root.toggle_folder(id, expanded); }
                 filter-folders(query) => { root.filter_folders(query); }
                 request-create-folder(account-id, parent-id, parent-name, account-name) => {

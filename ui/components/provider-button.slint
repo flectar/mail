@@ -1,7 +1,7 @@
 import { HorizontalBox } from "std-widgets.slint";
 import { TypeScale } from "../typography.slint";
 import { ActionTooltip, ActionTooltipSource } from "tooltip-bubble.slint";
-import { LayoutMetrics } from "../design-system.slint";
+import { LayoutMetrics, MotionSettings } from "../design-system.slint";
 
 // Shared by onboarding and account settings so provider entry points keep the
 // same recognizable brand treatment throughout the app.
@@ -32,7 +32,7 @@ export component ProviderButton inherits Rectangle {
             root.clicked();
         }
     }
-    animate background { duration: 150ms; }
+    animate background { duration: 150ms; enabled: MotionSettings.enabled; }
 
     HorizontalBox {
         padding-left: 16px;

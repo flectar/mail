@@ -35,6 +35,8 @@ pub struct NewMessage {
     pub to: Vec<Address>,
     pub cc: Vec<Address>,
     pub bcc: Vec<Address>,
+    /// Where the author asks replies to go; empty when it names none.
+    pub reply_to: Vec<Address>,
     pub date: i64,
     pub internal_date: Option<i64>,
     pub is_read: bool,
@@ -617,8 +619,9 @@ pub fn insert(conn: &Connection, m: &NewMessage, thread_id: i64) -> Result<i64> 
             subject, from_name, from_addr, to_json, cc_json, bcc_json, date, internal_date,
             is_read, is_starred, is_draft, is_outgoing, is_automated, has_attachments, size, snippet,
             list_unsubscribe, list_unsubscribe_post, sender_addr, sender_verification,
-            verification_code, list_id, receipt_to, receipt_confirm, receipt_handled, importance)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33)",
+            verification_code, list_id, receipt_to, receipt_confirm, receipt_handled, importance,
+            reply_to)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34)",
         params![
             m.account_id,
             thread_id,
@@ -655,6 +658,7 @@ pub fn insert(conn: &Connection, m: &NewMessage, thread_id: i64) -> Result<i64> 
             m.receipt_confirm as i64,
             m.receipt_handled as i64,
             m.importance.as_i64(),
+            addresses_or_null(&m.reply_to)?,
         ],
     )?;
     let id = conn.last_insert_rowid();
@@ -1533,6 +1537,25 @@ pub fn list_inbox_messages(conn: &Connection, message_id: i64) -> Result<Vec<i64
     Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
 }
 
+/// The JSON of `addresses`, or NULL when there are none.
+pub(crate) fn addresses_or_null(addresses: &[Address]) -> Result<Option<String>> {
+    Ok((!addresses.is_empty())
+        .then(|| serde_json::to_string(addresses))
+        .transpose()?)
+}
+
+/// Keep the Reply-To a whole message carries, for mail stored before it was
+/// read with the headers. A message that names none leaves what is stored.
+pub fn fill_reply_to(conn: &Connection, id: i64, reply_to: &[Address]) -> Result<()> {
+    if let Some(reply_to) = addresses_or_null(reply_to)? {
+        conn.execute(
+            "UPDATE messages SET reply_to = ?2 WHERE id = ?1",
+            params![id, reply_to],
+        )?;
+    }
+    Ok(())
+}
+
 /// Keep the list fields a whole message carries: header-only sync stores
 /// none for JMAP mail, and none for mail it stored before it read them.
 /// The List-Unsubscribe pair is replaced together, and a field the message
@@ -1933,6 +1956,10 @@ fn detail_from_row(row: &rusqlite::Row) -> rusqlite::Result<MessageDetail> {
         },
         to: parse_addrs(&row.get::<_, String>("to_json")?, 5)?,
         cc: parse_addrs(&row.get::<_, String>("cc_json")?, 6)?,
+        reply_to: match row.get::<_, Option<String>>("reply_to")? {
+            Some(json) => parse_addrs(&json, 0)?,
+            None => Vec::new(),
+        },
         subject: if prefix.is_empty() {
             subject
         } else {
@@ -2077,7 +2104,7 @@ const SEND_STATE_COLS: &str = "
 const DETAIL_MESSAGE_COLS: &str = "
     m.id AS id, m.thread_id AS thread_id, m.account_id AS account_id,
     m.from_name AS from_name, m.from_addr AS from_addr, m.to_json AS to_json,
-    m.cc_json AS cc_json, m.subject AS subject,
+    m.cc_json AS cc_json, m.reply_to AS reply_to, m.subject AS subject,
     m.local_subject_prefix AS local_subject_prefix, m.date AS date,
     m.is_read AS is_read, m.is_starred AS is_starred, m.is_draft AS is_draft,
     m.is_outgoing AS is_outgoing, m.snippet AS snippet, m.body_state AS body_state,
@@ -3024,6 +3051,7 @@ mod tests {
             to: Vec::new(),
             cc: Vec::new(),
             bcc: Vec::new(),
+            reply_to: Vec::new(),
             date: 1000,
             internal_date: None,
             is_read: false,

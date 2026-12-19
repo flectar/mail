@@ -28,7 +28,7 @@ pub fn resolve(base: &str, href: &str) -> Result<String> {
     let base = super::http::validated_dav_url(base)?;
     let joined = base
         .join(href)
-        .map_err(|e| err(format!("bad href {href}: {e}")))?;
+        .map_err(|e| err(format!("bad calendar href: {e}")))?;
     super::http::validated_dav_url(joined.as_str())?;
     if joined.origin() != base.origin() {
         return Err(err(

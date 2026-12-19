@@ -12,8 +12,9 @@ pub mod alarms;
 pub(crate) mod edit;
 pub mod editor;
 mod timezones;
+pub(crate) use timezones::vtimezone;
 pub use timezones::{WrittenZone, written_zone};
-mod windows_zones;
+pub(crate) mod windows_zones;
 
 #[cfg(test)]
 pub(crate) use timezones::test_zone;
@@ -507,6 +508,35 @@ fn offset_at(obs: &[TzObservance], utc: NaiveDateTime) -> Option<i32> {
         .or_else(|| obs.first().map(|o| o.offset_to))
 }
 
+/// The clock that a VTIMEZONE of an iCalendar object defines, for a TZID
+/// that no time zone database names.
+#[derive(Debug)]
+pub(crate) struct DefinedZone(Vec<TzObservance>);
+
+impl DefinedZone {
+    /// The VTIMEZONE of `calendar` whose TZID is `tzid`, if it has
+    /// observances.
+    pub(crate) fn of(calendar: &str, tzid: &str) -> Option<Self> {
+        let lines = unfold(calendar);
+        parse_vtimezones(&lines)
+            .remove(tzid)
+            .filter(|observances| !observances.is_empty())
+            .map(Self)
+    }
+
+    /// The offset from UTC, in seconds, at the instant whose UTC wall
+    /// clock is `utc`.
+    pub(crate) fn offset_at(&self, utc: NaiveDateTime) -> Option<i32> {
+        offset_at(&self.0, utc)
+    }
+
+    /// The offset from UTC, in seconds, of the wall clock `local`, with
+    /// RFC 5545's rules for times that occur twice or not at all.
+    pub(crate) fn offset_for(&self, local: NaiveDateTime) -> Option<i32> {
+        offset_for(&self.0, local)
+    }
+}
+
 /// Resolve a wall clock against actual UTC transitions, with RFC 5545's
 /// earlier-fold and pre-gap disambiguation (including non-hour changes).
 fn offset_for(obs: &[TzObservance], local: NaiveDateTime) -> Option<i32> {
@@ -738,6 +768,32 @@ fn offer_join_link(best: &mut Option<(u8, String)>, rank: u8, url: &str) {
     }
 }
 
+/// A DESCRIPTION value as the text it reads as. Google Calendar writes the
+/// HTML of its formatted descriptions there instead of plain text (RFC 5545
+/// section 3.8.1.5), with no alternative representation, so a description
+/// that clearly is HTML reads as its text: a line for each line and list
+/// item, entities decoded and each link's address after it. This is what
+/// the HTML of an alternative description reads as too (see
+/// [`editor::html_plain_text`]).
+pub(crate) fn description_text(value: String) -> String {
+    if crate::mime::description_is_html(&value) {
+        editor::html_plain_text(&raw_breaks_as_html(&value))
+            .trim()
+            .to_owned()
+    } else {
+        value
+    }
+}
+
+/// HTML that Google wrote into DESCRIPTION, with each line break written as
+/// is made a `<br>`. Google shows such a break as a line break, where HTML
+/// would read it as a space.
+pub(crate) fn raw_breaks_as_html(html: &str) -> String {
+    html.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .replace('\n', "<br>")
+}
+
 pub fn parse_ics(text: &str) -> Vec<IcsEvent> {
     let lines = unfold(text);
     let tztable = parse_vtimezones(&lines);
@@ -751,6 +807,11 @@ pub fn parse_ics(text: &str) -> Vec<IcsEvent> {
     // The best meeting link the event's properties give so far, and its
     // rank: lower is better.
     let mut join_link: Option<(u8, String)> = None;
+    // Whether the event also gives its description in another, formatted
+    // form, which makes DESCRIPTION the plain text RFC 5545 has it as
+    // (section 3.2.1, and RFC 9073 section 6.5). Such a property may come
+    // after DESCRIPTION.
+    let mut alternative = false;
 
     for line in &lines {
         let Some((key, params, value)) = split_prop(line) else {
@@ -762,12 +823,16 @@ pub fn parse_ics(text: &str) -> Vec<IcsEvent> {
                 nested = 0;
                 duration_ms = None;
                 join_link = None;
+                alternative = false;
             }
             "BEGIN" if current.is_some() => nested += 1,
             "END" if current.is_some() && nested > 0 => nested -= 1,
             "END" if value.eq_ignore_ascii_case("VEVENT") => {
                 if let Some(mut ev) = current.take() {
                     ev.method = method.clone();
+                    if !alternative {
+                        ev.description = ev.description.take().map(description_text);
+                    }
                     if ev.ends_at_ms.is_none()
                         && let Some(duration) = duration_ms
                     {
@@ -797,7 +862,11 @@ pub fn parse_ics(text: &str) -> Vec<IcsEvent> {
                     "DURATION" => duration_ms = parse_duration(value),
                     "SUMMARY" => ev.summary = Some(unescape(value.trim())),
                     "LOCATION" => ev.location = Some(unescape(value.trim())),
-                    "DESCRIPTION" => ev.description = Some(unescape(value.trim())),
+                    "DESCRIPTION" => {
+                        alternative |= param(&params, "ALTREP").is_some();
+                        ev.description = Some(unescape(value.trim()));
+                    }
+                    "X-ALT-DESC" | "STYLED-DESCRIPTION" => alternative = true,
                     "STATUS" => ev.status = Some(value.trim().to_ascii_uppercase()),
                     "SEQUENCE" => ev.sequence = value.trim().parse().unwrap_or(0),
                     "RRULE" => ev.rrule = Some(value.trim().to_string()),
@@ -1575,6 +1644,37 @@ pub(crate) fn merge_occurrences(
     Some(merged.render())
 }
 
+/// One calendar of the events of `calendars`, as a CalDAV server keeps the
+/// events of one UID in one resource: the properties of the first, every
+/// event of each in turn, and every time zone once, ahead of the events.
+/// None when `calendars` is empty.
+pub(crate) fn combined<'a>(calendars: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    let mut calendars = calendars.into_iter();
+    let mut merged = CalendarParts::parse(calendars.next()?);
+    for calendar in calendars {
+        for component in CalendarParts::parse(calendar).components {
+            if component.kind != "VTIMEZONE" {
+                merged.components.push(component);
+                continue;
+            }
+            let id = CalendarParts::zone_id(&component);
+            let known = merged
+                .components
+                .iter()
+                .any(|c| c.kind == "VTIMEZONE" && CalendarParts::zone_id(c) == id);
+            if !known {
+                let at = merged
+                    .components
+                    .iter()
+                    .position(|c| c.kind != "VTIMEZONE")
+                    .unwrap_or(merged.components.len());
+                merged.components.insert(at, component);
+            }
+        }
+    }
+    Some(merged.render())
+}
+
 /// `calendar` with `attendee`'s participation set to `partstat` in each of
 /// its events. Answering through a calendar server is this change to the
 /// attendee's own copy (RFC 6638 §3.2.2.3), and a server may refuse an
@@ -2223,6 +2323,100 @@ mod tests {
         assert_eq!(ev.organizer.as_deref(), Some("alice@example.com"));
         assert!(!ev.all_day);
         assert_eq!(ev.ends_at_ms.unwrap() - ev.starts_at_ms, 3_600_000);
+    }
+
+    #[test]
+    fn a_description_google_wrote_as_html_reads_as_its_text() {
+        // Google Calendar's own form: HTML in DESCRIPTION, with no
+        // alternative representation (#1015).
+        let raw = "BEGIN:VCALENDAR\r\nPRODID:-//Google Inc//Google Calendar 70.9054//EN\r\n\
+            VERSION:2.0\r\nBEGIN:VEVENT\r\nUID:release@example.com\r\n\
+            DTSTART;VALUE=DATE:20261214\r\nDTEND;VALUE=DATE:20261215\r\nSUMMARY:Release Day\r\n\
+            DESCRIPTION:<ul><li>One week prior: post planned scope in <a href=\"https://example.com/channels/release\">Release Channel</a> \
+            with <b>expected items</b></li><li>Bi-weekly Monday: deploy &amp\\; verify<br><ul><li>11:30–12:00 Deployment</li>\
+            <li>12:00–12:15 Smoke test</li></ul></li></ul><br>Schedule &amp\\; Sync:<br><ul><li>Slides in \
+            <a href=\"https://example.com/docs/backlog\">Backlog Sync</a></li></ul>\r\n\
+            END:VEVENT\r\nEND:VCALENDAR\r\n";
+        assert_eq!(
+            parse_ics(raw)[0].description.as_deref(),
+            Some(
+                "• One week prior: post planned scope in Release Channel \
+                 <https://example.com/channels/release> with expected items\n\
+                 • Bi-weekly Monday: deploy & verify\n\
+                 • 11:30–12:00 Deployment\n\
+                 • 12:00–12:15 Smoke test\n\
+                 \n\
+                 Schedule & Sync:\n\
+                 • Slides in Backlog Sync <https://example.com/docs/backlog>"
+            )
+        );
+        // Plain text stays as it is, angle brackets and all.
+        for text in [
+            "a < b\\, c > d",
+            "Ask Ana <ana@example.com>\\nThen <b> for bold",
+        ] {
+            let raw = format!(
+                "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:plain@example.com\r\n\
+                 DTSTART:20261214T090000Z\r\nDESCRIPTION:{text}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            );
+            assert_eq!(
+                parse_ics(&raw)[0].description.as_deref(),
+                Some(unescape(text).as_str())
+            );
+        }
+    }
+
+    #[test]
+    fn line_breaks_written_as_is_stay_line_breaks() {
+        let read = |lines: &str| {
+            let raw = format!(
+                "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:a@example.com\r\n\
+                 DTSTART:20261214T090000Z\r\n{lines}END:VEVENT\r\nEND:VCALENDAR\r\n"
+            );
+            parse_ics(&raw).remove(0).description
+        };
+        // Google shows a line break written as is in its HTML as a break.
+        assert_eq!(
+            read("DESCRIPTION:<b>Agenda</b>\\nDeploy &amp\\; verify\r\n").as_deref(),
+            Some("Agenda\nDeploy & verify")
+        );
+        // Plain text with an escaped character in it keeps its lines too.
+        assert_eq!(
+            read("DESCRIPTION:Room 4 &amp\\; 5\\nSecond line\\n\\nIt&#39\\;s fine\r\n").as_deref(),
+            Some("Room 4 & 5\nSecond line\n\nIt's fine")
+        );
+    }
+
+    #[test]
+    fn a_description_with_a_formatted_copy_beside_it_is_plain_text() {
+        let read = |lines: &str| {
+            let raw = format!(
+                "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:a@example.com\r\n\
+                 DTSTART:20261214T090000Z\r\n{lines}END:VEVENT\r\nEND:VCALENDAR\r\n"
+            );
+            parse_ics(&raw).remove(0).description
+        };
+        let plain = Some("Close it with </b> &amp\\; done");
+        let text = plain.map(unescape);
+        // The formatted copy may come before or after DESCRIPTION.
+        for lines in [
+            "DESCRIPTION:Close it with </b> &amp\\; done\r\n\
+             X-ALT-DESC;FMTTYPE=text/html:<p>Close it</p>\r\n",
+            "STYLED-DESCRIPTION;VALUE=TEXT;FMTTYPE=text/html:<p>Close it</p>\r\n\
+             DESCRIPTION;DERIVED=TRUE:Close it with </b> &amp\\; done\r\n",
+            "DESCRIPTION;ALTREP=\"cid:part1@example.com\":Close it with </b> &amp\\; done\r\n",
+        ] {
+            assert_eq!(read(lines), text, "{lines}");
+        }
+        // An alarm's own properties are not the event's.
+        assert_eq!(
+            read(
+                "DESCRIPTION:<b>Agenda</b>\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\n\
+                 TRIGGER:-PT15M\r\nX-ALT-DESC;FMTTYPE=text/html:<b>Soon</b>\r\nEND:VALARM\r\n"
+            )
+            .as_deref(),
+            Some("Agenda")
+        );
     }
 
     #[test]
@@ -3014,5 +3208,29 @@ mod tests {
         );
         assert!(!carol.contains("RRULE"), "{carol}");
         assert_eq!(invitation_for(calendar, "REQUEST", "dan@example.com"), None);
+    }
+
+    #[test]
+    fn combined_calendars_hold_every_event_and_each_zone_once() {
+        let zone = "BEGIN:VTIMEZONE\r\nTZID:Europe/Berlin\r\nBEGIN:STANDARD\r\nDTSTART:19701025T030000\r\nTZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n";
+        let occurrence = |day: u32| {
+            format!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//{day}//EN\r\n{zone}BEGIN:VEVENT\r\nUID:series@test\r\nRECURRENCE-ID;TZID=Europe/Berlin:202601{day:02}T100000\r\nDTSTART;TZID=Europe/Berlin:202601{day:02}T110000\r\nSUMMARY:Day {day}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            )
+        };
+        let (first, second) = (occurrence(5), occurrence(12));
+        let merged = combined([first.as_str(), second.as_str()]).unwrap();
+
+        assert_eq!(merged.matches("BEGIN:VTIMEZONE").count(), 1);
+        assert!(merged.find("END:VTIMEZONE") < merged.find("BEGIN:VEVENT"));
+        assert!(merged.contains("PRODID:-//Test//5//EN"));
+        assert!(!merged.contains("PRODID:-//Test//12//EN"));
+        let summaries: Vec<_> = parse_ics(&merged)
+            .into_iter()
+            .map(|event| event.summary.unwrap_or_default())
+            .collect();
+        assert_eq!(summaries, ["Day 5", "Day 12"]);
+        assert_eq!(combined([first.as_str()]).as_deref(), Some(first.as_str()));
+        assert_eq!(combined(std::iter::empty()), None);
     }
 }

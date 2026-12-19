@@ -25,6 +25,9 @@ export component EmailComposer inherits Rectangle {
     in property <bool> windowed: false;
     in property <bool> attachment-picker-supported: true;
     in property <bool> open: false;
+    // Goes up as each message opens, even one that replaces another
+    // without `open` changing.
+    in property <int> openings: 0;
     in property <string> mode: "new";
     in-out property <string> to;
     in-out property <string> cc;
@@ -435,18 +438,36 @@ export component EmailComposer inherits Rectangle {
         }
     }
 
+    function take-opening-focus() {
+        // The recipients' row takes focus only while it is empty. A signature has none.
+        if root.to != "" || root.signature-mode {
+            body-input.focus();
+        }
+    }
+
+    // The main window's composer is created open, as `if` makes it, and
+    // `changed` is not called for a starting value. BoundComposer publishes
+    // its first layout once it has one.
+    init => {
+        if root.open {
+            body-input.set-selection-offsets(root.selection-start, root.selection-end);
+            root.take-opening-focus();
+        }
+    }
     changed open => {
         if (!root.open) {
             root.confirm-discard = false;
             root.templates-open = false;
-        } else {
+        }
+    }
+    // Each message that opens, also one opened in place of a minimized one
+    // with `open` true all along.
+    changed openings => {
+        if root.open {
             // The typing proxy starts where the visible caret is.
             body-input.set-selection-offsets(root.selection-start, root.selection-end);
             root.editor-layout-changed();
-            // The recipients' row takes focus only while it is empty. A signature has none.
-            if root.to != "" || root.signature-mode {
-                body-input.focus();
-            }
+            root.take-opening-focus();
         }
     }
     changed editor-width => { root.editor-layout-changed(); }
@@ -597,7 +618,11 @@ export component EmailComposer inherits Rectangle {
             background: root.subtle-border-color;
         }
         if !root.signature-mode : ComposerRecipients {
-            open: root.open;
+            // A window switches to a signature as it opens, and these rows are
+            // still there until it redraws. They would take the focus the
+            // signature's text took.
+            open: root.open && !root.signature-mode;
+            openings: root.openings;
             to <=> root.to;
             cc <=> root.cc;
             bcc <=> root.bcc;

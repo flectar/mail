@@ -25,7 +25,7 @@ macro_rules! sync_event_select {
             "description, attendees_json, join_url, url, rsvp_status, is_local, ",
             "calendar_id, rrule, starts_at, ends_at, all_day, status, method, ",
             "ical_uid, sequence, caldav_href, etag, ical_raw, deleted, chosen_reminders, ",
-            "edited_fields, server_raw ",
+            "edited_fields, server_raw, reminder_minutes ",
             "FROM calendar_events ",
             $tail
         )
@@ -258,20 +258,21 @@ fn attendees_over(conn: &Connection, event_id: i64, ev: &IcsEvent) -> Result<Opt
     attendees_to_json(&list)
 }
 
+const PREFERRED_MAIL_ROW_SQL: &str = "
+    SELECT id FROM calendar_events
+    WHERE account_id = ?1 AND ical_uid = ?2
+    ORDER BY (message_id IS NOT NULL) DESC,
+             (calendar_id IS NULL) DESC, id
+    LIMIT 1";
+
 /// Pick the one row an email invitation is allowed to update. Prefer the row
 /// already linked to mail, then a detached row, then a stable provider copy.
 /// A UID may exist in multiple provider calendars, so callers must never
 /// update every matching row.
 fn preferred_mail_row(conn: &Connection, account_id: i64, uid: &str) -> Result<Option<i64>> {
-    conn.query_row(
-        "SELECT id FROM calendar_events
-         WHERE account_id = ?1 AND ical_uid = ?2
-         ORDER BY (message_id IS NOT NULL) DESC,
-                  (calendar_id IS NULL) DESC, id
-         LIMIT 1",
-        params![account_id, uid],
-        |row| row.get(0),
-    )
+    conn.query_row(PREFERRED_MAIL_ROW_SQL, params![account_id, uid], |row| {
+        row.get(0)
+    })
     .optional()
     .map_err(Into::into)
 }
@@ -1556,6 +1557,25 @@ pub fn series_master_of(conn: &Connection, event_id: i64) -> Result<Option<Strin
         .flatten())
 }
 
+/// A partial Graph update without its series can reuse this exact
+/// instance's last synced fields. Never use an unsent local change.
+pub(crate) fn synced_graph_occurrence(
+    conn: &Connection,
+    calendar_id: i64,
+    graph_id: &str,
+    series_id: &str,
+) -> Result<Option<(SyncRow, Option<i64>)>> {
+    Ok(conn
+        .prepare_cached(sync_event_select!(
+            "WHERE calendar_id = ?1 AND caldav_href = ?2 AND series_master_id = ?3
+               AND deleted = 0 AND dirty = 0"
+        ))?
+        .query_row(params![calendar_id, graph_id, series_id], |row| {
+            Ok((sync_row(row)?, row.get("reminder_minutes")?))
+        })
+        .optional()?)
+}
+
 /// A Graph master authored on this device. UID or organizer equality is
 /// deliberately insufficient: only the server ID saved after our own create,
 /// in this exact calendar, proves that an occurrence may edit this master.
@@ -1614,6 +1634,42 @@ pub(crate) fn graph_occurrence_row(
     Ok(None)
 }
 
+/// The series of [`series_with_listed_occurrences`]. It runs for every month
+/// shown, from an index of the events that name their series.
+const SERIES_WITH_LISTED_OCCURRENCES_SQL: &str = "
+    SELECT DISTINCT master.id FROM calendar_events master
+    JOIN calendar_events occurrence ON occurrence.calendar_id = master.calendar_id
+      AND occurrence.series_master_id = master.caldav_href
+    WHERE master.rrule IS NOT NULL AND occurrence.deleted = 0
+      AND NOT (master.is_local = 1 AND (master.dirty = 1 OR master.deleted = 1))";
+
+/// The repeating events whose occurrences a server lists by themselves, so
+/// that a month shows those and not occurrences worked out from the rule.
+/// Not a series made here with a change that waits to reach the server.
+pub(crate) fn series_with_listed_occurrences(
+    conn: &Connection,
+) -> Result<std::collections::HashSet<i64>> {
+    let mut statement = conn.prepare(SERIES_WITH_LISTED_OCCURRENCES_SQL)?;
+    let series = statement
+        .query_map([], |row| row.get::<_, i64>(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(series)
+}
+
+/// The occurrences [`graph_occurrence_proxies`] starts from. It runs for
+/// every month shown, from an index of the events that name their series.
+const LISTED_OCCURRENCES_OF_LOCAL_SERIES_SQL: &str = "
+    SELECT occurrence.id, occurrence.ical_raw, master.id, master.rrule,
+           master.dirty = 1 OR master.deleted = 1, master.account_id
+    FROM calendar_events occurrence
+    JOIN calendar_events master ON master.calendar_id = occurrence.calendar_id
+         AND master.caldav_href = occurrence.series_master_id
+         AND master.account_id = occurrence.account_id
+    JOIN calendars c ON c.id = master.calendar_id
+    JOIN calendar_connections connection ON connection.id = c.connection_id
+     WHERE master.is_local = 1 AND occurrence.deleted = 0
+       AND connection.kind = 'microsoft' AND c.enabled = 1";
+
 /// Expose real server instances with a local master's edit target, without
 /// granting edit rights to unrelated Microsoft events or expanding instances
 /// a second time. Pending whole-series edits/deletions take precedence over
@@ -1627,18 +1683,7 @@ pub(crate) fn graph_occurrence_proxies(
     let mut proxies = std::collections::HashMap::new();
     let mut hidden = std::collections::HashSet::new();
     let mut accounts = std::collections::HashSet::new();
-    let mut statement = conn.prepare(
-        "SELECT occurrence.id, occurrence.ical_raw, master.id, master.rrule,
-                master.dirty = 1 OR master.deleted = 1, master.account_id
-         FROM calendar_events occurrence
-         JOIN calendar_events master ON master.calendar_id = occurrence.calendar_id
-              AND master.caldav_href = occurrence.series_master_id
-              AND master.account_id = occurrence.account_id
-         JOIN calendars c ON c.id = master.calendar_id
-         JOIN calendar_connections connection ON connection.id = c.connection_id
-          WHERE master.is_local = 1 AND occurrence.deleted = 0
-            AND connection.kind = 'microsoft' AND c.enabled = 1",
-    )?;
+    let mut statement = conn.prepare(LISTED_OCCURRENCES_OF_LOCAL_SERIES_SQL)?;
     let rows = statement
         .query_map([], |row| {
             Ok((
@@ -1801,6 +1846,26 @@ pub fn delete_by_href(conn: &Connection, calendar_id: i64, href: &str) -> Result
          WHERE calendar_id = ?1 AND (caldav_href = ?2 OR series_master_id = ?2)
            AND dirty = 0 AND deleted = 0",
         params![calendar_id, href],
+    )?;
+    Ok(())
+}
+
+/// Take a server's copy of an event off its calendar here, as
+/// [`super::caldav::forget_calendar`] does with those of a calendar it
+/// stops syncing: the event is still on the server, in a calendar that
+/// doesn't show here.
+pub fn forget_event(conn: &Connection, event_id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE calendar_events
+         SET calendar_id = NULL, caldav_href = NULL, etag = NULL, dirty = 0, edited_fields = 0,
+             server_raw = NULL,
+             is_local = CASE WHEN message_id IS NULL THEN 1 ELSE is_local END
+         WHERE id = ?1 AND (message_id IS NOT NULL OR (dirty = 1 AND deleted = 0))",
+        params![event_id],
+    )?;
+    conn.execute(
+        "DELETE FROM calendar_events WHERE id = ?1 AND calendar_id IS NOT NULL",
+        params![event_id],
     )?;
     Ok(())
 }
@@ -2057,36 +2122,45 @@ pub fn uid_and_sequence(conn: &Connection, event_id: i64) -> Result<Option<(Stri
     Ok(rows.next().transpose()?)
 }
 
+/// The events of [`list_range`]. It runs for every month shown, and passes
+/// over the events that ended before the window in an index that holds both
+/// ends of each.
+const IN_RANGE_SQL: &str = event_select!(
+    "WHERE deleted = 0 AND starts_at < ?2 AND COALESCE(ends_at, starts_at) >= ?1
+       AND (calendar_id IS NULL OR EXISTS (
+            SELECT 1 FROM calendars c WHERE c.id = calendar_events.calendar_id AND c.enabled = 1
+       ))
+       -- An invitation known from mail whose series Exchange holds shows
+       -- from there.
+       AND (calendar_id IS NOT NULL OR message_id IS NULL OR series_master_id IS NULL)
+     ORDER BY starts_at ASC, id ASC"
+);
+
 pub fn list_range(conn: &Connection, start_ms: i64, end_ms: i64) -> Result<Vec<CalendarEvent>> {
-    let mut stmt = conn.prepare(event_select!(
-        "WHERE deleted = 0 AND starts_at < ?2 AND COALESCE(ends_at, starts_at) >= ?1
-           AND (calendar_id IS NULL OR EXISTS (
-                SELECT 1 FROM calendars c WHERE c.id = calendar_events.calendar_id AND c.enabled = 1
-           ))
-           -- An invitation known from mail whose series Exchange holds shows
-           -- from there.
-           AND (calendar_id IS NOT NULL OR message_id IS NULL OR series_master_id IS NULL)
-         ORDER BY starts_at ASC, id ASC"
-    ))?;
+    let mut stmt = conn.prepare(IN_RANGE_SQL)?;
     let rows = stmt
         .query_map(params![start_ms, end_ms], from_row)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
 }
 
+/// The events of [`recurring_masters`]. It runs for every month shown, from
+/// an index of the events that repeat.
+const RECURRING_MASTERS_SQL: &str = sync_event_select!(
+    "WHERE deleted = 0 AND rrule IS NOT NULL AND starts_at < ?1
+       AND (calendar_id IS NULL OR EXISTS (
+            SELECT 1 FROM calendars c WHERE c.id = calendar_events.calendar_id AND c.enabled = 1
+       ))
+       -- An invitation known from mail whose series Exchange holds shows
+       -- from there.
+       AND (calendar_id IS NOT NULL OR message_id IS NULL OR series_master_id IS NULL)
+     ORDER BY starts_at ASC, id ASC"
+);
+
 /// Recurring masters that could produce occurrences in [start, end): started
 /// before the window ends and still repeat (the expander applies UNTIL/COUNT).
 pub fn recurring_masters(conn: &Connection, end_ms: i64) -> Result<Vec<SyncRow>> {
-    let mut stmt = conn.prepare(sync_event_select!(
-        "WHERE deleted = 0 AND rrule IS NOT NULL AND starts_at < ?1
-           AND (calendar_id IS NULL OR EXISTS (
-                SELECT 1 FROM calendars c WHERE c.id = calendar_events.calendar_id AND c.enabled = 1
-           ))
-           -- An invitation known from mail whose series Exchange holds shows
-           -- from there.
-           AND (calendar_id IS NOT NULL OR message_id IS NULL OR series_master_id IS NULL)
-         ORDER BY starts_at ASC, id ASC"
-    ))?;
+    let mut stmt = conn.prepare(RECURRING_MASTERS_SQL)?;
     let rows = stmt
         .query_map(params![end_ms], sync_row)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -2105,6 +2179,58 @@ pub fn for_message(conn: &Connection, message_id: i64) -> Result<Vec<CalendarEve
         .query_map(params![message_id], from_row)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
+}
+
+/// Read the descriptions of the stored events again, as
+/// [`crate::calendar::parse_ics`] reads them now: one that the server's copy
+/// keeps as HTML in DESCRIPTION, as Google Calendar does, as its text. A
+/// description changed here and not yet sent stays as it is.
+pub(crate) fn reread_descriptions(conn: &Connection) -> Result<()> {
+    let mut after = 0;
+    loop {
+        let rows = conn
+            .prepare_cached(
+                "SELECT id, starts_at, description FROM calendar_events
+                 WHERE id > ?1 AND description IS NOT NULL AND ical_raw IS NOT NULL
+                 ORDER BY id LIMIT 200",
+            )?
+            .query_map(params![after], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let Some(last) = rows.last() else {
+            return Ok(());
+        };
+        after = last.0;
+        for (id, starts_at, description) in rows {
+            // Only these need the server's copy read.
+            if !crate::mime::description_is_html(&description) {
+                continue;
+            }
+            let raw: String = conn
+                .prepare_cached("SELECT ical_raw FROM calendar_events WHERE id = ?1")?
+                .query_row(params![id], |row| row.get(0))?;
+            let text = crate::calendar::description_text(description);
+            // The row is the whole event, or the one occurrence it stands
+            // for, and says what the server's copy says.
+            let events = crate::calendar::parse_ics(&raw);
+            let read = events
+                .iter()
+                .find(|event| event.recurrence_id_ms.is_none())
+                .or_else(|| events.iter().find(|event| event.starts_at_ms == starts_at))
+                .and_then(|event| event.description.as_deref());
+            if read == Some(text.as_str()) {
+                conn.execute(
+                    "UPDATE calendar_events SET description = ?2 WHERE id = ?1",
+                    params![id, text],
+                )?;
+            }
+        }
+    }
 }
 
 /// Read the links of the stored events again, as [`crate::calendar::parse_ics`]
@@ -3144,6 +3270,125 @@ mod tests {
         assert_eq!(list_range(&c, 600_000, 610_000).unwrap().len(), 10);
     }
 
+    /// The steps SQLite takes for `sql`, whatever its `parameters` hold.
+    fn plan(c: &Connection, sql: &str, parameters: usize) -> String {
+        c.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap()
+            .query_map(
+                rusqlite::params_from_iter(std::iter::repeat_n(0, parameters)),
+                |row| row.get::<_, String>(3),
+            )
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+            .join("\n")
+    }
+
+    #[test]
+    fn a_month_is_read_from_indexes_of_its_events() {
+        let c = testutil::calendar_conn();
+        // Two thousand events of an Outlook calendar, an hour apart. Each
+        // hundredth is a series made here, and the two after it are
+        // occurrences of it that the server lists by themselves.
+        c.execute_batch(
+            "INSERT INTO calendar_connections (id, account_id, kind, base_url)
+             VALUES (1, 1, 'microsoft', 'https://graph.test/');
+             INSERT INTO calendars (id, account_id, connection_id, url)
+             VALUES (1, 1, 1, 'calendar');
+             WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 1999)
+             INSERT INTO calendar_events
+               (account_id, calendar_id, ical_uid, caldav_href, starts_at, ends_at,
+                is_local, rrule, series_master_id)
+             SELECT 1, 1, 'uid-' || i, 'href-' || i, i * 3600000, i * 3600000 + 1800000,
+                    i % 100 = 0, CASE WHEN i % 100 = 0 THEN 'FREQ=WEEKLY' END,
+                    CASE WHEN i % 100 IN (1, 2) THEN 'href-' || (i - i % 100) END
+             FROM n;
+             -- A store's open takes the planner's statistics.
+             ANALYZE;",
+        )
+        .unwrap();
+
+        // Each statement finds its events.
+        let day = 24 * 3_600_000;
+        assert_eq!(list_range(&c, 30 * day, 31 * day).unwrap().len(), 24);
+        assert_eq!(recurring_masters(&c, 31 * day).unwrap().len(), 8);
+        assert_eq!(series_with_listed_occurrences(&c).unwrap().len(), 20);
+        let listed = c
+            .prepare(LISTED_OCCURRENCES_OF_LOCAL_SERIES_SQL)
+            .unwrap()
+            .query_map([], |row| row.get::<_, i64>(0))
+            .unwrap()
+            .count();
+        assert_eq!(listed, 40);
+
+        // And none of them reads the events one after another to find them.
+        // The events that ended before the month are left out by the index
+        // that holds both ends, the others come from the few that they need.
+        for (sql, parameters, index) in [
+            (IN_RANGE_SQL, 2, "idx_events_span (starts_at<?)"),
+            (
+                RECURRING_MASTERS_SQL,
+                1,
+                "idx_events_repeating (starts_at<?)",
+            ),
+            (
+                SERIES_WITH_LISTED_OCCURRENCES_SQL,
+                0,
+                "idx_events_series_occurrences",
+            ),
+            (
+                LISTED_OCCURRENCES_OF_LOCAL_SERIES_SQL,
+                0,
+                "idx_events_series_occurrences",
+            ),
+        ] {
+            let plan = plan(&c, sql, parameters);
+            assert!(plan.contains(index), "{plan}");
+            for events in ["calendar_events", "occurrence", "master"] {
+                let whole = format!("SCAN {events}");
+                assert!(plan.lines().all(|step| step != whole), "{plan}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_invitation_finds_its_event_by_index() {
+        let c = testutil::calendar_conn();
+        // Two thousand events of a calendar, and an invitation that is also
+        // in it, known from a mail and left behind by a calendar removed.
+        c.execute_batch(
+            "INSERT INTO calendar_connections (id, account_id, kind, base_url)
+             VALUES (1, 1, 'generic', 'https://dav.test/');
+             INSERT INTO calendars (id, account_id, connection_id, url)
+             VALUES (1, 1, 1, 'calendar');
+             WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 1999)
+             INSERT INTO calendar_events (account_id, calendar_id, ical_uid, caldav_href, starts_at)
+             SELECT 1, 1, 'uid-' || i, 'href-' || i, i * 3600000 FROM n;
+             INSERT INTO calendar_events (id, account_id, calendar_id, message_id, ical_uid, starts_at)
+             VALUES (5001, 1, NULL, NULL, 'uid-7', 0),
+                    (5002, 1, NULL, 40, 'uid-7', 0);
+             -- A store's open takes the planner's statistics.
+             ANALYZE;",
+        )
+        .unwrap();
+
+        // The row linked to the mail comes first, then the one left behind,
+        // then the calendar's.
+        assert_eq!(preferred_mail_row(&c, 1, "uid-7").unwrap(), Some(5002));
+        c.execute("DELETE FROM calendar_events WHERE id = 5002", [])
+            .unwrap();
+        assert_eq!(preferred_mail_row(&c, 1, "uid-7").unwrap(), Some(5001));
+        assert_eq!(preferred_mail_row(&c, 1, "uid-8").unwrap(), Some(9));
+        assert_eq!(preferred_mail_row(&c, 1, "uid-new").unwrap(), None);
+
+        // Without reading every event of the account to find it.
+        let plan = plan(&c, PREFERRED_MAIL_ROW_SQL, 2);
+        assert!(
+            plan.contains("idx_events_account_uid (account_id=? AND ical_uid=?)"),
+            "{plan}"
+        );
+    }
+
     #[test]
     fn a_web_page_that_was_the_meeting_link_follows_it() {
         let c = testutil::calendar_conn();
@@ -3290,6 +3535,59 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn stored_descriptions_google_wrote_as_html_are_read_again() {
+        let c = testutil::calendar_conn();
+        let raw = |description: &str| {
+            format!(
+                "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:a@example.com\r\nDTSTART:19700101T000005Z\r\n\
+                 DESCRIPTION:{description}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            )
+        };
+        let google = "<b>Agenda</b><br>Deploy &amp\\; verify";
+        // (description as stored, ical_raw)
+        let rows = [
+            // As an earlier version read the server's copy.
+            ("<b>Agenda</b><br>Deploy &amp; verify", Some(raw(google))),
+            // Changed here and not yet sent.
+            ("<b>My agenda</b>", Some(raw(google))),
+            // Plain text, and an event without the server's copy.
+            ("a < b", Some(raw("a < b"))),
+            ("<b>Agenda</b>", None),
+        ];
+        for (description, ical_raw) in &rows {
+            c.execute(
+                "INSERT INTO calendar_events (account_id, ical_uid, starts_at, description, ical_raw)
+                 VALUES (1, 'a@example.com', 5000, ?1, ?2)",
+                params![description, ical_raw],
+            )
+            .unwrap();
+        }
+
+        let descriptions = || {
+            c.prepare("SELECT description FROM calendar_events ORDER BY id")
+                .unwrap()
+                .query_map([], |row| row.get::<_, String>(0))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap()
+        };
+        reread_descriptions(&c).unwrap();
+        let once = descriptions();
+        assert_eq!(
+            once,
+            [
+                "Agenda\nDeploy & verify",
+                "<b>My agenda</b>",
+                "a < b",
+                "<b>Agenda</b>"
+            ]
+        );
+        // Read again, nothing changes.
+        reread_descriptions(&c).unwrap();
+        assert_eq!(descriptions(), once);
     }
 
     #[test]

@@ -1,3 +1,4 @@
+import { MotionSettings } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
 import { M3 } from "m3.slint";
 
@@ -39,7 +40,7 @@ export component TabFace inherits Rectangle {
     background: root.filled
         ? M3.with-layer(M3.secondary-container, M3.on-secondary-container, root.hovered, root.held)
         : M3.layer(root.current && !root.segment ? M3.primary : M3.on-surface, root.hovered, root.held);
-    animate background { duration: 100ms; }
+    animate background { duration: 100ms; enabled: MotionSettings.enabled; }
 
     label := Text {
         x: root.padding-x;
@@ -59,7 +60,7 @@ export component TabFace inherits Rectangle {
         vertical-alignment: center;
         wrap: root.stacked ? word-wrap : no-wrap;
         accessible-role: none;
-        animate color { duration: 100ms; }
+        animate color { duration: 100ms; enabled: MotionSettings.enabled; }
     }
 
     // The strip's divider, which the tabs of a row draw piece by piece.

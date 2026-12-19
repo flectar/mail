@@ -101,16 +101,19 @@ const MOST_KEYS: usize = 4;
 // expresses them for every platform.
 #[allow(clippy::match_like_matches_macro)]
 fn available(action: &str) -> bool {
-    match action {
-        "quit" => cfg!(linux_desktop),
-        "new-tab"
-        | "close-tab"
-        | "reopen-tab"
-        | "next-tab"
-        | "previous-tab"
-        | "open-message-in-window" => cfg!(desktop),
-        _ => true,
+    if action == "quit" {
+        return cfg!(linux_desktop);
     }
+    cfg!(desktop)
+        || !matches!(
+            action,
+            "new-tab"
+                | "close-tab"
+                | "reopen-tab"
+                | "next-tab"
+                | "previous-tab"
+                | "open-message-in-window"
+        )
 }
 
 #[cfg(mobile)]
