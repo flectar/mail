@@ -1,6 +1,6 @@
 import { HorizontalBox } from "std-widgets.slint";
 import { EmailLink, EmailRow, EmailTile, EmailReader, MailProfileRow, SidebarRow, MailLabelRow, MailListEntry, MessageDetails, ThreadMessageRow } from "../models.slint";
-import { LayoutMetrics, MotionSettings } from "../design-system.slint";
+import { LayoutMetrics, MotionSettings, TabStripMetrics } from "../design-system.slint";
 import { MailSidebar } from "../components/sidebar.slint";
 import { WorkspacePaneResizeHandle } from "../components/workspace-layout.slint";
 import { MailListPane } from "mail-list-pane.slint";
@@ -538,7 +538,9 @@ export component MailView inherits FocusScope {
             y: 0px;
             width: parent.width;
             height: parent.height;
-            background: root.surface;
+            // A look's own layer shows under the strip (TabStripMetrics.layered),
+            // around the list, which has its own ground.
+            background: TabStripMetrics.layered ? transparent : root.surface;
             clip: true;
 
             // Minimal changes the mail content presentation, not desktop

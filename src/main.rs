@@ -56,6 +56,7 @@ mod event_from_message;
 mod event_reminder_choice;
 mod exchange_setup;
 pub mod favicon;
+mod file_kinds;
 mod files_controller;
 #[cfg(all(linux_desktop, feature = "flatpak"))]
 mod flatpak_secrets;
@@ -1417,6 +1418,7 @@ fn apply_language(app: &AppWindow, preference: &str) {
         eprintln!("could not select {selected} translation: {error}");
     }
     sidebar_model::reload_mailbox_names(app);
+    show_profile_menu(app);
     renderer::set_default_summary(&app.global::<I18n>().invoke_details_summary());
     let line = |message: UiMessage| translated(app, &message).to_string();
     renderer::set_header_lines(renderer::HeaderLines {
