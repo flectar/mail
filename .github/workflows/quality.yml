@@ -372,18 +372,15 @@ jobs:
         if: matrix.name == 'Android' && (success() || failure())
         run: >-
           ./platform/android/gradle/gradlew --no-daemon -p platform/android/gradle
-          -Dlint.baselines.continue=true
           :app:compileDebugJavaWithJavac
           :app:compileDebugAndroidTestJavaWithJavac
           :app:lintDebug
       - name: Upload the Android lint report
-        if: matrix.name == 'Android' && (success() || failure())
+        if: matrix.name == 'Android' && failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: android-lint-report
-          path: |
-            target/android/gradle/app/reports/lint-results-debug.*
-            platform/android/gradle/app/lint-baseline.xml
+          path: target/android/gradle/app/reports/lint-results-debug.*
           if-no-files-found: ignore
 
   apple:
