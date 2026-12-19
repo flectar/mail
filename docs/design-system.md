@@ -258,7 +258,9 @@ measures in `SidebarStyle`. Every sidebar has the same background.
   last of these, just above Cancel, as far from the main action as it can be
   while Cancel stays at the bottom. When the main action is itself the
   destructive one that the person asked for, as in a dialog that asks before
-  deleting, it goes on top. A narrow window or a long translation stacks the buttons in the same order, and
+  deleting, it goes on top. A warning whose risky choice overrides it, such as
+  opening a link anyway, keeps the safe choice on top and the risky one just
+  above Cancel. A narrow window or a long translation stacks the buttons in the same order, and
   Tab and screen readers reach them from top to bottom.
 - Tabs stack when their labels don't fit.
 - Each workspace's create action, such as New email, is the floating button in

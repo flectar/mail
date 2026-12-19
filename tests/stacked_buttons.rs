@@ -166,7 +166,7 @@ fn phone_dialogs_stack_the_main_action_first_and_cancel_last() {
     assert_stack(
         &app,
         "This link goes to another site",
-        &["Go to other.example anyway", "Go to bank.example", "Cancel"],
+        &["Go to bank.example", "Go to other.example anyway", "Cancel"],
     );
     warning.set_open(false);
     draw();

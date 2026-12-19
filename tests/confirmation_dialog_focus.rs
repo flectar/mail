@@ -24,6 +24,7 @@ slint::slint! {
         in-out property <int> confirmed;
         in-out property <int> alternative-confirmed;
         in property <string> alternative;
+        in property <bool> alternative-first;
         preferred-width: 400px;
         preferred-height: 300px;
 
@@ -34,6 +35,7 @@ slint::slint! {
             title: "Delete the message?";
             confirm-label: "Delete this event";
             alternative-label: root.alternative;
+            alternative-first: root.alternative-first;
             cancel-label: "Keep event";
             cancelled => { root.cancelled += 1; }
             confirmed => { root.confirmed += 1; }
@@ -171,4 +173,44 @@ fn a_dialog_created_open_takes_the_focus_and_stacks_its_buttons_in_order() {
         3,
         "Tab from Cancel goes along the row"
     );
+
+    // A warning puts the alternative, its safe way on, on top and the risky
+    // confirming button just above Cancel. Cancel is still chosen first, Tab
+    // goes to the top and Shift+Tab to the risky one.
+    ui.set_alternative_first(true);
+    open(&window, &ui, WIDTH);
+    let warning = buttons(&ui);
+    let labels: Vec<&str> = warning.iter().map(|(label, _)| label.as_str()).collect();
+    assert_eq!(
+        labels,
+        [LABELS[1], LABELS[0], LABELS[2]],
+        "the warning's stack in reading order"
+    );
+    assert!(
+        warning.is_sorted_by(|above, below| above.1 < below.1),
+        "the warning's stack goes top to bottom in that order: {warning:?}",
+    );
+    press(&ui, slint::platform::Key::Tab);
+    press(&ui, slint::platform::Key::Return);
+    assert_eq!(
+        ui.get_alternative_confirmed(),
+        4,
+        "Tab from Cancel goes to the safe choice on top"
+    );
+    open(&window, &ui, WIDTH);
+    press(&ui, slint::platform::Key::Tab);
+    press(&ui, slint::platform::Key::Tab);
+    press(&ui, slint::platform::Key::Return);
+    assert_eq!(ui.get_confirmed(), 2, "and then down to the risky one");
+    open(&window, &ui, WIDTH);
+    press(&ui, slint::platform::Key::Backtab);
+    press(&ui, slint::platform::Key::Return);
+    assert_eq!(
+        ui.get_confirmed(),
+        3,
+        "Shift+Tab from Cancel goes up to the risky one"
+    );
+    open(&window, &ui, WIDTH);
+    press(&ui, slint::platform::Key::Return);
+    assert_eq!(ui.get_cancelled(), 2, "Return alone still cancels");
 }
