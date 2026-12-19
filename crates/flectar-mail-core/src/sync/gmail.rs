@@ -4084,6 +4084,7 @@ async fn read_history_threads_at(
             .await;
             let mut resources = Vec::new();
             let mut removed = Vec::new();
+            let mut refused = Vec::new();
             for (thread_id, result) in results {
                 match result {
                     Ok(mut thread) => {
@@ -4103,20 +4104,27 @@ async fn read_history_threads_at(
                         resources.extend(messages);
                     }
                     Err(CoreError::NotFound(_)) => removed.push(thread_id),
-                    // Gmail refused the conversation with a client error
-                    // that is no limit and no sign-in, just after it read
-                    // the account's history. Asked again unchanged, it
-                    // answers the same, and the rest of the history would
-                    // wait on it, so it leaves the list as read.
-                    Err(error @ CoreError::Other(_)) => {
-                        tracing::warn!(
-                            account_id,
-                            %thread_id,
-                            %error,
-                            "Gmail refused a conversation of the history"
-                        );
-                    }
+                    Err(error @ CoreError::Other(_)) => refused.push((thread_id, error)),
                     Err(error) => return Err(error),
+                }
+            }
+            // Gmail refused conversations with a client error that is no
+            // limit and no sign-in. Asked again unchanged it answers the
+            // same, and the rest of the history would wait on them, so they
+            // leave the list as read. That is only once Gmail still answers
+            // for the account, as its profile (a unit) shows: a refusal of
+            // the whole account that began while the list was read, as when
+            // its domain's policy turns the app away, keeps them listed.
+            if !refused.is_empty() {
+                api.get_json(&format!("{base}/profile"), cost::GET_PROFILE)
+                    .await?;
+                for (thread_id, error) in refused {
+                    tracing::warn!(
+                        account_id,
+                        %thread_id,
+                        %error,
+                        "Gmail refused a conversation of the history"
+                    );
                 }
             }
             let resources =
@@ -8673,6 +8681,9 @@ mod catch_up_tests {
             if target.contains("/drafts?") {
                 return answer(json!({}));
             }
+            if target.ends_with("/profile") {
+                return answer(json!({"historyId": "200"}));
+            }
             if target.contains("/threads/t01?") {
                 return (
                     400,
@@ -8736,6 +8747,47 @@ mod catch_up_tests {
             .expect_err("Gmail refused the account");
         assert!(matches!(error, CoreError::Other(_)), "{error}");
         assert_eq!(listed(&ctx).await, threads);
+    }
+
+    /// Gmail refusing the whole account while the list is read, after it
+    /// answered for the history, keeps the conversations it refused listed
+    /// (#897).
+    #[tokio::test]
+    async fn a_refusal_of_the_whole_account_while_the_list_is_read_keeps_it() {
+        let (_dir, ctx, config) = caught_up_account().await;
+        let (origin, _requests) = stand_in_answering(|(_, target, _)| {
+            let answer = |body: Value| (200, "application/json".into(), body.to_string());
+            if target.contains("/history?startHistoryId=100&") {
+                return answer(json!({"historyId": "200", "history": [
+                    {"messagesAdded": [{"message": {"id": "m-t01", "threadId": "t01"}}]},
+                    {"messagesAdded": [{"message": {"id": "m-t02", "threadId": "t02"}}]},
+                ]}));
+            }
+            if target.contains("/threads/t02?") {
+                return answer(conversation("t02"));
+            }
+            // From here on, the domain's policy turns the app away.
+            (
+                403,
+                "application/json".into(),
+                json!({"error": {
+                    "errors": [{
+                        "domain": "global",
+                        "reason": "domainPolicy",
+                        "message": "The domain administrators have disabled Gmail apps."
+                    }],
+                    "code": 403,
+                    "message": "The domain administrators have disabled Gmail apps."
+                }})
+                .to_string(),
+            )
+        })
+        .await;
+        let error = catch_up_once(&ctx, &config, &origin)
+            .await
+            .expect_err("Gmail refused the account");
+        assert!(matches!(error, CoreError::Other(_)), "{error}");
+        assert!(listed(&ctx).await.contains(&"t01".to_owned()));
     }
 
     /// Mail sync reads whole at once waits for room in the minute's quota,
