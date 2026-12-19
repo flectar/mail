@@ -143,6 +143,8 @@ fn a_body_that_failed_to_download_says_so_and_asks_again() {
     .unwrap();
     let ui = ReaderBodyFailureHarness::new().unwrap();
     ui.global::<MotionSettings>().set_enabled(false);
+    // Tab skips what has no visible area, so the window needs a size.
+    ui.window().set_size(slint::PhysicalSize::new(1200, 800));
     let reader = ui.global::<ReaderUi>();
     reader.set_selected_sender("Sender".into());
     reader.set_selected_subject("Hello".into());
