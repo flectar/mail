@@ -9,6 +9,7 @@ mod auto_replies;
 pub mod autolabel;
 pub mod caldav;
 pub mod calendar;
+mod calendar_mail;
 pub mod carddav;
 mod cleanup;
 pub mod config;
@@ -1752,6 +1753,12 @@ impl Core {
         {
             let c = core.clone();
             tokio::spawn(async move { c.transfer_loop().await });
+        }
+
+        // Calendar mail that a JMAP server was to send and refused to.
+        {
+            let c = core.clone();
+            tokio::spawn(async move { c.calendar_mail_loop().await });
         }
 
         // Attachments of accounts set to download everything (#253).
@@ -10427,6 +10434,10 @@ impl Core {
                         ev.all_day,
                     )?;
                     event_editor::apply_in(&tx, event_id, None, &details)?;
+                    // Queued with the event, so that its invitations go by
+                    // the way its push is to take (see [`guests_of`]).
+                    let server_schedules =
+                        Self::queue_cal_push(&tx, event_id, account_id, "cal_put", true)?;
                     let guests = if attendees.is_empty() {
                         Vec::new()
                     } else {
@@ -10435,6 +10446,7 @@ impl Core {
                             &row,
                             calendar.as_ref(),
                             scheduling.as_ref(),
+                            server_schedules,
                             &own,
                             &organizer_email,
                         )
@@ -10451,9 +10463,7 @@ impl Core {
                     Ok((event_id, guests))
                 })
                 .await?;
-
-        self.enqueue_cal_push(event_id, account_id, "cal_put")
-            .await?;
+        self.nudge_cal(Some(account_id)).await;
 
         // Microsoft accounts have no CalDAV endpoint, so also write the event
         // into their Outlook / Microsoft 365 calendar via Graph - that is what
@@ -10764,8 +10774,9 @@ impl Core {
             AnswerRoute::Server | AnswerRoute::ServerAndMail => {
                 self.nudge_cal(Some(account_id)).await;
             }
+            // The organizer heard of the answer by mail.
             AnswerRoute::Mail { store: true } => {
-                self.enqueue_cal_push(event_id, account_id, "cal_put")
+                self.enqueue_cal_push(event_id, account_id, "cal_put", false)
                     .await?;
             }
             AnswerRoute::Mail { store: false } => {}
@@ -10911,10 +10922,19 @@ impl Core {
         {
             let mut after = stored.clone();
             after.event.attendees = guests_after_edit(&existing.attendees, &args.attendees);
+            // As the push is to go (see [`Self::queue_cal_push`]).
+            let server_schedules = stored.server_schedules
+                || event_edit::server_schedules(
+                    &after.event,
+                    calendar.as_ref(),
+                    scheduling.as_ref(),
+                    false,
+                );
             if !guests_of(
                 &after,
                 calendar.as_ref(),
                 scheduling.as_ref(),
+                server_schedules,
                 &own,
                 &account.email,
             )
@@ -10935,10 +10955,17 @@ impl Core {
             // The occurrence on its own: as asked, or as its move to another
             // day of the series has it (see `series_edit_from`).
             (Some(occurrence), None) => {
-                self.change_occurrence_with_details(event_id, occurrence, Some(args), details)
+                let server_schedules = self
+                    .change_occurrence_with_details(
+                        event_id,
+                        occurrence,
+                        Some(args),
+                        details,
+                        notify_guests,
+                    )
                     .await?;
                 if notify_guests && account_id != 0 {
-                    self.tell_guests(event_id, &saved).await?;
+                    self.tell_guests(event_id, &saved, server_schedules).await?;
                 }
                 return self
                     .calendar_db
@@ -10951,7 +10978,8 @@ impl Core {
         };
 
         let attendees = guests_after_edit(&existing.attendees, &args.attendees);
-        self.calendar_db
+        let server_schedules = self
+            .calendar_db
             .write(move |conn| {
                 let tx = conn.transaction()?;
                 let before_row = repo::calendar::sync_row_for(&tx, event_id)?
@@ -11023,16 +11051,18 @@ impl Core {
                         event_id,
                         account.as_ref().map(|a| a.email.as_str()),
                         own_change,
+                        notify_guests,
                     )?;
                 }
-                Self::queue_cal_push(&tx, event_id, account_id, "cal_put")?;
+                let server_schedules =
+                    Self::queue_cal_push(&tx, event_id, account_id, "cal_put", notify_guests)?;
                 tx.commit()?;
-                Ok(())
+                Ok(server_schedules)
             })
             .await?;
         self.nudge_cal(Some(account_id)).await;
         if notify_guests && account_id != 0 {
-            self.tell_guests(event_id, &saved).await?;
+            self.tell_guests(event_id, &saved, server_schedules).await?;
         }
         self.bus.emit(CoreEvent::RemindersChanged);
         self.calendar_db
@@ -11057,12 +11087,46 @@ impl Core {
     }
 
     /// Tell the guests of the meeting `event_id` of the change just made to
-    /// it, by mail (iMIP, RFC 6047): each that no calendar server tells (see
-    /// [`event_edit::guests_to_tell`]), sent the meeting as its copy here
-    /// now reads, the parts of it they are invited to (see
-    /// [`calendar::invitation_for`]), from the address that organizes it.
-    /// `saved` is the edit as saved, which the mail's text describes.
-    async fn tell_guests(&self, event_id: i64, saved: &UpdateEventArgs) -> Result<()> {
+    /// it, by mail (see [`Self::mail_guests`]), with `server_schedules` as
+    /// decided for the change. `saved` is the edit as saved, which the
+    /// mail's text describes.
+    async fn tell_guests(
+        &self,
+        event_id: i64,
+        saved: &UpdateEventArgs,
+        server_schedules: bool,
+    ) -> Result<()> {
+        let about = CreateEventArgs {
+            account_id: 0,
+            calendar_id: None,
+            summary: saved.summary.clone(),
+            description: saved.description.clone(),
+            location: saved.location.clone(),
+            join_url: saved.join_url.clone(),
+            starts_at: saved.starts_at,
+            ends_at: saved.ends_at.unwrap_or(saved.starts_at),
+            all_day: saved.all_day,
+            attendees: Vec::new(),
+            url: None,
+        };
+        self.mail_guests(event_id, true, &about, server_schedules)
+            .await
+    }
+
+    /// Mail the guests of the meeting `event_id` its invitation, or with
+    /// `update` an updated one (iMIP, RFC 6047): each that no calendar
+    /// server tells (see [`guests_of`], with `server_schedules` as decided
+    /// for the change), sent the meeting as its copy here now reads, the
+    /// parts of it they are invited to (see [`calendar::invitation_for`]),
+    /// from the address that organizes it. The mail's text describes
+    /// `about`.
+    async fn mail_guests(
+        &self,
+        event_id: i64,
+        update: bool,
+        about: &CreateEventArgs,
+        server_schedules: bool,
+    ) -> Result<()> {
         let (row, calendar, scheduling) = self.edit_context(event_id).await?;
         let account_id = row.event.account_id;
         let (account, own) = self
@@ -11079,6 +11143,7 @@ impl Core {
             &row,
             calendar.as_ref(),
             scheduling.as_ref(),
+            server_schedules,
             &own,
             &account.email,
         );
@@ -11110,24 +11175,21 @@ impl Core {
                 None => mails.push((ics, vec![guest])),
             }
         }
-        let title = match saved.summary.trim() {
+        let title = match about.summary.trim() {
             "" => "(no title)",
             title => title,
         };
+        let (heading, subject) = if update {
+            ("Updated invitation", format!("Updated invitation: {title}"))
+        } else {
+            ("You are invited", format!("Invitation: {title}"))
+        };
         let body_text = invite_body_text(
-            "Updated invitation",
+            heading,
             &CreateEventArgs {
                 account_id,
-                calendar_id: None,
                 summary: title.to_owned(),
-                description: saved.description.clone(),
-                location: saved.location.clone(),
-                join_url: saved.join_url.clone(),
-                starts_at: saved.starts_at,
-                ends_at: saved.ends_at.unwrap_or(saved.starts_at),
-                all_day: saved.all_day,
-                attendees: Vec::new(),
-                url: None,
+                ..about.clone()
             },
         );
         for (ics, to) in mails {
@@ -11135,7 +11197,7 @@ impl Core {
                 account_id,
                 from: from.clone(),
                 to,
-                subject: format!("Updated invitation: {title}"),
+                subject: subject.clone(),
                 body_text: body_text.clone(),
                 ics: &ics,
                 method: "REQUEST",
@@ -11293,9 +11355,9 @@ impl Core {
         event_id: i64,
         email: Option<&str>,
         own: Option<OwnChange>,
+        tell: bool,
     ) -> Result<()> {
-        let row = repo::calendar::sync_row_for(conn, event_id)?
-            .ok_or_else(|| CoreError::NotFound("event".into()))?;
+        let (row, calendar, scheduling) = edit_context_in(conn, event_id)?;
         let mut copy = caldav::push::edited_copy(&row, email)
             .ok_or_else(|| CoreError::NotFound("series".into()))?;
         if let Some(own) = own {
@@ -11308,6 +11370,13 @@ impl Core {
                 occurrence: own.moved,
                 change: Some(own.change),
                 at: now_ms(),
+                schedule: tell
+                    && event_edit::server_schedules(
+                        &row.event,
+                        calendar.as_ref(),
+                        scheduling.as_ref(),
+                        false,
+                    ),
             };
             let waited = !waiting.is_empty();
             let queued = queued.after(
@@ -11323,12 +11392,8 @@ impl Core {
                     event_editor::on_google(conn, row.event.calendar_id)?,
                 )
                 .ok_or_else(|| CoreError::NotFound("occurrence".into()))?;
-            let microsoft = row
-                .event
-                .calendar_id
-                .map(|id| repo::caldav::get_calendar(conn, id))
-                .transpose()?
-                .flatten()
+            let microsoft = calendar
+                .as_ref()
                 .is_some_and(|calendar| calendar.kind == CalendarConnectionKind::Microsoft);
             if (waited && row.caldav_href.is_some()) || (microsoft && (waited || metadata_changed))
             {
@@ -11353,7 +11418,8 @@ impl Core {
     /// Delete one occurrence of a repeating event, the one with this
     /// RECURRENCE-ID (ms since the epoch, UTC): the series leaves it out from
     /// then on (EXDATE), here at once and then on its calendar server, whose
-    /// scheduling tells its guests (RFC 6638). An event that doesn't repeat
+    /// scheduling tells its guests (RFC 6638), as a JMAP server's does when
+    /// it schedules for the organizer. An event that doesn't repeat
     /// is deleted, as [`Self::delete_event`] does without telling anyone.
     pub async fn delete_occurrence(&self, event_id: i64, occurrence: i64) -> Result<()> {
         let event = self
@@ -11364,36 +11430,44 @@ impl Core {
         if event.rrule.is_none() {
             return self.delete_event(event_id, false).await;
         }
-        self.change_occurrence(event_id, occurrence, None).await
+        self.change_occurrence(event_id, occurrence, None).await?;
+        Ok(())
     }
 
     /// Change the occurrence `occurrence` of the repeating event `event_id`
     /// on its own as `saved` has it, or delete it with None: in the event's
     /// copy here at once, then on its calendar server (see
     /// [`caldav::task::QueuedOccurrence`]). What goes up is what `saved`
-    /// changes in the occurrence as it reads here.
+    /// changes in the occurrence as it reads here. Its JMAP server tells
+    /// the meeting's guests of the change when it schedules for them, as a
+    /// CalDAV server does. Whether it is to tell them, as decided now (see
+    /// [`event_edit::server_schedules`]).
     async fn change_occurrence(
         &self,
         event_id: i64,
         occurrence: i64,
         saved: Option<UpdateEventArgs>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         self.change_occurrence_with_details(
             event_id,
             occurrence,
             saved,
             calendar::editor::EventEditorPatch::default(),
+            true,
         )
         .await
     }
 
+    /// [`Self::change_occurrence`] with the details of the event's editor,
+    /// and its JMAP server to tell the meeting's guests of it with `tell`.
     async fn change_occurrence_with_details(
         &self,
         event_id: i64,
         occurrence: i64,
         saved: Option<UpdateEventArgs>,
         details: calendar::editor::EventEditorPatch,
-    ) -> Result<()> {
+        tell: bool,
+    ) -> Result<bool> {
         let at = now_ms();
         // One write, so that a pull can't bring a newer copy between reading
         // the copy and writing the change into it.
@@ -11403,21 +11477,11 @@ impl Core {
                 let tx = conn.transaction()?;
                 let result = (|| {
                     let conn = &tx;
-                    let row = repo::calendar::sync_row_for(conn, event_id)?
-                        .ok_or_else(|| CoreError::NotFound("event".into()))?;
-                    if let Some(id) = row.event.calendar_id
-                        && repo::caldav::get_calendar(conn, id)?
-                            .is_some_and(|calendar| calendar.read_only)
-                    {
+                    let (row, calendar, scheduling) = edit_context_in(conn, event_id)?;
+                    if calendar.as_ref().is_some_and(|calendar| calendar.read_only) {
                         return Err(CoreError::Other("calendar is read-only".into()));
                     }
-                    let kind = row
-                        .event
-                        .calendar_id
-                        .map(|id| repo::caldav::get_calendar(conn, id))
-                        .transpose()?
-                        .flatten()
-                        .map(|c| c.kind);
+                    let kind = calendar.as_ref().map(|calendar| calendar.kind);
                     event_editor::validate_provider(&details, kind, row.event.starts_at)?;
                     if details.rrule.is_some() {
                         return Err(CoreError::Other(
@@ -11447,6 +11511,13 @@ impl Core {
                         occurrence,
                         change,
                         at,
+                        schedule: tell
+                            && event_edit::server_schedules(
+                                &row.event,
+                                calendar.as_ref(),
+                                scheduling.as_ref(),
+                                false,
+                            ),
                     };
                     let copy = queued
                         .applied(
@@ -11470,6 +11541,7 @@ impl Core {
                             return Ok(Some((
                                 row.event.account_id,
                                 row.event.calendar_id.is_some(),
+                                false,
                             )));
                         }
                         // As it reads already, and on its way to the server if it
@@ -11483,7 +11555,8 @@ impl Core {
                         // CalDAV takes overrides along in the initial resource.
                         // Graph creates only the master, so its occurrence
                         // changes must remain queued until an instance exists.
-                        return Ok(Some((account_id, false)));
+                        // A JMAP server tells of the change as of the event.
+                        return Ok(Some((account_id, false, row.server_schedules)));
                     }
                     // Changes still waiting for the same occurrence go up with
                     // this one, which keeps what they changed and it doesn't.
@@ -11503,7 +11576,7 @@ impl Core {
                         &serde_json::to_value(&queued)?,
                         None,
                     )?;
-                    Ok(Some((account_id, true)))
+                    Ok(Some((account_id, true, queued.schedule)))
                 })();
                 match result {
                     Ok(value) => {
@@ -11514,75 +11587,41 @@ impl Core {
                 }
             })
             .await?;
-        let Some((account_id, on_server)) = queued else {
-            return Ok(());
+        let Some((account_id, on_server, server_schedules)) = queued else {
+            return Ok(false);
         };
         if on_server {
             self.nudge_cal(Some(account_id)).await;
         }
         self.bus.emit(CoreEvent::RemindersChanged);
-        Ok(())
+        Ok(server_schedules)
     }
 
-    /// Delete an event. Organized events with attendees email a METHOD:CANCEL
-    /// when `notify`; CalDAV-backed rows become tombstones deleted at the next
-    /// push, purely local rows disappear immediately.
+    /// Delete an event. The guests of a meeting made here hear of its
+    /// cancellation (METHOD:CANCEL) with `notify`: from its JMAP server, as
+    /// the deletion goes up, when that schedules for the organizer, and
+    /// otherwise by mail from here (see [`Self::mail_cancellation`]).
+    /// CalDAV-backed rows become tombstones deleted at the next push, purely
+    /// local rows disappear immediately.
     pub async fn delete_event(&self, event_id: i64, notify: bool) -> Result<()> {
         let ev = self
             .calendar_db
             .read(move |conn| repo::calendar::get(conn, event_id))
             .await?
             .ok_or_else(|| CoreError::NotFound("event".into()))?;
-
-        if notify && ev.is_local && !ev.attendees.is_empty() {
-            let account_id = ev.account_id;
-            let account = self
-                .db
-                .read(move |conn| repo::accounts::get(conn, account_id))
-                .await?
-                .ok_or_else(|| CoreError::NotFound("account".into()))?;
+        let server_tells = notify
+            && self
+                .calendar_db
+                .read(move |conn| Self::server_schedules_in(conn, event_id, true))
+                .await?;
+        if notify && !server_tells && ev.is_local && !ev.attendees.is_empty() {
             let (uid, sequence) = self
                 .calendar_db
                 .read(move |conn| repo::calendar::uid_and_sequence(conn, event_id))
                 .await?
                 .ok_or_else(|| CoreError::NotFound("event".into()))?;
-            let organizer = Address {
-                name: account.display_name.clone(),
-                email: account.email.clone(),
-            };
-            let to: Vec<Address> = ev
-                .attendees
-                .iter()
-                .map(|a| Address {
-                    name: a.name.clone(),
-                    email: a.email.clone(),
-                })
-                .collect();
-            let title = ev.summary.clone().unwrap_or_else(|| "(no title)".into());
-            let ics = calendar::build_cancel_ics(&calendar::InviteSpec {
-                uid: &uid,
-                sequence: sequence + 1,
-                summary: &title,
-                description: None,
-                location: ev.location.as_deref(),
-                join_url: None,
-                organizer: &organizer,
-                attendees: &to,
-                starts_at_ms: ev.starts_at,
-                ends_at_ms: ev.ends_at.unwrap_or(ev.starts_at + 1_800_000),
-                dtstamp_ms: now_ms(),
-            });
-            self.send_calendar_mail(CalendarMail {
-                account_id,
-                from: None,
-                to,
-                subject: format!("Cancelled: {title}"),
-                body_text: format!("{title} has been cancelled."),
-                ics: &ics,
-                method: "CANCEL",
-                in_reply_to: None,
-            })
-            .await?;
+            let meeting = calendar_mail::Cancelled::of(&ev, &uid, sequence);
+            self.mail_cancellation(ev.account_id, &meeting).await?;
         }
 
         // CalDAV rows need the server-side DELETE; keep a tombstone and let
@@ -11594,7 +11633,7 @@ impl Core {
             self.calendar_db
                 .write(move |conn| repo::calendar::mark_deleted(conn, event_id))
                 .await?;
-            self.enqueue_cal_push(event_id, ev.account_id, "cal_delete")
+            self.enqueue_cal_push(event_id, ev.account_id, "cal_delete", server_tells)
                 .await?;
         } else if ev.message_id.is_some() {
             self.calendar_db
@@ -11607,6 +11646,52 @@ impl Core {
         }
         self.bus.emit(CoreEvent::RemindersChanged);
         Ok(())
+    }
+
+    /// Mail the guests of the meeting `meeting`, which the account
+    /// `account_id` organizes, its cancellation (iMIP, RFC 6047).
+    async fn mail_cancellation(
+        &self,
+        account_id: i64,
+        meeting: &calendar_mail::Cancelled,
+    ) -> Result<()> {
+        let account = self
+            .db
+            .read(move |conn| repo::accounts::get(conn, account_id))
+            .await?
+            .ok_or_else(|| CoreError::NotFound("account".into()))?;
+        let organizer = Address {
+            name: account.display_name.clone(),
+            email: account.email.clone(),
+        };
+        let title = meeting
+            .summary
+            .clone()
+            .unwrap_or_else(|| "(no title)".into());
+        let ics = calendar::build_cancel_ics(&calendar::InviteSpec {
+            uid: &meeting.uid,
+            sequence: meeting.sequence + 1,
+            summary: &title,
+            description: None,
+            location: meeting.location.as_deref(),
+            join_url: None,
+            organizer: &organizer,
+            attendees: &meeting.attendees,
+            starts_at_ms: meeting.starts_at,
+            ends_at_ms: meeting.ends_at.unwrap_or(meeting.starts_at + 1_800_000),
+            dtstamp_ms: now_ms(),
+        });
+        self.send_calendar_mail(CalendarMail {
+            account_id,
+            from: None,
+            to: meeting.attendees.clone(),
+            subject: format!("Cancelled: {title}"),
+            body_text: format!("{title} has been cancelled."),
+            ics: &ics,
+            method: "CANCEL",
+            in_reply_to: None,
+        })
+        .await
     }
 
     /// Add a CalDAV server to an account, or change one of its CalDAV
@@ -12296,25 +12381,43 @@ impl Core {
 
     /// Queue a calendar write for the account's calendar task, when the
     /// account has a calendar connection. No-op otherwise (purely local
-    /// calendars).
-    async fn enqueue_cal_push(&self, event_id: i64, account_id: i64, kind: &str) -> Result<()> {
+    /// calendars). See [`Self::queue_cal_push`].
+    async fn enqueue_cal_push(
+        &self,
+        event_id: i64,
+        account_id: i64,
+        kind: &str,
+        tell: bool,
+    ) -> Result<bool> {
         let kind = kind.to_string();
-        self.calendar_db
-            .write(move |conn| Self::queue_cal_push(conn, event_id, account_id, &kind))
+        let server_schedules = self
+            .calendar_db
+            .write(move |conn| Self::queue_cal_push(conn, event_id, account_id, &kind, tell))
             .await?;
         self.nudge_cal(Some(account_id)).await;
-        Ok(())
+        Ok(server_schedules)
     }
 
+    /// Queue the change just made to the event `event_id`, `kind`, to go up
+    /// to its calendar's server, when its account has a calendar connection,
+    /// and note whether its JMAP server is to tell the meeting's people of
+    /// it: with `tell`, when it schedules for them (see
+    /// [`Self::server_schedules_in`]). Whether it is, as the change goes up
+    /// (see [`repo::calendar::note_server_schedules`]).
     fn queue_cal_push(
         conn: &rusqlite::Connection,
         event_id: i64,
         account_id: i64,
         kind: &str,
-    ) -> Result<()> {
+        tell: bool,
+    ) -> Result<bool> {
         if !repo::caldav::account_has_connections(conn, account_id)? {
-            return Ok(());
+            return Ok(false);
         }
+        let deletion = kind == "cal_delete";
+        let server = tell && Self::server_schedules_in(conn, event_id, deletion)?;
+        let server_schedules =
+            repo::calendar::note_server_schedules(conn, event_id, server, deletion)?;
         // Dirty guards the row against being clobbered by a pull that
         // runs between now and the push.
         if kind == "cal_put" {
@@ -12322,7 +12425,24 @@ impl Core {
         }
         let payload = serde_json::json!({ "eventId": event_id });
         repo::actions::enqueue(conn, account_id, kind, None, None, &payload, None)?;
-        Ok(())
+        Ok(server_schedules)
+    }
+
+    /// Whether the JMAP server of the event `event_id` schedules for the
+    /// meeting's people, as a change to it or its `deletion` goes up (see
+    /// [`event_edit::server_schedules`]).
+    fn server_schedules_in(
+        conn: &rusqlite::Connection,
+        event_id: i64,
+        deletion: bool,
+    ) -> Result<bool> {
+        let (row, calendar, scheduling) = edit_context_in(conn, event_id)?;
+        Ok(event_edit::server_schedules(
+            &row.event,
+            calendar.as_ref(),
+            scheduling.as_ref(),
+            deletion,
+        ))
     }
 
     /// Draft + queue a calendar email through the normal send pipeline. The
@@ -15960,11 +16080,6 @@ fn edit_context_in(
     Ok((row, calendar, scheduling))
 }
 
-/// The guests of the meeting `row` that this app tells of it or of a change
-/// to it by mail, as its copy here reads (see [`event_edit::guests_to_tell`]).
-/// None for an event no one organizes, and for one in a Microsoft 365
-/// calendar, whose guests Exchange invites and tells of every change itself
-/// (Microsoft Graph's create and update event).
 #[cfg(test)]
 #[path = "event_from_message_tests.rs"]
 mod event_from_message_tests;
@@ -16025,10 +16140,18 @@ fn event_from(
     }
 }
 
+/// The guests of the meeting `row` that this app tells of it or of a change
+/// to it by mail, as its copy here reads (see [`event_edit::guests_to_tell`]):
+/// all those no calendar server tells, a JMAP server as decided for the
+/// change, `server_schedules` (see [`Core::queue_cal_push`]). None for an
+/// event no one organizes, and for one in a Microsoft 365 calendar, whose
+/// guests Exchange invites and tells of every change itself (Microsoft
+/// Graph's create and update event).
 fn guests_of(
     row: &repo::calendar::SyncRow,
     calendar: Option<&Calendar>,
     scheduling: Option<&caldav::discovery::Scheduling>,
+    server_schedules: bool,
     own: &repo::sender_identities::OwnAddresses,
     email: &str,
 ) -> Vec<Address> {
@@ -16044,7 +16167,9 @@ fn guests_of(
         return Vec::new();
     }
     let copy = caldav::push::build_put_body(row, Some(email));
-    event_edit::guests_to_tell(&copy, organizer, calendar.is_some(), scheduling, own)
+    let server_tells =
+        event_edit::server_tells_guests(calendar, organizer, scheduling, server_schedules);
+    event_edit::guests_to_tell(&copy, server_tells, scheduling, own)
 }
 
 /// The guests of an event after an edit to `chosen`: those it had keep their

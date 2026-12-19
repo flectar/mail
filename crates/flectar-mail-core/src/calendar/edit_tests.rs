@@ -1652,6 +1652,7 @@ fn a_description_goes_back_as_html_only_where_it_keeps_its_text() {
             editor: Some(html_patch(html)),
             ..Default::default()
         }),
+        schedule: false,
     };
     let override_description = |raw: &str| {
         parse_ics(raw)
