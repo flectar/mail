@@ -472,16 +472,17 @@ fn smtp_auth(auth: &SmtpAuth, cfg: &AccountConfig) -> Option<(Credentials, Vec<M
 }
 
 async fn tls_handshake(cfg: &AccountConfig, tcp: TcpStream) -> Result<MailStream> {
-    let connector = net::tls::connector(&cfg.settings.connection.trusted_certificate_pem)?;
+    let connection = &cfg.settings.connection;
+    let connector = net::tls::connector(
+        &connection.trusted_certificate_pem,
+        &connection.certificate_exceptions,
+        &cfg.smtp_host,
+        cfg.smtp_port,
+    )?;
     let tls = net::tls::handshake(&connector, tcp, &cfg.smtp_host)
         .await
         .map_err(|error| {
-            CoreError::Tls(format!(
-                "SMTP {}:{}: {error}. {}",
-                cfg.smtp_host,
-                cfg.smtp_port,
-                net::tls::handshake_advice(&error)
-            ))
+            net::tls::handshake_error("SMTP", &cfg.smtp_host, cfg.smtp_port, &error)
         })?;
     Ok(MailStream::Tls(Box::new(tls)))
 }

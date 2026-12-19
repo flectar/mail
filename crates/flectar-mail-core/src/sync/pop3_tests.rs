@@ -693,6 +693,43 @@ async fn a_refused_message_is_retried_later_and_the_rest_still_arrive() {
 }
 
 #[tokio::test]
+async fn a_certificate_for_other_names_is_reported_for_pop3() {
+    let fixture = fixture(Vec::new()).await;
+    let certificate = crate::net::tls::PresentedCertificate {
+        sha256: "a".repeat(64),
+        names: vec!["*.provider.example".into()],
+        organization: None,
+        issuer: "Provider CA".into(),
+        not_before: None,
+        not_after: None,
+        path: Vec::new(),
+        completed_by_system: true,
+    };
+    let error = failure(
+        &fixture.config,
+        pop3::Error::CertificateName(Box::new(crate::net::tls::NameMismatch {
+            certificate: certificate.clone(),
+            expected: "127.0.0.1".into(),
+            changed: true,
+        })),
+    )
+    .into_error();
+    let CoreError::CertificateNameMismatch(mismatch) = error else {
+        panic!("{error}");
+    };
+    assert_eq!(
+        *mismatch,
+        crate::net::tls::CertificateMismatch {
+            protocol: "POP3",
+            host: "127.0.0.1".into(),
+            port: fixture.config.incoming_port,
+            certificate,
+            changed: true,
+        }
+    );
+}
+
+#[tokio::test]
 async fn expire_zero_with_a_failing_write_sends_no_quit() {
     let fixture = fixture(vec![recent("a", "A")]).await;
     fixture.server.lock().unwrap().capabilities = vec!["USER", "UIDL", "TOP", "EXPIRE 0"];
