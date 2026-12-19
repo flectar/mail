@@ -1019,7 +1019,6 @@ mod tests {
 
     // With two Google accounts on the device, a refresh that named none
     // could come back with the other account's token.
-    #[cfg(desktop)]
     #[tokio::test]
     async fn a_platform_refresh_names_the_account_it_is_for() {
         let directory = tempfile::tempdir().unwrap();
@@ -1044,7 +1043,6 @@ mod tests {
 
     // Without the account's address there is nothing to name, so the
     // platform is not asked at all.
-    #[cfg(desktop)]
     #[tokio::test]
     async fn a_platform_refresh_without_the_address_asks_nobody() {
         let directory = tempfile::tempdir().unwrap();
