@@ -3990,8 +3990,12 @@ export component AppWindow inherits Window {
         // surface across Settings, the plain one across every workspace.
         active-tab-background: root.settings-open
             ? (SettingsMetrics.boxed-cards ? root.surface : root.surface-raised) : root.surface;
-        hover-background: TabStripMetrics.on-page ? AppTheme.fill-hover : AppTheme.sidebar-tint.mix(AppTheme.title, 0.90);
-        divider-color: root.border;
+        // Tabs that stand in a track of the look's own take the fill under
+        // the pointer and the rule between two tabs from the look, which
+        // knows what shows on its track.
+        hover-background: TabStripMetrics.in-track ? TabStripMetrics.track-hover
+            : TabStripMetrics.on-page ? AppTheme.fill-hover : AppTheme.sidebar-tint.mix(AppTheme.title, 0.90);
+        divider-color: TabStripMetrics.in-track ? TabStripMetrics.track-rule : root.border;
         title-color: root.title-color;
         text-color: root.secondary-text;
         accent-color: root.accent;
