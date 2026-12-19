@@ -25,6 +25,8 @@ export global OlderEncryption {
 // `allowed`.
 export component OlderEncryptionPanel inherits VerticalLayout {
     in property <bool> enabled: true;
+    // A phone width: the buttons stack.
+    in property <bool> compact: false;
     callback allowed();
 
     Rectangle {
@@ -52,17 +54,14 @@ export component OlderEncryptionPanel inherits VerticalLayout {
                 font-size: TypeScale.caption;
                 wrap: word-wrap;
             }
-            HorizontalLayout {
+            if !root.compact : HorizontalLayout {
                 spacing: 8px;
                 alignment: end;
                 Button {
                     width: max(64px, self.content-width);
                     text: @tr("Allow for this server");
                     enabled: root.enabled;
-                    clicked => {
-                        OlderEncryption.allow();
-                        root.allowed();
-                    }
+                    clicked => { root.allow(); }
                 }
                 Button {
                     width: max(64px, self.content-width);
@@ -72,7 +71,32 @@ export component OlderEncryptionPanel inherits VerticalLayout {
                     clicked => { OlderEncryption.pending = false; }
                 }
             }
+            // On a phone the buttons stack at full width, the choice first
+            // and Cancel last, and a long label wraps.
+            if root.compact : VerticalLayout {
+                spacing: 8px;
+                Button {
+                    height: max(LayoutMetrics.touch-target, self.label-height + 8px);
+                    wrap-label: true;
+                    text: @tr("Allow for this server");
+                    enabled: root.enabled;
+                    clicked => { root.allow(); }
+                }
+                Button {
+                    height: max(LayoutMetrics.touch-target, self.label-height + 8px);
+                    wrap-label: true;
+                    text: @tr("Cancel");
+                    primary: true;
+                    enabled: root.enabled;
+                    clicked => { OlderEncryption.pending = false; }
+                }
+            }
         }
+    }
+
+    function allow() {
+        OlderEncryption.allow();
+        root.allowed();
     }
 }
 

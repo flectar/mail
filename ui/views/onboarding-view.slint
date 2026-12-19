@@ -545,6 +545,7 @@ export component OnboardingView inherits Rectangle {
                     }
                 }
                 if !root.gmail-app-password && root.show-account-status && OlderEncryption.pending : OlderEncryptionPanel {
+                    compact: root.width < 520px;
                     enabled: !root.account-setup-in-progress;
                     allowed => {
                         root.add-password-account(

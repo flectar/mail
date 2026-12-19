@@ -5766,6 +5766,7 @@ export component SettingsDialog inherits Rectangle {
                                     }
                                 }
                                 if root.show_account_status && OlderEncryption.pending : OlderEncryptionPanel {
+                                    compact: root.compact;
                                     enabled: !root.account_setup_in_progress;
                                     allowed => {
                                         root.add_password_account(root.account_protocol, root.account_email, root.account_username, root.account_password, root.jmap_url, root.incoming_host, root.incoming_port, root.smtp_host, root.smtp_port);
