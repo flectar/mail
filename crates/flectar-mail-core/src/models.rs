@@ -316,6 +316,11 @@ pub struct MailConnectionSettings {
     /// validity checks still apply. Contains public certificates, never keys.
     #[serde(default)]
     pub trusted_certificate_pem: String,
+    /// Server certificates the user accepted for this account although they
+    /// don't name its servers (#891). Each covers one certificate on one
+    /// host and port, and waives only the name check.
+    #[serde(default)]
+    pub certificate_exceptions: Vec<CertificateException>,
     /// The proxy the account's connections go through: the app's, none, or
     /// its own (#250).
     #[serde(default)]
@@ -348,6 +353,7 @@ impl MailConnectionSettings {
             incoming_security,
             smtp_security,
             trusted_certificate_pem: String::new(),
+            certificate_exceptions: Vec::new(),
             proxy: crate::net::proxy::AccountProxy::App,
             incoming_login: LoginMethod::Automatic,
             smtp_login: LoginMethod::Automatic,
@@ -363,6 +369,41 @@ impl MailConnectionSettings {
             .map_or(crate::net::timeouts::STANDARD, |seconds| {
                 std::time::Duration::from_secs(u64::from(seconds))
             })
+    }
+}
+
+/// A server certificate the user accepted for one of an account's servers
+/// although it is issued for other names, as when a hosting provider serves
+/// its own certificate for every domain it hosts (#891). The certificate's
+/// chain and validity period are still checked, and a new certificate,
+/// such as a renewed one, needs to be accepted again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CertificateException {
+    /// The server's host name as the account names it.
+    pub host: String,
+    pub port: u16,
+    /// SHA-256 of the server's certificate (DER), as lowercase hex.
+    pub sha256: String,
+    /// What the certificate says, to show beside a new certificate the
+    /// server presents later: the DNS names it's issued for, the
+    /// organization it's issued to and who issued it.
+    #[serde(default)]
+    pub names: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub organization: Option<String>,
+    #[serde(default)]
+    pub issuer: String,
+    /// When the certificate expires, in seconds since 1970, to show.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_after: Option<i64>,
+}
+
+impl CertificateException {
+    /// Whether this exception is for the server at `host` and `port`. Host
+    /// names compare without regard to case, as DNS names do.
+    pub fn is_for(&self, host: &str, port: u16) -> bool {
+        self.port == port && self.host.eq_ignore_ascii_case(host)
     }
 }
 
@@ -604,9 +645,10 @@ pub struct AccountSettings {
     /// How often the account checks for new mail.
     #[serde(default)]
     pub check_interval: CheckInterval,
-    /// IMAP and JMAP accounts: the server tells of new mail as it arrives
-    /// (IMAP IDLE, JMAP's event source). Off, the account checks at its
-    /// interval instead. An account that checks only when asked doesn't
+    /// IMAP, JMAP and Gmail accounts: the server tells of new mail as it
+    /// arrives (IMAP IDLE, JMAP's event source; for Gmail, IMAP IDLE wakes
+    /// the sync through its API). Off, the account checks at its interval
+    /// instead. An account that checks only when asked doesn't
     /// listen either.
     #[serde(default = "push_default")]
     pub push: bool,
@@ -2002,6 +2044,8 @@ impl LabelListVisibility {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AttachmentMeta {
+    /// The `id` of the `attachments` row. A file that the composer attached
+    /// to a draft has the negative `id` of its `draft_attachments` row.
     pub id: i64,
     pub filename: Option<String>,
     pub mime_type: Option<String>,
@@ -2031,6 +2075,11 @@ pub struct MessageDetail {
     pub from: Address,
     pub to: Vec<Address>,
     pub cc: Vec<Address>,
+    /// Where the author asks replies to go (RFC 5322 section 3.6.2), in
+    /// place of `from`. Empty when the message names none, and for mail
+    /// stored before Reply-To was kept, unless the original read for a reply
+    /// names it.
+    pub reply_to: Vec<Address>,
     pub subject: String,
     pub date: i64,
     pub is_read: bool,
@@ -3406,7 +3455,8 @@ impl MessageAppearance {
 }
 
 /// Whether the interface reduces motion (#231): as the operating system asks,
-/// or always, or never.
+/// or always, or never. `NoAnimations` goes further than reducing motion: fades
+/// and color changes happen at once too, and a wheel step lands at once.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ReduceMotion {
@@ -3414,6 +3464,8 @@ pub enum ReduceMotion {
     System,
     On,
     Off,
+    #[serde(rename = "none")]
+    NoAnimations,
 }
 
 impl ReduceMotion {
@@ -3422,6 +3474,7 @@ impl ReduceMotion {
             Self::System => "system",
             Self::On => "on",
             Self::Off => "off",
+            Self::NoAnimations => "none",
         }
     }
 
@@ -3430,6 +3483,7 @@ impl ReduceMotion {
             "system" => Some(Self::System),
             "on" => Some(Self::On),
             "off" => Some(Self::Off),
+            "none" => Some(Self::NoAnimations),
             _ => None,
         }
     }
@@ -3963,6 +4017,74 @@ impl MarkRead {
     }
 }
 
+/// Desktop choices local to this device. The operating system keeps the
+/// separate choice of whether to start the app at sign-in.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", from = "StoredBackgroundSettings")]
+pub struct BackgroundSettings {
+    pub show_tray_icon: bool,
+    pub keep_running_on_close: bool,
+    pub start_in_background: bool,
+}
+
+/// Older versions implied an icon whenever they hid the window. Resolve
+/// those defaults once on read, then save the three independent choices.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredBackgroundSettings {
+    show_tray_icon: Option<bool>,
+    keep_running_on_close: Option<bool>,
+    start_in_background: Option<bool>,
+    close_to_tray: Option<bool>,
+    start_minimized: Option<bool>,
+    hide_tray_icon: Option<bool>,
+}
+
+impl StoredBackgroundSettings {
+    fn apply_to(self, mut current: BackgroundSettings) -> BackgroundSettings {
+        if self.keep_running_on_close.is_none()
+            && self.start_in_background.is_none()
+            && (self.close_to_tray.is_some() || self.start_minimized.is_some())
+        {
+            let close = self.close_to_tray.unwrap_or_default();
+            let start = self.start_minimized.unwrap_or(close);
+            let hidden = close && self.hide_tray_icon.unwrap_or_default();
+            current.show_tray_icon =
+                !hidden && (self.show_tray_icon.unwrap_or_default() || close || start);
+            current.start_in_background = start;
+            if let Some(close) = self.close_to_tray {
+                current.keep_running_on_close = close;
+            }
+            return current;
+        }
+        if let Some(show) = self.show_tray_icon {
+            current.show_tray_icon = show;
+        }
+        if let Some(close) = self.keep_running_on_close {
+            current.keep_running_on_close = close;
+        }
+        if let Some(start) = self.start_in_background {
+            current.start_in_background = start;
+        }
+        current
+    }
+}
+
+impl From<StoredBackgroundSettings> for BackgroundSettings {
+    fn from(saved: StoredBackgroundSettings) -> Self {
+        saved.apply_to(Self::default())
+    }
+}
+
+impl BackgroundSettings {
+    /// Apply only the choices present in a backup or the early startup read.
+    pub fn restore(&mut self, preferences: &serde_json::Value) {
+        if let Ok(saved) = StoredBackgroundSettings::deserialize(preferences) {
+            *self = saved.apply_to(*self);
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
@@ -4161,19 +4283,8 @@ pub struct Settings {
     /// Play a sound on new mail and when sending.
     #[serde(default = "default_true")]
     pub sound_enabled: bool,
-    /// Keep the process running in the system tray when the main window is
-    /// closed. Disabled by default so close retains normal desktop semantics.
-    #[serde(default)]
-    pub close_to_tray: bool,
-    /// Show the tray icon while the window is open. Closing to the tray
-    /// always keeps the icon, whatever this says.
-    #[serde(default)]
-    pub show_tray_icon: bool,
-    /// Start in the tray, without the window, when launched at sign-in.
-    /// Unset in settings saved before it existed, where closing to the tray
-    /// decided it: see [`Settings::starts_minimized`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub start_minimized: Option<bool>,
+    #[serde(flatten)]
+    pub background: BackgroundSettings,
     /// After archiving from a conversation, open the next thread (vs. back to list).
     #[serde(default = "default_true")]
     pub auto_advance: bool,
@@ -4239,6 +4350,16 @@ pub struct Settings {
     /// of shortcuts that are a single character.
     #[serde(default = "default_true")]
     pub single_key_shortcuts: bool,
+    /// The keys people gave actions in Settings > Keyboard shortcuts, by
+    /// operating system ("linux", "macos", "windows", "android", "ios",
+    /// "ohos") and then by action. Each key is the parts `slint::Keys`
+    /// builds from, such as `["Control", "Shift", "r"]`. An action missing
+    /// here has its default keys; one with an empty list has none. Keys
+    /// differ between systems, so each device reads and changes only its
+    /// own system's entry, and sync carries all of them.
+    #[serde(default)]
+    pub keyboard_shortcuts:
+        std::collections::BTreeMap<String, std::collections::BTreeMap<String, Vec<Vec<String>>>>,
     /// Ask GitHub once a day whether a newer release is out. Only builds made
     /// for direct download ask; app stores and package managers update the
     /// app themselves.
@@ -4256,6 +4377,11 @@ pub struct Settings {
     /// in `threads.routed_tab`).
     #[serde(default)]
     pub notification_tabs: Vec<String>,
+    /// On the desktop, a click on a new-mail notification opens the
+    /// conversation in a window of its own instead of bringing the main
+    /// window up. Off by default, which keeps the main window's behavior.
+    #[serde(default)]
+    pub notification_open_in_window: bool,
     /// Rich signatures. An account may own several; the composer picks one by
     /// mode via `signature_defaults` (or a manual override).
     #[serde(default)]
@@ -4519,12 +4645,8 @@ pub fn normalized_window_frame(frame: &str) -> &'static str {
 pub struct StartupPresentation {
     pub workspace_list_pane_width: Option<i64>,
     pub window_frame: Option<String>,
-    /// Whether a launch for a notification may stay in the system tray
-    /// without first showing the window.
-    pub close_to_tray: bool,
-    /// Whether a launch at sign-in stays in the system tray without first
-    /// showing the window.
-    pub start_minimized: bool,
+    /// Resolved before the tray or the main window is shown.
+    pub background: BackgroundSettings,
     pub app_icon: AppIcon,
     /// Whether the first mail list, and the cached one shown before it,
     /// group conversations.
@@ -4542,14 +4664,6 @@ fn default_theme_preset() -> String {
 
 fn default_preview_lines() -> u8 {
     1
-}
-
-impl Settings {
-    /// Whether a launch at sign-in starts in the tray. Settings saved before
-    /// the choice existed started there whenever closing to the tray was on.
-    pub fn starts_minimized(&self) -> bool {
-        self.start_minimized.unwrap_or(self.close_to_tray)
-    }
 }
 
 impl Default for Settings {
@@ -4612,9 +4726,7 @@ impl Default for Settings {
             notifications_enabled: true,
             sync_interval_minutes: default_sync_interval_minutes(),
             sound_enabled: true,
-            close_to_tray: false,
-            show_tray_icon: false,
-            start_minimized: None,
+            background: BackgroundSettings::default(),
             auto_advance: true,
             select_advance: true,
             auto_labels_enabled: true,
@@ -4631,9 +4743,11 @@ impl Default for Settings {
             unread_badge_enabled: true,
             remove_link_tracking: true,
             single_key_shortcuts: true,
+            keyboard_shortcuts: std::collections::BTreeMap::new(),
             check_for_updates: true,
             notification_scope: default_notification_scope(),
             notification_tabs: Vec::new(),
+            notification_open_in_window: false,
             signature_list: Vec::new(),
             signature_defaults: std::collections::HashMap::new(),
             account_themes: std::collections::HashMap::new(),
@@ -4741,9 +4855,9 @@ pub struct CalendarEvent {
 }
 
 /// How a calendar connection reaches its server. An account holds at most
-/// one Google or Microsoft connection, which signs in with the account's own
-/// OAuth tokens, and any number of CalDAV connections with their own
-/// username and app password (for example a shared mailbox's calendar).
+/// one Google, Microsoft or JMAP connection, which signs in as the account
+/// does, and any number of CalDAV connections with their own username and
+/// app password (for example a shared mailbox's calendar).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CalendarConnectionKind {
@@ -4753,6 +4867,9 @@ pub enum CalendarConnectionKind {
     Generic,
     /// Outlook and Microsoft 365 over Microsoft Graph.
     Microsoft,
+    /// A JMAP account's server, which offers its calendars
+    /// (draft-ietf-jmap-calendars). It comes and goes with that offer.
+    Jmap,
 }
 
 impl CalendarConnectionKind {
@@ -4761,6 +4878,7 @@ impl CalendarConnectionKind {
             Self::Google => "google",
             Self::Generic => "generic",
             Self::Microsoft => "microsoft",
+            Self::Jmap => "jmap",
         }
     }
 
@@ -4769,6 +4887,7 @@ impl CalendarConnectionKind {
             "google" => Some(Self::Google),
             "generic" => Some(Self::Generic),
             "microsoft" => Some(Self::Microsoft),
+            "jmap" => Some(Self::Jmap),
             _ => None,
         }
     }
@@ -5189,7 +5308,12 @@ mod tests {
         assert!(s.show_avatars);
         assert_eq!(s.message_appearance, MessageAppearance::System);
         assert_eq!(s.reduce_motion, ReduceMotion::System);
-        for motion in [ReduceMotion::System, ReduceMotion::On, ReduceMotion::Off] {
+        for motion in [
+            ReduceMotion::System,
+            ReduceMotion::On,
+            ReduceMotion::Off,
+            ReduceMotion::NoAnimations,
+        ] {
             assert_eq!(ReduceMotion::parse(motion.as_str()), Some(motion));
         }
         assert_eq!(s.interface_text_size, InterfaceTextSize::Default);
@@ -5245,6 +5369,8 @@ mod tests {
         assert_eq!(s.new_mail_account, None);
         // One message is open at a time until Settings says otherwise.
         assert!(!s.keep_messages_open);
+        // A notification opens the main window until Settings says otherwise.
+        assert!(!s.notification_open_in_window);
         // New installs draw their own frame; a saved choice stays.
         assert_eq!(s.window_frame, "integrated");
         let saved: Settings = serde_json::from_str(
@@ -5391,26 +5517,66 @@ mod tests {
     }
 
     #[test]
-    fn a_start_in_the_tray_follows_the_choice_or_else_closing_to_the_tray() {
-        // Settings saved before the choice existed follow closing to the tray.
-        let mut settings = Settings {
-            close_to_tray: true,
-            ..Settings::default()
-        };
-        assert_eq!(settings.start_minimized, None);
-        assert!(settings.starts_minimized());
-        settings.close_to_tray = false;
-        assert!(!settings.starts_minimized());
+    fn background_choices_round_trip_independently() {
+        assert_eq!(
+            Settings::default().background,
+            BackgroundSettings::default()
+        );
+        for show_tray_icon in [false, true] {
+            for keep_running_on_close in [false, true] {
+                for start_in_background in [false, true] {
+                    let background = BackgroundSettings {
+                        show_tray_icon,
+                        keep_running_on_close,
+                        start_in_background,
+                    };
+                    let value = serde_json::to_value(Settings {
+                        background,
+                        ..Settings::default()
+                    })
+                    .unwrap();
+                    assert_eq!(value["showTrayIcon"], show_tray_icon);
+                    assert_eq!(value["keepRunningOnClose"], keep_running_on_close);
+                    assert_eq!(value["startInBackground"], start_in_background);
+                    for old in ["closeToTray", "startMinimized", "hideTrayIcon"] {
+                        assert!(value.get(old).is_none());
+                    }
+                    let saved: Settings = serde_json::from_value(value).unwrap();
+                    assert_eq!(saved.background, background);
+                }
+            }
+        }
+    }
 
-        // A saved choice wins either way, and is kept when saved.
-        settings.start_minimized = Some(true);
-        assert!(settings.starts_minimized());
-        settings.close_to_tray = true;
-        settings.start_minimized = Some(false);
-        let saved: Settings =
-            serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
-        assert_eq!(saved.start_minimized, Some(false));
-        assert!(!saved.starts_minimized());
+    #[test]
+    fn older_settings_keep_the_icon_and_sign_in_behavior_the_user_saw() {
+        let read = |older: serde_json::Value| {
+            let mut value = serde_json::to_value(Settings::default()).unwrap();
+            let fields = value.as_object_mut().unwrap();
+            fields.remove("keepRunningOnClose");
+            fields.remove("startInBackground");
+            fields.extend(older.as_object().unwrap().clone());
+            let saved: Settings = serde_json::from_value(value).unwrap();
+            let choices = saved.background;
+            (
+                choices.show_tray_icon,
+                choices.keep_running_on_close,
+                choices.start_in_background,
+            )
+        };
+        use serde_json::json;
+        assert_eq!(read(json!({})), (false, false, false));
+        assert_eq!(read(json!({"showTrayIcon": true})), (true, false, false));
+        assert_eq!(read(json!({"closeToTray": true})), (true, true, true));
+        assert_eq!(
+            read(json!({"closeToTray": true, "startMinimized": false})),
+            (true, true, false)
+        );
+        assert_eq!(read(json!({"startMinimized": true})), (true, false, true));
+        assert_eq!(
+            read(json!({"closeToTray": true, "hideTrayIcon": true})),
+            (false, true, true)
+        );
     }
 
     /// Settings saved before agents could save attachments keep them off.

@@ -5,6 +5,7 @@
 //! iOS' Reduce Motion, and HarmonyOS' animation reduction.
 
 use crate::{AppWindow, MotionSettings};
+use i_slint_core::{MotionPreference, window::WindowInner};
 use slint::ComponentHandle;
 #[cfg(any(target_os = "windows", mobile))]
 use std::cell::RefCell;
@@ -17,6 +18,13 @@ thread_local! {
 
 /// Read the system setting now and follow its changes.
 pub(crate) fn watch(app: &AppWindow, runtime: &tokio::runtime::Handle) {
+    let weak = app.as_weak();
+    app.on_animations_changed(move |enabled| {
+        if let Some(app) = weak.upgrade() {
+            follow_animations(&app, enabled);
+        }
+    });
+    follow_animations(app, app.global::<MotionSettings>().get_enabled());
     #[cfg(any(target_os = "windows", mobile))]
     {
         APP.with_borrow_mut(|weak| *weak = Some(app.as_weak()));
@@ -32,6 +40,17 @@ pub(crate) fn watch(app: &AppWindow, runtime: &tokio::runtime::Handle) {
     #[cfg(linux_desktop)]
     linux::watch(app.as_weak(), runtime);
     let _ = (app, runtime);
+}
+
+/// No animations reaches the scrolling Slint does itself: while less motion is
+/// asked for, a wheel step lands at once instead of easing over 180 ms. The
+/// choice holds over the system's preference, which the backend reports again
+/// on Windows and Android whenever the window gains focus, and with animations
+/// on again the system's current preference applies.
+fn follow_animations(app: &AppWindow, enabled: bool) {
+    WindowInner::from_pub(app.window())
+        .context()
+        .set_motion_preference_override((!enabled).then_some(MotionPreference::Reduced));
 }
 
 fn publish(app: &AppWindow, reduced: bool) {
@@ -213,5 +232,45 @@ mod linux {
 
     fn publish(weak: &slint::Weak<AppWindow>, reduced: bool) {
         let _ = weak.upgrade_in_event_loop(move |app| super::publish(&app, reduced));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+    use std::rc::Rc;
+
+    struct Headless(Rc<MinimalSoftwareWindow>);
+
+    impl slint::platform::Platform for Headless {
+        fn create_window_adapter(
+            &self,
+        ) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
+            Ok(self.0.clone())
+        }
+    }
+
+    #[test]
+    fn no_animations_holds_over_the_systems_reports() {
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(window))).unwrap();
+        let app = AppWindow::new().unwrap();
+        let context = WindowInner::from_pub(app.window()).context();
+        follow_animations(&app, false);
+        assert_eq!(context.motion_preference(), MotionPreference::Reduced);
+
+        // Windows and Android report the system's preference again whenever
+        // the window gains focus.
+        context.set_motion_preference(MotionPreference::NoPreference);
+        assert_eq!(context.motion_preference(), MotionPreference::Reduced);
+
+        // With animations on again, the system's latest report applies, also
+        // one made while No animations held.
+        context.set_motion_preference(MotionPreference::Reduced);
+        follow_animations(&app, true);
+        assert_eq!(context.motion_preference(), MotionPreference::Reduced);
+        context.set_motion_preference(MotionPreference::NoPreference);
+        assert_eq!(context.motion_preference(), MotionPreference::NoPreference);
     }
 }

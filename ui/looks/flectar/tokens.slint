@@ -56,7 +56,7 @@ export global LayoutMetrics {
     // whole app squarer or rounder at once (src/corners.rs). Corners of a
     // control, such as a button or a field, are four fifths of it; corners of
     // what holds controls, such as a card or the track of tabs, are all of
-    // it; small ones, such as a checkbox or a menu row, three fifths.
+    // it; small ones, such as a menu row, three fifths.
     // "square", "small", "default", "large" or "larger".
     in-out property <string> corners: "default";
     callback choose-corners(string);
@@ -68,6 +68,9 @@ export global LayoutMetrics {
     out property <length> corner-radius: root.corner-base * 0.8;
     out property <length> container-radius: root.corner-base;
     out property <length> small-radius: root.corner-base * 0.6;
+    // A checkbox's corner: two fifths of the base, but at least 2 px and at
+    // most a quarter of its 18 px side, so it never reads as a radio button.
+    out property <length> check-radius: min(4.5px, max(2px, root.corner-base * 0.4));
     // Room on either side of a button's label, and of a field's or select's
     // text.
     out property <length> button-padding: 12px;

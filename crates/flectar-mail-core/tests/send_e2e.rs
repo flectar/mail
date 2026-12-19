@@ -2,8 +2,9 @@
 //! Needs the Dovecot container (IMAP, user "senduser") plus the STARTTLS
 //! sink from scratchpad/smtp_sink.py on port 10588.
 //! Gated: FLECTAR_MAIL_TEST_IMAP=1 and FLECTAR_MAIL_TEST_SINK_DIR=<sink output dir>.
+#[path = "support/core.rs"]
+mod test_core;
 
-use flectar_mail_core::Core;
 use flectar_mail_core::config::Paths;
 use flectar_mail_core::imap;
 use flectar_mail_core::models::*;
@@ -72,11 +73,6 @@ async fn reply_send_reaches_smtp_and_sent_folder() {
     };
     // SAFETY: single-threaded test setup, before any threads read the env.
     unsafe { std::env::set_var("FLECTAR_MAIL_TLS_INSECURE", "1") };
-    let creds_file = std::env::temp_dir().join(format!(
-        "flectar-mail-send-creds-{}.json",
-        std::process::id()
-    ));
-    unsafe { std::env::set_var("FLECTAR_MAIL_CREDENTIALS_INSECURE_FILE", &creds_file) };
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -87,7 +83,9 @@ async fn reply_send_reaches_smtp_and_sent_folder() {
     seed().await;
 
     let tmp = tempfile::tempdir().unwrap();
-    let core = Core::start(Paths::for_tests(tmp.path())).await.unwrap();
+    let core = test_core::start(Paths::for_tests(tmp.path()))
+        .await
+        .unwrap();
     core.add_account_password(AddPasswordAccountArgs {
         smtp_password: None,
         connection: flectar_mail_core::models::MailConnectionSettings::new(

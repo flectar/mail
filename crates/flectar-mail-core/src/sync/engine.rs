@@ -176,9 +176,8 @@ pub struct AccountHandle {
     /// Separate channel + connection for on-demand body reads so opening a
     /// message never waits behind a long bulk-sync cycle on the main actor.
     body_tx: mpsc::Sender<PriorityFetchCmd>,
-    /// Coalesced wake-up for the dedicated submission worker of SMTP and
-    /// Exchange accounts. Gmail and JMAP own their native send queues and
-    /// therefore leave this unset.
+    /// Wake the SMTP or Exchange worker, or let Gmail check for sends
+    /// during a draft upload. One wake-up covers all due sends.
     send_tx: Option<mpsc::Sender<()>>,
     /// Set for accounts whose mail exists only on this device (POP3), where a
     /// message's original file can only be downloaded again from the server.
@@ -467,6 +466,45 @@ pub struct SyncCtx {
     /// Whether downloading ahead of time waits on a metered connection
     /// (#253).
     pub metered: Arc<crate::net::metered::Metered>,
+    /// The accounts' calendar tasks: a JMAP account's worker starts one for
+    /// the calendars its server offers, and passes their pushes on to it.
+    pub calendars: crate::caldav::task::CalTasks,
+}
+
+#[cfg(test)]
+impl SyncCtx {
+    /// A context over the stores a test made, with no OAuth sign-in waiting
+    /// and a network that isn't metered.
+    pub(crate) fn for_tests(
+        db: Db,
+        calendar_db: Db,
+        paths: Arc<Paths>,
+        credentials: CredentialStoreHandle,
+    ) -> Self {
+        let bus = EventBus::new();
+        let tokens = TokenProvider::new(
+            credentials.clone(),
+            Arc::new(crate::oauth::redirect::LoopbackRedirectBroker::default()),
+        );
+        let calendars = crate::caldav::task::CalTasks::new(
+            calendar_db.clone(),
+            db.clone(),
+            bus.clone(),
+            tokens.clone(),
+            credentials.clone(),
+        );
+        Self {
+            db,
+            calendar_db,
+            bus,
+            paths,
+            tokens,
+            credentials,
+            pace: Default::default(),
+            metered: Default::default(),
+            calendars,
+        }
+    }
 }
 
 pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
@@ -500,9 +538,11 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
                     ctx.clone(),
                     config.clone(),
                 ));
-                let mut joins = crate::sync::gmail::spawn(ctx, config, rx, body_rx, settings_rx);
+                let (send_tx, send_rx) = mpsc::channel(1);
+                let mut joins =
+                    crate::sync::gmail::spawn(ctx, config, rx, body_rx, settings_rx, send_rx);
                 joins.push(rules);
-                (joins, None, None)
+                (joins, Some(send_tx), None)
             }
             MailProtocol::Jmap => (
                 crate::jmap::sync::spawn(

@@ -9,11 +9,12 @@ pub mod migrations;
 pub mod repair;
 pub mod repo;
 pub mod snapshot;
+pub mod start_over;
 
 use crate::{
     error::{CoreError, Result},
     models::{
-        AppIcon, MailGrouping, StartupPresentation, normalized_window_frame,
+        AppIcon, BackgroundSettings, MailGrouping, StartupPresentation, normalized_window_frame,
         normalized_workspace_list_pane_width,
     },
 };
@@ -488,10 +489,23 @@ fn slow_statement(shape: &str, took: std::time::Duration, scanned: i32) {
 }
 
 fn open_connection(path: &Path, kind: StoreKind) -> Result<Connection> {
-    // Opening a store whose rebuilt file still waits for its name would make
-    // an empty one beside it.
+    // Opening a store whose swap stopped half way would make an empty one in
+    // the place of the file that is its own.
     repair::finish_swap(path)?;
-    let mut conn = Connection::open(path)?;
+    configured(Connection::open(path)?, kind)
+}
+
+/// [`open_connection`] to a file that is there: the new file a rebuild or a
+/// start over has made and filled, which is nobody's store yet. Where that
+/// file is gone this fails. Opening it the way a store is opened would make
+/// a file with nothing in it, and that one would get the store's name.
+fn open_existing(path: &Path, kind: StoreKind) -> Result<Connection> {
+    let there = OpenFlags::default() & !OpenFlags::SQLITE_OPEN_CREATE;
+    configured(Connection::open_with_flags(path, there)?, kind)
+}
+
+/// Set a connection to a store of `kind` up as every one of the app's is.
+fn configured(mut conn: Connection, kind: StoreKind) -> Result<Connection> {
     // Timing every statement costs two clock reads each, so only where
     // someone reads the result.
     if crate::events::diagnostics_enabled() || tracing::enabled!(tracing::Level::WARN) {
@@ -536,10 +550,8 @@ pub(crate) fn startup_presentation(path: &Path) -> StartupPresentation {
     let Some(value) = startup_settings_value(path) else {
         return StartupPresentation::default();
     };
-    let close_to_tray = value
-        .get("closeToTray")
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or_default();
+    let mut background = BackgroundSettings::default();
+    background.restore(&value);
     StartupPresentation {
         workspace_list_pane_width: value
             .get("workspaceListPaneWidth")
@@ -549,11 +561,7 @@ pub(crate) fn startup_presentation(path: &Path) -> StartupPresentation {
             .get("windowFrame")
             .and_then(serde_json::Value::as_str)
             .map(|frame| normalized_window_frame(frame).to_owned()),
-        close_to_tray,
-        start_minimized: value
-            .get("startMinimized")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(close_to_tray),
+        background,
         app_icon: value
             .get("appIcon")
             .and_then(serde_json::Value::as_str)
@@ -618,9 +626,13 @@ fn prepare_store(
 ) -> Result<()> {
     let mut conn = open_connection(path, kind)?;
     migrate(&mut conn)?;
-    // SQLite 3.46+ bounds the ANALYZE work performed by optimize. The 0x10000
-    // bit also considers tables that this short-lived preparation connection
-    // has not queried, keeping statistics useful after large syncs/imports.
+    // Take the planner's statistics for the tables that have none for one of
+    // their indexes, or that have grown or shrunk tenfold since theirs were
+    // taken. The 0x10000 bit has SQLite look at every table, not only at
+    // those this short-lived connection has queried. Each index of such a
+    // table is read whole, for the reason `refresh_statistics` gives, so the
+    // launch after an update that adds an index to a large table waits for
+    // that table's statistics once.
     conn.execute_batch("PRAGMA optimize=0x10002;")?;
     Ok(())
 }
@@ -774,6 +786,10 @@ impl Db {
     /// Open the store `damage` is of. No connection thread sees a store that
     /// can't open, so SQLite's word of damage is taken here for it.
     fn open_store(path: &Path, damage: std::sync::Arc<Damage>) -> Result<Self> {
+        // A rebuild or a start over of this store that still runs has its
+        // files to itself until it ends, and this waits for it: what it has
+        // built so far is not something it left.
+        let _alone = repair::alone_with(path);
         // Nothing has the store open yet, so what a rebuild left can go.
         if let Err(error) = repair::tidy(path) {
             tracing::warn!(store = %damage.kind, %error, "could not clear away what a rebuild left");
@@ -1823,7 +1839,7 @@ mod startup_preference_tests {
              VALUES ('settings', '{\"closeToTray\": true}');",
         )
         .unwrap();
-        assert!(startup_presentation(&path).close_to_tray);
+        assert!(startup_presentation(&path).background.keep_running_on_close);
 
         for value in [
             "{}",
@@ -1832,7 +1848,10 @@ mod startup_preference_tests {
         ] {
             conn.execute("UPDATE app_settings SET value = ?1", [value])
                 .unwrap();
-            assert!(!startup_presentation(&path).close_to_tray, "{value}");
+            assert!(
+                !startup_presentation(&path).background.keep_running_on_close,
+                "{value}"
+            );
         }
     }
 
@@ -1855,11 +1874,29 @@ mod startup_preference_tests {
             conn.execute("UPDATE app_settings SET value = ?1", [value])
                 .unwrap();
             assert_eq!(
-                startup_presentation(&path).start_minimized,
+                startup_presentation(&path).background.start_in_background,
                 minimized,
                 "{value}"
             );
         }
+    }
+
+    #[test]
+    fn an_iconless_start_does_not_need_the_full_settings() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("mail.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            r#"CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+               INSERT INTO app_settings (key, value) VALUES ('settings',
+               '{"keepRunningOnClose":true,"startInBackground":true,"showTrayIcon":false}');"#,
+        )
+        .unwrap();
+        let startup = startup_presentation(&path);
+        assert!(startup.settings.is_none());
+        assert!(startup.background.keep_running_on_close);
+        assert!(startup.background.start_in_background);
+        assert!(!startup.background.show_tray_icon);
     }
 
     #[test]

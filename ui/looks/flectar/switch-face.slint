@@ -16,7 +16,7 @@ export component SwitchFace inherits Rectangle {
 
     background: root.checked ? AppTheme.accent : AppTheme.control-border;
     opacity: root.enabled ? 1 : 0.45;
-    animate background { duration: 140ms; easing: ease-out; }
+    animate background { duration: 140ms; easing: ease-out; enabled: MotionSettings.enabled; }
 
     Rectangle {
         x: root.checked ? parent.width - self.width - 3px : 3px;

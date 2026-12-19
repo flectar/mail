@@ -73,9 +73,17 @@ forwards. On a Mac they're **Command-R**, **Shift-Command-R** and
 **Shift-Command-F**, **Shift-Command-U** marks mail read or unread too, and
 **Shift-Command-L** stars it in place of **Insert**.
 
-Settings → Keyboard shortcuts lists every key. Letter keys, such as **A** to
-archive or **M**, and **/** for search can be turned off there with
-**Single-key shortcuts**, for when they get pressed by accident.
+Settings → Keyboard shortcuts lists every key, and choosing an action there
+changes its keys. **Add a shortcut** takes the keys you press next, up to four
+for each action, and **Reset to default** brings back the ones it came with. A
+key that another action has moves only once you choose **Use instead**, so one
+key never does two things. Keys the app needs for itself, such as Tab, Esc,
+the arrow keys and copy and paste, are refused with the reason. **Reset all
+shortcuts…** puts every key back. Letter keys, such as **A** to archive or
+**M**, and **/** for search can be turned off there with **Single-key
+shortcuts**, for when they get pressed by accident, and keys of one character
+you add follow that switch too. With Flectar Mail Sync, the keys you change
+reach your other devices with the same operating system.
 
 To mark everything in a mailbox read, right-click it in the sidebar, or press
 and hold it on a phone, and choose **Mark all as read…**. In an Inbox, a folder
@@ -245,10 +253,16 @@ Each account can check at its own pace. In its card in Settings → Accounts,
 **Check for new mail** keeps the interval from Settings → General → System, or
 checks every minute, 5, 15 or 30 minutes, or every hour, or only when the app
 starts and when you ask. **Instant updates** lets an IMAP or JMAP server tell
-Flectar Mail of new mail as soon as it arrives. Turned off, the account checks
-at its interval, which saves battery and data, and helps with a server that
-drops waiting connections. An account that checks only when you ask doesn't wait
-for updates either. **Server timeout** sets how long an IMAP, POP3 or JMAP
+Flectar Mail of new mail as soon as it arrives. A Gmail account then keeps one
+IMAP connection to Gmail that only waits for news of its Inbox, and checks
+through Gmail's API within seconds of it; when Gmail's IMAP can't be reached, as
+when a Google Workspace admin has turned IMAP off, the account checks at its
+interval. On Android and iOS, a Gmail account keeps this connection only while
+the app is open in front of you. Mail that Gmail's filters move past the Inbox
+still comes in with the next check at the interval. Turned off, the account
+checks at its interval, which saves battery and data, and helps with a server
+that drops waiting connections. An account that checks only when you ask doesn't
+wait for updates either. **Server timeout** sets how long an IMAP, POP3 or JMAP
 account waits for a slow server, or a slow connection to it, before it gives up.
 Every wait grows alike, from connecting and signing in to downloading
 attachments, and a change takes effect at once.
@@ -332,6 +346,30 @@ to the servers with the new settings before it saves them. The address stays as
 it is, because another address is another account. Other addresses an account
 sends from go on its **Signatures** tab, as
 [Sender addresses](#sender-addresses) describes.
+
+## Certificates issued for other names
+
+Some providers serve their own certificate for every domain they host, so a
+school's or company's mail server presents a certificate for the provider's
+name instead of its own. Flectar Mail refuses such a server by default, as
+someone impersonating it would look the same. When connecting fails only for
+that reason, the account form shows the names the certificate is issued for,
+its organization, issuer, validity, SHA-256 fingerprint and certification
+path, with a warning. The focus starts on **Don't trust**, which leaves it
+untrusted, and **Trust this certificate** accepts it for that server and port
+alone. The other checks still apply, so the certificate has to come from an
+authority the device trusts and be within its validity period.
+
+Each trusted certificate is listed in the account's form, where **Remove**
+takes it back. A trusted certificate covers one server and port. When the
+IMAP and SMTP servers present the same certificate, trusting it once covers
+both. When the server presents another certificate later, such as a renewed
+one, the account stops connecting and says the certificate changed. Providers
+renew certificates every few months, and each renewed certificate has to be
+trusted again the same way. Saving the account's form shows the new
+certificate beside the trusted one, with any difference in names,
+organization or issuer marked, and it's trusted only from there. Flectar Mail
+Sync takes trusted certificates to your other devices.
 
 ## Advanced account settings
 
@@ -512,13 +550,16 @@ you're looking at simply appears in the list.
 
 Click a notification to open its conversation, or use its buttons to mark the
 message as read or move it to the archive, or to the trash for accounts without
-an archive, without opening the window. A notification goes away by itself once
-its message is read, leaves the Inbox, is snoozed, or is deleted, here or on
-another device. Only mail from people plays a sound, once per batch; turn it off
-with **Notification sounds** in Settings → Notifications. To keep getting
-notifications with the window closed, turn on **Minimize to tray on close** in
-Settings → General → System, or **Keep running in the background**
-in the Flatpak.
+an archive, without opening the window. On a computer, turn on **Open in a new
+window** in Settings → Notifications to open the conversation in its own window.
+With **Conversation view** off, only the notified message opens. A summary of
+several messages still opens the Inbox.
+
+A notification goes away by itself once its message is read, leaves the Inbox,
+is snoozed, or is deleted, here or on another device. Only mail from people
+plays a sound, once per batch. Turn it off with **Notification sounds** in
+Settings → Notifications. To keep getting notifications with the window closed,
+turn on **Keep running in the background** in Settings → General → System.
 
 macOS asks for permission the first time Flectar Mail has a notification to
 show. If notifications are turned off for Flectar Mail in the system's settings,
@@ -615,9 +656,8 @@ system shows them as they were when Flectar Mail last ran, so an event added,
 moved or cancelled on another device after you quit reminds you as it now is
 once the app runs again. If Windows can't show a reminder at its time, as when
 the computer is off, Flectar Mail shows it once it runs, until the event ends.
-On Linux, to get reminders with the window closed, turn on **Minimize to tray
-on close** in Settings → General → System, or **Keep running in the
-background** in the Flatpak.
+On Linux, to get reminders with the window closed, turn on **Keep running in
+the background** in Settings → General → System.
 
 ## Profiles and account colors
 
@@ -689,7 +729,10 @@ Turn on **Reduce motion** in Settings → General → Appearance, or leave it on
 System to follow Animation effects on Windows, Reduce motion on macOS and iOS,
 the desktop's reduced motion setting on Linux, Remove animations on Android, or
 animation reduction on HarmonyOS. Panels, rows and dialogs then appear at once
-instead of sliding or growing, and only fades remain.
+instead of sliding or growing, and only fades remain. Choose **No animations**
+there to drop the fades too: colors change at once, and a turn of the mouse
+wheel scrolls at once instead of gliding. Only the loading indicator still
+fades in and out, so it doesn't look stuck.
 
 **Interface text size**, in the same place, makes the text in menus, lists and
 settings smaller or larger, from 90% to 150% of your device's text size. Message
@@ -733,27 +776,26 @@ in view while you write.
 
 ## System integration
 
-**Show tray icon** in Settings → General → System keeps a Flectar
-Mail icon in the system tray, or in the menu bar on macOS. On Windows and Linux,
-clicking the icon hides the window you're looking at, and brings it back
-otherwise. Its menu shows the window or quits Flectar Mail. With **Minimize to
-tray on close** on, closing the window keeps Flectar Mail running in the tray,
-so mail keeps syncing and notifications keep coming until you choose **Quit**
-there. Opening Flectar Mail again also brings the window back. On Linux the
-icon needs a desktop with a tray, which GNOME has only with an extension such as
-AppIndicator.
+In Settings → General → System, turn on **Keep running in the background**
+to keep syncing mail and getting notifications after you close the window.
+Open Flectar Mail again to bring the window back. To stop the app, choose
+**Quit Flectar Mail** in the same settings.
 
-**Start automatically** opens Flectar Mail when you sign in, and is also listed
-in your system's startup apps. With **Start minimized to tray** on too, it
-starts with its window closed while mail syncs, unless Linux has no tray to
-bring the window back from. Opening Flectar Mail yourself always shows the
-window. Closing to the tray and starting in it both need the icon, so turning
-either on shows it, and hiding the icon turns both off.
+**Show tray icon** (**Show menu bar icon** on macOS) gives you a menu to
+show the window or quit the app. On Windows and Linux, clicking the icon
+hides the focused window or brings the window back. You can turn the icon
+on or off without changing what happens when you close the window or sign
+in. On Linux the icon needs a desktop with a tray, which GNOME has only
+with an extension such as AppIndicator.
 
-The Flatpak has no tray icon. **Keep running in the background** and **Start in
-the background** keep it running with the window closed instead, once the
-desktop's Background portal allows it, and opening Flectar Mail again brings the
-window back.
+**Start automatically** adds Flectar Mail to your system's startup apps.
+Turn on **Start in the background** too to sync mail without opening a
+window when you sign in. Opening Flectar Mail yourself shows the window.
+If the launcher can't bring the window back, the app opens at sign-in
+and minimizes when you close it with background sync on.
+
+The Flatpak has no tray icon. It asks for permission to run in the
+background and start at sign-in through the desktop's Background portal.
 
 **Make default** under **Default email app** has Flectar Mail open the email
 links in browsers and other apps, as a new message for you to review. Windows
@@ -1179,9 +1221,9 @@ Deleting a scheduled message for good, also by emptying Trash, cancels its
 send. A message that is being sent can't be deleted until it has gone out.
 
 The device you scheduled a message on sends it at its time, as long as
-Flectar Mail runs there. With **Minimize to tray on close** (**Keep running in
-the background** in the Flatpak) in Settings → General → System,
-closing the window keeps it running. If Flectar Mail isn't running at the time, the
+Flectar Mail runs there. Turn on **Keep running in the background** in
+Settings → General → System to let it send with the window closed.
+If Flectar Mail isn't running at the time, the
 message goes out as soon as it starts again. A JMAP server that holds
 scheduled mail itself, in a Scheduled mailbox, sends the message even with
 all your devices off. **Scheduled** shows what waits in that mailbox, also
@@ -1597,6 +1639,9 @@ much mail history it downloads and what it downloads ahead of time, which
 folders of an IMAP account it syncs, its proxy and server timeout, its
 notifications and event reminders, and settings that belong to the device
 itself, such as reduced motion, text size and the look.
+
+Keyboard shortcuts you change go only to devices with the same operating
+system, as their keyboards differ.
 
 Accounts arrive with their passwords, so they work on a new device at once.
 Google and Microsoft sign-ins go only to devices of the same kind. A

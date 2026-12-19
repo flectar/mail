@@ -129,6 +129,7 @@ msgstr ""
 #: ui/dialogs/move-dialog.slint
 #: ui/dialogs/rendering-info-dialog.slint
 #: ui/dialogs/settings-dialog.slint
+#: ui/dialogs/shortcut-editor.slint
 #: ui/dialogs/store-damage-dialog.slint
 #: ui/dialogs/unsubscribe-dialog.slint
 #: ui/dialogs/when-dialog.slint
@@ -332,6 +333,7 @@ msgid ""
 msgstr ""
 
 #: ui/ai.slint
+#: ui/certificate-trust.slint
 #: ui/network.slint
 msgid "Server"
 msgstr ""
@@ -431,11 +433,13 @@ msgid "Make it shorter, keeping what matters."
 msgstr ""
 
 #: ui/ai.slint
+#: ui/certificate-trust.slint
 #: ui/components/account-mail-preferences.slint
 #: ui/components/composer-actions.slint
 #: ui/components/composer-controls.slint
 #: ui/device-sync.slint
 #: ui/dialogs/settings-dialog.slint
+#: ui/dialogs/shortcut-editor.slint
 #: ui/link-services.slint
 #: ui/translation.slint
 #: ui/views/contacts-view.slint
@@ -443,6 +447,7 @@ msgid "Remove"
 msgstr ""
 
 #: ui/ai.slint
+#: ui/certificate-trust.slint
 #: ui/components/composer-controls.slint
 #: ui/translation.slint
 msgid "Remove {}"
@@ -902,6 +907,10 @@ msgid "(untitled event)"
 msgstr ""
 
 #: ui/app.slint
+msgid "Recovered mail"
+msgstr ""
+
+#: ui/app.slint
 msgctxt "title of a collapsible section in a message"
 msgid "Details"
 msgstr ""
@@ -970,7 +979,7 @@ msgstr ""
 
 #: ui/app.slint
 #: ui/components/rule-editor.slint
-#: ui/dialogs/settings-dialog.slint
+#: ui/shortcuts.slint
 #: ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Mark as read"
@@ -992,8 +1001,8 @@ msgstr[1] ""
 
 #: ui/app.slint
 #: ui/components/rule-editor.slint
-#: ui/dialogs/settings-dialog.slint
 #: ui/dialogs/unsubscribe-dialog.slint
+#: ui/shortcuts.slint
 #: ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Archive"
@@ -1846,6 +1855,10 @@ msgid "This email link is too long to open."
 msgstr ""
 
 #: ui/app.slint
+msgid "Too many email links are waiting to open."
+msgstr ""
+
+#: ui/app.slint
 msgid "The email link will open when you close this message."
 msgstr ""
 
@@ -1900,11 +1913,7 @@ msgid "Message ready."
 msgstr ""
 
 #: ui/app.slint
-msgid "System tray behavior is unavailable in this package."
-msgstr ""
-
-#: ui/app.slint
-msgid "Close-to-tray is active for this session."
+msgid "Close behavior updated for this session."
 msgstr ""
 
 #: ui/app.slint
@@ -1912,7 +1921,7 @@ msgid "Saving close behavior…"
 msgstr ""
 
 #: ui/app.slint
-msgid "Tray icon updated for this session."
+msgid "Icon preference updated for this session."
 msgstr ""
 
 #: ui/app.slint
@@ -1920,19 +1929,11 @@ msgid "Startup changes require local mail data."
 msgstr ""
 
 #: ui/app.slint
-msgid "Flectar Mail will show its icon in the system tray."
+msgid "Icon preference saved."
 msgstr ""
 
 #: ui/app.slint
-msgid "Flectar Mail will no longer show its icon in the system tray."
-msgstr ""
-
-#: ui/app.slint
-msgid "Could not save tray icon preference: {}"
-msgstr ""
-
-#: ui/app.slint
-msgid "Flectar Mail will start in the system tray when you sign in."
+msgid "Could not save icon preference: {}"
 msgstr ""
 
 #: ui/app.slint
@@ -1941,10 +1942,6 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Flectar Mail will open its window when you sign in."
-msgstr ""
-
-#: ui/app.slint
-msgid "Closing the window will now keep Flectar Mail in the tray."
 msgstr ""
 
 #: ui/app.slint
@@ -3973,6 +3970,7 @@ msgstr ""
 msgid "Global Labels (local only)"
 msgstr ""
 
+#. order is the one `src/shortcuts.rs` lists them in.
 #: ui/app.slint
 #: ui/components/tab-overview.slint
 #: ui/components/workspace-navigation.slint
@@ -4198,6 +4196,10 @@ msgid "Mailbox startup failed"
 msgstr ""
 
 #: ui/app.slint
+msgid "Starting over"
+msgstr ""
+
+#: ui/app.slint
 #: ui/dialogs/store-damage-dialog.slint
 msgid "Repairing the mail database"
 msgstr ""
@@ -4208,15 +4210,41 @@ msgstr ""
 
 #: ui/app.slint
 msgid ""
+"Flectar Mail is making a new mail database from what it can read of the "
+"damaged one. Keep the app open until it is done."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
 "Flectar Mail is rebuilding the mail database from everything it holds. Keep "
 "the app open until it is done."
 msgstr ""
 
 #: ui/app.slint
 msgid ""
+"Something else on this device has the mail database open, so Flectar Mail "
+"did not start over. Close other apps that use Flectar Mail's data, then "
+"start over again."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"Starting over writes a new mail database before it replaces the damaged one, "
+"and this device has no room for it. Free up space on this device, then start "
+"over again."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"Something stopped Flectar Mail from starting over. The mail database is as "
+"it was. Copy the diagnostics for support."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
 "Part of the mail database cannot be read, and a repair would lose what is in "
 "it. Flectar Mail left the database as it is. Mail on your mail servers is "
-"not affected. Copy the diagnostics for support."
+"not affected. Starting over makes a new database from what can still be read."
 msgstr ""
 
 #: ui/app.slint
@@ -4253,6 +4281,11 @@ msgid "Repair"
 msgstr ""
 
 #: ui/app.slint
+#: ui/dialogs/store-damage-dialog.slint
+msgid "Start over"
+msgstr ""
+
+#: ui/app.slint
 msgid "Retry"
 msgstr ""
 
@@ -4275,6 +4308,114 @@ msgstr ""
 #: ui/auto-replies.slint
 #: ui/device-sync.slint
 msgid "Turn off"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "{0}, trusted {1}, new {2}, changed"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "{0}, trusted {1}, new {2}"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "Trusted"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "New"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "The certificate of {}:{} changed"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "The certificate of {} is issued for other names"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid ""
+"The server presents a different certificate from the one you trusted, and it "
+"isn't issued for {}. Your provider may have renewed it, or someone may be "
+"impersonating the server to read your mail and password. Trust it only if "
+"your provider confirms that its servers use it."
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid ""
+"The certificate is otherwise valid, but it's issued for other names. It may "
+"belong to the company that hosts your mail, or someone may be impersonating "
+"the server to read your mail and password. Trust it only if your provider "
+"confirms that its servers use this certificate."
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "Issued for"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "Organization"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "Issued by"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "Valid"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "{} to {}"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "SHA-256"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "Certification path"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "{}, a root this device trusts"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "{0}, issued by {1}"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid ""
+"The system completed the rest of the path, up to a root this device trusts."
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "Trust this certificate"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "Don't trust"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "Trusted certificates for other names"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid ""
+"These servers' connections are encrypted, but their certificates are issued "
+"for other names, so their identity rests on your decision. A new certificate "
+"has to be trusted again here."
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "Issued for {}"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "Issued for {0}, valid until {1}"
 msgstr ""
 
 #: ui/components/account-calendars.slint
@@ -4305,6 +4446,13 @@ msgid "One calendar"
 msgid_plural "{n} calendars"
 msgstr[0] ""
 msgstr[1] ""
+
+#: ui/components/account-calendars.slint
+#: ui/dialogs/calendar-details-dialog.slint
+#: ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
+msgid "JMAP"
+msgstr ""
 
 #: ui/components/account-calendars.slint
 #: ui/components/calendar.slint
@@ -4572,6 +4720,8 @@ msgstr ""
 #: ui/dialogs/oauth-setup-dialog.slint
 #: ui/dialogs/saved-search-dialog.slint
 #: ui/dialogs/settings-dialog.slint
+#: ui/dialogs/shortcut-editor.slint
+#: ui/dialogs/store-damage-dialog.slint
 #: ui/dialogs/unsubscribe-dialog.slint
 #: ui/link-services.slint
 #: ui/network.slint
@@ -4965,6 +5115,7 @@ msgstr ""
 #: ui/components/agent-access-page.slint
 #: ui/components/profile-controls.slint
 #: ui/device-sync.slint
+#: ui/dialogs/shortcut-editor.slint
 msgid "Done"
 msgstr ""
 
@@ -6258,19 +6409,19 @@ msgid "Edit address"
 msgstr ""
 
 #: ui/components/composer-fields.slint
-#: ui/dialogs/settings-dialog.slint
+#: ui/shortcuts.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Reply"
 msgstr ""
 
 #: ui/components/composer-fields.slint
-#: ui/dialogs/settings-dialog.slint
+#: ui/shortcuts.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Reply all"
 msgstr ""
 
 #: ui/components/composer-fields.slint
-#: ui/dialogs/settings-dialog.slint
+#: ui/shortcuts.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Forward"
 msgstr ""
@@ -6299,6 +6450,7 @@ msgid "Maximize"
 msgstr ""
 
 #: ui/components/composer-fields.slint
+#: ui/dialogs/settings-dialog.slint
 msgid "Open in a new window"
 msgstr ""
 
@@ -7022,6 +7174,46 @@ msgctxt "Keyboard key"
 msgid "Space"
 msgstr ""
 
+#: ui/components/kbd.slint
+msgctxt "Keyboard key"
+msgid "Esc"
+msgstr ""
+
+#: ui/components/kbd.slint
+msgctxt "Keyboard key"
+msgid "Home"
+msgstr ""
+
+#: ui/components/kbd.slint
+msgctxt "Keyboard key"
+msgid "End"
+msgstr ""
+
+#: ui/components/kbd.slint
+msgctxt "Keyboard key"
+msgid "Page Up"
+msgstr ""
+
+#: ui/components/kbd.slint
+msgctxt "Keyboard key"
+msgid "Page Down"
+msgstr ""
+
+#: ui/components/kbd.slint
+msgctxt "Keyboard key"
+msgid "Pause"
+msgstr ""
+
+#: ui/components/kbd.slint
+msgctxt "Keyboard key"
+msgid "Scroll Lock"
+msgstr ""
+
+#: ui/components/kbd.slint
+msgctxt "Keyboard key"
+msgid "Print Screen"
+msgstr ""
+
 #: ui/components/mail-security-fields.slint
 msgid "Manage trusted certificate"
 msgstr ""
@@ -7411,15 +7603,15 @@ msgid "Star message"
 msgstr ""
 
 #: ui/components/rule-editor.slint
-#: ui/dialogs/settings-dialog.slint
 #: ui/dialogs/unsubscribe-dialog.slint
+#: ui/shortcuts.slint
 #: ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Move to trash"
 msgstr ""
 
 #: ui/components/rule-editor.slint
-#: ui/dialogs/settings-dialog.slint
+#: ui/shortcuts.slint
 #: ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Move to spam"
@@ -7736,8 +7928,30 @@ msgid "or"
 msgstr ""
 
 #: ui/components/settings-components.slint
+msgid "{0}, no shortcut"
+msgstr ""
+
+#: ui/components/settings-components.slint
 #: ui/views/mail-list-pane.slint
 msgid "{}, {}"
+msgstr ""
+
+#: ui/components/settings-components.slint
+msgid "Change shortcut"
+msgstr ""
+
+#: ui/components/settings-components.slint
+#: ui/dialogs/shortcut-editor.slint
+msgid "No shortcut"
+msgstr ""
+
+#: ui/components/settings-components.slint
+#: ui/dialogs/shortcut-editor.slint
+msgid "Reset to default"
+msgstr ""
+
+#: ui/components/settings-components.slint
+msgid "Reset {} to default"
 msgstr ""
 
 #: ui/components/sidebar-controls.slint
@@ -7844,6 +8058,7 @@ msgstr ""
 
 #: ui/components/sidebar-controls.slint
 #: ui/dialogs/settings-dialog.slint
+#: ui/shortcuts.slint
 #: ui/views/mail-list-pane.slint
 msgid "Check for new mail"
 msgstr ""
@@ -7980,7 +8195,7 @@ msgstr[1] ""
 
 #: ui/components/tab-overview.slint
 #: ui/components/workspace-navigation.slint
-#: ui/dialogs/settings-dialog.slint
+#: ui/shortcuts.slint
 msgid "Close tab"
 msgstr ""
 
@@ -7998,13 +8213,13 @@ msgstr[1] ""
 
 #: ui/components/tab-overview.slint
 #: ui/components/workspace-navigation.slint
-#: ui/dialogs/settings-dialog.slint
+#: ui/shortcuts.slint
 msgid "Reopen closed tab"
 msgstr ""
 
 #: ui/components/tab-overview.slint
 #: ui/components/workspace-navigation.slint
-#: ui/dialogs/settings-dialog.slint
+#: ui/shortcuts.slint
 msgid "New tab"
 msgstr ""
 
@@ -8191,7 +8406,7 @@ msgid "Close tabs to the right"
 msgstr ""
 
 #: ui/components/zoom-controls.slint
-#: ui/dialogs/settings-dialog.slint
+#: ui/shortcuts.slint
 msgid "Zoom out"
 msgstr ""
 
@@ -8204,7 +8419,7 @@ msgid "Zoom percentage"
 msgstr ""
 
 #: ui/components/zoom-controls.slint
-#: ui/dialogs/settings-dialog.slint
+#: ui/shortcuts.slint
 msgid "Zoom in"
 msgstr ""
 
@@ -8339,10 +8554,6 @@ msgid "Could not turn on sync: {}"
 msgstr ""
 
 #: ui/device-sync.slint
-msgid "Enter the sync server's address, such as https://sync.example.com."
-msgstr ""
-
-#: ui/device-sync.slint
 msgid "Could not remove the device: {}"
 msgstr ""
 
@@ -8443,14 +8654,6 @@ msgstr ""
 #: ui/device-sync.slint
 #: ui/views/onboarding-view.slint
 msgid "Recovery code"
-msgstr ""
-
-#: ui/device-sync.slint
-msgid "Sync server"
-msgstr ""
-
-#: ui/device-sync.slint
-msgid "Leave empty to use Flectar Mail Sync, or enter your own server."
 msgstr ""
 
 #: ui/device-sync.slint
@@ -8875,9 +9078,7 @@ msgid "The code expired. Get a new one on your other device."
 msgstr ""
 
 #: ui/device-sync.slint
-msgid ""
-"No sync on this server uses these words. Check each word, and the server "
-"address."
+msgid "No sync uses these words. Check each word."
 msgstr ""
 
 #: ui/device-sync.slint
@@ -10343,6 +10544,14 @@ msgid "System"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Show menu bar icon"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Show tray icon"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgctxt "list density"
 msgid "Comfortable"
 msgstr ""
@@ -10843,23 +11052,16 @@ msgid "System integration"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Show tray icon"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Minimize to tray on close"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Keep running in the background"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Start automatically"
+#: ui/shortcuts.slint
+msgid "Quit Flectar Mail"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Start minimized to tray"
+msgid "Start automatically"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -10941,13 +11143,14 @@ msgstr ""
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "notifications alerts sounds desktop new mail unread count badge app icon "
-"dock taskbar background app refresh low power mode battery saver"
+"dock taskbar background app refresh low power mode battery saver window new "
+"window conversation"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
-"shortcuts keyboard keys compose search archive spam junk trash delete "
-"navigation messages reading find zoom caret tabs"
+"shortcuts keyboard keys change customize rebind reset compose search archive "
+"spam junk trash delete navigation messages reading find zoom caret tabs"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -11095,6 +11298,10 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Show changes at once instead of sliding or growing."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "No animations"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -11321,13 +11528,11 @@ msgid "Weeks start on this day in the calendar, date pickers and message list."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Keeps a Flectar Mail icon in the system tray with the unread count."
+msgid "Show the window or quit Flectar Mail from the menu bar."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-msgid ""
-"Closing the window hides Flectar Mail while mail continues syncing. Quit "
-"from the tray menu stops the app."
+msgid "Keeps a Flectar Mail icon in the system tray with the unread count."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -12253,11 +12458,21 @@ msgid "Show how many unread Important messages are in your Inbox."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid ""
+"Clicking a new-mail notification opens its conversation in a window of its "
+"own, leaving the main window as it is."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Keyboard shortcuts"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Move through mail without leaving the keyboard."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Choose an action to change its keys."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -12270,98 +12485,10 @@ msgid "Act on mail with one key, such as A to archive or S to star."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Compose a new message"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Edit a message as new"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Show a message's source"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Take back a message just sent"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Check every account for new mail"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-#: ui/views/mail-list-pane.slint
-msgid "Search mail"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Mark as read or unread"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-#: ui/views/mail-list-pane.slint
-#: ui/views/mail-reading-pane.slint
-msgid "Mark as unread"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Star or remove star"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Move to a folder"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Copy to a folder"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Navigation"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint
-msgid "Move between messages"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Open message"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Open message in a new window"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Select message"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Switch between list and message"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-#: ui/views/mail-reading-pane.slint
-msgid "Find in message"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Reset zoom"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-#: ui/views/mail-reading-pane.slint
-msgid "Caret browsing"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Next tab"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Previous tab"
-msgstr ""
-
+#. Tabs by their place keep their keys.
 #: ui/dialogs/settings-dialog.slint
 msgid "Go to tab 1–8"
 msgstr ""
@@ -12371,7 +12498,7 @@ msgid "Go to last tab"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Quit Flectar Mail"
+msgid "Reset all shortcuts…"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -12598,11 +12725,6 @@ msgstr ""
 msgid "POP3"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint
-#: ui/views/onboarding-view.slint
-msgid "JMAP"
-msgstr ""
-
 #. The longest label, kept whole in one row.
 #: ui/dialogs/settings-dialog.slint
 #: ui/views/onboarding-view.slint
@@ -12714,6 +12836,10 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Folders of {}"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Shortcut for {}"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -12905,6 +13031,18 @@ msgid ""
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Reset all shortcuts?"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Every action goes back to its default keys."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Reset all"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid ""
 "Outlook needs your app key to sign in on this device. Save it to sign in."
 msgstr ""
@@ -12920,8 +13058,239 @@ msgid ""
 "account here, remove it and add it again with a Google app password."
 msgstr ""
 
+#: ui/dialogs/shortcut-editor.slint
+msgid "Remove {0}"
+msgstr ""
+
+#: ui/dialogs/shortcut-editor.slint
+msgid "Tab moves between controls, so it can't be a shortcut."
+msgstr ""
+
+#: ui/dialogs/shortcut-editor.slint
+msgid "Esc cancels and closes, so it can't be a shortcut."
+msgstr ""
+
+#: ui/dialogs/shortcut-editor.slint
+msgid "This key moves through lists and text. Try it with Command or Option."
+msgstr ""
+
+#: ui/dialogs/shortcut-editor.slint
+msgid "This key moves through lists and text. Try it with Ctrl or Alt."
+msgstr ""
+
+#: ui/dialogs/shortcut-editor.slint
+msgid "Text fields copy, cut, paste and select all with this key."
+msgstr ""
+
+#: ui/dialogs/shortcut-editor.slint
+msgid "Many keyboards type characters with Ctrl+Alt, so shortcuts can't use it."
+msgstr ""
+
+#: ui/dialogs/shortcut-editor.slint
+msgid "Shortcuts with the Windows key belong to the system."
+msgstr ""
+
+#: ui/dialogs/shortcut-editor.slint
+msgid "Shortcuts with the Super key belong to the system."
+msgstr ""
+
+#: ui/dialogs/shortcut-editor.slint
+msgid "This key opens menus."
+msgstr ""
+
+#: ui/dialogs/shortcut-editor.slint
+msgid "Each action can have up to four shortcuts."
+msgstr ""
+
+#: ui/dialogs/shortcut-editor.slint
+msgid "Command-1 to Command-9 go to a tab by its place."
+msgstr ""
+
+#: ui/dialogs/shortcut-editor.slint
+msgid "Ctrl+1 to Ctrl+9 go to a tab by its place."
+msgstr ""
+
+#: ui/dialogs/shortcut-editor.slint
+msgid ""
+"This works while you type, so it needs Command, Option or Control, or a "
+"function key such as F2."
+msgstr ""
+
+#: ui/dialogs/shortcut-editor.slint
+msgid ""
+"This works while you type, so it needs Ctrl or Alt, or a function key such "
+"as F2."
+msgstr ""
+
+#: ui/dialogs/shortcut-editor.slint
+msgid "The system uses this key."
+msgstr ""
+
+#: ui/dialogs/shortcut-editor.slint
+msgid "Keyboard shortcut"
+msgstr ""
+
+#: ui/dialogs/shortcut-editor.slint
+msgid "Press the keys for {0}"
+msgstr ""
+
+#: ui/dialogs/shortcut-editor.slint
+msgid "Add a shortcut"
+msgstr ""
+
+#: ui/dialogs/shortcut-editor.slint
+msgid "Press Escape to cancel."
+msgstr ""
+
+#: ui/dialogs/shortcut-editor.slint
+msgid "Press Esc to cancel."
+msgstr ""
+
+#: ui/dialogs/shortcut-editor.slint
+msgid "{0} is already a shortcut for {1}."
+msgstr ""
+
+#: ui/dialogs/shortcut-editor.slint
+msgid "{0} is already used for {1}. Use it for {2} instead?"
+msgstr ""
+
+#: ui/dialogs/shortcut-editor.slint
+msgid "Use instead"
+msgstr ""
+
+#: ui/dialogs/shortcut-editor.slint
+msgid "Keys of one character work only while Single-key shortcuts is on."
+msgstr ""
+
+#: ui/dialogs/shortcut-editor.slint
+#: ui/link-services.slint
+msgid "Turn on"
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "The damaged file stays on this device for up to one day."
+msgid_plural "The damaged file stays on this device for up to {n} days."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "Start over with a new mail database?"
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Flectar Mail keeps what it can still read of the damaged database: accounts, "
+"settings, contacts, rules and mail that is only on this device. It downloads "
+"the mail on your mail servers again."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Snoozes, reminders, drafts that are not on a server and changes that did not "
+"reach a server yet are lost, and this device no longer sends the messages "
+"that were scheduled or waiting to be sent. Flectar Mail Sync turns off on "
+"this device."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "Flectar Mail quits now and starts over when you open it again."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "Flectar Mail starts over when you close it and open it again."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "Quit and start over"
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Accounts that could not be read have to be added again, and their calendars "
+"and storage connected again."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "{n} message that is only on this device was kept."
+msgid_plural "{n} messages that are only on this device were kept."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "{n} of them is in the folder {}."
+msgid_plural "{n} of them are in the folder {}."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"{n} message was a draft or was waiting to be sent. It is in the folder {} "
+"and this device will not send it."
+msgid_plural ""
+"{n} messages were drafts or were waiting to be sent. They are in the folder "
+"{} and this device will not send them."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"This device will not send {n} message that was scheduled or waiting to be "
+"sent. It may still be in your drafts."
+msgid_plural ""
+"This device will not send {n} messages that were scheduled or waiting to be "
+"sent. They may still be in your drafts."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Another device with Flectar Mail Sync may still send the messages you "
+"scheduled."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"{n} message that was only on this device could not be read. Its file is "
+"still on this device."
+msgid_plural ""
+"{n} messages that were only on this device could not be read. Their files "
+"are still on this device."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"The settings could not be read, so they are the ones Flectar Mail starts "
+"with."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "{n} rule is turned off because a folder or a label it uses is gone."
+msgid_plural ""
+"{n} rules are turned off because a folder or a label they use is gone."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "Flectar Mail Sync is off on this device. You can turn it on in Settings."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"AI agents no longer have access, because an account or a folder you had "
+"hidden from them is gone. You can allow them again in Settings."
+msgstr ""
+
 #: ui/dialogs/store-damage-dialog.slint
 msgid "The database is in use"
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "Not enough free space to start over"
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "Flectar Mail could not start over"
 msgstr ""
 
 #: ui/dialogs/store-damage-dialog.slint
@@ -12954,6 +13323,24 @@ msgstr ""
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid "The mail database is damaged"
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Something else on this device has the mail database open, so Flectar Mail "
+"did not start over."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Starting over writes a new mail database before it replaces the damaged one, "
+"and this device has no room for it."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Something stopped Flectar Mail from starting over. The mail database is as "
+"it was."
 msgstr ""
 
 #: ui/dialogs/store-damage-dialog.slint
@@ -12997,6 +13384,25 @@ msgid ""
 msgstr ""
 
 #: ui/dialogs/store-damage-dialog.slint
+msgid "Close other apps that use Flectar Mail's data, then start over again."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "Free up space on this device, then start over again."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Mail on your mail servers is not affected. Copy the diagnostics for support."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Mail on your mail servers is not affected. Starting over makes a new "
+"database from what can still be read."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
 msgid "Close other apps that use Flectar Mail's data, then repair again."
 msgstr ""
 
@@ -13033,8 +13439,27 @@ msgid ""
 msgstr ""
 
 #: ui/dialogs/store-damage-dialog.slint
+msgid "Flectar Mail started over"
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "Flectar Mail starts over when it opens next"
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
 msgid ""
-"Mail on your mail servers is not affected. Copy the diagnostics for support."
+"Close Flectar Mail and open it again. It makes the new mail database before "
+"it shows your mail."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"The mail database is new. Flectar Mail is downloading the mail on your mail "
+"servers again."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "The mail database is new."
 msgstr ""
 
 #: ui/dialogs/store-damage-dialog.slint
@@ -13070,12 +13495,6 @@ msgstr ""
 #: ui/dialogs/store-damage-dialog.slint
 msgid "Nothing was lost."
 msgstr ""
-
-#: ui/dialogs/store-damage-dialog.slint
-msgid "The damaged file stays on this device for one day."
-msgid_plural "The damaged file stays on this device for {n} days."
-msgstr[0] ""
-msgstr[1] ""
 
 #: ui/dialogs/unsubscribe-dialog.slint
 msgid "Could not unsubscribe"
@@ -13308,10 +13727,6 @@ msgstr ""
 
 #: ui/link-services.slint
 msgid "Remove {} ({})"
-msgstr ""
-
-#: ui/link-services.slint
-msgid "Turn on"
 msgstr ""
 
 #: ui/link-services.slint
@@ -13718,6 +14133,99 @@ msgstr ""
 
 #: ui/shared-mailboxes.slint
 msgid "Add"
+msgstr ""
+
+#: ui/shortcuts.slint
+msgid "Compose a new message"
+msgstr ""
+
+#: ui/shortcuts.slint
+#: ui/views/mail-list-pane.slint
+msgid "Search mail"
+msgstr ""
+
+#: ui/shortcuts.slint
+msgid "Mark as read or unread"
+msgstr ""
+
+#: ui/shortcuts.slint
+msgid "Star or remove star"
+msgstr ""
+
+#: ui/shortcuts.slint
+#: ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Mark as unread"
+msgstr ""
+
+#: ui/shortcuts.slint
+msgid "Move to a folder"
+msgstr ""
+
+#: ui/shortcuts.slint
+msgid "Copy to a folder"
+msgstr ""
+
+#: ui/shortcuts.slint
+msgid "Edit a message as new"
+msgstr ""
+
+#: ui/shortcuts.slint
+msgid "Show a message's source"
+msgstr ""
+
+#: ui/shortcuts.slint
+msgid "Take back a message just sent"
+msgstr ""
+
+#: ui/shortcuts.slint
+msgid "Check every account for new mail"
+msgstr ""
+
+#: ui/shortcuts.slint
+msgid "Previous message"
+msgstr ""
+
+#: ui/shortcuts.slint
+msgid "Next message"
+msgstr ""
+
+#: ui/shortcuts.slint
+msgid "Open message"
+msgstr ""
+
+#: ui/shortcuts.slint
+msgid "Open message in a new window"
+msgstr ""
+
+#: ui/shortcuts.slint
+msgid "Select message"
+msgstr ""
+
+#: ui/shortcuts.slint
+msgid "Switch between list and message"
+msgstr ""
+
+#: ui/shortcuts.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Find in message"
+msgstr ""
+
+#: ui/shortcuts.slint
+msgid "Reset zoom"
+msgstr ""
+
+#: ui/shortcuts.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Caret browsing"
+msgstr ""
+
+#: ui/shortcuts.slint
+msgid "Next tab"
+msgstr ""
+
+#: ui/shortcuts.slint
+msgid "Previous tab"
 msgstr ""
 
 #: ui/translation.slint

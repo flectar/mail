@@ -24,6 +24,7 @@ export { Ai, AiPromptRow } from "ai.slint";
 export { AiSummary } from "ai-summary.slint";
 export { Network, AccountProxyRow } from "network.slint";
 export { LinkServices, LinkServiceRow } from "link-services.slint";
+export { CertificateTrust, CertificatePathRow, UntrustedCertificate } from "certificate-trust.slint";
 export { RendererSettings } from "renderer-settings.slint";
 export { WindowChrome } from "window-chrome.slint";
 export { AppIcon, AppIconVariant } from "app-icon.slint";
@@ -31,7 +32,8 @@ export { AndroidSigning } from "android-signing.slint";
 export { DefaultEmailApp } from "default-email-app.slint";
 export { SystemNotifications } from "system-notifications.slint";
 export { Updates } from "updates.slint";
-export { Shortcuts } from "shortcuts.slint";
+export { Shortcut, ShortcutCheck, Shortcuts } from "shortcuts.slint";
+import { Shortcuts } from "shortcuts.slint";
 export { AgentAccess, AgentAccount, AgentActivityEntry, AgentFolder } from "agent-access.slint";
 export { Notice } from "notice.slint";
 export { Unsubscribe } from "unsubscribe.slint";
@@ -88,11 +90,11 @@ import { WorkspaceFrame } from "components/workspace-layout.slint";
 import { SidebarStyle } from "components/sidebar-row.slint";
 import { CalendarEventDialog } from "dialogs/calendar-event-dialog.slint";
 import { ComposeDialog } from "dialogs/compose-dialog.slint";
-import { NoticeToast } from "components/notice-toast.slint";
+import { BusyNotice, NoticeToast } from "components/notice-toast.slint";
 import { Notice } from "notice.slint";
 import { UnsubscribeDialog } from "dialogs/unsubscribe-dialog.slint";
 import { LinkWarningDialog } from "dialogs/link-warning-dialog.slint";
-import { StoreDamageDialog } from "dialogs/store-damage-dialog.slint";
+import { StartOverQuestion, StoreDamageDialog } from "dialogs/store-damage-dialog.slint";
 import { Unsubscribe } from "unsubscribe.slint";
 import { BlockSenderDialog } from "dialogs/block-sender-dialog.slint";
 import { ContactImportDialog } from "dialogs/contact-import-dialog.slint";
@@ -162,6 +164,9 @@ export global I18n {
     // ACCEPTED), in the user's language.
     pure callback guest-answer(string) -> string;
     pure callback untitled-event() -> string;
+    // The name of the folder for mail kept on this device whose own folder
+    // is gone, after the mail database started over (#948).
+    pure callback recovered-mail-folder() -> string;
     // The title of a collapsible section in a message that has none of its
     // own, as browsers show one (the default summary of HTML's <details>).
     pure callback details-summary() -> string;
@@ -309,6 +314,7 @@ export global I18n {
             : answer == "NEEDS-ACTION" ? @tr("Not answered yet") : answer;
     }
     untitled-event() => { return @tr("(untitled event)"); }
+    recovered-mail-folder() => { return @tr("Recovered mail"); }
     details-summary() => {
         return @tr("title of a collapsible section in a message" => "Details");
     }
@@ -580,6 +586,7 @@ export global I18n {
         if (key == "Opened {}") { return @tr("Opened {}", argument); }
         if (key == "Could not open link: {}") { return @tr("Could not open link: {}", argument); }
         if (key == "This email link is too long to open.") { return @tr("This email link is too long to open."); }
+        if (key == "Too many email links are waiting to open.") { return @tr("Too many email links are waiting to open."); }
         if (key == "The email link will open when you close this message.") { return @tr("The email link will open when you close this message."); }
         if (key == "The message you were writing was saved to Drafts.") { return @tr("The message you were writing was saved to Drafts."); }
         if (key == "Files from links are never attached for you. Attach them yourself if you trust them: {}") { return @tr("Files from links are never attached for you. Attach them yourself if you trust them: {}", argument); }
@@ -593,18 +600,14 @@ export global I18n {
         if (key == "Blitz software selection render failed: {}") { return @tr("Blitz software selection render failed: {}", argument); }
         if (key == "Blitz software tile render failed: {}") { return @tr("Blitz software tile render failed: {}", argument); }
         if (key == "Message ready.") { return @tr("Message ready."); }
-        if (key == "System tray behavior is unavailable in this package.") { return @tr("System tray behavior is unavailable in this package."); }
-        if (key == "Close-to-tray is active for this session.") { return @tr("Close-to-tray is active for this session."); }
+        if (key == "Close behavior updated for this session.") { return @tr("Close behavior updated for this session."); }
         if (key == "Saving close behavior…") { return @tr("Saving close behavior…"); }
-        if (key == "Tray icon updated for this session.") { return @tr("Tray icon updated for this session."); }
+        if (key == "Icon preference updated for this session.") { return @tr("Icon preference updated for this session."); }
         if (key == "Startup changes require local mail data.") { return @tr("Startup changes require local mail data."); }
-        if (key == "Flectar Mail will show its icon in the system tray.") { return @tr("Flectar Mail will show its icon in the system tray."); }
-        if (key == "Flectar Mail will no longer show its icon in the system tray.") { return @tr("Flectar Mail will no longer show its icon in the system tray."); }
-        if (key == "Could not save tray icon preference: {}") { return @tr("Could not save tray icon preference: {}", argument); }
-        if (key == "Flectar Mail will start in the system tray when you sign in.") { return @tr("Flectar Mail will start in the system tray when you sign in."); }
+        if (key == "Icon preference saved.") { return @tr("Icon preference saved."); }
+        if (key == "Could not save icon preference: {}") { return @tr("Could not save icon preference: {}", argument); }
         if (key == "Flectar Mail will start in the background when you sign in.") { return @tr("Flectar Mail will start in the background when you sign in."); }
         if (key == "Flectar Mail will open its window when you sign in.") { return @tr("Flectar Mail will open its window when you sign in."); }
-        if (key == "Closing the window will now keep Flectar Mail in the tray.") { return @tr("Closing the window will now keep Flectar Mail in the tray."); }
         if (key == "Closing the window will now quit Flectar Mail.") { return @tr("Closing the window will now quit Flectar Mail."); }
         if (key == "Closing the window will now keep Flectar Mail running in the background.") { return @tr("Closing the window will now keep Flectar Mail running in the background."); }
         if (key == "Your desktop did not allow Flectar Mail to run in the background.") { return @tr("Your desktop did not allow Flectar Mail to run in the background."); }
@@ -1220,6 +1223,11 @@ export component ComposerWindow inherits Window {
 
 export component AppWindow inherits Window {
     title: @tr("Flectar Mail");
+    // Whether animations play, for the scrolling Slint does itself
+    // (src/motion.rs).
+    callback animations-changed(bool);
+    private property <bool> animations: MotionSettings.enabled;
+    changed animations => { root.animations-changed(self.animations); }
     icon: AppIcon.logo(AppIcon.variant);
     // Windows keeps its native frame and macOS its traffic lights in the
     // integrated frame; only Linux removes the window manager's decorations.
@@ -1332,6 +1340,7 @@ export component AppWindow inherits Window {
     callback save_sidebar_icon_style(bool);
     callback save_notification_settings(bool, bool, string);
     callback save_unread_badge(bool);
+    callback save_notification_open_in_window(bool);
     callback save_sync_interval(int);
     callback save_undo_send(int);
     callback save_compose_text_style(string, string);
@@ -1344,9 +1353,10 @@ export component AppWindow inherits Window {
     callback save_list_rows();
     callback save_contact_discovery_settings(bool, bool, bool, bool);
     callback clear_contact_suggestions() -> bool;
-    callback set_close_to_tray(bool);
+    callback set_keep_running_on_close(bool);
     callback set_show_tray_icon(bool);
-    callback set_start_minimized(bool);
+    callback quit_app();
+    callback set_start_in_background(bool);
     callback set_launch_at_login(bool);
     // A new message, to the recipients given, if any.
     callback open_compose(string);
@@ -1510,6 +1520,15 @@ export component AppWindow inherits Window {
     // How far the repair has got, from 0 to 1.
     in property <float> startup_repair_progress: 0;
     callback repair-startup();
+    // Where starting the mail database over stands at a launch (#948): ""
+    // when none runs, "running" while one does, and then how it ended when
+    // it did not start over: "in-use", "no-room" or "failed". One that went
+    // well goes on with the launch, and a dialog says what it kept.
+    in property <string> startup_start_over: "";
+    // How far it has got, from 0 to 1.
+    in property <float> startup_start_over_progress: 0;
+    // Starting over was chosen on the launch failure screen.
+    callback start-over-startup();
     in property <LocalizedMessage> startup-message;
     property <string> startup_error: I18n.ui-message(root.startup-message.key, root.startup-message.argument, root.startup-message.second_argument, root.startup-message.third_argument);
     in property <string> startup_diagnostic_id: "";
@@ -1669,6 +1688,8 @@ export component AppWindow inherits Window {
             SharedMailboxes.account-id = -1;
             root.settings-add-shared-account = -1;
             root.oauth_setup_open = false;
+            // A shortcut being recorded holds back the tab keys.
+            Shortcuts.recording(false);
         }
     }
     // Settings appeared, whichever way it was opened.
@@ -1786,6 +1807,9 @@ export component AppWindow inherits Window {
     in-out property <bool> notification_sound_enabled: true;
     in-out property <bool> unread_badge_enabled: true;
     in-out property <string> notification_scope: "important";
+    // On the desktop, a click on a new-mail notification opens the
+    // conversation in a window of its own instead of the main window.
+    in-out property <bool> notification_open_in_window: false;
     in-out property <int> sync_interval_minutes: 5;
     in-out property <int> undo_send_seconds: 10;
     // The font and size new messages start in.
@@ -1800,16 +1824,16 @@ export component AppWindow inherits Window {
     in-out property <bool> collect_incoming_contacts: false;
     in-out property <bool> contact_suggest_all_accounts: false;
     in-out property <bool> suggest_learned_contacts: true;
-    in-out property <bool> close_to_tray: false;
+    in-out property <bool> keep_running_on_close: false;
     in-out property <bool> show_tray_icon: false;
     // The tray icon follows its setting however that changes: from
     // Settings, a restored backup or a reset.
     callback show_tray_icon_changed(bool);
     changed show_tray_icon => { root.show_tray_icon_changed(root.show_tray_icon); }
-    in-out property <bool> start_minimized: false;
+    in-out property <bool> start_in_background: false;
     // While the desktop is asked to let the app run in the background (the
-    // Flatpak), the tray switches wait for its answer.
-    in property <bool> tray_busy: false;
+    // Flatpak), the switches wait for its answer.
+    in property <bool> background_busy: false;
     // False where there is no system integration to set (phones).
     in property <bool> integrations_available: true;
     in-out property <bool> launch_at_login: false;
@@ -1981,6 +2005,10 @@ export component AppWindow inherits Window {
     // hold it back: it may be the one that can't be saved.
     private property <bool> store-damage-shown: StoreDamage.open && root.startup_ready
         && !root.question-open && !LinkWarning.open && !root.view-dialog.open;
+    // The launch failure screen asks before the mail database starts over.
+    private property <bool> startup-asks: false;
+    private property <bool> startup-asks-to-start-over: root.startup-asks
+        && (root.startup_failed || root.startup_start_over != "");
     // Dialogs dim the whole window. A dialog's own scrim covers the part of
     // the window it opens over, and the backdrop dims the rest, the top bar,
     // the tabs and the rail included. The dialogs placed here cover the
@@ -1988,6 +2016,7 @@ export component AppWindow inherits Window {
     // attachment preview are full pages instead.
     private property <bool> window-dialog-open: root.question-open
         || root.store-damage-shown
+        || root.startup-asks-to-start-over
         || (!root.compact-layout && (ComposerUi.modal || root.calendar-editor-shown || MailAttachments.open));
     // The views report where their own dialogs open. Only the view on screen
     // counts, since a view that goes away can't take its report back.
@@ -2030,7 +2059,7 @@ export component AppWindow inherits Window {
     private property <bool> compact-nav-shown: root.compact-primary-nav-visible
         && root.bars-hidden-view != root.active_view;
     private property <float> compact-nav-opacity: root.compact-nav-shown ? 1 : 0;
-    animate compact-nav-opacity { duration: 160ms; easing: ease-out; }
+    animate compact-nav-opacity { duration: 160ms; easing: ease-out; enabled: MotionSettings.enabled; }
     // How far below its place the navigation is. Reduce motion fades it out
     // in place for the list instead, and drops it once it's gone.
     private property <length> compact-nav-drop: root.compact-nav-shown
@@ -2985,6 +3014,7 @@ export component AppWindow inherits Window {
             notification_sound_enabled <=> root.notification_sound_enabled;
             unread_badge_enabled <=> root.unread_badge_enabled;
             notification_scope <=> root.notification_scope;
+            notification_open_in_window <=> root.notification_open_in_window;
             sync_interval_minutes <=> root.sync_interval_minutes;
             undo_send_seconds <=> root.undo_send_seconds;
             compose_font <=> root.compose_font;
@@ -2999,10 +3029,11 @@ export component AppWindow inherits Window {
             collect_incoming_contacts <=> root.collect_incoming_contacts;
             contact_suggest_all_accounts <=> root.contact_suggest_all_accounts;
             suggest_learned_contacts <=> root.suggest_learned_contacts;
-            close_to_tray <=> root.close_to_tray;
+            keep_running_on_close <=> root.keep_running_on_close;
             show_tray_icon <=> root.show_tray_icon;
-            start_minimized <=> root.start_minimized;
-            tray_busy: root.tray_busy;
+            can_quit: !root.calendar_editor_open;
+            start_in_background <=> root.start_in_background;
+            background_busy: root.background_busy;
             integrations_available: root.integrations_available;
             launch_at_login <=> root.launch_at_login;
             launch_at_login_available: root.launch_at_login_available;
@@ -3111,6 +3142,7 @@ export component AppWindow inherits Window {
                 root.save_notification_settings(enabled, sound-enabled, scope);
             }
             save_unread_badge(enabled) => { root.save_unread_badge(enabled); }
+            save_notification_open_in_window(enabled) => { root.save_notification_open_in_window(enabled); }
             save_sync_interval(minutes) => { root.save_sync_interval(minutes); }
             save_undo_send(seconds) => { root.save_undo_send(seconds); }
             save_compose_text_style(font, size) => { root.save_compose_text_style(font, size); }
@@ -3126,9 +3158,10 @@ export component AppWindow inherits Window {
                 root.save_contact_discovery_settings(outgoing, incoming, all-accounts, suggest);
             }
             clear_contact_suggestions => { return root.clear_contact_suggestions(); }
-            set_close_to_tray(enabled) => { root.set_close_to_tray(enabled); }
+            set_keep_running_on_close(enabled) => { root.set_keep_running_on_close(enabled); }
             set_show_tray_icon(enabled) => { root.set_show_tray_icon(enabled); }
-            set_start_minimized(enabled) => { root.set_start_minimized(enabled); }
+            quit_app => { root.quit_app(); }
+            set_start_in_background(enabled) => { root.set_start_in_background(enabled); }
             set_launch_at_login(enabled) => { root.set_launch_at_login(enabled); }
             sync_mail => { root.sync_mail(); }
             sync_account(account-id) => { root.sync_account(account-id); }
@@ -3262,6 +3295,22 @@ export component AppWindow inherits Window {
                 - root.compact-nav-cover
                 - (root.active_view == "mail" && (root.compact-layout || root.mail_sidebar_collapsed)
                     ? LayoutMetrics.touch-target + 12px : 0px);
+            z: 9000;
+        }
+
+        // A launch that takes long says so over the mail kept from the last
+        // run as well: its rows look ready while nothing takes a click yet.
+        // The other screens say it in the place of what they hold back, and
+        // a start over says what it does on the screen that covers the mail.
+        if root.startup-slow && !root.startup_ready && !root.startup_failed && root.startup_start_over == "" && root.active_view == "mail" : BusyNotice {
+            text: I18n.loading-local-data();
+            width: min(parent.width - 32px, max(240px, self.preferred-width));
+            x: (parent.width - self.width) / 2;
+            // Where a notice goes: above the phone's navigation, and above
+            // the compose button where it shows.
+            y: parent.height - self.height - 20px
+                - root.compact-nav-cover
+                - (root.compact-layout || root.mail_sidebar_collapsed ? LayoutMetrics.touch-target + 12px : 0px);
             z: 9000;
         }
 
@@ -3736,15 +3785,18 @@ export component AppWindow inherits Window {
 
     // Keep the progressively painted shell inert until its callbacks have a
     // core behind them. This disappears as soon as the first page lands.
+    // Until then the pointer says that the window is busy, as a click does
+    // nothing yet. A launch that failed waits for nothing.
     if !root.startup_ready : TouchArea {
         x: 0px;
         y: 0px;
         width: parent.width;
         height: parent.height;
         z: 20000;
+        mouse-cursor: root.startup_failed ? MouseCursor.default : MouseCursor.wait;
     }
 
-    if root.startup_failed : Rectangle {
+    if root.startup_failed || root.startup_start_over != "" : Rectangle {
         x: root.content-x;
         y: root.content-y;
         width: root.content-width;
@@ -3754,16 +3806,26 @@ export component AppWindow inherits Window {
 
         startup-card := Rectangle {
             width: 460px.min(parent.width - 32px);
-            height: 330px.min(parent.height - 32px);
+            height: 330px.max(startup-content.preferred-height).min(parent.height - 32px);
             private property <bool> cramped: parent.height < 420px;
             // Copy diagnostics says that it copied: no notice shows over
             // this screen.
             private property <bool> copied;
             // A repair of the damaged mail database runs (#948).
             private property <bool> repairing: root.startup_damaged && root.startup_repair == "repairing";
+            // The mail database starts over.
+            private property <bool> starting-over: root.startup_start_over == "running";
+            // Nothing is there to choose while either runs.
+            private property <bool> busy: self.repairing || self.starting-over;
+            // Something outside the database stopped a start over, which
+            // can be chosen again.
+            private property <bool> start-over-stopped: root.startup_start_over == "in-use" || root.startup_start_over == "no-room";
             // Repair takes the place of Retry, which opens no damaged
             // database, until a repair found that it can't read all of it.
-            private property <bool> offers-repair: root.startup_damaged && !self.repairing && root.startup_repair != "unreadable";
+            private property <bool> offers-repair: root.startup_damaged && !self.busy && root.startup_start_over == "" && root.startup_repair != "unreadable";
+            // Starting over is offered from then on.
+            private property <bool> offers-start-over: !self.busy && (self.start-over-stopped
+                || (root.startup_damaged && root.startup_start_over == "" && root.startup_repair == "unreadable"));
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             border-radius: LayoutMetrics.corner-base * 1.2;
@@ -3773,19 +3835,25 @@ export component AppWindow inherits Window {
             accessible-role: groupbox;
             accessible-label: @tr("Mailbox startup failed");
 
-            VerticalLayout {
+            startup-content := VerticalLayout {
                 padding: parent.cramped ? 12px : 24px;
                 spacing: parent.cramped ? 8px : 12px;
                 Text {
-                    text: startup-card.repairing ? @tr("Repairing the mail database") : @tr("Flectar Mail could not open local storage");
+                    text: startup-card.starting-over ? @tr("Starting over")
+                        : startup-card.repairing ? @tr("Repairing the mail database")
+                        : @tr("Flectar Mail could not open local storage");
                     color: root.title-color;
                     font-size: TypeScale.heading;
                     font-weight: 700;
                     wrap: word-wrap;
                 }
                 Text {
-                    text: startup-card.repairing ? @tr("Flectar Mail is rebuilding the mail database from everything it holds. Keep the app open until it is done.")
-                        : root.startup_repair == "unreadable" ? @tr("Part of the mail database cannot be read, and a repair would lose what is in it. Flectar Mail left the database as it is. Mail on your mail servers is not affected. Copy the diagnostics for support.")
+                    text: startup-card.starting-over ? @tr("Flectar Mail is making a new mail database from what it can read of the damaged one. Keep the app open until it is done.")
+                        : startup-card.repairing ? @tr("Flectar Mail is rebuilding the mail database from everything it holds. Keep the app open until it is done.")
+                        : root.startup_start_over == "in-use" ? @tr("Something else on this device has the mail database open, so Flectar Mail did not start over. Close other apps that use Flectar Mail's data, then start over again.")
+                        : root.startup_start_over == "no-room" ? @tr("Starting over writes a new mail database before it replaces the damaged one, and this device has no room for it. Free up space on this device, then start over again.")
+                        : root.startup_start_over == "failed" ? @tr("Something stopped Flectar Mail from starting over. The mail database is as it was. Copy the diagnostics for support.")
+                        : root.startup_repair == "unreadable" ? @tr("Part of the mail database cannot be read, and a repair would lose what is in it. Flectar Mail left the database as it is. Mail on your mail servers is not affected. Starting over makes a new database from what can still be read.")
                         : root.startup_repair == "in-use" ? @tr("Something else on this device has the mail database open, so Flectar Mail did not repair it. Close other apps that use Flectar Mail's data, then repair again.")
                         : root.startup_repair == "no-room" ? @tr("A repair writes a new copy of the mail database before it replaces the damaged one, and this device has no room for it. Free up space on this device, then repair again.")
                         : root.startup_repair == "failed" ? @tr("Something stopped the repair. Flectar Mail left the mail database as it is. Copy the diagnostics for support.")
@@ -3794,26 +3862,27 @@ export component AppWindow inherits Window {
                     font-size: TypeScale.body;
                     wrap: word-wrap;
                 }
-                if !startup-card.repairing : Text {
+                if !startup-card.busy && root.startup_diagnostic_id != "" : Text {
                     text: @tr("Diagnostic ID: {}", root.startup_diagnostic_id);
                     color: root.muted-text;
                     font-size: TypeScale.secondary;
                     accessible-label: @tr("Diagnostic ID {}", root.startup_diagnostic_id);
                 }
                 Rectangle { vertical-stretch: 1; }
-                // Where the buttons are when it does not run.
-                if startup-card.repairing : Rectangle {
+                // Where the buttons are when neither runs.
+                if startup-card.busy : Rectangle {
+                    private property <float> progress: startup-card.starting-over ? root.startup_start_over_progress : root.startup_repair_progress;
                     height: 6px;
                     border-radius: self.height / 2;
                     background: AppTheme.border-subtle;
                     accessible-role: progress-indicator;
-                    accessible-label: @tr("Repairing the mail database");
-                    accessible-value: Math.round(root.startup_repair_progress * 100) + "%";
+                    accessible-label: startup-card.starting-over ? @tr("Starting over") : @tr("Repairing the mail database");
+                    accessible-value: Math.round(self.progress * 100) + "%";
                     accessible-value-minimum: 0;
                     accessible-value-maximum: 100;
                     Rectangle {
                         x: 0;
-                        width: parent.width * clamp(root.startup_repair_progress, 0, 1);
+                        width: parent.width * clamp(parent.progress, 0, 1);
                         border-radius: parent.border-radius;
                         background: AppTheme.accent;
                     }
@@ -3827,7 +3896,16 @@ export component AppWindow inherits Window {
                         root.repair-startup();
                     }
                 }
-                if !startup-card.offers-repair && !startup-card.repairing : Button {
+                if startup-card.offers-start-over : Button {
+                    height: root.compact-layout ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+                    text: @tr("Start over");
+                    primary: true;
+                    clicked => {
+                        startup-card.copied = false;
+                        root.startup-asks = true;
+                    }
+                }
+                if !startup-card.offers-repair && !startup-card.busy : Button {
                     height: root.compact-layout ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                     text: @tr("Retry");
                     primary: !root.startup_damaged;
@@ -3838,10 +3916,10 @@ export component AppWindow inherits Window {
                         root.retry-startup();
                     }
                 }
-                if !startup-card.repairing : Button {
+                if !startup-card.busy : Button {
                     height: root.compact-layout ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                     text: startup-card.copied ? @tr("Copied") : @tr("Copy diagnostics");
-                    primary: root.startup_damaged && !startup-card.offers-repair;
+                    primary: root.startup_damaged && !startup-card.offers-repair && !startup-card.offers-start-over;
                     clicked => {
                         diagnostic-copy.text = root.diagnostics_text;
                         diagnostic-copy.select-all();
@@ -3857,6 +3935,20 @@ export component AppWindow inherits Window {
                 visible: false; enabled: false; read-only: true;
                 accessible-role: none;
             }
+        }
+
+        // Asked before the mail database starts over, as the dialog asks
+        // while the app runs. Here it starts over at once.
+        if root.startup-asks-to-start-over : StartOverQuestion {
+            open: true;
+            how: "now";
+            kept-days: StoreDamage.kept-days;
+            z: 1000;
+            confirmed => {
+                root.startup-asks = false;
+                root.start-over-startup();
+            }
+            cancelled => { root.startup-asks = false; }
         }
     }
     AttachmentPreviewDialog {

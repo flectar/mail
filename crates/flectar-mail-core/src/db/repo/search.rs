@@ -220,9 +220,14 @@ fn filter_clause(filter: &Filter, bind: &mut Vec<Box<dyn rusqlite::types::ToSql>
         Filter::Filename(name) => {
             bind.push(Box::new(containing(name)));
             format!(
-                "EXISTS (SELECT 1 FROM attachments a WHERE a.message_id = m.id
-                         AND LOWER(COALESCE(a.filename,'')) LIKE ?{} ESCAPE '\\')",
-                bind.len()
+                "CASE WHEN {staged}
+                 THEN EXISTS (SELECT 1 FROM draft_attachments d WHERE d.draft_id = m.id
+                              AND LOWER(d.filename) LIKE ?{name} ESCAPE '\\')
+                 ELSE EXISTS (SELECT 1 FROM attachments a WHERE a.message_id = m.id
+                              AND LOWER(COALESCE(a.filename,'')) LIKE ?{name} ESCAPE '\\')
+                 END",
+                staged = super::shows_staged_files!("m"),
+                name = bind.len()
             )
         }
     }

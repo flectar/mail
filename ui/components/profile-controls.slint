@@ -1,6 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
 import { AccountRow, MailProfileRow, ProfileMemberRow } from "../models.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, MotionSettings } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Avatar } from "avatar.slint";
 import { Button } from "button.slint";
@@ -88,7 +88,7 @@ export component ProfileChoiceRow inherits FocusVisibleScope {
         border-color: AppTheme.accent;
         background: root.checked ? AppTheme.accent-pale
             : hit.has-hover ? AppTheme.control-bg : transparent;
-        animate background { duration: 100ms; easing: ease-out; }
+        animate background { duration: 100ms; easing: ease-out; enabled: MotionSettings.enabled; }
     }
     Rectangle {
         x: 14px;
@@ -161,7 +161,7 @@ export component ProfileActionRow inherits FocusVisibleScope {
         border-width: root.focus-visible ? 2px : 0px;
         border-color: AppTheme.accent;
         background: hit.has-hover ? AppTheme.control-bg : transparent;
-        animate background { duration: 100ms; easing: ease-out; }
+        animate background { duration: 100ms; easing: ease-out; enabled: MotionSettings.enabled; }
     }
     Image {
         x: 12px;
@@ -222,14 +222,14 @@ export component ProfileMemberChoice inherits FocusVisibleScope {
         border-width: root.focus-visible ? 2px : 0px;
         border-color: AppTheme.accent;
         background: hit.has-hover ? AppTheme.control-bg : transparent;
-        animate background { duration: 100ms; easing: ease-out; }
+        animate background { duration: 100ms; easing: ease-out; enabled: MotionSettings.enabled; }
     }
     Rectangle {
         x: 12px;
         y: (parent.height - self.height) / 2;
         width: 18px;
         height: 18px;
-        border-radius: LayoutMetrics.corner-base * 0.4;
+        border-radius: LayoutMetrics.check-radius;
         border-width: root.member.checked ? 0px : 1px;
         border-color: AppTheme.secondary;
         background: root.member.checked ? AppTheme.accent : AppTheme.input-bg;

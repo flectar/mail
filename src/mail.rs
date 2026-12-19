@@ -285,6 +285,8 @@ pub struct ComposeSource {
     pub from: Address,
     pub to: Vec<Address>,
     pub cc: Vec<Address>,
+    /// Where the author asks replies to go, in place of `from`.
+    pub reply_to: Vec<Address>,
     pub subject: String,
     pub date: i64,
     pub text_body: String,
@@ -710,6 +712,19 @@ impl CoreMailSource {
             accounts,
             configs,
         })
+    }
+
+    /// Whether the notification an account showed for a message is still
+    /// about the message that has its number.
+    pub(crate) async fn notification_names_its_message(
+        &self,
+        account_id: i64,
+        message_id: i64,
+    ) -> Result<bool, String> {
+        self.core
+            .notification_names_its_message(account_id, message_id)
+            .await
+            .map_err(|error| error.to_string())
     }
 
     pub(crate) fn account_preferences_core(&self) -> Arc<Core> {
@@ -1569,6 +1584,43 @@ impl CoreMailSource {
         ))
     }
 
+    /// Match the list's grouping even when the notified mail isn't in the
+    /// list. The row determines what marking read, archiving and deleting do.
+    #[cfg(desktop)]
+    pub async fn notification_row(
+        &self,
+        account_id: i64,
+        thread_id: i64,
+        message_id: i64,
+    ) -> Result<Option<MailMessage>, String> {
+        let Some(message) = self
+            .core
+            .get_message_summary(message_id)
+            .await
+            .map_err(|error| error.to_string())?
+            .filter(|message| message.account_id == account_id && message.thread_id == thread_id)
+        else {
+            // The notification may have outlived its message or its account.
+            return Ok(None);
+        };
+        let accounts = self
+            .core
+            .list_accounts()
+            .await
+            .map_err(|error| error.to_string())?;
+        let folder = StandardMailbox::Inbox.label();
+        Ok(match self.grouping() {
+            MailGrouping::Messages => message_summary_to_message(message, &accounts, folder),
+            MailGrouping::Conversations => self
+                .core
+                .get_thread_summary(thread_id)
+                .await
+                .map_err(|error| error.to_string())?
+                .filter(|thread| thread.account_id == account_id)
+                .and_then(|thread| summary_to_message(thread, &accounts, folder)),
+        })
+    }
+
     /// Load the selected thread as independent messages. Bodies are still
     /// fetched lazily by the core and the UI expands only one message at a
     /// time, so opening a long conversation does not create a renderer per
@@ -1666,12 +1718,12 @@ impl CoreMailSource {
         // a reply or forward could not carry. Its body is as it was written,
         // without the messages the reader shows below it (#257). Should that
         // take too long, it's what the reader shows.
-        let (text_body, html_body, attachments, shows_messages) = match tokio::time::timeout(
+        let for_compose = tokio::time::timeout(
             COMPOSE_IMAGES_WAIT,
             self.core.get_body_for_compose(message.id),
         )
-        .await
-        {
+        .await;
+        let (text_body, html_body, attachments, shows_messages, reply_to) = match for_compose {
             Ok(Ok(detail))
                 if detail.body_state == "cached"
                     || detail.html_body.is_some()
@@ -1685,6 +1737,8 @@ impl CoreMailSource {
                     detail.html_body,
                     detail.attachments,
                     shows_messages,
+                    // Read from the original for mail stored without it.
+                    detail.reply_to,
                 )
             }
             _ => (
@@ -1692,6 +1746,7 @@ impl CoreMailSource {
                 message.html_body.clone(),
                 message.attachments.clone(),
                 false,
+                message.reply_to.clone(),
             ),
         };
         let html_body = html_body.filter(|html| !html.trim().is_empty());
@@ -1706,6 +1761,7 @@ impl CoreMailSource {
             from: message.from.clone(),
             to: message.to.clone(),
             cc: message.cc.clone(),
+            reply_to,
             subject: message.subject.clone(),
             date: message.date,
             // A message not read yet is answered with its preview, but not
@@ -2287,6 +2343,11 @@ impl CoreMailSource {
             .await
     }
 
+    pub async fn set_notification_open_in_window(&self, enabled: bool) -> Result<(), String> {
+        self.update_settings(move |settings| settings.notification_open_in_window = enabled)
+            .await
+    }
+
     pub async fn set_remove_link_tracking(&self, enabled: bool) -> Result<(), String> {
         self.update_settings(move |settings| settings.remove_link_tracking = enabled)
             .await
@@ -2295,6 +2356,33 @@ impl CoreMailSource {
     pub async fn set_single_key_shortcuts(&self, enabled: bool) -> Result<(), String> {
         self.update_settings(move |settings| settings.single_key_shortcuts = enabled)
             .await
+    }
+
+    /// Give actions new keys on one operating system: `None` puts an action
+    /// back to its default keys, and an empty list leaves it with none. The
+    /// other actions and systems keep theirs, so a change synced from
+    /// another device meanwhile stays.
+    pub async fn set_keyboard_shortcuts(
+        &self,
+        system: &'static str,
+        changes: Vec<(String, Option<Vec<Vec<String>>>)>,
+    ) -> Result<(), String> {
+        self.update_settings(move |settings| {
+            let keys = settings
+                .keyboard_shortcuts
+                .entry(system.to_owned())
+                .or_default();
+            for (action, change) in changes {
+                match change {
+                    Some(list) => keys.insert(action, list),
+                    None => keys.remove(&action),
+                };
+            }
+            if keys.is_empty() {
+                settings.keyboard_shortcuts.remove(system);
+            }
+        })
+        .await
     }
 
     pub async fn set_check_for_updates(&self, enabled: bool) -> Result<(), String> {
@@ -2765,20 +2853,6 @@ impl CoreMailSource {
             .set_account_color(account_id, color)
             .await
             .map_err(|error| error.to_string())
-    }
-
-    pub async fn set_tray_settings(
-        &self,
-        show_icon: bool,
-        close_to_tray: bool,
-        start_minimized: bool,
-    ) -> Result<(), String> {
-        self.update_settings(move |settings| {
-            settings.show_tray_icon = show_icon;
-            settings.close_to_tray = close_to_tray;
-            settings.start_minimized = Some(start_minimized);
-        })
-        .await
     }
 
     pub async fn set_window_frame(&self, frame: &str) -> Result<(), String> {
@@ -3577,14 +3651,13 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    /// Adds or edits a password account. The error stays whole, so that a
+    /// certificate issued for other names can be shown (#891).
     pub async fn add_password_account(
         &self,
         args: AddPasswordAccountArgs,
-    ) -> Result<Account, String> {
-        self.core
-            .add_account_password(args)
-            .await
-            .map_err(|error| error.to_string())
+    ) -> Result<Account, flectar_mail_core::error::CoreError> {
+        self.core.add_account_password(args).await
     }
 
     pub async fn start_oauth_with_calendar<F>(

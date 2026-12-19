@@ -14,6 +14,8 @@
 //! symbols (`apple`), and the Windows-style one's ground is the material
 //! Windows draws behind the window (`windows`).
 
+#[cfg(linux_desktop)]
+use crate::theme::CustomPalette;
 use crate::{AppWindow, LookSettings};
 use flectar_mail_core::models::Look;
 use slint::ComponentHandle;
@@ -41,22 +43,9 @@ struct Omarchy {
 #[cfg(linux_desktop)]
 struct Shown {
     /// The saved custom palette, which the look draws over.
-    saved: SavedPalette,
+    saved: CustomPalette,
     /// Tells of a new theme. `None` when the theme can't be followed.
     watch: Option<omarchy::Watch>,
-}
-
-/// The colors of one mode of a custom palette: primary, page, surface, text
-/// and border.
-#[cfg(linux_desktop)]
-type Colors = [slint::Color; 5];
-
-/// The custom palette as the settings hold it.
-#[cfg(linux_desktop)]
-#[derive(Clone, Copy)]
-struct SavedPalette {
-    light: Colors,
-    dark: Colors,
 }
 
 #[cfg(linux_desktop)]
@@ -134,11 +123,7 @@ fn show_omarchy(app: &AppWindow) -> bool {
     let offered = OMARCHY.with_borrow_mut(|omarchy| {
         let omarchy = omarchy.as_mut()?;
         // The window shows the saved palette here.
-        let theme = app.global::<crate::AppTheme>();
-        let saved = SavedPalette {
-            light: custom_colors(&theme, false),
-            dark: custom_colors(&theme, true),
-        };
+        let saved = CustomPalette::shown(&app.global::<crate::AppTheme>());
         let following = omarchy.shown.take().and_then(|shown| shown.watch);
         let watch = following.or_else(|| {
             let weak = app.as_weak();
@@ -208,7 +193,7 @@ fn theme_changed(app: &AppWindow) {
 /// of one color. The other mode's colors are the saved ones, which a message
 /// shown light on a dark theme is drawn in.
 #[cfg(linux_desktop)]
-fn show_palette(app: &AppWindow, palette: omarchy::Palette, saved: SavedPalette) {
+fn show_palette(app: &AppWindow, palette: omarchy::Palette, saved: CustomPalette) {
     let color = |[red, green, blue]: omarchy::Rgb| slint::Color::from_rgb_u8(red, green, blue);
     let colors = [
         palette.primary,
@@ -218,15 +203,15 @@ fn show_palette(app: &AppWindow, palette: omarchy::Palette, saved: SavedPalette)
         palette.border,
     ]
     .map(color);
+    let mut shown = saved;
+    if palette.dark {
+        shown.dark = colors;
+    } else {
+        shown.light = colors;
+    }
     let theme = app.global::<crate::AppTheme>();
     theme.set_preset("custom".into());
-    set_custom_colors(&theme, palette.dark, colors);
-    let other = if palette.dark {
-        saved.light
-    } else {
-        saved.dark
-    };
-    set_custom_colors(&theme, !palette.dark, other);
+    shown.apply(&theme);
     // The palette is the theme's now, and one left unsaved in Settings is
     // gone. Closing Settings would put it back otherwise.
     app.global::<crate::ThemeDraft>().set_dirty(false);
@@ -235,51 +220,10 @@ fn show_palette(app: &AppWindow, palette: omarchy::Palette, saved: SavedPalette)
     app.set_monochrome_sidebar_icons(true);
 }
 
-/// The custom palette's colors of one mode.
-#[cfg(linux_desktop)]
-fn custom_colors(theme: &crate::AppTheme<'_>, dark: bool) -> Colors {
-    if dark {
-        [
-            theme.get_custom_dark_primary(),
-            theme.get_custom_dark_page_bg(),
-            theme.get_custom_dark_surface(),
-            theme.get_custom_dark_text(),
-            theme.get_custom_dark_border(),
-        ]
-    } else {
-        [
-            theme.get_custom_light_primary(),
-            theme.get_custom_light_page_bg(),
-            theme.get_custom_light_surface(),
-            theme.get_custom_light_text(),
-            theme.get_custom_light_border(),
-        ]
-    }
-}
-
-/// Set the custom palette's colors of one mode.
-#[cfg(linux_desktop)]
-fn set_custom_colors(theme: &crate::AppTheme<'_>, dark: bool, colors: Colors) {
-    let [primary, page, surface, text, border] = colors;
-    if dark {
-        theme.set_custom_dark_primary(primary);
-        theme.set_custom_dark_page_bg(page);
-        theme.set_custom_dark_surface(surface);
-        theme.set_custom_dark_text(text);
-        theme.set_custom_dark_border(border);
-    } else {
-        theme.set_custom_light_primary(primary);
-        theme.set_custom_light_page_bg(page);
-        theme.set_custom_light_surface(surface);
-        theme.set_custom_light_text(text);
-        theme.set_custom_light_border(border);
-    }
-}
-
 #[cfg(all(test, linux_desktop))]
 mod tests {
     use super::*;
-    use crate::startup::apply_look;
+    use crate::startup::{SettingsChange, apply_look};
     use crate::{AppTheme, LayoutMetrics};
     use flectar_mail_core::models::{Corners, CustomTheme, Settings};
     use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
@@ -350,7 +294,7 @@ mod tests {
         };
 
         // A system without Omarchy shows the saved choices as they are.
-        apply_look(&app, &saved, saved.look);
+        apply_look(&app, &saved, SettingsChange::Startup);
         assert_eq!(shown(&app), Look::Flectar);
         assert!(!app.global::<LookSettings>().get_omarchy_available());
         assert_eq!(app.get_theme_mode(), "light");
@@ -367,7 +311,7 @@ mod tests {
         let draft = app.global::<crate::ThemeDraft>();
         draft.invoke_begin();
         theme.set_custom_dark_primary(slint::Color::from_rgb_u8(0xff, 0, 0));
-        apply_look(&app, &saved, saved.look);
+        apply_look(&app, &saved, SettingsChange::LookChanged);
         assert_eq!(shown(&app), Look::Omarchy);
         assert!(app.global::<LookSettings>().get_follows_system_theme());
         assert_eq!(app.get_theme_mode(), "dark");
@@ -405,6 +349,7 @@ mod tests {
 
         // Settings from another device show under the look, not over it.
         let synced = Settings {
+            look: Look::Flectar,
             custom_theme: CustomTheme {
                 dark_surface: "#000000".into(),
                 ..saved.custom_theme.clone()
@@ -412,7 +357,7 @@ mod tests {
             corners: Corners::Small,
             ..saved.clone()
         };
-        apply_look(&app, &synced, shown(&app));
+        apply_look(&app, &synced, SettingsChange::Synced);
         assert_eq!(shown(&app), Look::Omarchy);
         assert_eq!(app.global::<LayoutMetrics>().get_corners(), "square");
         assert_eq!(theme.get_preset(), "custom");
@@ -421,7 +366,7 @@ mod tests {
 
         // Flectar Mail's own look shows the saved choices again, and the
         // theme is followed no longer.
-        apply_look(&app, &synced, Look::Flectar);
+        apply_look(&app, &synced, SettingsChange::LookChanged);
         assert_eq!(shown(&app), Look::Flectar);
         assert!(!app.global::<LookSettings>().get_follows_system_theme());
         assert_eq!(app.get_theme_mode(), "light");

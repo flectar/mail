@@ -435,6 +435,22 @@ export component EmailComposer inherits Rectangle {
         }
     }
 
+    function take-opening-focus() {
+        // The recipients' row takes focus only while it is empty. A signature has none.
+        if root.to != "" || root.signature-mode {
+            body-input.focus();
+        }
+    }
+
+    // The main window's composer is created open, as `if` makes it, and
+    // `changed` is not called for a starting value. BoundComposer publishes
+    // its first layout once it has one.
+    init => {
+        if root.open {
+            body-input.set-selection-offsets(root.selection-start, root.selection-end);
+            root.take-opening-focus();
+        }
+    }
     changed open => {
         if (!root.open) {
             root.confirm-discard = false;
@@ -443,10 +459,7 @@ export component EmailComposer inherits Rectangle {
             // The typing proxy starts where the visible caret is.
             body-input.set-selection-offsets(root.selection-start, root.selection-end);
             root.editor-layout-changed();
-            // The recipients' row takes focus only while it is empty. A signature has none.
-            if root.to != "" || root.signature-mode {
-                body-input.focus();
-            }
+            root.take-opening-focus();
         }
     }
     changed editor-width => { root.editor-layout-changed(); }
@@ -597,7 +610,10 @@ export component EmailComposer inherits Rectangle {
             background: root.subtle-border-color;
         }
         if !root.signature-mode : ComposerRecipients {
-            open: root.open;
+            // A window switches to a signature as it opens, and these rows are
+            // still there until it redraws. They would take the focus the
+            // signature's text took.
+            open: root.open && !root.signature-mode;
             to <=> root.to;
             cc <=> root.cc;
             bcc <=> root.bcc;
