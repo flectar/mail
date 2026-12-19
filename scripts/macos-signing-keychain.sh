@@ -65,8 +65,10 @@ while IFS= read -r line; do
 done < <(security list-keychains -d user)
 security list-keychains -d user -s "$keychain" ${existing[@]+"${existing[@]}"}
 
-security import "$certificate" -k "$keychain" -f pkcs12 -P "$FLECTAR_MACOS_CERTIFICATE_PASSWORD" \
-  -T /usr/bin/codesign -T /usr/bin/security >/dev/null
+# -x: the key can sign but never leave the keychain, not even through the
+# security tool ("private keys are non-extractable after being imported").
+security import "$certificate" -k "$keychain" -f pkcs12 -x -P "$FLECTAR_MACOS_CERTIFICATE_PASSWORD" \
+  -T /usr/bin/codesign >/dev/null
 rm -f "$certificate"
 # codesign may use the key without a prompt, which CI could never answer.
 security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" >/dev/null
