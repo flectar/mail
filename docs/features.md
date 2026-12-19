@@ -986,7 +986,9 @@ replies from their provider's webmail.
 
 The composer's toolbar sets the font, size and color of text, a highlight
 behind it, and how each paragraph lines up, next to bold, italic, underline,
-strikethrough, lists, quotes, inline code and links. The font is **Default**,
+strikethrough, lists, quotes, inline code and links. Tools that don't fit are
+under **More tools** at the end of the toolbar, or on phones the toolbar scrolls
+sideways. The font is **Default**,
 which names none so that each reader sees their own, as with plain text, or
 serif or fixed width. On a desktop it can also be any font installed there,
 which **Installed fonts…** finds by its name. A message names an installed font
@@ -1242,7 +1244,8 @@ cancel it.
 
 ## Reply reminders
 
-**Remind me if no reply**, the bell in the composer, picks a time:
+**Remind me if no reply**, the bell beside **Schedule send** in the composer,
+or under **More options** on phones and in narrow windows, picks a time:
 **Tomorrow**, **In 3 days**, **In a week**, or your own. If nobody has replied
 by then, the conversation comes back to the top of the Inbox, marked **No
 reply yet**.

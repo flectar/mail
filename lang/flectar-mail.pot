@@ -6162,13 +6162,32 @@ msgid "Email templates"
 msgstr ""
 
 #: ui/components/composer-actions.slint
-#: ui/dialogs/when-dialog.slint
-msgid "Remind me if no reply"
+#: ui/translation.slint
+msgid "Translate"
 msgstr ""
 
 #: ui/components/composer-actions.slint
-#: ui/translation.slint
-msgid "Translate"
+msgid "More tools"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Bold"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Italic"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Underline"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Remove formatting"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Insert image…"
 msgstr ""
 
 #: ui/components/composer-actions.slint
@@ -6243,11 +6262,26 @@ msgid "Schedule send"
 msgstr ""
 
 #: ui/components/composer-actions.slint
+#: ui/dialogs/when-dialog.slint
+msgid "Remind me if no reply"
+msgstr ""
+
+#: ui/components/composer-actions.slint
 msgid "Save draft"
 msgstr ""
 
 #: ui/components/composer-actions.slint
 msgid "More options"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Change reminder…"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Remind me if no reply…"
 msgstr ""
 
 #: ui/components/composer-actions.slint
@@ -15418,14 +15452,6 @@ msgstr ""
 
 #: ui/views/mail-reading-pane.slint
 msgid "Summarize conversation"
-msgstr ""
-
-#: ui/views/mail-reading-pane.slint
-msgid "Change reminder…"
-msgstr ""
-
-#: ui/views/mail-reading-pane.slint
-msgid "Remind me if no reply…"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint
