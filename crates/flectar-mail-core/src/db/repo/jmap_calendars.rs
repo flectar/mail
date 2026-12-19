@@ -473,6 +473,32 @@ fn writable(calendar: &Value) -> bool {
     rights["mayWriteAll"].as_bool() == Some(true) || rights["mayWriteOwn"].as_bool() == Some(true)
 }
 
+/// Whether the user may change what is theirs alone in the events of a
+/// calendar, such as their reminders (draft section 4, `mayUpdatePrivate`,
+/// which writing all of them implies): also in a calendar they may only
+/// read otherwise.
+pub fn may_update_private(calendar: &Value) -> bool {
+    let rights = &calendar["myRights"];
+    rights["mayUpdatePrivate"].as_bool() == Some(true)
+        || rights["mayWriteAll"].as_bool() == Some(true)
+}
+
+/// Whether the user may change their reminders of the events of
+/// `calendar`, a calendar of a JMAP account, on its server (see
+/// [`may_update_private`]).
+pub fn reminders_changeable(conn: &Connection, calendar: &Calendar) -> Result<bool> {
+    let object: Option<String> = conn
+        .query_row(
+            "SELECT object FROM jmap_calendars WHERE connection_id = ?1 AND remote_id = ?2",
+            params![calendar.connection_id, calendar.url],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(object
+        .and_then(|object| serde_json::from_str::<Value>(&object).ok())
+        .is_some_and(|calendar| may_update_private(&calendar)))
+}
+
 /// Whether a calendar's events show, as the user set it on the server.
 fn visible(calendar: &Value) -> bool {
     calendar["isVisible"].as_bool() != Some(false)
