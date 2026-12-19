@@ -1389,7 +1389,8 @@ impl MailPlan<'_> {
         let mut files: Vec<(i64, String, PathBuf)> = Vec::new();
         // The folders an account downloaded mail into.
         let mut downloaded_into: BTreeSet<i64> = BTreeSet::new();
-        for folder_account in numbered(&self.paths.mail_root())? {
+        let folder_accounts = numbered(&self.paths.mail_root())?;
+        for &folder_account in &folder_accounts {
             for entry in std::fs::read_dir(self.paths.mail_dir(folder_account))? {
                 let entry = entry?;
                 if !entry.file_type()?.is_file() {
@@ -1428,16 +1429,7 @@ impl MailPlan<'_> {
         // made of what it holds, in the folder of the account that one gave
         // the message to. That start over had the rows and the sends that
         // said whose the message was, so its copy is the one to file.
-        let filed_before: HashMap<String, PathBuf> =
-            if self.earlier.unknown || self.earlier.left.mail_files {
-                files
-                    .iter()
-                    .filter(|(account, name, _)| is_original(name) && !removing.contains(account))
-                    .map(|(_, name, file)| (name.clone(), file.clone()))
-                    .collect()
-            } else {
-                HashMap::new()
-            };
+        let filed_before = self.earlier.unknown || self.earlier.left.mail_files;
 
         let mut kept: Vec<Kept> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
@@ -1501,14 +1493,22 @@ impl MailPlan<'_> {
                 false => match read_message(&file) {
                     Ok(raw) => {
                         let name = name_of(&raw);
-                        // The copy has its turn, as its account's own. One
-                        // that does not hold the same is no copy of this.
-                        if row.is_none()
-                            && filed_before.get(&name).is_some_and(|copy| {
-                                read_message(copy).is_ok_and(|copy| copy == raw)
-                            })
-                        {
-                            continue;
+                        // The copy has its turn, as its account's own, where
+                        // it has not had it. It is the first of that name by
+                        // its folder's account, as the files are in order.
+                        // One that does not hold the same is no copy of this.
+                        if filed_before && row.is_none() && !seen.contains(&name) {
+                            let copy = folder_accounts
+                                .difference(removing)
+                                .map(|account| self.paths.mail_dir(*account).join(&name))
+                                .find(|copy| {
+                                    std::fs::symlink_metadata(copy).is_ok_and(|copy| copy.is_file())
+                                });
+                            if copy.is_some_and(|copy| {
+                                read_message(&copy).is_ok_and(|copy| copy == raw)
+                            }) {
+                                continue;
+                            }
                         }
                         name
                     }
