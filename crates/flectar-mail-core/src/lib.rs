@@ -3342,6 +3342,7 @@ impl Core {
                     .await
                 {
                     self.spawn_actor(cfg).await;
+                    self.announce_released(released);
                 }
                 return Err(error);
             }
@@ -3456,6 +3457,7 @@ impl Core {
                 // authentication error state instead of remaining inert until
                 // the next app restart.
                 self.spawn_actor(cfg).await;
+                self.announce_released(released);
             }
             return Err(error);
         }
