@@ -178,6 +178,10 @@ a line between groups, and destructive entries in red.
   sometimes is `hidden`, so one list covers every case. A line separates two
   shown entries whose `group` differs. `model` and `model-titles` add entries
   from a model after the fixed ones, and `trailing` comes after them.
+- An entry can have a `dot` of its own color where an icon would be, such as
+  a profile's, and a `detail`, a few words at its end. With `check-column` the
+  checks keep the first column and the icons and dots have the next one, so an
+  entry shows its check beside its dot, as WinUI's and AppKit's menus do.
 - A submenu is a page. An entry with a `submenu` opens the entries whose
   `parent` names it, in place of the menu and under a Back row, as phone menus
   show them.
