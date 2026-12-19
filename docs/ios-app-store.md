@@ -7,7 +7,7 @@ forks, the release has only the unsigned IPA for sideloading, as before.
 
 This page covers signing, uploading and submitting. The App Store listing (the
 name, description, keywords, privacy answers, age rating and screenshots) is
-in [`app-store.md`](app-store.md).
+in `docs/app-store.md`.
 
 ## How a release uploads
 
@@ -27,10 +27,9 @@ the sideloading IPA. `scripts/upload-ios-app-store.sh`:
    (`scripts/macos-signing-keychain.sh --distribution`);
 2. refuses an archive ZIP that holds anything but files and folders
    (`scripts/check-macos-app-zip.py`), unpacks it, and prepares it
-   (`scripts/ios-app-store.py prepare-archive`): it sets the build number,
-   marks the copy as `FlectarDistribution` `app-store` in its Info.plist so
-   the app can tell it from a sideloaded one, and refuses an archive built
-   with an Xcode older than 26, which App Store Connect no longer accepts;
+   (`scripts/ios-app-store.py prepare-archive`): it sets the build number
+   and refuses an archive built with an Xcode older than 26, which App Store
+   Connect no longer accepts;
 3. exports it with `xcodebuild -exportArchive` (method `app-store-connect`,
    manual signing with the one profile) and checks the result:
    `codesign --verify --strict --deep`, the bundle ID, build number, team,
@@ -39,10 +38,18 @@ the sideloading IPA. `scripts/upload-ios-app-store.sh`:
    with App Store Connect and uploads it with its debug symbols, using a team
    API key.
 
-The job's summary names the build, and the signed IPA is kept as the run's
-`ios-app-store-upload` artifact for 14 days. It is not a release download.
-The release doesn't wait for this job. If the upload fails, **Re-run failed
-jobs** signs the same archive again.
+The job's summary names the build, and the IPA from the checked export is
+kept as the run's `ios-app-store-upload` artifact for 14 days (the upload is
+a second export of the same archive with the same options). It is not a
+release download. The release doesn't wait for this job.
+
+If the upload fails for a reason outside the repository, **Re-run failed
+jobs** signs the same archive again; the archive is kept for 30 days, as long
+as GitHub allows re-runs. A re-run uses the scripts of the original commit,
+so a fix to the signing scripts needs a new run. To test one without
+building the app again, dispatch **Native platform artifacts** on `main`
+with the earlier run's ID in **App Store archive run ID**: that run skips
+the iOS build and signs that run's archive with the current scripts.
 
 Apple processes a build for a few minutes to an hour after the upload. It
 then shows under **TestFlight** in App Store Connect.
@@ -100,12 +107,13 @@ outside the checkout.
    ([Register an App ID](https://developer.apple.com/help/account/identifiers/register-an-app-id)).
    The app uses no capability that needs one there. Then
    [add the app](https://developer.apple.com/help/app-store-connect/create-an-app-record/add-a-new-app)
-   in App Store Connect with that bundle ID; [`app-store.md`](app-store.md)
-   has the answers for its fields.
+   in App Store Connect with that bundle ID; `docs/app-store.md` has the
+   answers for its fields.
 
-2. **Create the Apple Distribution certificate and its .p12.** Only the
-   Account Holder or an Admin can create it. Follow either path below. Both
-   end with a .p12 file holding the certificate and its private key,
+2. **Create the Apple Distribution certificate and its .p12.** The Account
+   Holder, an Admin or an App Manager can create it
+   ([roles](https://developer.apple.com/support/roles/)). Follow either path
+   below. Both end with a .p12 file holding the certificate and its private key,
    protected by a new password of at least 16 characters that you save in
    your password manager. Apple's
    [certificate types](https://developer.apple.com/help/account/reference/certificate-types)
@@ -156,8 +164,8 @@ outside the checkout.
    `com.flectar.mail` App ID and the Apple Distribution certificate from step
    2, name it "Flectar Mail App Store", and download the `.mobileprovision`
    file ([Create an App Store provisioning profile](https://developer.apple.com/help/account/provisioning-profiles/create-an-app-store-provisioning-profile)).
-   Only the Account Holder or an Admin can create it. A profile names its certificate, so a new certificate needs a new
-   profile.
+   The Account Holder, an Admin or an App Manager can create it. A profile
+   names its certificate, so a new certificate needs a new profile.
 
 4. **Create a team API key that only uploads.** In App Store Connect, open
    **Users and Access › Integrations › App Store Connect API**, select **Team
@@ -257,8 +265,9 @@ Store – use TestFlight instead".
    ([Provide test information](https://developer.apple.com/help/app-store-connect/test-a-beta-version/provide-test-information)).
 2. Next to **External Testing**, add a group, for example "Public beta".
    Choose **Add Builds**, select the release's build and enter **What to
-   Test**; the release highlights will do. Choose **Submit Review**. Apple says "The first build you submit requires
-   a full review. Later builds for the same version might not."
+   Test**; the release highlights will do. Choose **Submit Review**. Apple
+   says "The first build you submit requires a full review, but later builds
+   for the same version might not."
 3. In the group's testers, choose **Create Public Link**, then **Open to
    Anyone**, set a tester limit if you want one, and copy the link for the
    release notes and the website
@@ -272,7 +281,7 @@ replaces the last one in the group.
 The same build can go to App Review, within the guideline quoted above.
 
 1. On the app's **Distribution** tab, add an iOS version with the release's
-   short version, if there isn't one, and fill in what [`app-store.md`](app-store.md)
+   short version, if there isn't one, and fill in what `docs/app-store.md`
    lists.
 2. In the version's **Build** section, add the release's build.
 3. Under **App Store Version Release**, choose **Manually release this
@@ -313,11 +322,23 @@ certificate. The first run in step 7 of the setup is what shows:
 - that `xcodebuild -exportArchive` signs an archive built without signing.
   If it can't, the job needs to sign the app itself with `codesign` before
   it uploads, still from the same archive;
-- that a team key with the Developer role may upload. If App Store Connect
-  refuses it, generate one with the App Manager role and run the setup
-  script again;
 - that App Store Connect accepts the build as it is, its privacy manifest
   and Info.plist included.
+
+Uploads also need the iOS build on Xcode 26 with the App Store's build
+settings (privacy manifest, encryption answer, orientations). Until that is
+on `main`, `prepare-archive` stops the job with an Xcode error.
+
+The archive is unsigned and declares no entitlements; the signed app gets
+them from the profile. Adding a capability (push notifications, App Groups,
+associated domains and the like) needs the signing path checked again.
+
+Settled from Apple's documentation: a team key with the Developer role may
+upload ([Upload builds](https://developer.apple.com/help/app-store-connect/manage-builds/upload-builds)),
+and Xcode 16 and later read profiles from
+`~/Library/Developer/Xcode/UserData/Provisioning Profiles`
+([Xcode 16 release notes](https://developer.apple.com/documentation/xcode-release-notes/xcode-16-release-notes)),
+one of the two folders the job installs to.
 
 References: Apple's [Distributing your app for beta testing and releases](https://developer.apple.com/documentation/xcode/distributing-your-app-for-beta-testing-and-releases),
 [TestFlight overview](https://developer.apple.com/help/app-store-connect/test-a-beta-version/testflight-overview),

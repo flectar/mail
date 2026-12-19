@@ -33,7 +33,10 @@ sequence (`0.1.0-beta.1` is build `1001001`), which AltStore and SideStore
 compare to offer updates. It also packages the archive itself,
 `flectar-mail-ios-archive.zip`, which a separate job signs for the App Store
 and uploads to TestFlight without building again
-([iOS App Store and TestFlight](../../docs/ios-app-store.md)).
+([iOS App Store and TestFlight](../../docs/ios-app-store.md)). That archive
+is unsigned and declares no entitlements, and the signed app gets them from
+the App Store profile, so adding a capability (push notifications, App Groups,
+associated domains and the like) needs the signing path checked again.
 
 ## Accounts and sign-in
 

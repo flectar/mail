@@ -62,7 +62,7 @@ else
   issuer_name='the Developer ID Certification Authority (G2)'
   kind_name='Developer ID Application'
 fi
-# printenv rather than indirect expansion, which macOS's bash 3.2 also runs.
+# The variables are named by the mode, so read them with printenv.
 certificate_base64="$(printenv "$certificate_variable" || true)"
 certificate_password="$(printenv "$password_variable" || true)"
 for variable in "$certificate_variable" "$password_variable"; do
