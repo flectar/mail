@@ -93,7 +93,7 @@ import { BusyNotice, NoticeToast } from "components/notice-toast.slint";
 import { Notice } from "notice.slint";
 import { UnsubscribeDialog } from "dialogs/unsubscribe-dialog.slint";
 import { LinkWarningDialog } from "dialogs/link-warning-dialog.slint";
-import { StoreDamageDialog } from "dialogs/store-damage-dialog.slint";
+import { StartOverQuestion, StoreDamageDialog } from "dialogs/store-damage-dialog.slint";
 import { Unsubscribe } from "unsubscribe.slint";
 import { BlockSenderDialog } from "dialogs/block-sender-dialog.slint";
 import { ContactImportDialog } from "dialogs/contact-import-dialog.slint";
@@ -163,6 +163,9 @@ export global I18n {
     // ACCEPTED), in the user's language.
     pure callback guest-answer(string) -> string;
     pure callback untitled-event() -> string;
+    // The name of the folder for mail kept on this device whose own folder
+    // is gone, after the mail database started over (#948).
+    pure callback recovered-mail-folder() -> string;
     // The title of a collapsible section in a message that has none of its
     // own, as browsers show one (the default summary of HTML's <details>).
     pure callback details-summary() -> string;
@@ -310,6 +313,7 @@ export global I18n {
             : answer == "NEEDS-ACTION" ? @tr("Not answered yet") : answer;
     }
     untitled-event() => { return @tr("(untitled event)"); }
+    recovered-mail-folder() => { return @tr("Recovered mail"); }
     details-summary() => {
         return @tr("title of a collapsible section in a message" => "Details");
     }
@@ -1515,6 +1519,15 @@ export component AppWindow inherits Window {
     // How far the repair has got, from 0 to 1.
     in property <float> startup_repair_progress: 0;
     callback repair-startup();
+    // Where starting the mail database over stands at a launch (#948): ""
+    // when none runs, "running" while one does, and then how it ended when
+    // it did not start over: "in-use", "no-room" or "failed". One that went
+    // well goes on with the launch, and a dialog says what it kept.
+    in property <string> startup_start_over: "";
+    // How far it has got, from 0 to 1.
+    in property <float> startup_start_over_progress: 0;
+    // Starting over was chosen on the launch failure screen.
+    callback start-over-startup();
     in property <LocalizedMessage> startup-message;
     property <string> startup_error: I18n.ui-message(root.startup-message.key, root.startup-message.argument, root.startup-message.second_argument, root.startup-message.third_argument);
     in property <string> startup_diagnostic_id: "";
@@ -1991,6 +2004,10 @@ export component AppWindow inherits Window {
     // hold it back: it may be the one that can't be saved.
     private property <bool> store-damage-shown: StoreDamage.open && root.startup_ready
         && !root.question-open && !LinkWarning.open && !root.view-dialog.open;
+    // The launch failure screen asks before the mail database starts over.
+    private property <bool> startup-asks: false;
+    private property <bool> startup-asks-to-start-over: root.startup-asks
+        && (root.startup_failed || root.startup_start_over != "");
     // Dialogs dim the whole window. A dialog's own scrim covers the part of
     // the window it opens over, and the backdrop dims the rest, the top bar,
     // the tabs and the rail included. The dialogs placed here cover the
@@ -1998,6 +2015,7 @@ export component AppWindow inherits Window {
     // attachment preview are full pages instead.
     private property <bool> window-dialog-open: root.question-open
         || root.store-damage-shown
+        || root.startup-asks-to-start-over
         || (!root.compact-layout && (ComposerUi.modal || root.calendar-editor-shown || MailAttachments.open));
     // The views report where their own dialogs open. Only the view on screen
     // counts, since a view that goes away can't take its report back.
@@ -3281,8 +3299,9 @@ export component AppWindow inherits Window {
 
         // A launch that takes long says so over the mail kept from the last
         // run as well: its rows look ready while nothing takes a click yet.
-        // The other screens say it in the place of what they hold back.
-        if root.startup-slow && !root.startup_ready && !root.startup_failed && root.active_view == "mail" : BusyNotice {
+        // The other screens say it in the place of what they hold back, and
+        // a start over says what it does on the screen that covers the mail.
+        if root.startup-slow && !root.startup_ready && !root.startup_failed && root.startup_start_over == "" && root.active_view == "mail" : BusyNotice {
             text: I18n.loading-local-data();
             width: min(parent.width - 32px, max(240px, self.preferred-width));
             x: (parent.width - self.width) / 2;
@@ -3776,7 +3795,7 @@ export component AppWindow inherits Window {
         mouse-cursor: root.startup_failed ? MouseCursor.default : MouseCursor.wait;
     }
 
-    if root.startup_failed : Rectangle {
+    if root.startup_failed || root.startup_start_over != "" : Rectangle {
         x: root.content-x;
         y: root.content-y;
         width: root.content-width;
@@ -3786,16 +3805,26 @@ export component AppWindow inherits Window {
 
         startup-card := Rectangle {
             width: 460px.min(parent.width - 32px);
-            height: 330px.min(parent.height - 32px);
+            height: 330px.max(startup-content.preferred-height).min(parent.height - 32px);
             private property <bool> cramped: parent.height < 420px;
             // Copy diagnostics says that it copied: no notice shows over
             // this screen.
             private property <bool> copied;
             // A repair of the damaged mail database runs (#948).
             private property <bool> repairing: root.startup_damaged && root.startup_repair == "repairing";
+            // The mail database starts over.
+            private property <bool> starting-over: root.startup_start_over == "running";
+            // Nothing is there to choose while either runs.
+            private property <bool> busy: self.repairing || self.starting-over;
+            // Something outside the database stopped a start over, which
+            // can be chosen again.
+            private property <bool> start-over-stopped: root.startup_start_over == "in-use" || root.startup_start_over == "no-room";
             // Repair takes the place of Retry, which opens no damaged
             // database, until a repair found that it can't read all of it.
-            private property <bool> offers-repair: root.startup_damaged && !self.repairing && root.startup_repair != "unreadable";
+            private property <bool> offers-repair: root.startup_damaged && !self.busy && root.startup_start_over == "" && root.startup_repair != "unreadable";
+            // Starting over is offered from then on.
+            private property <bool> offers-start-over: !self.busy && (self.start-over-stopped
+                || (root.startup_damaged && root.startup_start_over == "" && root.startup_repair == "unreadable"));
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             border-radius: LayoutMetrics.corner-base * 1.2;
@@ -3805,19 +3834,25 @@ export component AppWindow inherits Window {
             accessible-role: groupbox;
             accessible-label: @tr("Mailbox startup failed");
 
-            VerticalLayout {
+            startup-content := VerticalLayout {
                 padding: parent.cramped ? 12px : 24px;
                 spacing: parent.cramped ? 8px : 12px;
                 Text {
-                    text: startup-card.repairing ? @tr("Repairing the mail database") : @tr("Flectar Mail could not open local storage");
+                    text: startup-card.starting-over ? @tr("Starting over")
+                        : startup-card.repairing ? @tr("Repairing the mail database")
+                        : @tr("Flectar Mail could not open local storage");
                     color: root.title-color;
                     font-size: TypeScale.heading;
                     font-weight: 700;
                     wrap: word-wrap;
                 }
                 Text {
-                    text: startup-card.repairing ? @tr("Flectar Mail is rebuilding the mail database from everything it holds. Keep the app open until it is done.")
-                        : root.startup_repair == "unreadable" ? @tr("Part of the mail database cannot be read, and a repair would lose what is in it. Flectar Mail left the database as it is. Mail on your mail servers is not affected. Copy the diagnostics for support.")
+                    text: startup-card.starting-over ? @tr("Flectar Mail is making a new mail database from what it can read of the damaged one. Keep the app open until it is done.")
+                        : startup-card.repairing ? @tr("Flectar Mail is rebuilding the mail database from everything it holds. Keep the app open until it is done.")
+                        : root.startup_start_over == "in-use" ? @tr("Something else on this device has the mail database open, so Flectar Mail did not start over. Close other apps that use Flectar Mail's data, then start over again.")
+                        : root.startup_start_over == "no-room" ? @tr("Starting over writes a new mail database before it replaces the damaged one, and this device has no room for it. Free up space on this device, then start over again.")
+                        : root.startup_start_over == "failed" ? @tr("Something stopped Flectar Mail from starting over. The mail database is as it was. Copy the diagnostics for support.")
+                        : root.startup_repair == "unreadable" ? @tr("Part of the mail database cannot be read, and a repair would lose what is in it. Flectar Mail left the database as it is. Mail on your mail servers is not affected. Starting over makes a new database from what can still be read.")
                         : root.startup_repair == "in-use" ? @tr("Something else on this device has the mail database open, so Flectar Mail did not repair it. Close other apps that use Flectar Mail's data, then repair again.")
                         : root.startup_repair == "no-room" ? @tr("A repair writes a new copy of the mail database before it replaces the damaged one, and this device has no room for it. Free up space on this device, then repair again.")
                         : root.startup_repair == "failed" ? @tr("Something stopped the repair. Flectar Mail left the mail database as it is. Copy the diagnostics for support.")
@@ -3826,26 +3861,27 @@ export component AppWindow inherits Window {
                     font-size: TypeScale.body;
                     wrap: word-wrap;
                 }
-                if !startup-card.repairing : Text {
+                if !startup-card.busy && root.startup_diagnostic_id != "" : Text {
                     text: @tr("Diagnostic ID: {}", root.startup_diagnostic_id);
                     color: root.muted-text;
                     font-size: TypeScale.secondary;
                     accessible-label: @tr("Diagnostic ID {}", root.startup_diagnostic_id);
                 }
                 Rectangle { vertical-stretch: 1; }
-                // Where the buttons are when it does not run.
-                if startup-card.repairing : Rectangle {
+                // Where the buttons are when neither runs.
+                if startup-card.busy : Rectangle {
+                    private property <float> progress: startup-card.starting-over ? root.startup_start_over_progress : root.startup_repair_progress;
                     height: 6px;
                     border-radius: self.height / 2;
                     background: AppTheme.border-subtle;
                     accessible-role: progress-indicator;
-                    accessible-label: @tr("Repairing the mail database");
-                    accessible-value: Math.round(root.startup_repair_progress * 100) + "%";
+                    accessible-label: startup-card.starting-over ? @tr("Starting over") : @tr("Repairing the mail database");
+                    accessible-value: Math.round(self.progress * 100) + "%";
                     accessible-value-minimum: 0;
                     accessible-value-maximum: 100;
                     Rectangle {
                         x: 0;
-                        width: parent.width * clamp(root.startup_repair_progress, 0, 1);
+                        width: parent.width * clamp(parent.progress, 0, 1);
                         border-radius: parent.border-radius;
                         background: AppTheme.accent;
                     }
@@ -3859,7 +3895,16 @@ export component AppWindow inherits Window {
                         root.repair-startup();
                     }
                 }
-                if !startup-card.offers-repair && !startup-card.repairing : Button {
+                if startup-card.offers-start-over : Button {
+                    height: root.compact-layout ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+                    text: @tr("Start over");
+                    primary: true;
+                    clicked => {
+                        startup-card.copied = false;
+                        root.startup-asks = true;
+                    }
+                }
+                if !startup-card.offers-repair && !startup-card.busy : Button {
                     height: root.compact-layout ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                     text: @tr("Retry");
                     primary: !root.startup_damaged;
@@ -3870,10 +3915,10 @@ export component AppWindow inherits Window {
                         root.retry-startup();
                     }
                 }
-                if !startup-card.repairing : Button {
+                if !startup-card.busy : Button {
                     height: root.compact-layout ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                     text: startup-card.copied ? @tr("Copied") : @tr("Copy diagnostics");
-                    primary: root.startup_damaged && !startup-card.offers-repair;
+                    primary: root.startup_damaged && !startup-card.offers-repair && !startup-card.offers-start-over;
                     clicked => {
                         diagnostic-copy.text = root.diagnostics_text;
                         diagnostic-copy.select-all();
@@ -3889,6 +3934,20 @@ export component AppWindow inherits Window {
                 visible: false; enabled: false; read-only: true;
                 accessible-role: none;
             }
+        }
+
+        // Asked before the mail database starts over, as the dialog asks
+        // while the app runs. Here it starts over at once.
+        if root.startup-asks-to-start-over : StartOverQuestion {
+            open: true;
+            how: "now";
+            kept-days: StoreDamage.kept-days;
+            z: 1000;
+            confirmed => {
+                root.startup-asks = false;
+                root.start-over-startup();
+            }
+            cancelled => { root.startup-asks = false; }
         }
     }
     AttachmentPreviewDialog {
