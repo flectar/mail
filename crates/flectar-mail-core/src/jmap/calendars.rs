@@ -388,7 +388,7 @@ pub(crate) async fn change_occurrence(
         return Ok(false);
     };
     let current = current.ok_or_else(unreadable)?;
-    let Some(copy) = queued.applied(&current, &row.ical_uid) else {
+    let Some(copy) = queued.applied(&current, &row.ical_uid, false) else {
         return Ok(false);
     };
     let server: Map<String, Value> = serde_json::from_str(&object)?;
@@ -434,7 +434,11 @@ pub(crate) async fn change_occurrence(
         // The copy here holds the change already, and an edit of the series
         // made over it, which goes up next itself. So does the server's copy
         // that edit was made over, which tells the edit apart.
-        let applied = |raw: &str| queued.applied(raw, &uid).unwrap_or_else(|| raw.to_owned());
+        let applied = |raw: &str| {
+            queued
+                .applied(raw, &uid, false)
+                .unwrap_or_else(|| raw.to_owned())
+        };
         let copy = row.ical_raw.as_deref().map_or(copy, applied);
         let server_raw = row.server_raw.as_deref().map(applied);
         repo::jmap_calendars::occurrence_changed(conn, event_id, &copy, server_raw.as_deref())
@@ -597,7 +601,7 @@ fn sending_of(
     // go up on their own.
     let with_waiting = |raw: &str| {
         waiting.iter().fold(raw.to_owned(), |raw, queued| {
-            queued.applied(&raw, &row.ical_uid).unwrap_or(raw)
+            queued.applied(&raw, &row.ical_uid, false).unwrap_or(raw)
         })
     };
     let base = row
