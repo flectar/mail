@@ -113,6 +113,7 @@ msgid "Address books"
 msgstr ""
 
 #: ui/address-books.slint
+#: ui/calendars.slint
 #: ui/components/account-mail-preferences.slint
 #: ui/components/calendar.slint
 #: ui/components/composer-fields.slint
@@ -152,6 +153,7 @@ msgid "Reading the address books…"
 msgstr ""
 
 #: ui/address-books.slint
+#: ui/calendars.slint
 #: ui/device-sync.slint
 #: ui/dialogs/settings-dialog.slint
 #: ui/folder-visibility.slint
@@ -164,21 +166,25 @@ msgid "Default"
 msgstr ""
 
 #: ui/address-books.slint
+#: ui/calendars.slint
 msgid "Shared"
 msgstr ""
 
 #: ui/address-books.slint
+#: ui/calendars.slint
 #: ui/views/contacts-view.slint
 msgid "Read-only"
 msgstr ""
 
 #: ui/address-books.slint
+#: ui/calendars.slint
 #: ui/components/account-calendars.slint
 #: ui/folder-visibility.slint
 msgid "Sync {}"
 msgstr ""
 
 #: ui/address-books.slint
+#: ui/calendars.slint
 msgid "Actions for {}"
 msgstr ""
 
@@ -192,6 +198,7 @@ msgid "New address book"
 msgstr ""
 
 #: ui/address-books.slint
+#: ui/calendars.slint
 msgid "Rename…"
 msgstr ""
 
@@ -201,6 +208,7 @@ msgid "Make default"
 msgstr ""
 
 #: ui/address-books.slint
+#: ui/calendars.slint
 #: ui/device-sync.slint
 #: ui/dialogs/settings-dialog.slint
 #: ui/views/files-view.slint
@@ -379,6 +387,7 @@ msgid "API key, if the server asks for one"
 msgstr ""
 
 #: ui/ai.slint
+#: ui/calendars.slint
 #: ui/components/account-mail-preferences.slint
 #: ui/components/composer-actions.slint
 #: ui/components/theme-editor.slint
@@ -478,6 +487,7 @@ msgid ""
 msgstr ""
 
 #: ui/app-icon.slint
+#: ui/calendars.slint
 #: ui/components/composer-actions.slint
 msgid "Orange"
 msgstr ""
@@ -493,12 +503,14 @@ msgid "Light"
 msgstr ""
 
 #: ui/app-icon.slint
+#: ui/calendars.slint
 #: ui/components/composer-actions.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Blue"
 msgstr ""
 
 #: ui/app-icon.slint
+#: ui/calendars.slint
 #: ui/components/composer-actions.slint
 #: ui/components/theme-editor.slint
 #: ui/views/mail-reading-pane.slint
@@ -506,6 +518,7 @@ msgid "Green"
 msgstr ""
 
 #: ui/app-icon.slint
+#: ui/calendars.slint
 #: ui/components/composer-actions.slint
 #: ui/components/theme-editor.slint
 #: ui/views/mail-reading-pane.slint
@@ -2246,6 +2259,42 @@ msgstr ""
 
 #: ui/app.slint
 msgid "The server kept its default address book."
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not read the calendars: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not create the calendar: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not rename the calendar: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not change the calendar's color: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not delete the calendar: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not sync the calendar: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not stop syncing the calendar: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not make the calendar the default: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "The server kept its default calendar."
 msgstr ""
 
 #: ui/app.slint
@@ -4317,6 +4366,82 @@ msgstr ""
 msgid "Turn off"
 msgstr ""
 
+#: ui/calendars.slint
+#: ui/components/account-calendars.slint
+#: ui/components/calendar.slint
+msgid "Calendars"
+msgstr ""
+
+#: ui/calendars.slint
+msgid ""
+"The calendars on this account's server. New events go to the default one, "
+"and events only in calendars that don't sync stay on the server."
+msgstr ""
+
+#: ui/calendars.slint
+msgid "Reading the calendars…"
+msgstr ""
+
+#: ui/calendars.slint
+msgctxt "calendar"
+msgid "Default"
+msgstr ""
+
+#: ui/calendars.slint
+msgid "No calendars"
+msgstr ""
+
+#: ui/calendars.slint
+#: ui/dialogs/folder-dialog.slint
+msgid "New calendar"
+msgstr ""
+
+#: ui/calendars.slint
+msgid "Color…"
+msgstr ""
+
+#: ui/calendars.slint
+msgctxt "calendar"
+msgid "Make default"
+msgstr ""
+
+#: ui/calendars.slint
+msgid "Calendar color"
+msgstr ""
+
+#: ui/calendars.slint
+msgid "Choose the color “{}” shows in."
+msgstr ""
+
+#: ui/calendars.slint
+#: ui/components/account-mail-preferences.slint
+#: ui/components/composer-actions.slint
+#: ui/components/confirmation-dialog.slint
+#: ui/components/email-composer.slint
+#: ui/components/email-templates.slint
+#: ui/components/rule-editor.slint
+#: ui/device-sync.slint
+#: ui/dialogs/block-sender-dialog.slint
+#: ui/dialogs/calendar-details-dialog.slint
+#: ui/dialogs/calendar-event-dialog.slint
+#: ui/dialogs/contact-import-dialog.slint
+#: ui/dialogs/folder-dialog.slint
+#: ui/dialogs/import-dialog.slint
+#: ui/dialogs/oauth-setup-dialog.slint
+#: ui/dialogs/saved-search-dialog.slint
+#: ui/dialogs/settings-dialog.slint
+#: ui/dialogs/shortcut-editor.slint
+#: ui/dialogs/store-damage-dialog.slint
+#: ui/dialogs/unsubscribe-dialog.slint
+#: ui/link-services.slint
+#: ui/network.slint
+#: ui/shared-mailboxes.slint
+#: ui/views/contacts-view.slint
+#: ui/views/files-view.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Cancel"
+msgstr ""
+
 #: ui/certificate-trust.slint
 msgid "{0}, trusted {1}, new {2}, changed"
 msgstr ""
@@ -4502,11 +4627,6 @@ msgstr ""
 
 #: ui/components/account-calendars.slint
 msgid "Connect Outlook calendar"
-msgstr ""
-
-#: ui/components/account-calendars.slint
-#: ui/components/calendar.slint
-msgid "Calendars"
 msgstr ""
 
 #: ui/components/account-calendars.slint
@@ -4714,34 +4834,6 @@ msgstr ""
 
 #: ui/components/account-mail-preferences.slint
 msgid "Add sender address"
-msgstr ""
-
-#: ui/components/account-mail-preferences.slint
-#: ui/components/composer-actions.slint
-#: ui/components/confirmation-dialog.slint
-#: ui/components/email-composer.slint
-#: ui/components/email-templates.slint
-#: ui/components/rule-editor.slint
-#: ui/device-sync.slint
-#: ui/dialogs/block-sender-dialog.slint
-#: ui/dialogs/calendar-details-dialog.slint
-#: ui/dialogs/calendar-event-dialog.slint
-#: ui/dialogs/contact-import-dialog.slint
-#: ui/dialogs/folder-dialog.slint
-#: ui/dialogs/import-dialog.slint
-#: ui/dialogs/oauth-setup-dialog.slint
-#: ui/dialogs/saved-search-dialog.slint
-#: ui/dialogs/settings-dialog.slint
-#: ui/dialogs/shortcut-editor.slint
-#: ui/dialogs/store-damage-dialog.slint
-#: ui/dialogs/unsubscribe-dialog.slint
-#: ui/link-services.slint
-#: ui/network.slint
-#: ui/shared-mailboxes.slint
-#: ui/views/contacts-view.slint
-#: ui/views/files-view.slint
-#: ui/views/mail-reading-pane.slint
-msgid "Cancel"
 msgstr ""
 
 #: ui/components/account-mail-preferences.slint
@@ -9550,11 +9642,19 @@ msgid "Rename address book"
 msgstr ""
 
 #: ui/dialogs/folder-dialog.slint
+msgid "Rename calendar"
+msgstr ""
+
+#: ui/dialogs/folder-dialog.slint
 msgid "Delete label?"
 msgstr ""
 
 #: ui/dialogs/folder-dialog.slint
 msgid "Delete address book?"
+msgstr ""
+
+#: ui/dialogs/folder-dialog.slint
+msgid "Delete calendar?"
 msgstr ""
 
 #: ui/dialogs/folder-dialog.slint
@@ -9585,6 +9685,16 @@ msgid ""
 msgstr ""
 
 #: ui/dialogs/folder-dialog.slint
+msgid ""
+"Delete “{}” and its events from the server, for everyone it's shared "
+"with too? This can't be undone."
+msgstr ""
+
+#: ui/dialogs/folder-dialog.slint
+msgid "Delete “{}” and its events from the server? This can't be undone."
+msgstr ""
+
+#: ui/dialogs/folder-dialog.slint
 msgid "Delete “{}” and its contents from this device? This can't be undone."
 msgstr ""
 
@@ -9601,6 +9711,10 @@ msgid "Enter a new name for this address book."
 msgstr ""
 
 #: ui/dialogs/folder-dialog.slint
+msgid "Enter a new name for this calendar."
+msgstr ""
+
+#: ui/dialogs/folder-dialog.slint
 msgid "Enter a new name for this folder."
 msgstr ""
 
@@ -9610,6 +9724,10 @@ msgstr ""
 
 #: ui/dialogs/folder-dialog.slint
 msgid "Create an address book in “{}”."
+msgstr ""
+
+#: ui/dialogs/folder-dialog.slint
+msgid "Create a calendar in “{}”."
 msgstr ""
 
 #: ui/dialogs/folder-dialog.slint
@@ -9631,6 +9749,10 @@ msgstr ""
 
 #: ui/dialogs/folder-dialog.slint
 msgid "Create address book"
+msgstr ""
+
+#: ui/dialogs/folder-dialog.slint
+msgid "Create calendar"
 msgstr ""
 
 #: ui/dialogs/folder-dialog.slint
@@ -12922,6 +13044,10 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Address books of {}"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Calendars of {}"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint

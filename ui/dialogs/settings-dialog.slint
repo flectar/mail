@@ -49,6 +49,7 @@ import { AccountProfilePicker, ProfileColorChoice, ProfileMemberChoice, ProfileP
 import { FolderRoles, FolderRolesDialog } from "../folder-roles.slint";
 import { FolderVisibility, FoldersDialog } from "../folder-visibility.slint";
 import { AddressBooksDialog, AddressBooksUi } from "../address-books.slint";
+import { CalendarColorDialog, CalendarsDialog, CalendarsUi } from "../calendars.slint";
 import { FolderDialog } from "folder-dialog.slint";
 import { SharedMailboxes, SharedMailboxDialog } from "../shared-mailboxes.slint";
 import { SenderPicker } from "../components/search-picker.slint";
@@ -762,6 +763,9 @@ export component SettingsDialog inherits Rectangle {
     private property <int> address-books-id: -1;
     private property <int> address-books-index: -1;
     private property <AccountRow> address-books-account: root.connected_accounts[root.address-books-index];
+    private property <int> calendars-id: -1;
+    private property <int> calendars-index: -1;
+    private property <AccountRow> calendars-account: root.connected_accounts[root.calendars-index];
     private property <string> profile-editor-error: "";
     callback save_theme(string);
     callback save_theme_preset(string);
@@ -927,6 +931,7 @@ export component SettingsDialog inherits Rectangle {
         || root.font-picker-open
         || (root.folders-id >= 0 && root.folders-account.id == root.folders-id)
         || (root.address-books-id >= 0 && root.address-books-account.id == root.address-books-id)
+        || (root.calendars-id >= 0 && root.calendars-account.id == root.calendars-id)
         || (root.folder-roles-id >= 0 && root.folder-roles-account.id == root.folder-roles-id)
         || SharedMailboxes.account-id >= 0
         || root.delete_data_confirmation
@@ -1685,6 +1690,18 @@ export component SettingsDialog inherits Rectangle {
         AddressBooksUi.step = "";
     }
 
+    function open-calendars(account: AccountRow, index: int) {
+        root.calendars-id = account.id;
+        root.calendars-index = index;
+        CalendarsUi.load(account.id);
+    }
+
+    function close-calendars() {
+        root.calendars-id = -1;
+        root.calendars-index = -1;
+        CalendarsUi.step = "";
+    }
+
     function add-caldav(account: AccountRow) {
         root.caldav_account_id = account.id;
         root.caldav_connection_id = -1;
@@ -1773,6 +1790,7 @@ export component SettingsDialog inherits Rectangle {
         || root.font-picker-open
         || root.folders-id >= 0
         || root.address-books-id >= 0
+        || root.calendars-id >= 0
         || root.folder-roles-id >= 0
         || SharedMailboxes.account-id >= 0
         || root.question-open
@@ -1820,6 +1838,13 @@ export component SettingsDialog inherits Rectangle {
                 if !AddressBooksUi.busy { AddressBooksUi.step = ""; }
             } else {
                 root.close-address-books();
+            }
+        } else if root.calendars-id >= 0 {
+            // So do a name, a color or a deletion over the calendars.
+            if CalendarsUi.step != "" {
+                if !CalendarsUi.busy { CalendarsUi.step = ""; }
+            } else {
+                root.close-calendars();
             }
         } else if root.folder-roles-id >= 0 {
             root.close-folder-roles();
@@ -4499,6 +4524,7 @@ export component SettingsDialog inherits Rectangle {
                                                 remove(connection) => { root.confirm-calendar-removal(account, connection); }
                                                 set-enabled(connection-id, enabled) => { root.set_calendar_connection_enabled(connection-id, enabled); }
                                                 use-jmap => { root.use_jmap_calendars(account.id); }
+                                                manage-calendars => { root.open-calendars(account, account-index); }
                                             }
                                         }
                                     }
@@ -6235,6 +6261,54 @@ export component SettingsDialog inherits Rectangle {
                 cancel => { AddressBooksUi.step = ""; }
                 submit(name) => { AddressBooksUi.submit-step(root.address-books-id, name); }
                 confirm-delete => { AddressBooksUi.submit-step(root.address-books-id, ""); }
+            }
+        }
+
+        if root.calendars-id >= 0
+            && root.calendars-account.id == root.calendars-id : Rectangle {
+            width: parent.width;
+            height: parent.height;
+            background: AppTheme.scrim;
+            z: 950;
+            accessible-role: groupbox;
+            accessible-label: @tr("Calendars of {}", root.calendars-account.email);
+
+            TouchArea { clicked => { root.close-calendars(); } }
+            CalendarsDialog {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: min(480px, parent.width - 24px);
+                height: min(self.content-height, parent.height - 24px);
+                compact: root.compact;
+                account: root.calendars-account;
+                close => { root.close-calendars(); }
+            }
+            // Names a new calendar or another name for one, or deletes one,
+            // over the list.
+            if CalendarsUi.step != "" && CalendarsUi.step != "color" : FolderDialog {
+                backdrop: transparent;
+                item-kind: "calendar";
+                mode: CalendarsUi.step;
+                name <=> CalendarsUi.step-name;
+                parent-name: root.calendars-account.email;
+                shared: CalendarsUi.step-shared;
+                error: CalendarsUi.step-error;
+                busy: CalendarsUi.busy;
+                surface-color: AppTheme.surface;
+                ui-border-color: AppTheme.border;
+                title-color: AppTheme.title;
+                muted-color: AppTheme.muted;
+                cancel => { CalendarsUi.step = ""; }
+                submit(name) => { CalendarsUi.submit-step(root.calendars-id, name); }
+                confirm-delete => { CalendarsUi.submit-step(root.calendars-id, ""); }
+            }
+            if CalendarsUi.step == "color" : CalendarColorDialog {
+                name: CalendarsUi.step-name;
+                color-index <=> CalendarsUi.step-color;
+                error: CalendarsUi.step-error;
+                busy: CalendarsUi.busy;
+                cancel => { CalendarsUi.step = ""; }
+                submit => { CalendarsUi.submit-step(root.calendars-id, ""); }
             }
         }
 

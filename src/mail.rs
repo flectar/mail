@@ -7,12 +7,12 @@ use flectar_mail_core::{
     events::CoreEvent,
     models::{
         Account, AccountConfig, ActionKind, ActionParams, ActionTarget, AddPasswordAccountArgs,
-        Address, AddressBookChange, BlockOffer, BlockResult, CalendarConnection, CalendarEvent,
-        CancelledSend, CardDavConnection, ConnectCaldavArgs, ConnectCardDavArgs,
+        Address, AddressBookChange, BlockOffer, BlockResult, CalendarChange, CalendarConnection,
+        CalendarEvent, CancelledSend, CardDavConnection, ConnectCaldavArgs, ConnectCardDavArgs,
         ContactRecordCursor, ContactRecordPage, CreateEventArgs, CustomTheme, DraftAttachmentIn,
-        FolderInfo, ForwardedMessage, Importance, InvitationCard, JmapAddressBooks, JmapContacts,
-        KeptForSending, Label, ListOrder, ListOwner, MailGrouping, MailHistory, MailProfile,
-        MailProtocol, MailRule, MailboxBadgeCounts, MessageCursor, MessageDetail,
+        FolderInfo, ForwardedMessage, Importance, InvitationCard, JmapAddressBooks, JmapCalendars,
+        JmapContacts, KeptForSending, Label, ListOrder, ListOwner, MailGrouping, MailHistory,
+        MailProfile, MailProtocol, MailRule, MailboxBadgeCounts, MessageCursor, MessageDetail,
         MessageSearchCursor, MessageSummary, PerformActionArgs, PortableAccountConfig, Provider,
         QueueSendArgs, QueueSendResult, RsvpEventArgs, SaveDraftArgs, ScheduledSend, SearchCursor,
         SenderIdentity, ServerRules, ServerRulesAnswer, ServerSearchCursor, Settings, Snippet,
@@ -3139,6 +3139,24 @@ impl CoreMailSource {
     ) -> Result<JmapAddressBooks, String> {
         self.core
             .change_jmap_address_books(account_id, change)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub async fn jmap_calendars(&self, account_id: i64) -> Result<JmapCalendars, String> {
+        self.core
+            .jmap_calendars(account_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub async fn change_jmap_calendars(
+        &self,
+        account_id: i64,
+        change: CalendarChange,
+    ) -> Result<JmapCalendars, String> {
+        self.core
+            .change_jmap_calendars(account_id, change)
             .await
             .map_err(|error| error.to_string())
     }

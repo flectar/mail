@@ -3,11 +3,12 @@
 //! once nothing is (#965).
 
 use flectar_mail::{
-    AccountMailPreferences, AccountRow, AddressBooksUi, AppWindow, MailRules, MotionSettings,
-    SharedMailboxes, Shortcuts, SyncUi,
+    AccountMailPreferences, AccountRow, AddressBooksUi, AppWindow, CalendarConnectionRow,
+    CalendarsUi, MailRules, MotionSettings, SharedMailboxes, Shortcuts, SyncUi,
 };
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::ItemRc;
+use i_slint_core::items::AccessibleRole;
 use i_slint_core::window::WindowInner;
 use slint::platform::{
     Platform, WindowAdapter,
@@ -358,6 +359,70 @@ fn back_closes_the_address_books_and_a_name_asked_over_them() {
     draw();
     assert!(books.get_step().is_empty(), "Back leaves the name first");
     assert!(shown(&app, list).is_some(), "and keeps the address books");
+    assert!(app.invoke_navigate_back());
+    draw();
+    assert!(shown(&app, list).is_none(), "Back closes them next");
+    assert_eq!(app.get_active_view(), "settings");
+    app.hide().unwrap();
+}
+
+/// A JMAP account's calendars close on Back as on Escape. A step over them,
+/// such as a name or a color, goes first, once it is no longer being saved.
+#[test]
+fn back_closes_the_calendars_and_a_step_over_them() {
+    let (app, draw) = settings(390, 844);
+    let jmap = CalendarConnectionRow {
+        id: 1,
+        kind: "jmap".into(),
+        calendar_count: 2,
+        enabled: true,
+        ..Default::default()
+    };
+    app.set_connected_accounts(ModelRc::new(VecModel::from(vec![AccountRow {
+        id: 1,
+        email: "person@example.com".into(),
+        calendar_connections: ModelRc::new(VecModel::from(vec![jmap])),
+        ..Default::default()
+    }])));
+    app.set_settings_tab("Accounts".into());
+    draw();
+    // The button, not the heading of the account's calendars.
+    let inner = WindowInner::from_pub(app.window());
+    ItemRc::new_root(inner.component())
+        .visit_descendants(|item| {
+            let label = item.accessible_string_property(AccessibleStringProperty::Label);
+            if item.accessible_role() == AccessibleRole::Button
+                && label.as_deref() == Some("Calendars")
+            {
+                ControlFlow::Break(item.clone())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .expect("a JMAP account offers its calendars")
+        .accessible_action(&AccessibilityAction::Default);
+    draw();
+    let list = "Calendars of person@example.com";
+    assert!(shown(&app, list).is_some(), "the calendars open");
+
+    let calendars = app.global::<CalendarsUi>();
+    for step in ["create", "color"] {
+        calendars.set_step(step.into());
+        calendars.set_busy(true);
+        draw();
+        assert!(app.invoke_navigate_back());
+        draw();
+        assert_eq!(calendars.get_step(), step, "a {step} being saved stays");
+        calendars.set_busy(false);
+        draw();
+        assert!(app.invoke_navigate_back());
+        draw();
+        assert!(
+            calendars.get_step().is_empty(),
+            "Back leaves the {step} first"
+        );
+        assert!(shown(&app, list).is_some(), "and keeps the calendars");
+    }
     assert!(app.invoke_navigate_back());
     draw();
     assert!(shown(&app, list).is_none(), "Back closes them next");
