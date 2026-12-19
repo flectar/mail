@@ -11,8 +11,8 @@
 
 use super::client::{self, Answer, CORE_CAPABILITY, ConnectedClient};
 use super::methods::{
-    self, Changes, Kind, PAGE, done, failure, list, objects, page_size, read_changes, set_limits,
-    strings, text,
+    self, Changes, Kind, PAGE, SetAnswer, done, failure, list, objects, page_size, read_changes,
+    set_answer, set_limits, strings, text,
 };
 use crate::caldav::push::{build_put_body, keep_conflict_copy, push_failure};
 use crate::caldav::route::PendingPush;
@@ -815,7 +815,7 @@ fn reason(error: &Value) -> String {
         .or_else(|| {
             error["type"]
                 .as_str()
-                .map(|kind| format!("the server refused the change ({kind})"))
+                .map(|kind| format!("the server refused the change: {kind}"))
         })
         .unwrap_or_else(|| "the server didn't answer for the change".into())
 }
@@ -941,12 +941,15 @@ impl Source<'_> {
             // Last first, to take them from the end in order.
             let mut rest = sending;
             rest.reverse();
+            // Once the server turned a call down whole, each change goes
+            // alone, so that one it can't take holds up no other.
+            let mut alone = false;
             while !rest.is_empty() {
                 let mut call = Vec::new();
                 let mut size = 0;
                 while let Some(item) = rest.pop() {
                     let item_size = item.size();
-                    if !call.is_empty() && size + item_size > budget {
+                    if !call.is_empty() && (alone || size + item_size > budget) {
                         rest.push(item);
                         break;
                     }
@@ -959,18 +962,39 @@ impl Source<'_> {
                     .iter()
                     .any(|item| !matches!(item.kind, SendKind::Create(_)));
                 let answer = match (guarded, &state) {
-                    (true, None) => None,
-                    (true, Some(state)) => self.set(&call, Some(state.as_str())).await?,
-                    (false, _) => self.set(&call, None).await?,
+                    (true, None) => Ok(SetAnswer::Outdated),
+                    (true, Some(held)) => self.set(&call, Some(held.as_str())).await,
+                    (false, _) => self.set(&call, None).await,
                 };
-                let Some(answer) = answer else {
-                    // Nothing of this call went up, so it goes again with the
-                    // rest, over the events as the next pull brings them.
-                    for item in call.iter().chain(&rest) {
-                        tried.remove(&item.push.row.event.id);
+                let answer = match answer {
+                    Ok(SetAnswer::Done(answer)) => answer,
+                    Ok(SetAnswer::Outdated) => {
+                        // What of this call went up comes back with the
+                        // next pull, and the rest goes again over the events
+                        // as it brings them.
+                        for item in call.iter().chain(&rest) {
+                            tried.remove(&item.push.row.event.id);
+                        }
+                        self.record(bus, outcomes, synced).await?;
+                        return Ok(Pushed::Outdated);
                     }
-                    self.record(bus, outcomes, synced).await?;
-                    return Ok(Pushed::Outdated);
+                    Ok(SetAnswer::Refused { reason, split }) => {
+                        if split && call.len() > 1 {
+                            alone = true;
+                            rest.extend(call.into_iter().rev());
+                        } else {
+                            outcomes.extend(
+                                call.into_iter()
+                                    .map(|item| Outcome::Refused(item.push, reason.clone())),
+                            );
+                        }
+                        continue;
+                    }
+                    Err(error) => {
+                        // What the server took before stays recorded.
+                        self.record(bus, outcomes, synced).await?;
+                        return Err(error);
+                    }
                 };
                 if let Some(new) = answer["newState"].as_str() {
                     state = Some(new.to_owned());
@@ -982,31 +1006,16 @@ impl Source<'_> {
                             taken = true;
                             outcomes.extend(taken_outcome(item, &server));
                         }
+                        // New events a server refused for members it
+                        // doesn't take, such as Cyrus for those of other
+                        // vendors, go next without them.
                         Err(error) => match adapted(&item.kind, &error) {
                             Some(kind) => again.push(Sending { kind, ..item }),
                             None => outcomes.push(refusal(item, &error)),
                         },
                     }
                 }
-                // New events a server refused for members it doesn't take,
-                // such as Cyrus for those of other vendors, go once more
-                // without them.
-                if !again.is_empty()
-                    && let Some(answer) = self.set(&again, None).await?
-                {
-                    if let Some(new) = answer["newState"].as_str() {
-                        state = Some(new.to_owned());
-                    }
-                    for item in again {
-                        match result(&answer, &item) {
-                            Ok(server) => {
-                                taken = true;
-                                outcomes.extend(taken_outcome(item, &server));
-                            }
-                            Err(error) => outcomes.push(refusal(item, &error)),
-                        }
-                    }
-                }
+                rest.extend(again.into_iter().rev());
             }
             self.record(bus, outcomes, synced).await?;
             pushed = match pushed {
@@ -1021,9 +1030,8 @@ impl Source<'_> {
 
     /// Sends a CalendarEvent/set call of `sending`, in `state` when given.
     /// The server sends no scheduling messages for it: this app tells the
-    /// guests of a meeting itself (see [`crate::event_edit`]). Returns its
-    /// answer, or `None` when the server's events are in another state.
-    async fn set(&self, sending: &[Sending], state: Option<&str>) -> Result<Option<Value>> {
+    /// guests of a meeting itself (see [`crate::event_edit`]).
+    async fn set(&self, sending: &[Sending], state: Option<&str>) -> Result<SetAnswer> {
         let mut create = Map::new();
         let mut update = Map::new();
         let mut destroy = Vec::new();
@@ -1059,11 +1067,7 @@ impl Source<'_> {
         if !destroy.is_empty() {
             arguments["destroy"] = Value::Array(destroy);
         }
-        match self.calls(vec![(SET, arguments)]).await?.remove(0) {
-            Answer::Done(response) => Ok(Some(response)),
-            Answer::Failed { kind, .. } if kind == "stateMismatch" => Ok(None),
-            answer => Err(failure(SET, answer)),
-        }
+        set_answer(SET, self.calls(vec![(SET, arguments)]).await?.remove(0))
     }
 
     /// Records what became of changes, and tells of those that conflicted.

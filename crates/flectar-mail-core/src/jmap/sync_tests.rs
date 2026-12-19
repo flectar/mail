@@ -982,6 +982,9 @@ struct MockContacts {
     may_not_create: bool,
     /// The SetError AddressBook/set answers every change with.
     refuse_books: Option<Value>,
+    /// The name of a contact the server can't take: it turns down a call
+    /// that sets it whole.
+    refuse_call: Option<&'static str>,
 }
 
 impl MockContacts {
@@ -1188,6 +1191,18 @@ impl MockContacts {
 
     fn set(&mut self, args: &Value) -> std::result::Result<Value, Value> {
         let state = |changes: usize| format!("s{changes}");
+        if let Some(name) = self.refuse_call {
+            let sets_it = ["create", "update"]
+                .iter()
+                .filter_map(|key| args[*key].as_object())
+                .flat_map(|objects| objects.values())
+                .any(|object| object.to_string().contains(name));
+            if sets_it {
+                return Err(json!({
+                    "type": "invalidArguments", "description": format!("can't take {name}")
+                }));
+            }
+        }
         if let Some(expected) = args["ifInState"].as_str() {
             if self.mismatches > 0 {
                 self.mismatches -= 1;
@@ -1321,6 +1336,9 @@ struct MockCalendars {
     /// The SetError every change gets, as from a server that won't take
     /// them.
     refuse: Option<Value>,
+    /// The title of an event the server can't take: it turns down a call
+    /// that sets it whole.
+    refuse_call: Option<&'static str>,
     /// A change the server makes at the next CalendarEvent/set, before it,
     /// as one its state doesn't tell of.
     before_set: Option<fn(&mut MockCalendars)>,
@@ -1355,6 +1373,18 @@ impl MockCalendars {
     fn set(&mut self, args: &Value) -> std::result::Result<Value, Value> {
         if let Some(change) = self.before_set.take() {
             change(self);
+        }
+        if let Some(title) = self.refuse_call {
+            let sets_it = ["create", "update"]
+                .iter()
+                .filter_map(|key| args[*key].as_object())
+                .flat_map(|objects| objects.values())
+                .any(|object| object["title"] == title);
+            if sets_it {
+                return Err(json!({
+                    "type": "invalidArguments", "description": format!("can't take {title}")
+                }));
+            }
         }
         if let Some(expected) = args["ifInState"].as_str() {
             if self.mismatches > 0 {
@@ -6081,7 +6111,10 @@ async fn address_book_changes_go_to_the_server_and_contacts_follow() {
     )
     .await
     .unwrap_err();
-    assert!(error.to_string().contains("(forbidden)"), "{error}");
+    assert!(
+        error.to_string().contains("refused the change: forbidden"),
+        "{error}"
+    );
     // Cyrus keeps the user subscribed to their own address books.
     server.lock().unwrap().refuse_books =
         Some(json!({"type": "invalidProperties", "properties": ["isSubscribed"]}));
@@ -6500,6 +6533,39 @@ async fn changes_go_again_when_the_cards_changed_meanwhile() {
     assert_eq!(
         sync_state(&contact(&ctx, "Ada").await),
         crate::models::ContactSync::Pending
+    );
+}
+
+#[tokio::test]
+async fn contact_changes_of_a_call_turned_down_whole_go_again_one_by_one() {
+    let (_dir, ctx, _config) = fixture().await;
+    let (mock, server) =
+        contacts_server(vec![address_book("personal", "Personal", true)], Vec::new());
+    let mock = mock.start().await;
+    super::super::contacts::sync(&ctx, 1, &mock.connected).await;
+    // A contact the server can't take turns down the call it goes in.
+    server.lock().unwrap().refuse_call = Some("Broken");
+    new_contact(&ctx, vcard("urn:uuid:bob", "Bob", "bob@example.test")).await;
+    new_contact(
+        &ctx,
+        vcard("urn:uuid:broken", "Broken", "broken@example.test"),
+    )
+    .await;
+    super::super::contacts::sync(&ctx, 1, &mock.connected).await;
+    let sizes = mock
+        .calls("ContactCard/set")
+        .iter()
+        .map(|set| set["create"].as_object().map_or(0, |create| create.len()))
+        .collect::<Vec<_>>();
+    assert_eq!(sizes, [2, 1, 1]);
+    // The other one went up, and the one refused waits, its reason told.
+    assert_eq!(
+        sync_state(&contact(&ctx, "Bob").await),
+        crate::models::ContactSync::Synced
+    );
+    assert_eq!(
+        sync_state(&contact(&ctx, "Broken").await),
+        crate::models::ContactSync::Failed("can't take Broken".into())
     );
 }
 
@@ -8230,6 +8296,67 @@ async fn jmap_edits_of_events_the_server_lost_go_up_anew() {
         Some("new1")
     );
     assert!(!waits_to_go_up(&ctx, id).await);
+    mock.task.abort();
+}
+
+#[tokio::test]
+async fn jmap_changes_of_a_call_turned_down_whole_go_again_one_by_one() {
+    let (_dir, ctx, _config) = fixture().await;
+    let (server, calendars) =
+        calendars_server(vec![writable_calendar("work", "Work", 1)], Vec::new());
+    let mock = server.start().await;
+    let connection = calendars_offered(&ctx, &mock).await;
+    calendar_sync(&ctx, &mock, connection).await;
+    // An event the server can't take turns down the call it goes in.
+    calendars.lock().unwrap().refuse_call = Some("Broken");
+    let (planning, broken) = ctx
+        .calendar_db
+        .write(|conn| {
+            let work = repo::caldav::default_calendar(conn, 1)?.unwrap();
+            let mut ids = Vec::new();
+            for (uid, title) in [
+                ("planning@this.device", "Planning"),
+                ("broken@this.device", "Broken"),
+            ] {
+                let id = repo::calendar::insert_local(
+                    conn,
+                    1,
+                    Some(work.id),
+                    uid,
+                    title,
+                    None,
+                    None,
+                    None,
+                    None,
+                    "me@test.dev",
+                    &[],
+                    1_797_840_000_000,
+                    1_797_843_600_000,
+                    false,
+                )?;
+                repo::calendar::mark_dirty(conn, id)?;
+                ids.push(id);
+            }
+            Ok((ids[0], ids[1]))
+        })
+        .await
+        .unwrap();
+    let synced = calendar_upload(&ctx, &mock, connection).await;
+    let sets = mock.calls("CalendarEvent/set");
+    let sizes = sets
+        .iter()
+        .map(|set| set["create"].as_object().map_or(0, |create| create.len()))
+        .collect::<Vec<_>>();
+    assert_eq!(sizes, [2, 1, 1]);
+    // The other one went up, and the one refused waits, its reason told.
+    assert_eq!(
+        event_row(&ctx, planning).await.caldav_href.as_deref(),
+        Some("new1")
+    );
+    assert!(!waits_to_go_up(&ctx, planning).await);
+    assert!(waits_to_go_up(&ctx, broken).await);
+    let error = synced.calendar_error.unwrap();
+    assert!(error.contains("can't take Broken"), "{error}");
     mock.task.abort();
 }
 
