@@ -663,6 +663,135 @@ fn a_search_lists_what_it_found_on_every_general_tab() {
     app.hide().unwrap();
 }
 
+/// The labels of the shown elements with `role`, in tree order. Assistive
+/// technology is told that the others are hidden.
+fn shown_with_role(app: &AppWindow, role: AccessibleRole) -> Vec<String> {
+    let inner = WindowInner::from_pub(app.window());
+    let mut labels = Vec::new();
+    ItemRc::new_root(inner.component()).visit_descendants(|item| {
+        if item.accessible_role() == role && item.is_visible() {
+            let label = item.accessible_string_property(AccessibleStringProperty::Label);
+            labels.push(label.unwrap_or_default().to_string());
+        }
+        ControlFlow::<()>::Continue(())
+    });
+    labels
+}
+
+/// The shown tab list labelled `list`.
+fn tab_list(app: &AppWindow, list: &str) -> ItemRc {
+    let inner = WindowInner::from_pub(app.window());
+    ItemRc::new_root(inner.component())
+        .visit_descendants(|item| {
+            if item.accessible_role() == AccessibleRole::TabList
+                && item.is_visible()
+                && item
+                    .accessible_string_property(AccessibleStringProperty::Label)
+                    .as_deref()
+                    == Some(list)
+            {
+                ControlFlow::Break(item.clone())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .expect("the tab list")
+}
+
+/// The shown tabs in the shown tab list labelled `list`.
+fn tabs_in(app: &AppWindow, list: &str) -> Vec<ItemRc> {
+    let mut tabs = Vec::new();
+    tab_list(app, list).visit_descendants(|item| {
+        if item.accessible_role() == AccessibleRole::Tab && item.is_visible() {
+            tabs.push(item.clone());
+        }
+        ControlFlow::<()>::Continue(())
+    });
+    tabs
+}
+
+fn label(item: &ItemRc) -> String {
+    item.accessible_string_property(AccessibleStringProperty::Label)
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// An account's tabs are named by its card's heading, and the settings
+/// they show are the chosen tab's panel, named as that tab.
+#[test]
+fn account_tabs_name_their_list_and_the_panel_they_show() {
+    let (app, window) = window(1320, 800);
+    app.set_connected_accounts(ModelRc::new(VecModel::from(vec![AccountRow {
+        id: 1,
+        name: "Person".into(),
+        email: "person@example.com".into(),
+        ..Default::default()
+    }])));
+    let draw = show(&window, &app);
+    app.set_settings_tab("Accounts".into());
+    app.invoke_open_settings();
+    draw();
+
+    // The window's own tab strip is a tab list too.
+    assert_eq!(
+        shown_with_role(&app, AccessibleRole::TabList),
+        ["Person", "Tabs"]
+    );
+    assert_eq!(
+        tabs_in(&app, "Person")
+            .iter()
+            .map(label)
+            .collect::<Vec<_>>(),
+        [
+            "General",
+            "Signatures",
+            "Composing",
+            "OpenPGP",
+            "Automatic replies"
+        ]
+    );
+    assert_eq!(shown_with_role(&app, AccessibleRole::TabPanel), ["General"]);
+    assert_eq!(
+        tab_list(&app, "Person")
+            .accessible_string_property(AccessibleStringProperty::Orientation)
+            .as_deref(),
+        Some("horizontal")
+    );
+
+    for name in ["Signatures", "Automatic replies", "General"] {
+        let tab = tabs_in(&app, "Person")
+            .into_iter()
+            .find(|tab| label(tab) == name)
+            .expect("the account's tab");
+        tab.accessible_action(&AccessibilityAction::Default);
+        draw();
+        let chosen = tabs_in(&app, "Person")
+            .into_iter()
+            .filter(|tab| {
+                tab.accessible_string_property(AccessibleStringProperty::ItemSelected)
+                    .as_deref()
+                    == Some("true")
+            })
+            .map(|tab| label(&tab))
+            .collect::<Vec<_>>();
+        assert_eq!(chosen, [name]);
+        assert_eq!(shown_with_role(&app, AccessibleRole::TabPanel), [name]);
+    }
+
+    // A phone stacks the tabs, which then change with Up and Down.
+    app.window().set_size(slint::PhysicalSize::new(390, 844));
+    let draw = show(&window, &app);
+    draw();
+    assert_eq!(
+        tab_list(&app, "Person")
+            .accessible_string_property(AccessibleStringProperty::Orientation)
+            .as_deref(),
+        Some("vertical")
+    );
+    assert_eq!(shown_with_role(&app, AccessibleRole::TabPanel), ["General"]);
+    app.hide().unwrap();
+}
+
 /// With sync off, the Sync page offers Flectar Mail Sync alone: no other
 /// server runs it yet, so there is no address to enter, on a computer or a
 /// phone (#1049).
