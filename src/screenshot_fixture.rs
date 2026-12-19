@@ -327,7 +327,8 @@ fixture_row!(CalendarConnectionRow {
     calendar_name,
     calendar_count,
     enabled,
-    error
+    error,
+    switches_to_jmap
 });
 fixture_row!(MailProfileRow {
     id,
