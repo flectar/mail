@@ -21,7 +21,9 @@ use super::calendar::{self, SyncRow};
 use crate::calendar::parse_ics;
 use crate::error::{CoreError, Result};
 use crate::events::NewEventInfo;
-use crate::models::{Calendar, CalendarConnectionKind};
+use crate::models::{
+    Calendar, CalendarChange, CalendarConnectionKind, JmapCalendar, JmapCalendars,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 use std::collections::hash_map::Entry;
@@ -531,12 +533,12 @@ pub struct CalendarsPut {
 
 /// Stores calendars the server sent, and removes those it no longer has.
 /// Those the user subscribed to are calendars here, which the user may
-/// write as the server's rights say. They show as the server says
-/// (`isVisible`) at first and when that changes there, and as the user
-/// chose here otherwise; the server's color is theirs until the user picks
-/// one here. An account without a default calendar takes the server's. The
-/// events of the other calendars go, and rows move to the homes they have
-/// now.
+/// write as the server's rights say. Whether they show (`isVisible`) and
+/// their color are as the server says at first and when that changes
+/// there, and as the user chose here otherwise. So is the calendar new
+/// events go to, when the account has none or the server's default moves.
+/// The events of the other calendars go, and rows move to the homes they
+/// have now.
 pub fn put_calendars(
     conn: &Connection,
     connection: &JmapConnection,
@@ -638,9 +640,42 @@ pub fn put_calendars(
             put.changed = true;
             reordered.insert(id.clone());
         }
+        // So is its color, as the user chose it on another device (see
+        // `chosen_here` for this one).
+        let colored = before
+            .get(id)
+            .map(|before| before["color"].as_str().and_then(color));
+        if let Some(rgb) = &rgb
+            && colored.is_some_and(|colored| colored.as_ref() != Some(rgb))
+            && local.color.as_ref() != Some(rgb)
+        {
+            caldav::set_calendar_color(conn, local.id, Some(rgb.as_str()))?;
+            put.changed = true;
+        }
         if order_of(before.get(id)) != order_of(Some(calendar)) {
             reordered.insert(id.clone());
         }
+    }
+    // So is the calendar new events go to, once the server's default moved
+    // to one here, as the user chose it on another device, also before it
+    // came here (see `chosen_here` for this one).
+    let default_of = |calendars: &HashMap<String, Value>| {
+        calendars
+            .iter()
+            .find(|(_, calendar)| is_default(calendar))
+            .map(|(id, _)| id.clone())
+    };
+    if let Some(chosen) = default_of(&after)
+        && !before.is_empty()
+        && default_of(&before).as_ref() != Some(&chosen)
+        && let Some(local) = caldav::connection_calendars(conn, connection_id)?
+            .into_iter()
+            .find(|calendar| calendar.url == chosen)
+        && !local.read_only
+        && !local.is_default
+    {
+        caldav::set_default_calendar(conn, connection.account_id, local.id)?;
+        put.changed = true;
     }
     // A switch from CalDAV left what the user chose for its calendars,
     // which theirs take as they first arrive, all of them listed.
@@ -648,15 +683,7 @@ pub fn put_calendars(
         put.changed = true;
     }
     if put.changed {
-        let server_default = after
-            .iter()
-            .find(|(_, calendar)| calendar["isDefault"].as_bool() == Some(true))
-            .map(|(id, _)| id);
-        let preferred = caldav::connection_calendars(conn, connection_id)?
-            .into_iter()
-            .find(|calendar| Some(&calendar.url) == server_default)
-            .map(|calendar| calendar.id);
-        caldav::ensure_default_calendar(conn, connection.account_id, preferred)?;
+        keep_a_default(conn, connection, &after)?;
     }
     let leaving: HashMap<String, i64> = here
         .iter()
@@ -697,11 +724,35 @@ pub fn put_calendars(
         settle.uid(uid)?;
     }
     put.changed |= settle.settled.changed;
-    for calendar_id in leaving_ids {
-        caldav::forget_calendar(conn, calendar_id)?;
+    if !leaving_ids.is_empty() {
+        for calendar_id in leaving_ids {
+            caldav::forget_calendar(conn, calendar_id)?;
+        }
+        // The default may have been one of them.
+        keep_a_default(conn, connection, &after)?;
         put.changed = true;
     }
     Ok(put)
+}
+
+/// Gives the account a default calendar here when it has none: the
+/// server's default, as `calendars` has them, when it syncs here and the
+/// user may write in it, else a calendar they may write in (see
+/// [`caldav::ensure_default_calendar`]).
+fn keep_a_default(
+    conn: &Connection,
+    connection: &JmapConnection,
+    calendars: &HashMap<String, Value>,
+) -> Result<()> {
+    let server_default = calendars
+        .iter()
+        .find(|(_, calendar)| is_default(calendar))
+        .map(|(id, _)| id);
+    let preferred = caldav::connection_calendars(conn, connection.id)?
+        .into_iter()
+        .find(|calendar| Some(&calendar.url) == server_default)
+        .map(|calendar| calendar.id);
+    caldav::ensure_default_calendar(conn, connection.account_id, preferred)
 }
 
 /// Whether the user subscribed to a calendar. Servers without
@@ -748,6 +799,113 @@ pub fn reminders_changeable(conn: &Connection, calendar: &Calendar) -> Result<bo
 /// Whether a calendar's events show, as the user set it on the server.
 fn visible(calendar: &Value) -> bool {
     calendar["isVisible"].as_bool() != Some(false)
+}
+
+/// Whether new events go to a calendar, as the server has it.
+fn is_default(calendar: &Value) -> bool {
+    calendar["isDefault"].as_bool() == Some(true)
+}
+
+/// The calendars `listed` of the account's server, as Calendar/get answers
+/// them, for the user to manage: each with the color it shows in here and
+/// whether new events go to it here, while it syncs here, as the calendar
+/// view shows them (see [`JmapCalendar`]).
+pub fn managed(
+    conn: &Connection,
+    account_id: i64,
+    may_create: bool,
+    listed: &[Value],
+) -> Result<JmapCalendars> {
+    let here: HashMap<String, Calendar> = match of_account(conn, account_id)? {
+        Some(connection) => caldav::connection_calendars(conn, connection.id)?
+            .into_iter()
+            .map(|calendar| (calendar.url.clone(), calendar))
+            .collect(),
+        None => HashMap::new(),
+    };
+    let mut calendars = listed
+        .iter()
+        .filter_map(|calendar| {
+            let id = calendar["id"].as_str()?;
+            let local = here.get(id);
+            let managed = JmapCalendar {
+                id: id.to_owned(),
+                name: calendar["name"].as_str().unwrap_or_default().to_owned(),
+                color: match local {
+                    Some(local) => local.color.clone(),
+                    None => calendar["color"].as_str().and_then(color),
+                },
+                calendar_id: local.map(|local| local.id),
+                is_default: local.is_some_and(|local| local.is_default),
+                is_subscribed: subscribed(calendar),
+                may_write: writable(calendar),
+                may_delete: calendar["myRights"]["mayDelete"].as_bool() == Some(true),
+                shared: calendar["shareWith"]
+                    .as_object()
+                    .is_some_and(|principals| !principals.is_empty()),
+            };
+            Some((calendar["sortOrder"].as_u64().unwrap_or(0), managed))
+        })
+        .collect::<Vec<_>>();
+    // Draft section 4, `sortOrder`, then the name.
+    calendars.sort_by_cached_key(|(order, calendar)| {
+        (*order, calendar.name.to_lowercase(), calendar.id.clone())
+    });
+    Ok(JmapCalendars {
+        may_create,
+        // A server without `isDefault` doesn't know `onSuccessSetIsDefault`
+        // either.
+        has_default: listed
+            .iter()
+            .any(|calendar| calendar["isDefault"].is_boolean()),
+        calendars: calendars
+            .into_iter()
+            .map(|(_, calendar)| calendar)
+            .collect(),
+    })
+}
+
+/// Takes the color or the default the user chose for a calendar of the
+/// account's server on this device too, while the calendar syncs here,
+/// once the server took it: `listed` has the calendars as the server
+/// answered after the change. A server may keep its default, and says
+/// nothing then (draft section 4.3). Whether anything changed here.
+pub fn chosen_here(
+    conn: &Connection,
+    account_id: i64,
+    change: &CalendarChange,
+    listed: &[Value],
+) -> Result<bool> {
+    let (id, chosen_color) = match change {
+        CalendarChange::Recolor { id, color } => (id, Some(color)),
+        CalendarChange::MakeDefault { id } => (id, None),
+        _ => return Ok(false),
+    };
+    let Some(connection) = of_account(conn, account_id)? else {
+        return Ok(false);
+    };
+    let Some(local) = caldav::connection_calendars(conn, connection.id)?
+        .into_iter()
+        .find(|calendar| calendar.url == *id)
+    else {
+        return Ok(false);
+    };
+    let server = listed.iter().find(|calendar| calendar["id"] == id.as_str());
+    match chosen_color {
+        Some(chosen) => {
+            if local.color.as_ref() == Some(chosen) {
+                return Ok(false);
+            }
+            caldav::set_calendar_color(conn, local.id, Some(chosen.as_str()))?;
+        }
+        None => {
+            if !server.is_some_and(is_default) || local.is_default || local.read_only {
+                return Ok(false);
+            }
+            caldav::set_default_calendar(conn, account_id, local.id)?;
+        }
+    }
+    Ok(true)
 }
 
 /// A calendar's default alerts, none when it has none.
@@ -1693,11 +1851,11 @@ mod tests {
         );
 
         // The color the user chose here stays, and so does whether a
-        // calendar shows, while the server's doesn't change.
+        // calendar shows, while the server's stay the same.
         let a = local(&conn, &connection, "a");
         caldav::set_calendar_color(&conn, a, Some("#112233")).unwrap();
         caldav::set_calendar_enabled(&conn, a, false).unwrap();
-        let renamed = json!({"id": "a", "name": "Office", "color": "Red"});
+        let renamed = json!({"id": "a", "name": "Office", "color": "CornflowerBlue"});
         let put = put_calendars(&conn, &connection, &[renamed], Removed::Destroyed(&[])).unwrap();
         assert!(put.changed && !put.widened);
         assert_eq!(listed(&conn)[1], calendar("a", "Office", "#112233", false));
@@ -1708,6 +1866,12 @@ mod tests {
                 .unwrap()
                 .changed
         );
+        assert_eq!(listed(&conn)[1], calendar("a", "Office", "#6495ed", false));
+        // A color the user chose on another device follows.
+        caldav::set_calendar_color(&conn, a, Some("#112233")).unwrap();
+        let recolored = json!({"id": "a", "name": "Office", "color": "Red"});
+        let put = put_calendars(&conn, &connection, &[recolored], Removed::Destroyed(&[])).unwrap();
+        assert!(put.changed && !put.widened);
         assert_eq!(listed(&conn)[1], calendar("a", "Office", "#ff0000", false));
         // Shown on the server from another device, it shows here too.
         let visible = json!({"id": "b", "name": "Hidden", "color": "#ABC", "isVisible": true});
