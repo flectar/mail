@@ -3556,6 +3556,52 @@ async fn a_server_that_holds_mail_keeps_a_scheduled_message_until_its_time() {
     );
 }
 
+/// A cancel that a start over of the mail store kept: the new store has no
+/// send for it and no message by the draft's number, and the server still
+/// has to hear of it.
+#[tokio::test]
+async fn a_cancel_kept_through_a_start_over_reaches_the_server() {
+    let (_dir, ctx, config, mock, draft) = holding(30 * 86_400).await;
+    let send_at = now_ms() + 3_600_000;
+    let send = scheduled_on_server(&ctx, draft, send_at).await;
+    execute_actions(&ctx, &config, &mock.connected)
+        .await
+        .unwrap();
+    assert_eq!(mock.places.lock().unwrap()["E1"], waiting());
+
+    let account_id = config.id;
+    let kept = ctx
+        .db
+        .write(move |conn| {
+            conn.execute("DELETE FROM pending_actions WHERE id = ?1", [send])?;
+            repo::actions::unsend_held_again(conn, account_id, "S1", "E1", send_at, now_ms())
+        })
+        .await
+        .unwrap()
+        .expect("the store has no send of the submission");
+    execute_actions(&ctx, &config, &mock.connected)
+        .await
+        .unwrap();
+
+    let cancel = mock.calls("EmailSubmission/set").pop().unwrap();
+    assert_eq!(cancel["update"]["S1"], json!({"undoStatus": "canceled"}));
+    assert_eq!(
+        mock.submissions.lock().unwrap()[0]["undoStatus"],
+        "canceled"
+    );
+    assert_eq!(mock.places.lock().unwrap()["E1"], draft_in("drafts-remote"));
+    assert_eq!(action(&ctx, kept).await.0, "cancelled");
+    // Asked for once.
+    let again = ctx
+        .db
+        .write(move |conn| {
+            repo::actions::unsend_held_again(conn, account_id, "S1", "E1", send_at, now_ms())
+        })
+        .await
+        .unwrap();
+    assert_eq!(again, None);
+}
+
 #[tokio::test]
 async fn a_server_that_holds_mail_for_less_time_leaves_it_to_the_device() {
     let (_dir, ctx, config, mock, draft) = holding(3_600).await;
