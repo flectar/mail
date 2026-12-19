@@ -1029,3 +1029,103 @@ fn rules_with_many_starts_a_day_stay_bounded() {
         assert!(found.len() <= super::MAX_OCCURRENCES, "{rule}");
     }
 }
+
+/// The UTC midnights of the all-day dates `dates` ("YYYYMMDD").
+fn utc_dates(dates: &[&str]) -> Vec<i64> {
+    dates
+        .iter()
+        .map(|date| {
+            NaiveDate::parse_from_str(date, "%Y%m%d")
+                .unwrap()
+                .and_time(chrono::NaiveTime::MIN)
+                .and_utc()
+                .timestamp_millis()
+        })
+        .collect()
+}
+
+#[test]
+fn an_all_day_series_adds_dates_once() {
+    let raw = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:days@test\r\n\
+               DTSTART;VALUE=DATE:20261201\r\nRRULE:FREQ=WEEKLY;COUNT=2\r\n\
+               RDATE;VALUE=DATE:20261205,20261208\r\n\
+               END:VEVENT\r\nEND:VCALENDAR\r\n";
+    let start = utc_dates(&["20261201"])[0];
+    let found = expand(
+        "FREQ=WEEKLY;COUNT=2",
+        start,
+        DAY,
+        true,
+        Some(raw),
+        start,
+        start + 60 * DAY,
+    )
+    .unwrap();
+    assert_eq!(
+        found.iter().map(|o| o.start).collect::<Vec<_>>(),
+        utc_dates(&["20261201", "20261205", "20261208"])
+    );
+    assert!(found.iter().all(|o| o.end - o.start == DAY));
+}
+
+#[test]
+fn a_date_added_twice_shows_once_and_one_past_until_shows() {
+    assert_eq!(
+        starts(
+            "20261201T0900",
+            "FREQ=DAILY;COUNT=3",
+            "RDATE;TZID=America/New_York:20261202T090000\r\n",
+            "20270101T0000"
+        ),
+        list(&["20261201T0900", "20261202T0900", "20261203T0900"])
+    );
+    // RDATE doesn't answer to the rule's UNTIL.
+    assert_eq!(
+        starts(
+            "20261201T0900",
+            "FREQ=DAILY;UNTIL=20261202T235959Z",
+            "RDATE;TZID=America/New_York:20261210T090000\r\n",
+            "20270101T0000"
+        ),
+        list(&["20261201T0900", "20261202T0900", "20261210T0900"])
+    );
+}
+
+#[test]
+fn a_week_number_without_days_is_the_whole_week() {
+    assert_eq!(
+        starts(
+            "19970512T0900",
+            "FREQ=YEARLY;BYWEEKNO=20;COUNT=10",
+            "",
+            "19990101T0000"
+        ),
+        cat(vec![
+            on("199705", &[12, 13, 14, 15, 16, 17, 18]),
+            on("199805", &[11, 12, 13]),
+        ])
+    );
+}
+
+#[test]
+fn a_numbered_weekday_in_a_yearly_rule_counts_within_its_month() {
+    let to = "20290101T0000";
+    assert_eq!(
+        starts(
+            "20260525T0900",
+            "FREQ=YEARLY;BYMONTH=5;BYDAY=-1MO;COUNT=3",
+            "",
+            to
+        ),
+        list(&["20260525T0900", "20270531T0900", "20280529T0900"])
+    );
+    assert_eq!(
+        starts(
+            "20260510T0900",
+            "FREQ=YEARLY;BYMONTH=5;BYDAY=2SU;COUNT=2",
+            "",
+            to
+        ),
+        list(&["20260510T0900", "20270509T0900"])
+    );
+}
