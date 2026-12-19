@@ -354,10 +354,13 @@ school's or company's mail server presents a certificate for the provider's
 name instead of its own. Flectar Mail refuses such a server by default, as
 someone impersonating it would look the same. When connecting fails only for
 that reason, the account form shows the names the certificate is issued for,
-its organization, issuer, validity, SHA-256 fingerprint and certification
-path, with a warning. The focus starts on **Don't trust**, which leaves it
-untrusted, and **Trust this certificate** accepts it for that server and port
-alone. The other checks still apply, so the certificate has to come from an
+its organization, issuer, validity, SHA-256 fingerprint and a certification
+path, with a warning. Flectar Mail builds that path from the roots that come
+with the app and the account's imported certificates, and says which of them
+it ends at, or that the rest of the path couldn't be shown. The system's own
+check may have used another path. The focus starts on **Don't trust**, which
+leaves it untrusted, and **Trust this certificate** accepts it for that server
+and port. The other checks still apply, so the certificate has to come from an
 authority the device trusts and be within its validity period.
 
 Each trusted certificate is listed in the account's form, where **Remove**

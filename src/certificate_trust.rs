@@ -8,7 +8,7 @@
 
 use super::*;
 use flectar_mail_core::models::CertificateException;
-use flectar_mail_core::net::tls::{CertificateMismatch, fingerprint};
+use flectar_mail_core::net::tls::{CertificateMismatch, PathAnchor, fingerprint};
 
 thread_local! {
     /// The certificate the form shows for the user's choice.
@@ -181,7 +181,11 @@ fn untrusted(
         valid_until: date(certificate.not_after).into(),
         fingerprint: four_lines(&certificate.fingerprint()).into(),
         path: ModelRc::new(VecModel::from(path)),
-        completed_by_system: certificate.completed_by_system,
+        path_end: match certificate.anchor {
+            PathAnchor::Bundled => CertificatePathEnd::Bundled,
+            PathAnchor::Imported => CertificatePathEnd::Imported,
+            PathAnchor::NotFound => CertificatePathEnd::NotFound,
+        },
         changed: mismatch.changed && trusted.is_some(),
         previous_names: trusted
             .map(|trusted| trusted.names.join(", "))
@@ -265,7 +269,7 @@ mod tests {
                 not_before: None,
                 not_after: None,
                 path: Vec::new(),
-                completed_by_system: true,
+                anchor: PathAnchor::NotFound,
             },
             changed: false,
         }

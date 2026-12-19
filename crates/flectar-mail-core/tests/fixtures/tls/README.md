@@ -18,5 +18,8 @@ the others. `path-impostor.pem` has the intermediate's subject but another
 key, and the root issued it too. `client-auth.pem` names localhost but is
 only for client authentication, and `wildcard.pem` names only
 `*.provider.example`. The root issued both, with the same key as the others.
-These are valid from 2020 to 2126, and the keys of the root, the
+`path-cross-root.pem` is a second such root, and
+`path-cross-intermediate.pem` has the intermediate's subject and key but is
+issued by that second root, so `path-server.pem` verifies along two paths.
+These are valid from 2020 to 2126, and the keys of both roots, the
 intermediate and the impostor were discarded.
