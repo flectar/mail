@@ -1,5 +1,5 @@
 import { HorizontalBox, VerticalBox } from "std-widgets.slint";
-import { AppTheme, ThemeUtilities, LayoutMetrics, SettingsMetrics } from "../design-system.slint";
+import { AppTheme, ThemeUtilities, LayoutMetrics, SettingsMetrics, TabStripMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Button } from "button.slint";
 import { LineEdit, RadioButton } from "controls.slint";
@@ -105,7 +105,7 @@ component ThemeModeCard inherits FocusVisibleScope {
         border-radius: LayoutMetrics.corner-radius;
         border-width: root.selected || root.focus-visible ? 2px : 1px;
         border-color: root.selected || root.focus-visible ? AppTheme.accent : AppTheme.border;
-        background: mode-hit.has-hover ? AppTheme.control-bg : AppTheme.surface;
+        background: mode-hit.has-hover ? AppTheme.control-bg : TabStripMetrics.layered ? transparent : AppTheme.surface;
         Rectangle {
             x: 9px; y: 8px; width: parent.width - 18px; height: 32px;
             border-radius: LayoutMetrics.corner-base * 0.5; border-width: 1px; border-color: AppTheme.border; clip: true;
@@ -502,7 +502,8 @@ export component ThemeEditor inherits Rectangle {
     // A box on the page where the look's cards are boxes, as the cards
     // beside it are, with the full line color around the darker ground.
     border-color: SettingsMetrics.boxed-cards ? AppTheme.border : AppTheme.border-subtle;
-    background: SettingsMetrics.boxed-cards ? AppTheme.surface-raised : AppTheme.surface;
+    background: SettingsMetrics.boxed-cards ? AppTheme.surface-raised
+        : TabStripMetrics.layered ? TabStripMetrics.content : AppTheme.surface;
 
     function begin-edit() {
         ThemeDraft.begin();

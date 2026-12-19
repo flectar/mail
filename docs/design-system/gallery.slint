@@ -9,6 +9,7 @@ import { Typeface } from "../../ui/typeface.slint";
 import { Button } from "../../ui/components/button.slint";
 import { CheckBox, IconButton, LineEdit, RadioButton, SelectionCheckBox, Switch, TextEdit } from "../../ui/components/controls.slint";
 import { DateField } from "../../ui/components/date-field.slint";
+import { MenuButton } from "../../ui/components/menu-button.slint";
 import { Select } from "../../ui/components/select.slint";
 import { TimeField } from "../../ui/components/time-field.slint";
 import { Tabs } from "../../ui/components/tabs.slint";
@@ -118,6 +119,61 @@ export component Gallery inherits Window {
                 IconButton { icon: Icons.chevron-right; icon-color: AppTheme.secondary; hover-background: AppTheme.control-bg; tooltip-text: "Next"; }
                 IconButton { icon: Icons.search; icon-color: AppTheme.secondary; idle-background: AppTheme.control-bg; tooltip-text: "Search"; }
                 IconButton { icon: Icons.calendar-add-filled; primary: true; tooltip-text: "New event"; }
+            }
+        }
+
+        Section {
+            title: "Menu buttons";
+            note: "Shows what its menu chose and opens that menu. In a pane it looks like the buttons around it, and on a bar like that bar's own.";
+            HorizontalLayout {
+                spacing: 12px;
+                alignment: start;
+                MenuButton {
+                    width: 200px;
+                    label: "Profile";
+                    text: "All accounts";
+                    check-column: true;
+                    entries: [
+                        { id: "all", title: "All accounts", detail: "3 accounts", checkable: true, checked: true },
+                        { id: "work", title: "Work", dot: #8b5cf6, detail: "2 accounts", checkable: true },
+                    ];
+                }
+                MenuButton {
+                    width: 200px;
+                    label: "Profile";
+                    text: "Work";
+                    dot: #8b5cf6;
+                    selected: true;
+                    check-column: true;
+                    entries: [
+                        { id: "all", title: "All accounts", detail: "3 accounts", checkable: true },
+                        { id: "work", title: "Work", dot: #8b5cf6, detail: "2 accounts", checkable: true, checked: true },
+                    ];
+                }
+                MenuButton { width: 200px; text: "Disabled"; enabled: false; }
+            }
+            HorizontalLayout {
+                spacing: 12px;
+                alignment: start;
+                MenuButton {
+                    width: self.content-width;
+                    height: LayoutMetrics.small-control-height;
+                    on-bar: true;
+                    label: "Profile";
+                    text: "All accounts";
+                    entries: [{ id: "all", title: "All accounts", checkable: true, checked: true }];
+                }
+                MenuButton {
+                    width: self.content-width;
+                    height: LayoutMetrics.small-control-height;
+                    on-bar: true;
+                    label: "Profile";
+                    text: "Work";
+                    dot: #8b5cf6;
+                    selected: true;
+                    entries: [{ id: "work", title: "Work", dot: #8b5cf6, checkable: true, checked: true }];
+                }
+                Caption { text: "On a bar"; vertical-alignment: center; }
             }
         }
 
