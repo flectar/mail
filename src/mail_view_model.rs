@@ -567,6 +567,8 @@ pub(super) fn render_current(
     runtime: &tokio::runtime::Handle,
 ) -> Result<(), String> {
     if app.get_active_view() != "mail" {
+        next_reader_generation();
+        NEW_MESSAGE_WAITING.set(false);
         let mut state = state.borrow_mut();
         state.email_renderer.borrow_mut().clear();
         release_unselected_bodies(&mut state.messages, None);
@@ -670,14 +672,7 @@ pub(super) fn render_current(
         state.conversation_owner_id = None;
         state.conversation_messages.clear();
         state.conversation_selected_index = 0;
-        state.conversation_rows.set_vec(Vec::new());
         state.kept.clear();
-        drop(state);
-        // "View plain text" is a message action, not a global display mode.
-        app.global::<ReaderUi>().set_text_mode(false);
-        app.global::<ReaderUi>().set_source_mode(false);
-        crate::message_source::hide(&ReaderRef::main(app));
-        app.global::<ReaderUi>().set_rendering_info_open(false);
     }
 
     let (
@@ -801,119 +796,53 @@ pub(super) fn render_current(
     crate::reader_window::list_changed();
 
     if let Some(email) = selected_email {
-        let email_id = email.id;
-        let thread_subject = email.subject.clone();
-        // Messages kept open follow the conversation's active message (#435).
-        {
-            let mut state = state.borrow_mut();
-            let state = &mut *state;
-            let active = (state.conversation_owner_id == Some(email_id))
-                .then(|| {
-                    state
-                        .conversation_messages
-                        .get(state.conversation_selected_index)
-                })
-                .flatten()
-                .map(|message| message.id);
-            match active {
-                Some(active) => kept_messages::reconcile(app, state, active),
-                None => state.kept.clear(),
+        // A newly selected message waits for the frame that shows the list's
+        // new highlight, so the highlight answers the key press at once
+        // (#1066). The reader keeps the previous message, header and body,
+        // until then, and both change in the same frame. A newer render
+        // drops the wait, so messages passed on the way are never shown.
+        let generation = next_reader_generation();
+        // A render that comes while a new message waits still shows a new
+        // message.
+        let selection_changed = selection_changed || NEW_MESSAGE_WAITING.take();
+        let show = {
+            let app = app.as_weak();
+            let state = Rc::clone(state);
+            move || {
+                if READER_GENERATION.get() != generation {
+                    return Ok(());
+                }
+                NEW_MESSAGE_WAITING.set(false);
+                let Some(app) = app.upgrade() else {
+                    return Ok(());
+                };
+                show_selected(
+                    &app,
+                    &state,
+                    email,
+                    selection_changed,
+                    &favicon_icons,
+                    &email_renderer,
+                    use_wgpu,
+                    allow_remote_images,
+                    using_core,
+                )
             }
-        }
-        let (mut display_email, conversation_ready, conversation_selected_index, sent_here) = {
-            let state = state.borrow();
-            let conversation_ready = state.conversation_owner_id == Some(email_id)
-                && !state.conversation_messages.is_empty();
-            // A reply reminder waits on mail the user sent in the
-            // conversation.
-            let sent_here = if conversation_ready {
-                state
-                    .conversation_messages
-                    .iter()
-                    .any(|message| message.is_outgoing)
-            } else {
-                email.is_outgoing || email.has_replied
-            };
-            let display_email = conversation_ready
-                .then(|| {
-                    state
-                        .conversation_messages
-                        .get(state.conversation_selected_index)
-                        .cloned()
-                })
-                .flatten()
-                .unwrap_or(email);
-            if conversation_ready {
-                let viewport_width = email_viewport_size(&ReaderRef::main(app)).0 as f32;
-                let kept = kept_messages::rows(&state, viewport_width);
-                reconcile_model_rows_by(
-                    &state.conversation_rows,
-                    make_thread_rows(
-                        &state.conversation_messages,
-                        state.conversation_selected_index,
-                        &favicon_icons,
-                        &kept,
-                    ),
-                    |row| row.index,
-                    PartialEq::eq,
-                );
-            }
-            app.global::<OpenMessages>()
-                .set_count(i32::try_from(state.kept.open.count()).unwrap_or(i32::MAX));
-            (
-                display_email,
-                conversation_ready,
-                state.conversation_selected_index,
-                sent_here,
-            )
         };
-        if conversation_ready {
-            display_email.subject = thread_subject;
-        }
-        app.global::<ReaderUi>()
-            .set_selected_thread_index(if conversation_ready {
-                i32::try_from(conversation_selected_index).unwrap_or(i32::MAX)
-            } else {
-                0
+        if selection_changed && crate::next_frame::is_reported() {
+            NEW_MESSAGE_WAITING.set(true);
+            crate::next_frame::after_next_frame(move || {
+                if let Err(error) = show() {
+                    eprintln!("message: {error}");
+                }
             });
-        if (using_core || display_email.body_pending)
-            && (!conversation_ready || display_email.html.is_none())
-        {
-            app.global::<EmailReader>()
-                .invoke_ensure_body(if conversation_ready {
-                    display_email.id
-                } else {
-                    email_id
-                });
+            return Ok(());
         }
-        apply_selected_favicon(
-            &ReaderRef::main(app),
-            favicon_icons.get(&display_email.domain),
-        );
-        let reminder = app.global::<ReminderUi>();
-        reminder.set_open_remind_time(
-            display_email
-                .reply_reminder_at
-                .map(|at| upcoming_time(at, &Local::now()))
-                .unwrap_or_default()
-                .into(),
-        );
-        reminder.set_open_due(display_email.reply_reminder_due);
-        reminder.set_can_remind(sent_here);
-        let applied = apply_email(
-            &ReaderRef::main(app),
-            display_email,
-            &email_renderer,
-            use_wgpu,
-            allow_remote_images,
-        );
-        // Messages kept open show their messages as they are now.
-        let mut state = state.borrow_mut();
-        if kept_messages::paint(app, &mut state) {
-            refresh_thread_rows(app, &state);
-        }
-        applied
+        show()
     } else {
+        next_reader_generation();
+        NEW_MESSAGE_WAITING.set(false);
+        clear_selection_modes(app, &state.borrow());
         app.global::<EmailReader>().invoke_ensure_body(-1);
         email_renderer.borrow_mut().clear();
         state.borrow_mut().kept.clear();
@@ -964,6 +893,160 @@ pub(super) fn render_current(
         ));
         Ok(())
     }
+}
+
+thread_local! {
+    /// Counts the main reader's updates, so a newly selected message waiting
+    /// for the next frame is dropped once a newer update came.
+    static READER_GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Whether a newly selected message waits for the next frame.
+    static NEW_MESSAGE_WAITING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn next_reader_generation() -> u64 {
+    let generation = READER_GENERATION.get().wrapping_add(1);
+    READER_GENERATION.set(generation);
+    generation
+}
+
+/// What the reader drops when another message is selected.
+fn clear_selection_modes(app: &AppWindow, state: &InboxState) {
+    state.conversation_rows.set_vec(Vec::new());
+    // "View plain text" is a message action, not a global display mode.
+    app.global::<ReaderUi>().set_text_mode(false);
+    app.global::<ReaderUi>().set_source_mode(false);
+    crate::message_source::hide(&ReaderRef::main(app));
+    app.global::<ReaderUi>().set_rendering_info_open(false);
+}
+
+/// Shows the selected message in the main reader.
+#[allow(clippy::too_many_arguments)]
+fn show_selected(
+    app: &AppWindow,
+    state: &Rc<RefCell<InboxState>>,
+    email: MailMessage,
+    selection_changed: bool,
+    favicon_icons: &HashMap<String, FaviconImages>,
+    email_renderer: &Rc<RefCell<GpuEmailRenderer>>,
+    use_wgpu: bool,
+    allow_remote_images: bool,
+    using_core: bool,
+) -> Result<(), String> {
+    if selection_changed {
+        clear_selection_modes(app, &state.borrow());
+    }
+    let email_id = email.id;
+    let thread_subject = email.subject.clone();
+    // Messages kept open follow the conversation's active message (#435).
+    {
+        let mut state = state.borrow_mut();
+        let state = &mut *state;
+        let active = (state.conversation_owner_id == Some(email_id))
+            .then(|| {
+                state
+                    .conversation_messages
+                    .get(state.conversation_selected_index)
+            })
+            .flatten()
+            .map(|message| message.id);
+        match active {
+            Some(active) => kept_messages::reconcile(app, state, active),
+            None => state.kept.clear(),
+        }
+    }
+    let (mut display_email, conversation_ready, conversation_selected_index, sent_here) = {
+        let state = state.borrow();
+        let conversation_ready = state.conversation_owner_id == Some(email_id)
+            && !state.conversation_messages.is_empty();
+        // A reply reminder waits on mail the user sent in the
+        // conversation.
+        let sent_here = if conversation_ready {
+            state
+                .conversation_messages
+                .iter()
+                .any(|message| message.is_outgoing)
+        } else {
+            email.is_outgoing || email.has_replied
+        };
+        let display_email = conversation_ready
+            .then(|| {
+                state
+                    .conversation_messages
+                    .get(state.conversation_selected_index)
+                    .cloned()
+            })
+            .flatten()
+            .unwrap_or(email);
+        if conversation_ready {
+            let viewport_width = email_viewport_size(&ReaderRef::main(app)).0 as f32;
+            let kept = kept_messages::rows(&state, viewport_width);
+            reconcile_model_rows_by(
+                &state.conversation_rows,
+                make_thread_rows(
+                    &state.conversation_messages,
+                    state.conversation_selected_index,
+                    favicon_icons,
+                    &kept,
+                ),
+                |row| row.index,
+                PartialEq::eq,
+            );
+        }
+        app.global::<OpenMessages>()
+            .set_count(i32::try_from(state.kept.open.count()).unwrap_or(i32::MAX));
+        (
+            display_email,
+            conversation_ready,
+            state.conversation_selected_index,
+            sent_here,
+        )
+    };
+    if conversation_ready {
+        display_email.subject = thread_subject;
+    }
+    app.global::<ReaderUi>()
+        .set_selected_thread_index(if conversation_ready {
+            i32::try_from(conversation_selected_index).unwrap_or(i32::MAX)
+        } else {
+            0
+        });
+    if (using_core || display_email.body_pending)
+        && (!conversation_ready || display_email.html.is_none())
+    {
+        app.global::<EmailReader>()
+            .invoke_ensure_body(if conversation_ready {
+                display_email.id
+            } else {
+                email_id
+            });
+    }
+    apply_selected_favicon(
+        &ReaderRef::main(app),
+        favicon_icons.get(&display_email.domain),
+    );
+    let reminder = app.global::<ReminderUi>();
+    reminder.set_open_remind_time(
+        display_email
+            .reply_reminder_at
+            .map(|at| upcoming_time(at, &Local::now()))
+            .unwrap_or_default()
+            .into(),
+    );
+    reminder.set_open_due(display_email.reply_reminder_due);
+    reminder.set_can_remind(sent_here);
+    let applied = apply_email(
+        &ReaderRef::main(app),
+        display_email,
+        email_renderer,
+        use_wgpu,
+        allow_remote_images,
+    );
+    // Messages kept open show their messages as they are now.
+    let mut state = state.borrow_mut();
+    if kept_messages::paint(app, &mut state) {
+        refresh_thread_rows(app, &state);
+    }
+    applied
 }
 
 pub(super) fn select_thread_message(
