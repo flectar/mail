@@ -6993,6 +6993,23 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         }
     });
 
+    let retry_body_app = app.as_weak();
+    let retry_body_state = Rc::clone(&state);
+    let retry_body_runtime = runtime.clone();
+    app.global::<EmailReader>()
+        .on_retry_body(move |message_id| {
+            let Some(app) = retry_body_app.upgrade() else {
+                return;
+            };
+            let core = retry_body_state.borrow().core.clone();
+            retry_body(
+                &ReaderRef::main(&app),
+                core,
+                &retry_body_runtime,
+                message_id,
+            );
+        });
+
     let retry_app = app.as_weak();
     let retry_state = Rc::clone(&state);
     let retry_runtime = runtime.clone();

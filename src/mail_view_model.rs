@@ -1020,7 +1020,8 @@ pub(super) fn make_thread_rows(
                 to: message.to.clone().into(),
                 unread: message.unread,
                 outgoing: message.is_outgoing,
-                body_pending: message.body_pending,
+                // A body that couldn't be downloaded shows its preview.
+                body_pending: message.body_pending && message.body_failure.is_empty(),
                 selected: index == selected_index,
                 open: kept.layout.open,
                 body_aspect: kept.layout.body_aspect,
@@ -2647,6 +2648,7 @@ mod tests {
             text: None,
             attachments: Vec::new(),
             body_pending: true,
+            body_failure: String::new(),
             sender_verification: String::new(),
             can_unsubscribe: false,
             can_block: false,

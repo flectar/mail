@@ -2289,10 +2289,28 @@ export component MailReadingPane inherits FocusScope {
                                                     Text { text: @tr("Some images could not be loaded."); overflow: elide; color: root.secondary-text; vertical-alignment: center; horizontal-stretch: 1; }
                                                     ReaderControl { compact: root.compact; icon: Icons.sync; tooltip-text: @tr("Retry images"); clicked => { EmailReader.retry-images(); } }
                                                 }
-                                                if EmailReader.body-pending : HorizontalBox {
+                                                if EmailReader.body-pending && EmailReader.body-failure == "" : HorizontalBox {
                                                     height: root.compact ? 44px : 32px; padding: 0px; padding-left: root.card-notice-padding; spacing: 8px;
                                                     Text { text: @tr("Loading message…"); color: root.secondary-text; vertical-alignment: center; horizontal-stretch: 1; }
                                                     ReaderControl { compact: root.compact; interactive: true; icon: Icons.sync; tooltip-text: @tr("Reload message"); clicked => { EmailReader.ensure-body(EmailReader.message-id); } }
+                                                }
+                                                // The body couldn't be downloaded. Asking again
+                                                // is the user's choice, so an offline reader
+                                                // doesn't retry in a loop (#1116).
+                                                if EmailReader.body-pending && EmailReader.body-failure != "" : HorizontalLayout {
+                                                    padding-left: root.card-notice-padding;
+                                                    padding-right: root.card-notice-padding;
+                                                    SourceBar {
+                                                        // Its one-line probe mustn't widen the card.
+                                                        min-width: 0px;
+                                                        compact: root.compact;
+                                                        text: EmailReader.body-failure == "unreachable"
+                                                            ? @tr("This message couldn't be downloaded. Check the connection and try again.")
+                                                            : @tr("This message couldn't be downloaded.");
+                                                        text-color: root.secondary-text;
+                                                        buttons: [{ id: "retry", title: @tr("Try again") }];
+                                                        activated(id) => { EmailReader.retry-body(EmailReader.message-id); }
+                                                    }
                                                 }
                                                 if EmailReader.notice != "" : HorizontalLayout {
                                                     padding-left: root.card-notice-padding;
@@ -2311,7 +2329,7 @@ export component MailReadingPane inherits FocusScope {
                                                 width: root.email-viewport-width;
                                                 height: root.message-body-content-height;
                                                 z: 50;
-                                                active: EmailReader.body-pending;
+                                                active: EmailReader.body-pending && EmailReader.body-failure == "";
                                                 surface-color: root.card-fill;
                                                 base-color: root.control-bg;
                                                 highlight-color: root.surface-raised;

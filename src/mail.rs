@@ -124,6 +124,9 @@ pub struct MailMessage {
     /// The row is showing its snippet while the core fetches the real MIME
     /// body. The shell uses this to retry a missed/late MailUpdated event.
     pub body_pending: bool,
+    /// Why the pending body couldn't be downloaded: "unreachable" or
+    /// "failed". Empty while it loads (#1116).
+    pub body_failure: String,
     /// Empty, or the strongest receiver-reported authentication kind:
     /// domain, microsoft, bimi, or brand.
     pub sender_verification: String,
@@ -197,6 +200,7 @@ impl MailMessage {
             text: None,
             html_part: true,
             body_pending: false,
+            body_failure: String::new(),
             sender_verification: String::new(),
             can_unsubscribe: false,
             can_block: false,
@@ -3241,6 +3245,13 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    /// Ask again for a body that couldn't be downloaded (#1116).
+    pub async fn retry_body(&self, message_id: i64) {
+        if let Err(error) = self.core.retry_body(message_id).await {
+            tracing::warn!(message_id, %error, "could not ask again for a message");
+        }
+    }
+
     /// The inbox messages from the list `message_id` came from.
     pub async fn list_inbox_messages(&self, message_id: i64) -> Result<Vec<i64>, String> {
         self.core
@@ -4969,6 +4980,7 @@ fn summary_to_message(
         html_part: false,
         text: None,
         body_pending: true,
+        body_failure: String::new(),
         sender_verification: String::new(),
         can_unsubscribe: false,
         can_block: false,
@@ -5101,6 +5113,7 @@ fn message_summary_to_message(
         html_part: false,
         text: None,
         body_pending: true,
+        body_failure: String::new(),
         sender_verification: String::new(),
         can_unsubscribe: false,
         can_block: false,
@@ -5230,6 +5243,11 @@ fn detail_to_message(row: &MailMessage, message: &MessageDetail, body_loaded: bo
             None
         },
         body_pending: message.body_state != "cached",
+        body_failure: message
+            .body_failure
+            .filter(|_| message.body_state != "cached")
+            .map(|failure| failure.as_str().to_owned())
+            .unwrap_or_default(),
         sender_verification: message.sender_verification.as_str().to_owned(),
         can_unsubscribe: !message.is_draft
             && !message.is_outgoing

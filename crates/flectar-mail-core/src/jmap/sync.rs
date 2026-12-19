@@ -4530,9 +4530,8 @@ async fn body_actor(ctx: SyncCtx, config: AccountConfig, mut rx: mpsc::Receiver<
                 if let Err(error) = fetch_body(&ctx, &config, &mut session, message_id).await {
                     session = None;
                     tracing::warn!(account_id=config.id, message_id, error=%error, "JMAP body fetch failed");
-                    let _ = ctx
-                        .db
-                        .write(move |conn| repo::messages::cancel_body_fetch(conn, message_id))
+                    let failure = crate::sync::body_failures::BodyFailure::of(&error);
+                    crate::sync::body_failures::release_all(&ctx, config.id, [message_id], failure)
                         .await;
                 }
             }

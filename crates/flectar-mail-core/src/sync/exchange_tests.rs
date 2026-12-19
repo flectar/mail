@@ -977,3 +977,15 @@ async fn a_folder_left_out_syncs_when_it_is_checked() {
         vec![kept("Archive 2020", "Old project", false, false)]
     );
 }
+
+/// A body Exchange couldn't download is released as failed, and the reader
+/// is told, instead of loading until the message is opened again (#1116).
+#[tokio::test]
+async fn an_exchange_body_that_failed_to_download_says_so() {
+    use crate::sync::body_failures::{BodyFailure, testing};
+    // Without a password, the request fails before it reaches the server.
+    let mut fixture = testing::refused("exchange", false).await;
+    let requests = fixture.request();
+    body_actor(fixture.ctx.clone(), fixture.config.clone(), requests).await;
+    fixture.assert_failed(BodyFailure::Failed).await;
+}

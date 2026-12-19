@@ -2213,6 +2213,7 @@ mod tests {
             is_outgoing: false,
             snippet: String::new(),
             body_state: "cached".into(),
+            body_failure: None,
             text_body: Some(text.into()),
             html_body: None,
             automation_note: None,

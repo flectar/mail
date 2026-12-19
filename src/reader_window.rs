@@ -800,6 +800,16 @@ fn connect(windows: &Rc<Windows>, app: &AppWindow, reader: &Rc<WindowReader>) {
     email.on_mailbox_text(|name, address| mailbox_text(&name, &address).into());
     email.on_ensure_body(move |message_id| ensure_body(id, message_id));
     email.on_retry_images(move || show_again(id));
+    email.on_retry_body(move |message_id| {
+        let (Some(windows), Some(reader)) = (registry(), find(id)) else {
+            return;
+        };
+        let Some(app) = windows.app.upgrade() else {
+            return;
+        };
+        let core = windows.state.borrow().core.clone();
+        retry_body(&reader.reader(&app), core, &windows.runtime, message_id);
+    });
 
     register_renderer_input_callbacks(&host, &reader.renderer, false, windows.opener.clone());
     crate::invitation::attach(&host);
