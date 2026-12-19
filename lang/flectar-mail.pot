@@ -441,6 +441,7 @@ msgstr ""
 #: ui/dialogs/settings-dialog.slint
 #: ui/dialogs/shortcut-editor.slint
 #: ui/link-services.slint
+#: ui/remote-images.slint
 #: ui/translation.slint
 #: ui/views/contacts-view.slint
 msgid "Remove"
@@ -449,6 +450,7 @@ msgstr ""
 #: ui/ai.slint
 #: ui/certificate-trust.slint
 #: ui/components/composer-controls.slint
+#: ui/remote-images.slint
 #: ui/translation.slint
 msgid "Remove {}"
 msgstr ""
@@ -2884,6 +2886,10 @@ msgid "Remote body images and sender favicons enabled."
 msgstr ""
 
 #: ui/app.slint
+msgid "Remote images blocked except for allowed senders."
+msgstr ""
+
+#: ui/app.slint
 msgid "Remote images blocked."
 msgstr ""
 
@@ -3212,6 +3218,51 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Could not unblock: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "You can allow up to {} senders and domains."
+msgstr ""
+
+#: ui/app.slint
+msgid "Import allowed senders"
+msgstr ""
+
+#: ui/app.slint
+msgid "Export allowed senders"
+msgstr ""
+
+#: ui/app.slint
+#: ui/remote-images.slint
+msgid "Allowed senders and domains"
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not import allowed senders: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "This file is too large for a list of allowed senders."
+msgstr ""
+
+#: ui/app.slint
+msgid "Choose a valid JSON list of allowed senders exported from Flectar Mail."
+msgstr ""
+
+#: ui/app.slint
+msgid "No new senders or domains to add."
+msgstr ""
+
+#: ui/app.slint
+msgid "Allowed senders exported."
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not export allowed senders: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not save allowed senders: {}"
 msgstr ""
 
 #: ui/app.slint
@@ -4666,6 +4717,7 @@ msgstr ""
 
 #: ui/components/account-mail-preferences.slint
 #: ui/dialogs/settings-dialog.slint
+#: ui/remote-images.slint
 #: ui/shared-mailboxes.slint
 #: ui/views/contacts-view.slint
 #: ui/views/onboarding-view.slint
@@ -4725,6 +4777,7 @@ msgstr ""
 #: ui/dialogs/unsubscribe-dialog.slint
 #: ui/link-services.slint
 #: ui/network.slint
+#: ui/remote-images.slint
 #: ui/shared-mailboxes.slint
 #: ui/views/contacts-view.slint
 #: ui/views/files-view.slint
@@ -10967,6 +11020,14 @@ msgid "Remote images"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Load images from all senders"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "allowed senders domains exceptions tracking pixels"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Links"
 msgstr ""
 
@@ -11094,10 +11155,10 @@ msgstr ""
 msgid ""
 "general theme appearance palette app icon dock taskbar launcher language "
 "time clock 12-hour 24-hour workspace layout window frameless title bar "
-"renderer privacy remote images sync group messages date inbox tray "
-"background startup sign in login download location folder attachments save "
-"tabs conversations threads reduce motion animation accessibility text size "
-"font"
+"renderer privacy remote images allowed senders domains exceptions sync group "
+"messages date inbox tray background startup sign in login download location "
+"folder attachments save tabs conversations threads reduce motion animation "
+"accessibility text size font"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -11411,15 +11472,13 @@ msgid "Only when I answer"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Load sender favicons and images embedded in message bodies."
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Unavailable in this minimal build."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Off by default to block tracking pixels and minimize memory use."
+msgid ""
+"Includes sender icons and tracking pixels. When off, images load "
+"automatically only in mail from your allowed senders."
 msgstr ""
 
 #. "utm_source" is part of web addresses; it stays as it is.
@@ -11835,6 +11894,7 @@ msgid "Replace the changes"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+#: ui/remote-images.slint
 msgid "Allow"
 msgstr ""
 
@@ -13031,6 +13091,18 @@ msgid ""
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Remove all allowed senders?"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Images in their mail are blocked again on every device you sync."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Remove all"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Reset all shortcuts?"
 msgstr ""
 
@@ -14115,6 +14187,109 @@ msgid_plural "Show {n} more receipts"
 msgstr[0] ""
 msgstr[1] ""
 
+#: ui/remote-images.slint
+msgid "Always load images?"
+msgstr ""
+
+#: ui/remote-images.slint
+msgid "Allow images from this address across all your accounts."
+msgstr ""
+
+#: ui/remote-images.slint
+msgid ""
+"Allow just this address or everyone at {} across all your accounts. "
+"Subdomains stay blocked."
+msgstr ""
+
+#: ui/remote-images.slint
+msgid "Loading images can tell senders when you read their mail."
+msgstr ""
+
+#: ui/remote-images.slint
+msgid ""
+"Loading images can tell senders when you read their mail. Anyone can have an "
+"address at a shared domain."
+msgstr ""
+
+#: ui/remote-images.slint
+msgid "Only this address"
+msgstr ""
+
+#: ui/remote-images.slint
+msgid "Everyone at this domain"
+msgstr ""
+
+#: ui/remote-images.slint
+msgid "Senders and domains to add"
+msgstr ""
+
+#: ui/remote-images.slint
+msgid "Exact domain"
+msgstr ""
+
+#: ui/remote-images.slint
+msgid "Also allowed by domain"
+msgstr ""
+
+#: ui/remote-images.slint
+msgid "Allowed senders ({})"
+msgstr ""
+
+#: ui/remote-images.slint
+msgid "Add this to your allowed senders?"
+msgid_plural "Add these {n} to your allowed senders?"
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/remote-images.slint
+msgid ""
+"Allowed senders apply across all your accounts, and a domain allows every "
+"address there."
+msgstr ""
+
+#: ui/remote-images.slint
+#: ui/shared-mailboxes.slint
+msgid "Add"
+msgstr ""
+
+#: ui/remote-images.slint
+msgid ""
+"Allowed senders take effect when you turn off loading images from all "
+"senders."
+msgstr ""
+
+#: ui/remote-images.slint
+msgid ""
+"Allowed senders apply across all your accounts to authenticated mail outside "
+"Spam. Blocked senders stay blocked."
+msgstr ""
+
+#: ui/remote-images.slint
+msgid ""
+"No allowed senders yet. Choose “Always load…” on a message to add its "
+"sender or domain."
+msgstr ""
+
+#: ui/remote-images.slint
+msgid "Search senders"
+msgstr ""
+
+#: ui/remote-images.slint
+msgid "No matching senders or domains."
+msgstr ""
+
+#: ui/remote-images.slint
+msgid "Import…"
+msgstr ""
+
+#: ui/remote-images.slint
+msgid "Export…"
+msgstr ""
+
+#: ui/remote-images.slint
+msgid "Remove all…"
+msgstr ""
+
 #: ui/shared-mailboxes.slint
 msgid ""
 "Open a mailbox your organization shares with you, such as a team's address. "
@@ -14129,10 +14304,6 @@ msgstr ""
 
 #: ui/shared-mailboxes.slint
 msgid "Adding…"
-msgstr ""
-
-#: ui/shared-mailboxes.slint
-msgid "Add"
 msgstr ""
 
 #: ui/shortcuts.slint
@@ -15518,6 +15689,14 @@ msgstr ""
 
 #: ui/views/mail-reading-pane.slint
 msgid "Load images"
+msgstr ""
+
+#: ui/views/mail-reading-pane.slint
+msgid "Always load…"
+msgstr ""
+
+#: ui/views/mail-reading-pane.slint
+msgid "Always load images…"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint

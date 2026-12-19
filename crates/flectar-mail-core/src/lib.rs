@@ -58,6 +58,7 @@ pub mod pop3;
 mod prefetch;
 pub mod queue;
 mod read_receipts;
+pub mod remote_images;
 pub mod route;
 pub mod rules;
 pub mod scheduler;
@@ -5947,6 +5948,7 @@ impl Core {
                 } else if let Some(written) = repo::messages::written_body(conn, message_id)? {
                     detail.text_body = written.text;
                     detail.html_body = written.html;
+                    detail.shows_messages_inside = false;
                 }
                 let cached_raw_path = if detail.sender_verification.is_verified() {
                     None
@@ -24889,6 +24891,7 @@ mod winmail_tests {
             )]
         );
         assert_eq!(opened.text_body.as_deref(), Some("See attached."));
+        assert!(!opened.shows_messages_inside);
         assert_eq!(
             read_once(&core, &mut events, thread_id, container).await,
             Some(true)
@@ -24930,6 +24933,8 @@ mod winmail_tests {
         let html = read.html_body.as_deref().unwrap();
         assert!(html.contains("flectar-embedded-message"), "{html}");
         assert!(html.contains("<p>Numbers attached, zebra.</p>"), "{html}");
+        // Bo wrote it, not whoever sent the mail it came with.
+        assert!(read.shows_messages_inside);
         assert!(html.contains("data:image/png;base64,"), "{html}");
 
         let eml =

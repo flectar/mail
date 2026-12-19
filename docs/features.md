@@ -36,6 +36,7 @@ A closer look at what the [README](../README.md) summarizes.
 - [Rules](#rules)
 - [Importance](#importance)
 - [Read receipts](#read-receipts)
+- [Remote images](#remote-images)
 - [Calendar invitations](#calendar-invitations)
 - [Translation](#translation)
 - [AI](#ai)
@@ -1384,6 +1385,39 @@ read or not, and **Received by** when the recipient's mail program handled it
 without showing it, such as with a rule. A long list shows the first two
 receipts and a button for the rest. Deleting a receipt keeps what it said on
 your message.
+
+## Remote images
+
+Loading an image from the web can tell a sender when you read their mail.
+Flectar Mail blocks these images by default. Choose **Load images** to see
+them just while that message stays open.
+
+**Always load…** adds the sender to your allowed senders across all your
+accounts, as the one address or as everyone at its exact domain. Allowing
+`shop.example` leaves `news.shop.example` blocked. At shared domains that
+Flectar Mail recognizes, such as `gmail.com`, you can allow only individual
+addresses. The same limit applies to imports and Sync. Upper and lower
+case in an address make no difference.
+
+Images from an allowed sender load only in incoming mail outside Spam, from
+a sender you haven't blocked, when the receiving server reports that the
+message passed DMARC with a DKIM signature from the sender's own domain.
+Other mail offers just **Load images**, including mail that passed only
+Microsoft's own check, which still shows as verified. This check can't tell
+which person at that domain sent the message. A mail that carries other
+messages, such as a forward sent as an attachment or a digest, keeps its
+images blocked too, since others wrote those messages.
+
+Open **Allowed senders** under Settings → General → Reading → Remote images
+to search or remove them. You can have up to 512 addresses and domains in
+all. [Flectar Mail Sync](#flectar-mail-sync) carries additions and removals
+to your other devices. **Load images from all senders** lets all mail load
+images, including tracking pixels, and turns on sender icons too.
+
+**Export…** saves the list as a plain text JSON file. Keep it private since
+it contains email addresses. **Import…** shows the new addresses and domains
+for you to review before adding them. Restoring a backup can remove allowed
+senders but never adds new ones.
 
 ## Links
 

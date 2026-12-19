@@ -206,8 +206,11 @@ impl Controller {
     /// block list: `blocked` says what a message's sender is now, if it
     /// changed.
     fn mark_blocked(&self, blocked: impl Fn(&MailMessage) -> Option<bool>) {
+        let mut redraw = false;
         let mut mark = |message: &mut MailMessage| {
             if let Some(blocked) = blocked(message) {
+                redraw |=
+                    message.sender_blocked != blocked && message.remote_image_sender.is_some();
                 message.sender_blocked = blocked;
             }
         };
@@ -217,6 +220,9 @@ impl Controller {
             .iter_mut()
             .for_each(&mut mark);
         crate::reader_host::each_kept_message(&self.state, &mut mark);
+        if redraw && let Some(app) = self.app.upgrade() {
+            crate::remote_images::refresh_readers(&app, &self.state, &self.runtime);
+        }
     }
 
     fn reload(&self) {

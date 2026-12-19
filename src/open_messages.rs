@@ -10,6 +10,8 @@
 pub(crate) struct OpenMessageSet {
     /// In the order they were last opened or clicked, the active one last.
     recent: Vec<i32>,
+    /// A one-time choice expires as soon as its message closes.
+    images: std::collections::HashSet<i32>,
 }
 
 impl OpenMessageSet {
@@ -31,6 +33,20 @@ impl OpenMessageSet {
         self.recent.len()
     }
 
+    pub(crate) fn load_images(&mut self, id: i32) {
+        if self.active() == Some(id) {
+            self.images.insert(id);
+        }
+    }
+
+    pub(crate) fn images_loaded(&self, id: i32) -> bool {
+        self.images.contains(&id)
+    }
+
+    pub(crate) fn reset_images(&mut self) {
+        self.images.clear();
+    }
+
     /// Open `id` as the active message. Unless messages are kept open, it is
     /// the only one open. Opening an open message makes it the active one.
     pub(crate) fn open(&mut self, id: i32, keep_open: bool) {
@@ -38,6 +54,7 @@ impl OpenMessageSet {
             self.recent.retain(|open| *open != id);
         } else {
             self.recent.clear();
+            self.images.retain(|&open| open == id);
         }
         self.recent.push(id);
     }
@@ -49,6 +66,7 @@ impl OpenMessageSet {
             return false;
         }
         self.recent.retain(|open| *open != id);
+        self.images.remove(&id);
         true
     }
 
@@ -57,6 +75,7 @@ impl OpenMessageSet {
     pub(crate) fn retain(&mut self, thread: &[i32]) -> bool {
         let before = self.recent.len();
         self.recent.retain(|open| thread.contains(open));
+        self.images.retain(|open| thread.contains(open));
         self.recent.len() != before
     }
 
@@ -64,6 +83,7 @@ impl OpenMessageSet {
     pub(crate) fn keep_only_active(&mut self) {
         if let Some(active) = self.active() {
             self.recent = vec![active];
+            self.images.retain(|&id| id == active);
         }
     }
 }
@@ -139,6 +159,25 @@ mod tests {
         open.open(1, true);
         assert_eq!((open.count(), open.active()), (3, Some(1)));
         assert!(open.is_kept_open(3));
+    }
+
+    #[test]
+    fn loading_images_only_lasts_while_that_message_is_open() {
+        let mut open = opened(&[1], false);
+        open.load_images(1);
+        open.open(2, true);
+        assert!(open.images_loaded(1));
+        assert!(!open.images_loaded(2));
+        open.load_images(2);
+        open.collapse(1);
+        open.open(1, true);
+        assert!(!open.images_loaded(1));
+        assert!(open.images_loaded(2));
+        open.keep_only_active();
+        assert!(!open.images_loaded(2));
+        open.load_images(1);
+        open.retain(&[2]);
+        assert!(!open.images_loaded(1));
     }
 
     #[test]

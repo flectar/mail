@@ -124,6 +124,7 @@ pub mod qr_scanner;
 pub use qr_scanner::{QrScannerHost, ScanError, ScanFuture, ScanResult, ScanTexts};
 mod read_marking;
 mod read_receipts;
+mod remote_images;
 mod reader_clipboard;
 mod reader_host;
 #[cfg(test)]
@@ -880,7 +881,9 @@ struct InboxState {
     profile_avatar_pixel_sides: (u32, u32),
     profile_avatar_tx: UiSender<ProfileAvatarUpdate>,
     remote_images_enabled: bool,
-    remote_images_override_id: Option<i32>,
+    /// Senders and domains whose authenticated messages load remote images
+    /// automatically, without asking.
+    remote_image_senders: flectar_mail_core::remote_images::RemoteImageRules,
     /// When an opened unread message counts as read.
     mark_read: flectar_mail_core::models::MarkRead,
     /// Whether the mail list shows conversations or each message on its own.
@@ -1529,7 +1532,7 @@ impl InboxState {
             profile_avatar_pixel_sides: (0, 0),
             profile_avatar_tx,
             remote_images_enabled,
-            remote_images_override_id: None,
+            remote_image_senders: Default::default(),
             mark_read: flectar_mail_core::models::MarkRead::Immediately,
             grouping: MailGrouping::Conversations,
             changing_send: false,
@@ -7100,7 +7103,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         {
             let mut state = state_for_remote_images.borrow_mut();
             state.remote_images_enabled = enabled;
-            state.remote_images_override_id = None;
+            state.kept.open.reset_images();
             state.favicon_icons.clear();
             state.favicon_pending.clear();
             state.favicon_missing.clear();
@@ -7146,6 +7149,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             UiMessage::detail("Remote sender icons unavailable: {}", error)
         } else if enabled {
             UiMessage::plain("Remote body images and sender favicons enabled.")
+        } else if !state_for_remote_images.borrow().remote_image_senders.is_empty() {
+            UiMessage::plain("Remote images blocked except for allowed senders.")
         } else {
             UiMessage::plain("Remote images blocked.")
         });
@@ -7186,15 +7191,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             app.set_render_status(UiMessage::plain("Remote-image loading is disabled."));
             return;
         }
-        {
-            state_for_message_images
-                .borrow()
-                .email_renderer
-                .borrow_mut()
-                .loaded_key = None;
-            let mut state = state_for_message_images.borrow_mut();
-            state.remote_images_override_id = state.selected_id;
-        }
+        let id = app.global::<EmailReader>().get_message_id();
+        state_for_message_images
+            .borrow_mut()
+            .kept
+            .open
+            .load_images(id);
         if let Err(error) =
             render_current(&app, &state_for_message_images, &runtime_for_message_images)
         {
@@ -7802,6 +7804,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     ai_features::install(&app, &state, &runtime);
     network::install(&app, &state, &runtime);
     block_sender::install(&app, &state, &runtime);
+    remote_images::install(
+        &app,
+        &state,
+        &runtime,
+        &platform.documents,
+        platform.paths.temp_dir(),
+    );
     saved_searches::install(&app, &state, &runtime);
     sidebar_views::install(&app, &state, &runtime);
     server_search::install(&app, &state, &runtime);

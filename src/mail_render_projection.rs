@@ -269,6 +269,7 @@ pub(super) fn apply_email(
     reader.set_body_pending(email.body_pending);
     reader.set_authored_text(email.text.clone().unwrap_or_default().into());
     let same_message = reader.get_message_id() == email.id;
+    crate::remote_images::project(host, &email, same_message && !allow_remote_images);
     let mut scroll = if same_message {
         ui.get_email_scroll_y()
     } else {
@@ -321,7 +322,9 @@ pub(super) fn apply_email(
     if same_message && email_renderer.borrow().loaded_key == Some(key) {
         return Ok(());
     }
-    let blocked = renderer::has_remote_images(html) && !allow_remote_images;
+    let blocked = cfg!(feature = "remote-content")
+        && !allow_remote_images
+        && renderer::has_remote_images(html);
     if same_message && ui.get_remote_images_blocked() != blocked {
         // The pane measures the banner even while it's hidden, so this is
         // the room it takes or gives back.
