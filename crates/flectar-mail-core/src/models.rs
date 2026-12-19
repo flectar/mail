@@ -316,6 +316,11 @@ pub struct MailConnectionSettings {
     /// validity checks still apply. Contains public certificates, never keys.
     #[serde(default)]
     pub trusted_certificate_pem: String,
+    /// Server certificates the user accepted for this account although they
+    /// don't name its servers (#891). Each covers one certificate on one
+    /// host and port, and waives only the name check.
+    #[serde(default)]
+    pub certificate_exceptions: Vec<CertificateException>,
     /// The proxy the account's connections go through: the app's, none, or
     /// its own (#250).
     #[serde(default)]
@@ -348,6 +353,7 @@ impl MailConnectionSettings {
             incoming_security,
             smtp_security,
             trusted_certificate_pem: String::new(),
+            certificate_exceptions: Vec::new(),
             proxy: crate::net::proxy::AccountProxy::App,
             incoming_login: LoginMethod::Automatic,
             smtp_login: LoginMethod::Automatic,
@@ -363,6 +369,41 @@ impl MailConnectionSettings {
             .map_or(crate::net::timeouts::STANDARD, |seconds| {
                 std::time::Duration::from_secs(u64::from(seconds))
             })
+    }
+}
+
+/// A server certificate the user accepted for one of an account's servers
+/// although it is issued for other names, as when a hosting provider serves
+/// its own certificate for every domain it hosts (#891). The certificate's
+/// chain and validity period are still checked, and a new certificate,
+/// such as a renewed one, needs to be accepted again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CertificateException {
+    /// The server's host name as the account names it.
+    pub host: String,
+    pub port: u16,
+    /// SHA-256 of the server's certificate (DER), as lowercase hex.
+    pub sha256: String,
+    /// What the certificate says, to show beside a new certificate the
+    /// server presents later: the DNS names it's issued for, the
+    /// organization it's issued to and who issued it.
+    #[serde(default)]
+    pub names: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub organization: Option<String>,
+    #[serde(default)]
+    pub issuer: String,
+    /// When the certificate expires, in seconds since 1970, to show.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_after: Option<i64>,
+}
+
+impl CertificateException {
+    /// Whether this exception is for the server at `host` and `port`. Host
+    /// names compare without regard to case, as DNS names do.
+    pub fn is_for(&self, host: &str, port: u16) -> bool {
+        self.port == port && self.host.eq_ignore_ascii_case(host)
     }
 }
 

@@ -15,6 +15,7 @@ import { TypeScale } from "../typography.slint";
 import { SyncUi } from "../device-sync.slint";
 import { Icons } from "../look.slint";
 import { ExchangeSetup } from "../exchange-setup.slint";
+import { CertificateExceptionList, CertificateTrust, CertificateTrustPanel } from "../certificate-trust.slint";
 
 export component OnboardingView inherits Rectangle {
     in property <bool> compact: false;
@@ -109,6 +110,8 @@ export component OnboardingView inherits Rectangle {
         root.incoming-security = "tls";
         root.smtp-security = "tls";
         root.trusted-certificate-pem = "";
+        CertificateTrust.exceptions = [];
+        CertificateTrust.pending = false;
         root.incoming-host = "";
         root.incoming-port = "993";
         root.smtp-host = "";
@@ -517,6 +520,9 @@ export component OnboardingView inherits Rectangle {
                     certificate-pem <=> root.trusted-certificate-pem;
                     import-certificate => { root.import-mail-certificate(); }
                 }
+                if root.has-servers && CertificateTrust.exceptions.length > 0 : CertificateExceptionList {
+                    enabled: !root.account-setup-in-progress;
+                }
                 if root.has-servers : MailAdvancedFields {
                     incoming-protocol: root.account-protocol;
                     expanded <=> root.advanced-open;
@@ -528,6 +534,23 @@ export component OnboardingView inherits Rectangle {
                     enabled: !root.account-setup-in-progress;
                 }
                 Rectangle { height: 2px; }
+                if root.show-account-status && CertificateTrust.pending : CertificateTrustPanel {
+                    compact: root.width < 520px;
+                    enabled: !root.account-setup-in-progress;
+                    trusted => {
+                        root.add-password-account(
+                            root.account-protocol,
+                            root.account-email,
+                            root.account-username,
+                            root.account-password,
+                            root.jmap-url,
+                            root.incoming-host,
+                            root.incoming-port,
+                            root.smtp-host,
+                            root.smtp-port
+                        );
+                    }
+                }
                 if root.show-account-status && root.status != "" : Rectangle {
                     height: max(36px, setup-status.preferred-height + 16px);
                     background: root.account-setup-in-progress ? root.hover-surface : AppTheme.destructive.transparentize(0.9);
