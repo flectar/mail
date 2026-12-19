@@ -253,6 +253,13 @@ struct Exchange<M> {
 impl<M: ConstMontyParams<LIMBS> + Send + Sync> ActiveKeyExchange for Exchange<M> {
     /// The shared secret, left-padded to the size of p as TLS 1.3 has it.
     /// rustls strips the leading zeros for TLS 1.2 (RFC 5246 8.1.2).
+    ///
+    /// RFC 7919 3 asks a client to answer an invalid Y with
+    /// handshake_failure, and suggests insufficient_security for a group it
+    /// doesn't know. rustls sends illegal_parameter in both cases (its TLS
+    /// 1.2 client, which maps this error and an unknown p and g to that
+    /// alert). Only the alert differs: the handshake fails closed either
+    /// way, before any application data.
     fn complete(self: Box<Self>, peer_pub_key: &[u8]) -> Result<SharedSecret, rustls::Error> {
         let invalid = || rustls::Error::from(PeerMisbehaved::InvalidKeyShare);
         let y = PinnedGroup::<M>::peer_key(peer_pub_key).ok_or_else(invalid)?;

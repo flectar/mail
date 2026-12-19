@@ -296,12 +296,12 @@ fn key_exchange_config(
         .dangerous()
         .with_custom_certificate_verifier(verifier)
         .with_no_client_auth();
-    // A DHE server sends no extended master secret (RFC 7627), and without
-    // it a resumed TLS 1.2 session can be one an attacker set up with both
-    // ends (the triple handshake attack), so every connection makes a full
-    // handshake. Tls12Resumption::Disabled alone would only stop tickets: a
-    // stored session would still resume by its session ID. So no session is
-    // kept at all.
+    // A server allowed DHE may send no extended master secret (RFC 7627),
+    // and without it a resumed TLS 1.2 session can be one an attacker set
+    // up with both ends (the triple handshake attack), so every connection
+    // makes a full handshake. Tls12Resumption::Disabled alone would only
+    // stop tickets: a stored session would still resume by its session ID.
+    // So no session is kept at all.
     config.resumption = rustls::client::Resumption::disabled();
     config
 }
