@@ -157,6 +157,7 @@ impl From<WarmStartMessage> for mail::MailMessage {
             text: None,
             attachments: Vec::new(),
             body_pending: true,
+            body_failure: String::new(),
             sender_verification: message.sender_verification,
             // The banner waits for the message itself.
             can_unsubscribe: false,
@@ -1765,6 +1766,7 @@ mod warm_start_tests {
             text: Some("Plain body must not enter warm cache".into()),
             attachments: Vec::new(),
             body_pending: false,
+            body_failure: String::new(),
             sender_verification: "domain".into(),
             can_unsubscribe: false,
             can_block: false,

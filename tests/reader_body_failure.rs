@@ -1,0 +1,207 @@
+//! A message whose body couldn't be downloaded says so in the reader, with a
+//! button that asks again, in place of loading forever (#1116).
+use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
+use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
+use i_slint_core::window::WindowInner;
+use slint::platform::{
+    Platform, WindowAdapter, WindowEvent,
+    software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+};
+use slint::{ComponentHandle, SharedString};
+use std::{cell::Cell, cell::RefCell, ops::ControlFlow, rc::Rc, time::Duration};
+
+slint::slint! {
+    #[edition = "1.19"]
+    #[library_path(look) = "ui/looks/flectar"]
+    import { AppTheme } from "../ui/design-system.slint";
+    export { MotionSettings } from "../ui/design-system.slint";
+    import { MailView } from "../ui/views/mail-view.slint";
+    export { EmailReader } from "../ui/models.slint";
+    export { ReaderUi } from "../ui/reader-ui.slint";
+
+    export component ReaderBodyFailureHarness inherits Window {
+        preferred-width: 1200px;
+        preferred-height: 800px;
+
+        MailView {
+            width: parent.width;
+            height: parent.height;
+            available-width: parent.width;
+            mail_sidebar_collapsed: true;
+            show-avatars: false;
+            has_selected: true;
+            emails: [{ id: 7, sender: "Sender", subject: "Hello", selected: true }];
+            list_entries: [
+                { email_index: 0, email: { id: 7, sender: "Sender", subject: "Hello", selected: true } },
+            ];
+            accent: AppTheme.accent;
+            accent-soft: AppTheme.accent-soft;
+            avatar-bg: AppTheme.avatar-bg;
+            avatar-selected-bg: AppTheme.avatar-selected-bg;
+            body-text: AppTheme.body;
+            border: AppTheme.border;
+            border-subtle: AppTheme.border-subtle;
+            control-bg: AppTheme.control-bg;
+            faint-text: AppTheme.faint;
+            heading: AppTheme.heading;
+            muted-control-bg: AppTheme.muted-control-bg;
+            muted-text: AppTheme.muted;
+            secondary-text: AppTheme.secondary;
+            selected-row: AppTheme.selected-row;
+            surface: AppTheme.surface;
+            surface-raised: AppTheme.surface-raised;
+            title-color: AppTheme.title;
+        }
+    }
+}
+
+const UNREACHABLE: &str =
+    "This message couldn't be downloaded. Check the connection and try again.";
+const FAILED: &str = "This message couldn't be downloaded.";
+const TRY_AGAIN: &str = "Try again";
+
+struct Headless {
+    window: Rc<MinimalSoftwareWindow>,
+    clock: Rc<Cell<Duration>>,
+}
+
+impl Platform for Headless {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+        Ok(self.window.clone())
+    }
+
+    fn duration_since_start(&self) -> Duration {
+        self.clock.get()
+    }
+}
+
+/// An element whose accessible label is `label`. The reader's notices are
+/// built only while they show, so one that exists is one that shows.
+fn find(window: &slint::Window, label: &str) -> Option<ItemRc> {
+    let inner = WindowInner::from_pub(window);
+    ItemRc::new_root(inner.component()).visit_descendants(|item| {
+        if item
+            .accessible_string_property(AccessibleStringProperty::Label)
+            .as_deref()
+            == Some(label)
+        {
+            ControlFlow::Break(item.clone())
+        } else {
+            ControlFlow::Continue(())
+        }
+    })
+}
+
+/// Every element whose accessible label is `label`.
+fn find_all(window: &slint::Window, label: &str) -> Vec<ItemRc> {
+    let inner = WindowInner::from_pub(window);
+    let mut found = Vec::new();
+    ItemRc::new_root(inner.component()).visit_descendants(|item| {
+        if item
+            .accessible_string_property(AccessibleStringProperty::Label)
+            .as_deref()
+            == Some(label)
+        {
+            found.push(item.clone());
+        }
+        ControlFlow::<()>::Continue(())
+    });
+    found
+}
+
+/// Whether keyboard focus is in the element labeled `label`.
+fn focused_in(window: &slint::Window, label: &str) -> bool {
+    let inner = WindowInner::from_pub(window);
+    let mut item = inner.focus_item.borrow().upgrade();
+    while let Some(current) = item {
+        if current
+            .accessible_string_property(AccessibleStringProperty::Label)
+            .as_deref()
+            == Some(label)
+        {
+            return true;
+        }
+        item = current.parent_item(ParentItemTraversalMode::StopAtPopups);
+    }
+    false
+}
+
+fn press(window: &slint::Window, key: slint::platform::Key) {
+    let text = SharedString::from(key);
+    window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    window.dispatch_event(WindowEvent::KeyReleased { text });
+}
+
+#[test]
+fn a_body_that_failed_to_download_says_so_and_asks_again() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let clock = Rc::new(Cell::new(Duration::ZERO));
+    slint::platform::set_platform(Box::new(Headless {
+        window: window.clone(),
+        clock: clock.clone(),
+    }))
+    .unwrap();
+    let ui = ReaderBodyFailureHarness::new().unwrap();
+    ui.global::<MotionSettings>().set_enabled(false);
+    // Tab skips what has no visible area, so the window needs a size.
+    ui.window().set_size(slint::PhysicalSize::new(1200, 800));
+    let reader = ui.global::<ReaderUi>();
+    reader.set_selected_sender("Sender".into());
+    reader.set_selected_subject("Hello".into());
+    let email = ui.global::<EmailReader>();
+    email.set_available(true);
+    email.set_message_id(7);
+    email.set_body_pending(true);
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let record = Rc::clone(&asked);
+    email.on_retry_body(move |id| record.borrow_mut().push(id));
+    ui.show().unwrap();
+    let settle = || {
+        clock.set(clock.get() + Duration::from_secs(1));
+        slint::platform::update_timers_and_animations();
+    };
+    settle();
+
+    // While it loads, it offers no retry.
+    assert!(find(ui.window(), TRY_AGAIN).is_none());
+
+    // Offline, it asks for a connection.
+    email.set_body_failure("unreachable".into());
+    settle();
+    assert!(find(ui.window(), UNREACHABLE).is_some());
+
+    // Any other failure only says the message couldn't be downloaded.
+    email.set_body_failure("failed".into());
+    settle();
+    assert!(find(ui.window(), FAILED).is_some());
+    assert!(find(ui.window(), UNREACHABLE).is_none());
+
+    // The button asks again for the open message, for a screen reader too.
+    // The bar also holds a hidden copy of it that measures its width.
+    for button in find_all(ui.window(), TRY_AGAIN) {
+        button.accessible_action(&AccessibilityAction::Default);
+        if !asked.borrow().is_empty() {
+            break;
+        }
+    }
+    assert_eq!(*asked.borrow(), [7]);
+
+    // The keyboard reaches it with Tab and presses it with Enter.
+    let mut reached = false;
+    for _ in 0..400 {
+        press(ui.window(), slint::platform::Key::Tab);
+        if focused_in(ui.window(), TRY_AGAIN) {
+            reached = true;
+            break;
+        }
+    }
+    assert!(reached, "Tab reaches the button");
+    press(ui.window(), slint::platform::Key::Return);
+    assert_eq!(*asked.borrow(), [7, 7]);
+
+    // Once the body is stored, neither shows.
+    email.set_body_pending(false);
+    settle();
+    assert!(find(ui.window(), TRY_AGAIN).is_none());
+    assert!(find(ui.window(), FAILED).is_none());
+}

@@ -1,3 +1,4 @@
+pub mod body_failures;
 pub mod engine;
 pub(crate) mod exchange;
 pub(crate) mod exchange_actions;

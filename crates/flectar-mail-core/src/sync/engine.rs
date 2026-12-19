@@ -23,6 +23,7 @@
 //! way commands (body fetches, action nudges) interrupt the wait immediately
 //! because it selects on the command channel.
 
+use super::body_failures::{self, BodyFailure};
 use crate::accounts::credentials::{self, CredentialStoreHandle, Slot};
 use crate::config::Paths;
 use crate::db::Db;
@@ -192,7 +193,9 @@ pub struct AccountHandle {
     /// JMAP accounts, whose worker syncs their contacts: requests to sync
     /// them now.
     contacts_tx: Option<mpsc::Sender<oneshot::Sender<()>>>,
-    tasks: Vec<tokio::task::AbortHandle>,
+    /// The account's tasks, shared by the handle's clones. [`Self::stop`]
+    /// takes them to wait for them to end.
+    tasks: Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>,
 }
 
 /// Folders an IMAP, JMAP or Exchange account's worker checks in its next
@@ -290,8 +293,30 @@ impl AccountHandle {
     /// worker cannot commit data from the previous server after replacement.
     pub fn abort(&self) {
         let _ = self.tx.try_send(SyncCmd::Shutdown);
-        for task in &self.tasks {
+        for task in self
+            .tasks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+        {
             task.abort();
+        }
+    }
+
+    /// As [`Self::abort`], and return once every task has ended. Aborting
+    /// only cancels a task at its next await, so until then it may still
+    /// queue a database write. Once this returns none can, and the writes it
+    /// queued run before any queued after (the database has one writer).
+    pub async fn stop(&self) {
+        self.abort();
+        let tasks = std::mem::take(
+            &mut *self
+                .tasks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        for task in tasks {
+            let _ = task.await;
         }
     }
 
@@ -418,7 +443,22 @@ impl AccountHandle {
             server_timeout: crate::net::timeouts::STANDARD,
             folder_checks: Some(FolderChecks::default()),
             contacts_tx: None,
-            tasks: Vec::new(),
+            tasks: Default::default(),
+        }
+    }
+
+    /// A handle whose body requests go to `body_tx`, with `task` as its
+    /// worker.
+    pub(crate) fn for_test_bodies(
+        account_id: i64,
+        body_tx: mpsc::Sender<PriorityFetchCmd>,
+        task: tokio::task::JoinHandle<()>,
+    ) -> Self {
+        let (tx, _) = mpsc::channel(1);
+        Self {
+            body_tx,
+            tasks: Arc::new(std::sync::Mutex::new(vec![task])),
+            ..Self::for_test(account_id, tx)
         }
     }
 }
@@ -443,7 +483,7 @@ mod account_handle_tests {
             server_timeout: crate::net::timeouts::STANDARD,
             folder_checks: None,
             contacts_tx: None,
-            tasks: Vec::new(),
+            tasks: Default::default(),
         };
 
         assert!(handle.send(SyncCmd::RunActions));
@@ -469,6 +509,8 @@ pub struct SyncCtx {
     /// The accounts' calendar tasks: a JMAP account's worker starts one for
     /// the calendars its server offers, and passes their pushes on to it.
     pub calendars: crate::caldav::task::CalTasks,
+    /// The bodies the reader asked for that couldn't be downloaded (#1116).
+    pub body_failures: Arc<super::body_failures::BodyFailures>,
 }
 
 #[cfg(test)]
@@ -503,6 +545,7 @@ impl SyncCtx {
             pace: Default::default(),
             metered: Default::default(),
             calendars,
+            body_failures: Default::default(),
         }
     }
 }
@@ -674,10 +717,7 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
         server_timeout,
         folder_checks,
         contacts_tx,
-        tasks: joins
-            .iter()
-            .map(tokio::task::JoinHandle::abort_handle)
-            .collect(),
+        tasks: Arc::new(std::sync::Mutex::new(joins)),
     }
 }
 
@@ -696,7 +736,7 @@ pub fn spawn_local(ctx: SyncCtx, account_id: i64) -> AccountHandle {
         server_timeout: crate::net::timeouts::STANDARD,
         folder_checks: None,
         contacts_tx: None,
-        tasks: vec![join.abort_handle()],
+        tasks: Arc::new(std::sync::Mutex::new(vec![join])),
     }
 }
 
@@ -911,6 +951,7 @@ async fn run_body_fetcher(
         // requests were already consumed from the channel, and nothing
         // re-nudges them until the user reopens the thread.
         let mut fetched = false;
+        let mut failure = BodyFailure::Failed;
         for attempt in 0..2 {
             if session.is_none() {
                 match connect(&ctx, &config).await {
@@ -918,6 +959,7 @@ async fn run_body_fetcher(
                     Err(e) => {
                         tracing::warn!(account_id, error = %e, "body fetcher: connect failed");
                         note_limit(&ctx, account_id, &e);
+                        failure = BodyFailure::of(&e);
                         break;
                     }
                 }
@@ -932,6 +974,7 @@ async fn run_body_fetcher(
                     tracing::warn!(account_id, error = %e, "body fetcher: the server asked to wait");
                     note_limit(&ctx, account_id, &e);
                     drop(session.take());
+                    failure = BodyFailure::of(&e);
                     break;
                 }
                 Err(e) => {
@@ -939,6 +982,7 @@ async fn run_body_fetcher(
                         account_id, attempt, error = %e,
                         "body fetcher: batch fetch failed; dropping session",
                     );
+                    failure = BodyFailure::of(&e);
                     // The session may be broken; drop it so the retry (and any
                     // later request) reconnects.
                     drop(session.take());
@@ -946,14 +990,12 @@ async fn run_body_fetcher(
             }
         }
         if !fetched {
-            // Fetch didn't land. Roll body_state back to "none" for all so both
-            // paths recover: a reopen re-nudges, and the bulk backfill (which
-            // only scans body_state = 'none') can pick them up. Left at
-            // "fetching" they would be stuck and the UI would show an endless
-            // skeleton. No event is emitted here on purpose - invalidating the
-            // open thread would make get_thread re-nudge immediately and, while
-            // offline, spin a tight fail/retry loop.
-            reset_bodies_none(&ctx, ids.into_iter()).await;
+            // Fetch didn't land. Roll body_state back to "none" for all, so
+            // the bulk backfill (which only scans body_state = 'none') can
+            // pick them up, and tell the reader they failed. Opening them
+            // doesn't ask again until the user does, so an offline reader
+            // can't spin a fail/retry loop (#1116).
+            body_failures::release_all(&ctx, account_id, ids, failure).await;
         }
     }
 }
@@ -1071,8 +1113,8 @@ async fn fetch_bodies_batch(
         let (Some(folder_id), Some(uid)) = (row.folder_id, row.uid) else {
             // `request_body` marks the row fetching before it reaches this
             // worker. A local-only/orphaned row cannot be fetched remotely,
-            // so release it instead of leaving an endless skeleton.
-            reset_bodies_none(ctx, std::iter::once(message_id)).await;
+            // so release it as failed instead of leaving an endless skeleton.
+            body_failures::release_all(ctx, config.id, [message_id], BodyFailure::Failed).await;
             continue;
         };
         by_folder
@@ -1089,7 +1131,8 @@ async fn fetch_bodies_batch(
         let Some(folder) = folder else {
             // Folder row gone (deleted/renamed mid-flight): don't fail the whole
             // batch - just release these back to "none" for a later retry.
-            reset_bodies_none(ctx, items.iter().map(|(_, m)| *m)).await;
+            let ids = items.iter().map(|(_, m)| *m);
+            body_failures::release_all(ctx, config.id, ids, BodyFailure::Failed).await;
             continue;
         };
         select_folder_for_remote_read(ctx, session.as_mut().ok_or(CoreError::Offline)?, &folder)
@@ -1097,7 +1140,7 @@ async fn fetch_bodies_batch(
         items.sort_unstable_by_key(|(uid, _)| *uid);
         for (uid, message_id) in items {
             if !remote_location_is_current(ctx, message_id, folder_id, i64::from(uid)).await? {
-                reset_bodies_none(ctx, std::iter::once(message_id)).await;
+                body_failures::release_all(ctx, config.id, [message_id], BodyFailure::Failed).await;
                 continue;
             }
             if let Err(e) =
@@ -1106,7 +1149,7 @@ async fn fetch_bodies_batch(
             {
                 tracing::warn!(message_id, error = %e, "priority content fetch failed; releasing");
                 record_content_failure(ctx, message_id, &e).await;
-                reset_bodies_none(ctx, std::iter::once(message_id)).await;
+                body_failures::release_all(ctx, config.id, [message_id], BodyFailure::of(&e)).await;
                 return Err(e);
             }
         }
@@ -6438,5 +6481,21 @@ mod sent_identity_tests {
             .unwrap();
         assert_eq!(row.uid, Some(99));
         assert_eq!(row.folder_id, Some(1));
+    }
+}
+
+#[cfg(test)]
+mod body_failure_tests {
+    use super::*;
+    use crate::sync::body_failures::testing;
+
+    /// A body IMAP can't download while its server can't be reached is
+    /// released as unreachable, and the reader is told (#1116).
+    #[tokio::test]
+    async fn an_unreachable_imap_server_fails_the_body() {
+        let mut fixture = testing::refused("imap", true).await;
+        let requests = fixture.request();
+        run_body_fetcher(fixture.ctx.clone(), fixture.config.clone(), requests).await;
+        fixture.assert_failed(BodyFailure::Unreachable).await;
     }
 }

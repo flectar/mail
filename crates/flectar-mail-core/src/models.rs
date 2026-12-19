@@ -2088,6 +2088,9 @@ pub struct MessageDetail {
     pub is_outgoing: bool,
     pub snippet: String,
     pub body_state: String,
+    /// Why the body the reader asked for couldn't be downloaded, while it
+    /// isn't stored (#1116).
+    pub body_failure: Option<crate::sync::body_failures::BodyFailure>,
     pub text_body: Option<String>,
     pub html_body: Option<String>,
     /// Local-only note appended by an AI automation. It is displayed after the
