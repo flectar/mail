@@ -640,6 +640,10 @@ fn new_window(app: &AppWindow) -> Option<Host> {
     crate::date_fields_ui::install(&window, crate::date_format::current);
     crate::date_fields_ui::set_today(&window, chrono::Local::now().date_naive());
     crate::installed_fonts::connect(&window);
+    // The toolbar's More tools names keys as the platform does.
+    window
+        .global::<KeyboardKeys>()
+        .on_chord(crate::keyboard_keys::chord);
     // At the size the last message's window had (#254).
     crate::window_places::restore(crate::window_places::Kind::Composer, &window);
     window.set_attachment_picker_supported(app.get_document_apis_supported());

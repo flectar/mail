@@ -6167,6 +6167,30 @@ msgid "Translate"
 msgstr ""
 
 #: ui/components/composer-actions.slint
+msgid "More tools"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Bold"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Italic"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Underline"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Remove formatting"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Insert image…"
+msgstr ""
+
+#: ui/components/composer-actions.slint
 msgid "Formatted text"
 msgstr ""
 
