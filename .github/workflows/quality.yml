@@ -135,6 +135,20 @@ jobs:
           python3 scripts/check-store-listing.py
       - name: Validate Android workspace lockfile
         run: cargo metadata --manifest-path platform/android/Cargo.toml --locked --format-version 1 > /dev/null
+      # Without Slint's `accessibility` feature, screen readers find an empty
+      # window, and nothing else fails.
+      - name: Keep screen reader support in the desktop builds
+        shell: bash
+        run: |
+          set -euo pipefail
+          for pair in x86_64-unknown-linux-gnu:accesskit_unix x86_64-pc-windows-msvc:accesskit_windows aarch64-apple-darwin:accesskit_macos; do
+            target=${pair%%:*} adapter=${pair#*:}
+            tree=$(cargo tree --locked -p flectar-mail --target "$target" -e normal -i "$adapter" --depth 0 || true)
+            if [[ "$tree" != "$adapter "* ]]; then
+              echo "::error::The $target build has lost $adapter. Keep the accessibility feature on slint for the desktop targets in Cargo.toml."
+              exit 1
+            fi
+          done
       # The Flatpak builds offline from these sources, so a git dependency
       # pinned elsewhere than they say would only fail there.
       - name: Check the Flatpak cargo sources
@@ -337,6 +351,16 @@ jobs:
         if: matrix.name == 'Windows' && (success() || failure())
         shell: bash
         run: cargo clippy -p flectar-mail --features look-windows --locked -- -D warnings
+      # Desktop builds leave out the core's code for mobile systems, so only a
+      # mobile target shows a test that can't build there. OpenHarmony isn't
+      # built on pull requests (platform/README.md), and Android compiles the
+      # same mobile code.
+      - name: Lint the core's tests on Android
+        if: matrix.name == 'Android' && (success() || failure())
+        run: >-
+          RUSTFLAGS="-D warnings"
+          cargo clippy -p flectar-mail-core --all-targets --locked
+          --target aarch64-linux-android -- -D warnings
 
   apple:
     # Main, release tags and dispatched runs lint the Apple targets every time.

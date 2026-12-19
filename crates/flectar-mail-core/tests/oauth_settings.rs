@@ -1,11 +1,14 @@
-use flectar_mail_core::{Core, config::Paths, models::Provider, oauth::providers};
+#[path = "support/core.rs"]
+mod test_core;
+
+use flectar_mail_core::{config::Paths, models::Provider, oauth::providers};
 
 // Keep this sequence in one test: configured OAuth registrations are global.
 #[tokio::test]
 async fn oauth_keys_persist_clear_and_remain_unchanged_after_failed_save() {
     let tmp = tempfile::tempdir().unwrap();
     let paths = Paths::for_tests(tmp.path());
-    let core = Core::start(paths.clone()).await.unwrap();
+    let core = test_core::start(paths.clone()).await.unwrap();
     let defaults = providers::resolve_credentials(Provider::Gmail).ok();
     let mut settings = core.get_settings().await.unwrap();
     settings.google_client_id = "custom-google-id".into();
@@ -69,7 +72,7 @@ async fn oauth_keys_persist_clear_and_remain_unchanged_after_failed_save() {
     );
 
     drop(core);
-    let core = Core::start(paths.clone()).await.unwrap();
+    let core = test_core::start(paths.clone()).await.unwrap();
     assert_eq!(
         core.get_settings().await.unwrap().google_client_id,
         "custom-google-id"
@@ -196,7 +199,7 @@ async fn oauth_keys_persist_clear_and_remain_unchanged_after_failed_save() {
         .await
         .unwrap();
     drop(core);
-    let core = Core::start(paths).await.unwrap();
+    let core = test_core::start(paths).await.unwrap();
     assert!(providers::resolve_credentials(Provider::Microsoft).is_err());
     let result = flectar_mail_core::oauth::flow::authorize(Provider::Microsoft, |_| {
         panic!("invalid OAuth registration must never open the browser")

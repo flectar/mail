@@ -127,6 +127,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!("migrations/102_attached_messages_shown.sql")),
     Migration::Plain(include_str!("migrations/103_ledger_new_mail.sql")),
     Migration::Plain(include_str!("migrations/104_files_of_drafts.sql")),
+    Migration::Plain(include_str!("migrations/105_reply_to.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -457,8 +458,8 @@ pub fn run(conn: &mut Connection) -> Result<()> {
     upgrade_to(conn, LATEST_VERSION)
 }
 
-/// A store left at `version` by an older build.
-#[cfg(test)]
+/// Bring a store to `version` and no further: the schema an older build
+/// left a store at.
 pub(crate) fn run_to(conn: &mut Connection, version: i64) -> Result<()> {
     upgrade_to(conn, version)
 }

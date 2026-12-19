@@ -253,10 +253,16 @@ Each account can check at its own pace. In its card in Settings → Accounts,
 **Check for new mail** keeps the interval from Settings → General → System, or
 checks every minute, 5, 15 or 30 minutes, or every hour, or only when the app
 starts and when you ask. **Instant updates** lets an IMAP or JMAP server tell
-Flectar Mail of new mail as soon as it arrives. Turned off, the account checks
-at its interval, which saves battery and data, and helps with a server that
-drops waiting connections. An account that checks only when you ask doesn't wait
-for updates either. **Server timeout** sets how long an IMAP, POP3 or JMAP
+Flectar Mail of new mail as soon as it arrives. A Gmail account then keeps one
+IMAP connection to Gmail that only waits for news of its Inbox, and checks
+through Gmail's API within seconds of it; when Gmail's IMAP can't be reached, as
+when a Google Workspace admin has turned IMAP off, the account checks at its
+interval. On Android and iOS, a Gmail account keeps this connection only while
+the app is open in front of you. Mail that Gmail's filters move past the Inbox
+still comes in with the next check at the interval. Turned off, the account
+checks at its interval, which saves battery and data, and helps with a server
+that drops waiting connections. An account that checks only when you ask doesn't
+wait for updates either. **Server timeout** sets how long an IMAP, POP3 or JMAP
 account waits for a slow server, or a slow connection to it, before it gives up.
 Every wait grows alike, from connecting and signing in to downloading
 attachments, and a change takes effect at once.

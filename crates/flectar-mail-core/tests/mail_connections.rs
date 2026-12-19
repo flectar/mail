@@ -1,4 +1,7 @@
 //! Local protocol fixtures exercise actual TLS handshakes without external accounts.
+#[path = "support/core.rs"]
+mod test_core;
+
 use flectar_mail_core::accounts::credentials::DevelopmentFileCredentialStore;
 use flectar_mail_core::config::Paths;
 use flectar_mail_core::models::*;
@@ -2036,9 +2039,9 @@ async fn imap_mailbox_failure_prevents_saving_account() {
 
 #[tokio::test]
 async fn backup_import_preserves_transport_settings_and_rejects_private_keys() {
-    use flectar_mail_core::{Core, config::Paths};
+    use flectar_mail_core::config::Paths;
     let temp = tempfile::tempdir().unwrap();
-    let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+    let core = test_core::start(Paths::for_tests(temp.path()))
         .await
         .unwrap();
     let mut config = PortableAccountConfig {

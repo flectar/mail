@@ -728,13 +728,24 @@ export component ComposerRecipients inherits Rectangle {
         }
     }
 
+    // A message that already has recipients, such as a reply, a draft or
+    // one moved into its own window, goes on in its body.
+    function take-opening-focus() {
+        if root.to == "" {
+            to-row.focus();
+        }
+    }
+
+    // Created open, as the main window's composer is, `changed` is not
+    // called for the starting value.
+    init => {
+        if root.open {
+            root.take-opening-focus();
+        }
+    }
     changed open => {
         if root.open {
-            // A message that already has recipients, such as a reply, a
-            // draft or one moved into its own window, goes on in its body.
-            if root.to == "" {
-                to-row.focus();
-            }
+            root.take-opening-focus();
         } else {
             root.suggestions-dismissed = true;
         }
