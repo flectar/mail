@@ -349,6 +349,16 @@ jobs:
         if: matrix.name == 'Windows' && (success() || failure())
         shell: bash
         run: cargo clippy -p flectar-mail --features look-windows --locked -- -D warnings
+      # Desktop builds leave out the core's code for mobile systems, so only a
+      # mobile target shows a test that can't build there. OpenHarmony isn't
+      # built on pull requests (platform/README.md), and Android compiles the
+      # same mobile code.
+      - name: Lint the core's tests on Android
+        if: matrix.name == 'Android' && (success() || failure())
+        run: >-
+          RUSTFLAGS="-D warnings"
+          cargo clippy -p flectar-mail-core --all-targets --locked
+          --target aarch64-linux-android -- -D warnings
 
   apple:
     # Main, release tags and dispatched runs lint the Apple targets every time.
