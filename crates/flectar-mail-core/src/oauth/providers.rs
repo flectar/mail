@@ -1,5 +1,5 @@
 use crate::error::{CoreError, Result};
-use crate::models::Provider;
+use crate::models::{MailProtocol, Provider};
 
 /// Incremental-consent scope for Google Calendar (CalDAV access). Not in
 /// the default GOOGLE scopes: mail-only accounts should not be asked for it.
@@ -80,6 +80,44 @@ pub const MICROSOFT: OAuthProviderConfig = OAuthProviderConfig {
     // Entra public desktop clients use PKCE and never have a client secret.
     client_secret_env: "",
 };
+
+/// A separate mail audience for Graph. Never request Exchange protocol
+/// scopes when adding or renewing a Graph mailbox, including when asking
+/// for additional permissions (calendar, rules, OneDrive).
+pub(crate) const GRAPH_MAIL: OAuthProviderConfig = OAuthProviderConfig {
+    scopes: &[
+        "https://graph.microsoft.com/Mail.ReadWrite",
+        "https://graph.microsoft.com/Mail.Send",
+        "offline_access",
+        "openid",
+        "profile",
+        "email",
+    ],
+    ..MICROSOFT
+};
+
+/// Requested incrementally when adding a shared mailbox. A separate token
+/// keeps a normal /me session independent of shared mailbox grants.
+pub(crate) const MS_SHARED_SCOPES: [&str; 2] = [
+    "https://graph.microsoft.com/Mail.ReadWrite.Shared",
+    "https://graph.microsoft.com/Mail.Send.Shared",
+];
+pub(super) const GRAPH_SHARED: OAuthProviderConfig = OAuthProviderConfig {
+    scopes: &[MS_SHARED_SCOPES[0], MS_SHARED_SCOPES[1], "offline_access"],
+    ..MICROSOFT
+};
+
+pub(crate) fn for_mail(
+    provider: Provider,
+    protocol: MailProtocol,
+) -> Option<&'static OAuthProviderConfig> {
+    match (provider, protocol) {
+        (Provider::Microsoft, MailProtocol::Graph) => Some(&GRAPH_MAIL),
+        (Provider::Microsoft, MailProtocol::Imap) => Some(&MICROSOFT),
+        (Provider::Gmail, MailProtocol::Gmail) => Some(&GOOGLE),
+        _ => None,
+    }
+}
 
 pub fn for_provider(p: Provider) -> Option<&'static OAuthProviderConfig> {
     match p {
@@ -287,6 +325,30 @@ fn bundled_client_id_env(provider: Provider) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn graph_mail_uses_only_delegated_mail_and_sign_in_scopes() {
+        let graph = for_mail(Provider::Microsoft, MailProtocol::Graph).unwrap();
+        assert_eq!(
+            graph.scopes,
+            [
+                "https://graph.microsoft.com/Mail.ReadWrite",
+                "https://graph.microsoft.com/Mail.Send",
+                "offline_access",
+                "openid",
+                "profile",
+                "email",
+            ]
+        );
+        assert_eq!(
+            for_mail(Provider::Microsoft, MailProtocol::Imap)
+                .unwrap()
+                .scopes,
+            MICROSOFT.scopes
+        );
+        assert!(for_mail(Provider::Gmail, MailProtocol::Graph).is_none());
+        assert!(for_mail(Provider::Generic, MailProtocol::Graph).is_none());
+    }
 
     #[test]
     fn rejects_nil_and_malformed_microsoft_app_ids() {

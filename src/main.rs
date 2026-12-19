@@ -33,6 +33,7 @@ mod calendar_editor;
 mod calendar_editor_times;
 mod calendar_form;
 mod calendar_layout;
+mod certificate_trust;
 mod compose_controller;
 mod compose_editor;
 mod compose_paste;
@@ -4531,6 +4532,16 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         refresh_sidebar_with_motion(&section_toggle_state, animate);
     });
 
+    let all_accounts_toggle_state = Rc::clone(&state);
+    let all_accounts_toggle_app = app.as_weak();
+    app.on_toggle_all_accounts(move || {
+        sidebar_model::toggle_all_accounts(&mut all_accounts_toggle_state.borrow_mut());
+        let animate = all_accounts_toggle_app
+            .upgrade()
+            .is_some_and(|app| app.global::<MotionSettings>().get_movement());
+        refresh_sidebar_with_motion(&all_accounts_toggle_state, animate);
+    });
+
     let folder_toggle_state = Rc::clone(&state);
     let folder_toggle_app = app.as_weak();
     app.on_toggle_folder(move |folder_id, expanded| {
@@ -5003,18 +5014,49 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let ui_task_tx_for_device_sync = ui_task_tx.clone();
     let repair_state = Rc::clone(&state);
     let repair_runtime = runtime.clone();
-    let store_damage = store_damage::StoreDamageNotice::new(&app, &platform.paths, move |store| {
-        let core = repair_state.borrow().core.as_ref()?.file_core();
-        let (ended_tx, ended) = tokio::sync::oneshot::channel();
-        let repairing = Arc::clone(&core);
-        repair_runtime.spawn(async move {
-            let _ = ended_tx.send(repairing.repair_store(store).await);
-        });
-        Some(store_damage::Repair {
-            ended,
-            progress: Box::new(move || core.repair_progress(store)),
-        })
-    });
+    // Once starting the mail database over was chosen, a desktop's app ends
+    // itself, and starts over as it opens next (#948).
+    #[cfg(desktop)]
+    let quit_to_start_over: Option<store_damage::Quit> =
+        Some(Rc::new(|app: &AppWindow| window_controller::quit(app)));
+    #[cfg(not(desktop))]
+    let quit_to_start_over: Option<store_damage::Quit> = None;
+    let told_state = Rc::clone(&state);
+    let told_runtime = runtime.clone();
+    let store_damage = store_damage::StoreDamageNotice::new(
+        &app,
+        &platform.paths,
+        quit_to_start_over,
+        move |store| {
+            let core = repair_state.borrow().core.as_ref()?.file_core();
+            let (ended_tx, ended) = tokio::sync::oneshot::channel();
+            let repairing = Arc::clone(&core);
+            repair_runtime.spawn(async move {
+                let _ = ended_tx.send(repairing.repair_store(store).await);
+            });
+            Some(store_damage::Repair {
+                ended,
+                progress: Box::new(move || core.repair_progress(store)),
+            })
+        },
+        move || {
+            let Some(core) = told_state
+                .borrow()
+                .core
+                .as_ref()
+                .map(CoreMailSource::file_core)
+            else {
+                return;
+            };
+            told_runtime.spawn(async move {
+                if let Err(error) = core.start_over_told().await {
+                    tracing::warn!(%error, "the next launch says again what a start over kept");
+                }
+            });
+        },
+    );
+    let started_over = store_damage.clone();
+    let startup_store_damage = store_damage.clone();
     app.on_drain_core_updates(move || {
         let pending = {
             let mut pending = pending_core_updates_for_ui
@@ -5600,6 +5642,23 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                                 )
                                 .into(),
                             );
+                            // A start over that this launch ran first, and
+                            // that something stopped, is told of on this
+                            // screen: the dialog waits for a launch that is
+                            // over.
+                            let dialog = app.global::<StoreDamage>();
+                            let stopped = dialog.get_start_over();
+                            if dialog.get_open()
+                                && matches!(stopped.as_str(), "in-use" | "no-room" | "failed")
+                            {
+                                dialog.set_open(false);
+                                dialog.set_start_over("".into());
+                                app.set_diagnostics_text(
+                                    format!("{}start_over={stopped}\n", app.get_diagnostics_text())
+                                        .into(),
+                                );
+                                app.set_startup_start_over(stopped);
+                            }
                             app.set_sync_status(UiMessage::plain(
                                 "Local storage startup failed.",
                             ));
@@ -5620,7 +5679,23 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         account_configs,
                         local_mail,
                         settings,
+                        started_over,
                     } = snapshot;
+
+                    // What a start over kept is said once this launch is
+                    // over, in the dialog. The database holds it until the
+                    // dialog is closed, so that a launch that ended before
+                    // that leaves it to this one. A dialog that already
+                    // says what stopped the start over this launch ran
+                    // leaves it to the next one the same way.
+                    if let Some(kept) = started_over
+                        && !app.global::<StoreDamage>().get_open()
+                    {
+                        startup_store_damage.started_over(
+                            &app,
+                            &Ok(flectar_mail_core::start_over::MailStartOver::Done(kept)),
+                        );
+                    }
 
                     let allow_remote_images = remote_images_enabled
                         && cfg!(feature = "remote-content")
@@ -6031,6 +6106,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         if let Some(app) = retry_app.upgrade() {
             app.set_startup_ready(false);
             app.set_startup_failed(false);
+            app.set_startup_start_over("".into());
             app.set_sync_status(UiMessage::plain("Loading local data…"));
         }
         spawn_startup_load(
@@ -6097,14 +6173,111 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             },
         );
     });
-    spawn_startup_load(
-        &runtime,
-        platform.paths.clone(),
-        platform.credentials.clone(),
-        platform.oauth_redirects.clone(),
-        startup_tx,
-        startup_metrics.clone(),
-    );
+    // The mail database starts over before a core has it open (#948): at
+    // once where the launch failure screen was asked, and here where the
+    // dialog was asked while the app ran. One that went well goes on with
+    // the launch, which says what it kept as the new database has it. One
+    // that something stopped stays on the launch failure screen, which can
+    // ask again. Where no launch had failed, the app opens with the database
+    // as it was, and the dialog says what stopped it.
+    let start_over_app = app.as_weak();
+    let start_over_runtime = runtime.clone();
+    let start_over_paths = platform.paths.clone();
+    let start_over_tabs = tabs_path.clone();
+    let start_over_looks = Rc::new(Timer::default());
+    app.on_start_over_startup(move || {
+        let Some(app) = start_over_app.upgrade() else {
+            return;
+        };
+        if app.get_startup_start_over() == "running" {
+            return;
+        }
+        app.set_startup_start_over_progress(0.0);
+        app.set_startup_start_over("running".into());
+        // Saved tabs name conversations by the numbers of rows that are
+        // other rows' once the database is a new one. They go before it is,
+        // from the window and from the disk: a launch after a start over
+        // that was stopped midway then opens none of them. One that
+        // something stops before it changed the database loses them as
+        // well. Kept in the window until it is known how this ends, they
+        // would be written again by a window that closes in between.
+        app.global::<TabsUi>().invoke_reset();
+        // A conversation in a window of its own is named the same way, and
+        // its window's buttons act on what has those numbers.
+        #[cfg(desktop)]
+        reader_window::close_all();
+        if let Err(error) = std::fs::remove_file(&start_over_tabs)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(%error, "saved tabs stay through a start over");
+        }
+        // The folder for recovered mail gets its name in the user's
+        // language, as the folders the user makes have theirs.
+        let folder = app
+            .global::<I18n>()
+            .invoke_recovered_mail_folder()
+            .to_string();
+        let (ended_tx, ended) = tokio::sync::oneshot::channel();
+        let paths = start_over_paths.clone();
+        let progress = flectar_mail_core::db::repair::Progress::default();
+        let watched = progress.clone();
+        start_over_runtime.spawn_blocking(move || {
+            let _ = ended_tx.send(flectar_mail_core::start_over::mail(
+                &paths, &folder, &progress,
+            ));
+        });
+        let (progress_app, ended_app) = (start_over_app.clone(), start_over_app.clone());
+        let notice = started_over.clone();
+        store_damage::watch_repair(
+            &start_over_looks,
+            store_damage::REPAIR_LOOK,
+            store_damage::Repair {
+                ended,
+                progress: Box::new(move || watched.so_far()),
+            },
+            move |so_far| {
+                if let Some(app) = progress_app.upgrade() {
+                    app.set_startup_start_over_progress(so_far);
+                }
+            },
+            move |outcome| {
+                let Some(app) = ended_app.upgrade() else {
+                    return;
+                };
+                let done = matches!(
+                    outcome,
+                    Ok(flectar_mail_core::start_over::MailStartOver::Done(_))
+                );
+                if !done && app.get_startup_failed() {
+                    let (how, lines) = store_damage::start_over_outcome(&outcome);
+                    app.set_diagnostics_text(
+                        format!("{}{lines}", app.get_diagnostics_text()).into(),
+                    );
+                    app.set_startup_start_over(how.into());
+                    return;
+                }
+                // What one that went well kept, the launch says as the new
+                // database has it.
+                if !done {
+                    notice.started_over(&app, &outcome);
+                }
+                app.invoke_retry_startup();
+            },
+        );
+    });
+    if flectar_mail_core::start_over::asked(&platform.paths) {
+        // The launch waits for it: nothing reads the database meanwhile.
+        app.invoke_start_over_startup();
+    } else {
+        spawn_startup_load(
+            &runtime,
+            platform.paths.clone(),
+            platform.credentials.clone(),
+            platform.oauth_redirects.clone(),
+            startup_tx,
+            startup_metrics.clone(),
+        );
+    }
 
     render_current(&app, &state, &runtime)?;
 
@@ -6249,6 +6422,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 app.set_incoming_security("tls".into());
                 app.set_smtp_security("tls".into());
                 app.set_trusted_certificate_pem("".into());
+                app.global::<CertificateTrust>()
+                    .set_exceptions(ModelRc::default());
+                certificate_trust::dismiss(&app);
                 app.set_account_email("".into());
                 app.set_account_username("".into());
                 app.set_account_password("".into());
@@ -7627,7 +7803,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     link_services::install(&app, &state, &runtime, platform.external_urls.clone());
     read_receipts::install(&app, &state, &runtime);
     folder_roles::install(&app, &state, &runtime);
-    shared_mailboxes::install(&app, &state, &runtime, &ui_task_tx);
+    shared_mailboxes::install(
+        &app,
+        &state,
+        &runtime,
+        &ui_task_tx,
+        platform.external_urls.clone(),
+    );
     message_source::install(&app, &state, &runtime, platform.documents.clone());
     folder_visibility::install(&app, &state, &runtime);
     address_books::install(&app, &state, &runtime);
@@ -7673,6 +7855,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         platform.external_urls.clone(),
     );
     mail_setup::register(&app, &runtime, &platform.documents);
+    certificate_trust::register(&app);
     contact_import::install(
         &app,
         &state,
@@ -7683,6 +7866,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     );
 
     dav_discovery::install(&app, &state, &runtime);
+
+    let gmail_form = app.as_weak();
+    app.global::<AccountDiscovery>().on_use_gmail_servers(move || {
+        if let Some(app) = gmail_form.upgrade() {
+            account_discovery::use_gmail_servers(&app);
+        }
+    });
 
     let suggestion_app = app.as_weak();
     let suggestion_state = Rc::clone(&state);
@@ -7807,7 +7997,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     )
                 }
                 MailProtocol::Exchange => (0, 0, UiMessage::plain("Signing in to Exchange…")),
-                MailProtocol::Gmail | MailProtocol::Local => {
+                MailProtocol::Gmail | MailProtocol::Graph | MailProtocol::Local => {
                     unsupported();
                     return;
                 }
@@ -7848,6 +8038,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     .filter(|password| !password.is_empty()),
                 connection: MailConnectionSettings {
                     trusted_certificate_pem: app.get_trusted_certificate_pem().to_string(),
+                    certificate_exceptions: certificate_trust::form_exceptions(&app),
                     incoming_login,
                     smtp_login,
                     smtp_username: Some(app.get_smtp_username().trim().to_owned())
@@ -7856,15 +8047,43 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 },
             };
             app.set_account_setup_in_progress(true);
+            certificate_trust::dismiss(&app);
             let updates = ui_task_tx_for_account.clone();
             let window = app.as_weak();
             runtime_for_account.spawn(async move {
                 let mut args = args;
                 let added = match exchange_setup::find_web_services(&window, &mut args).await {
-                    Ok(()) => core
-                        .add_password_account(args)
-                        .await
-                        .map_err(|error| UiMessage::detail("Account setup failed: {}", error)),
+                    Ok(()) => loop {
+                        let error = match core.add_password_account(args.clone()).await {
+                            Ok(account) => break Ok(account),
+                            Err(error) => error,
+                        };
+                        // A certificate issued for other names is shown in
+                        // the form, which may accept it (#891). The one the
+                        // user just trusted for the account's other server
+                        // is accepted for this one too, and the setup runs
+                        // again: each round adds an exception, so it ends.
+                        let flectar_mail_core::error::CoreError::CertificateNameMismatch(mismatch) =
+                            &error
+                        else {
+                            break Err(UiMessage::detail("Account setup failed: {}", error));
+                        };
+                        let mismatch = (**mismatch).clone();
+                        if let Some(exceptions) = certificate_trust::trusted_elsewhere(
+                            &args.connection.certificate_exceptions,
+                            &mismatch,
+                        ) {
+                            args.connection.certificate_exceptions = exceptions.clone();
+                            let _ = window.upgrade_in_event_loop(move |app| {
+                                certificate_trust::set_exceptions(&app, &exceptions);
+                            });
+                            continue;
+                        }
+                        let _ = window.upgrade_in_event_loop(move |app| {
+                            certificate_trust::show(&app, mismatch);
+                        });
+                        break Err(UiMessage::detail("Account setup failed: {}", error));
+                    },
                     Err(message) => Err(message),
                 };
                 let update = match added {
@@ -7958,7 +8177,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         app.set_oauth_authorization_url("".into());
         app.set_oauth_browser_error(false);
         app.set_oauth_in_progress(true);
-        let connect_calendar = app.get_connect_calendar_on_add();
+        // Outlook sign-in only asks for mail. Connecting a calendar in
+        // Settings requests its additional permissions when the user asks.
+        let connect_calendar = provider == Provider::Gmail && app.get_connect_calendar_on_add();
         app.set_sync_status(UiMessage::plain(
             "Complete sign-in in your browser, or choose Cancel here.",
         ));

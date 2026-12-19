@@ -89,6 +89,21 @@ impl MockGraph {
                     path: request_line.next().unwrap().into(),
                     body: if length == 0 {
                         serde_json::Value::Null
+                    } else if headers
+                        .to_ascii_lowercase()
+                        .contains("content-type: application/octet-stream")
+                    {
+                        use base64::Engine;
+                        base64::engine::general_purpose::STANDARD
+                            .encode(&bytes[header_end..header_end + length])
+                            .into()
+                    } else if headers
+                        .to_ascii_lowercase()
+                        .contains("content-type: text/plain")
+                    {
+                        String::from_utf8(bytes[header_end..header_end + length].to_vec())
+                            .unwrap()
+                            .into()
                     } else {
                         serde_json::from_slice(&bytes[header_end..header_end + length]).unwrap()
                     },
@@ -96,11 +111,18 @@ impl MockGraph {
                 });
                 let body = if response.status == 204 {
                     String::new()
+                } else if let Some(raw) = response.body.as_str() {
+                    raw.to_owned()
                 } else {
                     response.body.to_string()
                 };
+                let wait = if response.status == 429 {
+                    "Retry-After: 37\r\n"
+                } else {
+                    ""
+                };
                 let reply = format!(
-                    "HTTP/1.1 {} Mock\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    "HTTP/1.1 {} Mock\r\n{wait}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     response.status,
                     body.len(),
                     body,
@@ -114,6 +136,20 @@ impl MockGraph {
             token,
             task: Some(task),
         }
+    }
+
+    pub async fn sign_in(&self, tokens: &crate::oauth::tokens::TokenProvider, account: i64) {
+        tokens
+            .store_initial(
+                account,
+                self.token.clone(),
+                Some(3600),
+                Some("test-refresh".into()),
+                "11111111-2222-4333-8444-555555555555".into(),
+                None,
+            )
+            .await
+            .unwrap();
     }
 
     pub async fn finish(&mut self) -> Vec<Request> {

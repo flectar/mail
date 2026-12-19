@@ -25,6 +25,9 @@ export component EmailComposer inherits Rectangle {
     in property <bool> windowed: false;
     in property <bool> attachment-picker-supported: true;
     in property <bool> open: false;
+    // Goes up as each message opens, even one that replaces another
+    // without `open` changing.
+    in property <int> openings: 0;
     in property <string> mode: "new";
     in-out property <string> to;
     in-out property <string> cc;
@@ -455,7 +458,12 @@ export component EmailComposer inherits Rectangle {
         if (!root.open) {
             root.confirm-discard = false;
             root.templates-open = false;
-        } else {
+        }
+    }
+    // Each message that opens, also one opened in place of a minimized one
+    // with `open` true all along.
+    changed openings => {
+        if root.open {
             // The typing proxy starts where the visible caret is.
             body-input.set-selection-offsets(root.selection-start, root.selection-end);
             root.editor-layout-changed();
@@ -614,6 +622,7 @@ export component EmailComposer inherits Rectangle {
             // still there until it redraws. They would take the focus the
             // signature's text took.
             open: root.open && !root.signature-mode;
+            openings: root.openings;
             to <=> root.to;
             cc <=> root.cc;
             bcc <=> root.bcc;
@@ -670,7 +679,6 @@ export component EmailComposer inherits Rectangle {
         ComposerToolbar {
             compact: root.compact;
             templates-shown: !root.signature-mode;
-            reminder-shown: !root.signature-mode;
             plain-text: root.plain-text;
             format-switch-shown: !root.signature-mode;
             plain-text-chosen(plain) => { root.plain-text-chosen(plain); }
@@ -705,8 +713,6 @@ export component EmailComposer inherits Rectangle {
                 InstalledFonts.search("");
                 root.font-picker-open = true;
             }
-            remind-time: root.remind-time;
-            remind => { root.remind(); }
             translate-shown: root.translate-shown && !root.signature-mode;
             improve-shown: root.improve-shown && !root.signature-mode;
             ai-prompts: root.ai-prompts;
@@ -1330,6 +1336,8 @@ export component EmailComposer inherits Rectangle {
             sending: root.sending;
             shrinking-photos: root.shrinking-photos;
             attaching-files: root.attaching-files;
+            accent-background: root.accent-background;
+            accent-color: root.accent-color;
             control-hover-color: root.control-hover-color;
             muted-color: root.muted-color;
             raised-color: root.raised-color;
@@ -1338,6 +1346,8 @@ export component EmailComposer inherits Rectangle {
             signature: root.signature-mode;
             submit(send-now) => { root.submit(send-now); }
             schedule-send => { root.schedule-send(); }
+            remind-time: root.remind-time;
+            remind => { root.remind(); }
             save-signature => { root.save-signature(); }
             pick-attachments => { root.pick-attachments(); }
             link-sharing: root.link-sharing;
