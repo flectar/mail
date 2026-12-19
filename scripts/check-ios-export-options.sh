@@ -13,7 +13,7 @@ xcodebuild -help > "$work/help.txt" 2>&1 || true
 # The section on export options, for the log.
 sed -n '/Available keys for -exportOptionsPlist/,$p' "$work/help.txt"
 
-keys="$(python3 -I - "$project_dir/scripts/ios-app-store.py" <<'EOF'
+keys="$(python3 -I -B - "$project_dir/scripts/ios-app-store.py" <<'EOF'
 import importlib.util, sys
 spec = importlib.util.spec_from_file_location("ios_app_store", sys.argv[1])
 module = importlib.util.module_from_spec(spec)
@@ -23,10 +23,16 @@ EOF
 )"
 missing=()
 while IFS= read -r key; do
-  if ! grep -Eq "^[[:space:]]+$key[[:space:]]*:" "$work/help.txt"; then
+  if ! grep -Eq "^[[:space:]]+${key}[[:space:]]*:" "$work/help.txt"; then
     missing+=("$key")
   fi
 done <<<"$keys"
+# The command and the API key options the upload uses.
+for flag in -exportArchive -authenticationKeyPath -authenticationKeyID -authenticationKeyIssuerID; do
+  if ! grep -Eq -- "(^|[[:space:]])$flag([[:space:]]|$)" "$work/help.txt"; then
+    missing+=("flag $flag")
+  fi
+done
 for value in app-store-connect upload export manual; do
   if ! grep -Eq "(^|[^-[:alnum:]])$value([^-[:alnum:]]|$)" "$work/help.txt"; then
     missing+=("value $value")
@@ -43,4 +49,4 @@ for destination in export upload; do
     --team AB12CD34EF --profile 00000000-1111-2222-3333-444444444444 --destination "$destination" --internal-only
   plutil -lint "$work/$destination.plist"
 done
-printf 'xcodebuild documents every export option the App Store upload uses.\n'
+printf 'xcodebuild documents every export option and flag the App Store upload uses.\n'
