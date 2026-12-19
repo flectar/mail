@@ -437,6 +437,14 @@ component MessageDetailsPopup {
                         value-color: root.heading;
                         compact: root.compact;
                     }
+                    if root.details.reply_to.length > 0 : MessageDetailRow {
+                        // A label: the addresses Reply sends an answer to.
+                        label: @tr("Reply to");
+                        values: root.details.reply_to;
+                        label-color: root.secondary-text;
+                        value-color: root.heading;
+                        compact: root.compact;
+                    }
                     MessageDetailRow {
                         label: @tr("Date");
                         values: [root.details.date];
@@ -495,7 +503,11 @@ component ThreadMessageHeader inherits Rectangle {
     private property <length> collapse-room: root.can-collapse
         ? (root.compact ? LayoutMetrics.touch-target : LayoutMetrics.desktop-icon-button-size)
         : 0px;
-    height: 17px + root.sender-height + root.detail-height;
+    // The open message says where Reply sends an answer, on a line of its
+    // own under the sender's, when that isn't the sender or the people the
+    // message is to. The pane makes room for it under this header.
+    private property <bool> shows-reply-to: root.selected && root.details.reply_to_addresses != "";
+    height: 17px + root.sender-height + root.detail-height + (root.shows-reply-to ? root.detail-height : 0px);
     border-radius: LayoutMetrics.corner-radius;
     border-width: root.shown-open ? 0px : 1px;
     border-color: root.border;
@@ -603,6 +615,51 @@ component ThreadMessageHeader inherits Rectangle {
         image-fit: contain;
         accessible-role: none;
     }
+    // A reply that leaves the sender's organization, from a sender nothing
+    // verifies, is how a forged sender collects answers: the line says so
+    // in words and with the alert icon, in the warning color.
+    if root.shows-reply-to : Rectangle {
+        x: root.content-x;
+        y: detail-line.y + detail-line.height;
+        width: max(0px, parent.width - self.x - 16px - root.collapse-room);
+        height: root.detail-height;
+        accessible-role: text;
+        accessible-label: root.details.reply_to_warning
+            // {} is one or more email addresses, separated by commas.
+            ? @tr("Replies go to another domain, and the sender isn't verified. Reply to {}", root.details.reply_to_addresses)
+            // {} is one or more email addresses, separated by commas.
+            : @tr("Replies go to {}", root.details.reply_to_addresses);
+
+        reply-to-icon := Image {
+            visible: root.details.reply_to_warning;
+            x: 0px;
+            y: (parent.height - self.height) / 2;
+            width: root.details.reply_to_warning ? 14px : 0px;
+            height: 14px;
+            source: Icons.alert;
+            colorize: AppTheme.destructive-text;
+            image-fit: contain;
+            accessible-role: none;
+        }
+        Text {
+            x: root.details.reply_to_warning ? reply-to-icon.width + 5px : 0px;
+            width: max(0px, parent.width - self.x);
+            height: parent.height;
+            // The reason comes first, so a narrow window cuts the addresses
+            // and not it.
+            text: root.details.reply_to_warning
+                // {} is one or more email addresses, separated by commas.
+                ? @tr("Replies go to another domain: {}", root.details.reply_to_addresses)
+                // {} is one or more email addresses, separated by commas.
+                : @tr("Reply to {}", root.details.reply_to_addresses);
+            color: root.details.reply_to_warning ? AppTheme.destructive-text : root.secondary-text;
+            font-size: TypeScale.secondary;
+            font-weight: root.details.reply_to_warning ? 600 : 400;
+            overflow: elide;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
     // Inside the card it meets the card's border on both sides.
     if root.shown-open : Rectangle {
         x: 1px;
@@ -690,7 +747,7 @@ component ThreadMessageHeader inherits Rectangle {
         height: 0px;
         details: root.details;
         start: root.content-x - 6px;
-        top: detail-line.y + detail-line.height + 4px;
+        top: detail-line.y + detail-line.height + (root.shows-reply-to ? root.detail-height : 0px) + 4px;
         border: root.border;
         heading: root.heading;
         secondary-text: root.secondary-text;
@@ -983,7 +1040,11 @@ export component MailReadingPane inherits FocusScope {
         + root.kept-open-height(root.last-thread-message);
     private property <length> selected-header-y: root.accordion-selected-index * root.thread-item-stride
         + root.kept-open-above(root.thread-messages[root.accordion-selected-index]);
-    private property <length> renderer-controls-height: renderer-controls.preferred-height;
+    // The open message's Reply-To line adds a line to its header. The
+    // renderer controls start under it, so the room it takes counts with
+    // theirs and everything under the header moves down by it.
+    private property <length> reply-to-height: root.selected_details.reply_to_addresses != "" ? root.thread-detail-height : 0px;
+    private property <length> renderer-controls-height: root.reply-to-height + renderer-controls.preferred-height;
     // The renderer toolbar always keeps zoom, fit and the attachments menu.
     // A narrow card leaves out Show original colors first, then Reset zoom,
     // Reader mode and Find. The More menu offers all but Reset zoom, which
@@ -2213,7 +2274,7 @@ export component MailReadingPane inherits FocusScope {
                                             // leave the viewport when the message is scrolled.
                                             renderer-controls := VerticalBox {
                                                 x: -email-scroll.content-x + root.message-card-inset + root.message-card-border-width;
-                                                y: root.selected-header-y + root.thread-header-height;
+                                                y: root.selected-header-y + root.thread-header-height + root.reply-to-height;
                                                 width: root.email-viewport-width;
                                                 height: self.preferred-height;
                                                 padding-top: 4px;
