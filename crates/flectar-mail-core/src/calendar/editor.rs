@@ -511,23 +511,13 @@ pub fn rule_end(value: &str) -> Option<(i64, bool)> {
     super::parse_dt(value)
 }
 
-/// Reuse the expander to check the civil DTSTART, without exceptions or UNTIL.
+/// Whether the rule `rule` itself makes a start on the civil date `date`.
+/// A rule this doesn't read passes.
 pub fn rule_includes_date(rule: &str, date: &str) -> bool {
-    let Some((start, _)) = super::parse_dt(&date.replace('-', "")) else {
+    let Ok(date) = chrono::NaiveDate::parse_from_str(&date.replace('-', ""), "%Y%m%d") else {
         return false;
     };
-    let rule = rule
-        .split(';')
-        .filter(|part| !part.starts_with("UNTIL="))
-        .collect::<Vec<_>>()
-        .join(";");
-    crate::caldav::rrule::expand(&rule, start, 1, true, None, start, start + 86_400_000).is_none_or(
-        |occurrences| {
-            occurrences
-                .iter()
-                .any(|occurrence| occurrence.original == start)
-        },
-    )
+    crate::caldav::rrule::makes_date(rule, date).unwrap_or(true)
 }
 
 pub(crate) fn time_zone(raw: &str, uid: &str) -> Option<String> {
@@ -1911,6 +1901,18 @@ mod tests {
         }
         assert!(rule_includes_date("FREQ=WEEKLY;BYDAY=TH", "2026-12-10"));
         assert!(rule_includes_date("FREQ=MONTHLY;BYDAY=2TH", "2026-12-10"));
+        assert!(rule_includes_date(
+            "FREQ=WEEKLY;BYDAY=TH;BYHOUR=9",
+            "2026-12-10"
+        ));
+        assert!(rule_includes_date(
+            "FREQ=HOURLY;BYDAY=TH;BYHOUR=9",
+            "2026-12-10"
+        ));
+        assert!(!rule_includes_date(
+            "FREQ=HOURLY;BYDAY=FR;BYHOUR=9",
+            "2026-12-10"
+        ));
     }
 
     fn move_series(raw: &str, by: i64) -> String {
