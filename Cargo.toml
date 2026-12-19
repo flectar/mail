@@ -51,7 +51,7 @@ repository = "https://github.com/flectar/mail"
 homepage = "https://flectar.com"
 publish = false
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.97"
 build = "build.rs"
 autobins = false
 
