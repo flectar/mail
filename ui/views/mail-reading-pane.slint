@@ -626,7 +626,7 @@ component ThreadMessageHeader inherits Rectangle {
         accessible-role: text;
         accessible-label: root.details.reply_to_warning
             // {} is one or more email addresses, separated by commas.
-            ? @tr("Replies go to {}, outside the sender's domain, and the sender isn't verified", root.details.reply_to_addresses)
+            ? @tr("Replies go to another domain, and the sender isn't verified. Reply to {}", root.details.reply_to_addresses)
             // {} is one or more email addresses, separated by commas.
             : @tr("Replies go to {}", root.details.reply_to_addresses);
 
@@ -645,10 +645,10 @@ component ThreadMessageHeader inherits Rectangle {
             x: root.details.reply_to_warning ? reply-to-icon.width + 5px : 0px;
             width: max(0px, parent.width - self.x);
             height: parent.height;
+            // The reason comes first, so a narrow window cuts the addresses
+            // and not it.
             text: root.details.reply_to_warning
-                // {} is one or more email addresses, separated by commas. The
-                // reason comes first, so a narrow window cuts the addresses
-                // and not it.
+                // {} is one or more email addresses, separated by commas.
                 ? @tr("Replies go to another domain: {}", root.details.reply_to_addresses)
                 // {} is one or more email addresses, separated by commas.
                 : @tr("Reply to {}", root.details.reply_to_addresses);

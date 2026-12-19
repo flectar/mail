@@ -15011,8 +15011,7 @@ msgstr ""
 
 #. {} is one or more email addresses, separated by commas.
 #: ui/views/mail-reading-pane.slint
-msgid ""
-"Replies go to {}, outside the sender's domain, and the sender isn't verified"
+msgid "Replies go to another domain, and the sender isn't verified. Reply to {}"
 msgstr ""
 
 #. {} is one or more email addresses, separated by commas.
@@ -15020,7 +15019,7 @@ msgstr ""
 msgid "Replies go to {}"
 msgstr ""
 
-#. and not it.
+#. {} is one or more email addresses, separated by commas.
 #: ui/views/mail-reading-pane.slint
 msgid "Replies go to another domain: {}"
 msgstr ""
