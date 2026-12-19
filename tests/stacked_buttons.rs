@@ -4,7 +4,7 @@
 
 use flectar_mail::{
     AccountRow, AppWindow, BlockSender, ContactImport, LinkWarning, MotionSettings,
-    SharedMailboxes, Shortcuts, Unsubscribe,
+    SharedMailboxes, Shortcuts, StoreDamage, Unsubscribe,
 };
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::ItemRc;
@@ -169,6 +169,30 @@ fn phone_dialogs_stack_the_main_action_first_and_cancel_last() {
         &["Go to bank.example", "Go to other.example anyway", "Cancel"],
     );
     warning.set_open(false);
+    draw();
+
+    // A damaged mail database that a repair could not read offers to start
+    // over, and asks before it does, where starting over is what the person
+    // chose and so goes on top.
+    let damage = app.global::<StoreDamage>();
+    damage.set_store("mail".into());
+    damage.set_repair("unreadable".into());
+    damage.set_open(true);
+    draw();
+    assert_stack(
+        &app,
+        "The mail database could not be repaired",
+        &["Start over", "Close"],
+    );
+    damage.set_start_over("asking".into());
+    draw();
+    assert_stack(
+        &app,
+        "Start over with a new mail database?",
+        &["Start over", "Cancel"],
+    );
+    damage.set_open(false);
+    damage.set_start_over("".into());
     draw();
 
     // Over Settings, the form that adds a shared mailbox and the editor of
