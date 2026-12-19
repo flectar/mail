@@ -6,11 +6,13 @@ import importlib.util
 import io
 from pathlib import Path
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
 import zipfile
+import zlib
 
 sys.dont_write_bytecode = True
 SCRIPTS = Path(__file__).resolve().parent
@@ -154,6 +156,51 @@ class CheckTests(unittest.TestCase):
         with zipfile.ZipFile(path) as archive:
             self.assertNotIn("x", archive.namelist())
         self.assert_refused(path, "doesn't list")
+
+    def raw_zip(self, name, data, payload, method=0, local_size=None):
+        """One entry whose stored bytes are payload, as listed by the directory."""
+        encoded = name.encode()
+        size = len(payload) if local_size is None else local_size
+        local = struct.pack("<4s2B4HL2L2H", b"PK\x03\x04", 20, 0, 0, method, 0, 0x21,
+                            zlib.crc32(data), size, len(data), len(encoded), 0) + encoded + payload
+        directory = struct.pack("<4s4B4HL2L5H2L", b"PK\x01\x02", 20, 3, 20, 0, 0, method, 0, 0x21,
+                                zlib.crc32(data), len(payload), len(data), len(encoded), 0, 0, 0, 0,
+                                (stat.S_IFREG | 0o644) << 16, 0) + encoded
+        end = struct.pack("<4s4H2LH", b"PK\x05\x06", 0, 0, 1, 1, len(directory), len(local), 0)
+        path = self.root / "raw.zip"
+        path.write_bytes(local + directory + end)
+        return path
+
+    def smuggled(self):
+        # A local entry a reader walking the local headers would unpack.
+        data = b"#!/bin/sh\n"
+        name = b"../../scripts/x.sh"
+        return struct.pack("<4s2B4HL2L2H", b"PK\x03\x04", 20, 0, 0, 0, 0, 0x21, zlib.crc32(data),
+                           len(data), len(data), len(name), 0) + name + data
+
+    def test_a_local_size_that_differs_is_refused(self):
+        data = b"<plist/>"
+        path = self.raw_zip(APP + "Contents/Info.plist", data, data + self.smuggled(), local_size=len(data))
+        self.assert_refused(path, "doesn't match")
+
+    def test_data_after_the_stored_size_is_refused(self):
+        data = b"<plist/>"
+        path = self.raw_zip(APP + "Contents/Info.plist", data, data + self.smuggled())
+        self.assert_refused(path, "doesn't list")
+
+    def test_data_after_the_deflate_stream_is_refused(self):
+        data = b"<plist/>"
+        compressor = zlib.compressobj(9, zlib.DEFLATED, -zlib.MAX_WBITS)
+        stream = compressor.compress(data) + compressor.flush()
+        path = self.raw_zip(APP + "Contents/Info.plist", data, stream + self.smuggled(), method=8)
+        self.assert_refused(path, "doesn't list")
+
+    def test_a_zip64_entry_passes(self):
+        path = self.root / "zip64.zip"
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+            with archive.open(entry(APP + "Contents/big", stat.S_IFREG | 0o644), "w", force_zip64=True) as member:
+                member.write(b"x" * 100000)
+        self.assertEqual(self.run_checker(path).returncode, 0, self.run_checker(path).stderr)
 
     def test_an_empty_zip_is_refused(self):
         path = self.root / "empty.zip"
