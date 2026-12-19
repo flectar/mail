@@ -537,6 +537,16 @@ def put(target, field, key):
 
 put(app, "labelId", "string:app_name")
 put(app, "iconId", "media:app_icon")
+# Alternate icons name their media at build time; the runtime bundle manager
+# looks up the numeric iconId, as it does for the primary app icon.
+for alternate in app.get("alternateIcons", []):
+    if not isinstance(alternate, dict):
+        continue
+    icon = alternate.get("icon")
+    if isinstance(icon, str) and icon.startswith("$media:"):
+        key = "media:" + icon[len("$media:"):]
+        if key in ids:
+            alternate["iconId"] = ids[key]
 put(module, "descriptionId", "string:module_desc")
 for ability in module.get("abilities", []):
     put(ability, "descriptionId", "string:EntryAbility_desc")

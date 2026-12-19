@@ -1,4 +1,4 @@
-import { abilityAccessCtrl, common, ConfigurationConstant, PermissionRequestResult, Permissions, Want } from '@kit.AbilityKit';
+import { abilityAccessCtrl, bundleManager, common, ConfigurationConstant, PermissionRequestResult, Permissions, Want } from '@kit.AbilityKit';
 import { accessibility } from '@kit.AccessibilityKit';
 import { BusinessError, deviceInfo, pasteboard } from '@kit.BasicServicesKit';
 import { fileIo, fileUri, picker, statfs } from '@kit.CoreFileKit';
@@ -67,6 +67,7 @@ interface FlectarBridge {
   requestNotificationPermission: () => void;
   openNotificationSettings: () => void;
   setAppPreferredLanguage: (language: string) => void;
+  setAppIcon: (icon: string) => void;
 }
 
 interface ImeCursor {
@@ -154,6 +155,7 @@ struct Index {
   private memoryLevelHandler: (level: number) => void = (level: number): void => {
     this.nativeModule?.memoryLevel?.(level);
   };
+  private appIconGeneration: number = 0;
   // Animation reduction in the accessibility settings, which apps can read
   // from API 23.
   private reduceMotionHandler: (reduced: boolean) => void = (reduced: boolean): void => {
@@ -747,12 +749,44 @@ struct Index {
       setAppPreferredLanguage: (language: string): void => {
         this.updateAppPreferredLanguage(language);
       },
+      setAppIcon: (icon: string): void => {
+        this.applyAppIcon(icon);
+      },
     });
     this.applySystemColorScheme(this.colorMode);
     this.applyReduceMotion();
     this.observeWindow();
     this.refreshNotificationAvailability();
     this.deliverPendingNotification();
+  }
+
+  // The icon picker in Settings sends the icon's stable name; the system
+  // wants the alternate icon name from app.json5, or an empty name for the
+  // primary orange icon.
+  private applyAppIcon(icon: string): void {
+    const generation = ++this.appIconGeneration;
+    const alternate = icon === '' || icon === 'orange' ? '' : icon;
+    if (deviceInfo.sdkApiVersion < 26
+      || typeof bundleManager.setAlternateIcon !== 'function') {
+      hilog.warn(0x0000, LOG_TAG, 'alternate app icons need API 26');
+      return;
+    }
+    bundleManager.setAlternateIcon(alternate).then((): void => {
+      if (generation === this.appIconGeneration) {
+        hilog.info(0x0000, LOG_TAG, 'app icon set: %{public}s',
+          alternate.length > 0 ? alternate : 'orange');
+      }
+    }).catch((error: BusinessError): void => {
+      if (generation !== this.appIconGeneration) {
+        return;
+      }
+      if (alternate.length === 0 && error.code === 17700309) {
+        hilog.info(0x0000, LOG_TAG, 'app icon already default');
+        return;
+      }
+      hilog.error(0x0000, LOG_TAG, 'app icon switch failed: %{public}d %{public}s',
+        error.code, error.message);
+    });
   }
 
   // A notification that launched the app arrives before the XComponent has
