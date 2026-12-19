@@ -529,6 +529,57 @@ async fn a_reminder_snoozed_or_dismissed_on_another_device_follows_here() {
 }
 
 #[tokio::test]
+async fn a_snooze_that_reaches_the_server_after_it_ends_shows_once() {
+    let (_tmp, core) = core().await;
+    let now = now();
+    let start = now + 15 * MINUTE;
+    let alarm = "BEGIN:VALARM\r\nUID:first\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\n";
+    let copy = |more: String| server_event("a@test", start, &format!("{alarm}{more}"));
+    let id = from_server(&core, 1, "/cal/a.ics", copy("END:VALARM\r\n".into())).await;
+    assert_eq!(keys(&shown_at(&core, now).await.0), [(id, 0)]);
+
+    // Snoozed while its server can't be reached: it comes back here as the
+    // snooze ends.
+    core.snooze_reminder(id, 0).await.unwrap();
+    let shown = ShownReminder {
+        account_id: 1,
+        event_id: id,
+        occurrence: 0,
+    };
+    core.reminders_withdrawn(&[shown]).await.unwrap();
+    let wakes = shown_at(&core, now + MINUTE).await.1.unwrap();
+    assert_eq!(keys(&shown_at(&core, wakes).await.0), [(id, 0)]);
+
+    // The server has the snooze only after that, and its copy comes back
+    // with it (RFC 9074): the reminder on screen stays, and shows no more.
+    from_server(
+        &core,
+        1,
+        "/cal/a.ics",
+        copy(format!(
+            "ACKNOWLEDGED:{}\r\nEND:VALARM\r\nBEGIN:VALARM\r\nUID:again\r\nACTION:DISPLAY\r\n\
+             DESCRIPTION:Reminder\r\nTRIGGER;VALUE=DATE-TIME:{}\r\n\
+             RELATED-TO;RELTYPE=SNOOZE:first\r\nEND:VALARM\r\n",
+            fmt_utc(now),
+            fmt_utc(wakes),
+        )),
+    )
+    .await;
+    let later = wakes + 4 * MINUTE;
+    let settings = core.get_settings().await.unwrap();
+    let current = core.plan_reminders(&settings, later).await.unwrap().current;
+    let state = core
+        .calendar_db
+        .read(move |conn| repo::event_reminders::get(conn, id, 0))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(state.on_screen());
+    assert_eq!(current.get(&(id, 0)), Some(&state.due_at));
+    assert!(shown_at(&core, later).await.0.is_empty());
+}
+
+#[tokio::test]
 async fn a_snooze_kept_with_the_series_brings_back_its_occurrence() {
     let (_tmp, core) = core().await;
     let now = now();

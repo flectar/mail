@@ -762,8 +762,17 @@ fn plan(
         let Some((due_at, alarm)) = latest else {
             continue;
         };
-        plan.current.insert(key, due_at);
         let previous = states.get(&key);
+        // A snooze that went off by the time the reminder last showed came
+        // back as it showed, as when the snooze reached the server only
+        // after it ended: the reminder stays as it is.
+        let due_at = match previous {
+            Some(state) if alarm.snooze && state.shown_at.is_some_and(|shown| shown >= due_at) => {
+                state.due_at
+            }
+            _ => due_at,
+        };
+        plan.current.insert(key, due_at);
         // When it came due: as its alarm went off, or as it was to show
         // again.
         let came_due = match previous {
