@@ -1301,6 +1301,9 @@ pub struct Core {
     /// Serializes AI routing passes so the background router and an inline
     /// re-sort never classify the same 'pending' threads twice.
     ai_router_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Held while an account's mail worker is stopped or started, so its
+    /// body claims are released only while no worker of it runs.
+    worker_swap_lock: Arc<tokio::sync::Mutex<()>>,
     /// Wakes the loop that copies and moves mail to other accounts.
     transfers: Arc<tokio::sync::Notify>,
     /// Wakes the loop that downloads attachments ahead of time (#253).
@@ -1490,6 +1493,7 @@ impl Core {
             oauth_cancel: Arc::new(tokio::sync::Notify::new()),
             ui_ready: Arc::new(tokio::sync::Notify::new()),
             ai_router_lock: Arc::new(tokio::sync::Mutex::new(())),
+            worker_swap_lock: Arc::new(tokio::sync::Mutex::new(())),
             transfers: Arc::new(tokio::sync::Notify::new()),
             prefetch: Arc::new(tokio::sync::Notify::new()),
             metered: Arc::default(),
@@ -1884,10 +1888,15 @@ impl Core {
 
     /// Start the account's mail worker, in place of the one running, if any.
     async fn spawn_actor(&self, cfg: AccountConfig) {
-        let released = self.stop_actor(cfg.id).await;
+        // One replacement at a time. Two at once could both find no worker
+        // to stop, and the second would then put its worker over the first
+        // after a body was claimed for it, a claim nothing would release.
+        let _swap = self.worker_swap_lock.lock().await;
+        let released = self.stop_actor_locked(cfg.id).await;
         events::sync_diagnostic("spawn_worker", Some(cfg.id), "starting");
         let handle = spawn_account(self.sync_ctx(), cfg);
         if let Some(previous) = self.handles.write().await.insert(handle.account_id, handle) {
+            // Not reached while every start holds the lock.
             previous.abort();
         }
         self.announce_released(released);
@@ -1905,6 +1914,13 @@ impl Core {
     /// it was to fetch, which its requests, dropped with it, would never
     /// store. Returns the threads of the released messages.
     async fn stop_actor(&self, account_id: i64) -> Vec<i64> {
+        let _swap = self.worker_swap_lock.lock().await;
+        self.stop_actor_locked(account_id).await
+    }
+
+    /// `stop_actor` for a caller that holds `worker_swap_lock`. The release
+    /// covers the whole account, so no worker of it may start meanwhile.
+    async fn stop_actor_locked(&self, account_id: i64) -> Vec<i64> {
         let Some(handle) = self.handles.write().await.remove(&account_id) else {
             return Vec::new();
         };
@@ -1928,6 +1944,7 @@ impl Core {
 
     /// Starts local mail's worker unless it runs already.
     async fn spawn_local_actor(&self, account_id: i64) {
+        let _swap = self.worker_swap_lock.lock().await;
         let mut handles = self.handles.write().await;
         if let std::collections::hash_map::Entry::Vacant(entry) = handles.entry(account_id) {
             entry.insert(sync::engine::spawn_local(self.sync_ctx(), account_id));
@@ -5349,11 +5366,14 @@ impl Core {
     async fn request_body(&self, account_id: i64, message_id: i64) {
         // Claim and send while the worker can't be replaced, so that a claim
         // either reaches the worker that runs or is released with the one
-        // that stops (#1117).
-        let handles = self.handles.read().await;
-        let Some(handle) = handles.get(&account_id) else {
+        // that stops (#1117). This holds the replacement lock, not the
+        // workers' map, across the write: a replacement waiting for the map
+        // would hold up every reader of it until the write ran. Claims queue
+        // on the one database writer anyway, so this costs them nothing.
+        let _swap = self.worker_swap_lock.lock().await;
+        if !self.handles.read().await.contains_key(&account_id) {
             return;
-        };
+        }
         let claimed = self
             .db
             .write(move |conn| repo::messages::begin_body_fetch(conn, message_id))
@@ -5362,8 +5382,12 @@ impl Core {
         if !claimed {
             return;
         }
-        let sent = handle.send(SyncCmd::FetchBody { message_id });
-        drop(handles);
+        let sent = self
+            .handles
+            .read()
+            .await
+            .get(&account_id)
+            .is_some_and(|handle| handle.send(SyncCmd::FetchBody { message_id }));
         if !sent {
             let _ = self
                 .db
@@ -17191,6 +17215,35 @@ mod replaced_worker_tests {
             Ok(PriorityFetchCmd::Body(id)) if id == message_id
         ));
         assert_eq!(body_state(&core, message_id).await, "fetching");
+    }
+
+    #[tokio::test]
+    async fn restarting_the_worker_asks_again_for_its_bodies() {
+        let (_tmp, core, thread_id, message_id) = core_with_message().await;
+        let (taken_tx, taken) = oneshot::channel();
+        worker(&core, move |_| async move {
+            let _ = taken_tx.send(());
+        })
+        .await;
+        let mut events = core.bus.subscribe();
+        core.request_body(1, message_id).await;
+        taken.await.unwrap();
+
+        core.restart_actor(1).await;
+        assert_eq!(body_state(&core, message_id).await, "none");
+        assert!(core.handles.read().await.contains_key(&1));
+        // An open reader hears of it and asks the new worker.
+        let announced = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if let Ok(CoreEvent::MailUpdated { thread_ids }) = events.recv().await
+                    && thread_ids.contains(&thread_id)
+                {
+                    break;
+                }
+            }
+        })
+        .await;
+        assert!(announced.is_ok());
     }
 
     #[tokio::test]
