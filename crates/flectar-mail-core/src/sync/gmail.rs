@@ -8820,7 +8820,7 @@ mod body_retry_tests {
 
         assert_eq!(body_state(&ctx, 800).await, "none");
         // The reader says it failed (#1116).
-        assert!(ctx.body_failures.get(800).is_some());
+        assert!(ctx.body_failures.recorded(800).is_some());
         let again = ctx
             .db
             .write(|conn| repo::messages::begin_body_fetch(conn, 800))
@@ -8882,10 +8882,10 @@ mod body_retry_tests {
         assert_eq!(body_state(&ctx, 813).await, "fetching");
         // Each says why, as its thread failed (#1116).
         let failures = &ctx.body_failures;
-        assert_eq!(failures.get(810), None);
-        assert_eq!(failures.get(811), Some(BodyFailure::Unreachable));
-        assert_eq!(failures.get(812), Some(BodyFailure::Failed));
-        assert_eq!(failures.get(813), None);
+        assert_eq!(failures.recorded(810), None);
+        assert_eq!(failures.recorded(811), Some(BodyFailure::Unreachable));
+        assert_eq!(failures.recorded(812), Some(BodyFailure::Failed));
+        assert_eq!(failures.recorded(813), None);
     }
 
     /// When Gmail asks to wait, the reader stops asking, the account

@@ -6,11 +6,17 @@
 //! retry in a loop while offline. The body's row goes back to `'none'` as
 //! before, so the background download can still store it, and after a
 //! restart opening the message asks again.
+//!
+//! A failure is kept with the message's identity on its server, and holds
+//! only while the row still names that message: SQLite gives a deleted row's
+//! id to the next row when it was the largest (sqlite.org/autoinc.html), and
+//! a new message must not inherit an old one's failure.
 
 use super::engine::SyncCtx;
 use crate::db::repo;
 use crate::error::CoreError;
 use crate::events::CoreEvent;
+use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
@@ -48,22 +54,82 @@ impl BodyFailure {
     }
 }
 
+/// A body that failed to download.
+#[derive(Debug)]
+struct Entry {
+    account_id: i64,
+    /// The message's identity on its server, as [`identity`] gives it.
+    identity: String,
+    failure: BodyFailure,
+}
+
+/// The message's identity on its server: each transport's own id (an IMAP
+/// UID with its folder's UIDVALIDITY, a JMAP, EWS or Gmail id) and its
+/// Message-ID, or `None` once the row is gone.
+fn identity(conn: &Connection, message_id: i64) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        "SELECT m.account_id || '|' || ifnull(m.folder_id, '') || '|'
+             || ifnull(f.uidvalidity, '') || '|' || ifnull(m.uid, '') || '|'
+             || ifnull(m.jmap_id, '') || '|' || ifnull(m.ews_id, '') || '|'
+             || ifnull(m.gm_msgid, '') || '|' || ifnull(m.message_id, '')
+         FROM messages m LEFT JOIN folders f ON f.id = m.folder_id
+         WHERE m.id = ?1",
+        [message_id],
+        |row| row.get(0),
+    )
+    .optional()
+}
+
 /// The bodies that failed to download since launch, by message.
 #[derive(Debug, Default)]
-pub struct BodyFailures(Mutex<HashMap<i64, (i64, BodyFailure)>>);
+pub struct BodyFailures(Mutex<HashMap<i64, Entry>>);
 
 impl BodyFailures {
-    fn map(&self) -> std::sync::MutexGuard<'_, HashMap<i64, (i64, BodyFailure)>> {
+    fn map(&self) -> std::sync::MutexGuard<'_, HashMap<i64, Entry>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Why the message's body couldn't be downloaded, if it couldn't.
-    pub fn get(&self, message_id: i64) -> Option<BodyFailure> {
-        self.map().get(&message_id).map(|(_, failure)| *failure)
+    /// Why the message's body couldn't be downloaded, if it couldn't. A
+    /// failure of a message the row no longer names is forgotten.
+    pub fn get(&self, conn: &Connection, message_id: i64) -> rusqlite::Result<Option<BodyFailure>> {
+        let Some(failure) = self.map().get(&message_id).map(|entry| entry.failure) else {
+            return Ok(None);
+        };
+        let now = identity(conn, message_id)?;
+        let mut map = self.map();
+        match map.get(&message_id) {
+            Some(entry) if Some(&entry.identity) == now.as_ref() => Ok(Some(failure)),
+            _ => {
+                map.remove(&message_id);
+                Ok(None)
+            }
+        }
     }
 
-    fn record(&self, account_id: i64, message_id: i64, failure: BodyFailure) {
-        self.map().insert(message_id, (account_id, failure));
+    /// The failure recorded for the row, whatever message it names now.
+    #[cfg(test)]
+    pub(crate) fn recorded(&self, message_id: i64) -> Option<BodyFailure> {
+        self.map().get(&message_id).map(|entry| entry.failure)
+    }
+
+    fn record(
+        &self,
+        conn: &Connection,
+        account_id: i64,
+        message_id: i64,
+        failure: BodyFailure,
+    ) -> rusqlite::Result<()> {
+        if let Some(identity) = identity(conn, message_id)? {
+            self.map().insert(
+                message_id,
+                Entry {
+                    account_id,
+                    identity,
+                    failure,
+                },
+            );
+        }
+        Ok(())
     }
 
     /// Forget the message's failure, so that opening it asks again.
@@ -73,7 +139,7 @@ impl BodyFailures {
 
     /// Forget the failures of an account, whose worker is replaced.
     pub fn forget_account(&self, account_id: i64) {
-        self.map().retain(|_, (account, _)| *account != account_id);
+        self.map().retain(|_, entry| entry.account_id != account_id);
     }
 }
 
@@ -87,35 +153,48 @@ pub(crate) async fn release(ctx: &SyncCtx, account_id: i64, failed: Vec<(i64, Bo
     let failures = ctx.body_failures.clone();
     let released = ctx
         .db
-        .write(move |conn| {
-            let mut thread_ids = Vec::new();
-            for (message_id, failure) in failed {
-                if !repo::messages::cancel_body_fetch(conn, message_id)? {
-                    continue;
-                }
-                // Recorded with the release, so a request can't claim the
-                // body between them and ask again at once.
-                failures.record(account_id, message_id, failure);
-                let thread_id: Option<i64> = conn.query_row(
-                    "SELECT thread_id FROM messages WHERE id = ?1",
-                    [message_id],
-                    |row| row.get(0),
-                )?;
-                thread_ids.extend(thread_id);
-            }
-            thread_ids.sort_unstable();
-            thread_ids.dedup();
-            Ok(thread_ids)
-        })
+        .write(move |conn| release_in(conn, &failures, account_id, failed))
         .await;
     match released {
-        Ok(thread_ids) if !thread_ids.is_empty() => {
-            ctx.bus.emit(CoreEvent::MailUpdated { thread_ids });
-        }
-        Ok(_) => {}
+        Ok(thread_ids) => announce(ctx, thread_ids),
         Err(error) => {
             tracing::warn!(account_id, %error, "could not release the bodies that failed to download");
         }
+    }
+}
+
+/// [`release`] inside the caller's write, which then [`announce`]s the
+/// threads returned.
+pub(crate) fn release_in(
+    conn: &Connection,
+    failures: &BodyFailures,
+    account_id: i64,
+    failed: impl IntoIterator<Item = (i64, BodyFailure)>,
+) -> crate::error::Result<Vec<i64>> {
+    let mut thread_ids = Vec::new();
+    for (message_id, failure) in failed {
+        if !repo::messages::cancel_body_fetch(conn, message_id)? {
+            continue;
+        }
+        // Recorded with the release, so a request can't claim the body
+        // between them and ask again at once.
+        failures.record(conn, account_id, message_id, failure)?;
+        let thread_id: Option<i64> = conn.query_row(
+            "SELECT thread_id FROM messages WHERE id = ?1",
+            [message_id],
+            |row| row.get(0),
+        )?;
+        thread_ids.extend(thread_id);
+    }
+    thread_ids.sort_unstable();
+    thread_ids.dedup();
+    Ok(thread_ids)
+}
+
+/// Tell the reader that the bodies of `thread_ids` failed.
+pub(crate) fn announce(ctx: &SyncCtx, thread_ids: Vec<i64>) {
+    if !thread_ids.is_empty() {
+        ctx.bus.emit(CoreEvent::MailUpdated { thread_ids });
     }
 }
 
@@ -244,7 +323,7 @@ pub(crate) mod testing {
                 .await
                 .unwrap();
             assert_eq!(state, "none", "the claim is released");
-            assert_eq!(self.ctx.body_failures.get(MESSAGE), Some(failure));
+            assert_eq!(self.ctx.body_failures.recorded(MESSAGE), Some(failure));
             let mut told = false;
             while let Ok(event) = self.events.try_recv() {
                 if let CoreEvent::MailUpdated { thread_ids } = event {
@@ -283,17 +362,70 @@ mod tests {
     #[test]
     fn failures_are_forgotten_by_message_and_by_account() {
         let failures = BodyFailures::default();
-        failures.record(1, 10, BodyFailure::Failed);
-        failures.record(1, 11, BodyFailure::Unreachable);
-        failures.record(2, 20, BodyFailure::Failed);
+        for (account_id, message_id, failure) in [
+            (1, 10, BodyFailure::Failed),
+            (1, 11, BodyFailure::Unreachable),
+            (2, 20, BodyFailure::Failed),
+        ] {
+            let identity = String::new();
+            failures.map().insert(
+                message_id,
+                Entry {
+                    account_id,
+                    identity,
+                    failure,
+                },
+            );
+        }
 
         failures.forget(10);
-        assert_eq!(failures.get(10), None);
-        assert_eq!(failures.get(11), Some(BodyFailure::Unreachable));
+        assert_eq!(failures.recorded(10), None);
+        assert_eq!(failures.recorded(11), Some(BodyFailure::Unreachable));
 
         failures.forget_account(1);
-        assert_eq!(failures.get(11), None);
-        assert_eq!(failures.get(20), Some(BodyFailure::Failed));
+        assert_eq!(failures.recorded(11), None);
+        assert_eq!(failures.recorded(20), Some(BodyFailure::Failed));
+    }
+
+    /// A deleted message's id can go to the next one stored. The new
+    /// message doesn't take the old one's failure, while the old one, as
+    /// long as it is there, keeps it.
+    #[tokio::test]
+    async fn a_failure_stays_with_its_message_not_its_id() {
+        let fixture = testing::refused("imap", true).await;
+        let ctx = &fixture.ctx;
+        release_all(ctx, 1, [testing::MESSAGE], BodyFailure::Failed).await;
+        let failures = ctx.body_failures.clone();
+        let kept = ctx
+            .db
+            .read(move |conn| Ok(failures.get(conn, testing::MESSAGE)?))
+            .await
+            .unwrap();
+        assert_eq!(kept, Some(BodyFailure::Failed));
+
+        let thread_id = fixture.thread_id;
+        ctx.db
+            .write(move |conn| {
+                conn.execute("DELETE FROM messages WHERE id = ?1", [testing::MESSAGE])?;
+                conn.execute(
+                    "INSERT INTO messages (id, thread_id, account_id, folder_id, uid, message_id,
+                         subject, from_addr, date, is_read, body_state)
+                     VALUES (?1, ?2, 1, 1, 6, 'lunch@test.dev', 'Lunch', 'a@test.dev', 2000, 0,
+                             'none')",
+                    rusqlite::params![testing::MESSAGE, thread_id],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let failures = ctx.body_failures.clone();
+        let inherited = ctx
+            .db
+            .read(move |conn| Ok(failures.get(conn, testing::MESSAGE)?))
+            .await
+            .unwrap();
+        assert_eq!(inherited, None);
+        assert_eq!(ctx.body_failures.recorded(testing::MESSAGE), None);
     }
 
     /// A failure that comes after the body was stored leaves it stored, and
@@ -307,6 +439,6 @@ mod tests {
             .await
             .unwrap();
         release_all(ctx, 1, [testing::MESSAGE], BodyFailure::Unreachable).await;
-        assert_eq!(ctx.body_failures.get(testing::MESSAGE), None);
+        assert_eq!(ctx.body_failures.recorded(testing::MESSAGE), None);
     }
 }

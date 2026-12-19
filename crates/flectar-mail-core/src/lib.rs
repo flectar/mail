@@ -1868,7 +1868,7 @@ impl Core {
                         })
                         .take(LIMIT)
                     {
-                        self.request_body(account_id, message_id).await;
+                        let _ = self.request_body(account_id, message_id).await;
                     }
                 }
                 Ok(_) => {}
@@ -4281,6 +4281,8 @@ impl Core {
         if let Some(h) = self.handles.write().await.remove(&account_id) {
             h.abort();
         }
+        // Its messages go, and their ids may go to another account's.
+        self.body_failures.forget_account(account_id);
         self.pace.forget(account_id);
         self.cal_tasks.stop(account_id).await;
         if let Some(handle) = self.card_handles.write().await.remove(&account_id) {
@@ -5785,8 +5787,7 @@ impl Core {
         // thread opens while the request is queued or in flight.
         for m in detail.messages.iter_mut().rev() {
             if m.body_state == "none" {
-                self.request_body(m.account_id, m.id).await;
-                m.body_failure = self.body_failures.get(m.id);
+                m.body_failure = self.request_body(m.account_id, m.id).await;
             } else {
                 // Stored or asked for since: a later failure is its own.
                 self.body_failures.forget(m.id);
@@ -5833,7 +5834,13 @@ impl Core {
             .await
     }
 
-    async fn request_body(&self, account_id: i64, message_id: i64) {
+    /// Ask the account's worker for a body the database doesn't hold, unless
+    /// it couldn't be downloaded: then returns why, for the reader to say.
+    async fn request_body(
+        &self,
+        account_id: i64,
+        message_id: i64,
+    ) -> Option<sync::body_failures::BodyFailure> {
         // Claim and send while the worker can't be replaced, so that a claim
         // either reaches the worker that runs or is released with the one
         // that stops (#1117). This holds the replacement lock, not the
@@ -5841,9 +5848,7 @@ impl Core {
         // would hold up every reader of it until the write ran. Claims queue
         // on the one database writer anyway, so this costs them nothing.
         let _swap = self.worker_swap_lock.lock().await;
-        if !self.handles.read().await.contains_key(&account_id) {
-            return;
-        }
+        let has_worker = self.handles.read().await.contains_key(&account_id);
         // A body that couldn't be downloaded is asked for again only when
         // the user says so, so an open reader can't retry in a loop (#1116).
         // Checked as the claim is made, which a failure is recorded with.
@@ -5851,15 +5856,19 @@ impl Core {
         let claimed = self
             .db
             .write(move |conn| {
-                if failures.get(message_id).is_some() {
-                    return Ok(false);
+                if let Some(failure) = failures.get(conn, message_id)? {
+                    return Ok(Err(failure));
                 }
-                repo::messages::begin_body_fetch(conn, message_id)
+                Ok(Ok(
+                    has_worker && repo::messages::begin_body_fetch(conn, message_id)?
+                ))
             })
             .await
-            .unwrap_or(false);
-        if !claimed {
-            return;
+            .unwrap_or(Ok(false));
+        match claimed {
+            Ok(true) => {}
+            Ok(false) => return None,
+            Err(failure) => return Some(failure),
         }
         let sent = self
             .handles
@@ -5873,6 +5882,7 @@ impl Core {
                 .write(move |conn| repo::messages::cancel_body_fetch(conn, message_id))
                 .await;
         }
+        None
     }
 
     /// Ask again for a body that couldn't be downloaded, as the user asked,
@@ -5886,7 +5896,7 @@ impl Core {
         else {
             return Ok(());
         };
-        self.request_body(row.account_id, message_id).await;
+        let _ = self.request_body(row.account_id, message_id).await;
         if let Some(thread_id) = row.thread_id {
             self.bus.emit(CoreEvent::MailUpdated {
                 thread_ids: vec![thread_id],
@@ -6083,8 +6093,7 @@ impl Core {
             detail.sender_verification = verification;
         }
         if detail.body_state == "none" {
-            self.request_body(detail.account_id, message_id).await;
-            detail.body_failure = self.body_failures.get(message_id);
+            detail.body_failure = self.request_body(detail.account_id, message_id).await;
         } else {
             self.body_failures.forget(message_id);
         }
@@ -17869,7 +17878,49 @@ mod body_failure_tests {
         core.request_body(1, message_id).await;
         body_failures::release_all(&core.sync_ctx(), 1, [message_id], BodyFailure::Failed).await;
         core.stop_actor(1).await;
-        assert_eq!(core.body_failures.get(message_id), None);
+        assert_eq!(core.body_failures.recorded(message_id), None);
+    }
+
+    /// A removed account's failures go with its messages, whose ids may go
+    /// to another account's.
+    #[tokio::test]
+    async fn removing_the_account_forgets_its_failures() {
+        let (_tmp, core, _, message_id) = core_with_message().await;
+        let _requests = worker(&core).await;
+        core.request_body(1, message_id).await;
+        body_failures::release_all(&core.sync_ctx(), 1, [message_id], BodyFailure::Failed).await;
+        assert!(core.body_failures.recorded(message_id).is_some());
+        core.remove_account(1).await.unwrap();
+        assert_eq!(core.body_failures.recorded(message_id), None);
+    }
+
+    /// A new message stored under a deleted one's id opens and downloads by
+    /// itself, without the deleted one's failure.
+    #[tokio::test]
+    async fn a_new_message_with_a_reused_id_downloads_by_itself() {
+        let (_tmp, core, thread_id, message_id) = core_with_message().await;
+        let mut requests = worker(&core).await;
+        core.request_body(1, message_id).await;
+        assert!(requests.try_recv().is_ok());
+        body_failures::release_all(&core.sync_ctx(), 1, [message_id], BodyFailure::Failed).await;
+        core.db
+            .write(move |conn| {
+                conn.execute(
+                    "UPDATE messages SET message_id = 'other@test.dev', uid = 99
+                     WHERE id = ?1",
+                    [message_id],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        let opened = core.get_thread(thread_id).await.unwrap();
+        assert_eq!(opened.messages[0].body_failure, None);
+        assert!(matches!(
+            requests.try_recv(),
+            Ok(PriorityFetchCmd::Body(id)) if id == message_id
+        ));
     }
 }
 
