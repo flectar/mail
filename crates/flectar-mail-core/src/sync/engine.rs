@@ -192,7 +192,9 @@ pub struct AccountHandle {
     /// JMAP accounts, whose worker syncs their contacts: requests to sync
     /// them now.
     contacts_tx: Option<mpsc::Sender<oneshot::Sender<()>>>,
-    tasks: Vec<tokio::task::AbortHandle>,
+    /// The account's tasks, shared by the handle's clones. [`Self::stop`]
+    /// takes them to wait for them to end.
+    tasks: Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>,
 }
 
 /// Folders an IMAP, JMAP or Exchange account's worker checks in its next
@@ -290,8 +292,30 @@ impl AccountHandle {
     /// worker cannot commit data from the previous server after replacement.
     pub fn abort(&self) {
         let _ = self.tx.try_send(SyncCmd::Shutdown);
-        for task in &self.tasks {
+        for task in self
+            .tasks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+        {
             task.abort();
+        }
+    }
+
+    /// As [`Self::abort`], and return once every task has ended. Aborting
+    /// only cancels a task at its next await, so until then it may still
+    /// queue a database write. Once this returns none can, and the writes it
+    /// queued run before any queued after (the database has one writer).
+    pub async fn stop(&self) {
+        self.abort();
+        let tasks = std::mem::take(
+            &mut *self
+                .tasks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        for task in tasks {
+            let _ = task.await;
         }
     }
 
@@ -418,7 +442,22 @@ impl AccountHandle {
             server_timeout: crate::net::timeouts::STANDARD,
             folder_checks: Some(FolderChecks::default()),
             contacts_tx: None,
-            tasks: Vec::new(),
+            tasks: Default::default(),
+        }
+    }
+
+    /// A handle whose body requests go to `body_tx`, with `task` as its
+    /// worker.
+    pub(crate) fn for_test_bodies(
+        account_id: i64,
+        body_tx: mpsc::Sender<PriorityFetchCmd>,
+        task: tokio::task::JoinHandle<()>,
+    ) -> Self {
+        let (tx, _) = mpsc::channel(1);
+        Self {
+            body_tx,
+            tasks: Arc::new(std::sync::Mutex::new(vec![task])),
+            ..Self::for_test(account_id, tx)
         }
     }
 }
@@ -443,7 +482,7 @@ mod account_handle_tests {
             server_timeout: crate::net::timeouts::STANDARD,
             folder_checks: None,
             contacts_tx: None,
-            tasks: Vec::new(),
+            tasks: Default::default(),
         };
 
         assert!(handle.send(SyncCmd::RunActions));
@@ -674,10 +713,7 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
         server_timeout,
         folder_checks,
         contacts_tx,
-        tasks: joins
-            .iter()
-            .map(tokio::task::JoinHandle::abort_handle)
-            .collect(),
+        tasks: Arc::new(std::sync::Mutex::new(joins)),
     }
 }
 
@@ -696,7 +732,7 @@ pub fn spawn_local(ctx: SyncCtx, account_id: i64) -> AccountHandle {
         server_timeout: crate::net::timeouts::STANDARD,
         folder_checks: None,
         contacts_tx: None,
-        tasks: vec![join.abort_handle()],
+        tasks: Arc::new(std::sync::Mutex::new(vec![join])),
     }
 }
 
