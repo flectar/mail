@@ -880,11 +880,6 @@ fn is_apple_mailbox(email: &str, host: &str) -> bool {
     host == "mail.me.com" || host.ends_with(".mail.me.com")
 }
 
-/// Whether an account stored as `stored` takes the address `signed_in` that
-/// its provider reported for a sign-in. Google ignores dots in Gmail
-/// addresses and treats googlemail.com as gmail.com, so an imported login can
-/// be another spelling of the address Google reports. Addresses that differ
-/// only in case keep the stored spelling.
 /// The account an OAuth sign-in for a new account ended with.
 #[derive(Debug, Clone)]
 pub struct OAuthAccountAdded {
@@ -894,6 +889,11 @@ pub struct OAuthAccountAdded {
     pub already_added: bool,
 }
 
+/// Whether an account stored as `stored` takes the address `signed_in` that
+/// its provider reported for a sign-in. Google ignores dots in Gmail
+/// addresses and treats googlemail.com as gmail.com, so an imported login can
+/// be another spelling of the address Google reports. Addresses that differ
+/// only in case keep the stored spelling.
 fn sign_in_respells(provider: Provider, stored: &str, signed_in: &str) -> Result<bool> {
     if signed_in.eq_ignore_ascii_case(stored) {
         Ok(false)
