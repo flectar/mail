@@ -1099,7 +1099,8 @@ impl Cycle<'_> {
     /// they still wait: Outlook keeps one, through Graph; Google's own API
     /// sets them on the user's copy, even of a meeting someone else
     /// organizes; another CalDAV server gets the copy with its alarms
-    /// changed. Whether there were any to give.
+    /// changed; a JMAP server keeps them for the user alone (see
+    /// [`crate::jmap::calendars::remind`]). Whether there were any to give.
     async fn remind(
         &self,
         work: &[(ConnectionConfig, Session, Vec<PendingPush>)],
@@ -1171,9 +1172,14 @@ impl Cycle<'_> {
             } => {
                 super::push::put_reminders(self.db, transport, &row, &calendar, &minutes).await?;
             }
-            // The reminders chosen for the events of JMAP calendars stay on
-            // this device.
-            Session::Jmap { .. } => return Ok(false),
+            Session::Jmap { client } => {
+                let connection_id = calendar.connection_id;
+                if !crate::jmap::calendars::remind(self.db, client, connection_id, &row, &minutes)
+                    .await?
+                {
+                    return Ok(false);
+                }
+            }
         }
         let outlook = matches!(session, Session::Graph { .. });
         self.db
@@ -1188,9 +1194,11 @@ impl Cycle<'_> {
     /// or snoozed here, for the user's other devices, where the server
     /// keeps that for the user alone: Outlook through Graph (see
     /// [`crate::graphcal::tell_reminder`]), another CalDAV server in the
-    /// event's copy (see [`super::push::acknowledge`]). Google keeps
-    /// reminders apart from CalDAV and turns such changes down, so
-    /// dismissals stay on each device there. Whether its copy changed.
+    /// event's copy (see [`super::push::acknowledge`]), a JMAP server in
+    /// the user's own alerts of it (see
+    /// [`crate::jmap::calendars::acknowledge`]). Google keeps reminders
+    /// apart from CalDAV and turns such changes down, so dismissals stay on
+    /// each device there. Whether its copy changed.
     async fn acknowledge(
         &self,
         work: &[(ConnectionConfig, Session, Vec<PendingPush>)],
@@ -1215,7 +1223,7 @@ impl Cycle<'_> {
         let (Some(row), Some(calendar)) = (row, calendar) else {
             return Ok(false);
         };
-        if row.deleted || row.caldav_href.is_none() || calendar.read_only {
+        if row.deleted || row.caldav_href.is_none() {
             return Ok(false);
         }
         let Some((cfg, session, _)) = work
@@ -1226,6 +1234,15 @@ impl Cycle<'_> {
             // dismissal waits for it (see `Outcome::Waiting`).
             return Err(CoreError::Offline);
         };
+        // A JMAP server keeps reminders for each user (draft section 5.4),
+        // also in a calendar the user may only read otherwise.
+        if let Session::Jmap { client } = session {
+            return crate::jmap::calendars::acknowledge(self.db, client, cfg.id, &row, &queued)
+                .await;
+        }
+        if calendar.read_only {
+            return Ok(false);
+        }
         let transport = match session {
             Session::Graph { token } => {
                 crate::graphcal::tell_reminder(
