@@ -15146,7 +15146,7 @@ impl Core {
             // message bodies ahead of time (and downloads aren't waiting on a
             // metered connection), give the body fetch a short moment so the
             // notification can carry the first line. Only rows `decide` would
-            // publish take part, and at most a few of them, so a catch-up run
+            // publish take part, and at most a few at a time, so a catch-up run
             // doesn't fetch bodies for hidden mail or tie up the reader.
             // Headers-only accounts fetch a body when it is opened, so the
             // query skips them and no body is fetched early here. One wait per

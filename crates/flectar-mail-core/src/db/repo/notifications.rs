@@ -243,9 +243,9 @@ pub fn list_due(conn: &Connection, now: i64, limit: i64) -> Result<Vec<Notificat
 /// not postpone the notification any longer.
 pub const PREVIEW_WAIT_MS: i64 = 2_000;
 
-/// How many publishable notifications one dispatch pass may fetch a body for
-/// ahead of showing them. A large catch-up run lets the rest go out without a
-/// preview so it doesn't tie up the reader's body connection.
+/// How many notifications may wait for their bodies at once. A large catch-up
+/// run lets the rest go out without a preview so it doesn't tie up the
+/// reader's body connection.
 pub const PREVIEW_WAIT_LIMIT: i64 = 4;
 
 /// A pending notification whose message body may still supply its preview.
@@ -270,14 +270,31 @@ struct DownloadSetting {
 /// no snippet yet, so the body could still add the first line. Only accounts
 /// that download message bodies ahead of time take part: a headers-only
 /// account fetches a body when it is opened, and the wait must not start that
-/// download earlier. At most `limit` rows are returned; the caller fetches
-/// those bodies, then postpones these rows until `now + PREVIEW_WAIT_MS`.
+/// download earlier. At most `limit` rows wait at once, those still waiting
+/// for their bodies included, so a catch-up run that dispatches in several
+/// batches doesn't start more fetches with each one. The caller fetches the
+/// bodies of the rows returned, then postpones them until
+/// `now + PREVIEW_WAIT_MS`.
 pub fn due_preview_waits(
     conn: &Connection,
     settings: &Settings,
     now: i64,
     limit: i64,
 ) -> Result<Vec<PreviewWait>> {
+    let waiting: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM notification_outbox o
+         JOIN messages m ON m.id = o.notified_message_id
+         WHERE o.state = 'pending'
+           AND o.preview_deadline > ?1
+           AND m.body_state <> 'cached'
+           AND TRIM(COALESCE(m.snippet, '')) = ''",
+        params![now],
+        |row| row.get(0),
+    )?;
+    let limit = limit - waiting;
+    if limit <= 0 {
+        return Ok(Vec::new());
+    }
     let mut stmt = conn.prepare(
         "SELECT o.*, m.body_state, a.settings_json
          FROM notification_outbox o
@@ -1020,6 +1037,27 @@ mod tests {
         }
         let settled = settle_due(&c, &settings, 20, 10).unwrap();
         assert_eq!(settled.claimed.len(), 2);
+
+        // Rows still waiting for their bodies count against the limit, so
+        // the next batch of the same catch-up starts no more fetches.
+        let (_, late_message) = testutil::seed_message(&c, "bob@test.dev", "Late", false);
+        let late = enqueue_at(&c, late_message, false, 21).unwrap();
+        assert!(
+            due_preview_waits(&c, &settings, 21, PREVIEW_WAIT_LIMIT)
+                .unwrap()
+                .is_empty()
+        );
+        // A body that arrives frees its place.
+        c.execute(
+            "UPDATE messages SET body_state = 'cached', snippet = 'Hello' WHERE id = ?1",
+            params![waits[0].message_id],
+        )
+        .unwrap();
+        let waits = due_preview_waits(&c, &settings, 22, PREVIEW_WAIT_LIMIT).unwrap();
+        assert_eq!(
+            waits.iter().map(|wait| wait.outbox_id).collect::<Vec<_>>(),
+            [late]
+        );
     }
 
     #[test]
