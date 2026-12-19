@@ -92,6 +92,23 @@ fn find(window: &slint::Window, label: &str) -> Option<ItemRc> {
     })
 }
 
+/// Every element whose accessible label is `label`.
+fn find_all(window: &slint::Window, label: &str) -> Vec<ItemRc> {
+    let inner = WindowInner::from_pub(window);
+    let mut found = Vec::new();
+    ItemRc::new_root(inner.component()).visit_descendants(|item| {
+        if item
+            .accessible_string_property(AccessibleStringProperty::Label)
+            .as_deref()
+            == Some(label)
+        {
+            found.push(item.clone());
+        }
+        ControlFlow::<()>::Continue(())
+    });
+    found
+}
+
 /// Whether keyboard focus is in the element labeled `label`.
 fn focused_in(window: &slint::Window, label: &str) -> bool {
     let inner = WindowInner::from_pub(window);
@@ -158,9 +175,13 @@ fn a_body_that_failed_to_download_says_so_and_asks_again() {
     assert!(find(ui.window(), UNREACHABLE).is_none());
 
     // The button asks again for the open message, for a screen reader too.
-    find(ui.window(), TRY_AGAIN)
-        .expect("the reader offers to try again")
-        .accessible_action(&AccessibilityAction::Default);
+    // The bar also holds a hidden copy of it that measures its width.
+    for button in find_all(ui.window(), TRY_AGAIN) {
+        button.accessible_action(&AccessibilityAction::Default);
+        if !asked.borrow().is_empty() {
+            break;
+        }
+    }
     assert_eq!(*asked.borrow(), [7]);
 
     // The keyboard reaches it with Tab and presses it with Enter.
