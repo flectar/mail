@@ -5057,6 +5057,21 @@ msgid "The app that runs your agent."
 msgstr ""
 
 #: ui/components/agent-access-page.slint
+msgid "MCP app (Streamable HTTP)"
+msgstr ""
+
+#: ui/components/agent-access-page.slint
+msgid ""
+"Use this address in an MCP app on this device that supports Streamable HTTP. "
+"It only accepts local connections and stops while AI agents are off."
+msgstr ""
+
+#: ui/components/agent-access-page.slint
+msgid ""
+"The local MCP server couldn't start. Turn AI agents off and on to try again."
+msgstr ""
+
+#: ui/components/agent-access-page.slint
 msgid "Setup for the chosen app"
 msgstr ""
 

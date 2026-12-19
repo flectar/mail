@@ -1533,6 +1533,11 @@ out when any folder or label it's in is hidden from agents, even if it's also
 in one they can read, such as Gmail's All Mail. Encrypted messages are
 withheld, and passwords, sign-in tokens and keys never reach an agent.
 
+On OpenHarmony, where apps cannot launch the `flectar-mail mcp` command, the
+running app serves the same tools over MCP's Streamable HTTP transport on a
+loopback address shown in Settings → AI agents while access is on. The address
+and port are specific to that run and change when access is turned off and on.
+
 With Save attachments on, an agent can save an attachment of a message it can
 read as a new file on your computer, for example to file invoices. It gives the
 path, and Flectar Mail never replaces a file there, also when another program

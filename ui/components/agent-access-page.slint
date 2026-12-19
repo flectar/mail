@@ -237,8 +237,8 @@ export component AgentAccessPage inherits VerticalLayout {
                 description-color: root.faint-text;
                 toggled(checked) => { AgentAccess.set-can-label(checked); }
             }
-            Rectangle { height: 1px; background: root.card-border-color; }
-            SettingsSwitchRow {
+            if AgentAccess.ask-to-send : Rectangle { height: 1px; background: root.card-border-color; }
+            if AgentAccess.ask-to-send : SettingsSwitchRow {
                 compact: root.compact;
                 title: @tr("Ask to send");
                 description: @tr("Agents can ask to send a draft. It opens for you to check, and only you can send it.");
@@ -254,7 +254,7 @@ export component AgentAccessPage inherits VerticalLayout {
             surface: root.surface;
             card-border-color: root.card-border-color;
             heading: root.heading;
-            SettingsSelectRow {
+            if !AgentAccess.local-http : SettingsSelectRow {
                 compact: root.compact;
                 title: @tr("App");
                 description: @tr("The app that runs your agent.");
@@ -264,8 +264,38 @@ export component AgentAccessPage inherits VerticalLayout {
                 description-color: root.faint-text;
                 selected(index, value) => { AgentAccess.choose-client(index); }
             }
+            if AgentAccess.local-http : VerticalLayout {
+                padding-top: 4px;
+                padding-bottom: 4px;
+                spacing: 2px;
+                Text {
+                    text: @tr("MCP app (Streamable HTTP)");
+                    color: root.body-text;
+                    font-size: TypeScale.body;
+                    font-weight: 600;
+                }
+                Text {
+                    text: @tr("The app that runs your agent.");
+                    color: root.faint-text;
+                    font-size: TypeScale.caption;
+                }
+            }
             Inset {
-            Text {
+            if AgentAccess.local-http && !AgentAccess.setup-failed : Text {
+                height: max(17px, self.preferred-height);
+                text: @tr("Use this address in an MCP app on this device that supports Streamable HTTP. It only accepts local connections and stops while AI agents are off.");
+                color: root.secondary-text;
+                font-size: TypeScale.caption;
+                wrap: word-wrap;
+            }
+            if AgentAccess.local-http && AgentAccess.setup-failed : Text {
+                height: max(17px, self.preferred-height);
+                text: @tr("The local MCP server couldn't start. Turn AI agents off and on to try again.");
+                color: root.warning-text;
+                font-size: TypeScale.caption;
+                wrap: word-wrap;
+            }
+            if !AgentAccess.local-http : Text {
                 height: max(17px, self.preferred-height);
                 text: AgentAccess.setup-hint;
                 color: root.secondary-text;
@@ -273,6 +303,7 @@ export component AgentAccessPage inherits VerticalLayout {
                 wrap: word-wrap;
             }
             Rectangle {
+                visible: !AgentAccess.setup-failed;
                 background: root.code-background;
                 border-radius: LayoutMetrics.small-radius;
                 height: setup-text.preferred-height + 20px;
@@ -292,6 +323,7 @@ export component AgentAccessPage inherits VerticalLayout {
                 }
             }
             HorizontalLayout {
+                visible: !AgentAccess.setup-failed;
                 spacing: 10px;
                 alignment: start;
                 Button {

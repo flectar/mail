@@ -2,6 +2,7 @@
 //! mail, which accounts and folders, how to connect an agent's app, and
 //! what agents did.
 
+#[cfg(desktop)]
 use super::shell_word;
 use crate::date_format::{self, DateStyle};
 use crate::ui_message::{AppWindowMessages, UiMessage, translated};
@@ -13,6 +14,7 @@ use flectar_mail_core::{
     Core,
     models::{AgentAccess, AgentActivity, AgentOutcome, FolderInfo, roles},
 };
+#[cfg(desktop)]
 use serde_json::{Value, json};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::{cell::RefCell, collections::HashSet, rc::Rc, sync::Arc};
@@ -21,6 +23,7 @@ use tokio::runtime::Handle;
 /// The newest activity entries the page lists.
 const ACTIVITY_SHOWN: i64 = 50;
 /// The name agents' apps know the server by.
+#[cfg(desktop)]
 const SERVER_NAME: &str = "flectar-mail";
 
 thread_local! {
@@ -33,6 +36,7 @@ struct Page {
     runtime: Handle,
     /// Accounts whose folders are open for choosing.
     open_folders: RefCell<HashSet<i64>>,
+    #[cfg(desktop)]
     launch: Launch,
     open: std::cell::Cell<bool>,
 }
@@ -45,17 +49,27 @@ pub(crate) fn register(app: &AppWindow, state: &Rc<RefCell<InboxState>>, runtime
         state: Rc::clone(state),
         runtime: runtime.clone(),
         open_folders: RefCell::default(),
+        #[cfg(desktop)]
         launch: Launch::current(),
         open: std::cell::Cell::new(false),
     });
     let ui = app.global::<AccessUi>();
     ui.set_available(true);
-    let clients = Client::ALL
-        .iter()
-        .map(|client| SharedString::from(client.label(app)))
-        .collect::<Vec<_>>();
-    ui.set_clients(ModelRc::new(VecModel::from(clients)));
-    page.choose_client(0);
+    #[cfg(local_agents)]
+    {
+        ui.set_local_http(true);
+        ui.set_ask_to_send(false);
+        page.show_http_setup();
+    }
+    #[cfg(not(local_agents))]
+    {
+        let clients = Client::ALL
+            .iter()
+            .map(|client| SharedString::from(client.label(app)))
+            .collect::<Vec<_>>();
+        ui.set_clients(ModelRc::new(VecModel::from(clients)));
+        page.choose_client(0);
+    }
 
     let callbacks = Rc::clone(&page);
     ui.on_page_shown(move |shown| {
@@ -140,10 +154,13 @@ pub(crate) fn register(app: &AppWindow, state: &Rc<RefCell<InboxState>>, runtime
             }
         });
     });
-    let callbacks = Rc::clone(&page);
-    ui.on_choose_client(move |index| callbacks.choose_client(index));
-    let callbacks = Rc::clone(&page);
-    ui.on_install(move || callbacks.install());
+    #[cfg(desktop)]
+    {
+        let callbacks = Rc::clone(&page);
+        ui.on_choose_client(move |index| callbacks.choose_client(index));
+        let callbacks = Rc::clone(&page);
+        ui.on_install(move || callbacks.install());
+    }
     let callbacks = Rc::clone(&page);
     ui.on_undo_activity(move |activity_id| {
         let (Some(app), Some(core)) = (callbacks.app.upgrade(), callbacks.core()) else {
@@ -177,6 +194,19 @@ pub(crate) fn register(app: &AppWindow, state: &Rc<RefCell<InboxState>>, runtime
                     page.refresh();
                 }
             });
+        });
+    });
+}
+
+/// Refreshes the page if it is open, after the endpoint starts or stops.
+pub(super) fn refresh_soon() {
+    let _ = slint::invoke_from_event_loop(|| {
+        PAGE.with(|slot| {
+            if let Some(page) = slot.borrow().as_ref()
+                && page.open.get()
+            {
+                page.refresh();
+            }
         });
     });
 }
@@ -280,8 +310,11 @@ impl Page {
             .map(|entry| activity_row(&app, entry, &accounts, &folders))
             .collect::<Vec<_>>();
         ui.set_activity(ModelRc::new(VecModel::from(entries)));
+        #[cfg(local_agents)]
+        self.show_http_setup();
     }
 
+    #[cfg(desktop)]
     fn choose_client(&self, index: i32) {
         let Some(app) = self.app.upgrade() else {
             return;
@@ -301,6 +334,23 @@ impl Page {
         });
     }
 
+    /// On OpenHarmony the app serves MCP's Streamable HTTP transport itself,
+    /// so the setup text is the loopback address while access is on. The page
+    /// draws its own localized hint.
+    #[cfg(local_agents)]
+    fn show_http_setup(&self) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let ui = app.global::<AccessUi>();
+        let enabled = ui.get_enabled();
+        let endpoint = enabled.then(super::http::endpoint_url).flatten();
+        ui.set_setup_failed(enabled && endpoint.is_none());
+        ui.set_setup_text(endpoint.unwrap_or_default().into());
+        ui.set_install_label(SharedString::new());
+    }
+
+    #[cfg(desktop)]
     fn install(&self) {
         let Some(app) = self.app.upgrade() else {
             return;
@@ -521,6 +571,7 @@ fn activity_time(occurred_at: i64) -> String {
 }
 
 /// How an agent's app starts the bridge, for the setup the page shows.
+#[cfg(desktop)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Launch {
     command: String,
@@ -528,6 +579,7 @@ struct Launch {
     env: Vec<(String, String)>,
 }
 
+#[cfg(desktop)]
 impl Launch {
     fn current() -> Self {
         if cfg!(feature = "flatpak") {
@@ -582,6 +634,7 @@ impl Launch {
 }
 
 /// The apps the page has setup for, in the order it lists them.
+#[cfg(desktop)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Client {
     ClaudeDesktop,
@@ -594,6 +647,7 @@ enum Client {
     Other,
 }
 
+#[cfg(desktop)]
 impl Client {
     const ALL: [Self; 8] = [
         Self::ClaudeDesktop,
@@ -749,6 +803,7 @@ impl Client {
 
 /// `text` as JavaScript's encodeURIComponent writes it, as the apps' link
 /// formats expect.
+#[cfg(desktop)]
 fn uri_component(text: &str) -> String {
     let mut encoded = String::new();
     for byte in text.bytes() {
@@ -761,6 +816,7 @@ fn uri_component(text: &str) -> String {
     encoded
 }
 
+#[cfg(desktop)]
 fn toml_string(text: &str) -> String {
     format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
@@ -769,6 +825,7 @@ fn toml_string(text: &str) -> String {
 mod tests {
     use super::*;
 
+    #[cfg(desktop)]
     fn launch(command: &str) -> Launch {
         Launch {
             command: command.into(),
@@ -777,6 +834,7 @@ mod tests {
         }
     }
 
+    #[cfg(desktop)]
     fn flatpak() -> Launch {
         Launch {
             command: "flatpak".into(),
@@ -785,6 +843,7 @@ mod tests {
         }
     }
 
+    #[cfg(desktop)]
     #[test]
     fn links_open_each_apps_own_review() {
         let launch = launch("/opt/Flectar Mail/flectar-mail");
@@ -813,6 +872,7 @@ mod tests {
         assert_eq!(Client::Zed.install_url(&launch), None);
     }
 
+    #[cfg(desktop)]
     #[test]
     fn the_flatpak_keeps_its_runtime_directory() {
         let entry = flatpak().entry(true);
@@ -827,6 +887,7 @@ mod tests {
         );
     }
 
+    #[cfg(desktop)]
     #[test]
     fn shell_words_and_toml_strings_survive_odd_paths() {
         assert_eq!(shell_word("/usr/bin/flectar-mail"), "/usr/bin/flectar-mail");
