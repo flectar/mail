@@ -288,6 +288,78 @@ pub fn per_user_only(patch: &Map<String, Value>) -> bool {
     })
 }
 
+/// Whether the PatchObject `patch` of the server's event `server` changes
+/// only how the participant whose calendar address is the email `address`
+/// answers (see [`ANSWER`]), in the event or its occurrences: an answer to
+/// an invitation, which a guest may give in an event whose server isn't its
+/// origin (draft section 5.9.2). Occurrences may come whole in a patch, as
+/// the event's map of them or one each (see [`edits`]), so they are told by
+/// what they change of the server's.
+pub fn answer_only(patch: &Map<String, Value>, server: &Map<String, Value>, address: &str) -> bool {
+    let theirs: Vec<&str> = server
+        .get("participants")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter(|(_, participant)| {
+            participant
+                .get("calendarAddress")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .and_then(|uri| {
+                    uri.get(..7)
+                        .filter(|scheme| scheme.eq_ignore_ascii_case("mailto:"))
+                        .map(|_| uri[7..].trim())
+                })
+                .is_some_and(|email| email.eq_ignore_ascii_case(address.trim()))
+        })
+        .map(|(id, _)| id.as_str())
+        .collect();
+    let answers = |path: &[String]| match path {
+        [member, id, field] => {
+            member == "participants"
+                && theirs.contains(&id.as_str())
+                && ANSWER.contains(&field.as_str())
+        }
+        _ => false,
+    };
+    let empty = Map::new();
+    let kept = server
+        .get(OVERRIDES)
+        .and_then(Value::as_object)
+        .unwrap_or(&empty);
+    // Whether the occurrence `key` as `new` has it, none when it goes,
+    // differs from the server's only in answers.
+    let answered = |key: &str, new: Option<&Value>| {
+        let new = match new {
+            Some(Value::Object(new)) => new,
+            _ => return false,
+        };
+        let old = kept.get(key).and_then(Value::as_object).unwrap_or(&empty);
+        new.keys()
+            .chain(old.keys())
+            .filter(|member| new.get(*member) != old.get(*member))
+            .all(|member| answers(&patch::tokens(member)))
+    };
+    !patch.is_empty()
+        && patch.iter().all(|(pointer, value)| {
+            let path = patch::tokens(pointer);
+            match path.as_slice() {
+                [first] if first == OVERRIDES => value.as_object().is_some_and(|overrides| {
+                    overrides
+                        .keys()
+                        .chain(kept.keys())
+                        .all(|key| answered(key, overrides.get(key)))
+                }),
+                [first, key] if first == OVERRIDES => answered(key, Some(value)),
+                [first, key, member] if first == OVERRIDES => {
+                    kept.contains_key(key) && answers(&patch::tokens(member))
+                }
+                _ => answers(&path),
+            }
+        })
+}
+
 /// The changes that turn `before` into `after`. A map of the event that
 /// comes or goes whole changes by its entries, and so do the occurrences
 /// changed apart, each by the members its patch sets.
@@ -904,6 +976,68 @@ mod tests {
             json!({"recurrenceOverrides": {"2026-12-14T09:30:00": {"excluded": true}}}),
         ] {
             assert!(!per_user_only(others.as_object().unwrap()), "{others}");
+        }
+    }
+
+    #[test]
+    fn answers_are_told_apart() {
+        let server = json!({
+            "participants": {
+                "boss": {"calendarAddress": "mailto:boss@example.com", "roles": {"owner": true}},
+                "me": {"calendarAddress": "MAILTO:Me@Example.com", "participationStatus": "needs-action"}
+            },
+            "recurrenceOverrides": {"2026-12-14T09:30:00": {"title": "Moved"}}
+        });
+        let server = server.as_object().unwrap();
+        let only =
+            |patch: &Value| answer_only(patch.as_object().unwrap(), server, " me@example.com ");
+        for answer in [
+            json!({"participants/me/participationStatus": "accepted"}),
+            json!({
+                "participants/me/participationStatus": "declined",
+                "participants/me/scheduleSequence": 2
+            }),
+            // An occurrence the server changed apart, whole or by its
+            // members, and one it didn't.
+            json!({"recurrenceOverrides/2026-12-14T09:30:00": {
+                "title": "Moved", "participants/me/participationStatus": "tentative"
+            }}),
+            json!({
+                "recurrenceOverrides/2026-12-14T09:30:00/participants~1me~1participationStatus":
+                    "tentative"
+            }),
+            json!({"recurrenceOverrides/2026-12-21T09:30:00": {
+                "participants/me/participationStatus": "declined"
+            }}),
+            // The occurrences whole.
+            json!({"recurrenceOverrides": {
+                "2026-12-14T09:30:00": {"title": "Moved"},
+                "2026-12-21T09:30:00": {"participants/me/participationStatus": "declined"}
+            }}),
+        ] {
+            assert!(only(&answer), "{answer}");
+        }
+        for more in [
+            json!({}),
+            json!({"participants/boss/participationStatus": "declined"}),
+            json!({"participants/me/participationStatus": "accepted", "title": "Mine"}),
+            json!({"participants/me/roles": {"chair": true}}),
+            json!({"participants/me": {"calendarAddress": "mailto:me@example.com"}}),
+            // The server's change of the occurrence undone, the occurrence
+            // gone, or one the server doesn't have changed by its members.
+            json!({"recurrenceOverrides/2026-12-14T09:30:00": {
+                "participants/me/participationStatus": "tentative"
+            }}),
+            json!({"recurrenceOverrides/2026-12-14T09:30:00": null}),
+            json!({
+                "recurrenceOverrides/2026-12-21T09:30:00/participants~1me~1participationStatus":
+                    "declined"
+            }),
+            json!({"recurrenceOverrides": {
+                "2026-12-21T09:30:00": {"participants/me/participationStatus": "declined"}
+            }}),
+        ] {
+            assert!(!only(&more), "{more}");
         }
     }
 }

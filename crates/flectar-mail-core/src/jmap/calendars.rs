@@ -18,7 +18,7 @@ use crate::caldav::discovery::Scheduling;
 use crate::caldav::push::{build_put_body, keep_conflict_copy, push_failure};
 use crate::caldav::route::PendingPush;
 use crate::caldav::sync::Synced;
-use crate::caldav::task::QueuedOccurrence;
+use crate::caldav::task::{QueuedAnswer, QueuedOccurrence};
 use crate::calendar_mail::{Cancelled, OwedMail};
 use crate::db::Db;
 use crate::db::repo::{
@@ -569,6 +569,127 @@ async fn read_back(
             Ok(())
         }
     }
+}
+
+/// Gives the server of the connection `connection_id` the user's answer to
+/// the invitation of `row`, as `queued` says: the participationStatus of
+/// the participant the user answers as, in the server's event or in the
+/// occurrence answered, as the copy here has it (see
+/// [`crate::calendar::with_partstat`]), over the server's copy while the
+/// events are as they last synced. The server tells the organizer when that
+/// was decided (see [`QueuedAnswer::schedule`]), and when it refuses to,
+/// the answer goes without, and this app tells them by mail (see
+/// [`crate::calendar_mail`]). An answer given while the events changed
+/// meanwhile waits for the next sync to bring them, and one to an event or
+/// an occurrence the server no longer has, or that doesn't list the user,
+/// has nothing to answer. The event is read back after it (see
+/// [`read_back`]), so that the next answer goes in the state it left.
+pub(crate) async fn answer(
+    db: &Db,
+    bus: &EventBus,
+    c: &ConnectedClient,
+    connection_id: i64,
+    row: &SyncRow,
+    queued: &QueuedAnswer,
+) -> Result<()> {
+    let remote = remote_account(c).ok_or_else(not_offered)?;
+    let event_id = row.event.id;
+    let (connection, events) = db
+        .read(move |conn| {
+            let Some(connection) = repo::jmap_calendars::get(conn, connection_id)? else {
+                return Ok((None, RowEvents::default()));
+            };
+            let events = repo::jmap_calendars::row_events(conn, &connection, event_id)?;
+            Ok((Some(connection), events))
+        })
+        .await?;
+    let Some((connection, state)) = connection.and_then(|connection| {
+        let state = connection.event_state.clone()?;
+        Some((connection, state))
+    }) else {
+        return Err(CoreError::Offline);
+    };
+    let Some((remote_id, object, current)) = events.series else {
+        return Ok(());
+    };
+    let current = current.ok_or_else(unreadable)?;
+    let answered = match queued.occurrence {
+        Some(occurrence) => crate::calendar::with_occurrence_partstat(
+            &current,
+            occurrence,
+            &queued.attendee,
+            &queued.partstat,
+            now_ms(),
+        ),
+        None => crate::calendar::with_partstat(&current, &queued.attendee, &queued.partstat),
+    };
+    let Some(answered) = answered else {
+        return Ok(());
+    };
+    let server: Map<String, Value> = serde_json::from_str(&object)?;
+    // Nothing changed on the server since `current`, so nothing conflicts.
+    let edit = changes::edits(&current, &answered, &current, &server, &row.ical_uid)
+        .map_err(|error| CoreError::Jmap(error.to_string()))?;
+    let Edit::Patch(patch) = edit else {
+        return Ok(());
+    };
+    // Answered so already.
+    if patch.is_empty() {
+        return Ok(());
+    }
+    if !changes::answer_only(&patch, &server, &queued.attendee) {
+        return Err(CoreError::Jmap(
+            "the server's copy of the invitation can't take the answer alone".into(),
+        ));
+    }
+    let mut schedule = queued.schedule;
+    let mut owed = false;
+    loop {
+        let arguments = json!({
+            "accountId": remote,
+            "ifInState": state,
+            "sendSchedulingMessages": schedule,
+            "update": {remote_id.as_str(): patch},
+        });
+        let answer = c
+            .calls(&USING, vec![(SET, arguments)])
+            .await
+            .map_err(client::map_error)?
+            .remove(0);
+        let response = match answer {
+            Answer::Done(response) => response,
+            Answer::Failed { kind, .. } if kind == "stateMismatch" => {
+                return Err(CoreError::Offline);
+            }
+            // A server that won't send the scheduling messages may take the
+            // answer without them.
+            Answer::Failed { kind, .. } if schedule && !kind.starts_with("server") => {
+                (schedule, owed) = (false, true);
+                continue;
+            }
+            answer => return Err(failure(SET, answer)),
+        };
+        match response["notUpdated"].get(&remote_id) {
+            Some(error) if schedule && unscheduled_may_go(error) => {
+                (schedule, owed) = (false, true);
+            }
+            Some(error) => {
+                return match error["type"].as_str() {
+                    Some("notFound") => Ok(()),
+                    _ => Err(CoreError::Jmap(reason(error))),
+                };
+            }
+            None => break,
+        }
+    }
+    if owed {
+        let (account_id, mail) = (row.event.account_id, OwedMail::Reply(queued.clone()));
+        db.write(move |conn| crate::calendar_mail::owe(conn, account_id, &mail))
+            .await?;
+        bus.emit(CoreEvent::CalendarMailOwed);
+    }
+    // Another answer waiting goes next in the state the answer left.
+    read_back(db, c, &remote, connection, "an answered invitation").await
 }
 
 /// Why an edit of a meeting someone else organizes doesn't go up.

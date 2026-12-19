@@ -8,11 +8,12 @@
 //! calendar task, which opens that store, wakes the sending when some is
 //! due (see [`CoreEvent::CalendarMailOwed`]).
 
+use crate::caldav::task::QueuedAnswer;
 use crate::db::repo;
-use crate::error::Result;
+use crate::error::{CoreError, Result};
 use crate::events::CoreEvent;
 use crate::models::{Address, CalendarEvent, CreateEventArgs, now_ms};
-use crate::Core;
+use crate::{Answering, Core};
 use rusqlite::Connection;
 
 /// The kind of an owed mail in the calendar store's queue, apart from the
@@ -42,6 +43,8 @@ pub(crate) enum OwedMail {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         occurrence: Option<i64>,
     },
+    /// An answer to an invitation, to its organizer.
+    Reply(QueuedAnswer),
     /// The cancellation of a meeting made here, to its guests, as it was
     /// when it was deleted.
     Cancellation(Cancelled),
@@ -207,6 +210,40 @@ impl Core {
                 self.mail_guests(event_id, true, &about(&row, occurrence), false)
                     .await
             }
+            OwedMail::Reply(answer) => {
+                let Some(row) = self.owed_row(answer.event_id).await? else {
+                    return Ok(());
+                };
+                let Some(organizer) = row
+                    .event
+                    .organizer
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|organizer| !organizer.is_empty())
+                else {
+                    return Ok(());
+                };
+                let (account, identities) = self
+                    .db
+                    .read(move |conn| {
+                        Ok((
+                            repo::accounts::get(conn, account_id)?,
+                            repo::sender_identities::list(conn, account_id)?,
+                        ))
+                    })
+                    .await?;
+                let account = account.ok_or_else(|| CoreError::NotFound("account".into()))?;
+                let answering = Answering::of(&account, &identities, &row.event.attendees);
+                self.mail_answer(
+                    &row,
+                    &answering,
+                    organizer,
+                    &answer.partstat,
+                    answer.comment.as_deref(),
+                    answer.occurrence,
+                )
+                .await
+            }
             OwedMail::Cancellation(meeting) => self.mail_cancellation(account_id, &meeting).await,
         }
     }
@@ -262,6 +299,17 @@ mod tests {
 
     #[test]
     fn owed_mail_keeps_its_shape_in_the_queue() {
+        let answer = QueuedAnswer {
+            event_id: 7,
+            partstat: "ACCEPTED".into(),
+            attendee: "me@example.com".into(),
+            comment: None,
+            notify: true,
+            meeting: None,
+            calendar_id: None,
+            occurrence: Some(1_798_444_800_000),
+            schedule: true,
+        };
         for (mail, json) in [
             (
                 OwedMail::Invitation { event_id: 7 },
@@ -296,6 +344,19 @@ mod tests {
                     "startsAt": 1_797_840_000_000_i64,
                     "endsAt": 1_797_843_600_000_i64,
                     "attendees": [{"name": "Guest", "email": "guest@example.com"}],
+                }),
+            ),
+            (
+                OwedMail::Reply(answer),
+                serde_json::json!({
+                    "mail": "reply",
+                    "eventId": 7,
+                    "partstat": "ACCEPTED",
+                    "attendee": "me@example.com",
+                    "comment": null,
+                    "notify": true,
+                    "occurrence": 1_798_444_800_000_i64,
+                    "schedule": true,
                 }),
             ),
         ] {

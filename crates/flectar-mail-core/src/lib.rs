@@ -10610,8 +10610,8 @@ impl Core {
                 Ok((row, held_by, held_series, scheduling, default))
             })
             .await?;
-        let (uid, sequence, invitation) = (row.ical_uid, row.sequence, row.ical_raw);
-        let ev = row.event;
+        let invitation = row.ical_raw.clone();
+        let ev = row.event.clone();
         // One occurrence answered on its own: the one asked for in a series,
         // or the one an invitation to that occurrence alone stands for.
         let occurrence = match (&ev.rrule, args.occurrence) {
@@ -10643,83 +10643,24 @@ impl Core {
             &answering.attendee.email,
             default.as_ref(),
             partstat,
+            args.comment
+                .as_deref()
+                .is_some_and(|comment| !comment.trim().is_empty()),
         );
         // Reply goes to the organizer; without one there is nobody to notify,
         // but we still record the response locally.
-        if let Some(organizer) = ev.organizer.clone().filter(|o| !o.is_empty())
+        if let Some(organizer) = ev.organizer.as_deref().filter(|o| !o.is_empty())
             && args.notify
             && route.mails()
         {
-            let ics = calendar::build_reply_ics(&calendar::ReplySpec {
-                invitation: invitation.as_deref(),
-                uid: &uid,
-                recurrence_id_ms: occurrence,
-                all_day: ev.all_day,
-                sequence,
-                summary: ev.summary.as_deref(),
-                organizer: &organizer,
-                attendee: &answering.attendee,
-                sent_by: answering.sent_by.as_deref(),
+            self.mail_answer(
+                &row,
+                &answering,
+                organizer,
                 partstat,
-                comment: args.comment.as_deref(),
-                dtstamp_ms: now_ms(),
-            });
-            let (verb, answered) = match partstat {
-                "ACCEPTED" => ("Accepted", "accepted"),
-                "TENTATIVE" => ("Tentative", "tentatively accepted"),
-                _ => ("Declined", "declined"),
-            };
-            let title = ev.summary.clone().unwrap_or_else(|| "(no title)".into());
-            // The answer is about the subject of the invitation it answers,
-            // which may tell more than the title, such as the date and the
-            // organizer. With that subject after its verb, the answer keeps
-            // to the invitation's topic, so it joins its conversation, as
-            // does its copy in the sent mail. An event whose invitation mail
-            // is not here gives its title.
-            let invitation_subject = match ev.message_id {
-                Some(id) => {
-                    self.db
-                        .read(move |conn| {
-                            Ok(repo::messages::get_row(conn, id)?.map(|row| row.subject))
-                        })
-                        .await?
-                }
-                None => None,
-            };
-            let about = invitation_subject
-                .as_deref()
-                .map(str::trim)
-                .filter(|subject| !subject.is_empty())
-                .unwrap_or(&title);
-            let who = answering
-                .attendee
-                .name
-                .clone()
-                .filter(|name| !name.trim().is_empty())
-                .unwrap_or_else(|| answering.attendee.email.clone());
-            let mut body_text = format!("{who} has {answered} your invitation to {title}.");
-            if let Some(comment) = args
-                .comment
-                .as_deref()
-                .map(str::trim)
-                .filter(|c| !c.is_empty())
-            {
-                body_text.push_str("\n\n");
-                body_text.push_str(comment);
-            }
-            self.send_calendar_mail(CalendarMail {
-                account_id,
-                from: Some(answering.from),
-                to: vec![Address {
-                    name: None,
-                    email: organizer,
-                }],
-                subject: format!("{verb}: {about}"),
-                body_text,
-                ics: &ics,
-                method: "REPLY",
-                in_reply_to: ev.message_id,
-            })
+                args.comment.as_deref(),
+                occurrence,
+            )
             .await?;
         }
 
@@ -10732,6 +10673,12 @@ impl Core {
             meeting: held_series.as_ref().map(|(meeting, _)| meeting.clone()),
             calendar_id: held_series.as_ref().map(|(_, calendar_id)| *calendar_id),
             occurrence,
+            // A JMAP server tells the organizer only when asked to.
+            schedule: args.notify
+                && route == AnswerRoute::Server
+                && held_by
+                    .as_ref()
+                    .is_some_and(|calendar| calendar.kind == CalendarConnectionKind::Jmap),
         };
         let payload = serde_json::to_value(&answer)?;
         // The stored calendar says it too: on the occurrence's own VEVENT for
@@ -10786,6 +10733,86 @@ impl Core {
             .read(move |conn| repo::calendar::get(conn, event_id))
             .await?
             .ok_or_else(|| CoreError::NotFound("event".into()))
+    }
+
+    /// Tell the organizer, `organizer`, of the invitation of `row` of the
+    /// answer `partstat` by mail (a METHOD:REPLY, RFC 5546 section 3.2.3,
+    /// over iMIP), as `answering` answers, to the occurrence `occurrence`
+    /// alone when given, with the note `comment`.
+    async fn mail_answer(
+        &self,
+        row: &repo::calendar::SyncRow,
+        answering: &Answering,
+        organizer: &str,
+        partstat: &str,
+        comment: Option<&str>,
+        occurrence: Option<i64>,
+    ) -> Result<()> {
+        let ev = &row.event;
+        let ics = calendar::build_reply_ics(&calendar::ReplySpec {
+            invitation: row.ical_raw.as_deref(),
+            uid: &row.ical_uid,
+            recurrence_id_ms: occurrence,
+            all_day: ev.all_day,
+            sequence: row.sequence,
+            summary: ev.summary.as_deref(),
+            organizer,
+            attendee: &answering.attendee,
+            sent_by: answering.sent_by.as_deref(),
+            partstat,
+            comment,
+            dtstamp_ms: now_ms(),
+        });
+        let (verb, answered) = match partstat {
+            "ACCEPTED" => ("Accepted", "accepted"),
+            "TENTATIVE" => ("Tentative", "tentatively accepted"),
+            _ => ("Declined", "declined"),
+        };
+        let title = ev.summary.clone().unwrap_or_else(|| "(no title)".into());
+        // The answer is about the subject of the invitation it answers,
+        // which may tell more than the title, such as the date and the
+        // organizer. With that subject after its verb, the answer keeps
+        // to the invitation's topic, so it joins its conversation, as
+        // does its copy in the sent mail. An event whose invitation mail
+        // is not here gives its title.
+        let invitation_subject = match ev.message_id {
+            Some(id) => {
+                self.db
+                    .read(move |conn| Ok(repo::messages::get_row(conn, id)?.map(|row| row.subject)))
+                    .await?
+            }
+            None => None,
+        };
+        let about = invitation_subject
+            .as_deref()
+            .map(str::trim)
+            .filter(|subject| !subject.is_empty())
+            .unwrap_or(&title);
+        let who = answering
+            .attendee
+            .name
+            .clone()
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| answering.attendee.email.clone());
+        let mut body_text = format!("{who} has {answered} your invitation to {title}.");
+        if let Some(comment) = comment.map(str::trim).filter(|c| !c.is_empty()) {
+            body_text.push_str("\n\n");
+            body_text.push_str(comment);
+        }
+        self.send_calendar_mail(CalendarMail {
+            account_id: ev.account_id,
+            from: Some(answering.from.clone()),
+            to: vec![Address {
+                name: None,
+                email: organizer.to_owned(),
+            }],
+            subject: format!("{verb}: {about}"),
+            body_text,
+            ics: &ics,
+            method: "REPLY",
+            in_reply_to: ev.message_id,
+        })
+        .await
     }
 
     /// Edit an event: one made here, or one of the user's own on a calendar
@@ -16433,8 +16460,8 @@ struct CalendarMail<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AnswerRoute {
     /// The server holding the event: Exchange or Google, which answer
-    /// through their own APIs, or a CalDAV server that schedules for the
-    /// invited address.
+    /// through their own APIs, or a CalDAV or JMAP server that schedules for
+    /// the invited address.
     Server,
     /// The server stores the answer but tells no one, so it goes by mail too.
     ServerAndMail,
@@ -16447,7 +16474,8 @@ impl AnswerRoute {
     /// `held_by` is the calendar holding the server's copy of the event, if
     /// any; `scheduling` what its server said of scheduling; `client_schedules`
     /// whether that copy is marked as answered by the client. `default` is
-    /// the account's default calendar, which new copies go to.
+    /// the account's default calendar, which new copies go to. `noted`: the
+    /// answer has a note for the organizer.
     fn of(
         held_by: Option<&Calendar>,
         scheduling: Option<&caldav::discovery::Scheduling>,
@@ -16455,17 +16483,22 @@ impl AnswerRoute {
         attendee: &str,
         default: Option<&Calendar>,
         partstat: &str,
+        noted: bool,
     ) -> Self {
         match held_by.map(|calendar| calendar.kind) {
             Some(CalendarConnectionKind::Microsoft | CalendarConnectionKind::Google) => {
                 Self::Server
             }
-            // Answers to the events of JMAP calendars go by mail, and the
-            // server's copy stays as it was.
-            Some(CalendarConnectionKind::Jmap) => Self::Mail { store: false },
-            Some(CalendarConnectionKind::Generic) => {
+            // A JMAP server tells the organizer when asked to, which it is
+            // when it schedules for the invited address
+            // (draft-ietf-jmap-calendars section 5.9.2). Its reply carries
+            // no note, as JSCalendar leaves participationComment out
+            // (draft-ietf-calext-jscalendarbis appendix A.2.2), so an
+            // answer with one goes by mail.
+            Some(kind @ (CalendarConnectionKind::Generic | CalendarConnectionKind::Jmap)) => {
                 if !client_schedules
                     && scheduling.is_some_and(|scheduling| scheduling.answers_for(attendee))
+                    && !(noted && kind == CalendarConnectionKind::Jmap)
                 {
                     Self::Server
                 } else {
@@ -23143,8 +23176,10 @@ mod invitation_tests {
         core.calendar_db
             .write(move |conn| {
                 conn.execute(
-                    "INSERT INTO calendar_connections (id, account_id, kind, base_url)
-                     VALUES (5, 1, ?1, 'https://dav.example.com/')",
+                    "INSERT INTO calendar_connections
+                         (id, account_id, kind, base_url, remote_account_id)
+                     VALUES (5, 1, ?1, 'https://dav.example.com/',
+                             CASE WHEN ?1 = 'jmap' THEN 'a1' END)",
                     [kind.as_str()],
                 )?;
                 conn.execute(
@@ -23640,6 +23675,116 @@ mod invitation_tests {
             .unwrap();
         assert_eq!(newest_draft(&core).await.0, "Declined: Design review");
     }
+
+    #[tokio::test]
+    async fn a_jmap_server_that_schedules_for_the_guest_tells_the_organizer_when_asked() {
+        let (core, _temp, id) = invited().await;
+        let event = invitations(&core, id).await[0].id;
+        held_by(&core, event, CalendarConnectionKind::Jmap).await;
+        // Until it says it schedules for the address invited, the answer
+        // goes to it and by mail.
+        core.rsvp_event(answer(event, "accepted", None))
+            .await
+            .unwrap();
+        assert_eq!(drafts(&core).await, 1);
+        let queued = queued_answers(&core).await;
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].1.get("schedule"), None);
+        core.calendar_db
+            .write(|conn| {
+                conn.execute(
+                    "UPDATE calendar_connections
+                     SET auto_schedule = 1, schedule_addresses = '[\"me@test.dev\"]',
+                         schedule_checked_at = 1
+                     WHERE id = 5",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        // Then it tells the organizer, asked to, and this app doesn't.
+        core.rsvp_event(answer(event, "tentative", None))
+            .await
+            .unwrap();
+        assert_eq!(drafts(&core).await, 1);
+        let queued = queued_answers(&core).await;
+        assert_eq!(queued.len(), 2);
+        assert_eq!(queued[1].1["schedule"], true);
+        // An answer kept from the organizer asks it not to.
+        core.rsvp_event(RsvpEventArgs {
+            notify: false,
+            ..answer(event, "declined", None)
+        })
+        .await
+        .unwrap();
+        assert_eq!(drafts(&core).await, 1);
+        let queued = queued_answers(&core).await;
+        assert_eq!(queued.len(), 3);
+        assert_eq!(queued[2].1["notify"], false);
+        assert_eq!(queued[2].1.get("schedule"), None);
+        // Its reply can't carry a note, so an answer with one goes by mail,
+        // and the server only keeps it.
+        core.rsvp_event(answer(event, "accepted", Some("Running late")))
+            .await
+            .unwrap();
+        assert_eq!(drafts(&core).await, 2);
+        assert_eq!(
+            newest_draft(&core).await.0,
+            "Accepted: Invitation: Design review"
+        );
+        assert!(sent_answers(&core).await[1].contains("COMMENT:Running late"));
+        let queued = queued_answers(&core).await;
+        assert_eq!(queued.len(), 4);
+        assert_eq!(queued[3].1.get("schedule"), None);
+    }
+
+    #[tokio::test]
+    async fn an_answer_a_jmap_server_refused_to_tell_goes_by_mail() {
+        let (core, _temp, id) = invited().await;
+        let event = invitations(&core, id).await[0].id;
+        held_by(&core, event, CalendarConnectionKind::Jmap).await;
+        let answer = caldav::task::QueuedAnswer {
+            event_id: event,
+            partstat: "ACCEPTED".into(),
+            attendee: "me@test.dev".into(),
+            comment: Some("See you there".into()),
+            notify: true,
+            meeting: None,
+            calendar_id: None,
+            occurrence: None,
+            schedule: true,
+        };
+        core.calendar_db
+            .write(move |conn| calendar_mail::owe(conn, 1, &calendar_mail::OwedMail::Reply(answer)))
+            .await
+            .unwrap();
+        core.bus.emit(CoreEvent::CalendarMailOwed);
+        for _ in 0..200 {
+            if drafts(&core).await > 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(drafts(&core).await, 1);
+        assert_eq!(
+            newest_draft(&core).await.0,
+            "Accepted: Invitation: Design review"
+        );
+        let replies = sent_answers(&core).await;
+        assert_eq!(replies.len(), 1);
+        for line in [
+            "METHOD:REPLY",
+            "ATTENDEE;PARTSTAT=ACCEPTED:mailto:me@test.dev",
+            "COMMENT:See you there",
+        ] {
+            assert!(
+                replies[0].contains(line),
+                "{line} missing from {}",
+                replies[0]
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -23681,6 +23826,7 @@ mod answer_route_tests {
                 "Me@Example.com",
                 None,
                 "ACCEPTED",
+                false,
             )
         };
         use CalendarConnectionKind::*;
@@ -23692,29 +23838,41 @@ mod answer_route_tests {
             route(Some(calendar(Google)), None, false),
             AnswerRoute::Server
         );
-        // A JMAP calendar is read here, so mail answers for it.
-        assert_eq!(
-            route(Some(calendar(Jmap)), None, false),
-            AnswerRoute::Mail { store: false }
-        );
         let scheduled = || Some(scheduling(&["me@example.com"]));
-        assert_eq!(
-            route(Some(calendar(Generic)), scheduled(), false),
-            AnswerRoute::Server
-        );
-        // A server that doesn't schedule, or not for this address, or whose
-        // copy is marked as answered by the client, stores the answer only.
-        for (scheduling, client) in [
-            (None, false),
-            (Some(Scheduling::default()), false),
-            (Some(scheduling(&["alias@example.com"])), false),
-            (scheduled(), true),
-        ] {
+        for kind in [Generic, Jmap] {
             assert_eq!(
-                route(Some(calendar(Generic)), scheduling, client),
-                AnswerRoute::ServerAndMail
+                route(Some(calendar(kind)), scheduled(), false),
+                AnswerRoute::Server
             );
+            // A server that doesn't schedule, or not for this address, or
+            // whose copy is marked as answered by the client, stores the
+            // answer only.
+            for (scheduling, client) in [
+                (None, false),
+                (Some(Scheduling::default()), false),
+                (Some(scheduling(&["alias@example.com"])), false),
+                (scheduled(), true),
+            ] {
+                assert_eq!(
+                    route(Some(calendar(kind)), scheduling, client),
+                    AnswerRoute::ServerAndMail
+                );
+            }
         }
+        // A JMAP server's reply can't carry a note, so an answer with one
+        // goes by mail.
+        assert_eq!(
+            AnswerRoute::of(
+                Some(&calendar(Jmap)),
+                scheduled().as_ref(),
+                false,
+                "me@example.com",
+                None,
+                "ACCEPTED",
+                true,
+            ),
+            AnswerRoute::ServerAndMail
+        );
         assert!(!AnswerRoute::Server.mails());
         assert!(AnswerRoute::ServerAndMail.mails() && AnswerRoute::ServerAndMail.reaches_server());
     }
@@ -23730,6 +23888,7 @@ mod answer_route_tests {
                 "me@example.com",
                 default.as_ref(),
                 partstat,
+                false,
             )
         };
         assert_eq!(route(None, "ACCEPTED"), AnswerRoute::Mail { store: false });

@@ -9254,6 +9254,148 @@ async fn jmap_occurrences_of_meetings_change_for_the_server_to_tell_as_decided()
     mock.task.abort();
 }
 
+/// An invitation on the server from boss@example.com to the user, who
+/// hasn't answered it, whose server isn't its origin (draft section 5.9).
+fn invitation(id: &str, title: &str) -> Value {
+    let mut invitation = calendar_event(id, &["work"], title);
+    invitation["isOrigin"] = json!(false);
+    invitation["organizerCalendarAddress"] = json!("mailto:boss@example.com");
+    invitation["participants"] = json!({
+        "boss": {
+            "@type": "Participant", "calendarAddress": "mailto:boss@example.com",
+            "roles": {"owner": true, "attendee": true}, "participationStatus": "accepted"
+        },
+        "me": {
+            "@type": "Participant", "calendarAddress": "mailto:me@test.dev",
+            "roles": {"attendee": true}, "participationStatus": "needs-action",
+            "expectReply": true
+        }
+    });
+    invitation
+}
+
+#[tokio::test]
+async fn jmap_answers_go_up_alone_for_the_server_to_tell_the_organizer() {
+    use crate::caldav::task::QueuedAnswer;
+    let (_dir, ctx, _config) = fixture().await;
+    let mut weekly = invitation("e2", "Weekly sync");
+    weekly["recurrenceRule"] = json!({"@type": "RecurrenceRule", "frequency": "weekly"});
+    let (server, calendars) = calendars_server(
+        vec![writable_calendar("work", "Work", 1)],
+        vec![invitation("e1", "Offsite"), weekly],
+    );
+    let mock = server.start().await;
+    let connection = calendars_offered(&ctx, &mock).await;
+    calendar_sync(&ctx, &mock, connection).await;
+    let (offsite, weekly) = (
+        event_id(&ctx, "Offsite").await,
+        event_id(&ctx, "Weekly sync").await,
+    );
+    let answer = |event_id: i64, partstat: &str, occurrence: Option<i64>| QueuedAnswer {
+        event_id,
+        partstat: partstat.to_owned(),
+        attendee: "me@test.dev".into(),
+        comment: None,
+        notify: true,
+        meeting: None,
+        calendar_id: None,
+        occurrence,
+        schedule: true,
+    };
+    // The 28 December one, at 9:00 in Madrid.
+    let week = 1_798_444_800_000;
+    for queued in [
+        answer(offsite, "ACCEPTED", None),
+        answer(weekly, "DECLINED", Some(week)),
+    ] {
+        let row = event_row(&ctx, queued.event_id).await;
+        super::super::calendars::answer(
+            &ctx.calendar_db,
+            &ctx.bus,
+            &mock.connected,
+            connection,
+            &row,
+            &queued,
+        )
+        .await
+        .unwrap();
+    }
+    // Only the answers go up, each read back for the next to go in the
+    // state it left, and the server tells the organizer.
+    let sets = mock.calls("CalendarEvent/set");
+    assert_eq!(sets.len(), 2);
+    for set in &sets {
+        assert_eq!(set["sendSchedulingMessages"], json!(true));
+        assert!(set["ifInState"].is_string());
+    }
+    assert_eq!(
+        sets[0]["update"],
+        json!({"e1": {"participants/me/participationStatus": "accepted"}})
+    );
+    let kept = calendars.lock().unwrap().events.clone();
+    assert_eq!(
+        kept[0]["participants"]["me"]["participationStatus"],
+        "accepted"
+    );
+    let occurrence = &kept[1]["recurrenceOverrides"]["2026-12-28T09:00:00"];
+    assert_eq!(
+        occurrence["participants/me/participationStatus"], "declined",
+        "{}",
+        sets[1]["update"]
+    );
+    assert_eq!(
+        kept[1]["participants"]["me"]["participationStatus"],
+        "needs-action"
+    );
+    assert!(owed_mail(&ctx).await.is_empty());
+    // Refused, an answer goes without, and this app owes the organizer the
+    // reply.
+    calendars.lock().unwrap().refuse_scheduling = Some(json!({"type": "forbidden"}));
+    let queued = answer(offsite, "TENTATIVE", None);
+    let row = event_row(&ctx, offsite).await;
+    super::super::calendars::answer(
+        &ctx.calendar_db,
+        &ctx.bus,
+        &mock.connected,
+        connection,
+        &row,
+        &queued,
+    )
+    .await
+    .unwrap();
+    let sets = mock.calls("CalendarEvent/set");
+    assert_eq!(sets.len(), 4);
+    assert_eq!(sets[3]["sendSchedulingMessages"], json!(false));
+    assert_eq!(
+        sets[3]["update"],
+        json!({"e1": {"participants/me/participationStatus": "tentative"}})
+    );
+    assert_eq!(
+        owed_mail(&ctx).await,
+        [serde_json::to_value(crate::calendar_mail::OwedMail::Reply(queued)).unwrap()]
+    );
+    // An answer kept from the organizer asks the server not to tell.
+    let row = event_row(&ctx, offsite).await;
+    super::super::calendars::answer(
+        &ctx.calendar_db,
+        &ctx.bus,
+        &mock.connected,
+        connection,
+        &row,
+        &QueuedAnswer {
+            schedule: false,
+            ..answer(offsite, "DECLINED", None)
+        },
+    )
+    .await
+    .unwrap();
+    let sets = mock.calls("CalendarEvent/set");
+    assert_eq!(sets.len(), 5);
+    assert_eq!(sets[4]["sendSchedulingMessages"], json!(false));
+    assert_eq!(owed_mail(&ctx).await.len(), 1);
+    mock.task.abort();
+}
+
 #[tokio::test]
 async fn jmap_scheduling_is_for_the_users_mailto_identities() {
     let (_dir, ctx, _config) = fixture().await;

@@ -60,6 +60,10 @@ pub struct QueuedAnswer {
     /// whole event.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub occurrence: Option<i64>,
+    /// Its JMAP server tells the organizer of the answer, as decided when it
+    /// was made (see [`crate::AnswerRoute`]), rather than this app's mail.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub schedule: bool,
 }
 
 /// The kind of a queued change to the reminders of an event.
@@ -1062,12 +1066,17 @@ impl Cycle<'_> {
                 )
                 .await
             }
-            // Answers to the events of JMAP calendars go by mail (see
-            // `AnswerRoute`), so this is one queued before its event moved
-            // there.
-            Session::Jmap { .. } => Err(CoreError::Other(
-                "the event's calendar can only be read".into(),
-            )),
+            Session::Jmap { client } => {
+                crate::jmap::calendars::answer(
+                    self.db,
+                    self.bus,
+                    client,
+                    calendar.connection_id,
+                    &row,
+                    &answer,
+                )
+                .await
+            }
             Session::Dav {
                 transport,
                 google_token: None,
