@@ -812,6 +812,52 @@ fn an_until_without_a_zone_is_read_on_the_series_clock() {
 }
 
 #[test]
+fn dates_added_left_out_and_moved() {
+    let dtstart = "20261201T0900";
+    let rule = "FREQ=DAILY;COUNT=2";
+    let raw = format!(
+        "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:rule@test\r\n\
+         DTSTART;TZID=America/New_York:20261201T090000\r\n\
+         DTEND;TZID=America/New_York:20261201T100000\r\n\
+         RRULE:{rule}\r\n\
+         RDATE;TZID=America/New_York:20261210T090000\r\n\
+         RDATE:20261211T150000Z,20261214T090000\r\n\
+         RDATE;VALUE=PERIOD:20261212T140000Z/PT2H\r\n\
+         RDATE;VALUE=DATE:20261213\r\n\
+         EXDATE;TZID=America/New_York:20261211T100000\r\n\
+         END:VEVENT\r\n\
+         BEGIN:VEVENT\r\nUID:rule@test\r\n\
+         RECURRENCE-ID;TZID=America/New_York:20261210T090000\r\n\
+         DTSTART;TZID=America/New_York:20261210T110000\r\n\
+         DTEND;TZID=America/New_York:20261210T113000\r\n\
+         END:VEVENT\r\nEND:VCALENDAR\r\n"
+    );
+    let found = occurrences(dtstart, rule, &raw, ny(dtstart), ny("20270101T0000")).unwrap();
+    assert_eq!(
+        walls(found.iter().map(|(start, _)| *start)),
+        list(&[
+            "20261201T0900",
+            "20261202T0900",
+            "20261210T1100",
+            "20261212T0900",
+            "20261213T0900",
+            "20261214T0900",
+        ])
+    );
+    assert_eq!(
+        walls(found.iter().map(|(_, end)| *end)),
+        list(&[
+            "20261201T1000",
+            "20261202T1000",
+            "20261210T1130",
+            "20261212T1100",
+            "20261213T1000",
+            "20261214T1000",
+        ])
+    );
+}
+
+#[test]
 fn rules_that_never_match_stop() {
     let start = ny("20260115T0900");
     for rule in [

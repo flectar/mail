@@ -1,7 +1,7 @@
 //! Recurrence expansion as RFC 5545 section 3.3.10 defines it: every
 //! frequency from DAILY to YEARLY, with INTERVAL, COUNT, UNTIL, WKST and
-//! every BYxxx part, BYSETPOS included. The rule's dates are left out by
-//! EXDATE, and occurrences changed on their own
+//! every BYxxx part, BYSETPOS included. The rule's dates are added to by
+//! RDATE and left out by EXDATE, and occurrences changed on their own
 //! (RECURRENCE-ID) take their own times, all read from the raw VCALENDAR.
 //! A rule this doesn't read (another calendar scale, say) gives None, and
 //! callers show the series' first occurrence alone.
@@ -14,7 +14,7 @@
 
 use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, Timelike, Weekday};
 
-use crate::calendar::{SeriesClock, parse_dt, parse_ics, repetition};
+use crate::calendar::{SeriesClock, added_dates, parse_dt, parse_ics, repetition};
 
 /// Cap one requested expansion window. This must be anchored to the visible
 /// window, not DTSTART: otherwise an old birthday/anniversary master can never
@@ -541,8 +541,8 @@ pub fn makes_start(rrule: &str, dtstart_ms: i64, all_day: bool) -> Option<bool> 
 }
 
 /// Expand a recurring master into concrete occurrences overlapping
-/// [window_start, window_end). `ical_raw` (when present) supplies EXDATEs
-/// and RECURRENCE-ID overrides. Returns None when the rule is
+/// [window_start, window_end). `ical_raw` (when present) supplies RDATEs,
+/// EXDATEs and RECURRENCE-ID overrides. Returns None when the rule is
 /// unsupported (caller shows the master only).
 ///
 /// The start is always the first occurrence, and COUNT counts it, also when
@@ -550,7 +550,7 @@ pub fn makes_start(rrule: &str, dtstart_ms: i64, all_day: bool) -> Option<bool> 
 /// the first instance, and RFC 8984 section 4.3.3 says the start "is always
 /// the first occurrence in the expansion (and is counted if the recurrence
 /// is limited by a "count" property), even if it would normally not match
-/// the rule".
+/// the rule". RDATEs add to what the rule makes and don't count.
 pub fn expand(
     rrule: &str,
     dtstart_ms: i64,
@@ -599,14 +599,28 @@ pub fn expand(
         walls.truncate(count);
     }
 
-    let mut instances: Vec<i64> = walls
+    // (original start, its own end from an RDATE period)
+    let mut instances: Vec<(i64, Option<i64>)> = walls
         .into_iter()
         .filter_map(|wall| clock.instant(wall))
+        .map(|start| (start, None))
         .collect();
     // A time in the hour clocks skip reads as the hour after, which may
     // come after a later time or be one too (BYHOUR).
-    instances.sort_unstable();
-    instances.dedup();
+    instances.sort_by_key(|(start, _)| *start);
+    instances.dedup_by_key(|(start, _)| *start);
+    if let Some(raw) = ical_raw {
+        let time = (!all_day).then(|| dtstart.time());
+        for (start, end) in added_dates(raw, time) {
+            if !instances
+                .iter()
+                .any(|(made, _)| same_occurrence(*made, start))
+            {
+                instances.push((start, end));
+            }
+        }
+        instances.sort_by_key(|(start, _)| *start);
+    }
 
     // Overrides from the raw calendar.
     let mut overrides: Vec<(i64, i64, i64)> = Vec::new(); // (orig_start, new_start, new_end)
@@ -624,7 +638,7 @@ pub fn expand(
     }
 
     let mut occurrences: Vec<Occurrence> = Vec::new();
-    for start in instances {
+    for (start, own_end) in instances {
         if exdates.iter().any(|ex| same_occurrence(*ex, start)) {
             continue;
         }
@@ -634,7 +648,7 @@ pub fn expand(
             .find(|(orig, _, _)| same_occurrence(*orig, start))
         {
             Some((_, s, e)) => (*s, *e),
-            None => (start, start + duration_ms),
+            None => (start, own_end.unwrap_or(start + duration_ms)),
         };
         if start < window_end && end > window_start {
             occurrences.push(Occurrence {
