@@ -204,5 +204,14 @@ if [[ $# -ge 2 ]]; then
   done
   codesign --display --verbose=2 "$work/release/flectar-mail-macos-$2.dmg" 2>&1 |
     grep -q '^Authority=Flectar Mail CI throwaway identity$'
+  # sign-macos-release.sh never runs the app. Test it as the
+  # macos-release-check job does: from the ZIP people download, with no
+  # signing identity or secret around.
+  unset FLECTAR_MACOS_CERTIFICATE_BASE64 FLECTAR_MACOS_CERTIFICATE_PASSWORD
+  mkdir "$work/downloaded"
+  ditto -x -k "$work/release/flectar-mail-macos-$2.zip" "$work/downloaded"
+  codesign --verify --deep --strict "$work/downloaded/Flectar Mail.app"
+  python3 "$scripts/test-pdf-preview.py" "$work/downloaded/Flectar Mail.app/Contents/MacOS/flectar-mail"
+  printf 'The PDF preview test passed on the re-signed app from the ZIP.\n'
 fi
 printf 'The macOS signing path works with a throwaway identity.\n'

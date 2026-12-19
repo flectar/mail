@@ -951,8 +951,10 @@ jobs:
           exit 1
 
       # The same steps as the Developer ID signing, on this app, with a
-      # self-signed identity that never leaves the job. Only notarization and
-      # the Gatekeeper checks need Apple's certificate, so only they are left out.
+      # self-signed identity that never leaves the job, then the PDF test on
+      # the app from the signed ZIP, as macos-release-check runs it. Only
+      # notarization and the Gatekeeper checks need Apple's certificate, so
+      # only they are left out.
       - name: Exercise Developer ID signing with a throwaway identity
         run: |
           bash scripts/test-macos-signing.sh \
@@ -973,9 +975,9 @@ jobs:
     # included. The environment admits no other ref, so other runs keep the
     # ad-hoc build.
     if: >-
-      github.event_name == 'push' ||
+      (github.event_name == 'push' && github.ref_type == 'tag') ||
       (github.event_name == 'workflow_dispatch' && inputs.include_macos &&
-      github.ref_name == github.event.repository.default_branch)
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
     name: macOS Developer ID signing (${{ matrix.name }})
     strategy:
       fail-fast: false
@@ -987,15 +989,20 @@ jobs:
           - name: Intel
             runner: macos-15-intel
             architecture: x64
-    # The PDF check runs the app, so each architecture signs on its own runner.
+    # GitHub-hosted runners only: a self-hosted machine would keep what a
+    # signing job leaves behind.
     runs-on: ${{ matrix.runner }}
     # The certificate and notary key are secrets of this environment alone,
-    # which admits only the default branch and release tags. This job never
-    # compiles anything, so no build script sees them.
+    # which admits only the default branch and release tags. No job that can
+    # see them runs the app or anything else from the build: this one only
+    # signs, notarizes, staples and checks signatures, and macos-release-check
+    # runs the app afterwards without any secret.
     environment: macos-release
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: flectar-mail-macos-${{ matrix.architecture }}
@@ -1009,7 +1016,9 @@ jobs:
           FLECTAR_MACOS_NOTARY_KEY_ID: ${{ secrets.FLECTAR_MACOS_NOTARY_KEY_ID }}
           FLECTAR_MACOS_NOTARY_ISSUER_ID: ${{ secrets.FLECTAR_MACOS_NOTARY_ISSUER_ID }}
           FLECTAR_MACOS_NOTARY_KEY_BASE64: ${{ secrets.FLECTAR_MACOS_NOTARY_KEY_BASE64 }}
-          # Not secret: the certificate must belong to this team.
+          # Not secret, and a repository variable: the certificate must
+          # belong to this team, and once it is set a release whose
+          # environment lost its secrets fails instead of shipping ad-hoc.
           FLECTAR_MACOS_TEAM_ID: ${{ vars.FLECTAR_MACOS_TEAM_ID }}
         run: |
           names=(FLECTAR_MACOS_CERTIFICATE_BASE64 FLECTAR_MACOS_CERTIFICATE_PASSWORD
@@ -1044,6 +1053,47 @@ jobs:
             target/macos/macos-signing.txt
           if-no-files-found: error
           overwrite: true
+
+  macos-release-check:
+    needs: macos-release
+    # Runs the app as people download it, after macos-release, in a job that
+    # can't see the signing secrets. Under the hardened runtime's library
+    # validation, the PDF worker loads PDFium only because one team signed
+    # both, and this is the test that it does. When nothing was signed, it
+    # tests the ad-hoc build again.
+    if: needs.macos-release.result == 'success'
+    name: macOS signed app check (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Apple silicon
+            runner: macos-15
+            architecture: arm64
+          - name: Intel
+            runner: macos-15-intel
+            architecture: x64
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: flectar-mail-macos-${{ matrix.architecture }}
+          path: target/macos-release
+      - name: Run the PDF preview test on the app from the ZIP
+        run: |
+          cat target/macos-release/macos-signing.txt
+          mkdir target/macos-check
+          ditto -x -k "target/macos-release/flectar-mail-macos-${{ matrix.architecture }}.zip" target/macos-check
+          app="target/macos-check/Flectar Mail.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign --display --verbose=2 "$app"
+          python3 scripts/test-pdf-preview.py "$app/Contents/MacOS/flectar-mail"
 
   android:
     needs: metadata
@@ -1220,8 +1270,9 @@ jobs:
       needs.windows.result == 'success' &&
       needs.microsoft-store.result == 'success' &&
       needs.macos.result == 'success' && needs.macos-release.result == 'success' &&
+      needs.macos-release-check.result == 'success' &&
       needs.android.result == 'success' && needs.ios.result == 'success'
-    needs: [metadata, quality, linux, rpm, rpm-release, rpm-test, flatpak, flathub, windows, microsoft-store, macos, macos-release, android, ios]
+    needs: [metadata, quality, linux, rpm, rpm-release, rpm-test, flatpak, flathub, windows, microsoft-store, macos, macos-release, macos-release-check, android, ios]
     runs-on: ubuntu-24.04
     permissions:
       actions: read

@@ -20,6 +20,8 @@
 # such as a self-signed one in CI tests. Apple's notary service and Gatekeeper
 # reject those, so notarization, stapling and the Gatekeeper checks are
 # skipped, and nothing else is.
+#
+# The script never runs the app it signs.
 set -euo pipefail
 trap 'printf "macOS signing failed at line %s: %s\n" "$LINENO" "$BASH_COMMAND" >&2' ERR
 
@@ -68,9 +70,9 @@ mkdir "$work/unpacked"
 ditto -x -k "$adhoc_zip" "$work/unpacked"
 app="$work/unpacked/Flectar Mail.app"
 bash "$scripts/sign-macos-app.sh" "$app" "$identity" "$team_id"
-# Under the hardened runtime's library validation, the PDF worker can load
-# PDFium only because one team signed both; this checks that it does.
-python3 "$scripts/test-pdf-preview.py" "$app/Contents/MacOS/flectar-mail"
+# Nothing here runs the app: it comes from a job that compiled every
+# dependency, and this job holds the signing secrets. The macos-release-check
+# job runs the PDF test on the signed app, without any secret.
 
 notary_key="$work/notary-key.p8"
 notarize() {
@@ -81,7 +83,7 @@ notarize() {
   result="$(xcrun notarytool submit "$file" \
     --key "$notary_key" --key-id "$FLECTAR_MACOS_NOTARY_KEY_ID" \
     --issuer "$FLECTAR_MACOS_NOTARY_ISSUER_ID" \
-    --wait --timeout 1h --output-format json)" || true
+    --wait --timeout 45m --output-format json)" || true
   read -r submission status < <(
     python3 -c 'import json, sys
 try:
