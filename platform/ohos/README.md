@@ -287,6 +287,18 @@ handled (and asserted) in the script, do not "simplify" them away:
   (`OH_GetMarketName`, or `OH_GetProductModel` when there is none), so Flectar
   Mail Sync lists this device by a name people know instead of "Unnamed
   device".
+- **AI agents / MCP**: there is no launcher command on OpenHarmony for the
+  desktop `flectar-mail mcp` stdio bridge, so while Settings → AI agents is
+  on the app serves MCP's Streamable HTTP transport itself on `127.0.0.1`.
+  Each start binds a random loopback port and requires a random path token;
+  the address shown on the AI agents page is the only entry point, and any
+  other path returns 404. The endpoint rejects browser `Origin` headers,
+  serves bounded connections with a header timeout, and runs statelessly so
+  disconnected clients don't leave sessions behind. Tool dispatch, permissions,
+  rate limits and the activity log are the same as the desktop bridge. The page
+  uses localized copy, omits **Ask to send** until a draft review window is
+  available on this shell, and reports a startup failure instead of a blank
+  address.
 
 ## Lint
 
@@ -330,6 +342,10 @@ HarmonyOS 7.0.0.111 (API 26), 2-in-1 (HUAWEI MateBook Pro):
   system suppresses it for native surfaces with a physical keyboard.
 - The email renderer runs on the CPU (upstream enables the GPU path only on
   desktop).
+- OpenHarmony MCP clients must use the Streamable HTTP address shown while AI
+  agents are on; the port and token change whenever the endpoint restarts.
+  Ask to send is not offered in Settings on this shell until its separate
+  review window support exists.
 
 ## Tests
 

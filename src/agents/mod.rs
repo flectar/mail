@@ -1,46 +1,153 @@
 //! AI agents using mail through the Model Context Protocol (#237).
 //!
-//! `flectar-mail mcp` is a bridge that an agent's app starts. It speaks MCP
-//! over stdio and forwards each tool call to the running Flectar Mail over a
-//! local endpoint only this user can open, which the app opens only while
-//! agent access is on in Settings. So there is still one sync engine and one
-//! database writer, and the app alone decides what each call may see.
+//! `flectar-mail mcp` is a bridge that an agent's app starts on desktop. It
+//! speaks MCP over stdio and forwards each tool call to the running Flectar
+//! Mail over a local endpoint only this user can open, which the app opens
+//! only while agent access is on in Settings. On OpenHarmony, where no launcher
+//! command exists, the app serves MCP's Streamable HTTP transport itself on a
+//! loopback address with a per-start path token. Either way there is still one
+//! sync engine and one database writer, and the app alone decides what each
+//! call may see.
 
+#[cfg(desktop)]
 mod bridge;
+#[cfg(desktop)]
 pub(crate) mod endpoint;
+#[cfg(local_agents)]
+mod http;
 pub(crate) mod protocol;
 mod sandbox;
 pub(crate) mod server;
 mod settings;
 pub(crate) mod tools;
 
+#[cfg(desktop)]
 pub use bridge::run_bridge_if_requested;
 pub(crate) use settings::register as register_settings;
 
+/// Formats a 128-bit endpoint token as 32 lowercase hex digits.
+#[cfg(any(local_agents, test))]
+pub(super) fn format_endpoint_token(value: u128) -> String {
+    format!("{value:032x}")
+}
+
+/// Whether a request path matches the expected token path, comparing every
+/// byte so the check doesn't reveal a shared prefix through timing.
+#[cfg(any(local_agents, test))]
+pub(super) fn request_matches_path(request_path: &str, expected_path: &str) -> bool {
+    let request = request_path.as_bytes();
+    let expected = expected_path.as_bytes();
+    if request.len() != expected.len() {
+        return false;
+    }
+    request
+        .iter()
+        .zip(expected)
+        .fold(0u8, |difference, (actual, wanted)| {
+            difference | (actual ^ wanted)
+        })
+        == 0
+}
+
+use self::protocol::{Request, Response};
 use flectar_mail_core::Core;
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
+    MetaObject, ServerCapabilities, ServerConfig, Tool, ToolAnnotations,
+};
+#[cfg(desktop)]
+use std::path::PathBuf;
 use std::{
-    path::{Path, PathBuf},
+    path::Path,
     sync::{Arc, Mutex},
 };
 use tokio::runtime::Handle;
+
+/// The MCP server identity and capabilities shared by the desktop bridge and
+/// the in-app HTTP endpoint.
+pub(super) fn server_config() -> ServerConfig {
+    ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        .with_server_info(
+            Implementation::new("flectar-mail", env!("CARGO_PKG_VERSION"))
+                .with_title("Flectar Mail"),
+        )
+        .with_instructions(tools::INSTRUCTIONS)
+}
+
+/// A tool as MCP describes it.
+pub(super) fn mcp_tool(tool: &tools::Tool) -> Tool {
+    let schema = match (tool.input_schema)() {
+        serde_json::Value::Object(schema) => schema,
+        _ => serde_json::Map::new(),
+    };
+    let described = Tool::new(tool.name, tool.description, Arc::new(schema))
+        .with_title(tool.title)
+        .with_annotations(
+            ToolAnnotations::with_title(tool.title)
+                .read_only(tool.effect.read_only)
+                .destructive(tool.effect.destructive)
+                .idempotent(tool.effect.idempotent)
+                .open_world(false),
+        );
+    if !tool.effect.asks_user {
+        return described;
+    }
+    // Claude Code then asks the user before every call, even when its other
+    // tools run without asking.
+    let mut meta = MetaObject::new();
+    meta.0.insert(
+        "anthropic/requiresUserInteraction".into(),
+        serde_json::Value::Bool(true),
+    );
+    described.with_meta(meta)
+}
+
+/// Convert one MCP tool call into the app's request.
+pub(super) fn request_from_call(request: CallToolRequestParams, agent: String) -> Request {
+    Request {
+        protocol: protocol::PROTOCOL,
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+        agent,
+        tool: request.name.into_owned(),
+        arguments: request.arguments.unwrap_or_default(),
+    }
+}
+
+/// Convert the app's answer into an MCP tool result.
+pub(super) fn response_from_call(response: Response) -> CallToolResponse {
+    let mut result = if response.is_error {
+        CallToolResult::error(vec![ContentBlock::text(response.text)])
+    } else {
+        CallToolResult::success(vec![ContentBlock::text(response.text)])
+    };
+    result.structured_content = response.structured;
+    result.into()
+}
 
 /// What it takes to open the endpoint, once the core is ready, and the
 /// server while it's open.
 struct Lifecycle {
     runtime: Handle,
+    #[cfg(desktop)]
     data_dir: PathBuf,
     core: Arc<Core>,
+    #[cfg(not(local_agents))]
     server: Option<server::AgentServer>,
+    #[cfg(local_agents)]
+    server: Option<http::HttpAgentServer>,
 }
 
 static LIFECYCLE: Mutex<Option<Lifecycle>> = Mutex::new(None);
 
 /// Starts answering agents once the core is ready, if access is on.
 pub(crate) fn core_ready(runtime: &Handle, data_dir: &Path, core: Arc<Core>) {
+    #[cfg(local_agents)]
+    let _ = data_dir;
     let settings_core = Arc::clone(&core);
     if let Ok(mut lifecycle) = LIFECYCLE.lock() {
         *lifecycle = Some(Lifecycle {
             runtime: runtime.clone(),
+            #[cfg(desktop)]
             data_dir: data_dir.to_owned(),
             core,
             server: None,
@@ -49,9 +156,11 @@ pub(crate) fn core_ready(runtime: &Handle, data_dir: &Path, core: Arc<Core>) {
     let copies = settings_core.agent_file_copies_dir();
     runtime.spawn_blocking(move || server::remove_left_copies(&copies));
     runtime.spawn(async move {
-        if let Ok(settings) = settings_core.get_settings().await {
-            set_enabled(settings.agent_access.enabled);
+        match settings_core.get_settings().await {
+            Ok(settings) => set_enabled(settings.agent_access.enabled),
+            Err(error) => tracing::warn!(%error, "could not read AI agent access at startup"),
         }
+        settings::refresh_soon();
     });
 }
 
@@ -65,14 +174,23 @@ pub(crate) fn set_enabled(enabled: bool) {
         return;
     };
     match (enabled, lifecycle.server.is_some()) {
-        (true, false) => match server::AgentServer::start(
-            &lifecycle.runtime,
-            &lifecycle.data_dir,
-            Arc::clone(&lifecycle.core),
-        ) {
-            Ok(server) => lifecycle.server = Some(server),
-            Err(error) => eprintln!("Agent access couldn't open its connection: {error}"),
-        },
+        (true, false) => {
+            #[cfg(local_agents)]
+            let started =
+                http::HttpAgentServer::start(&lifecycle.runtime, Arc::clone(&lifecycle.core));
+            #[cfg(not(local_agents))]
+            let started = server::AgentServer::start(
+                &lifecycle.runtime,
+                &lifecycle.data_dir,
+                Arc::clone(&lifecycle.core),
+            );
+            match started {
+                Ok(server) => lifecycle.server = Some(server),
+                Err(error) => {
+                    tracing::error!(%error, "AI agent access couldn't open its connection");
+                }
+            }
+        }
         (false, true) => lifecycle.server = None,
         _ => {}
     }
@@ -127,6 +245,7 @@ impl Reviews {
         }
     }
 
+    #[cfg(desktop)]
     fn listen(&self, listener: ReviewListener) {
         if let Ok(mut slot) = self.listener.lock() {
             *slot = Some(listener);
@@ -168,6 +287,7 @@ impl Reviews {
 /// Calls `listener` with a draft and the agent's name when an agent asks to
 /// send that draft. It opens the draft for the user to check, and calls
 /// [`review_ended`] once the user sent or closed it, or when it couldn't open.
+#[cfg(desktop)]
 pub(crate) fn on_send_review(listener: impl Fn(i64, String) + Send + 'static) {
     REVIEWS.listen(Box::new(listener));
 }
@@ -177,6 +297,7 @@ fn request_review(draft_id: i64, agent: String) -> Result<(), ReviewRefused> {
 }
 
 /// The user sent or closed draft `draft_id`, which an agent asked to send.
+#[cfg(desktop)]
 pub(crate) fn review_ended(draft_id: i64) {
     REVIEWS.ended(draft_id);
 }
@@ -237,6 +358,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn endpoint_tokens_and_paths_are_strict() {
+        assert_eq!(
+            format_endpoint_token(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef),
+            "0123456789abcdef0123456789abcdef"
+        );
+        let path = format!(
+            "/mcp/{}",
+            format_endpoint_token(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef)
+        );
+        assert!(request_matches_path(&path, &path));
+        assert!(!request_matches_path("/mcp/other", &path));
+        assert!(!request_matches_path("/mcp/", &path));
+        assert!(!request_matches_path("/", &path));
+    }
+
+    #[cfg(desktop)]
     #[test]
     fn the_user_checks_one_draft_an_agent_asks_to_send_at_a_time() {
         let reviews = Reviews::new();

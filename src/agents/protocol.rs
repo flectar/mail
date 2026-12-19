@@ -11,8 +11,10 @@ pub(crate) const PROTOCOL: u32 = 1;
 /// Larger than any request the tools take. A draft at every limit
 /// `super::tools` sets, written in the characters JSON takes most bytes
 /// for, comes to about 1.6 MB.
+#[cfg_attr(not(desktop), allow(dead_code))]
 pub(crate) const MAX_REQUEST: u64 = 2 * 1024 * 1024;
 /// Larger than any answer the tools give.
+#[cfg_attr(not(desktop), allow(dead_code))]
 pub(crate) const MAX_RESPONSE: u64 = 4 * 1024 * 1024;
 /// How long a tool call may take in the app.
 pub(crate) const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
@@ -64,6 +66,7 @@ impl Response {
 }
 
 /// Reads one line of JSON of at most `limit` bytes.
+#[cfg_attr(not(desktop), allow(dead_code))]
 pub(crate) async fn read_line<T: DeserializeOwned>(
     stream: impl AsyncRead + Unpin,
     limit: u64,
@@ -82,6 +85,7 @@ pub(crate) async fn read_line<T: DeserializeOwned>(
 }
 
 /// Writes `value` as one line of JSON.
+#[cfg_attr(not(desktop), allow(dead_code))]
 pub(crate) async fn write_line(
     mut stream: impl AsyncWrite + Unpin,
     value: &impl Serialize,

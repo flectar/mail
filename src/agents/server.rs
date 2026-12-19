@@ -6,8 +6,9 @@
 mod attachments;
 mod save_attachment;
 
+#[cfg(desktop)]
+use super::endpoint;
 use super::{
-    endpoint,
     protocol::{self, Request, Response},
     tools::{
         MAX_DRAFT_CHARS, MAX_PATH_CHARS, MAX_RECIPIENT_CHARS, MAX_RECIPIENTS, MAX_SUBJECT_CHARS,
@@ -29,16 +30,18 @@ use serde_json::{Map, Value, json};
 use std::{
     collections::{HashSet, VecDeque},
     hash::{BuildHasher, Hasher},
-    io,
-    path::Path,
-    sync::{Arc, Mutex},
+    sync::Mutex,
     time::{Duration, Instant},
 };
+#[cfg(desktop)]
+use std::{io, path::Path, sync::Arc};
+#[cfg(desktop)]
 use tokio::{runtime::Handle, task::JoinHandle};
 
 pub(crate) use attachments::remove_left_copies;
 
 /// How long a connected bridge gets to send its request.
+#[cfg(desktop)]
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 /// Calls all agents together may make in a minute.
 const CALLS_PER_MINUTE: usize = 120;
@@ -72,10 +75,12 @@ const NOT_SHARED: &str = "That isn't available to agents. The user chooses what 
      Settings.";
 
 /// Answers agents on the endpoint for `data_dir` until dropped.
+#[cfg(desktop)]
 pub(crate) struct AgentServer {
     task: JoinHandle<()>,
 }
 
+#[cfg(desktop)]
 impl AgentServer {
     pub(crate) fn start(runtime: &Handle, data_dir: &Path, core: Arc<Core>) -> io::Result<Self> {
         let _context = runtime.enter();
@@ -112,6 +117,7 @@ impl AgentServer {
     }
 }
 
+#[cfg(desktop)]
 impl Drop for AgentServer {
     fn drop(&mut self) {
         // The listener, and with it the socket file, goes with the task.
@@ -122,7 +128,7 @@ impl Drop for AgentServer {
 /// Calls and changed messages in the last minute, to keep a runaway agent
 /// from flooding the app or turning the user's mail over.
 #[derive(Default)]
-struct RateLimiter {
+pub(super) struct RateLimiter {
     calls: VecDeque<Instant>,
     changes: VecDeque<(Instant, usize)>,
 }
@@ -198,7 +204,11 @@ impl From<CoreError> for Failure {
 }
 
 /// Carries out one request and logs it.
-async fn answer(core: &Core, limiter: &Mutex<RateLimiter>, request: Request) -> Response {
+pub(super) async fn answer(
+    core: &Core,
+    limiter: &Mutex<RateLimiter>,
+    request: Request,
+) -> Response {
     if request.protocol != protocol::PROTOCOL {
         return Response::error(format!(
             "The agent's connection comes from Flectar Mail {}, but the app that's running is \
