@@ -12,7 +12,7 @@
 use super::client::{self, Answer, CORE_CAPABILITY, ConnectedClient};
 use super::methods::{
     self, Changes, Kind, PAGE, SetAnswer, done, failure, list, objects, page_size, read_changes,
-    set_answer, set_limits, strings, text,
+    set_answer, set_limits, state_after, strings, text,
 };
 use crate::caldav::push::{build_put_body, keep_conflict_copy, push_failure};
 use crate::caldav::route::PendingPush;
@@ -996,9 +996,7 @@ impl Source<'_> {
                         return Err(error);
                     }
                 };
-                if let Some(new) = answer["newState"].as_str() {
-                    state = Some(new.to_owned());
-                }
+                state = state_after(&answer, state.as_deref(), guarded);
                 let mut again = Vec::new();
                 for item in call {
                     match result(&answer, &item) {

@@ -8,7 +8,7 @@
 use super::client::{self, Answer, CORE_CAPABILITY, ConnectedClient};
 use super::methods::{
     self, Changes, Kind, SetAnswer, done, list, objects, page_size, read_changes, set_answer,
-    set_limits, strings, text,
+    set_limits, state_after, strings, text,
 };
 use crate::carddav::vcard::Card;
 use crate::db::repo::{
@@ -452,9 +452,10 @@ impl Source<'_> {
             .read(move |conn| repo::jmap_contacts::account(conn, account_id))
             .await?
             .and_then(|account| account.card_state);
-        let Some(mut state) = state else {
+        let Some(state) = state else {
             return Ok(Pushed::Nothing);
         };
+        let mut state = Some(state);
         let (limit, budget) = set_limits(self.c);
         let before_rfc = before_rfc_9610(self.c, self.remote);
         let mut pushed = Pushed::Nothing;
@@ -532,7 +533,11 @@ impl Source<'_> {
                 let guarded = call
                     .iter()
                     .any(|sending| !matches!(sending.kind, SendKind::Create(_)));
-                let answer = self.set(&call, guarded.then_some(state.as_str())).await;
+                let answer = match (guarded, &state) {
+                    (true, None) => Ok(SetAnswer::Outdated),
+                    (true, Some(held)) => self.set(&call, Some(held.as_str())).await,
+                    (false, _) => self.set(&call, None).await,
+                };
                 let answer = match answer {
                     Ok(SetAnswer::Done(answer)) => answer,
                     Ok(SetAnswer::Outdated) => {
@@ -562,7 +567,7 @@ impl Source<'_> {
                         return Err(error);
                     }
                 };
-                state = text(&answer, "newState", "ContactCard/set")?;
+                state = state_after(&answer, state.as_deref(), guarded);
                 let mut again = Vec::new();
                 for sending in call {
                     match result(&answer, &sending) {

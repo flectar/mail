@@ -149,6 +149,18 @@ pub(crate) fn set_answer(method: &str, answer: Answer) -> Result<SetAnswer> {
     })
 }
 
+/// The state the objects are in after a /set call that `answer` answers,
+/// for the next call to go over: its new state when the call went over the
+/// state held, `held`, as one `guarded` by it did, and none when another
+/// change may have come between, so that the next waits for a pull to bring
+/// that one (RFC 8620 section 5.3).
+pub(crate) fn state_after(answer: &Value, held: Option<&str>, guarded: bool) -> Option<String> {
+    let over_held = guarded || held.is_some() && answer["oldState"].as_str() == held;
+    over_held
+        .then(|| answer["newState"].as_str().map(str::to_owned))
+        .flatten()
+}
+
 pub(crate) fn done(answer: Answer, method: &str) -> Result<Value> {
     match answer {
         Answer::Done(response) => Ok(response),
@@ -237,5 +249,24 @@ mod tests {
         for kind in ["accountReadOnly", "forbidden", "unknownMethod"] {
             assert!(!refused(kind, None).1, "{kind}");
         }
+    }
+
+    #[test]
+    fn the_next_set_goes_over_a_state_only_without_a_change_between() {
+        let answer = json!({"oldState": "1", "newState": "2"});
+        // A call that waited for the state the server had.
+        assert_eq!(state_after(&answer, Some("1"), true).as_deref(), Some("2"));
+        // One that didn't, over the state held.
+        assert_eq!(state_after(&answer, Some("1"), false).as_deref(), Some("2"));
+        // Another change came between, or may have.
+        assert_eq!(state_after(&answer, Some("0"), false), None);
+        assert_eq!(state_after(&answer, None, false), None);
+        let unknown = json!({"oldState": null, "newState": "2"});
+        assert_eq!(state_after(&unknown, Some("1"), false), None);
+        // No new state to go over.
+        assert_eq!(
+            state_after(&json!({"oldState": "1"}), Some("1"), true),
+            None
+        );
     }
 }

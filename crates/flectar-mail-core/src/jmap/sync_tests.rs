@@ -111,6 +111,8 @@ struct MockJmap {
     /// Ids Email/get reports as notFound.
     missing: Vec<&'static str>,
     max_objects_in_get: usize,
+    /// The most changes a /set call takes, 500 when not given.
+    max_objects_in_set: Option<usize>,
     /// How long to hold back the answer to a method call.
     delay: Option<fn(&str, &Value) -> Option<Duration>>,
     /// The longest the server holds a submission, in seconds.
@@ -157,6 +159,7 @@ impl Default for MockJmap {
             missing: Vec::new(),
             // One Email/get object per page.
             max_objects_in_get: 1,
+            max_objects_in_set: None,
             delay: None,
             max_delayed_send: 0,
             submissions: Arc::new(std::sync::Mutex::new(Vec::new())),
@@ -210,7 +213,8 @@ impl MockJmap {
             "maxSizeUpload": 50_000_000, "maxConcurrentUpload": 4,
             "maxSizeRequest": 10_000_000, "maxConcurrentRequests": 4,
             "maxCallsInRequest": 16, "maxObjectsInGet": self.max_objects_in_get,
-            "maxObjectsInSet": 500, "collationAlgorithms": []
+            "maxObjectsInSet": self.max_objects_in_set.unwrap_or(500),
+            "collationAlgorithms": []
         });
         let mail = json!({
             "maxMailboxesPerEmail": null, "maxMailboxDepth": 10,
@@ -985,6 +989,9 @@ struct MockContacts {
     /// The name of a contact the server can't take: it turns down a call
     /// that sets it whole.
     refuse_call: Option<&'static str>,
+    /// A change the server makes at the next ContactCard/set, before it, as
+    /// one its state doesn't tell of.
+    before_set: Option<fn(&mut MockContacts)>,
 }
 
 impl MockContacts {
@@ -1191,6 +1198,9 @@ impl MockContacts {
 
     fn set(&mut self, args: &Value) -> std::result::Result<Value, Value> {
         let state = |changes: usize| format!("s{changes}");
+        if let Some(change) = self.before_set.take() {
+            change(self);
+        }
         if let Some(name) = self.refuse_call {
             let sets_it = ["create", "update"]
                 .iter()
@@ -6537,6 +6547,73 @@ async fn changes_go_again_when_the_cards_changed_meanwhile() {
 }
 
 #[tokio::test]
+async fn contact_edits_after_new_contacts_wait_for_changes_made_between() {
+    let (_dir, ctx, _config) = fixture().await;
+    let (mut mock, server) =
+        contacts_server(vec![address_book("personal", "Personal", true)], Vec::new());
+    // Each change goes in a call of its own.
+    mock.max_objects_in_set = Some(1);
+    let mock = mock.start().await;
+    super::super::contacts::sync(&ctx, 1, &mock.connected).await;
+    // A new contact the server can't take yet waits, made before one that
+    // comes from the server, which then changes here.
+    new_contact(&ctx, vcard("urn:uuid:bob", "Bob", "bob@example.test")).await;
+    {
+        let mut server = server.lock().unwrap();
+        server.refuse_call = Some("Bob");
+        server.put_card(contact_card(
+            "ada",
+            "Ada",
+            "ada@example.test",
+            &["personal"],
+        ));
+    }
+    super::super::contacts::sync(&ctx, 1, &mock.connected).await;
+    edit_contact(&ctx, "Ada", |record| {
+        record.details.emails[0].value = "ada@new.example".into();
+    })
+    .await;
+    // Another device changes the same address as the new contact goes up,
+    // so the call that takes it went over a state this device hasn't seen.
+    {
+        let mut server = server.lock().unwrap();
+        server.refuse_call = None;
+        server.before_set = Some(|server| {
+            let mut ada = server
+                .cards
+                .iter()
+                .find(|card| card["id"] == "ada")
+                .unwrap()
+                .clone();
+            ada["emails"]["e1"]["address"] = json!("ada@other.example");
+            server.put_card(ada);
+        });
+    }
+    super::super::contacts::sync(&ctx, 1, &mock.connected).await;
+    let sets = mock.calls("ContactCard/set");
+    let last = sets.last().unwrap();
+    assert!(last.get("update").is_none(), "{last}");
+    // So the edit waited for a pull, and both versions stay for the user
+    // to choose from.
+    let address = server
+        .lock()
+        .unwrap()
+        .cards
+        .iter()
+        .find(|card| card["id"] == "ada")
+        .map(|card| card["emails"]["e1"]["address"].clone());
+    assert_eq!(address, Some(json!("ada@other.example")));
+    assert_eq!(
+        sync_state(&contact(&ctx, "Ada").await),
+        crate::models::ContactSync::Conflict
+    );
+    assert_eq!(
+        sync_state(&contact(&ctx, "Bob").await),
+        crate::models::ContactSync::Synced
+    );
+}
+
+#[tokio::test]
 async fn contact_changes_of_a_call_turned_down_whole_go_again_one_by_one() {
     let (_dir, ctx, _config) = fixture().await;
     let (mock, server) =
@@ -8258,6 +8335,76 @@ async fn jmap_edits_of_events_gone_from_the_server_go_up_anew() {
         Some("new1")
     );
     assert!(!waits_to_go_up(&ctx, id).await);
+    mock.task.abort();
+}
+
+#[tokio::test]
+async fn jmap_edits_after_new_events_wait_for_changes_made_between() {
+    let (_dir, ctx, _config) = fixture().await;
+    let (mut server, calendars) =
+        calendars_server(vec![writable_calendar("work", "Work", 1)], Vec::new());
+    // Each change goes in a call of its own.
+    server.max_objects_in_set = Some(1);
+    let mock = server.start().await;
+    let connection = calendars_offered(&ctx, &mock).await;
+    calendar_sync(&ctx, &mock, connection).await;
+    // A new event made here, and then an edit of one that came later.
+    let planning = ctx
+        .calendar_db
+        .write(|conn| {
+            let work = repo::caldav::default_calendar(conn, 1)?.unwrap();
+            let id = repo::calendar::insert_local(
+                conn,
+                1,
+                Some(work.id),
+                "planning@this.device",
+                "Planning",
+                None,
+                None,
+                None,
+                None,
+                "me@test.dev",
+                &[],
+                1_797_840_000_000,
+                1_797_843_600_000,
+                false,
+            )?;
+            repo::calendar::mark_dirty(conn, id)?;
+            Ok(id)
+        })
+        .await
+        .unwrap();
+    calendars
+        .lock()
+        .unwrap()
+        .put_event(calendar_event("e1", &["work"], "Standup"));
+    calendar_sync(&ctx, &mock, connection).await;
+    let mut events = ctx.bus.subscribe();
+    let id = retitle(&ctx, "Standup", "Daily standup").await;
+    // Another device renames it too as the new event goes up, so the call
+    // that takes it went over a state this device hasn't seen.
+    calendars.lock().unwrap().before_set = Some(|server| {
+        server.put_event(calendar_event("e1", &["work"], "Team standup"));
+    });
+    let synced = calendar_upload(&ctx, &mock, connection).await;
+    assert_eq!(synced.calendar_error, None);
+    // So the edit waited for a pull, and the other device's change wins,
+    // as ever.
+    let sets = mock.calls("CalendarEvent/set");
+    assert_eq!(sets.len(), 1);
+    assert!(sets[0]["create"].get(format!("n{planning}")).is_some());
+    let title = calendars
+        .lock()
+        .unwrap()
+        .events
+        .iter()
+        .find(|event| event["id"] == "e1")
+        .map(|event| event["title"].clone());
+    assert_eq!(title, Some(json!("Team standup")));
+    assert_eq!(
+        conflicts_told(&mut events),
+        [(id, Some("Daily standup".to_owned()))]
+    );
     mock.task.abort();
 }
 
