@@ -7,7 +7,7 @@ import { SidebarStyle } from "sidebar-row.slint";
 import { IconButton } from "controls.slint";
 import { ProfileSwitcher } from "profile-switcher.slint";
 import { CollapsibleWorkspaceSidebar } from "workspace-layout.slint";
-import { LayoutMetrics, MailIconPalette, MailListMetrics, MotionSettings, SidebarMetrics } from "../design-system.slint";
+import { LayoutMetrics, MailIconPalette, MailListMetrics, MotionSettings, SidebarMetrics, TabStripMetrics } from "../design-system.slint";
 import { LocalMailUi } from "../local-mail.slint";
 import { SavedSearchUi } from "../saved-searches.slint";
 import { Updates } from "../updates.slint";
@@ -932,7 +932,8 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                 x: mailbox-scroll.x;
                 y: mailbox-scroll.y;
                 width: mailbox-scroll.visible-width;
-                height: mailbox-scroll.visible-height;
+                // No fade to a color where a look's own layer shows in the pane.
+                height: TabStripMetrics.layered ? 0px : mailbox-scroll.visible-height;
                 surface-color: root.background-color;
                 content-y: mailbox-scroll.content-y;
                 content-height: mailbox-scroll.content-height;
