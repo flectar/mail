@@ -1549,6 +1549,11 @@ impl MailPlan<'_> {
             // this device, a copy among its mail says that the message was
             // sent (`device_sync::scheduled`), and no device of the user's
             // would then send a message that was scheduled on all of them.
+            //
+            // A send that was cancelled is on record for a week
+            // (`repo::actions::gc`). After that, nothing tells the file of
+            // a draft whose send had begun from mail that went out, and
+            // where the draft's row did not read, it is filed as such.
             let its_own = original
                 || match row {
                     Some(_) => !unsent,
