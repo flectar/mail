@@ -564,7 +564,7 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
     let server_timeout = config.settings.connection.server_timeout();
     let folder_checks = matches!(
         config.mail_protocol,
-        MailProtocol::Imap | MailProtocol::Jmap | MailProtocol::Exchange
+        MailProtocol::Imap | MailProtocol::Jmap | MailProtocol::Exchange | MailProtocol::Graph
     )
     .then(FolderChecks::default);
     // A JMAP account's worker syncs its contacts too.
@@ -688,7 +688,7 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
             ),
             // Its sends go out through a submission worker of their own, as
             // SMTP ones do, so they never wait behind the mailbox's sync.
-            MailProtocol::Exchange => {
+            MailProtocol::Exchange | MailProtocol::Graph => {
                 let (send_tx, send_rx) = mpsc::channel(1);
                 let mut joins = vec![crate::net::timeouts::spawn(run_send_dispatcher(
                     ctx.clone(),
@@ -696,6 +696,12 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
                     send_rx,
                     tx.clone(),
                 ))];
+                if config.mail_protocol == MailProtocol::Graph {
+                    joins.push(crate::net::timeouts::spawn(crate::server_rules::watch(
+                        ctx.clone(),
+                        config.clone(),
+                    )));
+                }
                 joins.extend(crate::sync::exchange::spawn(
                     ctx,
                     config,
@@ -2041,6 +2047,7 @@ pub async fn status_for_account(db: &Db, account_id: i64) -> Result<SyncStatus> 
             MailProtocol::Jmap
             | MailProtocol::Pop3
             | MailProtocol::Exchange
+            | MailProtocol::Graph
             | MailProtocol::Local => repo::messages::ContentProgress {
                 done: 0,
                 total: 0,
@@ -2070,7 +2077,7 @@ pub async fn status_for_account(db: &Db, account_id: i64) -> Result<SyncStatus> 
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )?,
             // The folders whose listing is done, of those the account syncs.
-            MailProtocol::Exchange => {
+            MailProtocol::Exchange | MailProtocol::Graph => {
                 let unsynced = repo::accounts::get_config(conn, account_id)?
                     .map(|config| config.settings.unsynced_folders)
                     .unwrap_or_default();

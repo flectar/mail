@@ -274,6 +274,14 @@ Apache-2.0. The license text is included in
 [`LICENSES/Apache-2.0.txt`](LICENSES/Apache-2.0.txt). These dependencies are
 included only in the test APK, not the application APK.
 
+## Mail providers
+
+The [provider icons](ui/icons/brand/README.md) identify services that
+Flectar Mail can connect to. Third-party names and marks belong to their
+respective owners. Their appearance does not imply affiliation or endorsement.
+Zoho and Zoho Mail are trademarks of Zoho Corporation Private Limited and/or
+its affiliates.
+
 ## Screenshot examples
 
 The fictional screenshot fixture uses real public sender domains so the same

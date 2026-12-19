@@ -347,28 +347,39 @@ export global TabStripMetrics {
     // The fill under the pointer on another tab.
     out property <length> hover-height: 28px;
     out property <length> hover-corner-inset: 4px;
-    // A tab's icon and label. Every tab's icon is a regular drawing, in the
-    // title color on the active tab.
+    // A tab's icon and label, from the tab's start. Every tab's icon is a
+    // regular drawing, in the title color on the active tab.
     out property <length> icon-size: 16px;
     out property <bool> plain-icons: true;
+    out property <length> icon-x: 12px;
     out property <length> label-x: 38px;
     out property <length> label-end: 44px;
+    out property <bool> centered: false;
     // The active tab's label is semibold and the others' regular.
     out property <bool> bold-active-label: true;
-    // The close button shows on every tab, 32 by 24 as TabView's, and the
-    // label ends 4 px before it (TabViewItemHeaderCloseMargin).
+    // The close button shows on every tab, 32 by 24 as TabView's, 8 px from
+    // the tab's end, and the label ends 4 px before it
+    // (TabViewItemHeaderCloseMargin).
     out property <bool> close-always-shown: true;
+    out property <bool> close-at-start: false;
+    out property <length> close-inset: 8px;
     out property <length> close-width: 32px;
     out property <length> close-height: 24px;
     out property <float> close-corner-scale: 0.6;
     // The close and new-tab buttons' icons.
     out property <length> button-icon-size: 12px;
+    out property <length> new-tab-width: 32px;
     out property <length> new-tab-height: 24px;
     out property <length> new-tab-corner-inset: 0px;
     out property <length> new-tab-gap: 3px;
     // The strip is the window itself, as the rail is.
     out property <bool> on-page: true;
     out property <color> ground: RailMetrics.ground;
+    // The tabs stand on the strip itself, so the fill under the pointer and
+    // the rule between two tabs have the strip's own colors.
+    out property <bool> in-track: false;
+    out property <color> track-hover: transparent;
+    out property <color> track-rule: transparent;
     // The line under the strip is the top edge of the layer below it, which
     // the strip's surface draws (TabStripSurface).
     out property <length> border-width: 0px;

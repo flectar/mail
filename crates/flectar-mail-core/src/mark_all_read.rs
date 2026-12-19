@@ -273,7 +273,7 @@ fn server_payload(
         }
         // Mail the server received before now; what comes after stays
         // unread.
-        "jmap" | "exchange" => Ok(mailbox
+        "jmap" | "exchange" | "graph" => Ok(mailbox
             .folder_id
             .map(|folder_id| serde_json::json!({ "folderId": folder_id, "before": now }))),
         "gmail" => Ok(mailbox.gmail_label.as_ref().map(|(label, _)| {

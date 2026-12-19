@@ -35,7 +35,7 @@ import { IconButton, LineEdit, RadioButton, Switch } from "../components/control
 import { CopyableDiagnostic } from "../components/copyable-diagnostic.slint";
 import { AccountDiscovery, AccountDiscoveryNotice, DavLookup, DavLookupNotice } from "../account-discovery.slint";
 import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
-import { ProviderButton } from "../components/provider-button.slint";
+import { GmailProviderButton, MailProviders, OtherProviderButton, OutlookProviderButton } from "../components/provider-button.slint";
 import { FormField, SettingsCard, SettingsLinkRow, SettingsNavItem, SettingsPickerRow, SettingsSelectRow, SettingsSidebarViewRow, SettingsSwitchRow, SettingsTextRow, FixedShortcutRow, ShortcutRow, ShortcutSection } from "../components/settings-components.slint";
 import { SidebarViewsUi } from "../sidebar-views.slint";
 import { SidebarGroupLabel, SidebarSearch } from "../components/sidebar-controls.slint";
@@ -3610,67 +3610,64 @@ export component SettingsDialog inherits Rectangle {
                                     clicked => { root.confirm-profile-removal(profile); }
                                 }
                             }
-                            CardSurface {
-                                height: root.compact ? (root.oauth_in_progress ? 260px : 208px) : (root.oauth_in_progress ? 152px : 92px);
+                            providers := CardSurface {
+                                private property <bool> stacked: root.compact || self.width < 630px;
+                                private property <bool> narrow: self.stacked ? self.width < 328px : self.width < 890px;
+                                private property <length> row-height: self.stacked ? 0px
+                                    : max(gmail.row-height, outlook.row-height, other.row-height);
+                                private property <bool> available: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving;
                                 fill: root.surface;
                                 border-radius: LayoutMetrics.container-radius;
                                 edge: root.border-subtle;
+                                height: choices.preferred-height;
 
-                                if !root.compact : HorizontalBox {
-                                    padding: 20px;
+                                choices := VerticalLayout {
+                                    padding: providers.stacked ? 14px : 20px;
                                     spacing: 10px;
-                                    ProviderButton {
-                                        horizontal-stretch: 1;
-                                        text: @tr("Add Gmail");
-                                        icon: @image-url("../icons/brand/gmail.svg");
-                                        enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving && root.google_oauth_available;
-                                        tooltip-text: root.google_oauth_available ? "" : root.google-keys-help ? @tr("Add app keys in Sign-in settings to enable this provider.") : @tr("For Gmail with an app password, use Add mail account.");
-                                        foreground: root.body-text;
-                                        muted: root.muted-text;
-                                        surface: root.surface-raised;
-                                        hover-surface: root.accent-soft;
-                                        button-border: root.border-subtle;
-                                        clicked => { root.start_oauth("gmail"); }
-                                    }
-                                    ProviderButton {
-                                        horizontal-stretch: 1;
-                                        text: @tr("Add Outlook");
-                                        icon: @image-url("../icons/brand/outlook.svg");
-                                        enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving && root.microsoft_oauth_available;
-                                        tooltip-text: root.microsoft_oauth_available ? "" : @tr("Add app keys in Sign-in settings to enable this provider.");
-                                        foreground: root.body-text;
-                                        muted: root.muted-text;
-                                        surface: root.surface-raised;
-                                        hover-surface: root.accent-soft;
-                                        button-border: root.border-subtle;
-                                        clicked => { root.start_oauth("microsoft"); }
-                                    }
-                                    ProviderButton {
-                                        horizontal-stretch: 1;
-                                        text: @tr("Add mail account");
-                                        icon: Icons.mail;
-                                        colorize-icon: true;
-                                        enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving;
-                                        foreground: root.body-text;
-                                        muted: root.muted-text;
-                                        surface: root.surface-raised;
-                                        hover-surface: root.accent-soft;
-                                        button-border: root.border-subtle;
-                                        clicked => { root.open_new_mail_account(); }
+                                    GridLayout {
+                                        spacing: 10px;
+                                        gmail := GmailProviderButton {
+                                            height: max(self.row-height, providers.row-height);
+                                            row: 0; col: 0;
+                                            compact: root.compact;
+                                            narrow: providers.narrow;
+                                            preferred-width: 180px;
+                                            horizontal-stretch: 1;
+                                            enabled: providers.available && root.google_oauth_available;
+                                            tooltip-text: root.google_oauth_available ? "" : root.google-keys-help ? @tr("Add app keys in Sign-in settings to enable this provider.") : @tr("For Gmail with an app password, use Add mail account.");
+                                            clicked => { root.start_oauth("gmail"); }
+                                        }
+                                        outlook := OutlookProviderButton {
+                                            height: max(self.row-height, providers.row-height);
+                                            row: providers.stacked ? 1 : 0;
+                                            col: providers.stacked ? 0 : 1;
+                                            compact: root.compact;
+                                            narrow: providers.narrow;
+                                            preferred-width: 300px;
+                                            horizontal-stretch: 1;
+                                            enabled: providers.available && root.microsoft_oauth_available;
+                                            tooltip-text: root.microsoft_oauth_available ? "" : @tr("Add app keys in Sign-in settings to enable this provider.");
+                                            clicked => { root.start_oauth("microsoft"); }
+                                        }
+                                        other := OtherProviderButton {
+                                            height: max(self.row-height, providers.row-height);
+                                            row: providers.stacked ? 2 : 0;
+                                            col: providers.stacked ? 0 : 2;
+                                            compact: root.compact;
+                                            narrow: providers.narrow;
+                                            preferred-width: 300px;
+                                            horizontal-stretch: 1;
+                                            text: @tr("Add mail account");
+                                            enabled: providers.available;
+                                            clicked => { root.open_new_mail_account(); }
+                                        }
                                     }
                                     if root.oauth_in_progress : Button {
-                                        height: 52px;
+                                        height: max(root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height, self.label-height + 8px);
+                                        wrap-label: true;
                                         text: @tr("Cancel sign-in");
                                         clicked => { root.cancel_oauth(); }
                                     }
-                                }
-                                if root.compact : VerticalBox {
-                                    padding: 14px;
-                                    spacing: 8px;
-                                    ProviderButton { text: @tr("Add Gmail"); icon: @image-url("../icons/brand/gmail.svg"); enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving && root.google_oauth_available; tooltip-text: root.google_oauth_available ? "" : root.google-keys-help ? @tr("Add app keys in Sign-in settings to enable this provider.") : @tr("For Gmail with an app password, use Add mail account."); foreground: root.body-text; muted: root.muted-text; surface: root.surface-raised; hover-surface: root.accent-soft; button-border: root.border-subtle; clicked => { root.start_oauth("gmail"); } }
-                                    ProviderButton { text: @tr("Add Outlook"); icon: @image-url("../icons/brand/outlook.svg"); enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving && root.microsoft_oauth_available; tooltip-text: root.microsoft_oauth_available ? "" : @tr("Add app keys in Sign-in settings to enable this provider."); foreground: root.body-text; muted: root.muted-text; surface: root.surface-raised; hover-surface: root.accent-soft; button-border: root.border-subtle; clicked => { root.start_oauth("microsoft"); } }
-                                    ProviderButton { text: @tr("Add mail account"); icon: Icons.mail; colorize-icon: true; enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving; foreground: root.body-text; muted: root.muted-text; surface: root.surface-raised; hover-surface: root.accent-soft; button-border: root.border-subtle; clicked => { root.open_new_mail_account(); } }
-                                    if root.oauth_in_progress : Button { height: LayoutMetrics.touch-target; text: @tr("Cancel sign-in"); clicked => { root.cancel_oauth(); } }
                                 }
                             }
                             // Touch screens show no tooltips, so say where Gmail
@@ -3719,14 +3716,14 @@ export component SettingsDialog inherits Rectangle {
                                 private property <bool> has-push: account.mail_protocol == "imap" || account.mail_protocol == "jmap" || account.mail_protocol == "gmail";
                                 // IMAP and JMAP accounts download messages ahead of time
                                 // in the background, which this turns down or up (#253).
-                                private property <bool> has-download: account.mail_protocol == "imap" || account.mail_protocol == "jmap" || account.mail_protocol == "gmail" || account.mail_protocol == "exchange";
+                                private property <bool> has-download: account.mail_protocol == "imap" || account.mail_protocol == "jmap" || account.mail_protocol == "gmail" || account.mail_protocol == "exchange" || account.mail_protocol == "graph";
                                 // Which folders show (#253): Gmail's labels are its own.
-                                private property <bool> has-shown-folders: account.mail_protocol == "imap" || account.mail_protocol == "jmap" || account.mail_protocol == "pop3" || account.mail_protocol == "exchange";
+                                private property <bool> has-shown-folders: account.mail_protocol == "imap" || account.mail_protocol == "jmap" || account.mail_protocol == "pop3" || account.mail_protocol == "exchange" || account.mail_protocol == "graph";
                                 // Work and school Outlook accounts add the shared mailboxes
                                 // they have Full Access to.
                                 private property <bool> has-shared-mailboxes: account.opens_shared_mailboxes;
                                 // Gmail's servers keep the standard wait.
-                                private property <bool> has-timeout: account.mail_protocol == "imap" || account.mail_protocol == "pop3" || account.mail_protocol == "jmap" || account.mail_protocol == "exchange";
+                                private property <bool> has-timeout: account.mail_protocol == "imap" || account.mail_protocol == "pop3" || account.mail_protocol == "jmap" || account.mail_protocol == "exchange" || account.mail_protocol == "graph";
                                 private property <bool> unencrypted: account.incoming_security == "none" || (!account.receive_only && account.smtp_security == "none");
                                 // A card shows the account's settings while it's the open one,
                                 // and always when it's the only account.
@@ -3879,7 +3876,7 @@ export component SettingsDialog inherits Rectangle {
                                             spacing: 2px;
                                             account-name := Text { height: max(19px, self.preferred-height); text: account.name; color: root.heading; font-size: TypeScale.body-large; font-weight: SettingsMetrics.heading-weight; overflow: elide; }
                                             account-email := Text { height: max(16px, self.preferred-height); text: account.email; color: root.secondary-text; font-size: TypeScale.caption; overflow: elide; }
-                                            account-state := Text { height: max(16px, self.preferred-height); text: account.status == "offline" ? @tr("Couldn't check mail · Retrying automatically") : account.status == "throttled" ? (account.resume_at == "" ? AccountStatusText.problem(AccountProblem.waiting) : @tr("two parts of a status line" => "{0} · {1}", AccountStatusText.problem(AccountProblem.waiting), AccountStatusText.checks-again(account.resume_day, account.resume_at))) : account.status == "needs_reauth" ? @tr("Sign-in required") : account.status == "syncing" ? @tr("Checking for new mail…") : account.status == "idle" ? (account.opened_with != "" ? @tr("Connected · Shared mailbox") : account.mail_protocol == "gmail" ? @tr("Connected · Gmail") : account.mail_protocol == "jmap" ? @tr("Connected · JMAP") : account.mail_protocol == "exchange" ? @tr("Connected · Exchange") : account.mail_protocol == "pop3" ? (account.receive_only ? (drop-target.unencrypted ? @tr("Connected without encryption · POP3") : @tr("Connected · POP3")) : drop-target.unencrypted ? @tr("Connected without encryption · POP3 + SMTP") : @tr("Connected · POP3 + SMTP")) : account.receive_only ? (drop-target.unencrypted ? @tr("Connected without encryption · IMAP") : @tr("Connected · IMAP")) : drop-target.unencrypted ? @tr("Connected without encryption · IMAP + SMTP") : @tr("Connected · IMAP + SMTP")) : @tr("Account status: {}", account.status); color: account.status == "needs_reauth" ? #c0392b : account.status == "idle" && drop-target.unencrypted ? AppTheme.destructive : root.faint-text; font-size: TypeScale.caption; overflow: elide; }
+                                            account-state := Text { height: max(16px, self.preferred-height); text: account.status == "offline" ? @tr("Couldn't check mail · Retrying automatically") : account.status == "throttled" ? (account.resume_at == "" ? AccountStatusText.problem(AccountProblem.waiting) : @tr("two parts of a status line" => "{0} · {1}", AccountStatusText.problem(AccountProblem.waiting), AccountStatusText.checks-again(account.resume_day, account.resume_at))) : account.status == "needs_reauth" ? @tr("Sign-in required") : account.status == "syncing" ? @tr("Checking for new mail…") : account.status == "idle" ? (account.opened_with != "" ? @tr("Connected · Shared mailbox") : account.mail_protocol == "gmail" ? @tr("Connected · Gmail") : account.mail_protocol == "jmap" ? @tr("Connected · JMAP") : account.mail_protocol == "graph" ? @tr("Connected · Microsoft Graph") : account.mail_protocol == "exchange" ? @tr("Connected · Exchange") : account.mail_protocol == "pop3" ? (account.receive_only ? (drop-target.unencrypted ? @tr("Connected without encryption · POP3") : @tr("Connected · POP3")) : drop-target.unencrypted ? @tr("Connected without encryption · POP3 + SMTP") : @tr("Connected · POP3 + SMTP")) : account.receive_only ? (drop-target.unencrypted ? @tr("Connected without encryption · IMAP") : @tr("Connected · IMAP")) : drop-target.unencrypted ? @tr("Connected without encryption · IMAP + SMTP") : @tr("Connected · IMAP + SMTP")) : @tr("Account status: {}", account.status); color: account.status == "needs_reauth" ? #c0392b : account.status == "idle" && drop-target.unencrypted ? AppTheme.destructive : root.faint-text; font-size: TypeScale.caption; overflow: elide; }
                                             // A shared mailbox names the account whose sign-in opens it.
                                             if account.opened_with != "" : Text { height: max(16px, self.preferred-height); text: @tr("Opened with {}", account.opened_with); color: root.faint-text; font-size: TypeScale.caption; overflow: elide; }
                                             if account.checked_at != "" : Text { height: max(16px, self.preferred-height); text: AccountStatusText.last-checked(account.checked_day, account.checked_at); color: root.faint-text; font-size: TypeScale.caption; overflow: elide; }
@@ -4042,6 +4039,7 @@ export component SettingsDialog inherits Rectangle {
                                                 compact-description-height: 51px;
                                                 description: account.download == "headers" ? @tr("Messages download when you open them.")
                                                     : account.download == "everything" ? @tr("Messages and their attachments up to 25 MB download ahead of time, to open them offline.")
+                                                    : account.mail_protocol == "graph" ? @tr("Messages without attachments download ahead of time. Others download when you open them.")
                                                     : @tr("Messages download ahead of time, and attachments when you open them.");
                                                 choices: root.download-options;
                                                 selected-index: account.download == "headers" ? 0 : account.download == "everything" ? 2 : 1;
@@ -4225,7 +4223,7 @@ export component SettingsDialog inherits Rectangle {
                                                 shown-description := Text {
                                                     x: 0px; y: shown-label.y + shown-label.height + 1px;
                                                     width: shown-label.width; height: max(18px, self.preferred-height);
-                                                    text: account.mail_protocol == "imap" || account.mail_protocol == "jmap" || account.mail_protocol == "exchange" ? @tr("Which folders show in the sidebar and sync") : @tr("Which folders show in the sidebar");
+                                                    text: account.mail_protocol == "imap" || account.mail_protocol == "jmap" || account.mail_protocol == "exchange" || account.mail_protocol == "graph" ? @tr("Which folders show in the sidebar and sync") : @tr("Which folders show in the sidebar");
                                                     color: root.faint-text;
                                                     font-size: TypeScale.caption;
                                                     wrap: word-wrap;
@@ -5824,7 +5822,7 @@ export component SettingsDialog inherits Rectangle {
                                     FormField { enabled: !root.account_setup_in_progress; horizontal-stretch: 1; label: @tr("SMTP server"); value <=> root.smtp_host; placeholder: @tr("smtp.example.com"); label-color: root.secondary-text; }
                                     FormField { enabled: !root.account_setup_in_progress; width: 88px; label: @tr("Port"); value <=> root.smtp_port; placeholder: MailPorts.smtp(root.smtp_security); label-color: root.secondary-text; }
                                 }
-                                if root.account_protocol == "imap" : Text {
+                                if MailProviders.bridge-available && root.account_protocol == "imap" : Text {
                                     text: @tr("Proton Bridge: use the local servers, ports and password shown in Bridge, and match its encryption settings.");
                                     color: root.secondary-text; font-size: TypeScale.caption; wrap: word-wrap; height: self.preferred-height;
                                 }

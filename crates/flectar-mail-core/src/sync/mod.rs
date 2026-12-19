@@ -102,7 +102,9 @@ pub(crate) async fn is_local_only_draft(ctx: &SyncCtx, message_id: i64) -> Resul
                 MailProtocol::Pop3 | MailProtocol::Local => Ok(!creating()?),
                 // Nor do those written for an Exchange account, as for IMAP,
                 // but one from the server is there.
-                MailProtocol::Exchange => Ok(ews_id.is_none() && !creating()?),
+                MailProtocol::Exchange | MailProtocol::Graph => {
+                    Ok(ews_id.is_none() && !creating()?)
+                }
             }
         })
         .await

@@ -505,7 +505,8 @@ fn bodies_download_ahead_inbox_first_newest_first() {
     )
     .unwrap();
 
-    let queue = body_download_queue(&conn, 1, Some(1000), 25_000_000, 10, &[left_out]).unwrap();
+    let queue =
+        body_download_queue(&conn, 1, Some(1000), 25_000_000, 10, &[left_out], true).unwrap();
     assert_eq!(
         queue
             .iter()
@@ -514,7 +515,8 @@ fn bodies_download_ahead_inbox_first_newest_first() {
         vec![new_inbox, old_inbox, project]
     );
     assert_eq!(queue[0].size, 1000);
-    let first = body_download_queue(&conn, 1, Some(1000), 25_000_000, 1, &[left_out]).unwrap();
+    let first =
+        body_download_queue(&conn, 1, Some(1000), 25_000_000, 1, &[left_out], true).unwrap();
     assert_eq!(first.len(), 1);
     assert_eq!(first[0].message_id, new_inbox);
 }
