@@ -976,6 +976,18 @@ the keyboard, Ctrl+Shift+L, Ctrl+Shift+E and Ctrl+Shift+R align paragraphs
 left, center and right, and Ctrl+\\ removes formatting (Command instead of
 Ctrl on a Mac).
 
+**Paragraph style** in the toolbar makes a paragraph a heading in one of
+three sizes, or body text again, and so do Ctrl+Alt+1, 2, 3 and 0. Enter at
+the end of a heading goes on in body text. **Increase indent** and **Decrease
+indent**, or Ctrl+] and Ctrl+[, move a paragraph in or out one step, up to
+eight steps. In a list, Tab and Shift+Tab do the same: an item moved in
+becomes a list of its own under the one above, numbered from 1, and Enter on
+an empty item moves it back out one step, as the next item of the list around
+it. Where Tab or Shift+Tab would change nothing, they move the focus as
+elsewhere, and Esc followed by Tab or Shift+Tab always moves the focus out of
+the text. **Horizontal line** puts a line across the message on a line of its
+own.
+
 Text pasted from web pages, documents and other messages keeps the formatting
 the composer has: bold and the other marks, links, lists, quotes, headings,
 colors and highlights. Its usual font, size and color give way to the message's,

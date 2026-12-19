@@ -554,6 +554,9 @@ pub(super) fn apply_rich_compose_state(
             .into(),
     );
     ui.set_active_align(active.align.name().into());
+    ui.set_active_list(active.list);
+    ui.set_active_indent(i32::try_from(active.indent).unwrap_or(0));
+    ui.set_active_heading(i32::from(active.heading));
     let image = document.selected_image();
     ui.set_active_image_size(
         match image {
