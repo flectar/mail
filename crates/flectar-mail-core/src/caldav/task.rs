@@ -60,6 +60,10 @@ pub struct QueuedAnswer {
     /// whole event.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub occurrence: Option<i64>,
+    /// Its JMAP server tells the organizer of the answer, as decided when it
+    /// was made (see [`crate::AnswerRoute`]), rather than this app's mail.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub schedule: bool,
 }
 
 /// The kind of a queued change to the reminders of an event.
@@ -114,6 +118,11 @@ pub struct QueuedOccurrence {
     pub change: Option<OccurrenceChange>,
     /// When the user made the change.
     pub at: i64,
+    /// Its JMAP server tells the meeting's guests of the change, as decided
+    /// when it was made (see [`crate::event_edit::server_schedules`]),
+    /// rather than this app's mail.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub schedule: bool,
 }
 
 /// What one occurrence of a repeating event changes on its own: only what
@@ -203,19 +212,20 @@ impl QueuedOccurrence {
 
     /// This change with the ones still waiting for the same occurrence
     /// (`waiting`, oldest first), which it takes over: a deletion says all
-    /// of it, and a change keeps what they changed that it doesn't.
+    /// of it, and a change keeps what they changed that it doesn't. Its
+    /// server tells the guests of it when it was to tell them of any of
+    /// those, so that no one misses one.
     pub(crate) fn after(mut self, waiting: impl IntoIterator<Item = Self>) -> Self {
+        let mut earlier: Option<OccurrenceChange> = None;
+        for queued in waiting {
+            self.schedule |= queued.schedule;
+            // A deletion waiting takes what was changed before it away.
+            earlier = queued.change.map(|change| match earlier.take() {
+                Some(merged) => merged.then(change),
+                None => change,
+            });
+        }
         if let Some(change) = self.change.take() {
-            let earlier =
-                waiting
-                    .into_iter()
-                    .fold(None, |merged: Option<OccurrenceChange>, queued| {
-                        let change = queued.change?;
-                        Some(match merged {
-                            Some(merged) => merged.then(change),
-                            None => change,
-                        })
-                    });
             self.change = Some(match earlier {
                 Some(earlier) => earlier.then(change),
                 None => change,
@@ -645,7 +655,7 @@ impl Cycle<'_> {
         // reminders are carried out on their own below; the rest are nudges
         // carrying intent, which the routed pushes perform.
         let now = now_ms();
-        let claimed: Vec<repo::actions::PendingAction> = self
+        let (claimed, owed): (Vec<repo::actions::PendingAction>, bool) = self
             .db
             .write(move |conn| {
                 let due = repo::actions::due_calendar(conn, account_id, now, 50)?;
@@ -655,9 +665,14 @@ impl Cycle<'_> {
                         out.push(a);
                     }
                 }
-                Ok(out)
+                Ok((out, crate::calendar_mail::due(conn, account_id)?))
             })
             .await?;
+        // Calendar mail owed since the app last ran, or to try again, goes
+        // now (see `crate::calendar_mail`).
+        if owed {
+            self.bus.emit(CoreEvent::CalendarMailOwed);
+        }
         let (answers, claimed): (Vec<_>, Vec<_>) = claimed
             .into_iter()
             .partition(|action| action.kind == ANSWER_KIND);
@@ -873,16 +888,21 @@ impl Cycle<'_> {
     }
 
     /// Ask a CalDAV server whether it schedules for the account, when that
-    /// is unknown or a day old ([`super::discovery::scheduling`]). Answers to
-    /// invitations in its calendars go by mail until it says so.
+    /// is unknown or a day old ([`super::discovery::scheduling`]), and a
+    /// JMAP server the addresses it schedules for when asked
+    /// ([`crate::jmap::calendars::scheduling`]). Answers to invitations in
+    /// its calendars go by mail until it says so, and so do the invitations
+    /// of meetings made there.
     async fn refresh_scheduling(&self, cfg: &ConnectionConfig, session: &Session) {
-        let Session::Dav {
-            transport,
-            google_token: None,
-        } = session
-        else {
+        if !matches!(
+            session,
+            Session::Dav {
+                google_token: None,
+                ..
+            } | Session::Jmap { .. }
+        ) {
             return;
-        };
+        }
         let connection_id = cfg.id;
         let known = self
             .db
@@ -898,12 +918,21 @@ impl Cycle<'_> {
         };
         let fresh =
             known.is_some_and(|(_, checked_at)| now_ms() - checked_at < SCHEDULING_REFRESH_MS);
-        let Some(calendar) = calendars.first().filter(|_| !fresh) else {
+        if fresh {
             return;
+        }
+        let scheduling = match session {
+            Session::Jmap { client } => crate::jmap::calendars::scheduling(client).await,
+            Session::Dav { transport, .. } => {
+                let Some(calendar) = calendars.first() else {
+                    return;
+                };
+                super::discovery::scheduling(transport, &calendar.url, cfg.principal_url.as_deref())
+                    .await
+            }
+            Session::Graph { .. } => return,
         };
-        match super::discovery::scheduling(transport, &calendar.url, cfg.principal_url.as_deref())
-            .await
-        {
+        match scheduling {
             Ok(scheduling) => {
                 let stored = self
                     .db
@@ -1037,12 +1066,17 @@ impl Cycle<'_> {
                 )
                 .await
             }
-            // Answers to the events of JMAP calendars go by mail (see
-            // `AnswerRoute`), so this is one queued before its event moved
-            // there.
-            Session::Jmap { .. } => Err(CoreError::Other(
-                "the event's calendar can only be read".into(),
-            )),
+            Session::Jmap { client } => {
+                crate::jmap::calendars::answer(
+                    self.db,
+                    self.bus,
+                    client,
+                    calendar.connection_id,
+                    &row,
+                    &answer,
+                )
+                .await
+            }
             Session::Dav {
                 transport,
                 google_token: None,
@@ -1307,6 +1341,7 @@ impl Cycle<'_> {
                 Session::Jmap { client } => {
                     crate::jmap::calendars::change_occurrence(
                         self.db,
+                        self.bus,
                         client,
                         calendar.connection_id,
                         &row,
@@ -1756,6 +1791,7 @@ mod tests {
                 change: Some(OccurrenceChange {
                     summary: Some("Changed before upload".into()), ..Default::default()
                 }),
+                schedule: false,
             };
             let action = repo::actions::enqueue(
                 conn, 1, OCCURRENCE_KIND, None, None, &serde_json::to_value(queued)?, None,
@@ -2630,6 +2666,7 @@ mod tests {
                 change: Some(OccurrenceChange {
                     summary: Some("Pending local edit".into()), ..Default::default()
                 }),
+                schedule: false,
             };
             let local = queued.applied(raw, "local@test", false).unwrap();
             repo::calendar::set_occurrence_copy(conn, master, None, &local)?;

@@ -50,8 +50,18 @@ export global SyncUi {
 
     // The open dialog: "", "join", "invite" or "redeem".
     in-out property <string> dialog;
-    // How the join dialog connects: "code", "qr", "scan" or "recovery".
+    // The welcome screen starts on "choose". Settings picks a method directly.
     in-out property <string> join-method: "code";
+    public function open-join(method: string) {
+        SyncUi.join-method = method;
+        SyncUi.dialog = "join";
+        if method == "qr" {
+            SyncUi.join-show-qr();
+        } else if method == "scan" {
+            SyncUi.scan();
+        }
+    }
+
     // This device can scan QR codes with its camera.
     in property <bool> can-scan;
     // Devices can pair by QR code: any device shows one, and phones scan.
@@ -594,16 +604,6 @@ export component SyncSettingsPage inherits VerticalBox {
     // recovery code, and showing or scanning a QR code where that works.
     private property <int> join-options: SyncUi.qr-pairing || SyncUi.can-scan ? 3 : 2;
 
-    function open-join(method: string) {
-        SyncUi.join-method = method;
-        SyncUi.dialog = "join";
-        if method == "qr" {
-            SyncUi.join-show-qr();
-        } else if method == "scan" {
-            SyncUi.scan();
-        }
-    }
-
     padding-top: root.compact ? LayoutMetrics.compact-header-height + 16px : 28px;
     padding-bottom: 32px;
     spacing: 10px;
@@ -690,15 +690,15 @@ export component SyncSettingsPage inherits VerticalBox {
         faint-text: root.faint-text;
         if root.compact : VerticalLayout {
             spacing: 8px;
-            Button { height: LayoutMetrics.small-control-height; text: @tr("Enter code"); enabled: !SyncUi.busy; clicked => { root.open-join("code"); } }
-            if SyncUi.can-scan : Button { height: LayoutMetrics.small-control-height; text: @tr("Scan QR code"); enabled: !SyncUi.busy; clicked => { root.open-join("scan"); } }
-            if SyncUi.qr-pairing && !SyncUi.can-scan : Button { height: LayoutMetrics.small-control-height; text: @tr("Show QR code"); enabled: !SyncUi.busy; clicked => { root.open-join("qr"); } }
-            Button { height: LayoutMetrics.small-control-height; text: @tr("Recovery code"); enabled: !SyncUi.busy; clicked => { root.open-join("recovery"); } }
+            Button { height: LayoutMetrics.small-control-height; text: @tr("Enter code"); enabled: !SyncUi.busy; clicked => { SyncUi.open-join("code"); } }
+            if SyncUi.can-scan : Button { height: LayoutMetrics.small-control-height; text: @tr("Scan QR code"); enabled: !SyncUi.busy; clicked => { SyncUi.open-join("scan"); } }
+            if SyncUi.qr-pairing && !SyncUi.can-scan : Button { height: LayoutMetrics.small-control-height; text: @tr("Show QR code"); enabled: !SyncUi.busy; clicked => { SyncUi.open-join("qr"); } }
+            Button { height: LayoutMetrics.small-control-height; text: @tr("Recovery code"); enabled: !SyncUi.busy; clicked => { SyncUi.open-join("recovery"); } }
         }
-        if !root.compact : Button { text: @tr("Enter code"); enabled: !SyncUi.busy; clicked => { root.open-join("code"); } }
-        if !root.compact && SyncUi.can-scan : Button { text: @tr("Scan QR code"); enabled: !SyncUi.busy; clicked => { root.open-join("scan"); } }
-        if !root.compact && SyncUi.qr-pairing && !SyncUi.can-scan : Button { text: @tr("Show QR code"); enabled: !SyncUi.busy; clicked => { root.open-join("qr"); } }
-        if !root.compact : Button { text: @tr("Recovery code"); enabled: !SyncUi.busy; clicked => { root.open-join("recovery"); } }
+        if !root.compact : Button { text: @tr("Enter code"); enabled: !SyncUi.busy; clicked => { SyncUi.open-join("code"); } }
+        if !root.compact && SyncUi.can-scan : Button { text: @tr("Scan QR code"); enabled: !SyncUi.busy; clicked => { SyncUi.open-join("scan"); } }
+        if !root.compact && SyncUi.qr-pairing && !SyncUi.can-scan : Button { text: @tr("Show QR code"); enabled: !SyncUi.busy; clicked => { SyncUi.open-join("qr"); } }
+        if !root.compact : Button { text: @tr("Recovery code"); enabled: !SyncUi.busy; clicked => { SyncUi.open-join("recovery"); } }
     }
 
     if root.on : ActionCard {
@@ -1342,7 +1342,7 @@ export component InviteDeviceDialog inherits SyncModal {
         label: @tr("QR code for adding a device");
     }
     if SyncUi.pairing-stage == "code" && root.with-code : Text {
-        text: @tr("On your other device, open Flectar Mail and choose Enter code, on the welcome screen or in Settings → Sync → Connect this device. Then type:");
+        text: @tr("On your other device, choose Sync with another device on the welcome screen or go to Settings → Sync. Choose Enter code and type the code below.");
         color: root.body-text;
         font-size: TypeScale.secondary;
         wrap: word-wrap;
@@ -1466,6 +1466,9 @@ export component JoinDeviceDialog inherits SyncModal {
     callback closed();
 
     private property <string> method: SyncUi.join-method;
+    // Choosing a method removes the focused button. Keep Tab and Escape
+    // inside this dialog when its content changes.
+    changed method => { root.take-focus(); }
     private property <string> code;
     private property <string> words;
     private property <bool> ended: SyncUi.pairing-stage == "declined" || SyncUi.pairing-stage == "expired" || SyncUi.pairing-stage == "not-found" || SyncUi.pairing-stage == "failed" || SyncUi.pairing-stage == "camera" || SyncUi.pairing-stage == "scanner";
@@ -1487,6 +1490,42 @@ export component JoinDeviceDialog inherits SyncModal {
     panel-width: 520px;
     dismissed => { root.closed(); }
 
+    if root.method == "choose" : VerticalLayout {
+        spacing: 10px;
+        Text {
+            text: @tr("On your other device, open Flectar Mail and go to Settings → Sync → Add a device.");
+            color: root.body-text;
+            font-size: TypeScale.body;
+            wrap: word-wrap;
+        }
+        if SyncUi.can-scan || SyncUi.qr-pairing : Button {
+            height: max(root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height, self.label-height + 8px);
+            wrap-label: true;
+            text: SyncUi.can-scan ? @tr("Scan QR code") : @tr("Show QR code");
+            icon: SyncUi.can-scan ? Icons.scan-qr : Icons.qr-code;
+            has-icon: true;
+            enabled: !SyncUi.busy;
+            clicked => { SyncUi.open-join(SyncUi.can-scan ? "scan" : "qr"); }
+        }
+        Button {
+            height: max(root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height, self.label-height + 8px);
+            wrap-label: true;
+            text: @tr("Enter code");
+            icon: Icons.link;
+            has-icon: true;
+            enabled: !SyncUi.busy;
+            clicked => { SyncUi.open-join("code"); }
+        }
+        Button {
+            height: max(root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height, self.label-height + 8px);
+            wrap-label: true;
+            text: @tr("Recovery code");
+            icon: Icons.key;
+            has-icon: true;
+            enabled: !SyncUi.busy;
+            clicked => { SyncUi.open-join("recovery"); }
+        }
+    }
     if root.typing && root.method == "code" : Text {
         text: SyncUi.qr-pairing
             ? @tr("On your other device, go to Settings → Sync → Add a device → Use a code. Enter the code it shows:")
@@ -1531,7 +1570,7 @@ export component JoinDeviceDialog inherits SyncModal {
             : root.method == "code" ? @tr("That code didn't work. Check it, or get a new one on your other device.")
             : @tr("That QR code isn't for Flectar Mail Sync, or it expired.");
     }
-    if (SyncUi.pairing-stage == "" && !root.typing) || SyncUi.pairing-stage == "starting" : Text {
+    if root.method != "choose" && ((SyncUi.pairing-stage == "" && !root.typing) || SyncUi.pairing-stage == "starting") : Text {
         text: root.method == "qr" ? @tr("Getting a code…")
             : root.method == "scan" && SyncUi.pairing-stage == "" ? @tr("Scan the QR code your other device shows.")
             : @tr("Connecting…");

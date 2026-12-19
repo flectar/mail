@@ -1,5 +1,4 @@
 import { FormField } from "../components/settings-components.slint";
-import { AndroidSigning } from "../android-signing.slint";
 import { AppIcon } from "../app-icon.slint";
 import { MailAdvancedFields, MailPorts, MailSecurityFields, TrustedCertificateFields } from "../components/mail-security-fields.slint";
 import { OAuthBrowserHelp } from "../components/oauth-browser-help.slint";
@@ -7,8 +6,8 @@ import { HorizontalBox, ScrollView, VerticalBox } from "std-widgets.slint";
 import { Button } from "../components/button.slint";
 import { CopyableDiagnostic } from "../components/copyable-diagnostic.slint";
 import { AccountDiscovery, AccountDiscoveryNotice } from "../account-discovery.slint";
-import { LineEdit, TextLink } from "../components/controls.slint";
-import { ProviderButton } from "../components/provider-button.slint";
+import { LineEdit, TextLink, ToolbarIconButton } from "../components/controls.slint";
+import { GmailProviderButton, MailProviders, OtherProviderButton, OutlookProviderButton } from "../components/provider-button.slint";
 import { OAuthSetupDialog } from "../dialogs/oauth-setup-dialog.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
@@ -17,15 +16,32 @@ import { Icons } from "../look.slint";
 import { ExchangeSetup } from "../exchange-setup.slint";
 import { CertificateExceptionList, CertificateTrust, CertificateTrustPanel } from "../certificate-trust.slint";
 
+// Secondary setup actions share the provider rows' label alignment. Their
+// single glyph is drawn in the current look's normal icon color.
+component SetupAction inherits Button {
+    height: max(LayoutMetrics.touch-target, self.label-height + 8px);
+    wrap-label: true;
+    trailing-space: LayoutMetrics.icon-size + 12px;
+    Image {
+        x: parent.width - LayoutMetrics.button-padding - self.width - 4px;
+        width: LayoutMetrics.icon-size;
+        height: self.width;
+        source: root.icon;
+        image-fit: contain;
+        colorize: AppTheme.body;
+        opacity: root.enabled ? 1 : 0.5;
+        accessible-role: none;
+    }
+}
+
 export component OnboardingView inherits Rectangle {
     in property <bool> compact: false;
     private property <length> button-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
     in property <bool> google-available: false;
     in property <bool> microsoft-available: false;
-    // A copy signed by Flectar on Android can't take Google keys, because
-    // Google picks the Cloud project from the signing key (see AndroidSigning).
-    private property <bool> google-keys-help: AppIcon.platform != "android" || !AndroidSigning.flectar-key;
-    private property <bool> google-needs-keys: !root.google-available && root.google-keys-help;
+    private property <bool> gmail-app-password;
+    private property <string> setup-provider: "google";
+    private property <bool> can-start: !root.account-setup-in-progress && !root.oauth-in-progress && !root.oauth-settings-saving;
     in property <bool> google-bundled: false;
     in property <bool> microsoft-bundled: false;
     in property <string> google-client-id;
@@ -57,7 +73,6 @@ export component OnboardingView inherits Rectangle {
     in-out property <string> account-username;
     in property <string> status: "";
     in property <color> page-bg;
-    in property <color> surface;
     in property <color> hover-surface;
     in property <color> title-color;
     in property <color> body-text;
@@ -80,9 +95,7 @@ export component OnboardingView inherits Rectangle {
     callback start-oauth(string);
     callback cancel-oauth();
     callback import-accounts();
-    // Join Flectar Mail Sync with a code from another device or the recovery
-    // code: "code" or "recovery".
-    callback join-sync(string);
+    callback join-sync();
     in property <string> privacy-policy-url;
     callback open-link(string);
 
@@ -98,7 +111,15 @@ export component OnboardingView inherits Rectangle {
             && root.incoming-port != ""
             && (!root.account-sends-mail || (root.smtp-host != "" && root.smtp-port != ""))));
 
-    function open-new-mail-account() {
+    changed account-form-open => {
+        if !root.account-form-open && root.gmail-app-password {
+            root.account-password = "";
+            root.gmail-app-password = false;
+        }
+    }
+
+    function open-new-mail-account(gmail: bool) {
+        root.gmail-app-password = gmail;
         root.account-email = "";
         AccountDiscovery.state = "";
         AccountDiscovery.confirmed = false;
@@ -124,6 +145,9 @@ export component OnboardingView inherits Rectangle {
         root.advanced-open = false;
         root.show-account-status = false;
         root.account-form-open = true;
+        if gmail {
+            AccountDiscovery.use-gmail-servers();
+        }
     }
 
     function choose-protocol(protocol: string) {
@@ -164,7 +188,7 @@ export component OnboardingView inherits Rectangle {
                 }
                 Rectangle { horizontal-stretch: 1; }
             }
-            Rectangle { height: root.account-form-open ? 12px : 22px; }
+            Rectangle { height: root.account-form-open ? 12px : 16px; }
             Text {
                 text: @tr("Flectar Mail");
                 color: root.title-color;
@@ -187,138 +211,88 @@ export component OnboardingView inherits Rectangle {
 
             if root.startup-ready && !root.account-form-open : VerticalBox {
                 padding: 0px;
+                padding-top: 8px;
                 spacing: 10px;
-                Rectangle { height: 6px; }
                 Text {
-                    text: @tr("Connect an account to get started.");
-                    color: root.muted-text;
+                    text: root.oauth-in-progress
+                        ? (root.status != "" ? root.status : @tr("Continue in your browser"))
+                        : @tr("Choose your email provider");
+                    color: root.body-text;
                     font-size: TypeScale.body;
                     horizontal-alignment: center;
+                    wrap: word-wrap;
+                    height: self.preferred-height;
                 }
-                Rectangle { height: 16px; }
-                ProviderButton {
-                    text: @tr("Continue with Gmail");
-                    icon: @image-url("../icons/brand/gmail.svg");
-                    enabled: !root.account-setup-in-progress && !root.oauth-in-progress && !root.oauth-settings-saving && root.google-available;
-                    tooltip-text: root.google-available ? "" : root.google-keys-help ? @tr("Add app keys in Sign-in settings to enable this provider.") : @tr("For Gmail with an app password, use Connect another provider.");
-                    foreground: root.body-text;
-                    muted: root.muted-text;
-                    surface: root.surface;
-                    hover-surface: root.hover-surface;
-                    button-border: root.ui-border;
-                    clicked => { root.start-oauth("gmail"); }
+                Rectangle { height: 8px; }
+                if !root.oauth-in-progress : GmailProviderButton {
+                    compact: root.compact;
+                    text: root.google-available ? @tr("Continue with Gmail") : @tr("Use a Gmail app password");
+                    enabled: root.can-start;
+                    clicked => {
+                        if root.google-available {
+                            root.start-oauth("gmail");
+                        } else {
+                            root.open-new-mail-account(true);
+                        }
+                    }
                 }
-                ProviderButton {
-                    text: @tr("Continue with Outlook");
-                    icon: @image-url("../icons/brand/outlook.svg");
-                    enabled: !root.account-setup-in-progress && !root.oauth-in-progress && !root.oauth-settings-saving && root.microsoft-available;
-                    tooltip-text: root.microsoft-available ? "" : @tr("Add app keys in Sign-in settings to enable this provider.");
-                    foreground: root.body-text;
-                    muted: root.muted-text;
-                    surface: root.surface;
-                    hover-surface: root.hover-surface;
-                    button-border: root.ui-border;
-                    clicked => { root.start-oauth("microsoft"); }
+                if !root.oauth-in-progress : OutlookProviderButton {
+                    compact: root.compact;
+                    text: root.microsoft-available ? @tr("Continue with Outlook or Microsoft 365") : @tr("Set up Outlook or Microsoft 365");
+                    enabled: root.can-start;
+                    clicked => {
+                        if root.microsoft-available {
+                            root.start-oauth("microsoft");
+                        } else {
+                            root.setup-provider = "microsoft";
+                            root.oauth-setup-open = true;
+                        }
+                    }
                 }
-                ProviderButton {
+                if !root.oauth-in-progress : OtherProviderButton {
+                    compact: root.compact;
+                    narrow: setup-content.width < 300px;
                     text: @tr("Connect another provider");
-                    icon: Icons.mail;
-                    colorize-icon: true;
-                    // Optical correction for the asymmetric mail-outline glyph.
-                    icon-offset-x: 1px;
-                    enabled: !root.account-setup-in-progress && !root.oauth-in-progress && !root.oauth-settings-saving;
-                    foreground: root.body-text;
-                    muted: root.muted-text;
-                    surface: root.surface;
-                    hover-surface: root.hover-surface;
-                    button-border: root.ui-border;
-                    clicked => { root.open-new-mail-account(); }
+                    enabled: root.can-start;
+                    clicked => { root.open-new-mail-account(false); }
                 }
-                if !root.google-available : Text {
-                    text: @tr("For Gmail with an app password, use Connect another provider.");
-                    color: root.muted-text;
+                if !root.oauth-in-progress : Text {
+                    text: MailProviders.examples;
+                    accessible-role: none;
+                    color: root.body-text;
                     font-size: TypeScale.caption;
-                    horizontal-alignment: center;
-                    wrap: word-wrap; height: self.preferred-height;
-                }
-                if root.google-needs-keys || !root.microsoft-available : Text {
-                    text: root.google-needs-keys && !root.microsoft-available
-                        ? @tr("Add your own app keys to enable Gmail and Outlook.")
-                        : root.google-needs-keys ? @tr("Add your own app keys to enable Gmail.")
-                        : @tr("Add your own app key to enable Outlook.");
-                    color: root.muted-text;
-                    font-size: TypeScale.caption;
-                    horizontal-alignment: center;
-                    wrap: word-wrap; height: self.preferred-height;
-                }
-                oauth-settings := Button {
-                    height: root.button-height;
-                    text: @tr("Sign-in settings");
-                    icon: Icons.gear;
-                    has-icon: true;
-                    enabled: !root.account-setup-in-progress && !root.oauth-in-progress && !root.oauth-settings-saving;
-                    clicked => { root.oauth-setup-open = true; }
-                }
-                // A new device can get its accounts from Flectar Mail Sync
-                // instead of setting them up again.
-                Rectangle { height: 8px; }
-                Text {
-                    text: @tr("Already syncing on another device? Add this one to it.");
-                    color: root.muted-text;
-                    font-size: TypeScale.caption;
-                    horizontal-alignment: center;
+                    horizontal-alignment: left;
                     wrap: word-wrap;
+                    height: self.preferred-height;
                 }
-                // Stacked like the buttons above: translations of these labels
-                // run long. A phone scans the code its other device shows,
-                // and a computer shows one for a phone to scan.
-                if SyncUi.can-scan : Button {
-                    height: root.button-height;
-                    text: @tr("Scan QR code");
-                    icon: Icons.scan-qr;
-                    has-icon: true;
-                    enabled: !root.account-setup-in-progress && !root.oauth-in-progress && !root.oauth-settings-saving && !SyncUi.busy;
-                    clicked => { root.join-sync("scan"); }
-                }
-                Button {
-                    height: root.button-height;
-                    text: @tr("Enter code");
-                    icon: Icons.link;
-                    has-icon: true;
-                    enabled: !root.account-setup-in-progress && !root.oauth-in-progress && !root.oauth-settings-saving && !SyncUi.busy;
-                    clicked => { root.join-sync("code"); }
-                }
-                if SyncUi.qr-pairing && !SyncUi.can-scan : Button {
-                    height: root.button-height;
-                    text: @tr("Show QR code");
-                    icon: Icons.qr-code;
-                    has-icon: true;
-                    enabled: !root.account-setup-in-progress && !root.oauth-in-progress && !root.oauth-settings-saving && !SyncUi.busy;
-                    clicked => { root.join-sync("qr"); }
-                }
-                Button {
-                    height: root.button-height;
-                    text: @tr("Recovery code");
-                    icon: Icons.key;
-                    has-icon: true;
-                    enabled: !root.account-setup-in-progress && !root.oauth-in-progress && !root.oauth-settings-saving && !SyncUi.busy;
-                    clicked => { root.join-sync("recovery"); }
-                }
-                Rectangle { height: 8px; }
-                Text {
-                    text: @tr("Moving from Thunderbird, K-9 Mail, or another device?");
-                    color: root.muted-text;
-                    font-size: TypeScale.caption;
-                    horizontal-alignment: center;
-                    wrap: word-wrap;
-                }
-                Button {
-                    height: root.button-height;
-                    text: @tr("Import accounts and mail");
-                    icon: Icons.download;
-                    has-icon: true;
-                    enabled: !root.account-setup-in-progress && !root.oauth-in-progress && !root.oauth-settings-saving;
-                    clicked => { root.import-accounts(); }
+                if !root.oauth-in-progress : VerticalLayout {
+                    padding-top: 16px;
+                    spacing: 10px;
+                    HorizontalLayout {
+                        spacing: 12px;
+                        cross-axis-alignment: center;
+                        Rectangle { height: LayoutMetrics.divider-width; background: root.ui-border; }
+                        Text {
+                            text: @tr("or");
+                            color: root.body-text;
+                            font-size: TypeScale.secondary;
+                            horizontal-stretch: 0;
+                        }
+                        Rectangle { height: LayoutMetrics.divider-width; background: root.ui-border; }
+                    }
+                    Rectangle { height: 4px; }
+                    SetupAction {
+                        text: @tr("Sync with another device");
+                        icon: Icons.sync;
+                        enabled: root.can-start && !SyncUi.busy;
+                        clicked => { root.join-sync(); }
+                    }
+                    SetupAction {
+                        text: @tr("Import accounts and mail");
+                        icon: Icons.download;
+                        enabled: root.can-start;
+                        clicked => { root.import-accounts(); }
+                    }
                 }
                 if root.oauth-in-progress && root.oauth-authorization-url != "" : OAuthBrowserHelp {
                     launch-failed: root.oauth-browser-error;
@@ -338,7 +312,7 @@ export component OnboardingView inherits Rectangle {
                 spacing: 10px;
                 Rectangle { height: 6px; }
                 Text {
-                    text: @tr("Connect a mail account");
+                    text: root.gmail-app-password ? @tr("Connect Gmail") : @tr("Connect a mail account");
                     color: root.title-color;
                     font-size: TypeScale.heading;
                     font-weight: 700;
@@ -346,14 +320,22 @@ export component OnboardingView inherits Rectangle {
                     wrap: word-wrap;
                 }
                 Text {
-                    text: root.account-protocol == "jmap" ? @tr("Connect using JMAP for mail sync and sending.")
+                    text: root.gmail-app-password ? @tr("Use an app password created in your Google Account. Keep your regular Google password private.")
+                        : root.account-protocol == "jmap" ? @tr("Connect using JMAP for mail sync and sending.")
                         : root.account-protocol == "exchange" ? @tr("Connect to your organization's Exchange Server through Exchange Web Services.")
                         : root.account-protocol == "pop3" ? @tr("Connect using POP3 and SMTP. Mail is downloaded to this device and kept here.")
-                        : @tr("Connect using IMAP and SMTP.");
+                        : @tr("Enter your email address to look up IMAP and SMTP settings.");
                     wrap: word-wrap; height: self.preferred-height;
                     color: root.muted-text;
                     font-size: TypeScale.secondary;
                     horizontal-alignment: center;
+                }
+                if root.gmail-app-password : HorizontalLayout {
+                    alignment: center;
+                    TextLink {
+                        text: @tr("How to get an app password");
+                        clicked => { root.open-link("https://support.google.com/accounts/answer/185833"); }
+                    }
                 }
                 Rectangle { height: 8px; }
                 FormField {
@@ -363,9 +345,11 @@ export component OnboardingView inherits Rectangle {
                     label-color: root.muted-text;
                     value <=> root.account-email;
                     placeholder: @tr("Email address");
-                    edited(value) => { root.suggest-account-settings(value); }
+                    edited(value) => {
+                        if !root.gmail-app-password { root.suggest-account-settings(value); }
+                    }
                 }
-                FormField {
+                if !root.gmail-app-password : FormField {
                     enabled: !root.account-setup-in-progress;
                     height: 60px;
                     label: @tr("Username (defaults to email)");
@@ -377,7 +361,8 @@ export component OnboardingView inherits Rectangle {
                 FormField {
                     enabled: !root.account-setup-in-progress;
                     height: 60px;
-                    label: root.account-protocol == "jmap" ? @tr("Password, app password, or API token")
+                    label: root.gmail-app-password ? @tr("Google app password")
+                        : root.account-protocol == "jmap" ? @tr("Password, app password, or API token")
                         : root.account-protocol == "exchange" ? @tr("Password")
                         : @tr("Password or app password");
                     label-color: root.muted-text;
@@ -386,7 +371,7 @@ export component OnboardingView inherits Rectangle {
                     placeholder: self.label;
                 }
                 // Four account types take two rows on phones.
-                GridLayout {
+                if !root.gmail-app-password : GridLayout {
                     property <bool> two-rows: root.compact && root.offers-exchange;
                     spacing: 8px;
                     Button {
@@ -461,7 +446,7 @@ export component OnboardingView inherits Rectangle {
                     help: @tr("If your organization signs its servers' certificates itself, import its certificate here. Only trust certificates from your server administrator. Server names and expiry dates are still checked.");
                     import-certificate => { root.import-mail-certificate(); }
                 }
-                if root.has-servers : HorizontalBox {
+                if !root.gmail-app-password && root.has-servers : HorizontalBox {
                     height: 60px;
                     padding: 0px;
                     spacing: 8px;
@@ -483,7 +468,7 @@ export component OnboardingView inherits Rectangle {
                         placeholder: MailPorts.incoming(root.account-protocol, root.incoming-security);
                     }
                 }
-                if root.has-servers && root.account-sends-mail : HorizontalBox {
+                if !root.gmail-app-password && root.has-servers && root.account-sends-mail : HorizontalBox {
                     height: 60px;
                     padding: 0px;
                     spacing: 8px;
@@ -505,11 +490,11 @@ export component OnboardingView inherits Rectangle {
                         placeholder: MailPorts.smtp(root.smtp-security);
                     }
                 }
-                if root.account-protocol == "imap" : Text {
+                if !root.gmail-app-password && MailProviders.bridge-available && root.account-protocol == "imap" : Text {
                     text: @tr("Proton Bridge: use the local servers, ports and password shown in Bridge, and match its encryption settings.");
                     color: root.muted-text; font-size: TypeScale.caption; wrap: word-wrap; height: self.preferred-height;
                 }
-                if root.has-servers : MailSecurityFields {
+                if !root.gmail-app-password && root.has-servers : MailSecurityFields {
                     incoming-protocol: root.account-protocol;
                     incoming-security <=> root.incoming-security;
                     smtp-security <=> root.smtp-security;
@@ -520,10 +505,10 @@ export component OnboardingView inherits Rectangle {
                     certificate-pem <=> root.trusted-certificate-pem;
                     import-certificate => { root.import-mail-certificate(); }
                 }
-                if root.has-servers && CertificateTrust.exceptions.length > 0 : CertificateExceptionList {
+                if !root.gmail-app-password && root.has-servers && CertificateTrust.exceptions.length > 0 : CertificateExceptionList {
                     enabled: !root.account-setup-in-progress;
                 }
-                if root.has-servers : MailAdvancedFields {
+                if !root.gmail-app-password && root.has-servers : MailAdvancedFields {
                     incoming-protocol: root.account-protocol;
                     expanded <=> root.advanced-open;
                     sends-mail <=> root.account-sends-mail;
@@ -534,7 +519,9 @@ export component OnboardingView inherits Rectangle {
                     enabled: !root.account-setup-in-progress;
                 }
                 Rectangle { height: 2px; }
-                if root.show-account-status && CertificateTrust.pending : CertificateTrustPanel {
+                // Gmail uses fixed endpoints. Only manual setup can accept
+                // a certificate issued for a different server name.
+                if !root.gmail-app-password && root.show-account-status && CertificateTrust.pending : CertificateTrustPanel {
                     compact: root.width < 520px;
                     enabled: !root.account-setup-in-progress;
                     trusted => {
@@ -595,17 +582,18 @@ export component OnboardingView inherits Rectangle {
                 }
             }
 
-            if root.startup-ready && !root.account-form-open && root.status != "" : VerticalBox {
+            if root.startup-ready && !root.account-form-open && !root.oauth-in-progress && root.status != "" : VerticalBox {
                 padding: 0px;
                 padding-top: 12px;
                 Text {
-                text: root.status;
-                color: root.muted-text;
-                font-size: TypeScale.caption;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-                wrap: word-wrap; height: self.preferred-height;
-            }
+                    text: root.status;
+                    color: root.body-text;
+                    font-size: TypeScale.caption;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                    height: self.preferred-height;
+                }
             }
 
             // Settings, which links the policy too, opens only once an account
@@ -619,9 +607,26 @@ export component OnboardingView inherits Rectangle {
                 }
             }
         }
+
+        // Scroll with the logo so the gear never covers the form or buttons
+        // on a short screen.
+        if root.startup-ready && !root.account-form-open && !root.oauth-in-progress : ToolbarIconButton {
+            x: setup-scroll.visible-width - self.width - LayoutMetrics.content-inset;
+            y: LayoutMetrics.content-inset;
+            compact: root.compact;
+            icon: Icons.gear;
+            icon-color: root.body-text;
+            tooltip-text: @tr("Sign-in settings");
+            interactive: root.can-start;
+            clicked => {
+                root.setup-provider = root.google-available && !root.microsoft-available ? "microsoft" : "google";
+                root.oauth-setup-open = true;
+            }
+        }
     }
 
     OAuthSetupDialog {
+        provider: root.setup-provider;
         open <=> root.oauth-setup-open;
         saving: root.oauth-settings-saving;
         save-error <=> root.oauth-settings-error;

@@ -11,6 +11,7 @@ use hyper::body::{Body as _, Bytes, Incoming};
 use hyper::client::conn::http1;
 use hyper::{Request, Response};
 use hyper_util::rt::TokioIo;
+use negotiate_auth::ChannelBinding;
 use std::time::Duration;
 use tokio_rustls::TlsConnector;
 
@@ -30,7 +31,11 @@ pub(super) struct Connection {
     sender: http1::SendRequest<Body>,
     /// The channel bindings NTLM binds its sign-in to.
     pub(super) channel_bindings: Option<Vec<u8>>,
-    /// Whether NTLM signed this connection in.
+    /// The same bindings as a Kerberos sign-in carries them: the MD5 of the
+    /// structure (RFC 4121 4.1.1.2), or none when NTLM has none either.
+    pub(super) kerberos_binding: ChannelBinding,
+    /// Whether NTLM, or Kerberos on a server that said so, signed this
+    /// connection in.
     pub(super) signed_in: bool,
 }
 
@@ -71,12 +76,15 @@ impl Connection {
         })??;
         // Sign-ins bind to the certificate the server sent, which rustls
         // keeps for resumed sessions too.
-        let channel_bindings = tls
-            .get_ref()
-            .1
-            .peer_certificates()
-            .and_then(<[_]>::first)
-            .and_then(|certificate| channel_bindings::tls_server_end_point(certificate));
+        let certificate = tls.get_ref().1.peer_certificates().and_then(<[_]>::first);
+        let channel_bindings =
+            certificate.and_then(|certificate| channel_bindings::tls_server_end_point(certificate));
+        let kerberos_binding = match certificate {
+            Some(certificate) if channel_bindings.is_some() => {
+                ChannelBinding::tls_server_end_point(certificate)
+            }
+            _ => ChannelBinding::unbound(),
+        };
         let (sender, connection) = http1::handshake(TokioIo::new(tls)).await.map_err(|error| {
             CoreError::Network(format!("connect {}: {error}", server.authority))
         })?;
@@ -90,6 +98,7 @@ impl Connection {
         Ok(Self {
             sender,
             channel_bindings,
+            kerberos_binding,
             signed_in: false,
         })
     }

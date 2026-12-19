@@ -49,6 +49,8 @@ pub enum AuthKind {
 pub enum MailProtocol {
     /// The Gmail REST API for synchronization, labels, drafts, and sending.
     Gmail,
+    /// Microsoft Graph for an Outlook or Microsoft 365 mailbox.
+    Graph,
     /// IMAP access with SMTP submission.
     Imap,
     /// RFC 8620/8621 JMAP Mail and EmailSubmission.
@@ -74,6 +76,7 @@ impl MailProtocol {
             Self::Pop3 => "pop3",
             Self::Local => "local",
             Self::Exchange => "exchange",
+            Self::Graph => "graph",
         }
     }
 
@@ -85,6 +88,7 @@ impl MailProtocol {
             "pop3" => Some(Self::Pop3),
             "local" => Some(Self::Local),
             "exchange" => Some(Self::Exchange),
+            "graph" => Some(Self::Graph),
             _ => None,
         }
     }
@@ -95,7 +99,7 @@ impl MailProtocol {
     pub const fn has_multi_mailbox_messages(self) -> bool {
         match self {
             Self::Gmail | Self::Jmap => true,
-            Self::Imap | Self::Pop3 | Self::Local | Self::Exchange => false,
+            Self::Imap | Self::Pop3 | Self::Local | Self::Exchange | Self::Graph => false,
         }
     }
 }
@@ -1269,7 +1273,7 @@ impl AccountConfig {
     pub fn opens_shared_mailboxes(&self) -> bool {
         self.provider == Provider::Microsoft
             && self.auth_kind == AuthKind::Oauth2
-            && self.mail_protocol == MailProtocol::Imap
+            && matches!(self.mail_protocol, MailProtocol::Imap | MailProtocol::Graph)
             && !self.is_shared_mailbox()
             && !self.personal_microsoft_account()
     }
@@ -1290,6 +1294,7 @@ impl AccountConfig {
     pub fn opens_shared_mailbox(&self, shared: &AccountConfig) -> bool {
         shared.shared_mailbox_owner().is_some_and(|owner| {
             self.provider == Provider::Microsoft
+                && self.mail_protocol == shared.mail_protocol
                 && self.auth_kind == AuthKind::Oauth2
                 && !self.is_shared_mailbox()
                 && crate::accounts::same_mailbox(&self.email, owner)
@@ -1320,7 +1325,10 @@ impl AccountConfig {
     pub fn sends_mail(&self) -> bool {
         match self.mail_protocol {
             MailProtocol::Imap | MailProtocol::Pop3 => !self.smtp_host.is_empty(),
-            MailProtocol::Gmail | MailProtocol::Jmap | MailProtocol::Exchange => true,
+            MailProtocol::Gmail
+            | MailProtocol::Jmap
+            | MailProtocol::Exchange
+            | MailProtocol::Graph => true,
             MailProtocol::Local => false,
         }
     }
@@ -5253,6 +5261,7 @@ mod tests {
             MailProtocol::Pop3,
             MailProtocol::Local,
             MailProtocol::Exchange,
+            MailProtocol::Graph,
         ] {
             assert_eq!(MailProtocol::parse(protocol.as_str()), Some(protocol));
         }

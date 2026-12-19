@@ -457,6 +457,12 @@ days, so they offer no **If not empty**. The Inbox always shows, and so does the
 mailbox you have open, below **More** when it's under it. A mailbox with folders
 in it keeps its row while it's empty.
 
+With more than one account, the **Accounts** heading has a button beside **Add
+account** that collapses every account while any is expanded, and expands them
+all when every account is collapsed. Its tooltip reads **Collapse all accounts**
+or **Expand all accounts**. Expanding brings back each account's previous labels
+and **More** rows; accounts still start expanded.
+
 Mail dragged from the list to a mailbox, folder or label in the sidebar goes
 there. Held for a second over a closed row, such as **More**, an account, or a
 folder or label with others in it, the mail opens the row, so it can go to one
@@ -483,28 +489,49 @@ every new message from one account, choose it under **Send new messages from**
 in Settings → General → Composing, and each device keeps its own choice. Replies
 and forwards go from the address the message reached either way.
 
+## Microsoft Graph mail
+
+New Outlook accounts [sign in with Microsoft Graph](install.md#signing-in-to-gmail-and-outlook).
+Flectar checks each folder for changes. It searches on this device, so
+results depend on the mail history and bodies you've downloaded. Graph
+downloads each message with all its attachments. With **Messages** selected,
+messages with attachments wait until you open them. Choose **Messages and
+attachments** to download whole messages up to 25 MiB ahead of time. Drafts
+you compose stay on this device until you send. You can move mail between
+folders in the mailbox, but you can't import messages or copy them from
+another account into a Graph mailbox.
+
+For large files, Flectar can [upload attachments to a temporary draft](https://learn.microsoft.com/en-us/graph/outlook-large-attachments)
+before sending. Microsoft documents a limitation with large uploads in
+shared mailboxes. Signed and encrypted messages must fit in a single request
+so their contents stay protected. If the complete signed or encrypted message
+exceeds 3 MiB, reduce the attachments or share a link instead.
+
 ## Shared mailboxes
 
 A work or school Outlook account can open the Microsoft 365 shared mailboxes
 your organization shares with it, such as a team's address. Choose **Add…**
 next to **Shared mailboxes** on the account's card in Settings → Accounts, or
 **Add shared mailbox…** in the account's menu in the sidebar, and type the
-shared mailbox's address. It opens with the Outlook account's sign-in, as in
-Microsoft's own apps, so there's nothing more to sign in to, and it gets a card
-and a place in the sidebar like any other account. Personal Microsoft accounts,
-such as Outlook.com ones, have no shared mailboxes.
+shared mailbox's address. It opens with the Outlook account's sign-in and
+gets a card and a place in the sidebar like any other account. With Graph,
+Microsoft may ask you to allow `Mail.ReadWrite.Shared` and `Mail.Send.Shared`
+when you add a shared mailbox. Personal Microsoft accounts, such as
+Outlook.com ones, have no shared mailboxes.
 
 Opening the mailbox takes Full Access to it, which the Microsoft 365 admin
-center calls Read and manage, and sending from it takes Send As. New
+center calls Read and manage. To send as the mailbox, ask for Send As.
+Graph also supports Send on Behalf, which shows your name to recipients. New
 permissions can take up to an hour to apply. Full Access given to a
 mail-enabled security group you're in works too. Type the mailbox's main
 address, as an alias doesn't open it.
 
-Mail you send from the shared mailbox goes out under its address. Microsoft
-keeps a copy in the Outlook account's Sent Items, and Flectar Mail files one in
-the shared mailbox's Sent folder. When Microsoft refuses to send as the shared
-mailbox, Flectar Mail says why, and the shared mailbox's other mail waits an
-hour, the time new permissions can take, rather than being refused too.
+With Graph, [Microsoft normally files the sent copy](https://learn.microsoft.com/en-us/graph/outlook-send-mail-from-other-user#sent-items-behavior)
+in the shared mailbox's Sent Items. With IMAP and SMTP, Microsoft keeps a
+copy in the Outlook account's Sent Items and Flectar Mail files one in the
+shared mailbox's Sent folder. If SMTP refuses to send as the shared mailbox,
+Flectar Mail holds its other outgoing mail for an hour to give new permissions
+time to apply.
 
 A shared mailbox opens for mail only. Its calendar, Teams meetings, automatic
 replies and OneDrive storage aren't available in Flectar Mail, as Microsoft
@@ -986,7 +1013,9 @@ replies from their provider's webmail.
 
 The composer's toolbar sets the font, size and color of text, a highlight
 behind it, and how each paragraph lines up, next to bold, italic, underline,
-strikethrough, lists, quotes, inline code and links. The font is **Default**,
+strikethrough, lists, quotes, inline code and links. Tools that don't fit are
+under **More tools** at the end of the toolbar, or on phones the toolbar scrolls
+sideways. The font is **Default**,
 which names none so that each reader sees their own, as with plain text, or
 serif or fixed width. On a desktop it can also be any font installed there,
 which **Installed fonts…** finds by its name. A message names an installed font
@@ -1242,7 +1271,8 @@ cancel it.
 
 ## Reply reminders
 
-**Remind me if no reply**, the bell in the composer, picks a time:
+**Remind me if no reply**, the bell beside **Schedule send** in the composer,
+or under **More options** on phones and in narrow windows, picks a time:
 **Tomorrow**, **In 3 days**, **In a week**, or your own. If nobody has replied
 by then, the conversation comes back to the top of the Inbox, marked **No
 reply yet**.
@@ -1627,9 +1657,10 @@ new device. Your mail, contacts and calendars keep syncing with your mail
 provider as before.
 
 Turn it on in Settings → Sync. To add a device, choose **Add a device** on one
-that already syncs. It shows a QR code for a phone to scan with **Scan QR
-code**, on the welcome screen or in Settings → Sync, and **Use a code** shows a
-code to type into **Enter code** instead. The other way around, a computer shows
+that already syncs. On the new device, choose **Sync with another device** on
+the welcome screen or go to Settings → Sync. Choose **Scan QR code** on a phone
+to scan the other device's screen. You can also choose **Use a code** on the
+other device and type it into **Enter code**. The other way around, a computer shows
 its own QR code with **Show QR code**, and a phone that syncs scans it from
 **Add a device**. Android phones scan with Google Play services and HarmonyOS
 phones with the system's scanner, neither of which needs the app to have camera

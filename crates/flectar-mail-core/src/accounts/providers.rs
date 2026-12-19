@@ -32,6 +32,18 @@ pub const GMAIL: ProviderServers = ProviderServers {
     smtp_security: ConnectionSecurity::Tls,
 };
 
+/// No IMAP or SMTP fallback for a Graph sign-in. Endpoints are fixed by
+/// the Graph client and never taken from an account or backup.
+pub const GRAPH: ProviderServers = ProviderServers {
+    mail_protocol: MailProtocol::Graph,
+    incoming_host: "graph.microsoft.com",
+    incoming_port: 443,
+    incoming_security: ConnectionSecurity::Tls,
+    smtp_host: "",
+    smtp_port: 0,
+    smtp_security: ConnectionSecurity::Tls,
+};
+
 pub const MICROSOFT: ProviderServers = ProviderServers {
     mail_protocol: MailProtocol::Imap,
     incoming_host: "outlook.office365.com",
