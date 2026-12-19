@@ -352,6 +352,12 @@ export global TabStripMetrics {
     out property <bool> in-track: true;
     out property <color> track-hover: Apple.tertiary-fill;
     out property <color> track-rule: Apple.separator-wash;
+    // No layer of the look's own lies under the strip. A pane's bars and the
+    // canvas a document stands on have the pane's own colors, and the active
+    // tab opens into those.
+    out property <bool> layered: false;
+    out property <color> layer: transparent;
+    out property <color> content: transparent;
     // With the tabs switched off there is no bar, and the window's buttons
     // stand in the head of the sidebar's panel, as a Mac's do
     // (switcher.slint). They share the toolbars' row, which is this tall.

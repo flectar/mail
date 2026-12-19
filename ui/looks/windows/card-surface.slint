@@ -1,11 +1,13 @@
-import { LayoutMetrics } from "../../design-system.slint";
+import { LayoutMetrics, TabStripMetrics } from "../../design-system.slint";
 
 // What a card looks like in the Windows look (docs/design-system.md, Looks):
 // WinUI's card, the box that groups a few settings, in the color its page
 // gives it inside the line it gives. The page is the window's base and the
 // card the layer's color on it, SolidBackgroundFillColorTertiary, two steps
 // from CardBackgroundFillColorDefault over that base (#FBFBFB and #2B2B2B).
-// Whoever uses it puts the contents in.
+// Under the bar at the window's top the page lets the window's ground show
+// and the card is on the content layer (TabStripMetrics.content), which lets
+// it show as well. Whoever uses it puts the contents in.
 export component CardSurface inherits Rectangle {
     // The colors the page asks for.
     in property <color> fill;
@@ -14,6 +16,6 @@ export component CardSurface inherits Rectangle {
     border-radius: LayoutMetrics.corner-radius;
     border-width: 1px;
     border-color: root.edge;
-    background: root.fill;
+    background: TabStripMetrics.layered ? TabStripMetrics.content : root.fill;
     @children
 }
