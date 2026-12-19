@@ -713,7 +713,7 @@ fn a_click_opens_only_the_message_its_notification_was_shown_for() {
             conn.execute(
                 "INSERT INTO notification_outbox (account_id, message_id, notified_message_id,
                    thread_id, state, created_at, delivered_at)
-                 VALUES (1, 1, 1, 1, 'delivered', 1, 1)",
+                 VALUES (1, 1, 1, 1, 'delivered', 1, 1), (1, NULL, 2, NULL, 'delivered', 1, 1)",
                 [],
             )?;
             Ok(())
