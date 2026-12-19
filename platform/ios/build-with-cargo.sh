@@ -11,7 +11,10 @@ if [[ "${CONFIGURATION:-Debug}" != "Debug" ]]; then
 fi
 
 export PATH="/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH:$HOME/.cargo/bin"
-export CARGO_PROFILE_RELEASE_DEBUG="${CARGO_PROFILE_RELEASE_DEBUG:-1}"
+# Line tables give the dSYM what crash reports need, function names and lines.
+# Fuller debug info makes the release compile swap for hours on CI's 7 GB Macs:
+# the iOS job took 5 h 56 min of its 6 h with it, and 3 h 50 min without.
+export CARGO_PROFILE_RELEASE_DEBUG="${CARGO_PROFILE_RELEASE_DEBUG:-line-tables-only}"
 export CARGO_TARGET_DIR="${DERIVED_FILE_DIR:?}/cargo"
 
 is_simulator=0
