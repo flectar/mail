@@ -690,6 +690,15 @@ pub(super) fn services_changed() {
     });
 }
 
+/// Opens the message `ui` holds, which focuses where it is written and lays
+/// the editor out. Putting a minimized message away and opening another in
+/// one go leaves `open` true throughout, so the count of openings is what
+/// the composer goes by.
+fn open_composer(ui: &ComposerUi<'_>) {
+    ui.set_openings(ui.get_openings().wrapping_add(1));
+    ui.set_open(true);
+}
+
 /// Everything a composer shows, for a message moving to another window.
 fn copy_composer(from: &ComposerUi<'_>, to: &ComposerUi<'_>) {
     to.set_mode(from.get_mode());
@@ -1863,7 +1872,7 @@ impl ComposeSession {
         ui.set_minimized(false);
         ui.set_maximized(false);
         // Opening last focuses the first field and lays the editor out.
-        ui.set_open(true);
+        open_composer(&ui);
         self.apply_document(&host);
     }
 
@@ -1909,7 +1918,7 @@ impl ComposeSession {
         // The surfaces draw again at the new window's scale factor.
         self.editor.borrow_mut().reset();
         *self.quote_renderer.borrow_mut() = None;
-        window.ui().set_open(true);
+        open_composer(&window.ui());
         self.apply_document(&window);
     }
 
@@ -1958,7 +1967,7 @@ impl ComposeSession {
         self.connect();
         self.editor.borrow_mut().reset();
         *self.quote_renderer.borrow_mut() = None;
-        main.ui().set_open(true);
+        open_composer(&main.ui());
         self.apply_document(&main);
         main.ui().set_notice(
             UiMessage::plain("Could not open the message in its own window."),
