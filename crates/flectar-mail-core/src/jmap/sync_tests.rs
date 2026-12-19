@@ -1321,6 +1321,9 @@ struct MockCalendars {
     /// The SetError every change gets, as from a server that won't take
     /// them.
     refuse: Option<Value>,
+    /// A change the server makes at the next CalendarEvent/set, before it,
+    /// as one its state doesn't tell of.
+    before_set: Option<fn(&mut MockCalendars)>,
     created: usize,
 }
 
@@ -1350,6 +1353,9 @@ impl MockCalendars {
     /// every change, as Stalwart counts it, and the account's address as
     /// the organizer's of a new meeting.
     fn set(&mut self, args: &Value) -> std::result::Result<Value, Value> {
+        if let Some(change) = self.before_set.take() {
+            change(self);
+        }
         if let Some(expected) = args["ifInState"].as_str() {
             if self.mismatches > 0 {
                 self.mismatches -= 1;
@@ -8179,6 +8185,44 @@ async fn jmap_edits_of_events_gone_from_the_server_go_up_anew() {
     let sets = mock.calls("CalendarEvent/set");
     assert_eq!(sets.len(), 1);
     let created = &sets[0]["create"][format!("n{id}")];
+    assert_eq!(created["uid"], "e1@calendar.example");
+    assert_eq!(created["title"], "Daily standup");
+    assert_eq!(
+        event_row(&ctx, id).await.caldav_href.as_deref(),
+        Some("new1")
+    );
+    assert!(!waits_to_go_up(&ctx, id).await);
+    mock.task.abort();
+}
+
+#[tokio::test]
+async fn jmap_edits_of_events_the_server_lost_go_up_anew() {
+    let (_dir, ctx, _config) = fixture().await;
+    let (server, calendars) = calendars_server(
+        vec![writable_calendar("work", "Work", 1)],
+        vec![calendar_event("e1", &["work"], "Standup")],
+    );
+    let mock = server.start().await;
+    let connection = calendars_offered(&ctx, &mock).await;
+    calendar_sync(&ctx, &mock, connection).await;
+    let id = retitle(&ctx, "Standup", "Daily standup").await;
+    // The server lost the event without a new state to tell of it, so the
+    // edit goes over the state it synced to and finds nothing.
+    calendars.lock().unwrap().before_set = Some(|server| {
+        server.events.retain(|event| event["id"] != "e1");
+    });
+    let synced = calendar_upload(&ctx, &mock, connection).await;
+    assert_eq!(synced.calendar_error, None);
+    let sets = mock.calls("CalendarEvent/set");
+    assert_eq!(sets.len(), 1);
+    assert_eq!(sets[0]["update"]["e1"]["title"], "Daily standup");
+    assert!(waits_to_go_up(&ctx, id).await);
+    // The next sync takes it up as a new event.
+    let synced = calendar_upload(&ctx, &mock, connection).await;
+    assert_eq!(synced.calendar_error, None);
+    let sets = mock.calls("CalendarEvent/set");
+    assert_eq!(sets.len(), 2);
+    let created = &sets[1]["create"][format!("n{id}")];
     assert_eq!(created["uid"], "e1@calendar.example");
     assert_eq!(created["title"], "Daily standup");
     assert_eq!(

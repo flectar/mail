@@ -533,8 +533,10 @@ enum Outcome {
         body: String,
     },
     Destroyed(i64),
-    /// The server no longer has the event an edit went to: it goes up anew.
-    Lost(i64),
+    /// The server no longer has the event an edit went to, the one of this
+    /// id: the copy of it here goes, so that the edit goes up as a new
+    /// event next time, as when a pull tells of it.
+    Lost(String),
     /// The event deleted here stays, as the server has it: the server
     /// changed it since, or it is also in calendars this app can't take it
     /// out of.
@@ -798,7 +800,7 @@ fn adapted(kind: &SendKind, error: &Value) -> Option<SendKind> {
 fn refusal(sending: Sending, error: &Value) -> Outcome {
     match (&sending.kind, error["type"].as_str()) {
         // The server deleted the event the edit goes to.
-        (SendKind::Update { .. }, Some("notFound")) => Outcome::Lost(sending.push.row.event.id),
+        (SendKind::Update { remote_id, .. }, Some("notFound")) => Outcome::Lost(remote_id.clone()),
         _ => Outcome::Refused(sending.push, reason(error)),
     }
 }
@@ -1115,7 +1117,9 @@ impl Source<'_> {
                         Outcome::Destroyed(event_id) => {
                             repo::calendar::hard_delete(&tx, event_id)?;
                         }
-                        Outcome::Lost(event_id) => repo::jmap_calendars::lost(&tx, event_id)?,
+                        Outcome::Lost(remote_id) => {
+                            repo::jmap_calendars::lost(&tx, connection.id, &remote_id)?;
+                        }
                         Outcome::Restored(event_id) => {
                             repo::jmap_calendars::take_server_copy(&tx, &connection, event_id)?;
                         }

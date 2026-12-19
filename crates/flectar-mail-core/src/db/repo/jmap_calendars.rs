@@ -884,14 +884,11 @@ pub fn occurrence_changed(
     Ok(())
 }
 
-/// Makes the event `event_id` new again, as the server no longer has it,
-/// so that it goes up anew.
-pub fn lost(conn: &Connection, event_id: i64) -> Result<()> {
-    conn.execute(
-        "UPDATE calendar_events SET caldav_href = NULL, etag = NULL, server_raw = NULL
-         WHERE id = ?1",
-        [event_id],
-    )?;
+/// Forgets the server's event `remote_id`, which the server answered it
+/// doesn't have, as a pull does with one it destroyed: a change of the row
+/// that showed it goes up as a new event (see [`row_events`]).
+pub fn lost(conn: &Connection, connection_id: i64, remote_id: &str) -> Result<()> {
+    remove_event(conn, connection_id, remote_id)?;
     Ok(())
 }
 
