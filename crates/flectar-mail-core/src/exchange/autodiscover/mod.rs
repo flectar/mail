@@ -422,7 +422,9 @@ impl Transport for Wire<'_> {
         let answer = client.probe().await?;
         let probe = if answer.status == StatusCode::UNAUTHORIZED {
             let offered = auth::challenges(&answer.headers);
-            match auth::choose(&offered) {
+            // Whether the client can sign in at all: Kerberos comes under
+            // Negotiate, which is a way on its own.
+            match auth::choose(&offered, false) {
                 Some(_) => Probe::SignIn,
                 None => Probe::Unsupported(client.unsupported(&offered)),
             }
