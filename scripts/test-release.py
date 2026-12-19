@@ -1358,6 +1358,9 @@ for name in ("FlectarMail", "Frameworks/PDFium.framework/PDFium"):
 """)
             # `codesign --display` fails for unsigned code.
             (tools / "codesign").write_text('#!/bin/sh\n[ "${FAKE_SIGNED:-}" = 1 ]\n')
+            # macOS's ditto, which zips the archive for the App Store job.
+            (tools / "ditto").write_text(
+                f'#!/bin/sh\necho "ditto $*" >> "{calls}"\nfor last; do :; done\n: > "$last"\n')
             for tool in tools.iterdir():
                 tool.chmod(0o755)
             environment = {**os.environ, "PATH": f"{tools}:{os.environ['PATH']}"}
@@ -1376,6 +1379,10 @@ for name in ("FlectarMail", "Frameworks/PDFium.framework/PDFium"):
             self.assertIn(f"xcodegen generate --spec {root}/platform/ios/project.yml", log)
             self.assertIn("CODE_SIGNING_ALLOWED=NO", log)
             self.assertIn(f"-archivePath {root}/out/FlectarMail.xcarchive", log)
+            # The App Store job signs this same archive rather than building again.
+            self.assertIn(f"ditto -c -k --sequesterRsrc --keepParent {root}/out/FlectarMail.xcarchive "
+                          f"{root}/out/flectar-mail-ios-archive.zip", log)
+            self.assertTrue((root / "out/flectar-mail-ios-archive.zip").exists())
 
             result = subprocess.run(
                 ["bash", "scripts/package-ios.sh", "signed"], cwd=root,

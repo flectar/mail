@@ -24,7 +24,7 @@ on:
         type: boolean
         default: true
       include_ios:
-        description: Build the unsigned iOS app
+        description: Build the unsigned iOS app (on main, also upload it to TestFlight for internal testers)
         type: boolean
         default: true
   # A pull request builds packages only when it changes how they are built:
@@ -1257,6 +1257,97 @@ jobs:
           name: flectar-mail-ios-arm64
           path: target/ios/flectar-mail-ios-arm64.ipa
           if-no-files-found: error
+      # The same app, unsigned, for ios-app-store to sign. Its name keeps it
+      # out of the release's flectar-mail-* downloads.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ios-app-store-archive
+          path: target/ios/flectar-mail-ios-archive.zip
+          if-no-files-found: error
+          retention-days: 14
+
+  ios-app-store:
+    needs: [metadata, ios]
+    # Release tags, and runs dispatched on the default branch with iOS
+    # included, whose uploads reach internal testers only. The environment
+    # admits no other ref. The release doesn't wait for this job: a failed
+    # upload is retried with "Re-run failed jobs", which keeps the archive.
+    if: >-
+      !cancelled() && needs.ios.result == 'success' && (
+      (github.event_name == 'push' && github.ref_type == 'tag') ||
+      (github.event_name == 'workflow_dispatch' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)))
+    name: iOS App Store upload
+    # GitHub-hosted only: a self-hosted machine would keep what a signing job
+    # leaves behind. The Xcode that signs and uploads is the one that built.
+    runs-on: macos-26
+    # The certificate, profile and upload key are secrets of this environment
+    # alone. The job compiles nothing and never runs the app: it signs the
+    # archive the ios job built and uploads it (docs/ios-app-store.md).
+    environment: app-store-release
+    timeout-minutes: 60
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ios-app-store-archive
+          path: target/ios-archive
+
+      - name: Sign for the App Store and upload
+        id: upload
+        env:
+          FLECTAR_APP_STORE_CERTIFICATE_BASE64: ${{ secrets.FLECTAR_APP_STORE_CERTIFICATE_BASE64 }}
+          FLECTAR_APP_STORE_CERTIFICATE_PASSWORD: ${{ secrets.FLECTAR_APP_STORE_CERTIFICATE_PASSWORD }}
+          FLECTAR_APP_STORE_PROFILE_BASE64: ${{ secrets.FLECTAR_APP_STORE_PROFILE_BASE64 }}
+          FLECTAR_APP_STORE_API_KEY_ID: ${{ secrets.FLECTAR_APP_STORE_API_KEY_ID }}
+          FLECTAR_APP_STORE_API_ISSUER_ID: ${{ secrets.FLECTAR_APP_STORE_API_ISSUER_ID }}
+          FLECTAR_APP_STORE_API_KEY_BASE64: ${{ secrets.FLECTAR_APP_STORE_API_KEY_BASE64 }}
+          # Not secret, and a repository variable: the certificate and profile
+          # must belong to this team, and once it is set a run whose
+          # environment lost its secrets fails instead of skipping the upload.
+          FLECTAR_APP_STORE_TEAM_ID: ${{ vars.FLECTAR_APP_STORE_TEAM_ID }}
+          # Test uploads from main stay with internal testers.
+          FLECTAR_APP_STORE_INTERNAL_ONLY: ${{ github.event_name != 'push' }}
+          RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
+        run: |
+          names=(FLECTAR_APP_STORE_CERTIFICATE_BASE64 FLECTAR_APP_STORE_CERTIFICATE_PASSWORD
+            FLECTAR_APP_STORE_PROFILE_BASE64 FLECTAR_APP_STORE_API_KEY_ID
+            FLECTAR_APP_STORE_API_ISSUER_ID FLECTAR_APP_STORE_API_KEY_BASE64 FLECTAR_APP_STORE_TEAM_ID)
+          missing=()
+          for name in "${names[@]}"; do
+            if [[ -z "${!name}" ]]; then missing+=("$name"); fi
+          done
+          if [[ ${#missing[@]} -eq ${#names[@]} ]]; then
+            echo "::notice title=No App Store upload::The app-store-release environment has no App Store credentials; docs/ios-app-store.md sets them up."
+            echo "uploaded=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ ${#missing[@]} -gt 0 ]]; then
+            echo "::error title=Incomplete App Store setup::Missing in the app-store-release environment: ${missing[*]}"
+            exit 1
+          fi
+          build="$(python3 -I scripts/ios-app-store.py build-number "$RELEASE_VERSION" \
+            "$GITHUB_RUN_NUMBER" "$GITHUB_RUN_ATTEMPT")"
+          bash scripts/upload-ios-app-store.sh target/ios-archive/flectar-mail-ios-archive.zip \
+            target/ios-app-store "$build"
+          echo "uploaded=true" >> "$GITHUB_OUTPUT"
+          {
+            echo "### App Store Connect"
+            cat target/ios-app-store/app-store-upload.txt
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # The IPA as uploaded, for checking. Not a release download.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: steps.upload.outputs.uploaded == 'true'
+        with:
+          name: ios-app-store-upload
+          path: target/ios-app-store
+          if-no-files-found: error
+          retention-days: 14
 
   release:
     name: Publish GitHub Release
