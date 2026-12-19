@@ -378,6 +378,9 @@ export global TabStripMetrics {
     out property <length> new-tab-height: 24px;
     out property <length> new-tab-corner-inset: 0px;
     out property <length> new-tab-gap: 3px;
+    // The profile switcher before the tabs is a dense row's control, which
+    // is as tall as a button with a title bar's caption in it.
+    out property <length> profile-height: LayoutMetrics.small-control-height;
     // The strip is the window itself, as the rail is.
     out property <bool> on-page: true;
     out property <color> ground: RailMetrics.ground;
@@ -591,24 +594,6 @@ export global SettingsMetrics {
     // it, as in Windows' Settings, so the tab over Settings opens into one
     // color.
     out property <bool> sidebar-on-page: true;
-}
-
-// The pill that names the profile the mail shows, in the title bar and across
-// a sidebar (ui/components/profile-switcher.slint).
-export global ProfilePillMetrics {
-    // "All accounts" is words in the title bar, filled only under the
-    // pointer; a profile has its color.
-    out property <bool> plain-all: true;
-    out property <bool> plain-all-in-sidebar: true;
-    // A control's corners, in both places.
-    out property <length> radius: LayoutMetrics.corner-radius;
-    out property <length> sidebar-corner-inset: 0px;
-    // The title bar's caption.
-    out property <relative-font-size> label-size: TypeScale.caption;
-    out property <int> label-weight: 400;
-    // The chevron, and its room at the pill's end.
-    out property <length> chevron-size: 12px;
-    out property <length> chevron-end: 7px;
 }
 
 // What a control is in every view, where its face alone can't say it
