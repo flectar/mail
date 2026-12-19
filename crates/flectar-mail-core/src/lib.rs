@@ -515,7 +515,13 @@ pub(crate) fn validate_portable_account(config: &PortableAccountConfig) -> Resul
         .map(str::trim)
         .filter(|login| !login.is_empty())
     {
-        if config.provider != Provider::Microsoft || config.auth_kind != AuthKind::Oauth2 {
+        if config.provider != Provider::Microsoft
+            || config.auth_kind != AuthKind::Oauth2
+            || !matches!(
+                config.mail_protocol,
+                MailProtocol::Imap | MailProtocol::Graph
+            )
+        {
             return Err(CoreError::Other(format!(
                 "delegated OAuth sign-in is only supported for Microsoft 365 accounts ({email})"
             )));
@@ -535,6 +541,7 @@ pub(crate) fn validate_portable_account(config: &PortableAccountConfig) -> Resul
     let account_kind = (config.provider, config.auth_kind);
     let supported = match config.mail_protocol {
         MailProtocol::Gmail => account_kind == (Provider::Gmail, AuthKind::Oauth2),
+        MailProtocol::Graph => account_kind == (Provider::Microsoft, AuthKind::Oauth2),
         MailProtocol::Imap => matches!(
             account_kind,
             (Provider::Generic, AuthKind::Password) | (Provider::Microsoft, AuthKind::Oauth2)
@@ -572,7 +579,7 @@ pub(crate) fn validate_portable_account(config: &PortableAccountConfig) -> Resul
     }
     let complete = match config.mail_protocol {
         // Provider presets own the server settings of OAuth accounts.
-        MailProtocol::Gmail => true,
+        MailProtocol::Gmail | MailProtocol::Graph => true,
         MailProtocol::Imap if config.provider == Provider::Microsoft => true,
         // An account without an SMTP server only receives mail (#252).
         MailProtocol::Imap | MailProtocol::Pop3 => {
@@ -605,6 +612,9 @@ pub(crate) fn validate_portable_account(config: &PortableAccountConfig) -> Resul
 fn restored_account(mut config: PortableAccountConfig) -> PortableAccountConfig {
     let servers = match config.provider {
         Provider::Gmail => Some(&accounts::providers::GMAIL),
+        Provider::Microsoft if config.mail_protocol == MailProtocol::Graph => {
+            Some(&accounts::providers::GRAPH)
+        }
         Provider::Microsoft => Some(&accounts::providers::MICROSOFT),
         Provider::Generic => None,
     };
@@ -630,7 +640,7 @@ fn restored_account(mut config: PortableAccountConfig) -> PortableAccountConfig 
 /// on this device.
 fn folder_path_delimiter(protocol: MailProtocol, folder: &repo::folders::Folder) -> String {
     match protocol {
-        MailProtocol::Jmap | MailProtocol::Exchange => " / ".to_owned(),
+        MailProtocol::Jmap | MailProtocol::Exchange | MailProtocol::Graph => " / ".to_owned(),
         MailProtocol::Gmail | MailProtocol::Imap => {
             folder.delimiter.clone().unwrap_or_else(|| "/".into())
         }
@@ -663,7 +673,11 @@ fn lowercase_names(names: &[String]) -> Vec<String> {
 fn hides_folders(protocol: MailProtocol) -> bool {
     matches!(
         protocol,
-        MailProtocol::Imap | MailProtocol::Jmap | MailProtocol::Pop3 | MailProtocol::Exchange
+        MailProtocol::Imap
+            | MailProtocol::Jmap
+            | MailProtocol::Pop3
+            | MailProtocol::Exchange
+            | MailProtocol::Graph
     )
 }
 
@@ -672,7 +686,7 @@ fn hides_folders(protocol: MailProtocol) -> bool {
 fn syncs_per_folder(protocol: MailProtocol) -> bool {
     matches!(
         protocol,
-        MailProtocol::Imap | MailProtocol::Jmap | MailProtocol::Exchange
+        MailProtocol::Imap | MailProtocol::Jmap | MailProtocol::Exchange | MailProtocol::Graph
     )
 }
 
@@ -2242,7 +2256,7 @@ impl Core {
                     MailProtocol::Pop3 => {}
                     // Its next sync lists the folders again when the history
                     // reaches further back than their listings did.
-                    MailProtocol::Exchange => {}
+                    MailProtocol::Exchange | MailProtocol::Graph => {}
                     MailProtocol::Local => {
                         return Err(CoreError::Other(
                             "mail kept on this device has no server history".into(),
@@ -2285,6 +2299,7 @@ impl Core {
                         | MailProtocol::Jmap
                         | MailProtocol::Gmail
                         | MailProtocol::Exchange
+                        | MailProtocol::Graph
                 ) {
                     return Err(CoreError::Other(format!(
                         "{} downloads mail as its provider allows",
@@ -2320,7 +2335,8 @@ impl Core {
                     MailProtocol::Gmail
                     | MailProtocol::Imap
                     | MailProtocol::Jmap
-                    | MailProtocol::Exchange => {}
+                    | MailProtocol::Exchange
+                    | MailProtocol::Graph => {}
                     MailProtocol::Pop3 => {
                         return Err(CoreError::Other(
                             "POP3 accounts keep sent mail on this device".into(),
@@ -2364,7 +2380,8 @@ impl Core {
                     | MailProtocol::Jmap
                     | MailProtocol::Pop3
                     | MailProtocol::Local
-                    | MailProtocol::Exchange => {
+                    | MailProtocol::Exchange
+                    | MailProtocol::Graph => {
                         return Err(CoreError::Other(
                             "only IMAP accounts have folder subscriptions".into(),
                         ));
@@ -2902,7 +2919,8 @@ impl Core {
                     | MailProtocol::Imap
                     | MailProtocol::Jmap
                     | MailProtocol::Local
-                    | MailProtocol::Exchange => {
+                    | MailProtocol::Exchange
+                    | MailProtocol::Graph => {
                         return Err(CoreError::Other(
                             "only POP3 accounts remove downloaded mail from their server".into(),
                         ));
@@ -2947,6 +2965,7 @@ impl Core {
             MailProtocol::Exchange => check_exchange(&args, 0)
                 .await
                 .map_err(|error| error.to_string()),
+            MailProtocol::Graph => Err("Use Outlook sign-in for Microsoft Graph.".into()),
             MailProtocol::Gmail => Err(gmail_needs_google_sign_in().to_string()),
             MailProtocol::Local => Err(local_mail_has_no_server().to_string()),
         };
@@ -3112,6 +3131,11 @@ impl Core {
                 args.connection.incoming_security = ConnectionSecurity::Tls;
                 args.connection.smtp_security = ConnectionSecurity::Tls;
             }
+            MailProtocol::Graph => {
+                return Err(CoreError::Auth(
+                    "Use Outlook sign-in for Microsoft Graph.".into(),
+                ));
+            }
             MailProtocol::Gmail => return Err(gmail_needs_google_sign_in()),
             MailProtocol::Local => return Err(local_mail_has_no_server()),
         }
@@ -3260,6 +3284,11 @@ impl Core {
             MailProtocol::Exchange => {
                 net::timeouts::scope(server_timeout, check_exchange(&args, checked_as)).await?;
                 None
+            }
+            MailProtocol::Graph => {
+                return Err(CoreError::Auth(
+                    "Use Outlook sign-in for Microsoft Graph.".into(),
+                ));
             }
             MailProtocol::Gmail => return Err(gmail_needs_google_sign_in()),
             MailProtocol::Local => return Err(local_mail_has_no_server()),
@@ -3611,15 +3640,19 @@ impl Core {
     ) -> Result<Account> {
         let servers = match provider {
             Provider::Gmail => &accounts::providers::GMAIL,
-            Provider::Microsoft => &accounts::providers::MICROSOFT,
+            // New Outlook accounts use Graph. Existing mailboxes select their
+            // stored protocol in reauth_account, including IMAP/SMTP.
+            Provider::Microsoft => &accounts::providers::GRAPH,
             Provider::Generic => return Err(CoreError::Auth("not an oauth provider".into())),
         };
+        let cfg = oauth::providers::for_mail(provider, servers.mail_protocol)
+            .ok_or_else(|| CoreError::Auth("unsupported mail sign-in".into()))?;
         credentials::check_available_async(self.credentials.clone()).await?;
         self.recover_incomplete_account_credentials().await?;
 
         let outcome = tokio::select! {
-            r = oauth::flow::authorize_with_broker(
-                provider,
+            r = oauth::flow::authorize_mail(
+                provider, cfg,
                 consent_extra,
                 None,
                 self.oauth_redirects.clone(),
@@ -3643,6 +3676,15 @@ impl Core {
                     "{} is already connected through {}; use that provider to reconnect it",
                     existing.email,
                     existing.provider.as_str()
+                )));
+            }
+            // Reconnecting must never replace a working account's token with
+            // one for a different resource, or reinterpret its cached IDs.
+            if existing.mail_protocol != servers.mail_protocol {
+                return Err(CoreError::Auth(format!(
+                    "{} already uses {}. Sign in again from the existing account in Settings → Accounts.",
+                    existing.email,
+                    existing.mail_protocol.as_str()
                 )));
             }
             return self.reconnect(existing, outcome).await;
@@ -3749,8 +3791,26 @@ impl Core {
         }
         // Only OAuth mailboxes reauth through the browser; password/IMAP
         // accounts recover by re-entering credentials in the account editor.
+        let cfg = oauth::providers::for_mail(account.provider, account.mail_protocol)
+            .ok_or_else(|| CoreError::Auth("unsupported mail sign-in".into()))?;
         let google_scopes;
         let consent_extra: &[&str] = match account.provider {
+            Provider::Microsoft if account.mail_protocol == MailProtocol::Graph => {
+                let owner_id = account.id;
+                let shared = self
+                    .db
+                    .read(move |conn| {
+                        let owner = repo::accounts::get_config(conn, owner_id)?
+                            .ok_or_else(|| CoreError::NotFound("Outlook account".into()))?;
+                        Ok(!repo::accounts::shared_mailboxes_of(conn, &owner)?.is_empty())
+                    })
+                    .await?;
+                if shared {
+                    &oauth::providers::MS_SHARED_SCOPES
+                } else {
+                    &[]
+                }
+            }
             Provider::Microsoft => &[
                 oauth::providers::MS_ONLINE_MEETINGS_SCOPE,
                 oauth::providers::MS_CALENDARS_SCOPE,
@@ -3768,8 +3828,8 @@ impl Core {
             // Hint the provider at the account being repaired so the browser
             // preselects it instead of silently reusing whatever session is
             // active (which then fails the mailbox check).
-            r = oauth::flow::authorize_with_broker(
-                account.provider,
+            r = oauth::flow::authorize_mail(
+                account.provider, cfg,
                 consent_extra,
                 Some(&account.email),
                 self.oauth_redirects.clone(),
@@ -4068,6 +4128,24 @@ impl Core {
     ) -> Result<()> {
         let account_id = account.id;
         let respelled = sign_in_respells(account.provider, &account.email, &outcome.email)?;
+        // Add Outlook can also return the address of an existing shared
+        // mailbox. Only its owner has credentials, even when Microsoft lets
+        // the user sign into that address directly.
+        if account.provider == Provider::Microsoft {
+            self.db
+                .read(move |conn| {
+                    let config = repo::accounts::get_config(conn, account_id)?
+                        .ok_or_else(|| CoreError::NotFound("Outlook account".into()))?;
+                    if let Some(owner) = config.shared_mailbox_owner() {
+                        return Err(CoreError::Auth(format!(
+                            "{} is a shared mailbox. Reconnect {owner} in Settings → Accounts.",
+                            config.email
+                        )));
+                    }
+                    Ok(())
+                })
+                .await?;
+        }
         if respelled {
             let email = outcome.email.clone();
             self.db
@@ -5174,7 +5252,8 @@ impl Core {
             MailProtocol::Gmail
             | MailProtocol::Imap
             | MailProtocol::Jmap
-            | MailProtocol::Exchange => {
+            | MailProtocol::Exchange
+            | MailProtocol::Graph => {
                 return Err(CoreError::Other(
                     "only POP3 accounts and mail kept on this device are here alone".into(),
                 ));
@@ -7111,7 +7190,7 @@ impl Core {
                     })
                     .await?
             }
-            MailProtocol::Exchange => {
+            MailProtocol::Exchange | MailProtocol::Graph => {
                 let config = self.folder_account_config(account_id).await?;
                 if name.contains(repo::ews::DELIMITER) {
                     return Err(CoreError::Other(format!(
@@ -7328,7 +7407,7 @@ impl Core {
                     })
                     .await?;
             }
-            MailProtocol::Exchange => {
+            MailProtocol::Exchange | MailProtocol::Graph => {
                 let config = self.folder_account_config(account_id).await?;
                 let remote_id = self
                     .db
@@ -7456,7 +7535,7 @@ impl Core {
                 sync::delete_folder_tree(&self.sync_ctx(), account_id, folder.path, delimiter)
                     .await?;
             }
-            MailProtocol::Exchange => {
+            MailProtocol::Exchange | MailProtocol::Graph => {
                 let config = self.folder_account_config(account_id).await?;
                 let remote_ids = self
                     .db
@@ -8780,6 +8859,13 @@ impl Core {
                         if updated != 1 {
                             return Err(CoreError::NotFound("draft".into()));
                         }
+                        if mail_protocol == MailProtocol::Graph {
+                            // Keep local edits if Outlook changes the same draft.
+                            tx.execute(
+                                "INSERT OR IGNORE INTO drafts_meta (message_id, mode) VALUES (?1, ?2)",
+                                rusqlite::params![id, args.mode],
+                            )?;
+                        }
                         left_thread = crate::sync::threading::place_reply_draft(&tx, id)?;
                         id
                     }
@@ -8939,7 +9025,7 @@ impl Core {
                     MailProtocol::Imap
                     | MailProtocol::Pop3
                     | MailProtocol::Local
-                    | MailProtocol::Exchange => false,
+                    | MailProtocol::Exchange | MailProtocol::Graph => false,
                 };
                 let sync_remote_account = if !security.enabled() && uploads_drafts {
                     tx.execute(
@@ -9288,7 +9374,7 @@ impl Core {
                         staged_paths = repo::messages::take_draft_attachment_paths(conn, draft_id)?;
                         repo::messages::delete(conn, draft_id)?;
                     }
-                    MailProtocol::Imap | MailProtocol::Exchange
+                    MailProtocol::Imap | MailProtocol::Exchange | MailProtocol::Graph
                         if (row.3.is_some() || row.10) && row.5 != roles::TRASH =>
                     {
                         // This draft exists on the IMAP or Exchange server.
@@ -9319,7 +9405,8 @@ impl Core {
                     MailProtocol::Imap
                     | MailProtocol::Pop3
                     | MailProtocol::Local
-                    | MailProtocol::Exchange => {
+                    | MailProtocol::Exchange
+                    | MailProtocol::Graph => {
                         // Purely local drafts have no remote copy to preserve.
                         staged_paths = repo::messages::take_draft_attachment_paths(conn, draft_id)?;
                         repo::messages::delete(conn, draft_id)?;
@@ -9653,7 +9740,8 @@ impl Core {
             | MailProtocol::Imap
             | MailProtocol::Jmap
             | MailProtocol::Local
-            | MailProtocol::Exchange => {
+            | MailProtocol::Exchange
+            | MailProtocol::Graph => {
                 return Err(error);
             }
         }
@@ -12540,26 +12628,39 @@ impl Core {
             // Scope not yet consented (or refresh token stale): widen consent
             // in the browser, then mint the Graph token again.
             Err(CoreError::NeedsReauth) => {
-                credentials::check_available_async(self.credentials.clone()).await?;
-                let outcome = tokio::select! {
-                    r = oauth::flow::authorize_with_broker(
-                        Provider::Microsoft,
-                        scopes,
-                        Some(&account.email),
-                        self.oauth_redirects.clone(),
-                        open_url,
-                    ) => r?,
-                    _ = self.oauth_cancel.notified() => {
-                        return Err(CoreError::Auth("sign-in cancelled".into()));
-                    }
-                };
-                self.store_sign_in(&account, outcome).await?;
+                self.grant_graph_feature(&account, scopes, open_url).await?;
                 self.tokens
                     .access_token_for_scope(account_id, Provider::Microsoft, &scope)
                     .await
             }
             Err(e) => Err(e),
         }
+    }
+
+    /// Widen consent while preserving the original mailbox audience and
+    /// checking that Microsoft signed in the expected user.
+    async fn grant_graph_feature(
+        &self,
+        account: &Account,
+        scopes: &[&str],
+        open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
+    ) -> Result<()> {
+        credentials::check_available_async(self.credentials.clone()).await?;
+        let cfg = oauth::providers::for_mail(account.provider, account.mail_protocol)
+            .ok_or_else(|| CoreError::Auth("unsupported mail sign-in".into()))?;
+        let outcome = tokio::select! {
+            r = oauth::flow::authorize_mail(
+                Provider::Microsoft, cfg,
+                scopes,
+                Some(&account.email),
+                self.oauth_redirects.clone(),
+                open_url,
+            ) => r?,
+            _ = self.oauth_cancel.notified() => {
+                return Err(CoreError::Auth("sign-in cancelled".into()));
+            }
+        };
+        self.store_sign_in(account, outcome).await
     }
 
     /// Create a Microsoft Teams online meeting for a Microsoft account and
@@ -13529,7 +13630,10 @@ impl Core {
                     account.id == account_id
                         && !matches!(
                             account.mail_protocol,
-                            MailProtocol::Pop3 | MailProtocol::Local | MailProtocol::Exchange
+                            MailProtocol::Pop3
+                                | MailProtocol::Local
+                                | MailProtocol::Exchange
+                                | MailProtocol::Graph
                         )
                 });
                 if !searchable {
@@ -20657,6 +20761,8 @@ mod account_backup_import_tests {
         shared.auth_kind = AuthKind::Oauth2;
         shared.settings.connection.oauth_login_email = Some("delegate@contoso.com".into());
         validate_portable_account(&shared).unwrap();
+        shared.mail_protocol = MailProtocol::Graph;
+        validate_portable_account(&shared).unwrap();
 
         // Invalid delegate email is rejected.
         let mut invalid = shared.clone();
@@ -20808,6 +20914,12 @@ mod account_backup_import_tests {
         };
         core.import_account_configs(vec![
             crafted(microsoft),
+            crafted(PortableAccountConfig {
+                provider: Provider::Microsoft,
+                auth_kind: AuthKind::Oauth2,
+                mail_protocol: MailProtocol::Graph,
+                ..portable_imap("graph@contoso.com")
+            }),
             crafted(gmail),
             crafted(portable_imap("me@example.com")),
         ])
@@ -20818,9 +20930,11 @@ mod account_backup_import_tests {
         let restored = |email: &str| configs.iter().find(|config| config.email == email).unwrap();
         for (email, servers) in [
             ("me@contoso.com", &accounts::providers::MICROSOFT),
+            ("graph@contoso.com", &accounts::providers::GRAPH),
             ("me@gmail.com", &accounts::providers::GMAIL),
         ] {
             let config = restored(email);
+            assert_eq!(config.mail_protocol, servers.mail_protocol);
             let connection = &config.settings.connection;
             assert_eq!(
                 (

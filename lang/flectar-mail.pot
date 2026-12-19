@@ -3883,7 +3883,6 @@ msgstr ""
 
 #: ui/app.slint
 #: ui/dialogs/settings-dialog.slint
-#: ui/views/onboarding-view.slint
 msgid "Add app keys in Sign-in settings to enable this provider."
 msgstr ""
 
@@ -7501,6 +7500,26 @@ msgstr ""
 msgid "Edit profiles…"
 msgstr ""
 
+#: ui/components/provider-button.slint
+msgid "Fastmail, Stalwart, Zoho, Yandex, iCloud and Proton via Bridge"
+msgstr ""
+
+#: ui/components/provider-button.slint
+msgid "Fastmail, Stalwart, Zoho, Yandex, iCloud and more"
+msgstr ""
+
+#: ui/components/provider-button.slint
+msgid "Add Gmail"
+msgstr ""
+
+#: ui/components/provider-button.slint
+msgid "Add Outlook or Microsoft 365"
+msgstr ""
+
+#: ui/components/provider-button.slint
+msgid "Includes Exchange Online"
+msgstr ""
+
 #: ui/components/rule-editor.slint
 msgctxt "rule field"
 msgid "From"
@@ -7958,6 +7977,7 @@ msgid "Under More"
 msgstr ""
 
 #: ui/components/settings-components.slint
+#: ui/views/onboarding-view.slint
 msgid "or"
 msgstr ""
 
@@ -8658,7 +8678,6 @@ msgid "Connect this device"
 msgstr ""
 
 #: ui/device-sync.slint
-#: ui/views/onboarding-view.slint
 msgid "Already syncing on another device? Add this one to it."
 msgstr ""
 
@@ -8679,22 +8698,18 @@ msgid "Enter the code your other device shows, or use your recovery code."
 msgstr ""
 
 #: ui/device-sync.slint
-#: ui/views/onboarding-view.slint
 msgid "Enter code"
 msgstr ""
 
 #: ui/device-sync.slint
-#: ui/views/onboarding-view.slint
 msgid "Scan QR code"
 msgstr ""
 
 #: ui/device-sync.slint
-#: ui/views/onboarding-view.slint
 msgid "Show QR code"
 msgstr ""
 
 #: ui/device-sync.slint
-#: ui/views/onboarding-view.slint
 msgid "Recovery code"
 msgstr ""
 
@@ -9040,8 +9055,8 @@ msgstr ""
 
 #: ui/device-sync.slint
 msgid ""
-"On your other device, open Flectar Mail and choose Enter code, on the "
-"welcome screen or in Settings → Sync → Connect this device. Then type:"
+"On your other device, choose Sync with another device on the welcome screen "
+"or go to Settings → Sync. Choose Enter code and type the code below."
 msgstr ""
 
 #: ui/device-sync.slint
@@ -9087,6 +9102,12 @@ msgstr ""
 
 #: ui/device-sync.slint
 msgid "Use your recovery code"
+msgstr ""
+
+#: ui/device-sync.slint
+msgid ""
+"On your other device, open Flectar Mail and go to Settings → Sync → Add a "
+"device."
 msgstr ""
 
 #: ui/device-sync.slint
@@ -10217,11 +10238,11 @@ msgid "Sign-in settings"
 msgstr ""
 
 #: ui/dialogs/oauth-setup-dialog.slint
-msgid "Use your own OAuth app registration for Outlook."
+msgid "Use your own OAuth app registration for Outlook or Microsoft 365."
 msgstr ""
 
 #: ui/dialogs/oauth-setup-dialog.slint
-msgid "Use your own OAuth app registration for Gmail or Outlook."
+msgid "Use your own OAuth app registration for Gmail, Outlook or Microsoft 365."
 msgstr ""
 
 #: ui/dialogs/oauth-setup-dialog.slint
@@ -10354,8 +10375,8 @@ msgstr ""
 
 #: ui/dialogs/oauth-setup-dialog.slint
 msgid ""
-"Use a public desktop app registration in Microsoft Entra. No client secret "
-"is needed."
+"In Microsoft Entra, register a desktop app for Flectar Mail with http://"
+"localhost as its redirect URI. Leave the client secret blank."
 msgstr ""
 
 #: ui/dialogs/oauth-setup-dialog.slint
@@ -10372,8 +10393,8 @@ msgstr ""
 
 #: ui/dialogs/oauth-setup-dialog.slint
 msgid ""
-"Gmail also works without app keys. Close this, choose Connect another "
-"provider, and sign in with a Google app password."
+"If your Google Account supports app passwords, you can also connect Gmail "
+"over IMAP with an app password."
 msgstr ""
 
 #: ui/dialogs/oauth-setup-dialog.slint
@@ -11980,15 +12001,7 @@ msgid "Delete profile"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Add Gmail"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
 msgid "For Gmail with an app password, use Add mail account."
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Add Outlook"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -12014,6 +12027,10 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Connected · JMAP"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Connected · Microsoft Graph"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -12121,6 +12138,12 @@ msgstr ""
 msgid ""
 "Messages and their attachments up to 25 MB download ahead of time, to open "
 "them offline."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"Messages without attachments download ahead of time. Others download when "
+"you open them."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -15707,7 +15730,11 @@ msgid "Close folders"
 msgstr ""
 
 #: ui/views/onboarding-view.slint
-msgid "Connect an account to get started."
+msgid "Continue in your browser"
+msgstr ""
+
+#: ui/views/onboarding-view.slint
+msgid "Choose your email provider"
 msgstr ""
 
 #: ui/views/onboarding-view.slint
@@ -15715,11 +15742,15 @@ msgid "Continue with Gmail"
 msgstr ""
 
 #: ui/views/onboarding-view.slint
-msgid "For Gmail with an app password, use Connect another provider."
+msgid "Use a Gmail app password"
 msgstr ""
 
 #: ui/views/onboarding-view.slint
-msgid "Continue with Outlook"
+msgid "Continue with Outlook or Microsoft 365"
+msgstr ""
+
+#: ui/views/onboarding-view.slint
+msgid "Set up Outlook or Microsoft 365"
 msgstr ""
 
 #: ui/views/onboarding-view.slint
@@ -15727,19 +15758,17 @@ msgid "Connect another provider"
 msgstr ""
 
 #: ui/views/onboarding-view.slint
-msgid "Add your own app keys to enable Gmail and Outlook."
+msgid "Sync with another device"
 msgstr ""
 
 #: ui/views/onboarding-view.slint
-msgid "Add your own app keys to enable Gmail."
+msgid "Connect Gmail"
 msgstr ""
 
 #: ui/views/onboarding-view.slint
-msgid "Add your own app key to enable Outlook."
-msgstr ""
-
-#: ui/views/onboarding-view.slint
-msgid "Moving from Thunderbird, K-9 Mail, or another device?"
+msgid ""
+"Use an app password created in your Google Account. Keep your regular Google "
+"password private."
 msgstr ""
 
 #: ui/views/onboarding-view.slint
@@ -15757,11 +15786,19 @@ msgid ""
 msgstr ""
 
 #: ui/views/onboarding-view.slint
-msgid "Connect using IMAP and SMTP."
+msgid "Enter your email address to look up IMAP and SMTP settings."
+msgstr ""
+
+#: ui/views/onboarding-view.slint
+msgid "How to get an app password"
 msgstr ""
 
 #: ui/views/onboarding-view.slint
 msgid "Username (defaults to email)"
+msgstr ""
+
+#: ui/views/onboarding-view.slint
+msgid "Google app password"
 msgstr ""
 
 #: ui/views/onboarding-view.slint
