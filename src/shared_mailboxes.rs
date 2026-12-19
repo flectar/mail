@@ -11,6 +11,7 @@ pub(super) fn install(
     state: &Rc<RefCell<InboxState>>,
     runtime: &tokio::runtime::Handle,
     ui_tasks: &UiSender<UiTaskUpdate>,
+    opener: ExternalUrlOpener,
 ) {
     let weak = app.as_weak();
     let state = Rc::clone(state);
@@ -22,7 +23,7 @@ pub(super) fn install(
                 return;
             };
             let ui = app.global::<SharedMailboxes>();
-            if ui.get_adding() {
+            if ui.get_adding() || app.get_oauth_in_progress() {
                 return;
             }
             let (core, owner) = {
@@ -43,9 +44,22 @@ pub(super) fn install(
             let address = address.trim().to_owned();
             let weak = app.as_weak();
             let updates = ui_tasks.clone();
+            let opener = opener.clone();
+            let browser_app = weak.clone();
             runtime.spawn(async move {
+                let mut asked = false;
                 let result = core
-                    .add_microsoft_shared_mailbox(i64::from(owner_id), &address)
+                    .add_microsoft_shared_mailbox(i64::from(owner_id), &address, |url| {
+                        asked = true;
+                        let _ = browser_app.upgrade_in_event_loop(|app| {
+                            app.set_oauth_in_progress(true);
+                            app.set_oauth_browser_error(false);
+                            app.set_sync_status(UiMessage::plain(
+                                "Complete sign-in in your browser, or choose Cancel here.",
+                            ));
+                        });
+                        crate::oauth_browser::begin(browser_app, url, opener)
+                    })
                     .await;
                 if let Ok(Ok(account)) = &result {
                     let _ = updates
@@ -66,6 +80,12 @@ pub(super) fn install(
                         .await;
                 }
                 let _ = weak.upgrade_in_event_loop(move |app| {
+                    if asked {
+                        app.set_oauth_in_progress(false);
+                        app.set_oauth_authorization_url("".into());
+                        app.set_oauth_browser_error(false);
+                        app.set_sync_status(UiMessage::EMPTY);
+                    }
                     show(&app, owner_id, &owner, &address, result);
                 });
             });

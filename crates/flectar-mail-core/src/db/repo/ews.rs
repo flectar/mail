@@ -1,6 +1,8 @@
 //! What the sync of an Exchange account keeps (#809): the server's folder
 //! tree, where each folder's changes were read up to, and which messages a
-//! folder's listing has met.
+//! folder's listing has met. Graph and EWS use the same schema and offline
+//! operations. The historical `ews_` columns store opaque remote identifiers
+//! and cursors scoped to an account whose transport never changes.
 
 use crate::error::Result;
 use crate::models::now_ms;
@@ -371,6 +373,9 @@ fn remove_folder(conn: &Connection, folder_id: i64) -> Result<Removed> {
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut removed = Removed::default();
     for (id, thread_id, path) in rows {
+        if detach_edited_draft(conn, id)? {
+            continue;
+        }
         removed.thread(thread_id);
         removed.paths.extend(path);
         super::messages::delete(conn, id)?;
@@ -491,7 +496,7 @@ pub fn finish_listing(conn: &Connection, folder_id: i64) -> Result<Removed> {
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut removed = Removed::default();
     for (id, thread_id, path) in rows {
-        if super::actions::has_pending_for_message(conn, id)? {
+        if super::actions::has_pending_for_message(conn, id)? || detach_edited_draft(conn, id)? {
             continue;
         }
         removed.thread(thread_id);
@@ -523,6 +528,7 @@ pub struct KeptMessage {
     pub is_read: bool,
     pub is_starred: bool,
     pub is_draft: bool,
+    pub graph_draft_key: Option<String>,
     pub has_attachments: bool,
     /// What the server said the message takes, attachments included.
     pub size: Option<i64>,
@@ -532,7 +538,7 @@ pub fn message(conn: &Connection, account_id: i64, ews_id: &str) -> Result<Optio
     Ok(conn
         .prepare_cached(
             "SELECT id, folder_id, thread_id, raw_path, subject, is_read, is_starred, is_draft,
-                    has_attachments, size
+                    has_attachments, size, graph_draft_key
              FROM messages WHERE account_id = ?1 AND ews_id = ?2",
         )?
         .query_row(params![account_id, ews_id], |row| {
@@ -547,6 +553,7 @@ pub fn message(conn: &Connection, account_id: i64, ews_id: &str) -> Result<Optio
                 is_draft: row.get(7)?,
                 has_attachments: row.get(8)?,
                 size: row.get(9)?,
+                graph_draft_key: row.get(10)?,
             })
         })
         .optional()?)
@@ -601,12 +608,27 @@ pub fn set_read(conn: &Connection, message: &KeptMessage, is_read: bool) -> Resu
     Ok(true)
 }
 
+/// A server draft edited on this device has a drafts_meta row. If Outlook
+/// changes or deletes its copy, leave the user's work as a local draft.
+fn detach_edited_draft(conn: &Connection, id: i64) -> Result<bool> {
+    Ok(conn
+        .prepare_cached(
+            "UPDATE messages SET ews_id = NULL, graph_draft_key = NULL, ews_unlisted = 0
+         WHERE id = ?1 AND is_draft = 1 AND graph_draft_key IS NOT NULL
+           AND EXISTS (SELECT 1 FROM drafts_meta WHERE message_id = ?1)",
+        )?
+        .execute([id])?
+        == 1)
+}
+
 /// Removes a message that is no longer on the server, unless work queued on
 /// it waits. Returns what that removed; its thread is the caller's to
 /// recompute.
 pub fn remove_message(conn: &Connection, message: &KeptMessage) -> Result<Removed> {
     let mut removed = Removed::default();
-    if super::actions::has_pending_for_message(conn, message.id)? {
+    if super::actions::has_pending_for_message(conn, message.id)?
+        || detach_edited_draft(conn, message.id)?
+    {
         return Ok(removed);
     }
     removed.thread(message.thread_id);
@@ -704,6 +726,17 @@ pub fn deletion_queued(conn: &Connection, account_id: i64, ews_id: &str) -> Resu
         .query_row(params![account_id, ews_id], |row| row.get(0))?)
 }
 
+/// A temporary Graph draft being assembled by the submission worker.
+pub fn uploading_draft(conn: &Connection, account_id: i64, id: &str) -> Result<bool> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM pending_actions
+         WHERE account_id = ?1 AND kind = 'send' AND state IN ('pending', 'inflight')
+           AND json_extract(payload, '$.graphDraftId') = ?2)",
+        )?
+        .query_row(params![account_id, id], |row| row.get(0))?)
+}
+
 /// The folder the server has a message in: the one a queued move takes it
 /// from, while the move waits, or the one it shows in here.
 pub fn server_folder(conn: &Connection, message: &KeptMessage) -> Result<Option<i64>> {
@@ -740,6 +773,9 @@ pub fn folder_ews_id(conn: &Connection, account_id: i64, folder_id: i64) -> Resu
 /// caller's to recompute.
 pub fn forget(conn: &Connection, id: i64) -> Result<Removed> {
     let mut removed = Removed::default();
+    if detach_edited_draft(conn, id)? {
+        return Ok(removed);
+    }
     let Some((thread_id, raw_path)) = conn
         .query_row(
             "SELECT thread_id, raw_path FROM messages WHERE id = ?1",
@@ -833,13 +869,14 @@ pub struct QueuedBody {
 /// Repeats the WHERE terms of `idx_messages_ews_pending_body`, so the queue
 /// is read from that index. `?6` picks the Inbox's messages, or everything
 /// else but Spam and Trash, and `?7` lists the folders this device leaves
-/// out. A body that failed waits as IMAP's do.
+/// out. `?8` allows prefetching full messages with attachments.
 const BODY_DOWNLOAD_QUEUE: &str = "SELECT m.id, COALESCE(m.size, 0) FROM messages m
      LEFT JOIN sync_failures sf ON sf.stage = 'content' AND sf.message_id = m.id
      WHERE m.account_id = ?1 AND m.ews_id IS NOT NULL AND m.body_state = 'none'
        AND (sf.id IS NULL OR sf.next_retry_at IS NULL OR sf.next_retry_at <= ?3)
        AND (?4 IS NULL OR COALESCE(m.internal_date, m.date) >= ?4)
        AND COALESCE(m.size, 0) <= ?5
+       AND (?8 OR m.has_attachments = 0)
        AND (m.folder_id IS NOT NULL AND m.folder_id IN
          (SELECT id FROM folders WHERE account_id = ?1 AND role = 'inbox')) = ?6
        AND (m.folder_id IS NULL OR m.folder_id NOT IN
@@ -859,6 +896,7 @@ pub fn body_download_queue(
     largest: i64,
     limit: i64,
     left_out: &[i64],
+    include_attachments: bool,
 ) -> Result<Vec<QueuedBody>> {
     let left_out = serde_json::to_string(left_out)?;
     let mut stmt = conn.prepare_cached(BODY_DOWNLOAD_QUEUE)?;
@@ -876,7 +914,8 @@ pub fn body_download_queue(
                 since,
                 largest,
                 inbox,
-                left_out
+                left_out,
+                include_attachments
             ],
             |row| {
                 Ok(QueuedBody {
