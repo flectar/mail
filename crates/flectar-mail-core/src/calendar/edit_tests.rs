@@ -542,6 +542,14 @@ fn occurrences_changed_apart_get_the_reminders_too() {
     assert_eq!(leads(found.series.as_deref().unwrap()), [5]);
     assert_eq!(found.occurrences.len(), 1);
     assert_eq!(leads(&found.occurrences[0].1), [5]);
+    // The same new alarm in each, by its UID, as JSCalendar keeps one alert
+    // of the series for its occurrences.
+    let uids: Vec<String> = lines(&out)
+        .into_iter()
+        .filter(|line| line.starts_with("UID:") && line != "UID:a@example.com")
+        .collect();
+    assert_eq!(uids.len(), 2, "{out}");
+    assert_eq!(uids[0], uids[1]);
 }
 
 #[test]
