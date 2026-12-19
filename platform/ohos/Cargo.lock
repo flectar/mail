@@ -2080,14 +2080,18 @@ dependencies = [
 name = "flectar-mail-ohos"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "flectar-mail",
  "libc",
+ "rustls",
+ "rustls-platform-verifier",
  "serde_json",
  "slint-ohos-backend",
  "tokio",
  "tracing",
  "tracing-subscriber",
  "url",
+ "webpki-roots",
 ]
 
 [[package]]
