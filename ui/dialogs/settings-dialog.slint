@@ -5901,8 +5901,8 @@ export component SettingsDialog inherits Rectangle {
                         if account-panel.buttons-stacked : VerticalLayout {
                             spacing: 8px;
                             Button {
-                                height: LayoutMetrics.touch-target;
-                                label-overflow: elide;
+                                height: max(LayoutMetrics.touch-target, self.label-height);
+                                wrap-label: true;
                                 text: root.account_setup_in_progress ? @tr("Connecting…") : root.account_editing ? @tr("Save account") : @tr("Connect account");
                                 primary: true;
                                 enabled: root.account_form_valid && !root.account_setup_in_progress;
@@ -5911,7 +5911,7 @@ export component SettingsDialog inherits Rectangle {
                                     root.add_password_account(root.account_protocol, root.account_email, root.account_username, root.account_password, root.jmap_url, root.incoming_host, root.incoming_port, root.smtp_host, root.smtp_port);
                                 }
                             }
-                            Button { height: LayoutMetrics.touch-target; label-overflow: elide; text: @tr("Cancel"); clicked => { root.account_form_open = false; } }
+                            Button { height: max(LayoutMetrics.touch-target, self.label-height); wrap-label: true; text: @tr("Cancel"); clicked => { root.account_form_open = false; } }
                         }
                     }
                 }
