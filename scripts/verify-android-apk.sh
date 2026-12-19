@@ -83,6 +83,23 @@ assert_contains "$xmltree" 'com.flectar.mail.JoinActivity' 'reminder Join activi
 assert_contains "$xmltree" 'com.flectar.mail.MailCheckJob' 'background mail check job'
 assert_contains "$xmltree" 'android.permission.BIND_JOB_SERVICE' 'mail check job binding permission'
 assert_contains "$xmltree" 'android:allowBackup(0x01010280)=(type 0x12)0x0' 'Android backup disabled'
+# Android 12 and later read the data extraction rules instead, which keep
+# everything out of cloud backup and device-to-device transfer.
+rules_entry="$($aapt dump --values resources "$apk" | awk '
+  / com\.flectar\.mail:xml\/data_extraction_rules: t=/ { id = $2; next }
+  id != "" && /\(string8\) "/ { sub(/.*\(string8\) "/, ""); sub(/".*/, ""); print id, $0; exit }')"
+if [[ -z "$rules_entry" ]]; then
+  printf 'APK verification failed: data extraction rules resource is missing\n' >&2
+  exit 1
+fi
+assert_contains "$xmltree" "=@${rules_entry%% *}" 'data extraction rules referenced'
+rules="$($aapt dump xmltree "$apk" "${rules_entry#* }")"
+assert_contains "$rules" 'E: cloud-backup' 'cloud backup rules'
+assert_contains "$rules" 'E: device-transfer' 'device transfer rules'
+if [[ "$rules" == *'E: include'* ]]; then
+  printf 'APK verification failed: data extraction rules include app data\n' >&2
+  exit 1
+fi
 
 if [[ "$badging" == *"application-debuggable"* ]]; then
   printf 'APK verification failed: release application is debuggable\n' >&2
