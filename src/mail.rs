@@ -106,8 +106,10 @@ pub struct MailMessage {
     /// reader's details. Mail-list pages know only the To recipients.
     pub to_people: Vec<Address>,
     pub cc_people: Vec<Address>,
+    /// The message's whole Reply-To, which its details list.
+    pub reply_to_people: Vec<Address>,
     /// Where Reply sends an answer, when the reader shows it under the
-    /// sender (#1111). Loaded with the message.
+    /// sender (#1111). Loaded with the open message.
     pub reply_to_line: Option<flectar_mail_core::reply_to_line::ReplyToLine>,
     pub label: String,
     pub unread: bool,
@@ -186,6 +188,7 @@ impl MailMessage {
             to: email.to.to_owned(),
             to_people: Vec::new(),
             cc_people: Vec::new(),
+            reply_to_people: Vec::new(),
             reply_to_line: None,
             label: email.label.to_owned(),
             unread: email.unread,
@@ -1628,9 +1631,11 @@ impl CoreMailSource {
                 .get_body(message_id)
                 .await
                 .map_err(|error| error.to_string())?;
+            let reply_to_line = self.reply_to_line(&message).await;
             let mut message = detail_to_conversation_message(row, &message, true)
                 .ok_or_else(|| "message id is out of range".to_owned())?;
             message.invitation = self.invitation_card(message_id).await;
+            message.reply_to_line = reply_to_line;
             return Ok(MailConversation {
                 messages: vec![message],
             });
@@ -1652,6 +1657,7 @@ impl CoreMailSource {
             .get_body(selected_message_id)
             .await
             .map_err(|error| error.to_string())?;
+        let reply_to_line = self.reply_to_line(&selected).await;
         if let Some(message) = thread
             .messages
             .iter_mut()
@@ -1677,8 +1683,31 @@ impl CoreMailSource {
             .find(|message| i64::from(message.id) == selected_message_id)
         {
             message.invitation = card;
+            message.reply_to_line = reply_to_line;
         }
         Ok(MailConversation { messages })
+    }
+
+    /// Where Reply would send an answer to `message`, when the reader says
+    /// so under its sender (#1111). It tells one's own addresses with the
+    /// identities of the account Reply answers from, as Reply does.
+    async fn reply_to_line(
+        &self,
+        message: &MessageDetail,
+    ) -> Option<flectar_mail_core::reply_to_line::ReplyToLine> {
+        if message.reply_to.is_empty() {
+            return None;
+        }
+        // Without an account that answers, Reply can't send, and no address
+        // is one's own.
+        let identities = self
+            .answering_account(message)
+            .await
+            .map(|(_, identities, _)| identities)
+            .unwrap_or_default();
+        flectar_mail_core::reply_to_line::reply_to_line(message, |email| {
+            flectar_mail_core::sender_identities::is_own_address(&identities, email)
+        })
     }
 
     pub async fn load_compose_source(
@@ -4955,6 +4984,7 @@ fn summary_to_message(
         to: String::new(),
         to_people: Vec::new(),
         cc_people: Vec::new(),
+        reply_to_people: Vec::new(),
         reply_to_line: None,
         label: if thread.unread_count > 0 {
             "UNREAD".to_owned()
@@ -5086,6 +5116,7 @@ fn message_summary_to_message(
         to: recipients_line(&message.to, &[]),
         to_people: message.to.clone(),
         cc_people: Vec::new(),
+        reply_to_people: Vec::new(),
         reply_to_line: None,
         label: if message.is_draft {
             "DRAFT".to_owned()
@@ -5206,7 +5237,8 @@ fn detail_to_message(row: &MailMessage, message: &MessageDetail, body_loaded: bo
         to: recipients_line(&message.to, &message.cc),
         to_people: message.to.clone(),
         cc_people: message.cc.clone(),
-        reply_to_line: flectar_mail_core::reply_to_line::reply_to_line(message),
+        reply_to_people: message.reply_to.clone(),
+        reply_to_line: None,
         label: if message.is_draft {
             "DRAFT".to_owned()
         } else if message.is_outgoing {

@@ -15,15 +15,39 @@ pub struct ReplyToLine {
 }
 
 /// The line a message's Reply-To (RFC 5322 section 3.6.2) earns. None when
-/// it names no one, or names only the author or people the message is
-/// already to, since the line would add nothing then.
-pub fn reply_to_line(message: &MessageDetail) -> Option<ReplyToLine> {
+/// Reply doesn't use it, or when it names no one, or names only the author
+/// or people the message is already to, since the line would add nothing
+/// then. `is_own` tells the account's own addresses, as Reply tells them.
+pub fn reply_to_line(
+    message: &MessageDetail,
+    is_own: impl Fn(&str) -> bool,
+) -> Option<ReplyToLine> {
+    // Reply follows up one's own message with the people it went to and
+    // leaves its Reply-To out, unless it went to no one else. A From with
+    // one's own address is otherwise checked like any other, since anyone
+    // can write it.
+    if is_own(&message.from.email)
+        && message
+            .to
+            .iter()
+            .chain(&message.cc)
+            .any(|address| !address.email.trim().is_empty() && !is_own(&address.email))
+    {
+        return None;
+    }
+    // Reply leaves one's own addresses out.
+    let reply_to: Vec<Address> = message
+        .reply_to
+        .iter()
+        .filter(|address| !is_own(&address.email))
+        .cloned()
+        .collect();
     line(
         &message.from,
         &message.to,
-        &message.reply_to,
+        &reply_to,
         message.sender_verification,
-        message.is_outgoing || message.is_draft,
+        message.is_draft,
     )
 }
 
@@ -32,7 +56,7 @@ fn line(
     to: &[Address],
     reply_to: &[Address],
     verification: SenderVerification,
-    own: bool,
+    draft: bool,
 ) -> Option<ReplyToLine> {
     let known: Vec<String> = std::iter::once(from)
         .chain(to)
@@ -53,8 +77,8 @@ fn line(
     if addresses.is_empty() || seen.iter().all(|key| known.contains(key)) {
         return None;
     }
-    // Mail one sent oneself carries no receiver's verdict on its sender.
-    let warning = !own
+    // A draft is one's own words, not yet anyone's mail.
+    let warning = !draft
         && !verification.is_verified()
         && addresses
             .iter()
@@ -63,11 +87,15 @@ fn line(
 }
 
 /// An address as compared: its local part with ASCII letters lowercased,
-/// as replies compare them, and its domain in its ASCII form. None for an
-/// address without both.
+/// as replies compare them, and its domain in its ASCII form, or as written
+/// when IDNA refuses it, since Reply still sends there. None for an address
+/// without both, which Reply can't send to.
 fn mailbox_key(email: &str) -> Option<String> {
     let (local, domain) = email.trim().rsplit_once('@')?;
-    let domain = ascii_domain(domain)?;
+    let domain = ascii_domain(domain).or_else(|| {
+        let domain = domain.trim().trim_end_matches('.');
+        (!domain.is_empty()).then(|| domain.to_lowercase())
+    })?;
     (!local.is_empty()).then(|| format!("{}@{domain}", local.to_ascii_lowercase()))
 }
 
@@ -84,16 +112,18 @@ fn ascii_domain(domain: &str) -> Option<String> {
 }
 
 /// The domain an organization registered, which its subdomains share: the
-/// public suffix and one label more, as DMARC's relaxed alignment compares
-/// domains (RFC 7489 section 3.2). A name with no public suffix above it,
-/// such as `localhost`, is its own.
+/// public suffix and one label more, as RFC 7489 section 3.2 found the
+/// Organizational Domain for relaxed alignment. RFC 9989, which obsoletes
+/// it, finds it with a DNS tree walk instead (section 4.10), which would
+/// take DNS lookups for every message shown, so the list stands in offline.
+/// A name with no public suffix above it, such as `localhost`, is its own.
 fn organizational_domain(domain: &str) -> String {
     psl::domain_str(domain).unwrap_or(domain).to_owned()
 }
 
 /// Whether two addresses' domains belong to one organization, as in
 /// `help@support.example.com` and `news@example.com`. An address without a
-/// domain belongs to none.
+/// domain, or with one IDNA refuses, belongs to none.
 fn same_organization(a: &str, b: &str) -> bool {
     let organization = |email: &str| {
         let (_, domain) = email.trim().rsplit_once('@')?;
@@ -327,17 +357,174 @@ mod tests {
         }
     }
 
+    fn detail(from: &str, to: &[&str], reply_to: &[&str]) -> MessageDetail {
+        MessageDetail {
+            id: 1,
+            thread_id: 1,
+            account_id: 1,
+            from: address(from),
+            to: to.iter().map(|email| address(email)).collect(),
+            cc: Vec::new(),
+            reply_to: reply_to.iter().map(|email| address(email)).collect(),
+            subject: String::new(),
+            date: 0,
+            is_read: true,
+            is_starred: false,
+            is_draft: false,
+            is_outgoing: false,
+            snippet: String::new(),
+            body_state: "cached".into(),
+            text_body: None,
+            html_body: None,
+            automation_note: None,
+            attachments: Vec::new(),
+            list_unsubscribe: None,
+            list_unsubscribe_post: None,
+            via: None,
+            sender_verification: SenderVerification::None,
+            send_state: None,
+            send_error: None,
+            in_spam: false,
+            sender_blocked: false,
+            receipt_request: None,
+            returned_receipts: Vec::new(),
+        }
+    }
+
+    fn me(email: &str) -> bool {
+        email.trim().eq_ignore_ascii_case("me@home.test")
+    }
+
     #[test]
-    fn does_not_emphasize_ones_own_mail() {
+    fn a_forged_own_address_is_checked_like_any_sender() {
+        let mut message = detail(
+            "me@home.test",
+            &["me@home.test"],
+            &["collect@elsewhere.test"],
+        );
+        // As ingest marks a From of one's own.
+        message.is_outgoing = true;
+        let line = reply_to_line(&message, me).unwrap();
+        assert_eq!(line.addresses, vec![address("collect@elsewhere.test")]);
+        assert!(line.warning);
+    }
+
+    #[test]
+    fn ones_own_message_to_others_shows_no_line() {
+        let mut message = detail(
+            "me@home.test",
+            &["ana@example.com"],
+            &["desk@elsewhere.test"],
+        );
+        message.is_outgoing = true;
+        assert_eq!(reply_to_line(&message, me), None);
+        // Someone else on Cc is someone else too.
+        let mut message = detail("me@home.test", &["me@home.test"], &["desk@elsewhere.test"]);
+        message.cc = vec![address("ana@example.com")];
+        assert_eq!(reply_to_line(&message, me), None);
+    }
+
+    #[test]
+    fn leaves_ones_own_addresses_out_of_the_reply_to() {
+        let message = detail("ana@example.com", &["team@example.com"], &["ME@home.test"]);
+        assert_eq!(reply_to_line(&message, me), None);
+        let message = detail(
+            "ana@example.com",
+            &["team@example.com"],
+            &["me@home.test", "desk@example.com"],
+        );
+        let line = reply_to_line(&message, me).unwrap();
+        assert_eq!(line.addresses, vec![address("desk@example.com")]);
+        assert!(!line.warning);
+    }
+
+    #[test]
+    fn a_draft_never_warns_and_sent_mail_does_not_skip_the_check() {
+        let mut message = detail(
+            "ana@example.com",
+            &["me@home.test"],
+            &["collect@elsewhere.test"],
+        );
+        message.is_outgoing = true;
+        assert!(reply_to_line(&message, |_| false).unwrap().warning);
+        message.is_draft = true;
+        assert!(!reply_to_line(&message, |_| false).unwrap().warning);
+    }
+
+    #[test]
+    fn a_verified_sender_reaches_the_line_unemphasized() {
+        let mut message = detail(
+            "billing@bank.example",
+            &["me@home.test"],
+            &["collect@elsewhere.test"],
+        );
+        message.sender_verification = SenderVerification::Domain;
+        assert!(!reply_to_line(&message, me).unwrap().warning);
+    }
+
+    #[test]
+    fn emphasizes_a_domain_idna_refuses() {
+        for reply_to in [
+            "collect@xn--a.elsewhere.test",
+            "collect@xn--0.elsewhere.test",
+        ] {
+            assert_eq!(
+                shown(
+                    "billing@bank.example",
+                    &["me@home.test"],
+                    &[reply_to],
+                    SenderVerification::None
+                ),
+                Some(true),
+                "{reply_to}"
+            );
+        }
+        // A label IDNA refuses is no part of the sender's organization,
+        // even under the sender's own domain.
+        assert_eq!(
+            shown(
+                "billing@bank.example",
+                &[],
+                &["help@xn--a.bank.example"],
+                SenderVerification::None
+            ),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn keeps_an_address_idna_refuses_beside_ones_it_reads() {
         let line = line(
-            &address("me@home.test"),
-            &[address("ana@example.com")],
-            &[address("desk@elsewhere.test")],
+            &address("billing@bank.example"),
+            &[address("me@home.test")],
+            &[
+                address("help@bank.example"),
+                address("Collect@XN--A.elsewhere.test"),
+                address("collect@xn--a.elsewhere.test."),
+                address("not an address"),
+            ],
             SenderVerification::None,
-            true,
+            false,
         )
         .unwrap();
-        assert!(!line.warning);
+        assert_eq!(
+            line.addresses,
+            vec![
+                address("help@bank.example"),
+                address("Collect@XN--A.elsewhere.test")
+            ]
+        );
+        assert!(line.warning);
+        // Known addresses written alike still hide the line.
+        assert_eq!(
+            shown(
+                "billing@xn--a.bank.example",
+                &[],
+                &["BILLING@xn--a.bank.example"],
+                SenderVerification::None
+            ),
+            None
+        );
     }
 
     #[test]

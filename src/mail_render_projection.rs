@@ -212,7 +212,7 @@ pub(super) fn message_details(email: &MailMessage) -> MessageDetails {
         ModelRc::new(VecModel::from(
             people
                 .iter()
-                .map(|person| line(person.name.as_deref(), &person.email))
+                .map(|person| line(person.name.as_deref(), person.email.trim()))
                 .collect::<Vec<_>>(),
         ))
     };
@@ -231,7 +231,7 @@ pub(super) fn message_details(email: &MailMessage) -> MessageDetails {
         to: lines(&email.to_people),
         cc: lines(&email.cc_people),
         date: date.into(),
-        reply_to: lines(reply_to.map_or(&[], |reply_to| reply_to.addresses.as_slice())),
+        reply_to: lines(&email.reply_to_people),
         reply_to_addresses: reply_to
             .map(|reply_to| {
                 reply_to

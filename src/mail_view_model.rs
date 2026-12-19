@@ -101,6 +101,7 @@ pub(super) fn carry_selected_detail(
     summary.to = std::mem::take(&mut selected_detail.to);
     summary.to_people = std::mem::take(&mut selected_detail.to_people);
     summary.cc_people = std::mem::take(&mut selected_detail.cc_people);
+    summary.reply_to_people = std::mem::take(&mut selected_detail.reply_to_people);
     summary.reply_to_line = selected_detail.reply_to_line.take();
     summary.attachments = std::mem::take(&mut selected_detail.attachments);
     summary.body_pending = false;
@@ -2634,6 +2635,7 @@ mod tests {
             to: String::new(),
             to_people: Vec::new(),
             cc_people: Vec::new(),
+            reply_to_people: Vec::new(),
             reply_to_line: None,
             label: String::new(),
             unread: false,
@@ -2712,17 +2714,25 @@ mod tests {
         assert_eq!(details.reply_to_addresses, "");
         assert!(!details.reply_to_warning);
 
+        let people = vec![
+            Address {
+                name: Some("Billing".into()),
+                email: "collect@elsewhere.test".into(),
+            },
+            Address {
+                name: None,
+                email: " desk@elsewhere.test ".into(),
+            },
+        ];
+        // A list that asks replies to go to itself hides the line, and its
+        // details still say so.
+        email.reply_to_people = people.clone();
+        let details = super::super::mail_render_projection::message_details(&email);
+        assert_eq!(details.reply_to_addresses, "");
+        assert_eq!(details.reply_to.row_count(), 2);
+
         email.reply_to_line = Some(ReplyToLine {
-            addresses: vec![
-                Address {
-                    name: Some("Billing".into()),
-                    email: "collect@elsewhere.test".into(),
-                },
-                Address {
-                    name: None,
-                    email: " desk@elsewhere.test ".into(),
-                },
-            ],
+            addresses: people,
             warning: true,
         });
         let details = super::super::mail_render_projection::message_details(&email);
@@ -2730,6 +2740,7 @@ mod tests {
             details.reply_to.row_data(0).unwrap(),
             "Billing <collect@elsewhere.test>"
         );
+        assert_eq!(details.reply_to.row_data(1).unwrap(), "desk@elsewhere.test");
         assert_eq!(
             details.reply_to_addresses,
             "collect@elsewhere.test, desk@elsewhere.test"
@@ -2751,9 +2762,11 @@ mod tests {
         let mut open = message(1);
         open.body_pending = false;
         open.reply_to_line = Some(line.clone());
+        open.reply_to_people = line.addresses.clone();
         let mut old = vec![open];
         let mut refreshed = vec![message(1)];
         carry_selected_detail(&mut old, &mut refreshed, Some(1));
+        assert_eq!(refreshed[0].reply_to_people, line.addresses);
         assert_eq!(refreshed[0].reply_to_line, Some(line));
     }
 
