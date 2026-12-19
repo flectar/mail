@@ -9687,6 +9687,38 @@ async fn jmap_reminders_chosen_for_a_series_leave_its_occurrences_alone() {
         .collect();
     assert_eq!(offsets, [json!("-PT30M")], "{kept}");
     assert_eq!(kept["recurrenceOverrides"], moved, "{}", sets[0]["update"]);
+    // The old alert went, so the moved occurrence went along as it was
+    // (see `alerts::occurrences_along`).
+    let along =
+        |set: &Value| set["update"]["e1"]["recurrenceOverrides/2026-12-28T09:00:00"].clone();
+    assert_eq!(along(&sets[0]), moved["2026-12-28T09:00:00"]);
+
+    // The first one, at 09:00 in Madrid, snoozed at 08:36 until 08:41: an
+    // alert comes, and nothing goes.
+    let (first, minute) = (1_797_840_000_000, 60_000);
+    let snoozed = first - 24 * minute;
+    let until = snoozed + 5 * minute;
+    assert!(
+        acknowledged_there(
+            &ctx,
+            &mock,
+            connection,
+            weekly,
+            (first, snoozed, Some(until))
+        )
+        .await
+    );
+    let sets = mock.calls("CalendarEvent/set");
+    assert_eq!(along(&sets[1]), Value::Null, "{}", sets[1]["update"]);
+    // Dismissed once it came back, the snooze goes, and the occurrence
+    // goes along again.
+    let done = until + minute;
+    assert!(acknowledged_there(&ctx, &mock, connection, weekly, (first, done, None)).await);
+    let sets = mock.calls("CalendarEvent/set");
+    assert_eq!(along(&sets[2]), moved["2026-12-28T09:00:00"]);
+    let kept = kept_event(&calendars, "e1");
+    assert_eq!(kept["alerts"].as_object().unwrap().len(), 1, "{kept}");
+    assert_eq!(kept["recurrenceOverrides"], moved);
     mock.task.abort();
 }
 

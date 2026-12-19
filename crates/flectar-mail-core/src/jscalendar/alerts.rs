@@ -105,6 +105,67 @@ pub fn takes_defaults(event: &Map<String, Value>) -> bool {
     event.get("useDefaultAlerts").and_then(Value::as_bool) == Some(true)
 }
 
+/// Adds to `patch`, a change of the server's event `server` that takes
+/// alerts out of it, each occurrence changed apart that the patch leaves
+/// alone, as the server has it: Cyrus (3.13) keeps those alerts in such an
+/// occurrence otherwise, and refuses the change (invalidProperties). They
+/// go as they were, less what they said of the alerts that go, so they mean
+/// the same to any server. A cancelled occurrence has no alerts to keep.
+pub fn occurrences_along(server: &Map<String, Value>, patch: &mut Map<String, Value>) {
+    let gone = taken_out(server, patch);
+    if gone.is_empty() {
+        return;
+    }
+    let Some(Value::Object(overrides)) = server.get(OVERRIDES) else {
+        return;
+    };
+    for (key, occurrence) in overrides {
+        let Value::Object(occurrence) = occurrence else {
+            continue;
+        };
+        let cancelled = occurrence.get("excluded") == Some(&Value::Bool(true));
+        let changed = patch.keys().any(|pointer| {
+            let tokens = patch::tokens(pointer);
+            tokens.first().is_some_and(|first| first == OVERRIDES)
+                && tokens.get(1).is_none_or(|changed| changed == key)
+        });
+        if cancelled || changed {
+            continue;
+        }
+        let mut same = occurrence.clone();
+        same.retain(|pointer, _| {
+            let tokens = patch::tokens(pointer);
+            !(tokens.first().is_some_and(|first| first == ALERTS)
+                && tokens.get(1).is_some_and(|id| gone.contains(id)))
+        });
+        patch.insert(
+            patch::pointer(&[OVERRIDES, key.as_str()]),
+            Value::Object(same),
+        );
+    }
+}
+
+/// The ids of the alerts of the server's event `server` that `patch` takes
+/// out of it.
+fn taken_out(server: &Map<String, Value>, patch: &Map<String, Value>) -> Vec<String> {
+    let Some(Value::Object(alerts)) = server.get(ALERTS) else {
+        return Vec::new();
+    };
+    alerts
+        .keys()
+        .filter(|id| {
+            patch
+                .iter()
+                .any(|(pointer, value)| match patch::tokens(pointer).as_slice() {
+                    [first] => first == ALERTS && value.get(id.as_str()).is_none(),
+                    [first, alert] => first == ALERTS && alert == *id && value.is_null(),
+                    _ => false,
+                })
+        })
+        .cloned()
+        .collect()
+}
+
 /// Dismisses the alerts that remind at `ack.at`, takes out those that
 /// snoozed one, and adds a snooze until `ack.until` (see
 /// [`acknowledgement`]). The ids of the alerts that changed, came or
@@ -625,5 +686,64 @@ mod tests {
                 }},
             }}))
         );
+    }
+
+    #[test]
+    fn occurrences_go_along_when_alerts_of_the_series_go() {
+        let mut event = series();
+        event.insert(
+            OVERRIDES.into(),
+            json!({
+                "2027-05-04T10:00:00": {"start": "2027-05-04T12:00:00"},
+                "2027-05-05T10:00:00": {
+                    "title": "Review", "alerts/a1/acknowledged": "2027-05-05T07:46:00Z",
+                },
+                "2027-05-06T10:00:00": {"excluded": true},
+                "2027-05-07T10:00:00": {"start": "2027-05-07T09:00:00"},
+            }),
+        );
+        let new = json!({"trigger": {"offset": "-PT30M"}});
+        // Alerts added or changed in place need nothing more.
+        let mut patch = object(json!({
+            "alerts/a2": new, "alerts/a1/acknowledged": "2027-05-03T07:46:00Z",
+        }));
+        let before = patch.clone();
+        occurrences_along(&event, &mut patch);
+        assert_eq!(patch, before);
+
+        // Taken out, the occurrences go along as the server has them, but
+        // one the patch changes itself, and a cancelled one.
+        let along = object(json!({
+            "recurrenceOverrides/2027-05-04T10:00:00": {"start": "2027-05-04T12:00:00"},
+            "recurrenceOverrides/2027-05-05T10:00:00": {"title": "Review"},
+        }));
+        let moved = json!({"start": "2027-05-07T08:00:00"});
+        let mut patch = object(json!({
+            "alerts/a1": null, "alerts/a2": new,
+            "recurrenceOverrides/2027-05-07T10:00:00": moved,
+        }));
+        let mut expected = patch.clone();
+        expected.extend(along.clone());
+        occurrences_along(&event, &mut patch);
+        assert_eq!(patch, expected);
+
+        // The same when the series' alerts are set whole, or go all.
+        for alerts in [json!({"a2": new}), Value::Null] {
+            let mut patch = Map::new();
+            patch.insert(ALERTS.into(), alerts.clone());
+            occurrences_along(&event, &mut patch);
+            let mut expected = along.clone();
+            expected.insert(ALERTS.into(), alerts);
+            expected.insert(
+                "recurrenceOverrides/2027-05-07T10:00:00".into(),
+                json!({"start": "2027-05-07T09:00:00"}),
+            );
+            assert_eq!(patch, expected);
+        }
+        // Not when they keep the series' alert.
+        let mut patch = object(json!({"alerts": {"a1": event[ALERTS]["a1"], "a2": new}}));
+        let before = patch.clone();
+        occurrences_along(&event, &mut patch);
+        assert_eq!(patch, before);
     }
 }

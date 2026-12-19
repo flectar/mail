@@ -858,16 +858,18 @@ async fn per_user_target(
 
 /// Sets `patch`, a change of what is the user's own in the event of
 /// `target`, on its server, telling no one else (no scheduling messages),
-/// and reads the event back, `what` the change. Whether the server took
-/// it: not in an event it no longer has, nor one it forbids, which stays
-/// on this device.
+/// and reads the event back, `what` the change. The occurrences of a
+/// series go along when it takes alerts out (see
+/// [`alerts::occurrences_along`]). Whether the server took it: not in an
+/// event it no longer has, nor one it forbids, which stays on this device.
 async fn set_per_user(
     db: &Db,
     c: &ConnectedClient,
     target: PerUserTarget,
-    patch: Map<String, Value>,
+    mut patch: Map<String, Value>,
     what: &str,
 ) -> Result<bool> {
+    alerts::occurrences_along(&target.server, &mut patch);
     let arguments = json!({
         "accountId": target.remote,
         "ifInState": target.state,
