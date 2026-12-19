@@ -6,7 +6,7 @@ import { Button } from "components/button.slint";
 import { LineEdit, Switch } from "components/controls.slint";
 import { FocusVisibleScope } from "components/focus-visible-scope.slint";
 import { SettingsCard } from "components/settings-components.slint";
-import { AppTheme, LayoutMetrics } from "design-system.slint";
+import { AppTheme, LayoutMetrics, TabStripMetrics } from "design-system.slint";
 import { TypeScale } from "typography.slint";
 import { Badge } from "components/badge.slint";
 import { DialogBack } from "dialog-back.slint";
@@ -296,7 +296,7 @@ component PeriodChoice inherits FocusVisibleScope {
 
     Rectangle {
         border-radius: LayoutMetrics.corner-base * 1.5;
-        background: root.selected ? AppTheme.surface : transparent;
+        background: root.selected ? (TabStripMetrics.layered ? AppTheme.control-face-top : AppTheme.surface) : transparent;
         border-width: root.focus-visible ? 2px : root.selected ? 1px : 0px;
         border-color: root.focus-visible ? AppTheme.accent : AppTheme.border;
         HorizontalLayout {
@@ -368,7 +368,7 @@ component PricingCard inherits Rectangle {
     border-radius: LayoutMetrics.corner-base * 1.2;
     border-width: 2px;
     border-color: AppTheme.accent;
-    background: AppTheme.surface-raised;
+    background: TabStripMetrics.layered ? AppTheme.control-bg : AppTheme.surface-raised;
     VerticalLayout {
         padding: 22px;
         spacing: 10px;

@@ -8,7 +8,7 @@ import { FloatingActionButton, LineEdit, TextEdit, ToolbarIconButton } from "../
 import { SidebarGroupLabel, SidebarItem, SidebarSectionHeader } from "../components/sidebar-controls.slint";
 import { SidebarStyle } from "../components/sidebar-row.slint";
 import { TypeScale } from "../typography.slint";
-import { AppTheme, LayoutMetrics, MailIconPalette, RailMetrics, SettingsIconPalette, SidebarMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, MailIconPalette, RailMetrics, SettingsIconPalette, SidebarMetrics, TabStripMetrics } from "../design-system.slint";
 import { ContactImport } from "../contact-import.slint";
 import { ScrollFade } from "../components/scroll-fade.slint";
 import { CollapsibleWorkspaceSidebar, WorkspacePaneResizeHandle, WorkspaceSearchToolbar } from "../components/workspace-layout.slint";
@@ -336,7 +336,8 @@ export component ContactsView inherits Rectangle {
                         x: contact-nav-scroll.x;
                         y: contact-nav-scroll.y;
                         width: contact-nav-scroll.visible-width;
-                        height: contact-nav-scroll.visible-height;
+                        // No fade to a color where a look's own layer shows in the pane.
+                        height: TabStripMetrics.layered ? 0px : contact-nav-scroll.visible-height;
                         surface-color: root.sidebar-bg;
                         content-y: contact-nav-scroll.content-y;
                         content-height: contact-nav-scroll.content-height;
@@ -352,7 +353,9 @@ export component ContactsView inherits Rectangle {
             preferred-width: root.single-surface ? 0px : root.effective-list-pane-width;
             max-width: !root.list-visible ? 0px : root.single-surface ? root.available-width : root.effective-list-pane-width;
             horizontal-stretch: root.list-visible && root.single-surface ? 1 : 0;
-            background: root.surface;
+            // Under the bars a look's own layer may show (TabStripMetrics.layered).
+            // The list has its ground below them either way.
+            background: TabStripMetrics.layered ? transparent : root.surface;
 
             // Ahead of the list, so that they're read first.
             SlidingBars {
@@ -362,7 +365,7 @@ export component ContactsView inherits Rectangle {
                 height: root.bars-height;
                 bars-cover: bars-scroll.bars-cover;
                 bars-opacity: bars-scroll.bars-opacity;
-                background: root.surface;
+                background: TabStripMetrics.layered ? transparent : root.surface;
 
             bars-layout := VerticalLayout {
                 Rectangle {
@@ -465,7 +468,9 @@ export component ContactsView inherits Rectangle {
                     height: max(0px, list-column.height - root.bars-height + root.bars-room);
                     // The spinner comes down from under the bars.
                     top-inset: root.bars-room;
-                    background: root.surface;
+                    // The list's ground, or the look's content layer on its
+                    // own layer under the bars (TabStripMetrics.layered).
+                    background: TabStripMetrics.layered ? TabStripMetrics.content : root.surface;
                     // On phones, pulling the list down from its top reloads
                     // the contacts and checks the address books.
                     enabled: root.bars-overlay && !root.list-loading;
@@ -504,7 +509,8 @@ export component ContactsView inherits Rectangle {
                                 width: max(0px, contact-list.visible-width - 2 * LayoutMetrics.list-row-inset);
                                 height: contact-lines.y + contact-lines.height + 9px;
                                 border-radius: LayoutMetrics.small-radius;
-                                background: contact.selected ? root.selected-row : root.surface;
+                                background: contact.selected ? root.selected-row
+                                    : TabStripMetrics.layered ? transparent : root.surface;
 
                                 Avatar {
                                     x: 14px;
@@ -605,7 +611,7 @@ export component ContactsView inherits Rectangle {
                         y: root.bars-room;
                         width: max(0px, parent.width - 2 * LayoutMetrics.list-row-inset);
                         height: max(0px, parent.height - root.bars-room);
-                        background: root.surface;
+                        background: TabStripMetrics.layered ? transparent : root.surface;
                         clip: true;
 
                         for index in 8 : WorkspaceListLoadingRow {
@@ -642,7 +648,9 @@ export component ContactsView inherits Rectangle {
                         y: contact-list.y + root.list-top-cover;
                         width: contact-list.visible-width;
                         // To the window's edge under a navigation that floats.
-                        height: RailMetrics.compact-bar-floats ? max(0px, contact-list.visible-height - root.list-top-cover)
+                        // No fade to a color where a look's own layer shows in the list.
+                        height: TabStripMetrics.layered ? 0px
+                            : RailMetrics.compact-bar-floats ? max(0px, contact-list.visible-height - root.list-top-cover)
                             : max(0px, contact-list.visible-height - root.list-top-cover - root.navigation-cover);
                         surface-color: root.surface;
                         content-y: contact-list.content-y;
@@ -693,7 +701,9 @@ export component ContactsView inherits Rectangle {
             horizontal-stretch: root.detail-visible ? 1 : 0;
             // The raised canvas frames a contact; under the tab strip an empty
             // detail shares the list's surface instead.
-            background: WindowChrome.top-bar && !root.has-selected ? root.surface : root.surface-raised;
+            // A look's own layer shows in the whole of it.
+            background: TabStripMetrics.layered ? transparent
+                : WindowChrome.top-bar && !root.has-selected ? root.surface : root.surface-raised;
 
             if root.has-selected : VerticalBox {
                 width: parent.width;
@@ -706,7 +716,7 @@ export component ContactsView inherits Rectangle {
                     height: root.compact ? LayoutMetrics.compact-header-height : LayoutMetrics.desktop-mail-toolbar-height;
                     // Under the tab strip the toolbar shares the list's
                     // surface, so the band below the tabs is one color.
-                    background: WindowChrome.top-bar ? root.surface : transparent;
+                    background: TabStripMetrics.layered ? transparent : WindowChrome.top-bar ? root.surface : transparent;
                     detail-clearance := WindowControlsClearance { width: parent.width; height: parent.height; }
                     HorizontalBox {
                         padding-top: 0px;
