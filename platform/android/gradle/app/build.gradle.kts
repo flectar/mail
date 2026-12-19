@@ -43,6 +43,13 @@ android {
         }
     }
 
+    // Lint fails on any error that the baseline doesn't list.
+    // https://developer.android.com/studio/write/lint#snapshot
+    lint {
+        baseline = file("lint-baseline.xml")
+        abortOnError = true
+    }
+
     buildTypes {
         getByName("release") {
             isDebuggable = false
