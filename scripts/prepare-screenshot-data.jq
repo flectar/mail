@@ -77,6 +77,7 @@ def event_defaults:
     | .incoming_security = (.incoming_security // "tls")
     | .smtp_security = (.smtp_security // "tls")
     | .trusted_certificate_pem = (.trusted_certificate_pem // "")
+    | .certificate_exceptions = (.certificate_exceptions // [])
     | .mail_history = (.mail_history // "sixMonths")
     | .keep_on_server = (.keep_on_server // "always")
     | .subscribed_folders_only = (.subscribed_folders_only // false)

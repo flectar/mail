@@ -646,6 +646,36 @@ pub fn shown(conn: &Connection) -> Result<Withdrawal> {
     withdrawal(conn, rows)
 }
 
+/// Whether the notification `account_id` showed for `message_id` is still
+/// about that message: its row is there, it is the row the notification was
+/// shown for, and that notification went to the system on its own. A number
+/// of a row that is gone is given to another row, which a notification still
+/// on screen knows nothing of, so a button on it acts only where this holds.
+///
+/// The system shows one notification for an account's message of a number,
+/// the last it was given, so the one on screen is this message's once the
+/// system has its own. A notification the store has no row of, which a
+/// start over could not read ([`crate::start_over`]), is thereby never taken
+/// for the one of a later message: not of another account's, and not of one
+/// that was told of in a summary or waits to be told of.
+///
+/// It does not hold either while a notification the account showed under
+/// the number for a message that is gone is still on screen: nothing tells
+/// the two apart until that one is taken back.
+pub fn names_its_message(conn: &Connection, account_id: i64, message_id: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM notification_outbox
+                        WHERE message_id = ?2 AND notified_message_id = ?2
+                          AND account_id = ?1 AND in_summary = 0
+                          AND state IN ('delivering', 'delivered', 'withdrawn'))
+            AND NOT EXISTS (SELECT 1 FROM notification_outbox
+                            WHERE notified_message_id = ?2 AND message_id IS NOT ?2
+                              AND account_id = ?1 AND state = 'delivered')",
+        params![account_id, message_id],
+        |row| row.get(0),
+    )?)
+}
+
 fn shown_row(row: &Row) -> rusqlite::Result<(i64, ShownNotification, bool)> {
     Ok((
         row.get(0)?,
@@ -1048,6 +1078,77 @@ mod tests {
         assert!(try_claim(c, id, 20).unwrap());
         assert!(mark_delivered(c, id, in_summary, 30).unwrap());
         (id, message_id)
+    }
+
+    #[test]
+    fn a_notification_names_its_message_until_the_row_is_another() {
+        let c = testutil::conn();
+        testutil::seed_account(&c);
+        let (_, message_id) = testutil::seed_message(&c, "alice@test.dev", "Deployment", false);
+        // Mail nobody was told of has no notification.
+        assert!(!names_its_message(&c, 1, message_id).unwrap());
+        let id = enqueue_at(&c, message_id, false, 10).unwrap();
+        assert!(try_claim(&c, id, 20).unwrap());
+        assert!(mark_delivered(&c, id, false, 21).unwrap());
+        assert!(names_its_message(&c, 1, message_id).unwrap());
+        // Taken back, it is still about the message it was shown for.
+        mark_withdrawn(&c, &[id], 30).unwrap();
+        assert!(names_its_message(&c, 1, message_id).unwrap());
+
+        // The message goes, and another gets its number: the notification
+        // that was shown under it is not about that one.
+        c.execute("DELETE FROM messages WHERE id = ?1", params![message_id])
+            .unwrap();
+        assert!(!names_its_message(&c, 1, message_id).unwrap());
+        let (_, another) = testutil::seed_message(&c, "bob@test.dev", "Another", false);
+        assert_eq!(another, message_id);
+        assert!(!names_its_message(&c, 1, message_id).unwrap());
+        // Until the system has that one's own.
+        let told = enqueue_at(&c, another, false, 40).unwrap();
+        assert!(!names_its_message(&c, 1, message_id).unwrap());
+        assert!(try_claim(&c, told, 41).unwrap());
+        assert!(mark_delivered(&c, told, false, 42).unwrap());
+        assert!(names_its_message(&c, 1, message_id).unwrap());
+
+        // That message goes too, with its notification on screen, and a
+        // third gets the number and is told of: a button of either
+        // notification names the number, so neither acts until the older
+        // one is taken back.
+        c.execute("DELETE FROM messages WHERE id = ?1", params![another])
+            .unwrap();
+        let (_, third) = testutil::seed_message(&c, "cy@test.dev", "A third", false);
+        assert_eq!(third, message_id);
+        let again = enqueue_at(&c, third, false, 50).unwrap();
+        assert!(try_claim(&c, again, 51).unwrap());
+        assert!(mark_delivered(&c, again, false, 52).unwrap());
+        assert!(!names_its_message(&c, 1, message_id).unwrap());
+        mark_withdrawn(&c, &[told], 60).unwrap();
+        assert!(names_its_message(&c, 1, message_id).unwrap());
+    }
+
+    #[test]
+    fn a_notification_the_store_has_no_row_of_is_not_a_later_messages() {
+        // A notification is on screen for a message of the number, and the
+        // store does not know: a start over could not read its row.
+        let c = testutil::conn();
+        testutil::seed_account(&c);
+        let (_, message_id) = testutil::seed_message(&c, "alice@test.dev", "Deployment", false);
+        let id = enqueue_at(&c, message_id, false, 10).unwrap();
+        // Mail that waits to be told of has no notification of its own yet.
+        assert!(!names_its_message(&c, 1, message_id).unwrap());
+        assert!(try_claim(&c, id, 20).unwrap());
+        // Told of in its account's summary, it never has one.
+        assert!(mark_delivered(&c, id, true, 21).unwrap());
+        assert!(!names_its_message(&c, 1, message_id).unwrap());
+        c.execute(
+            "UPDATE notification_outbox SET in_summary = 0 WHERE id = ?1",
+            params![id],
+        )
+        .unwrap();
+        assert!(names_its_message(&c, 1, message_id).unwrap());
+        // The system keeps the notifications of each account apart, so the
+        // one another account had on screen under the number is not this.
+        assert!(!names_its_message(&c, 2, message_id).unwrap());
     }
 
     #[test]
