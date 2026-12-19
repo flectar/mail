@@ -325,6 +325,7 @@ jobs:
       # Gradle's downloads come from main's cache. Only main saves it, and the
       # signed release build never restores it (native-platforms.yml).
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+        id: gradle
         if: matrix.name == 'Android'
         with:
           cache-disabled: ${{ github.ref_type == 'tag' }}
@@ -367,9 +368,11 @@ jobs:
           cargo clippy -p flectar-mail-core --all-targets --locked
           --target aarch64-linux-android -- -D warnings
       # Nothing else compiles the app's Java before a release. These tasks
-      # don't build the Rust library, so they take a few minutes.
+      # don't build the Rust library, so they take a few minutes. The step runs
+      # after a failed clippy step, but never with a wrapper that failed
+      # setup-gradle's checksum validation.
       - name: Compile and lint the Android app's Java
-        if: matrix.name == 'Android' && (success() || failure())
+        if: matrix.name == 'Android' && !cancelled() && steps.gradle.outcome == 'success'
         run: >-
           ./platform/android/gradle/gradlew --no-daemon -p platform/android/gradle
           :app:compileDebugJavaWithJavac
