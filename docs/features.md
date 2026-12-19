@@ -869,7 +869,9 @@ details have **Open email**, which shows the message in whatever folder it's
 in, or says it's no longer on this device.
 
 The Files view browses JMAP and WebDAV storage, searches mail attachments, keeps
-files offline, and previews PDFs, images and text.
+files offline, and previews PDFs, images and text. Under the name of each file
+and folder in your storage it says what that is, such as **PDF document** or
+**PNG image**, and the day it last changed.
 
 Outlook sometimes sends a message's files packed in one `winmail.dat`
 attachment. Opening the message unpacks it, up to 16 MB in all, and lists the

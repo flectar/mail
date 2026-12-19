@@ -1,5 +1,6 @@
-//! What a file is, by its media type and otherwise its name. A kind picks a
-//! file's icon.
+//! What a file is, by its media type and otherwise its name. Mail's
+//! attachments and the Files view sort files into the same kinds: a kind picks
+//! a file's icon, and a file list names the file by it.
 
 /// A media type without its parameters, in lower case: "text/plain" for
 /// "Text/Plain; charset=utf-8".
@@ -168,6 +169,74 @@ pub(crate) fn file_kind(name: &str, media: &str) -> &'static str {
     }
 }
 
+/// The documents [`file_kind`] knows by an extension that have a name of
+/// their own. Any other document a server calls plain text is named as that.
+const NAMED_DOCUMENTS: [&str; 7] = ["doc", "docx", "odt", "rtf", "md", "pages", "epub"];
+
+/// How a file list names what a file is: a kind `FileWords.kind` has words
+/// for in ui/file-words.slint, and the format's own name where those words
+/// leave room for one, as "PNG" in "PNG image". The kinds are [`file_kind`]'s,
+/// and "text" for plain text, which is named whole as a PDF, a message and a
+/// calendar are.
+pub(crate) fn named_kind(name: &str, media: &str) -> (&'static str, String) {
+    let extension = extension(name);
+    match file_kind(name, media) {
+        kind @ ("pdf" | "message" | "calendar") => (kind, String::new()),
+        "document"
+            if extension == "txt"
+                || (media == "text/plain" && !NAMED_DOCUMENTS.contains(&extension.as_str())) =>
+        {
+            ("text", String::new())
+        }
+        kind => (kind, format_name(&extension, media)),
+    }
+}
+
+/// A format's own name: the one it goes by where that isn't its extension,
+/// and otherwise the extension in capitals, as file managers name the formats
+/// they have no name for. A file without an extension gets the name its media
+/// type gives the format. Empty when neither names one.
+fn format_name(extension: &str, media: &str) -> String {
+    let format = if extension.is_empty() {
+        media_format(media)
+    } else {
+        extension
+    };
+    match format {
+        "doc" | "docx" | "msword" => "Word".into(),
+        "xls" | "xlsx" | "xlsm" | "xlsb" => "Excel".into(),
+        "ppt" | "pptx" | "pps" | "ppsx" => "PowerPoint".into(),
+        "md" | "markdown" => "Markdown".into(),
+        "htm" => "HTML".into(),
+        "jpg" => "JPEG".into(),
+        "tif" => "TIFF".into(),
+        // A number alone, as after the dot of "version 1.2", names no
+        // format, and neither do a media type's longer words.
+        _ if format.len() > 5 || !format.bytes().any(|byte| byte.is_ascii_alphabetic()) => {
+            String::new()
+        }
+        _ => format.to_ascii_uppercase(),
+    }
+}
+
+/// What a media type calls its format: "png" in "image/png", "tar" in
+/// "application/x-tar" and "svg" in "image/svg+xml". Nothing for a type that
+/// names no format, such as "application/octet-stream" or a vendor's.
+fn media_format(media: &str) -> &str {
+    let subtype = media.split_once('/').map_or("", |(_, subtype)| subtype);
+    let format = subtype
+        .strip_prefix("x-")
+        .unwrap_or(subtype)
+        .split('+')
+        .next()
+        .unwrap_or("");
+    if format.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+        format
+    } else {
+        ""
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -213,5 +282,69 @@ mod tests {
         assert_eq!(media_essence("Text/Plain; charset=utf-8"), "text/plain");
         assert_eq!(media_essence(" application/pdf "), "application/pdf");
         assert_eq!(media_essence(""), "");
+    }
+
+    #[test]
+    fn file_lists_name_a_kind_and_its_format() {
+        for (name, media, kind, format) in [
+            // Named whole.
+            ("Launch plan.pdf", "application/pdf", "pdf", ""),
+            ("scan", "application/pdf", "pdf", ""),
+            ("Original message.eml", "message/rfc822", "message", ""),
+            ("invite.ics", "text/calendar", "calendar", ""),
+            ("Project brief.txt", "text/plain", "text", ""),
+            ("notes.txt", "application/octet-stream", "text", ""),
+            ("README", "text/plain", "text", ""),
+            ("build.log", "text/plain", "text", ""),
+            // By the name the format goes by.
+            ("Release notes.md", "text/markdown", "document", "Markdown"),
+            ("Release notes.md", "text/plain", "document", "Markdown"),
+            ("notes.markdown", "text/markdown", "document", "Markdown"),
+            ("letter.docx", "", "document", "Word"),
+            ("letter", "application/msword", "document", "Word"),
+            (
+                "budget.xlsx",
+                "application/octet-stream",
+                "spreadsheet",
+                "Excel",
+            ),
+            ("deck.pptx", "", "presentation", "PowerPoint"),
+            ("photo.JPG", "image/jpeg", "image", "JPEG"),
+            ("scan.tif", "image/tiff", "image", "TIFF"),
+            ("index.htm", "text/html", "code", "HTML"),
+            // By the extension, in capitals.
+            ("Inbox concepts.png", "image/png", "image", "PNG"),
+            ("photo.heic", "", "image", "HEIC"),
+            (
+                "letter.odt",
+                "application/vnd.oasis.opendocument.text",
+                "document",
+                "ODT",
+            ),
+            ("totals.csv", "text/csv", "spreadsheet", "CSV"),
+            ("site.zip", "application/zip", "archive", "ZIP"),
+            ("backup.tar.gz", "application/gzip", "archive", "GZ"),
+            ("clip.mov", "video/quicktime", "video", "MOV"),
+            ("memo.m4a", "", "audio", "M4A"),
+            ("config.json", "application/json", "code", "JSON"),
+            ("data.bin", "application/octet-stream", "file", "BIN"),
+            // By the media type, for a name without an extension.
+            ("photo", "image/png", "image", "PNG"),
+            ("drawing", "image/svg+xml", "image", "SVG"),
+            ("backup", "application/x-tar", "archive", "TAR"),
+            ("clip", "video/quicktime", "video", ""),
+            ("sheet", "application/vnd.ms-excel", "spreadsheet", ""),
+            // Neither says.
+            ("data", "application/octet-stream", "file", ""),
+            ("Makefile", "", "file", ""),
+            (".bashrc", "", "file", ""),
+            ("version 1.2", "", "file", ""),
+        ] {
+            assert_eq!(
+                named_kind(name, media),
+                (kind, format.to_owned()),
+                "{name} ({media})"
+            );
+        }
     }
 }
