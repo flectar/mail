@@ -18,7 +18,7 @@ use pgp::{
         hash::HashAlgorithm,
         sym::SymmetricKeyAlgorithm,
     },
-    packet::{PacketTrait, Signature, SignatureType},
+    packet::{Signature, SignatureType},
     types::{CompressionAlgorithm, KeyDetails, KeyVersion},
 };
 use serde::{Deserialize, Serialize};
@@ -26,7 +26,6 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf, process::Stdio, time::Duration, time::SystemTime};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use rand_pgp::thread_rng;
 use smallvec::ToSmallVec;
 
 const MAX_CRYPTO_BYTES: usize = 100 * 1024 * 1024;
@@ -262,7 +261,7 @@ pub trait OpenPGPKey {
             }
         }
 
-        let mut rng = thread_rng();
+        let mut rng = rand_pgp::rng();
         let mut addresses_v4: Vec<String> = Vec::new();
 
         // Set up Message
@@ -329,7 +328,7 @@ pub trait OpenPGPKey {
             return Err(error("Too many recipients"));
         }
 
-        let mut rng = thread_rng();
+        let mut rng = rand_pgp::rng();
         let mut addresses_v6: Vec<String> = Vec::new();
 
         // Set up Message
@@ -506,7 +505,7 @@ impl OpenPGPSecretKey {
 
     // Generate Secret key
     fn generate_secret_key(key_params: SecretKeyParams) -> Result<SignedSecretKey> {
-        let mut rng = thread_rng();
+        let mut rng = rand_pgp::rng();
 
         key_params
             .generate(&mut rng)
