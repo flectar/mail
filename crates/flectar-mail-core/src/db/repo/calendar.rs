@@ -25,7 +25,7 @@ macro_rules! sync_event_select {
             "description, attendees_json, join_url, url, rsvp_status, is_local, ",
             "calendar_id, rrule, starts_at, ends_at, all_day, status, method, ",
             "ical_uid, sequence, caldav_href, etag, ical_raw, deleted, chosen_reminders, ",
-            "edited_fields, server_raw, reminder_minutes ",
+            "edited_fields, server_raw, reminder_minutes, server_schedules ",
             "FROM calendar_events ",
             $tail
         )
@@ -82,6 +82,9 @@ pub struct SyncRow {
     pub chosen_reminders: Option<Vec<i64>>,
     /// The fields edited here that its calendar's server doesn't have yet.
     pub edited: EditedFields,
+    /// Its JMAP server is to tell the meeting's people of the change waiting
+    /// to go up, as decided when it was made (see [`note_server_schedules`]).
+    pub server_schedules: bool,
 }
 
 fn sync_row(row: &Row) -> rusqlite::Result<SyncRow> {
@@ -96,6 +99,7 @@ fn sync_row(row: &Row) -> rusqlite::Result<SyncRow> {
         deleted: row.get::<_, i64>("deleted")? != 0,
         chosen_reminders: super::event_reminders::minutes_column(row.get("chosen_reminders")?),
         edited: EditedFields::from_bits(row.get("edited_fields")?),
+        server_schedules: row.get::<_, i64>("server_schedules")? != 0,
     })
 }
 
@@ -1318,6 +1322,7 @@ pub fn clear_dirty_set_etag(
         "UPDATE calendar_events SET
             dirty = CASE WHEN ?6 THEN 0 ELSE dirty END,
             edited_fields = CASE WHEN ?6 THEN 0 ELSE edited_fields END,
+            server_schedules = CASE WHEN ?6 THEN 0 ELSE server_schedules END,
             calendar_id = ?2, caldav_href = ?3, etag = COALESCE(?4, etag),
             ical_raw = CASE WHEN ?6 THEN ?5 ELSE COALESCE(?7, ical_raw) END,
             server_raw = CASE WHEN ?6 THEN NULL ELSE ?5 END
@@ -1795,6 +1800,33 @@ pub fn dirty_rows(conn: &Connection, account_id: i64) -> Result<Vec<SyncRow>> {
         .query_map(params![account_id], sync_row)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
+}
+
+/// Notes whether the JMAP server of the event `event_id` is to tell the
+/// meeting's people of the change to it about to wait to go up, `server`
+/// (see [`crate::event_edit::server_schedules`]), until it went up (see
+/// [`clear_dirty_set_etag`]). An edit goes up with the edits waiting
+/// already, which keep being told of when they were to be, so that no one
+/// misses them, and a `deletion` goes up alone. Whether the server is to
+/// tell of what goes up.
+pub fn note_server_schedules(
+    conn: &Connection,
+    event_id: i64,
+    server: bool,
+    deletion: bool,
+) -> Result<bool> {
+    let noted = conn
+        .query_row(
+            "UPDATE calendar_events
+             SET server_schedules = CASE WHEN NOT ?3 AND (dirty = 1 OR deleted = 1)
+                                         THEN MAX(server_schedules, ?2) ELSE ?2 END
+             WHERE id = ?1
+             RETURNING server_schedules",
+            params![event_id, server, deletion],
+            |row| row.get::<_, bool>(0),
+        )
+        .optional()?;
+    Ok(noted.unwrap_or(false))
 }
 
 pub fn sync_row_for(conn: &Connection, event_id: i64) -> Result<Option<SyncRow>> {
@@ -3721,6 +3753,52 @@ mod tests {
         );
         clear_dirty_set_etag(&c, id, rows[0].sequence, cal, "graph-id", None, &newer_body).unwrap();
         assert!(dirty_rows(&c, 1).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_change_waiting_is_the_servers_to_tell_of_if_any_edit_in_it_is() {
+        let c = testutil::calendar_conn();
+        let cal = seed_calendar(&c);
+        let id = insert_local(
+            &c,
+            1,
+            Some(cal),
+            "u1@flectar-mail",
+            "Planning",
+            None,
+            None,
+            None,
+            None,
+            "me@test.dev",
+            &[],
+            5_000,
+            6_000,
+            false,
+        )
+        .unwrap();
+        let schedules = |c: &Connection| sync_row_for(c, id).unwrap().unwrap().server_schedules;
+        let edit = |c: &Connection, server: bool| note_server_schedules(c, id, server, false);
+        // With nothing waiting, as the edit says.
+        assert!(edit(&c, true).unwrap());
+        assert!(!edit(&c, false).unwrap());
+        // While a change waits, its edits add up.
+        mark_dirty(&c, id).unwrap();
+        assert!(!edit(&c, false).unwrap());
+        assert!(edit(&c, true).unwrap());
+        assert!(edit(&c, false).unwrap());
+        // Once the server has it, the next is told apart.
+        let row = sync_row_for(&c, id).unwrap().unwrap();
+        let body = crate::caldav::push::build_put_body(&row, None);
+        clear_dirty_set_etag(&c, id, row.sequence, cal, "jmap-id", None, &body).unwrap();
+        assert!(!schedules(&c));
+        // A deletion goes alone, as it says, whatever was to go before it.
+        edit(&c, true).unwrap();
+        mark_dirty(&c, id).unwrap();
+        mark_deleted(&c, id).unwrap();
+        assert!(!note_server_schedules(&c, id, false, true).unwrap());
+        assert!(note_server_schedules(&c, id, true, true).unwrap());
+        assert!(schedules(&c));
+        assert!(!note_server_schedules(&c, id + 1, true, false).unwrap());
     }
 
     #[test]

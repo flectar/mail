@@ -2856,6 +2856,7 @@ mod tests {
                 ..Default::default()
             }),
             at: second - 86_400_000,
+            schedule: false,
         };
         let t = MockTransport::new(vec![DavResponse {
             status: 204,
@@ -2983,6 +2984,7 @@ mod tests {
                 ..Default::default()
             }),
             at: second - 86_400_000,
+            schedule: false,
         };
         // Meanwhile the series is renamed here, from that copy.
         let renamed = row.ical_raw.clone().unwrap().replace(
