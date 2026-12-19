@@ -99,6 +99,63 @@ class CertificateTests(unittest.TestCase):
             configure.check_notary_key(rsa, "RSA0000000", ISSUER)
 
 
+ENDPOINT = "repos/owner/repo/environments/macos-release"
+
+
+class FakeGitHub:
+    """The parts of GitHub's environments API the script uses, with state.
+
+    `environment` is None until it exists. GitHub creates one with admin
+    bypass on, as its settings page does.
+    """
+
+    def __init__(self, environment=None, policies=()):
+        self.environment = environment
+        self.policies = [{"name": name, "type": kind} for name, kind in policies]
+        self.calls = []
+
+    def __call__(self, arguments, body=None):
+        self.calls.append((arguments, body))
+        if arguments == ["repos/owner/repo/environments", "--paginate"]:
+            environments = [{"name": "android-release"}]
+            if self.environment is not None:
+                environments.append({"name": "macos-release", **self.environment})
+            return [{"environments": environments}]
+        if arguments == ["repos/owner/repo"]:
+            return {"default_branch": "main"}
+        if arguments == ["user"]:
+            return {"id": 42}
+        if arguments == ["--method", "PUT", ENDPOINT]:
+            environment = self.environment or {"can_admins_bypass": True}
+            policy = body["deployment_branch_policy"]
+            if not policy["custom_branch_policies"]:
+                self.policies = []
+            self.environment = {
+                **environment,
+                "deployment_branch_policy": policy,
+                "protection_rules": [{"type": "required_reviewers", "reviewers": [
+                    {"type": reviewer["type"], "reviewer": {"id": reviewer["id"]}} for reviewer in body["reviewers"]
+                ]}],
+            }
+            return None
+        if arguments == [ENDPOINT]:
+            return {"name": "macos-release", **self.environment}
+        if arguments == [f"{ENDPOINT}/deployment-branch-policies", "--paginate"]:
+            return [{"total_count": len(self.policies), "branch_policies": list(self.policies)}]
+        if arguments == ["--method", "POST", f"{ENDPOINT}/deployment-branch-policies"]:
+            self.policies.append(dict(body))
+            return None
+        raise AssertionError(f"Unexpected gh api call: {arguments}")
+
+
+def protected(reviewers=({"type": "User", "reviewer": {"id": 7}},), bypass=False, custom=True):
+    return {
+        "can_admins_bypass": bypass,
+        "deployment_branch_policy": {"protected_branches": not custom, "custom_branch_policies": custom},
+        "protection_rules": [{"type": "required_reviewers", "reviewers": list(reviewers)}] if reviewers else [],
+    }
+
+
 class UploadTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
@@ -109,30 +166,24 @@ class UploadTests(unittest.TestCase):
         self.key = self.root / "AuthKey_ABCDE12345.p8"
         self.key.write_bytes(b"key bytes")
 
-    def upload(self, responses):
-        with patch.object(configure, "github_json", side_effect=responses) as github, \
+    def upload(self, github):
+        with patch.object(configure, "github_json", side_effect=github), \
                 patch.object(configure.subprocess, "run") as run_command:
-            configure.upload("owner/repo", "macos-release", self.certificate, PASSWORD, TEAM,
-                             self.key, "ABCDE12345", ISSUER)
-        return github, run_command
+            try:
+                configure.upload("owner/repo", "macos-release", self.certificate, PASSWORD, TEAM,
+                                 self.key, "ABCDE12345", ISSUER)
+            finally:
+                self.run_command = run_command
+        return run_command
 
-    def test_new_environment_is_restricted_and_secrets_go_over_stdin(self):
-        github, run_command = self.upload([
-            [{"environments": [{"name": "android-release"}]}],
-            {"id": 42},
-            None,
-            {"default_branch": "main"},
-            None,
-            None,
-        ])
-        calls = [call.args[0] for call in github.call_args_list]
-        self.assertEqual(calls[2], ["--method", "PUT", "repos/owner/repo/environments/macos-release"])
-        body = github.call_args_list[2].args[1]
-        self.assertEqual(body["reviewers"], [{"type": "User", "id": 42}])
-        self.assertEqual(body["deployment_branch_policy"], {"protected_branches": False, "custom_branch_policies": True})
-        self.assertEqual([call.args[1] for call in github.call_args_list[4:]],
-                         [{"name": "main", "type": "branch"}, {"name": "v*", "type": "tag"}])
+    def assert_nothing_uploaded(self):
+        self.assertEqual(self.run_command.call_args_list, [])
 
+    def test_a_protected_environment_gets_the_secrets_over_stdin(self):
+        github = FakeGitHub(protected(), [("main", "branch"), ("v*", "tag")])
+        run_command = self.upload(github)
+        # Nothing about the environment changed.
+        self.assertFalse([arguments for arguments, _ in github.calls if "--method" in arguments])
         secrets = {}
         for call in run_command.call_args_list:
             command = call.args[0]
@@ -148,30 +199,69 @@ class UploadTests(unittest.TestCase):
             "FLECTAR_MACOS_NOTARY_ISSUER_ID": ISSUER,
             "FLECTAR_MACOS_NOTARY_KEY_BASE64": base64.b64encode(b"key bytes").decode(),
         })
+        # A repository variable, so a release fails without the secrets.
         variable = run_command.call_args_list[-1].args[0]
         self.assertEqual(variable, ["gh", "variable", "set", "FLECTAR_MACOS_TEAM_ID", "--repo", "owner/repo",
-                                    "--env", "macos-release", "--body", TEAM])
+                                    "--body", TEAM])
+
+    def test_a_new_environment_gets_rules_but_admin_bypass_stops_the_upload(self):
+        github = FakeGitHub()
+        with self.assertRaisesRegex(ValueError, "Allow administrators to bypass configured protection rules"):
+            self.upload(github)
+        self.assert_nothing_uploaded()
+        put = next(body for arguments, body in github.calls if arguments[:2] == ["--method", "PUT"])
+        self.assertEqual(put["reviewers"], [{"type": "User", "id": 42}])
+        self.assertEqual(put["deployment_branch_policy"], {"protected_branches": False, "custom_branch_policies": True})
+        self.assertEqual(github.policies, [{"name": "main", "type": "branch"}, {"name": "v*", "type": "tag"}])
+        # Once the owner clears the setting, a second run uploads.
+        github.environment["can_admins_bypass"] = False
+        self.upload(github)
+        self.assertEqual(len(self.run_command.call_args_list), 6)
+
+    def test_a_restricted_environment_without_a_reviewer_gets_one(self):
+        github = FakeGitHub(protected(reviewers=()), [("main", "branch"), ("v*", "tag")])
+        self.upload(github)
+        put = next(body for arguments, body in github.calls if arguments[:2] == ["--method", "PUT"])
+        self.assertEqual(put["reviewers"], [{"type": "User", "id": 42}])
+        self.assertEqual(len(self.run_command.call_args_list), 6)
 
     def test_an_unrestricted_environment_keeps_its_reviewers_and_gets_rules(self):
-        # What GitHub creates when a workflow job names a missing environment.
-        github, _ = self.upload([
-            [{"environments": [{"name": "macos-release", "deployment_branch_policy": None, "protection_rules": [
-                {"type": "required_reviewers", "reviewers": [{"type": "Team", "reviewer": {"id": 7}}]},
-            ]}]}],
-            None,
-            {"default_branch": "main"},
-            None,
-            None,
-        ])
-        self.assertEqual(github.call_args_list[1].args[1]["reviewers"], [{"type": "Team", "id": 7}])
+        # What GitHub creates when a workflow job names a missing environment,
+        # here with a reviewer added and bypass already cleared.
+        github = FakeGitHub({"can_admins_bypass": False, "deployment_branch_policy": None, "protection_rules": [
+            {"type": "required_reviewers", "reviewers": [{"type": "Team", "reviewer": {"id": 7}}]},
+        ]})
+        self.upload(github)
+        put = next(body for arguments, body in github.calls if arguments[:2] == ["--method", "PUT"])
+        self.assertEqual(put["reviewers"], [{"type": "Team", "id": 7}])
+        self.assertEqual(github.policies, [{"name": "main", "type": "branch"}, {"name": "v*", "type": "tag"}])
 
-    def test_a_restricted_environment_is_left_alone(self):
-        github, _ = self.upload([
-            [{"environments": [{"name": "macos-release",
-                                "deployment_branch_policy": {"custom_branch_policies": True}}]}],
-            {"branch_policies": [{"name": "main", "type": "branch"}]},
-        ])
-        self.assertEqual(len(github.call_args_list), 2)
+    def test_protected_branches_mode_is_switched_to_the_two_rules(self):
+        github = FakeGitHub(protected(custom=False))
+        self.upload(github)
+        self.assertEqual(github.environment["deployment_branch_policy"],
+                         {"protected_branches": False, "custom_branch_policies": True})
+        self.assertEqual(github.policies, [{"name": "main", "type": "branch"}, {"name": "v*", "type": "tag"}])
+
+    def test_extra_rules_are_refused_before_any_secret(self):
+        github = FakeGitHub(protected(), [("main", "branch"), ("v*", "tag"), ("release/*", "branch")])
+        with self.assertRaisesRegex(ValueError, "branch release/\\*"):
+            self.upload(github)
+        self.assert_nothing_uploaded()
+        self.assertFalse([arguments for arguments, _ in github.calls if "--method" in arguments])
+
+    def test_admin_bypass_is_refused_before_any_secret(self):
+        github = FakeGitHub(protected(bypass=True), [("main", "branch"), ("v*", "tag")])
+        with self.assertRaisesRegex(ValueError, "Settings, Environments, macos-release"):
+            self.upload(github)
+        self.assert_nothing_uploaded()
+
+    def test_an_interrupted_first_run_is_repaired(self):
+        # The first run stopped after the branch rule, before the tag rule.
+        github = FakeGitHub(protected(), [("main", "branch")])
+        self.upload(github)
+        self.assertEqual(github.policies, [{"name": "main", "type": "branch"}, {"name": "v*", "type": "tag"}])
+        self.assertEqual(len(self.run_command.call_args_list), 6)
 
     def test_files_inside_the_repository_are_refused(self):
         with self.assertRaisesRegex(ValueError, "outside the repository"):

@@ -158,35 +158,80 @@ def github_json(arguments: list[str], body: dict | None = None):
     return pages
 
 
+BYPASS_SETTING = "Allow administrators to bypass configured protection rules"
+
+
+def environment_rules(repository: str, name: str) -> tuple[dict, set[tuple[str, str]]]:
+    endpoint = f"repos/{repository}/environments/{quote(name, safe='')}"
+    environment = github_json([endpoint])
+    policies = {
+        (item["name"], item.get("type", "branch"))
+        for page in github_json([f"{endpoint}/deployment-branch-policies", "--paginate"])
+        for item in page["branch_policies"]
+    }
+    return environment, policies
+
+
 def protect_environment(repository: str, name: str) -> None:
-    """Create the environment, or restrict one that GitHub created unrestricted.
+    """Bring the environment to the rules of the other release environments.
 
     A workflow job that names a missing environment makes GitHub create it with
-    no rules, so the release workflow may already have created this one.
+    no rules, so the release workflow may already have created this one. The
+    secrets go up only once it admits the default branch and v* tags alone,
+    needs a reviewer's approval, and lets no administrator bypass that.
     """
     endpoint = f"repos/{repository}/environments/{quote(name, safe='')}"
     pages = github_json([f"repos/{repository}/environments", "--paginate"])
-    existing = next((item for page in pages for item in page["environments"] if item["name"] == name), None)
-    if existing and existing.get("deployment_branch_policy"):
-        policies = github_json([f"{endpoint}/deployment-branch-policies"])["branch_policies"]
-        print(f"Kept the {name} environment's rules: "
-              + ", ".join(f"{policy['type']} {policy['name']}" for policy in policies))
-        return
-    reviewers = []
-    for rule in (existing or {}).get("protection_rules", []):
-        for reviewer in rule.get("reviewers", []):
-            reviewers.append({"type": reviewer["type"], "id": reviewer["reviewer"]["id"]})
-    if not reviewers:
-        # Like android-release: a person approves each run that signs.
-        reviewers = [{"type": "User", "id": github_json(["user"])["id"]}]
-    github_json(["--method", "PUT", endpoint], {
-        "reviewers": reviewers,
-        "deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True},
-    })
+    existing = next((item for page in pages for item in page["environments"] if item["name"] == name), None) or {}
     branch = github_json([f"repos/{repository}"])["default_branch"]
-    for pattern, kind in ((branch, "branch"), ("v*", "tag")):
+    wanted = {(branch, "branch"), ("v*", "tag")}
+    policy = existing.get("deployment_branch_policy") or {}
+    # Branch rules exist only in this mode; GitHub lists none otherwise.
+    if policy.get("custom_branch_policies"):
+        current = github_json([f"{endpoint}/deployment-branch-policies", "--paginate"])
+        extra = {
+            (item["name"], item.get("type", "branch")) for page in current for item in page["branch_policies"]
+        } - wanted
+        if extra:
+            raise ValueError(f"The {name} environment also admits "
+                             + ", ".join(f"{kind} {pattern}" for pattern, kind in sorted(extra))
+                             + ". Remove those rules and run this again.")
+    reviewers = [
+        {"type": reviewer["type"], "id": reviewer["reviewer"]["id"]}
+        for rule in existing.get("protection_rules", []) for reviewer in rule.get("reviewers", [])
+    ]
+    if not reviewers or not policy.get("custom_branch_policies") or policy.get("protected_branches"):
+        # Like android-release: a person approves each run that signs.
+        reviewers = reviewers or [{"type": "User", "id": github_json(["user"])["id"]}]
+        github_json(["--method", "PUT", endpoint], {
+            "reviewers": reviewers,
+            "deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True},
+        })
+    _, current = environment_rules(repository, name)
+    for pattern, kind in sorted(wanted - current):
         github_json(["--method", "POST", f"{endpoint}/deployment-branch-policies"], {"name": pattern, "type": kind})
-    print(f"Restricted the {name} environment to the {branch} branch and v* tags, with approval for each run.")
+
+    # Read it back, and upload nothing unless every rule holds.
+    environment, current = environment_rules(repository, name)
+    problems = []
+    if not any(rule.get("type") == "required_reviewers" and rule.get("reviewers")
+               for rule in environment.get("protection_rules", [])):
+        problems.append("it has no required reviewer")
+    if environment.get("deployment_branch_policy") != {"protected_branches": False, "custom_branch_policies": True}:
+        problems.append("it isn't limited to selected branches and tags")
+    if current != wanted:
+        problems.append("it admits " + (", ".join(f"{kind} {pattern}" for pattern, kind in sorted(current))
+                                        or "nothing") + f", not only branch {branch} and tag v*")
+    if environment.get("can_admins_bypass", True):
+        # GitHub's API documents no field to turn this off, so only the
+        # settings page can.
+        problems.append(f"administrators may bypass its rules. Clear \"{BYPASS_SETTING}\" under "
+                        f"Settings, Environments, {name}")
+    if problems:
+        raise ValueError(f"Nothing was uploaded, because in the {name} environment "
+                         + "; ".join(problems) + ". Then run this again.")
+    print(f"The {name} environment admits only the {branch} branch and v* tags, with approval for each run "
+          "and no administrator bypass.")
 
 
 def upload(repository: str, name: str, certificate: Path, password: str, team: str,
@@ -203,11 +248,14 @@ def upload(repository: str, name: str, certificate: Path, password: str, team: s
         # gh encrypts locally. Values go over stdin, never argv or terminal output.
         subprocess.run(["gh", "secret", "set", key, "--repo", repository, "--env", name],
                        input=value, text=True, check=True, stdout=subprocess.DEVNULL)
-    # Not secret. The workflow checks that the certificate belongs to this
-    # team, and it tells the workflow that a release must be notarized.
-    subprocess.run(["gh", "variable", "set", "FLECTAR_MACOS_TEAM_ID", "--repo", repository, "--env", name,
+    # Not secret, and a repository variable rather than an environment one.
+    # The workflow checks the certificate against it, and once it is set, a
+    # release whose environment lost its secrets fails instead of shipping an
+    # ad-hoc build. Forks don't get it, so they keep the ad-hoc build.
+    subprocess.run(["gh", "variable", "set", "FLECTAR_MACOS_TEAM_ID", "--repo", repository,
                     "--body", team], check=True, stdout=subprocess.DEVNULL)
-    print(f"Configured the five signing secrets and FLECTAR_MACOS_TEAM_ID in {repository} / {name}.")
+    print(f"Configured the five signing secrets in {repository} / {name}, "
+          f"and the repository variable FLECTAR_MACOS_TEAM_ID.")
 
 
 def private_file(value: str) -> Path:
