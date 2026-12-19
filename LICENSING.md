@@ -19,6 +19,45 @@ optional hosted services, remains under its stated open-source license.
 Publishing a version under the AGPL is permanent: later business or licensing
 decisions cannot revoke the rights already granted for that version.
 
+## Additional permissions
+
+Apple's App Store and TestFlight deliver every app under Apple's own terms,
+which restrict what people may do with their copy more than the AGPL allows.
+The iPhone and iPad app also uses Slint under a license that isn't compatible
+with the AGPL. So that the app can be offered there, its copyright holders give
+these two additional permissions under section 7 of the AGPL:
+
+> **Apple's App Store and TestFlight.** If you convey the Program, or a covered
+> work based on it, in object code form through Apple's App Store or
+> TestFlight, the licensors of the Program grant you additional permission to
+> convey it under the terms Apple applies to the apps those services deliver,
+> such as its usage rules, its standard license agreement for apps, and its
+> code signing and digital rights management, even where those terms restrict
+> recipients more than this License allows. This permission covers those terms
+> only. You must comply with this License in every other respect, including by
+> making the Corresponding Source available as section 6 requires, and anyone
+> who receives the work in another way keeps every right this License gives
+> them.
+>
+> **Slint.** If you modify the Program, or any covered work, by linking or
+> combining it with Slint (or a modified version of that library), containing
+> parts covered by the terms of the Slint Royalty-free Desktop, Mobile, and Web
+> Applications License, the licensors of the Program grant you additional
+> permission to convey the resulting work. Corresponding Source for a
+> non-source form of such a combination shall include the source code for the
+> parts of Slint used as well as that of the covered work.
+
+They apply to the code under `AGPL-3.0-only` in this repository. Flectar gives
+them for the code it holds the copyright to, and contributions come with them,
+as [Contributions](#contributions) says. Code whose authors haven't given them
+stays out of builds offered through the App Store or TestFlight. Anyone who
+conveys Flectar Mail may remove these permissions from their copy, as section 7
+of the AGPL allows.
+
+Everything else the AGPL asks still applies to those builds. Their source is
+this repository, the store listing says where to find it, and the same app is
+also published here without Apple's terms.
+
 ## Optional paid services
 
 Flectar may fund development by operating optional paid services that require
@@ -40,8 +79,10 @@ own published scope, price, privacy terms, and service terms before launch.
 ## Contributions
 
 Outside contributions are accepted under the license that applies to the files
-being changed, usually `AGPL-3.0-only`. Contributors retain copyright and must
-have the right to submit their work under that license. See
+being changed, usually `AGPL-3.0-only`. A contribution to files under the AGPL
+also comes with the [additional permissions](#additional-permissions) above.
+Contributors retain copyright and must have the right to submit their work under
+those terms. See
 [`CONTRIBUTING.md`](CONTRIBUTING.md) for the contribution process.
 
 ## Trademarks
@@ -66,6 +107,7 @@ directory. Flectar cannot offer commercial rights to material it does not own.
 | Modify or fork | Yes |
 | Sell copies or services | Yes |
 | Distribute a closed-source modified build | No |
+| Distribute through Apple's App Store or TestFlight | Yes, with the additional permission, and with the source |
 | Use Flectar branding for a modified distribution | No |
 | Use an optional Flectar-hosted service | Subject to that service's terms |
 
