@@ -9396,6 +9396,300 @@ async fn jmap_answers_go_up_alone_for_the_server_to_tell_the_organizer() {
     mock.task.abort();
 }
 
+/// Tells the mock's server that a reminder of `occurrence` of the event
+/// `id` (0 when it doesn't repeat) was dismissed at `at`, or snoozed until
+/// `until`, as the account's calendar task does. Whether its copy changed.
+async fn acknowledged_there(
+    ctx: &SyncCtx,
+    mock: &Mock,
+    connection: i64,
+    id: i64,
+    (occurrence, at, until): (i64, i64, Option<i64>),
+) -> bool {
+    let row = event_row(ctx, id).await;
+    let queued = crate::caldav::task::QueuedAcknowledgement {
+        event_id: id,
+        occurrence,
+        at,
+        until,
+    };
+    super::super::calendars::acknowledge(
+        &ctx.calendar_db,
+        &mock.connected,
+        connection,
+        &row,
+        &queued,
+    )
+    .await
+    .unwrap()
+}
+
+/// Has the mock's server remind of the event `id` `minutes` before it
+/// starts, as the account's calendar task does. Whether its copy reminds
+/// so now.
+async fn reminds_there(
+    ctx: &SyncCtx,
+    mock: &Mock,
+    connection: i64,
+    id: i64,
+    minutes: &[i64],
+) -> bool {
+    let row = event_row(ctx, id).await;
+    super::super::calendars::remind(&ctx.calendar_db, &mock.connected, connection, &row, minutes)
+        .await
+        .unwrap()
+}
+
+fn display_alert(offset: &str) -> Value {
+    json!({
+        "@type": "Alert", "action": "display",
+        "trigger": {"@type": "OffsetTrigger", "relativeTo": "start", "offset": offset}
+    })
+}
+
+/// The server's copy of its event `id`.
+fn kept_event(calendars: &std::sync::Mutex<MockCalendars>, id: &str) -> Value {
+    let calendars = calendars.lock().unwrap();
+    let event = calendars.events.iter().find(|event| event["id"] == id);
+    event.unwrap().clone()
+}
+
+#[tokio::test]
+async fn jmap_reminders_dismissed_or_snoozed_here_go_up_as_the_users_own() {
+    let (_dir, ctx, _config) = fixture().await;
+    let mut review = calendar_event("e1", &["work"], "Review");
+    review["alerts"] = json!({"a1": display_alert("-PT15M")});
+    let mut weekly = calendar_event("e2", &["work"], "Weekly sync");
+    weekly["alerts"] = json!({"w1": display_alert("-PT15M")});
+    weekly["recurrenceRule"] = json!({"@type": "RecurrenceRule", "frequency": "weekly"});
+    let (server, calendars) = calendars_server(
+        vec![writable_calendar("work", "Work", 1)],
+        vec![review, weekly],
+    );
+    let mock = server.start().await;
+    let connection = calendars_offered(&ctx, &mock).await;
+    calendar_sync(&ctx, &mock, connection).await;
+    let (review, weekly) = (
+        event_id(&ctx, "Review").await,
+        event_id(&ctx, "Weekly sync").await,
+    );
+    // Its reminder went off at 08:45 in Madrid, 07:45 UTC, on 21 December.
+    let minute = 60_000;
+    let dismissed = 1_797_839_160_000;
+    assert!(acknowledged_there(&ctx, &mock, connection, review, (0, dismissed, None)).await);
+    let sets = mock.calls("CalendarEvent/set");
+    assert_eq!(sets.len(), 1);
+    assert_eq!(sets[0]["sendSchedulingMessages"], json!(false));
+    assert!(sets[0]["ifInState"].is_string());
+    assert_eq!(
+        kept_event(&calendars, "e1")["alerts"]["a1"]["acknowledged"],
+        "2026-12-21T07:46:00Z"
+    );
+    // Read back: the copy here has it.
+    let copy = event_row(&ctx, review).await.ical_raw.unwrap();
+    assert!(copy.contains("ACKNOWLEDGED:20261221T074600Z"), "{copy}");
+    // A dismissal from before that one has nothing to tell.
+    assert!(
+        !acknowledged_there(
+            &ctx,
+            &mock,
+            connection,
+            review,
+            (0, dismissed - minute, None)
+        )
+        .await
+    );
+    assert_eq!(mock.calls("CalendarEvent/set").len(), 1);
+
+    // Snoozed for five minutes: dismissed, and an alert that snoozes it
+    // brings it back then (draft section 6.3).
+    let snoozed = dismissed + minute;
+    let again = snoozed + 5 * minute;
+    assert!(acknowledged_there(&ctx, &mock, connection, review, (0, snoozed, Some(again))).await);
+    let alerts = kept_event(&calendars, "e1")["alerts"].clone();
+    assert_eq!(alerts["a1"]["acknowledged"], "2026-12-21T07:47:00Z");
+    let snoozes: Vec<_> = alerts
+        .as_object()
+        .unwrap()
+        .iter()
+        .filter(|(id, _)| id.as_str() != "a1")
+        .map(|(_, alert)| alert.clone())
+        .collect();
+    assert_eq!(snoozes.len(), 1, "{alerts}");
+    assert_eq!(
+        snoozes[0]["trigger"],
+        json!({"@type": "AbsoluteTrigger", "when": "2026-12-21T07:52:00Z"})
+    );
+    assert_eq!(
+        snoozes[0]["relatedTo"]["a1"]["relation"],
+        json!({"snooze": true})
+    );
+    let copy = event_row(&ctx, review).await.ical_raw.unwrap();
+    assert!(copy.contains("RELATED-TO;RELTYPE=SNOOZE:"), "{copy}");
+    // Dismissed once it came back: the snooze goes.
+    let done = again + minute;
+    assert!(acknowledged_there(&ctx, &mock, connection, review, (0, done, None)).await);
+    assert_eq!(
+        kept_event(&calendars, "e1")["alerts"],
+        json!({"a1": {
+            "@type": "Alert", "action": "display", "acknowledged": "2026-12-21T07:53:00Z",
+            "trigger": {"@type": "OffsetTrigger", "relativeTo": "start", "offset": "-PT15M"}
+        }})
+    );
+
+    // An occurrence's reminder is dismissed on the series, which gets no
+    // override for it (draft section 6.2).
+    let week = 1_798_444_800_000;
+    let on_the_day = week - 14 * minute;
+    assert!(acknowledged_there(&ctx, &mock, connection, weekly, (week, on_the_day, None)).await);
+    let kept = kept_event(&calendars, "e2");
+    assert_eq!(kept["alerts"]["w1"]["acknowledged"], "2026-12-28T07:46:00Z");
+    assert!(kept.get("recurrenceOverrides").is_none(), "{kept}");
+
+    // A server that won't take it leaves it on this device.
+    calendars.lock().unwrap().refuse = Some(json!({"type": "forbidden"}));
+    assert!(!acknowledged_there(&ctx, &mock, connection, review, (0, done + minute, None)).await);
+    calendars.lock().unwrap().refuse = None;
+    mock.task.abort();
+}
+
+#[tokio::test]
+async fn jmap_reminders_change_where_the_user_may_change_what_is_theirs() {
+    let (_dir, ctx, _config) = fixture().await;
+    let mut review = calendar_event("e1", &["shared"], "Review");
+    review["alerts"] = json!({"a1": display_alert("-PT15M")});
+    let mut shared = jmap_calendar("shared", "Shared", 1);
+    shared["myRights"]["mayUpdatePrivate"] = json!(true);
+    let (server, calendars) = calendars_server(vec![shared.clone()], vec![review]);
+    let mock = server.start().await;
+    let connection = calendars_offered(&ctx, &mock).await;
+    calendar_sync(&ctx, &mock, connection).await;
+    let review = event_id(&ctx, "Review").await;
+    let changeable = || async {
+        ctx.calendar_db
+            .read(move |conn| {
+                let row = repo::calendar::sync_row_for(conn, review)?.unwrap();
+                let calendar =
+                    repo::caldav::get_calendar(conn, row.event.calendar_id.unwrap())?.unwrap();
+                Ok((
+                    calendar.read_only,
+                    repo::jmap_calendars::reminders_changeable(conn, &calendar)?,
+                ))
+            })
+            .await
+            .unwrap()
+    };
+    // A calendar shared read-only, where the user may still change what is
+    // theirs alone (draft section 4).
+    assert_eq!(changeable().await, (true, true));
+    let dismissed = 1_797_839_160_000;
+    assert!(acknowledged_there(&ctx, &mock, connection, review, (0, dismissed, None)).await);
+    assert!(reminds_there(&ctx, &mock, connection, review, &[30]).await);
+    let kept = kept_event(&calendars, "e1");
+    let offsets: Vec<_> = kept["alerts"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|alert| alert["trigger"]["offset"].clone())
+        .collect();
+    assert_eq!(offsets, [json!("-PT30M")], "{kept}");
+    assert_eq!(mock.calls("CalendarEvent/set").len(), 2);
+
+    // Where they may not, it all stays on this device.
+    shared["myRights"]["mayUpdatePrivate"] = json!(false);
+    calendars.lock().unwrap().put_calendar(shared);
+    calendar_sync(&ctx, &mock, connection).await;
+    assert_eq!(changeable().await, (true, false));
+    assert!(
+        !acknowledged_there(
+            &ctx,
+            &mock,
+            connection,
+            review,
+            (0, dismissed + 60_000, None)
+        )
+        .await
+    );
+    assert!(!reminds_there(&ctx, &mock, connection, review, &[5]).await);
+    assert_eq!(mock.calls("CalendarEvent/set").len(), 2);
+    mock.task.abort();
+}
+
+#[tokio::test]
+async fn jmap_reminders_chosen_here_replace_the_calendars_defaults() {
+    let (_dir, ctx, _config) = fixture().await;
+    let mut work = writable_calendar("work", "Work", 1);
+    work["defaultAlertsWithTime"] = json!({"d1": display_alert("-PT10M")});
+    let mut review = calendar_event("e1", &["work"], "Review");
+    review["useDefaultAlerts"] = json!(true);
+    let (server, calendars) = calendars_server(vec![work], vec![review]);
+    let mock = server.start().await;
+    let connection = calendars_offered(&ctx, &mock).await;
+    calendar_sync(&ctx, &mock, connection).await;
+    let review = event_id(&ctx, "Review").await;
+    // The calendar's default reminds here.
+    let copy = event_row(&ctx, review).await.ical_raw.unwrap();
+    assert!(copy.contains(":-PT10M"), "{copy}");
+
+    // Dismissed, the default alert goes into the event's own to say so,
+    // and the event still takes the defaults (draft section 6.2).
+    let dismissed = 1_797_839_160_000 + 5 * 60_000;
+    assert!(acknowledged_there(&ctx, &mock, connection, review, (0, dismissed, None)).await);
+    let kept = kept_event(&calendars, "e1");
+    assert_eq!(kept["useDefaultAlerts"], json!(true));
+    assert_eq!(kept["alerts"]["d1"]["acknowledged"], "2026-12-21T07:51:00Z");
+
+    // Reminders chosen here are the event's own from then on.
+    assert!(reminds_there(&ctx, &mock, connection, review, &[30, 5]).await);
+    let kept = kept_event(&calendars, "e1");
+    assert_eq!(kept["useDefaultAlerts"], json!(false));
+    let mut offsets: Vec<_> = kept["alerts"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|alert| alert["trigger"]["offset"].as_str().unwrap().to_owned())
+        .collect();
+    offsets.sort();
+    assert_eq!(offsets, ["-PT30M", "-PT5M"], "{kept}");
+    let copy = event_row(&ctx, review).await.ical_raw.unwrap();
+    assert!(!copy.contains(":-PT10M"), "{copy}");
+    // Chosen again, they are there already.
+    let sets = mock.calls("CalendarEvent/set").len();
+    assert!(reminds_there(&ctx, &mock, connection, review, &[5, 30]).await);
+    assert_eq!(mock.calls("CalendarEvent/set").len(), sets);
+    mock.task.abort();
+}
+
+#[tokio::test]
+async fn jmap_reminders_chosen_for_a_series_leave_its_occurrences_alone() {
+    let (_dir, ctx, _config) = fixture().await;
+    let mut weekly = calendar_event("e1", &["work"], "Weekly sync");
+    weekly["recurrenceRule"] = json!({"@type": "RecurrenceRule", "frequency": "weekly"});
+    weekly["alerts"] = json!({"a1": display_alert("-PT15M")});
+    // The occurrence of 28 December moved to 11:00.
+    let moved = json!({"2026-12-28T09:00:00": {"start": "2026-12-28T11:00:00"}});
+    weekly["recurrenceOverrides"] = moved.clone();
+    let (server, calendars) =
+        calendars_server(vec![writable_calendar("work", "Work", 1)], vec![weekly]);
+    let mock = server.start().await;
+    let connection = calendars_offered(&ctx, &mock).await;
+    calendar_sync(&ctx, &mock, connection).await;
+    let weekly = event_id(&ctx, "Weekly sync").await;
+    assert!(reminds_there(&ctx, &mock, connection, weekly, &[30]).await);
+    let sets = mock.calls("CalendarEvent/set");
+    assert_eq!(sets.len(), 1);
+    let kept = kept_event(&calendars, "e1");
+    let offsets: Vec<_> = kept["alerts"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|alert| alert["trigger"]["offset"].clone())
+        .collect();
+    assert_eq!(offsets, [json!("-PT30M")], "{kept}");
+    assert_eq!(kept["recurrenceOverrides"], moved, "{}", sets[0]["update"]);
+    mock.task.abort();
+}
+
 #[tokio::test]
 async fn jmap_scheduling_is_for_the_users_mailto_identities() {
     let (_dir, ctx, _config) = fixture().await;

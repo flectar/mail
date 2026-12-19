@@ -287,20 +287,37 @@ pub fn edits(
         merged.remove("mainLocationId");
     }
 
-    let merged = Value::Object(merged);
+    Ok(Edit::Patch(upload_patch(&target, &merged)))
+}
+
+/// The PatchObject that turns the server's event `server` into `changed`:
+/// each member that differs, down to where both have it, and each
+/// occurrence that differs whole, so that a member its patch sets to null
+/// does (draft section 5.9.1).
+pub(super) fn upload_patch(
+    server: &Map<String, Value>,
+    changed: &Map<String, Value>,
+) -> Map<String, Value> {
+    let changed = Value::Object(changed.clone());
     let mut out = Map::new();
-    for (path, value) in patch::diff(&merged, &Value::Object(target)) {
+    for (path, value) in patch::diff(&changed, &Value::Object(server.clone())) {
         let (path, value) = match path.first() {
             Some(first) if first == OVERRIDES && path.len() > 2 => {
                 let path = path[..2].to_vec();
-                let value = find_in(&merged, &path).cloned().unwrap_or(Value::Null);
+                let value = find_in(&changed, &path).cloned().unwrap_or(Value::Null);
                 (path, value)
             }
             _ => (path, value),
         };
         out.insert(patch::pointer(&path), value);
     }
-    Ok(Edit::Patch(out))
+    out
+}
+
+/// The alerts of the event `uid` itself in the iCalendar `ical`, as an
+/// upload sets them whole: null when it has none.
+pub fn alerts_of(ical: &str, uid: &str) -> Result<Value, Error> {
+    Ok(event_of(ical, uid)?.remove("alerts").unwrap_or(Value::Null))
 }
 
 /// Whether the PatchObject `patch` of the server's event `server` changes

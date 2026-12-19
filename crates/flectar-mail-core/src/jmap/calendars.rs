@@ -18,7 +18,7 @@ use crate::caldav::discovery::Scheduling;
 use crate::caldav::push::{build_put_body, keep_conflict_copy, push_failure};
 use crate::caldav::route::PendingPush;
 use crate::caldav::sync::Synced;
-use crate::caldav::task::{QueuedAnswer, QueuedOccurrence};
+use crate::caldav::task::{QueuedAcknowledgement, QueuedAnswer, QueuedOccurrence};
 use crate::calendar_mail::{Cancelled, OwedMail};
 use crate::db::Db;
 use crate::db::repo::{
@@ -30,6 +30,7 @@ use crate::db::repo::{
 };
 use crate::error::{CoreError, Result};
 use crate::events::{CoreEvent, EventBus};
+use crate::jscalendar::alerts;
 use crate::jscalendar::changes::{self, Edit};
 use crate::models::{CalendarConnectionKind, now_ms};
 use crate::sync::engine::SyncCtx;
@@ -691,6 +692,212 @@ pub(crate) async fn answer(
     }
     // Another answer waiting goes next in the state the answer left.
     read_back(db, c, &remote, connection, "an answered invitation").await
+}
+
+/// Gives the server of the connection `connection_id` the reminders chosen
+/// here for the event of `row`, `minutes` before it starts: its alerts
+/// that remind by the start give way to one for each (see
+/// [`crate::calendar::edit::with_reminders`]), and an event that took its
+/// calendars' default alerts has these of its own instead (draft section
+/// 6.1). Whether the server has them now, and the event was read back
+/// with them. Not where the user may not change their reminders, nor in
+/// an event the server no longer has: the choice stays on this device
+/// (see [`per_user_target`]).
+pub(crate) async fn remind(
+    db: &Db,
+    c: &ConnectedClient,
+    connection_id: i64,
+    row: &SyncRow,
+    minutes: &[i64],
+) -> Result<bool> {
+    let Some(target) = per_user_target(db, c, connection_id, row).await? else {
+        return Ok(false);
+    };
+    let uid = &row.ical_uid;
+    let Some(mine) = crate::calendar::edit::with_reminders(&target.current, uid, minutes) else {
+        // It reminds so already.
+        return Ok(true);
+    };
+    // Nothing changed on the server since `current`, so nothing conflicts.
+    let edit = changes::edits(&target.current, &mine, &target.current, &target.server, uid)
+        .map_err(|error| CoreError::Jmap(error.to_string()))?;
+    let Edit::Patch(mut patch) = edit else {
+        return Err(CoreError::Jmap(REMINDERS_APART.into()));
+    };
+    if alerts::takes_defaults(&target.server) {
+        patch.retain(|pointer, _| {
+            crate::jsconvert::patch::tokens(pointer)
+                .first()
+                .is_none_or(|first| first != "alerts")
+        });
+        let own =
+            changes::alerts_of(&mine, uid).map_err(|error| CoreError::Jmap(error.to_string()))?;
+        patch.insert("alerts".into(), own);
+        patch.insert("useDefaultAlerts".into(), false.into());
+    }
+    if patch.is_empty() {
+        return Ok(true);
+    }
+    if !changes::per_user_only(&patch, &target.server) {
+        return Err(CoreError::Jmap(REMINDERS_APART.into()));
+    }
+    set_per_user(db, c, target, patch, "chosen reminders").await
+}
+
+/// Tells the server of the connection `connection_id` that a reminder of
+/// the event of `row` was dismissed or snoozed here, as `queued` says,
+/// for the user's other devices (see [`alerts::acknowledgement`]). Whether
+/// its copy changed, and the event was read back so. Not where the user
+/// may not change their reminders, nor in an event the server no longer
+/// has: the dismissal stays on this device (see [`per_user_target`]).
+pub(crate) async fn acknowledge(
+    db: &Db,
+    c: &ConnectedClient,
+    connection_id: i64,
+    row: &SyncRow,
+    queued: &QueuedAcknowledgement,
+) -> Result<bool> {
+    let Some(target) = per_user_target(db, c, connection_id, row).await? else {
+        return Ok(false);
+    };
+    let ack = alerts::Acknowledgement {
+        occurrence: (queued.occurrence != 0).then_some(queued.occurrence),
+        at: queued.at,
+        until: queued.until,
+    };
+    let Some(patch) = alerts::acknowledgement(&target.server, &target.in_effect, &ack) else {
+        return Ok(false);
+    };
+    set_per_user(db, c, target, patch, "a dismissed reminder").await
+}
+
+/// Why chosen reminders don't go up.
+const REMINDERS_APART: &str = "the event's reminders can't change apart from the rest of it";
+
+/// The server's event of a row, for a change of what is the user's own in
+/// it (draft section 5.4), such as its reminders.
+struct PerUserTarget {
+    remote: String,
+    connection: JmapConnection,
+    /// The state the events last synced to, which the change goes in.
+    state: String,
+    remote_id: String,
+    /// The event as the server sent it.
+    server: Map<String, Value>,
+    /// The copy it converts to here.
+    current: String,
+    /// Its alerts as they remind: the default alerts of its calendars when
+    /// it takes those (draft section 6.1).
+    in_effect: Map<String, Value>,
+}
+
+/// The server's event of `row` for a change of what is the user's own in
+/// it. None when the server no longer has it, and when the user may not
+/// change that in each calendar it is in (draft section 4, as
+/// [`repo::jmap_calendars::may_update_private`] reads the rights): in a
+/// calendar shared with them read-only, it stays on this device. While the
+/// events changed since they last synced, the change waits for the next
+/// sync to bring them.
+async fn per_user_target(
+    db: &Db,
+    c: &ConnectedClient,
+    connection_id: i64,
+    row: &SyncRow,
+) -> Result<Option<PerUserTarget>> {
+    let remote = remote_account(c).ok_or_else(not_offered)?;
+    let event_id = row.event.id;
+    let (connection, events, known) = db
+        .read(move |conn| {
+            let Some(connection) = repo::jmap_calendars::get(conn, connection_id)? else {
+                return Ok((None, RowEvents::default(), HashMap::new()));
+            };
+            let events = repo::jmap_calendars::row_events(conn, &connection, event_id)?;
+            let known = repo::jmap_calendars::calendars(conn, connection_id)?;
+            Ok((Some(connection), events, known))
+        })
+        .await?;
+    let Some((connection, state)) = connection.and_then(|connection| {
+        let state = connection.event_state.clone()?;
+        Some((connection, state))
+    }) else {
+        return Err(CoreError::Offline);
+    };
+    let Some((remote_id, object, current)) = events.series else {
+        return Ok(None);
+    };
+    let current = current.ok_or_else(unreadable)?;
+    let server: Map<String, Value> = serde_json::from_str(&object)?;
+    let ids = calendar_ids(&server);
+    let allowed = !ids.is_empty()
+        && ids.iter().all(|id| {
+            known
+                .get(id)
+                .is_some_and(repo::jmap_calendars::may_update_private)
+        });
+    if !allowed {
+        return Ok(None);
+    }
+    let mut effective = server.clone();
+    if alerts::takes_defaults(&server) {
+        take_default_alerts(&mut effective, &ids, &known);
+    }
+    let in_effect = match effective.remove("alerts") {
+        Some(Value::Object(in_effect)) => in_effect,
+        _ => Map::new(),
+    };
+    Ok(Some(PerUserTarget {
+        remote,
+        connection,
+        state,
+        remote_id,
+        server,
+        current,
+        in_effect,
+    }))
+}
+
+/// Sets `patch`, a change of what is the user's own in the event of
+/// `target`, on its server, telling no one else (no scheduling messages),
+/// and reads the event back, `what` the change. Whether the server took
+/// it: not in an event it no longer has, nor one it forbids, which stays
+/// on this device.
+async fn set_per_user(
+    db: &Db,
+    c: &ConnectedClient,
+    target: PerUserTarget,
+    patch: Map<String, Value>,
+    what: &str,
+) -> Result<bool> {
+    let arguments = json!({
+        "accountId": target.remote,
+        "ifInState": target.state,
+        "sendSchedulingMessages": false,
+        "update": {target.remote_id.as_str(): patch},
+    });
+    let answer = c
+        .calls(&USING, vec![(SET, arguments)])
+        .await
+        .map_err(client::map_error)?
+        .remove(0);
+    let response = match answer {
+        Answer::Done(response) => response,
+        Answer::Failed { kind, .. } if kind == "stateMismatch" => {
+            return Err(CoreError::Offline);
+        }
+        answer => return Err(failure(SET, answer)),
+    };
+    if let Some(error) = response["notUpdated"].get(&target.remote_id) {
+        return match error["type"].as_str() {
+            Some("notFound") => Ok(false),
+            Some("forbidden") => {
+                tracing::info!("{what} stay on this device: {}", reason(error));
+                Ok(false)
+            }
+            _ => Err(CoreError::Jmap(reason(error))),
+        };
+    }
+    read_back(db, c, &target.remote, target.connection, what).await?;
+    Ok(true)
 }
 
 /// Why an edit of a meeting someone else organizes doesn't go up.
