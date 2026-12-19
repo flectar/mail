@@ -1,6 +1,6 @@
 //! On a phone a dialog's buttons stack with the main action on top and Cancel
-//! at the bottom, and screen readers and Tab meet them from top to bottom
-//! (#1115).
+//! at the bottom, and screen readers meet them from top to bottom, as Tab
+//! does, which follows the same item tree (#1115).
 
 use flectar_mail::{
     AccountRow, AppWindow, BlockSender, ContactImport, LinkWarning, MotionSettings,
@@ -9,6 +9,7 @@ use flectar_mail::{
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::ItemRc;
 use i_slint_core::items::AccessibleRole;
+use i_slint_core::lengths::LogicalLength;
 use i_slint_core::window::WindowInner;
 use slint::platform::{
     Platform, WindowAdapter,
@@ -178,6 +179,25 @@ fn phone_dialogs_stack_the_main_action_first_and_cancel_last() {
     draw();
     assert_stack(&app, "Add a shared mailbox", &["Add", "Cancel"]);
     app.global::<SharedMailboxes>().set_account_id(-1);
+    draw();
+
+    // The account form keeps its two buttons in a row on a phone while
+    // both labels fit in half of it. Large text, as a long translation
+    // does, stacks them.
+    WindowInner::from_pub(app.window())
+        .context()
+        .set_platform_default_font_size(Some(LogicalLength::new(24.0)));
+    app.set_account_form_open(true);
+    draw();
+    assert_stack(
+        &app,
+        "Connect a mail account",
+        &["Connect account", "Cancel"],
+    );
+    app.set_account_form_open(false);
+    WindowInner::from_pub(app.window())
+        .context()
+        .set_platform_default_font_size(None);
     draw();
 
     app.global::<Shortcuts>().on_changed(|_, _| true);

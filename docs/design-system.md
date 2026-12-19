@@ -257,8 +257,8 @@ measures in `SidebarStyle`. Every sidebar has the same background.
   do. Other actions go between them. A destructive action, such as Delete, goes
   last of these, just above Cancel, as far from the main action as it can be
   while Cancel stays at the bottom. When the main action is itself the
-  destructive one, as in a dialog that asks before deleting, it goes on top. A
-  narrow window or a long translation stacks the buttons in the same order, and
+  destructive one that the person asked for, as in a dialog that asks before
+  deleting, it goes on top. A narrow window or a long translation stacks the buttons in the same order, and
   Tab and screen readers reach them from top to bottom.
 - Tabs stack when their labels don't fit.
 - Each workspace's create action, such as New email, is the floating button in

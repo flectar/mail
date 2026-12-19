@@ -140,6 +140,15 @@ fn a_dialog_created_open_takes_the_focus_and_stacks_its_buttons_in_order() {
     press(&ui, slint::platform::Key::Tab);
     press(&ui, slint::platform::Key::Return);
     assert_eq!(ui.get_alternative_confirmed(), 1, "and then down the stack");
+    // Shift+Tab goes back up, from Cancel to the one above it.
+    open(&window, &ui, WIDTH);
+    press(&ui, slint::platform::Key::Backtab);
+    press(&ui, slint::platform::Key::Return);
+    assert_eq!(
+        ui.get_alternative_confirmed(),
+        2,
+        "Shift+Tab goes up the stack"
+    );
 
     // A wide panel puts them in a row that ends with the one that confirms,
     // and Tab goes along it.
@@ -159,7 +168,7 @@ fn a_dialog_created_open_takes_the_focus_and_stacks_its_buttons_in_order() {
     press(&ui, slint::platform::Key::Return);
     assert_eq!(
         ui.get_alternative_confirmed(),
-        2,
+        3,
         "Tab from Cancel goes along the row"
     );
 }
