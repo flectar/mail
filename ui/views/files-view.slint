@@ -619,12 +619,21 @@ export component FilesView inherits Rectangle {
                             Image { width: 24px; height: 24px; source: row.directory ? Icons.file-directory : row.attachment ? Icons.paperclip : Icons.file; colorize: row.directory ? AppTheme.accent : AppTheme.secondary; }
                             VerticalBox {
                                 padding: 0px; spacing: 4px;
-                                Text { text: row.name; color: AppTheme.heading; font-size: TypeScale.body; font-weight: 600; overflow: elide; }
+                                // The name's line ends in the file's size and
+                                // its lock. The line below runs under them.
+                                HorizontalBox {
+                                    padding: 0px; spacing: 12px;
+                                    Text { text: row.name; color: AppTheme.heading; font-size: TypeScale.body; font-weight: 600; overflow: elide; }
+                                    Text { text: row.size; color: AppTheme.secondary; font-size: TypeScale.caption; width: 70px; horizontal-alignment: right; }
+                                    // As tall as the line, so the lock's own
+                                    // height doesn't hold the line to it.
+                                    if row.locked : Rectangle {
+                                        width: LayoutMetrics.icon-size;
+                                        Image { y: 0px; width: parent.width; height: self.width; source: Icons.lock; colorize: AppTheme.muted; }
+                                    }
+                                }
                                 Text { text: root.row-detail(row); color: AppTheme.secondary; font-size: TypeScale.caption; overflow: elide; }
                             }
-
-                            Text { text: row.size; color: AppTheme.secondary; font-size: TypeScale.caption; width: 70px; horizontal-alignment: right; }
-                            if row.locked : Image { width: LayoutMetrics.icon-size; height: LayoutMetrics.icon-size; source: Icons.lock; colorize: AppTheme.muted; }
                         }
                         row-focus := FocusScope {
                             enabled: !FilesUi.busy;
