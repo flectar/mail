@@ -204,15 +204,19 @@ A Developer ID certificate can't be revoked in the developer account. Apple's
 [Revoking privileges](https://developer.apple.com/help/account/reference/revoking-privileges)
 page says to ask product-security@apple.com instead, and that once it is
 revoked, "users can no longer install apps that have been signed with that
-certificate". An account can hold up to five Developer ID Application
-certificates.
+certificate". Copies already installed stop launching too. An account can
+hold up to five Developer ID Application certificates.
 
 - **The .p12 or its password is lost.** Create a new Developer ID Application
   certificate and run the setup script again. Don't revoke the old one.
 - **The private key leaked.** Ask Apple at product-security@apple.com to revoke
-  the certificate. That stops installs of every copy signed with it, older
-  releases included. Then create a new certificate, run the setup script
-  again, and publish a release signed with the new one.
+  the certificate. Apple's
+  [Developer ID](https://developer.apple.com/help/account/certificates/create-developer-id-certificates)
+  page says an app signed with a revoked certificate "can no longer be
+  installed nor launch if it's already installed", so every release signed
+  with it stops working, copies already installed included. Then create a new
+  certificate, run the setup script again, and publish a release signed with
+  the new one.
 - **The .p8 is lost or leaked.** Revoke it under **Users and Access ›
   Integrations › App Store Connect API**, create a new team key and run the
   setup script again.
