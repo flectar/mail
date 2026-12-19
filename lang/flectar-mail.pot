@@ -15484,6 +15484,11 @@ msgstr ""
 msgid "Rendering message…"
 msgstr ""
 
+#. A label: the addresses Reply sends an answer to.
+#: ui/views/mail-reading-pane.slint
+msgid "Reply to"
+msgstr ""
+
 #: ui/views/mail-reading-pane.slint
 msgid "Message from {}"
 msgstr ""
@@ -15514,6 +15519,26 @@ msgstr ""
 
 #: ui/views/mail-reading-pane.slint
 msgid "to {}"
+msgstr ""
+
+#. {} is one or more email addresses, separated by commas.
+#: ui/views/mail-reading-pane.slint
+msgid "Replies go to another domain, and the sender isn't verified. Reply to {}"
+msgstr ""
+
+#. {} is one or more email addresses, separated by commas.
+#: ui/views/mail-reading-pane.slint
+msgid "Replies go to {}"
+msgstr ""
+
+#. {} is one or more email addresses, separated by commas.
+#: ui/views/mail-reading-pane.slint
+msgid "Replies go to another domain: {}"
+msgstr ""
+
+#. {} is one or more email addresses, separated by commas.
+#: ui/views/mail-reading-pane.slint
+msgid "Reply to {}"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint
