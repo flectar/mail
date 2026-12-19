@@ -729,7 +729,8 @@ export component SidebarSectionHeader inherits SidebarRowSurface {
 
 // A group's label over its rows, in small capitals or as the look writes it
 // (`SidebarMetrics`). A group after another one keeps `SidebarStyle.group-gap`
-// above its label. An action, such as adding an account, sits at its end.
+// above its label. Actions, such as adding an account or collapsing every
+// account, sit at its end.
 export component SidebarGroupLabel inherits Rectangle {
     in property <string> label;
     in property <color> label-color: AppTheme.secondary;
@@ -738,13 +739,22 @@ export component SidebarGroupLabel inherits Rectangle {
     in property <image> action-icon: Icons.plus;
     in property <string> action-tooltip;
     callback action();
+    // A second button just before the action, such as the Accounts heading's
+    // collapse/expand all toggle.
+    in property <bool> has-toggle: false;
+    in property <image> toggle-icon: Icons.chevron-up;
+    in property <string> toggle-tooltip;
+    callback toggle();
 
     height: (root.first ? 0px : SidebarStyle.group-gap) + SidebarStyle.group-label-height;
 
     Text {
         x: SidebarMetrics.group-label-inset;
         y: parent.height - SidebarStyle.group-label-height;
-        width: parent.width - SidebarMetrics.group-label-inset - (root.has-action ? 28px + SidebarMetrics.group-action-end : 0px);
+        width: parent.width - SidebarMetrics.group-label-inset
+            - (root.has-action || root.has-toggle ? SidebarMetrics.group-action-end : 0px)
+            - (root.has-action ? 28px : 0px)
+            - (root.has-toggle ? 28px : 0px);
         height: SidebarStyle.group-label-height - SidebarStyle.group-label-below;
         text: root.label;
         color: root.label-color;
@@ -754,6 +764,20 @@ export component SidebarGroupLabel inherits Rectangle {
         vertical-alignment: center;
         overflow: elide;
         accessible-role: none;
+    }
+
+    if root.has-toggle : IconButton {
+        x: root.has-action
+            ? parent.width - self.width - SidebarMetrics.group-action-end - 28px
+            : parent.width - self.width - SidebarMetrics.group-action-end;
+        y: parent.height - SidebarStyle.group-label-height + (SidebarStyle.group-label-height - SidebarStyle.group-label-below - self.height) / 2;
+        width: 24px;
+        height: 24px;
+        icon: root.toggle-icon;
+        icon-size: 16px;
+        icon-color: AppTheme.secondary;
+        tooltip-text: root.toggle-tooltip;
+        clicked => { root.toggle(); }
     }
 
     if root.has-action : IconButton {

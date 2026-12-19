@@ -155,6 +155,39 @@ fn collapse_new_account_sections(
     }
 }
 
+/// The key of the account section in `InboxState::collapsed_sidebar_sections`.
+fn account_section_key(account_id: i64) -> String {
+    format!("account:{account_id}")
+}
+
+fn all_accounts_collapsed(mailboxes: &[MailboxRow], collapsed: &HashSet<String>) -> bool {
+    let mut any_account = false;
+    for mailbox in mailboxes.iter().filter(|mailbox| mailbox.is_account) {
+        any_account = true;
+        if !collapsed.contains(&account_section_key(i64::from(mailbox.account_id))) {
+            return false;
+        }
+    }
+    any_account
+}
+
+/// Collapses every account when any of them is open, or expands them all when
+/// every account is already collapsed. Returns whether the accounts were
+/// collapsed.
+pub(super) fn toggle_all_accounts(collapsed: &mut HashSet<String>, account_ids: &[i64]) -> bool {
+    let any_open = account_ids
+        .iter()
+        .any(|account_id| !collapsed.contains(&account_section_key(*account_id)));
+    if any_open {
+        collapsed.extend(account_ids.iter().map(|id| account_section_key(*id)));
+    } else {
+        for account_id in account_ids {
+            collapsed.remove(&account_section_key(*account_id));
+        }
+    }
+    any_open
+}
+
 fn collapse_new_folder_sections(
     folder_ids: impl IntoIterator<Item = i64>,
     initialized: &mut HashSet<i64>,
@@ -783,12 +816,18 @@ fn make_sidebar_rows(
     local_mail: Option<i32>,
 ) -> Vec<SidebarRow> {
     let shared = shared_navigation_rows(&labels, collapsed);
+    let accounts_heading_collapsed = all_accounts_collapsed(&mailboxes, collapsed);
     let accounts = account_rows(mailboxes, &labels, gmail_account_ids, collapsed);
     match layout {
         SidebarLayout::Unified => {
             let mut rows = unified_rows(unified);
             rows.extend(shared);
-            rows.push(row(SidebarRowKind::AccountsHeading, "accounts-heading"));
+            rows.push(SidebarRow {
+                // The heading's toggle shows Expand all when every account is
+                // collapsed, and Collapse all while any account is open.
+                open: accounts_heading_collapsed,
+                ..row(SidebarRowKind::AccountsHeading, "accounts-heading")
+            });
             rows.extend(accounts);
             rows
         }
@@ -1268,6 +1307,59 @@ mod tests {
         assert!(!collapsed.contains("account-labels:1"));
         assert!(!collapsed.contains("account:3"));
         assert!(collapsed.contains("account-labels:3"));
+    }
+
+    #[test]
+    fn all_accounts_toggle_collapses_open_accounts_and_expands_them_again() {
+        let mut collapsed = defaults();
+        collapsed.insert("account:2".into());
+        collapsed.insert("account-labels:1".into());
+        collapsed.insert("account-labels-more:1".into());
+        collapsed.insert("account-more:1".into());
+
+        assert!(toggle_all_accounts(&mut collapsed, &[1, 2, 3]));
+        for account_id in 1..=3 {
+            assert!(collapsed.contains(&format!("account:{account_id}")));
+        }
+        // Expanding restores what each account showed inside it.
+        assert!(collapsed.contains("account-labels:1"));
+        assert!(collapsed.contains("account-labels-more:1"));
+        assert!(collapsed.contains("account-more:1"));
+        assert!(collapsed.contains("categories"));
+
+        assert!(!toggle_all_accounts(&mut collapsed, &[1, 2, 3]));
+        for account_id in 1..=3 {
+            assert!(!collapsed.contains(&format!("account:{account_id}")));
+        }
+        assert!(collapsed.contains("account-labels:1"));
+        assert!(collapsed.contains("account-labels-more:1"));
+        assert!(collapsed.contains("account-more:1"));
+        assert!(collapsed.contains("categories"));
+    }
+
+    #[test]
+    fn accounts_heading_shows_expand_all_only_when_every_account_is_collapsed() {
+        let heading = |collapsed: &HashSet<String>| {
+            make_sidebar_rows(
+                SidebarLayout::Unified,
+                accounts(2, 1),
+                vec![],
+                vec![],
+                &HashSet::new(),
+                collapsed,
+                None,
+            )
+            .into_iter()
+            .find(|row| row.kind == Kind::AccountsHeading)
+            .unwrap()
+            .open
+        };
+        assert!(!heading(&defaults()));
+        assert!(!heading(&HashSet::from(["account:1".into()])));
+        assert!(heading(&HashSet::from([
+            "account:1".into(),
+            "account:2".into()
+        ])));
     }
 
     #[test]

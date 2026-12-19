@@ -4532,6 +4532,25 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         refresh_sidebar_with_motion(&section_toggle_state, animate);
     });
 
+    let all_accounts_toggle_state = Rc::clone(&state);
+    let all_accounts_toggle_app = app.as_weak();
+    app.on_toggle_all_accounts(move || {
+        {
+            let state = &mut *all_accounts_toggle_state.borrow_mut();
+            let account_ids = state
+                .mailboxes
+                .iter()
+                .filter(|mailbox| mailbox.is_account)
+                .map(|mailbox| mailbox.account_id)
+                .collect::<Vec<_>>();
+            sidebar_model::toggle_all_accounts(&mut state.collapsed_sidebar_sections, &account_ids);
+        }
+        let animate = all_accounts_toggle_app
+            .upgrade()
+            .is_some_and(|app| app.global::<MotionSettings>().get_movement());
+        refresh_sidebar_with_motion(&all_accounts_toggle_state, animate);
+    });
+
     let folder_toggle_state = Rc::clone(&state);
     let folder_toggle_app = app.as_weak();
     app.on_toggle_folder(move |folder_id, expanded| {

@@ -144,6 +144,9 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
     callback manage-profiles();
     callback toggle-folder(int, bool);
     callback toggle-section(string, bool);
+    // Collapse every account while any is open, or expand them all when every
+    // account is collapsed.
+    callback toggle-all-accounts();
     callback filter-folders(string);
     // The account, the parent folder (-1 at the top) and its name, and the
     // account's name.
@@ -623,6 +626,10 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         has-action: true;
                         action-tooltip: @tr("Add account");
                         action => { root.manage-accounts(); }
+                        has-toggle: true;
+                        toggle-icon: entry.open ? Icons.chevron-down : Icons.chevron-up;
+                        toggle-tooltip: entry.open ? @tr("Expand all accounts") : @tr("Collapse all accounts");
+                        toggle => { root.toggle-all-accounts(); }
                     }
 
                     // Local mail is listed like an account, under its own
