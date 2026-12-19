@@ -10,3 +10,13 @@ names the Gmail API's hosts and Gmail's IMAP server, for a local Gmail server
 that only the test process trusts. It is valid from 2020, so a machine whose
 clock runs behind accepts it too. Their long expiration is intentional to avoid
 time-sensitive CI.
+
+`path-root.pem` is a root only the certificate exception tests trust, and
+`path-intermediate.pem` an intermediate it issued. `path-server.pem` is
+issued by that intermediate for localhost and 127.0.0.1 with the same key as
+the others. `path-impostor.pem` has the intermediate's subject but another
+key, and the root issued it too. `client-auth.pem` names localhost but is
+only for client authentication, and `wildcard.pem` names only
+`*.provider.example`. The root issued both, with the same key as the others.
+These are valid from 2020 to 2126, and the keys of the root, the
+intermediate and the impostor were discarded.

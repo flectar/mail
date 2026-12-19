@@ -387,6 +387,24 @@ export struct CalendarConnectionRow {
     error: string,
 }
 
+// A server certificate an account accepts although it is issued for other
+// names (#891), as the account's form shows and saves it.
+export struct CertificateExceptionRow {
+    host: string,
+    port: int,
+    // SHA-256 of the certificate, lowercase hex.
+    sha256: string,
+    // What the certificate says, as the core stores it: its DNS names
+    // joined by ", ", its organization and its issuer.
+    names: string,
+    organization: string,
+    issuer: string,
+    // When it expires, in seconds since 1970 as the core stores it, and as
+    // a date to show.
+    not-after: string,
+    expires: string,
+}
+
 export struct AccountRow {
     id: int,
     drag_key: string,
@@ -429,6 +447,7 @@ export struct AccountRow {
     incoming_security: string,
     smtp_security: string,
     trusted_certificate_pem: string,
+    certificate_exceptions: [CertificateExceptionRow],
     incoming_host: string,
     incoming_port: string,
     smtp_host: string,

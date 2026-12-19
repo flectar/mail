@@ -95,6 +95,7 @@ slint::slint! {
         preferred-height: 240px;
         in-out property <string> to;
         in property <bool> open;
+        in property <int> openings;
         in property <[ComposeContact]> found;
         callback search(string);
         callback complete(int, string) -> string;
@@ -104,6 +105,7 @@ slint::slint! {
             y: 0px;
             width: 520px;
             open: root.open;
+            openings: root.openings;
             to <=> root.to;
             contacts: root.found;
             search-contacts(query) => { root.search(query); }
@@ -595,6 +597,7 @@ fn typing_goes_on_after_a_chosen_suggestion() {
     });
 
     // Opening the composer puts the caret in To.
+    ui.set_openings(1);
     ui.set_open(true);
     render(&window);
     key(&ui, &window, "jo");
