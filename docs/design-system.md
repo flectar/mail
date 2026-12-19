@@ -104,6 +104,16 @@ moves on, and Escape closes the list and keeps the value. The value changes only
 when one is chosen, so moving through the list or scrolling over it never saves
 anything. Finding a value by typing its first letters isn't there yet.
 
+**Menu button** (`menu-button.slint`) shows what its menu chose and opens that
+menu: the choice's name, its dot where it has one, and a chevron. The menu is
+the app's own and takes its entries as that one does. `on-bar` is for a button
+on a bar, such as the one at the window's top, where a look draws it as that
+bar's own buttons, and `selected` is for a choice that narrows what the view
+shows, which a look may mark. The keys follow the
+[WAI-ARIA menu button](https://www.w3.org/WAI/ARIA/apg/patterns/menu-button/).
+Return, Space and Down open the menu on its first entry, and a press on the
+button of an open menu closes it.
+
 **Text field** (`LineEdit` in `controls.slint`) and **text area** (`TextEdit`
 in `controls.slint`) take typed text. A text area is at least 80 px tall.
 
@@ -348,6 +358,7 @@ has and the look draws the rest.
 | `IconButton` and the buttons built on it | `IconButtonFace` |
 | `LineEdit`, `TextEdit`, `AddressField`, and through them the date and time fields | `FieldFace` |
 | `Select` | `SelectFace`, and `SelectOptionFace` for a value in its list |
+| `MenuButton` | `MenuButtonFace` |
 | `Tabs` | `TabTrackFace` for the track and `TabFace` for each tab |
 | `Switch`, `CheckBox`, `SelectionCheckBox`, `RadioButton` | `SwitchFace`, `CheckBoxFace`, `SelectionCheckBoxFace`, `RadioButtonFace` |
 | `TextLink`, `Badge` | `TextLinkFace`, `BadgeFace` |
