@@ -1191,19 +1191,18 @@ async fn select_folder_for_remote_read(
         let expected_uidvalidity = folder.uidvalidity;
         let remote_uidvalidity = selected.uid_validity;
         let remote_uidnext = selected.uid_next;
-        ctx.db
+        let account_id = folder.account_id;
+        let failures = ctx.body_failures.clone();
+        let released = ctx
+            .db
             .write(move |conn| {
                 let tx = conn.transaction()?;
                 let current = repo::folders::get(&tx, folder_id)?;
+                let mut released = Vec::new();
                 if current.as_ref().is_some_and(|current| {
                     current.path == folder_name && current.uidvalidity == expected_uidvalidity
                 }) {
                     repo::folders::reset_uid_mappings(&tx, folder_id)?;
-                    tx.execute(
-                        "UPDATE messages SET body_state = 'none'
-                         WHERE folder_id = ?1 AND body_state = 'fetching'",
-                        rusqlite::params![folder_id],
-                    )?;
                     repo::folders::set_uid_state(
                         &tx,
                         folder_id,
@@ -1211,11 +1210,28 @@ async fn select_folder_for_remote_read(
                         remote_uidnext,
                         None,
                     )?;
+                    // The bodies the reader waits for can't be read by
+                    // their old UIDs: it says so (#1116). Each failure holds
+                    // until sync finds the message's new UID.
+                    let claimed = tx
+                        .prepare(
+                            "SELECT id FROM messages
+                             WHERE folder_id = ?1 AND body_state = 'fetching'",
+                        )?
+                        .query_map([folder_id], |row| row.get::<_, i64>(0))?
+                        .collect::<rusqlite::Result<Vec<_>>>()?;
+                    released = body_failures::release_in(
+                        &tx,
+                        &failures,
+                        account_id,
+                        claimed.into_iter().map(|id| (id, BodyFailure::Failed)),
+                    )?;
                 }
                 tx.commit()?;
-                Ok(())
+                Ok(released)
             })
             .await?;
+        body_failures::announce(ctx, released);
         return Err(CoreError::Imap(format!(
             "folder UIDVALIDITY changed before remote read: expected {:?}, selected {:?}",
             folder.uidvalidity, selected.uid_validity
