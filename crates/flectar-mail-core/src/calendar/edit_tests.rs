@@ -717,7 +717,7 @@ fn a_snooze_brings_the_reminder_back_by_an_alarm_of_its_own() {
     // It reminds then, before the alarm at the start.
     let reminding = |raw: &str| {
         crate::calendar::alarms::parse(raw)
-            .of(None)
+            .of(None, None)
             .unwrap()
             .into_iter()
             .filter_map(|alarm| {
@@ -767,7 +767,7 @@ fn a_snooze_of_one_occurrence_of_a_series_goes_on_the_series_as_thunderbird_writ
     // The reminder of the occurrence, as a device reads the copy.
     let reminds = |raw: &str| {
         let alarm = crate::calendar::alarms::parse(raw)
-            .of(Some(day_three))
+            .of(Some(day_three), None)
             .unwrap()
             .remove(0);
         let first = alarm.first(day_three, day_three);

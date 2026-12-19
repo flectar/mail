@@ -527,8 +527,13 @@ impl Core {
             .ok_or_else(|| CoreError::NotFound("event".into()))?;
         let mut event = row.event;
         event.recurrence_id = occurrence;
-        let (alarms, defaults) =
-            alarms_for(&event, source.as_ref(), &defaults, &mut HashMap::new());
+        let (alarms, defaults) = alarms_for(
+            &event,
+            source.as_ref(),
+            &defaults,
+            None,
+            &mut HashMap::new(),
+        );
         let leads: Vec<i64> = alarms.iter().filter_map(Alarm::lead_minutes).collect();
         let others = alarms
             .iter()
@@ -703,7 +708,13 @@ fn plan(
         if end <= now {
             continue;
         }
-        let (alarms, _) = alarms_for(event, sources.get(&event.id), defaults, &mut parsed);
+        let (alarms, _) = alarms_for(
+            event,
+            sources.get(&event.id),
+            defaults,
+            Some((start, end)),
+            &mut parsed,
+        );
         let reminder = || EventReminder {
             account_id: event.account_id,
             event_id: event.id,
@@ -932,14 +943,17 @@ pub(crate) fn kept_here(event: &CalendarEvent) -> bool {
 
 /// The alarms an occurrence reminds by, and whether they are the default
 /// reminders: an event kept here has those until it is on a calendar
-/// server, which then has them too.
+/// server, which then has them too. `span`, the occurrence's start and
+/// end, brings in a snooze kept with the series' alarms (see
+/// [`EventAlarms::of`]).
 fn alarms_for(
     event: &CalendarEvent,
     source: Option<&Source>,
     defaults: &[Alarm],
+    span: Option<(i64, i64)>,
     parsed: &mut HashMap<i64, EventAlarms>,
 ) -> (Vec<Alarm>, bool) {
-    if let Some(alarms) = alarms_of(event, source, parsed) {
+    if let Some(alarms) = alarms_of(event, source, span, parsed) {
         return (alarms, false);
     }
     let on_server = source.is_some_and(|source| source.on_server);
@@ -956,6 +970,7 @@ fn alarms_for(
 fn alarms_of(
     event: &CalendarEvent,
     source: Option<&Source>,
+    span: Option<(i64, i64)>,
     parsed: &mut HashMap<i64, EventAlarms>,
 ) -> Option<Vec<Alarm>> {
     let source = source?;
@@ -964,7 +979,7 @@ fn alarms_of(
         parsed
             .entry(event.id)
             .or_insert_with(|| alarms::parse(raw))
-            .of(event.recurrence_id)
+            .of(event.recurrence_id, span)
     };
     if let Some(chosen) = &source.chosen {
         // The copy's other alarms stay, as its server will have them (see

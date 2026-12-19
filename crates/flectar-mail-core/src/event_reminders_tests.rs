@@ -529,6 +529,49 @@ async fn a_reminder_snoozed_or_dismissed_on_another_device_follows_here() {
 }
 
 #[tokio::test]
+async fn a_snooze_kept_with_the_series_brings_back_its_occurrence() {
+    let (_tmp, core) = core().await;
+    let now = now();
+    let start = now + 15 * MINUTE;
+    let tomorrow = start + 24 * HOUR;
+    let alarm = "RRULE:FREQ=DAILY;COUNT=3\r\n\
+                 BEGIN:VALARM\r\nUID:first\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\n";
+    let copy = |more: String| server_event("daily@test", start, &format!("{alarm}{more}"));
+    let id = from_server(&core, 1, "/cal/daily.ics", copy("END:VALARM\r\n".into())).await;
+    assert_eq!(keys(&shown_at(&core, now).await.0), [(id, start)]);
+    let shown = ShownReminder {
+        account_id: 1,
+        event_id: id,
+        occurrence: start,
+    };
+
+    // Snoozed on another device for five minutes, as a JMAP server keeps
+    // that: with the series' alarms (JMAP Calendars §6.3).
+    let (snoozed, again) = (now + MINUTE, now + 6 * MINUTE);
+    from_server(
+        &core,
+        1,
+        "/cal/daily.ics",
+        copy(format!(
+            "ACKNOWLEDGED:{}\r\nEND:VALARM\r\nBEGIN:VALARM\r\nUID:again\r\nACTION:DISPLAY\r\n\
+             TRIGGER;VALUE=DATE-TIME:{}\r\nRELATED-TO;RELTYPE=SNOOZE:first\r\nEND:VALARM\r\n",
+            fmt_utc(snoozed),
+            fmt_utc(again),
+        )),
+    )
+    .await;
+    assert_eq!(core.stale_reminders().await.unwrap(), [shown]);
+    core.reminders_withdrawn(&[shown]).await.unwrap();
+    assert_eq!(shown_at(&core, snoozed).await, (Vec::new(), Some(again)));
+    // It comes back for that occurrence, and the next one reminds as ever.
+    assert_eq!(keys(&shown_at(&core, again).await.0), [(id, start)]);
+    assert_eq!(
+        keys(&shown_at(&core, tomorrow - 15 * MINUTE).await.0),
+        [(id, tomorrow)]
+    );
+}
+
+#[tokio::test]
 async fn an_alarm_that_repeats_shows_again_until_dismissed() {
     let (_tmp, core) = core().await;
     let now = now();
