@@ -95,7 +95,7 @@
     "outline/text-color.svg": "text_color_16_regular.svg",
     "outline/text-size.svg": "text_font_size_16_regular.svg",
     "outline/trash.svg": "delete_16_regular.svg",
-    "outline/typography.svg": "text_t_16_regular.svg",
+    "outline/underline.svg": "text_t_16_regular.svg",
     "outline/undo.svg": "arrow_undo_16_regular.svg",
     "outline/upload.svg": "arrow_upload_16_regular.svg",
     "outline/x.svg": "dismiss_16_regular.svg",
@@ -142,6 +142,6 @@
     "filled/star.svg": "star_16_filled.svg",
     "filled/strikethrough.svg": "text_strikethrough_16_filled.svg",
     "filled/tag.svg": "tag_16_regular.svg",
-    "filled/typography.svg": "text_t_16_filled.svg"
+    "filled/underline.svg": "text_t_16_filled.svg"
   }
 }
