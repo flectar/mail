@@ -352,12 +352,14 @@ pub fn mark_preview_waited(conn: &Connection, id: i64, deadline: i64) -> Result<
 }
 
 /// Claim a due row immediately before calling the native notification API.
-/// Attempts count actual delivery starts rather than scheduling failures.
+/// Attempts count actual delivery starts rather than scheduling failures. The
+/// preview deadline stays, so a row sent back by `retry` or
+/// `recover_delivering` doesn't wait for its body again.
 pub fn try_claim(conn: &Connection, id: i64, claimed_at: i64) -> Result<bool> {
     Ok(conn.execute(
         "UPDATE notification_outbox
          SET state = 'delivering', attempts = attempts + 1, claimed_at = ?2,
-             preview_deadline = NULL, last_error = NULL
+             last_error = NULL
          WHERE id = ?1 AND state = 'pending'
            AND (not_before IS NULL OR not_before <= ?2)",
         params![id, claimed_at],
@@ -1058,6 +1060,42 @@ mod tests {
             waits.iter().map(|wait| wait.outbox_id).collect::<Vec<_>>(),
             [late]
         );
+    }
+
+    #[test]
+    fn a_notification_sent_back_for_another_try_waits_for_its_body_once() {
+        let c = testutil::conn();
+        testutil::seed_account(&c);
+        let settings = Settings::default();
+        let (_, message_id) = testutil::seed_message(&c, "alice@test.dev", "Body", false);
+        let id = enqueue_at(&c, message_id, false, 10).unwrap();
+        assert_eq!(
+            due_preview_waits(&c, &settings, 10, PREVIEW_WAIT_LIMIT)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(mark_preview_waited(&c, id, 20).unwrap());
+
+        // The body doesn't come in time, and the host asks for another try.
+        assert!(try_claim(&c, id, 20).unwrap());
+        assert!(retry(&c, id, 30, "busy").unwrap());
+        assert!(
+            due_preview_waits(&c, &settings, 30, PREVIEW_WAIT_LIMIT)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(list_due(&c, 30, 10).unwrap().len(), 1);
+
+        // Nor after the app stopped between the claim and the outcome.
+        assert!(try_claim(&c, id, 30).unwrap());
+        assert_eq!(recover_delivering(&c, 40).unwrap(), 1);
+        assert!(
+            due_preview_waits(&c, &settings, 40, PREVIEW_WAIT_LIMIT)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(list_due(&c, 40, 10).unwrap().len(), 1);
     }
 
     #[test]
