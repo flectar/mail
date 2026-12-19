@@ -27,7 +27,7 @@ See the [README](README.md) for navigation instructions and appearance options.
 
 These features do not establish complete accessibility. Screen-reader support
 and keyboard access still need end-to-end testing across desktop and mobile
-platforms. Screen readers can't read message bodies yet
+platforms. Screen readers can reach the links in a message but not its text yet
 ([#1129](https://github.com/flectar/mail/issues/1129)), and the Android and iOS
 apps don't expose their controls to TalkBack or VoiceOver yet
 ([#1130](https://github.com/flectar/mail/issues/1130) for Android). This

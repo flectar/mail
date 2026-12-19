@@ -141,7 +141,8 @@ jobs:
           set -euo pipefail
           for pair in x86_64-unknown-linux-gnu:accesskit_unix x86_64-pc-windows-msvc:accesskit_windows aarch64-apple-darwin:accesskit_macos; do
             target=${pair%%:*} adapter=${pair#*:}
-            if ! cargo tree --locked -p flectar-mail --target "$target" -e normal -i "$adapter" --depth 0 | grep -q "^$adapter "; then
+            tree=$(cargo tree --locked -p flectar-mail --target "$target" -e normal -i "$adapter" --depth 0 || true)
+            if [[ "$tree" != "$adapter "* ]]; then
               echo "::error::The $target build has lost $adapter. Keep the accessibility feature on slint for the desktop targets in Cargo.toml."
               exit 1
             fi
