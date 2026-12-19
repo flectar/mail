@@ -1848,6 +1848,10 @@ msgid "This email link is too long to open."
 msgstr ""
 
 #: ui/app.slint
+msgid "Too many email links are waiting to open."
+msgstr ""
+
+#: ui/app.slint
 msgid "The email link will open when you close this message."
 msgstr ""
 

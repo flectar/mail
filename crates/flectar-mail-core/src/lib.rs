@@ -1363,9 +1363,14 @@ fn without_a_damaged_side_store(step: Result<()>) -> Result<()> {
 }
 
 impl Core {
-    #[cfg(desktop)]
+    #[cfg(any(desktop, test))]
     pub async fn start(paths: Paths) -> Result<Core> {
+        #[cfg(desktop)]
         let credentials = Arc::new(credentials::SystemCredentialStore::for_profile(&paths));
+        #[cfg(not(desktop))]
+        let credentials: CredentialStoreHandle = Arc::new(
+            credentials::DevelopmentFileCredentialStore::for_profile(&paths),
+        );
         Self::start_with_platform(
             paths,
             credentials,
@@ -1379,9 +1384,14 @@ impl Core {
     /// folder discovery, and keyword search stay fully enabled, while the
     /// optional local embedding model is left unloaded until a host that
     /// exposes semantic search asks for it.
-    #[cfg(desktop)]
+    #[cfg(any(desktop, test))]
     pub async fn start_mail_ui(paths: Paths) -> Result<Core> {
+        #[cfg(desktop)]
         let credentials = Arc::new(credentials::SystemCredentialStore::for_profile(&paths));
+        #[cfg(not(desktop))]
+        let credentials: CredentialStoreHandle = Arc::new(
+            credentials::DevelopmentFileCredentialStore::for_profile(&paths),
+        );
         Self::start_mail_ui_with_credentials(paths, credentials).await
     }
 
@@ -11307,7 +11317,11 @@ impl Core {
                     .collect::<serde_json::Result<Vec<_>>>()?,
             );
             copy = queued
-                .applied(&copy, &row.ical_uid)
+                .applied(
+                    &copy,
+                    &row.ical_uid,
+                    event_editor::on_google(conn, row.event.calendar_id)?,
+                )
                 .ok_or_else(|| CoreError::NotFound("occurrence".into()))?;
             let microsoft = row
                 .event
@@ -11435,7 +11449,11 @@ impl Core {
                         at,
                     };
                     let copy = queued
-                        .applied(&raw, &row.ical_uid)
+                        .applied(
+                            &raw,
+                            &row.ical_uid,
+                            event_editor::on_google(conn, row.event.calendar_id)?,
+                        )
                         .ok_or_else(|| CoreError::NotFound("occurrence".into()))?;
                     if let Some(minutes) = &details.reminders {
                         repo::event_reminders::choose(conn, event_id, minutes)?;
@@ -16317,8 +16335,8 @@ impl AnswerRoute {
             Some(CalendarConnectionKind::Microsoft | CalendarConnectionKind::Google) => {
                 Self::Server
             }
-            // JMAP calendars are only read here: the answer goes by mail,
-            // and the server's copy stays as it was.
+            // Answers to the events of JMAP calendars go by mail, and the
+            // server's copy stays as it was.
             Some(CalendarConnectionKind::Jmap) => Self::Mail { store: false },
             Some(CalendarConnectionKind::Generic) => {
                 if !client_schedules

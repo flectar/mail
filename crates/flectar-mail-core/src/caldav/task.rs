@@ -164,8 +164,9 @@ impl QueuedOccurrence {
     /// `raw`, a copy of the repeating event `uid`, with this change in it:
     /// `raw` itself when it has the change already, None when it has no such
     /// occurrence (see [`crate::calendar::edit::occurrence_edited`] and
-    /// [`crate::calendar::edit::without_occurrence`]).
-    pub(crate) fn applied(&self, raw: &str, uid: &str) -> Option<String> {
+    /// [`crate::calendar::edit::without_occurrence`]). `google`: the event is
+    /// on a Google calendar (see [`crate::calendar::editor::apply_edited`]).
+    pub(crate) fn applied(&self, raw: &str, uid: &str, google: bool) -> Option<String> {
         use crate::calendar::edit::{OccurrenceEdit, occurrence_edited, without_occurrence};
         match &self.change {
             Some(change) => {
@@ -184,10 +185,15 @@ impl QueuedOccurrence {
                     },
                 )?;
                 match &change.editor {
-                    Some(patch) => {
-                        crate::calendar::editor::apply(&copy, uid, Some(self.occurrence), patch)
-                            .ok()
-                    }
+                    Some(patch) => crate::calendar::editor::apply_edited(
+                        raw,
+                        &copy,
+                        uid,
+                        Some(self.occurrence),
+                        patch,
+                        google,
+                    )
+                    .ok(),
                     None => Some(copy),
                 }
             }
@@ -238,7 +244,8 @@ pub(crate) fn keep_waiting_occurrences(
         let Some(raw) = row.ical_raw.as_deref().filter(|_| !row.deleted) else {
             continue;
         };
-        if let Some(copy) = queued.applied(raw, &row.ical_uid)
+        let google = crate::event_editor::on_google(conn, row.event.calendar_id)?;
+        if let Some(copy) = queued.applied(raw, &row.ical_uid, google)
             && copy != raw
         {
             repo::calendar::set_occurrence_copy(conn, queued.event_id, None, &copy)?;
@@ -1130,7 +1137,7 @@ impl Cycle<'_> {
             } => {
                 super::push::put_reminders(self.db, transport, &row, &calendar, &minutes).await?;
             }
-            // JMAP calendars are only read here, so the choice stays on
+            // The reminders chosen for the events of JMAP calendars stay on
             // this device.
             Session::Jmap { .. } => return Ok(false),
         }
@@ -1297,9 +1304,16 @@ impl Cycle<'_> {
                     )
                     .await
                 }
-                Session::Jmap { .. } => Err(CoreError::Other(
-                    "the occurrence's calendar is read-only".into(),
-                )),
+                Session::Jmap { client } => {
+                    crate::jmap::calendars::change_occurrence(
+                        self.db,
+                        client,
+                        calendar.connection_id,
+                        &row,
+                        &queued,
+                    )
+                    .await
+                }
             }
         }
         .await;
@@ -1373,7 +1387,8 @@ impl Cycle<'_> {
                 false,
             )),
             Session::Jmap { client } => Ok((
-                crate::jmap::calendars::sync(self.db, client, cfg.id).await?,
+                crate::jmap::calendars::sync(self.db, self.bus, client, cfg.id, pushes, self_email)
+                    .await?,
                 false,
             )),
         }
@@ -2616,7 +2631,7 @@ mod tests {
                     summary: Some("Pending local edit".into()), ..Default::default()
                 }),
             };
-            let local = queued.applied(raw, "local@test").unwrap();
+            let local = queued.applied(raw, "local@test", false).unwrap();
             repo::calendar::set_occurrence_copy(conn, master, None, &local)?;
             let instance = if materialized {
                 let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:confirmed-instance\r\n\

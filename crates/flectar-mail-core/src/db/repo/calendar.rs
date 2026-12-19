@@ -2181,6 +2181,58 @@ pub fn for_message(conn: &Connection, message_id: i64) -> Result<Vec<CalendarEve
     Ok(rows)
 }
 
+/// Read the descriptions of the stored events again, as
+/// [`crate::calendar::parse_ics`] reads them now: one that the server's copy
+/// keeps as HTML in DESCRIPTION, as Google Calendar does, as its text. A
+/// description changed here and not yet sent stays as it is.
+pub(crate) fn reread_descriptions(conn: &Connection) -> Result<()> {
+    let mut after = 0;
+    loop {
+        let rows = conn
+            .prepare_cached(
+                "SELECT id, starts_at, description FROM calendar_events
+                 WHERE id > ?1 AND description IS NOT NULL AND ical_raw IS NOT NULL
+                 ORDER BY id LIMIT 200",
+            )?
+            .query_map(params![after], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let Some(last) = rows.last() else {
+            return Ok(());
+        };
+        after = last.0;
+        for (id, starts_at, description) in rows {
+            // Only these need the server's copy read.
+            if !crate::mime::description_is_html(&description) {
+                continue;
+            }
+            let raw: String = conn
+                .prepare_cached("SELECT ical_raw FROM calendar_events WHERE id = ?1")?
+                .query_row(params![id], |row| row.get(0))?;
+            let text = crate::calendar::description_text(description);
+            // The row is the whole event, or the one occurrence it stands
+            // for, and says what the server's copy says.
+            let events = crate::calendar::parse_ics(&raw);
+            let read = events
+                .iter()
+                .find(|event| event.recurrence_id_ms.is_none())
+                .or_else(|| events.iter().find(|event| event.starts_at_ms == starts_at))
+                .and_then(|event| event.description.as_deref());
+            if read == Some(text.as_str()) {
+                conn.execute(
+                    "UPDATE calendar_events SET description = ?2 WHERE id = ?1",
+                    params![id, text],
+                )?;
+            }
+        }
+    }
+}
+
 /// Read the links of the stored events again, as [`crate::calendar::parse_ics`]
 /// reads them now: each event's web page, and its meeting link from more
 /// places.
@@ -3483,6 +3535,59 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn stored_descriptions_google_wrote_as_html_are_read_again() {
+        let c = testutil::calendar_conn();
+        let raw = |description: &str| {
+            format!(
+                "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:a@example.com\r\nDTSTART:19700101T000005Z\r\n\
+                 DESCRIPTION:{description}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            )
+        };
+        let google = "<b>Agenda</b><br>Deploy &amp\\; verify";
+        // (description as stored, ical_raw)
+        let rows = [
+            // As an earlier version read the server's copy.
+            ("<b>Agenda</b><br>Deploy &amp; verify", Some(raw(google))),
+            // Changed here and not yet sent.
+            ("<b>My agenda</b>", Some(raw(google))),
+            // Plain text, and an event without the server's copy.
+            ("a < b", Some(raw("a < b"))),
+            ("<b>Agenda</b>", None),
+        ];
+        for (description, ical_raw) in &rows {
+            c.execute(
+                "INSERT INTO calendar_events (account_id, ical_uid, starts_at, description, ical_raw)
+                 VALUES (1, 'a@example.com', 5000, ?1, ?2)",
+                params![description, ical_raw],
+            )
+            .unwrap();
+        }
+
+        let descriptions = || {
+            c.prepare("SELECT description FROM calendar_events ORDER BY id")
+                .unwrap()
+                .query_map([], |row| row.get::<_, String>(0))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap()
+        };
+        reread_descriptions(&c).unwrap();
+        let once = descriptions();
+        assert_eq!(
+            once,
+            [
+                "Agenda\nDeploy & verify",
+                "<b>My agenda</b>",
+                "a < b",
+                "<b>Agenda</b>"
+            ]
+        );
+        // Read again, nothing changes.
+        reread_descriptions(&c).unwrap();
+        assert_eq!(descriptions(), once);
     }
 
     #[test]

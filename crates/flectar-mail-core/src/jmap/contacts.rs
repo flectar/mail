@@ -7,7 +7,8 @@
 
 use super::client::{self, Answer, CORE_CAPABILITY, ConnectedClient};
 use super::methods::{
-    self, Changes, Kind, PAGE, done, failure, list, objects, page_size, read_changes, strings, text,
+    self, Changes, Kind, SetAnswer, done, list, objects, page_size, read_changes, set_answer,
+    set_limits, state_after, strings, text,
 };
 use crate::carddav::vcard::Card;
 use crate::db::repo::{
@@ -37,8 +38,6 @@ const PHOTO_DOWNLOADS: usize = 4;
 /// About how many bytes of cards a sync holds before storing them, as
 /// photos make them large.
 const STORE_BYTES: usize = 4 * 1024 * 1024;
-/// The most bytes of cards one ContactCard/set call carries.
-const SET_BYTES: usize = 4 * 1024 * 1024;
 
 const BOOKS: Kind = Kind {
     changes: "AddressBook/changes",
@@ -387,19 +386,6 @@ enum Outcome {
     Refused(i64, String),
 }
 
-/// How many changes one ContactCard/set call takes, and about how many
-/// bytes of cards: half of the largest request, up to a few MiB.
-fn set_limits(c: &ConnectedClient) -> (usize, usize) {
-    let session = c.client.session();
-    let core = session.core_capabilities();
-    (
-        core.map_or(PAGE, |core| core.max_objects_in_set())
-            .clamp(1, PAGE),
-        core.map_or(SET_BYTES, |core| core.max_size_request() / 2)
-            .clamp(64 * 1024, SET_BYTES),
-    )
-}
-
 /// One account's contacts on its server.
 struct Source<'a> {
     ctx: &'a SyncCtx,
@@ -466,9 +452,10 @@ impl Source<'_> {
             .read(move |conn| repo::jmap_contacts::account(conn, account_id))
             .await?
             .and_then(|account| account.card_state);
-        let Some(mut state) = state else {
+        let Some(state) = state else {
             return Ok(Pushed::Nothing);
         };
+        let mut state = Some(state);
         let (limit, budget) = set_limits(self.c);
         let before_rfc = before_rfc_9610(self.c, self.remote);
         let mut pushed = Pushed::Nothing;
@@ -526,66 +513,84 @@ impl Source<'_> {
             }
             let mut taken = false;
             let mut duplicates = Vec::new();
-            if !sending.is_empty() {
-                let ids = sending
-                    .iter()
-                    .map(|sending| sending.upload.id)
-                    .collect::<Vec<_>>();
+            // Last first, to take them from the end in order.
+            let mut rest = sending;
+            rest.reverse();
+            // Once the server turned a call down whole, each change goes
+            // alone, so that one it can't take holds up no other.
+            let mut alone = false;
+            // New cards that go again without members the server refused,
+            // which they do once.
+            let mut adapted = HashSet::new();
+            while !rest.is_empty() {
+                let call = if alone {
+                    rest.pop().into_iter().collect::<Vec<_>>()
+                } else {
+                    rest.drain(..).rev().collect()
+                };
                 // New cards can't overwrite anything, so only changes of the
                 // server's cards wait for the state they synced to.
-                let guarded = sending
+                let guarded = call
                     .iter()
                     .any(|sending| !matches!(sending.kind, SendKind::Create(_)));
-                let Some(answer) = self
-                    .set(&sending, guarded.then_some(state.as_str()))
-                    .await?
-                else {
-                    // Nothing went up, so all of it goes again.
-                    for id in ids {
-                        tried.remove(&id);
-                    }
-                    self.record(outcomes).await?;
-                    return Ok(Pushed::Outdated);
+                let answer = match (guarded, &state) {
+                    (true, None) => Ok(SetAnswer::Outdated),
+                    (true, Some(held)) => self.set(&call, Some(held.as_str())).await,
+                    (false, _) => self.set(&call, None).await,
                 };
-                state = text(&answer, "newState", "ContactCard/set")?;
+                let answer = match answer {
+                    Ok(SetAnswer::Done(answer)) => answer,
+                    Ok(SetAnswer::Outdated) => {
+                        // What of this call went up comes back with the
+                        // next pull, and the rest goes again over the cards
+                        // as it brings them.
+                        for sending in call.iter().chain(&rest) {
+                            tried.remove(&sending.upload.id);
+                        }
+                        self.record(outcomes).await?;
+                        return Ok(Pushed::Outdated);
+                    }
+                    Ok(SetAnswer::Refused { reason, split }) => {
+                        if split && call.len() > 1 {
+                            alone = true;
+                            rest.extend(call.into_iter().rev());
+                        } else {
+                            outcomes.extend(call.iter().map(|sending| {
+                                Outcome::Refused(sending.upload.id, reason.clone())
+                            }));
+                        }
+                        continue;
+                    }
+                    Err(error) => {
+                        // What the server took before stays recorded.
+                        self.record(outcomes).await?;
+                        return Err(error);
+                    }
+                };
+                state = state_after(&answer, state.as_deref(), guarded);
                 let mut again = Vec::new();
-                for sending in sending {
+                for sending in call {
                     match result(&answer, &sending) {
                         Ok(server) => {
                             taken = true;
                             outcomes.push(taken_outcome(sending, server));
                         }
                         Err(error) => match retry(&sending, &error) {
-                            Retry::Adapted(kind) => again.push(Sending {
-                                upload: sending.upload,
-                                kind,
-                            }),
+                            // Creations a server refused for members it
+                            // doesn't take, such as Cyrus for version 2.0,
+                            // go next without them.
+                            Retry::Adapted(kind) if adapted.insert(sending.upload.id) => {
+                                again.push(Sending {
+                                    upload: sending.upload,
+                                    kind,
+                                });
+                            }
                             Retry::Duplicate => duplicates.push((sending, error)),
-                            Retry::No => outcomes.push(refusal(&sending, &error)),
+                            _ => outcomes.push(refusal(&sending, &error)),
                         },
                     }
                 }
-                // Creations a server refused for members it doesn't take,
-                // such as Cyrus for version 2.0, go once more without them.
-                // New cards can't overwrite anything, so this call needs no
-                // state.
-                if !again.is_empty()
-                    && let Some(answer) = self.set(&again, None).await?
-                {
-                    state = text(&answer, "newState", "ContactCard/set")?;
-                    for sending in again {
-                        match result(&answer, &sending) {
-                            Ok(server) => {
-                                taken = true;
-                                outcomes.push(taken_outcome(sending, server));
-                            }
-                            Err(error) if matches!(retry(&sending, &error), Retry::Duplicate) => {
-                                duplicates.push((sending, error));
-                            }
-                            Err(error) => outcomes.push(refusal(&sending, &error)),
-                        }
-                    }
-                }
+                rest.extend(again.into_iter().rev());
             }
             let mut changed = self.record(outcomes).await?;
             if !duplicates.is_empty() {
@@ -605,9 +610,7 @@ impl Source<'_> {
     }
 
     /// Sends a ContactCard/set call of `sending`, in `state` when given.
-    /// Returns its answer, or `None` when the server's cards are in
-    /// another state.
-    async fn set(&self, sending: &[Sending], state: Option<&str>) -> Result<Option<Value>> {
+    async fn set(&self, sending: &[Sending], state: Option<&str>) -> Result<SetAnswer> {
         let mut create = Map::new();
         let mut update = Map::new();
         let mut destroy = Vec::new();
@@ -637,15 +640,11 @@ impl Source<'_> {
                 arguments[key] = value;
             }
         }
-        match self
+        let answer = self
             .calls(vec![("ContactCard/set", arguments)])
             .await?
-            .remove(0)
-        {
-            Answer::Done(response) => Ok(Some(response)),
-            Answer::Failed { kind, .. } if kind == "stateMismatch" => Ok(None),
-            answer => Err(failure("ContactCard/set", answer)),
-        }
+            .remove(0);
+        set_answer("ContactCard/set", answer)
     }
 
     /// Links new contacts to the cards the server already has with their
@@ -1425,7 +1424,7 @@ fn reason(error: &Value) -> String {
         .or_else(|| {
             error["type"]
                 .as_str()
-                .map(|kind| format!("the server refused the change ({kind})"))
+                .map(|kind| format!("the server refused the change: {kind}"))
         })
         .unwrap_or_else(|| "the server didn't answer for the change".into())
 }
