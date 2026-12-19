@@ -729,6 +729,42 @@ mod tests {
     }
 
     #[test]
+    fn an_occurrence_in_a_zone_of_its_own_keeps_it() {
+        // 9:30 in Berlin is 17:30 in Tokyo, where it moved to 18:00.
+        let tokyo = |start: &str, summary: &str| {
+            format!(
+                "BEGIN:VEVENT\r\nUID:{UID}\r\nRECURRENCE-ID;TZID=Europe/Berlin:20261214T093000\r\n\
+                 DTSTAMP:20261218T120000Z\r\nDTSTART;TZID=Asia/Tokyo:20261214T{start}\r\n\
+                 DURATION:PT15M\r\nSUMMARY:{summary}\r\nEND:VEVENT\r\n"
+            )
+        };
+        let base = standup("", &tokyo("180000", "Standup"));
+        let mine = standup("", &tokyo("180000", "Retro"));
+        let patch = patch_of(edits(&base, &mine, &base, &served(&base), UID).unwrap());
+        assert_eq!(
+            patch,
+            object(json!({
+                "recurrenceOverrides/2026-12-14T09:30:00": {
+                    "start": "2026-12-14T18:00:00",
+                    "timeZone": "Asia/Tokyo",
+                    "title": "Retro",
+                },
+            }))
+        );
+        let mine = standup("", &tokyo("190000", "Standup"));
+        let patch = patch_of(edits(&base, &mine, &base, &served(&base), UID).unwrap());
+        assert_eq!(
+            patch,
+            object(json!({
+                "recurrenceOverrides/2026-12-14T09:30:00": {
+                    "start": "2026-12-14T19:00:00",
+                    "timeZone": "Asia/Tokyo",
+                },
+            }))
+        );
+    }
+
+    #[test]
     fn an_occurrence_deleted_goes_up_excluded() {
         let base = standup("", "");
         let mine = standup("EXDATE;TZID=Europe/Berlin:20261214T093000\r\n", "");

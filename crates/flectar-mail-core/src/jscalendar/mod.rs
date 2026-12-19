@@ -326,12 +326,13 @@ fn canonical_patch(main: &Map<String, Value>, key: &str, patch: Value) -> Value 
     )
 }
 
-/// An occurrence that starts in a zone of its own, `occurrence`, read on the
-/// clock of its series, which `base` starts on: at the same instant, as a
-/// patch without a zone sets it. So an occurrence written in UTC beside a
-/// series in a zone, as RFC 5545 section 3.8.4.4 allows and this app writes
-/// those it changes apart, reads as one the series' zone gives. A floating
-/// or all-day start, or a zone the database doesn't know, stays as it is.
+/// An occurrence that starts in UTC, `occurrence`, read on the clock of its
+/// series, which `base` starts on: at the same instant, as a patch without
+/// a zone sets it. So an occurrence written in UTC beside a series in a
+/// zone, as RFC 5545 section 3.8.4.4 allows and this app writes those it
+/// changes apart, reads as one the series' zone gives. One that starts in
+/// another zone keeps it, as does a floating or all-day one, or one of a
+/// series in a zone the database doesn't know.
 fn on_series_clock(occurrence: &mut Map<String, Value>, base: &Map<String, Value>) {
     let clock = |event: &Map<String, Value>| {
         event
@@ -339,6 +340,9 @@ fn on_series_clock(occurrence: &mut Map<String, Value>, base: &Map<String, Value
             .and_then(Value::as_str)
             .and_then(time::iana)
     };
+    if occurrence.get("timeZone").and_then(Value::as_str) != Some("Etc/UTC") {
+        return;
+    }
     let (Some(own), Some(series)) = (clock(occurrence), clock(base)) else {
         return;
     };
