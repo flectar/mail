@@ -677,11 +677,12 @@ fn decide(
 
 /// The SQL condition, on a message `m` of account `a`, for mail that is
 /// still worth a notification: unread and waiting in the Inbox, by folder or
-/// by Gmail label, and not snoozed. Mail that was read, archived, moved to
-/// Trash or Spam, or snoozed, here or on another device, no longer is.
+/// by Gmail/JMAP extra membership, and not snoozed. Mail that was read,
+/// archived, moved to Trash or Spam, or snoozed, here or on another device,
+/// no longer is.
 const STILL_NEW: &str = "m.is_read = 0
      AND (EXISTS (SELECT 1 FROM folders f WHERE f.id = m.folder_id AND f.role = ?{inbox})
-          OR (a.provider = 'gmail' AND EXISTS (
+          OR ((a.provider = 'gmail' OR a.mail_protocol = 'jmap') AND EXISTS (
                 SELECT 1 FROM message_folders mf JOIN folders f ON f.id = mf.folder_id
                 WHERE mf.message_id = m.id AND f.role = ?{inbox})))
      AND NOT EXISTS (SELECT 1 FROM snoozes s WHERE s.thread_id = m.thread_id)";
@@ -1833,5 +1834,28 @@ mod tests {
 
         enqueue_missed(&c, &since, now).unwrap();
         assert_eq!(queued(&c), [(labelled, true)]);
+    }
+
+    #[test]
+    fn missed_jmap_mail_counts_while_it_has_an_inbox_membership() {
+        let c = testutil::conn();
+        testutil::seed_account(&c);
+        c.execute_batch(
+            "UPDATE accounts SET provider = 'generic', mail_protocol = 'jmap';
+             INSERT INTO folders (id, account_id, path, role) VALUES (2, 1, 'Project', NULL);",
+        )
+        .unwrap();
+        let now = 10 * CHIME_RECENT_MS;
+        let since = BTreeMap::from([(1, now - 60 * 60_000)]);
+        let (_, in_both) = arrived(&c, "a@example.test", now - 30 * 60_000, None);
+        let (_, only_project) = arrived(&c, "b@example.test", now - 20 * 60_000, None);
+        c.execute_batch(&format!(
+            "UPDATE messages SET folder_id = 2 WHERE id IN ({in_both}, {only_project});
+             INSERT INTO message_folders (message_id, folder_id) VALUES ({in_both}, 1);"
+        ))
+        .unwrap();
+
+        enqueue_missed(&c, &since, now).unwrap();
+        assert_eq!(queued(&c), [(in_both, true)]);
     }
 }

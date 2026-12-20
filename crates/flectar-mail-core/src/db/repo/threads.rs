@@ -441,14 +441,15 @@ pub(super) fn in_drafts() -> String {
 }
 
 /// Message `m` is in neither Trash nor Spam as their lists show mail: no
-/// folder of either role holds it, and in a Gmail account no label of either
-/// role is on it. Starred lists only such mail.
+/// folder of either role holds it, and in a Gmail or JMAP account no other
+/// folder or label of either role holds it. Starred lists only such mail.
 pub(super) fn not_in_trash_or_spam() -> String {
     format!(
         "NOT EXISTS (SELECT 1 FROM folders home
                      WHERE home.id = m.folder_id AND home.role IN ('{trash}', '{spam}'))
          AND NOT (EXISTS (SELECT 1 FROM accounts ma
-                          WHERE ma.id = m.account_id AND ma.provider = 'gmail')
+                          WHERE ma.id = m.account_id
+                            AND (ma.provider = 'gmail' OR ma.mail_protocol = 'jmap'))
                   AND EXISTS (SELECT 1 FROM message_folders mf
                               JOIN folders lf ON lf.id = mf.folder_id
                               WHERE mf.message_id = m.id AND lf.role IN ('{trash}', '{spam}')))",
@@ -488,7 +489,7 @@ fn build_filter(
         if messages {
             return format!(
                 "(EXISTS (SELECT 1 FROM folders f WHERE f.id = m.folder_id AND f.role = ?{0})
-                  OR (a.provider = 'gmail' AND EXISTS (
+                  OR ((a.provider = 'gmail' OR a.mail_protocol = 'jmap') AND EXISTS (
                         SELECT 1 FROM message_folders mf
                         JOIN folders f ON f.id = mf.folder_id
                         WHERE mf.message_id = m.id AND f.role = ?{0}
@@ -501,7 +502,8 @@ fn build_filter(
                       WHERE m.thread_id = t.id AND f.role = ?{0})
               OR EXISTS (
                     SELECT 1 FROM messages m
-                    JOIN accounts ma ON ma.id = m.account_id AND ma.provider = 'gmail'
+                    JOIN accounts ma ON ma.id = m.account_id
+                     AND (ma.provider = 'gmail' OR ma.mail_protocol = 'jmap')
                     JOIN message_folders mf ON mf.message_id = m.id
                     JOIN folders f ON f.id = mf.folder_id
                     WHERE m.thread_id = t.id AND f.role = ?{0}
@@ -665,7 +667,7 @@ fn build_filter(
         bind.push(Box::new(folder_id));
         where_clauses.push(format!(
             "(m.folder_id = ?{0}
-              OR (a.provider = 'gmail' AND EXISTS (
+              OR ((a.provider = 'gmail' OR a.mail_protocol = 'jmap') AND EXISTS (
                     SELECT 1 FROM message_folders mf
                     WHERE mf.message_id = m.id AND mf.folder_id = ?{0}
               )))",
@@ -679,7 +681,8 @@ fn build_filter(
                        m.folder_id = ?{0}
                        OR (
                          EXISTS (SELECT 1 FROM accounts ma
-                                 WHERE ma.id = m.account_id AND ma.provider = 'gmail')
+                                 WHERE ma.id = m.account_id
+                                   AND (ma.provider = 'gmail' OR ma.mail_protocol = 'jmap'))
                          AND EXISTS (SELECT 1 FROM message_folders mf
                                      WHERE mf.message_id = m.id AND mf.folder_id = ?{0})
                        )
@@ -2175,5 +2178,95 @@ mod tests {
             .map(|line| line.replace("date<?", "date>?"))
             .collect::<Vec<_>>();
         assert_eq!(oldest_first, newest_first);
+    }
+
+    #[test]
+    fn jmap_emails_appear_in_every_folder_membership_while_imap_uses_primary() {
+        let conn = crate::db::testutil::conn();
+        crate::db::testutil::seed_account(&conn);
+        conn.execute_batch(
+            "UPDATE accounts SET provider = 'generic', mail_protocol = 'jmap' WHERE id = 1;
+             INSERT INTO folders (id, account_id, path, role) VALUES
+                 (2, 1, 'Spam', 'spam'),
+                 (3, 1, 'Project', NULL);",
+        )
+        .unwrap();
+
+        let (spam_thread, spam_msg) =
+            crate::db::testutil::seed_message(&conn, "a@example.test", "Spam and project", false);
+        let (inbox_thread, inbox_msg) =
+            crate::db::testutil::seed_message(&conn, "b@example.test", "Inbox and project", false);
+        conn.execute_batch(&format!(
+            "UPDATE messages SET folder_id = 3, is_starred = 1 WHERE id = {spam_msg};
+             INSERT INTO message_folders (message_id, folder_id) VALUES
+                 ({spam_msg}, 2),
+                 ({spam_msg}, 3),
+                 ({inbox_msg}, 1),
+                 ({inbox_msg}, 3);"
+        ))
+        .unwrap();
+        recompute(&conn, spam_thread).unwrap();
+        recompute(&conn, inbox_thread).unwrap();
+
+        let thread_ids = |args: &ListArgs| -> Vec<i64> {
+            let mut ids = list(&conn, args)
+                .unwrap()
+                .threads
+                .into_iter()
+                .map(|thread| thread.id)
+                .collect::<Vec<_>>();
+            ids.sort_unstable();
+            ids
+        };
+        let message_ids = |args: &ListArgs| -> Vec<i64> {
+            let mut ids = list_messages(&conn, args, None)
+                .unwrap()
+                .messages
+                .into_iter()
+                .map(|message| message.id)
+                .collect::<Vec<_>>();
+            ids.sort_unstable();
+            ids
+        };
+        let folder_scope = |folder_id: i64| ListArgs {
+            folder_id: Some(folder_id),
+            ..scope(View::All)
+        };
+
+        // Both views list each email under every mailbox it belongs to.
+        assert_eq!(thread_ids(&scope(View::Spam)), [spam_thread]);
+        assert_eq!(message_ids(&scope(View::Spam)), [spam_msg]);
+        assert_eq!(thread_ids(&scope(View::Inbox)), [inbox_thread]);
+        assert_eq!(message_ids(&scope(View::Inbox)), [inbox_msg]);
+        assert_eq!(thread_ids(&folder_scope(3)), [spam_thread, inbox_thread]);
+        assert_eq!(message_ids(&folder_scope(3)), [spam_msg, inbox_msg]);
+        // Combined view lists each item once.
+        assert_eq!(thread_ids(&scope(View::All)), [spam_thread, inbox_thread]);
+        assert_eq!(message_ids(&scope(View::All)), [spam_msg, inbox_msg]);
+        // Starred excludes a starred JMAP message that also belongs to Spam.
+        assert!(thread_ids(&scope(View::Starred)).is_empty());
+        assert!(message_ids(&scope(View::Starred)).is_empty());
+
+        // Removing the Spam membership leaves it in Project and brings it back to Starred.
+        conn.execute(
+            "DELETE FROM message_folders WHERE message_id = ?1 AND folder_id = 2",
+            [spam_msg],
+        )
+        .unwrap();
+        assert!(thread_ids(&scope(View::Spam)).is_empty());
+        assert!(message_ids(&scope(View::Spam)).is_empty());
+        assert_eq!(thread_ids(&folder_scope(3)), [spam_thread, inbox_thread]);
+        assert_eq!(message_ids(&folder_scope(3)), [spam_msg, inbox_msg]);
+        assert_eq!(thread_ids(&scope(View::Starred)), [spam_thread]);
+        assert_eq!(message_ids(&scope(View::Starred)), [spam_msg]);
+
+        // An IMAP account ignores extra message_folders rows.
+        conn.execute(
+            "UPDATE accounts SET provider = 'generic', mail_protocol = 'imap' WHERE id = 1",
+            [],
+        )
+        .unwrap();
+        assert_eq!(thread_ids(&folder_scope(3)), [spam_thread]);
+        assert_eq!(message_ids(&folder_scope(3)), [spam_msg]);
     }
 }
