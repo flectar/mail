@@ -35,6 +35,12 @@ fn main() {
         look_flectar: {
             not(any(feature = "look-windows", feature = "look-material", feature = "look-apple"))
         },
+        // The program can start in the look of its system, which ships
+        // beside it as a library (src/system_look.rs): on Windows.
+        look_host: { all(look_flectar, target_os = "windows") },
+        // The build is in the look of its system and can run as that
+        // library.
+        look_library: { all(feature = "look-windows", target_os = "windows") },
     }
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("ios") {

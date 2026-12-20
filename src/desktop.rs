@@ -34,6 +34,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(code) = flectar_mail::spelling::run_index_worker_if_requested() {
         std::process::exit(code);
     }
+    // The system's look, when Settings chose it, is this app built again in
+    // that look, in a library beside the program. It starts the app in the
+    // program's place.
+    // SAFETY: as above, no other thread exists yet.
+    #[cfg(look_host)]
+    if let Some(code) = unsafe { flectar_mail::system_look::run_if_chosen() } {
+        std::process::exit(code);
+    }
     flectar_mail::run_desktop(flectar_mail::platform::launch_context()?)
 }
 
