@@ -2420,9 +2420,10 @@ impl Core {
         .await
     }
 
-    /// Choose whether an IMAP, JMAP or Gmail account's server tells of new
-    /// mail as it arrives (IMAP IDLE, JMAP's event source; #677 for Gmail),
-    /// or the account checks at its interval instead (#251).
+    /// Choose whether an IMAP, JMAP, Gmail or Exchange account's server
+    /// tells of new mail as it arrives (IMAP IDLE, JMAP's event source; #677
+    /// for Gmail, #809 for Exchange), or the account checks at its interval
+    /// instead (#251).
     pub async fn set_account_push(&self, account_id: i64, push: bool) -> Result<()> {
         self.update_sync_settings(account_id, move |settings| settings.push = push)
             .await
