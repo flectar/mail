@@ -2,19 +2,15 @@
 //! XComponent Slint backend live in that host tree; this module only holds
 //! what the shared application needs at runtime.
 
-use crate::spelling::{Checker, Language};
+use super::bundled_spelling::{BUNDLED, BundledSpelling};
+use crate::spelling::Checker;
 use flectar_mail_core::models::AppIcon;
-use flectar_spell::{CheckError, Dictionary, IndexCache, PersonalWords, Speller};
 use std::{
-    collections::HashMap,
-    fs, io,
-    ops::Range,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
 };
 
 static PDFIUM_LIBRARY: OnceLock<PathBuf> = OnceLock::new();
@@ -79,225 +75,6 @@ pub fn configure_spell(cache_dir: PathBuf, personal_dir: PathBuf) {
     }
 }
 
-struct BundledDictionary {
-    id: &'static str,
-    aff: &'static [u8],
-    dic: &'static [u8],
-}
-
-const BUNDLED_DICTIONARIES: &[BundledDictionary] = &[BundledDictionary {
-    id: "en_US",
-    aff: include_bytes!("../../resources/spelling/en_US/en_US.aff"),
-    dic: include_bytes!("../../resources/spelling/en_US/en_US.dic"),
-}];
-
-struct OhosSpelling {
-    speller: Speller,
-    dictionaries: Vec<Dictionary>,
-    /// Dictionaries whose last index attempt failed, and when to retry them.
-    failed: Mutex<HashMap<String, Instant>>,
-    indexing: Mutex<()>,
-}
-
-fn write_if_changed(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    if fs::read(path).is_ok_and(|existing| existing == bytes) {
-        return Ok(());
-    }
-    let extension = path
-        .extension()
-        .and_then(|value| value.to_str())
-        .unwrap_or("tmp");
-    let temporary = path.with_extension(format!("{extension}.tmp"));
-    fs::write(&temporary, bytes)?;
-    fs::rename(&temporary, path)
-}
-
-fn bundled_stamp() -> String {
-    let mut hash = 0xcbf2_9ce4_8422_2325u64;
-    for entry in BUNDLED_DICTIONARIES {
-        for bytes in [entry.aff, entry.dic] {
-            hash = (hash ^ bytes.len() as u64).wrapping_mul(0x100_0000_01b3);
-            for &byte in bytes {
-                hash = (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3);
-            }
-        }
-    }
-    format!("{}:{hash:016x}", env!("CARGO_PKG_VERSION"))
-}
-
-impl OhosSpelling {
-    fn new(cache_dir: PathBuf, personal_dir: PathBuf) -> io::Result<Self> {
-        let bundled = cache_dir.join("bundled");
-        fs::create_dir_all(&bundled)?;
-        let stamp_path = bundled.join("stamp");
-        let expected_stamp = bundled_stamp();
-        let stamp_matches =
-            fs::read_to_string(&stamp_path).is_ok_and(|stamp| stamp.trim_end() == expected_stamp);
-        let mut write_stamp = !stamp_matches;
-        let mut dictionaries = Vec::new();
-        for entry in BUNDLED_DICTIONARIES {
-            let aff = bundled.join(format!("{}.aff", entry.id));
-            let dic = bundled.join(format!("{}.dic", entry.id));
-            // A matching stamp lets later launches skip reading the unpacked
-            // dictionaries to compare them byte for byte.
-            let unchanged = |path: &Path, bytes: &[u8]| {
-                stamp_matches
-                    && fs::metadata(path).is_ok_and(|metadata| {
-                        metadata.is_file() && metadata.len() == bytes.len() as u64
-                    })
-            };
-            if !unchanged(&aff, entry.aff) {
-                write_if_changed(&aff, entry.aff)?;
-                write_stamp = true;
-            }
-            if !unchanged(&dic, entry.dic) {
-                write_if_changed(&dic, entry.dic)?;
-                write_stamp = true;
-            }
-            dictionaries.push(Dictionary {
-                name: entry.id.to_owned(),
-                aff,
-                dic,
-            });
-        }
-        if write_stamp {
-            fs::write(&stamp_path, &expected_stamp)?;
-        }
-        let speller = Speller::new(
-            IndexCache::new(cache_dir.join("index")),
-            Some(PersonalWords::new(personal_dir)),
-        );
-        Ok(Self {
-            speller,
-            dictionaries,
-            failed: Mutex::new(HashMap::new()),
-            indexing: Mutex::new(()),
-        })
-    }
-
-    fn dictionaries_for(&self, languages: &[String]) -> Vec<Dictionary> {
-        let failed = self.failed.lock().unwrap_or_else(|e| e.into_inner());
-        let now = Instant::now();
-        languages
-            .iter()
-            .filter_map(|id| {
-                self.dictionaries
-                    .iter()
-                    .find(|dictionary| &dictionary.name == id)
-            })
-            .filter(|dictionary| {
-                failed
-                    .get(&dictionary.name)
-                    .is_none_or(|retry_at| *retry_at <= now)
-            })
-            .cloned()
-            .collect()
-    }
-
-    fn index(&self, unindexed: &[Dictionary]) {
-        let _indexing = self.indexing.lock().unwrap_or_else(|e| e.into_inner());
-        for dictionary in unindexed {
-            if self.speller.cache().is_built(dictionary) {
-                continue;
-            }
-            match self.speller.cache().build(dictionary) {
-                Ok(()) => {
-                    self.failed
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .remove(&dictionary.name);
-                    tracing::info!(
-                        dictionary = %dictionary.name,
-                        "spelling: indexed bundled dictionary"
-                    );
-                }
-                Err(error) => {
-                    tracing::warn!(
-                        %error,
-                        dictionary = %dictionary.name,
-                        "spelling: bundled dictionary unusable"
-                    );
-                    self.failed
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .insert(
-                            dictionary.name.clone(),
-                            Instant::now() + Duration::from_secs(60),
-                        );
-                }
-            }
-        }
-    }
-
-    fn with_dictionaries<T>(
-        &self,
-        languages: &[String],
-        checked: impl Fn(&[Dictionary]) -> Result<T, CheckError>,
-    ) -> Result<T, String> {
-        let dictionaries = self.dictionaries_for(languages);
-        if dictionaries.is_empty() {
-            return Err("No usable spelling dictionary is available.".into());
-        }
-        match checked(&dictionaries) {
-            Err(CheckError::Unindexed(unindexed)) => {
-                self.index(&unindexed);
-                let dictionaries = self.dictionaries_for(languages);
-                if dictionaries.is_empty() {
-                    return Err("No usable spelling dictionary is available.".into());
-                }
-                checked(&dictionaries).map_err(|error| error.to_string())
-            }
-            result => result.map_err(|error| error.to_string()),
-        }
-    }
-}
-
-impl Checker for OhosSpelling {
-    fn languages(&self) -> Vec<Language> {
-        self.dictionaries
-            .iter()
-            .map(|dictionary| Language {
-                id: dictionary.name.clone(),
-                name: crate::spelling::names::display_name(&dictionary.name),
-            })
-            .collect()
-    }
-
-    fn check(
-        &self,
-        text: &str,
-        languages: &[String],
-        skip: &[Range<usize>],
-        ignored: &[String],
-    ) -> Result<Vec<Range<usize>>, String> {
-        if languages.is_empty() {
-            return Ok(Vec::new());
-        }
-        self.with_dictionaries(languages, |dictionaries| {
-            self.speller.check(text, dictionaries, skip, |word| {
-                ignored.iter().any(|ignored| ignored == word)
-            })
-        })
-    }
-
-    fn suggest(&self, word: &str, languages: &[String]) -> Result<Vec<String>, String> {
-        self.with_dictionaries(languages, |dictionaries| {
-            self.speller.suggest(word, dictionaries)
-        })
-    }
-
-    fn add_word(&self, word: &str, language: &str) -> Result<(), String> {
-        let dictionary = self
-            .dictionaries
-            .iter()
-            .find(|dictionary| dictionary.name == language)
-            .ok_or_else(|| format!("no {language} dictionary is bundled"))?;
-        self.speller
-            .add_word(word, dictionary)
-            .map_err(|error| error.to_string())
-    }
-}
-
 fn spell_dirs() -> Option<(PathBuf, PathBuf)> {
     if let Some(dirs) = SPELL_DIRS.get() {
         return Some(dirs.clone());
@@ -326,7 +103,7 @@ pub(crate) fn spell_checker() -> Option<Arc<dyn Checker>> {
     if let Some(checker) = CHECKER.get() {
         return Some(Arc::clone(checker));
     }
-    match OhosSpelling::new(cache_dir, personal_dir) {
+    match BundledSpelling::new(BUNDLED, cache_dir, personal_dir) {
         Ok(checker) => {
             tracing::info!("spelling: bundled Hunspell dictionaries available");
             let checker: Arc<dyn Checker> = Arc::new(checker);
@@ -499,51 +276,3 @@ pub(crate) fn reduce_motion() -> bool {
 
 /// Changes arrive through `set_reduce_motion`.
 pub(crate) fn watch_reduce_motion() {}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn bundled_dictionaries_check_suggest_and_store_personal_words() {
-        let root = tempfile::tempdir().unwrap();
-        let checker =
-            OhosSpelling::new(root.path().join("cache"), root.path().join("data")).unwrap();
-        let ids: Vec<String> = checker
-            .languages()
-            .into_iter()
-            .map(|language| language.id)
-            .collect();
-        assert_eq!(ids, ["en_US"]);
-
-        let english = vec!["en_US".to_owned()];
-        let text = "Teh cat sat on teh mat";
-        let found = checker.check(text, &english, &[], &[]).unwrap();
-        let words: Vec<&str> = found.iter().map(|range| &text[range.clone()]).collect();
-        assert_eq!(words, ["Teh", "teh"]);
-        let suggestions = checker.suggest("teh", &english).unwrap();
-        assert!(
-            suggestions.iter().any(|word| word == "the"),
-            "{suggestions:?}"
-        );
-
-        checker.add_word("Flectar", "en_US").unwrap();
-        assert!(
-            checker
-                .check("Flectar", &english, &[], &[])
-                .unwrap()
-                .is_empty()
-        );
-    }
-
-    #[test]
-    fn unknown_spelling_languages_are_refused() {
-        let root = tempfile::tempdir().unwrap();
-        let checker =
-            OhosSpelling::new(root.path().join("cache"), root.path().join("data")).unwrap();
-        let error = checker
-            .check("hello", &["xx_XX".to_owned()], &[], &[])
-            .unwrap_err();
-        assert!(error.contains("No usable spelling dictionary"), "{error}");
-    }
-}
