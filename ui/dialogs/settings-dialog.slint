@@ -816,6 +816,9 @@ export component SettingsDialog inherits Rectangle {
     callback sync_account(int);
     callback delete_account(int);
     callback add_password_account(string, string, string, string, string, string, string, string, string);
+    // Adds the Exchange account at the form's address, which signs in
+    // through its organization's sign-in page (#809).
+    callback add_exchange_oauth_account();
     callback suggest_account_settings(string);
     callback start_oauth(string);
     callback reauth_account(int);
@@ -1488,6 +1491,10 @@ export component SettingsDialog inherits Rectangle {
     private property <bool> account_has_servers: root.account_protocol == "imap" || root.account_protocol == "pop3";
     // Exchange shows among the types of a new account for testers (#809).
     private property <bool> account_offers_exchange: !root.account_editing && ExchangeSetup.available;
+    // A new Exchange account can sign in through its organization's sign-in
+    // page instead of with a password, which takes the address alone.
+    private property <bool> account_offers_organization_sign_in: !root.account_editing && root.account_protocol == "exchange";
+    private property <bool> organization_sign_in_ready: root.account_email != "" && AccountDiscovery.ready;
     private property <bool> account_form_valid: root.account_email != ""
         && (root.account_password != "" || root.keeps_account_password)
         && AccountDiscovery.ready
@@ -1496,8 +1503,14 @@ export component SettingsDialog inherits Rectangle {
             && root.incoming_port != ""
             && (!root.account_sends_mail || (root.smtp_host != "" && root.smtp_port != ""))));
 
+    // Accounts that sign in with a password edit it with their servers. The
+    // others sign in again in the browser.
+    pure function edits-password(account: AccountRow) -> bool {
+        return account.provider == "generic" && !account.organization_sign_in;
+    }
+
     function edit-account(account: AccountRow) {
-        if account.provider == "generic" {
+        if root.edits-password(account) {
             root.account_email = account.email;
             root.account_username = account.username;
             root.account_protocol = account.mail_protocol;
@@ -3934,9 +3947,9 @@ export component SettingsDialog inherits Rectangle {
                                             height: 32px;
                                             spacing: 6px;
                                             if !root.compact : AccountActions {
-                                                edit-label: account.provider == "generic" ? @tr("Edit") : @tr("Reconnect");
-                                                reconnect: account.provider != "generic";
-                                                edit-enabled: !root.account_setup_in_progress && (account.provider == "generic" || !root.oauth_in_progress) && !root.oauth_settings_saving;
+                                                edit-label: root.edits-password(account) ? @tr("Edit") : @tr("Reconnect");
+                                                reconnect: !root.edits-password(account);
+                                                edit-enabled: !root.account_setup_in_progress && (root.edits-password(account) || !root.oauth_in_progress) && !root.oauth_settings_saving;
                                                 remove-enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving;
                                                 sync-enabled: !root.account_setup_in_progress && !root.sync_in_progress && !root.oauth_settings_saving;
                                                 edit => { root.edit-account(account); }
@@ -3989,9 +4002,9 @@ export component SettingsDialog inherits Rectangle {
                                         if root.compact : AccountActions {
                                             x: parent.width - self.width - 16px;
                                             y: drop-target.collapsed-height + 12px;
-                                            edit-label: account.provider == "generic" ? @tr("Edit") : @tr("Reconnect");
-                                            reconnect: account.provider != "generic";
-                                            edit-enabled: !root.account_setup_in_progress && (account.provider == "generic" || !root.oauth_in_progress) && !root.oauth_settings_saving;
+                                            edit-label: root.edits-password(account) ? @tr("Edit") : @tr("Reconnect");
+                                            reconnect: !root.edits-password(account);
+                                            edit-enabled: !root.account_setup_in_progress && (root.edits-password(account) || !root.oauth_in_progress) && !root.oauth_settings_saving;
                                             remove-enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving;
                                             sync-enabled: !root.account_setup_in_progress && !root.sync_in_progress && !root.oauth_settings_saving;
                                             edit => { root.edit-account(account); }
@@ -5924,17 +5937,62 @@ export component SettingsDialog inherits Rectangle {
                             }
                         }
 
+                        if root.account_offers_organization_sign_in && root.oauth_in_progress && root.oauth_authorization_url != "" : OAuthBrowserHelp {
+                            launch-failed: root.oauth_browser_error;
+                            retry => { root.retry_oauth_browser(); }
+                            copy-link => { root.copy_oauth_link(); }
+                            submit-redirect(address) => { root.submit_oauth_redirect(address); }
+                        }
+
                         // Phone-width dialogs give the whole row to the buttons
                         // and stack them when a label does not fit in half of it.
-                        GridLayout {
+                        // Signing in through the organization's sign-in page
+                        // takes a row of its own above them there. On a desktop
+                        // it starts the row and wraps its label before Cancel
+                        // and Connect account would lose theirs.
+                        account-buttons := GridLayout {
                             property <bool> stacked: root.compact && max(cancel-account.content-width, save-account.content-width) * 2 + self.spacing
                                 > account-panel.width - account-content.padding-left - account-content.padding-right;
+                            property <bool> leading: !root.compact && root.account_offers_organization_sign_in;
+                            property <int> first-row: root.compact && root.account_offers_organization_sign_in ? 1 : 0;
+                            property <int> first-col: self.leading ? 1 : 0;
                             spacing: 8px;
-                            if !root.compact : Rectangle { row: 0; col: 0; horizontal-stretch: 1; }
-                            cancel-account := Button { row: 0; col: root.compact ? 0 : 1; height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height; label-overflow: elide; text: @tr("Cancel"); clicked => { root.account_form_open = false; } }
+                            // It cancels the sign-in once the browser has the page.
+                            if root.account_offers_organization_sign_in : Button {
+                                row: 0;
+                                col: 0;
+                                colspan: root.compact ? 2 : 1;
+                                horizontal-stretch: root.compact ? 1 : 0;
+                                preferred-width: max(64px, self.content-width);
+                                height: root.compact ? max(LayoutMetrics.touch-target, self.label-height + 8px) : max(LayoutMetrics.medium-control-height, self.label-height);
+                                wrap-label: true;
+                                text: root.oauth_in_progress ? @tr("Cancel sign-in") : @tr("Sign in through your organization");
+                                enabled: root.oauth_in_progress || (root.organization_sign_in_ready && !root.account_setup_in_progress);
+                                clicked => {
+                                    if root.oauth_in_progress {
+                                        root.cancel_oauth();
+                                        return;
+                                    }
+                                    root.show_account_status = true;
+                                    root.add_exchange_oauth_account();
+                                }
+                            }
+                            if !root.compact : Rectangle { row: 0; col: account-buttons.first-col; horizontal-stretch: 1; }
+                            cancel-account := Button {
+                                row: account-buttons.first-row;
+                                col: root.compact ? 0 : account-buttons.first-col + 1;
+                                horizontal-stretch: account-buttons.leading ? 0 : 1;
+                                min-width: account-buttons.leading ? max(64px, self.content-width) : 64px;
+                                height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+                                label-overflow: elide;
+                                text: @tr("Cancel");
+                                clicked => { root.account_form_open = false; }
+                            }
                             save-account := Button {
-                                row: parent.stacked ? 1 : 0;
-                                col: parent.stacked ? 0 : root.compact ? 1 : 2;
+                                row: account-buttons.first-row + (parent.stacked ? 1 : 0);
+                                col: parent.stacked ? 0 : root.compact ? 1 : account-buttons.first-col + 2;
+                                horizontal-stretch: account-buttons.leading ? 0 : 1;
+                                min-width: account-buttons.leading ? max(64px, self.content-width) : 64px;
                                 height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                                 label-overflow: elide;
                                 text: root.account_setup_in_progress ? @tr("Connecting…") : root.account_editing ? @tr("Save account") : @tr("Connect account");
