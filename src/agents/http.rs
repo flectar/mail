@@ -24,7 +24,7 @@ use rmcp::{
     transport::{
         StreamableHttpServerConfig,
         streamable_http_server::{
-            session::local::LocalSessionManager, tower::StreamableHttpService,
+            session::never::NeverSessionManager, tower::StreamableHttpService,
         },
     },
 };
@@ -148,8 +148,9 @@ impl HttpAgentServer {
             .with_legacy_session_mode(false)
             .enforce_origin_validation()
             .with_cancellation_token(cancel.child_token());
-        let service: StreamableHttpService<DirectHandler, LocalSessionManager> =
-            StreamableHttpService::new(handler, Arc::new(LocalSessionManager::default()), config);
+        // Each request stands alone, so no session is ever kept.
+        let service: StreamableHttpService<DirectHandler, NeverSessionManager> =
+            StreamableHttpService::new(handler, Arc::new(NeverSessionManager::default()), config);
         let task_cancel = cancel.clone();
         let connection_cancel = cancel.clone();
         let connections = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
