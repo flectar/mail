@@ -1834,6 +1834,74 @@ pub enum AddressBookChange {
     },
 }
 
+/// The calendars of a JMAP account as its server has them
+/// (draft-ietf-jmap-calendars section 4), for the user to manage.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct JmapCalendars {
+    /// Whether the user may create calendars there.
+    pub may_create: bool,
+    /// Whether the server has a default calendar, which the user can
+    /// choose.
+    pub has_default: bool,
+    /// By their `sortOrder`, then by name.
+    pub calendars: Vec<JmapCalendar>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct JmapCalendar {
+    /// The server's id of it.
+    pub id: String,
+    pub name: String,
+    /// The color it shows in on this device while it syncs here, else the
+    /// server's, as `#rrggbb`. None while it has none.
+    pub color: Option<String>,
+    /// The calendar on this device, while it syncs here.
+    pub calendar_id: Option<i64>,
+    /// Where new events go on this device.
+    pub is_default: bool,
+    /// Its events sync to this device. Those only in calendars the user
+    /// doesn't subscribe to stay on the server.
+    pub is_subscribed: bool,
+    /// The user may add and change its events.
+    pub may_write: bool,
+    /// The user may delete it.
+    pub may_delete: bool,
+    /// Others have access to it.
+    pub shared: bool,
+}
+
+/// A change to a JMAP account's calendars on its server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CalendarChange {
+    Create {
+        name: String,
+    },
+    Rename {
+        id: String,
+        name: String,
+    },
+    /// The color it shows in, as `#rrggbb`.
+    Recolor {
+        id: String,
+        color: String,
+    },
+    /// Its events sync to this device, or stay on the server.
+    Subscribe {
+        id: String,
+        subscribed: bool,
+    },
+    /// New events go to it.
+    MakeDefault {
+        id: String,
+    },
+    /// Deletes it, with its events that are in no other calendar.
+    Delete {
+        id: String,
+    },
+}
+
 /// Why a contacts file can't be imported at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
