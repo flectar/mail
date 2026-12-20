@@ -4937,6 +4937,10 @@ pub struct CalendarConnection {
     pub last_error: Option<String>,
     /// Display names of the connection's calendars, in sidebar order.
     pub calendars: Vec<String>,
+    /// A CalDAV server syncing the calendars that the account's JMAP server
+    /// offers, which the user can switch to (see
+    /// [`crate::Core::use_jmap_calendars`]).
+    pub switches_to_jmap: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
