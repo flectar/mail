@@ -14,10 +14,12 @@ use super::methods::{
     self, Changes, Kind, PAGE, SetAnswer, done, failure, list, objects, page_size, read_changes,
     set_answer, set_limits, state_after, strings, text,
 };
+use crate::caldav::discovery::Scheduling;
 use crate::caldav::push::{build_put_body, keep_conflict_copy, push_failure};
 use crate::caldav::route::PendingPush;
 use crate::caldav::sync::Synced;
-use crate::caldav::task::QueuedOccurrence;
+use crate::caldav::task::{QueuedAcknowledgement, QueuedAnswer, QueuedOccurrence};
+use crate::calendar_mail::{Cancelled, OwedMail};
 use crate::db::Db;
 use crate::db::repo::{
     self,
@@ -28,8 +30,9 @@ use crate::db::repo::{
 };
 use crate::error::{CoreError, Result};
 use crate::events::{CoreEvent, EventBus};
+use crate::jscalendar::alerts;
 use crate::jscalendar::changes::{self, Edit};
-use crate::models::{CalendarConnectionKind, now_ms};
+use crate::models::{AccountConfig, CalendarConnectionKind, now_ms};
 use crate::sync::engine::SyncCtx;
 use rusqlite::Connection;
 use serde_json::{Map, Value, json};
@@ -107,11 +110,11 @@ pub(crate) type Offer = Option<String>;
 
 /// Keeps the account's calendar connection as its server says, after a
 /// pass of its mail: there while the server offers calendars, unless a
-/// CalDAV server on the same site syncs them, as every event would show
-/// twice. `known` holds what the server said in this session, which is
-/// asked once. Mail syncs whatever happens here, and a server that can't
-/// say leaves the connection as it was. Calendars that could not sign in
-/// try again, as mail just did.
+/// CalDAV server on the same site syncs them for the same user, as every
+/// event would show twice (see [`syncs_the_same`]). `known` holds what the
+/// server said in this session, which is asked once. Mail syncs whatever
+/// happens here, and a server that can't say leaves the connection as it
+/// was. Calendars that could not sign in try again, as mail just did.
 pub(crate) async fn offer(
     ctx: &SyncCtx,
     account_id: i64,
@@ -127,7 +130,14 @@ pub(crate) async fn offer(
                 offer
             }
         };
-        keep(&ctx.calendar_db, account_id, &c.base_url, offer).await
+        let logins = ctx
+            .db
+            .read(move |conn| {
+                Ok(repo::accounts::get_config(conn, account_id)?.map(|config| logins(&config)))
+            })
+            .await?
+            .ok_or_else(|| CoreError::NotFound(format!("account {account_id}")))?;
+        keep(&ctx.calendar_db, account_id, &c.base_url, offer, logins).await
     }
     .await;
     match outcome {
@@ -182,11 +192,66 @@ async fn speaks_jscalendar(c: &ConnectedClient, remote: &str) -> Result<bool> {
     }
 }
 
-/// Keeps the account's calendar connection as `offer` says.
-async fn keep(db: &Db, account_id: i64, base_url: &str, offer: Offer) -> Result<Kept> {
-    let (url, wanted) = (base_url.to_owned(), offer.clone());
+const IDENTITIES: &str = "ParticipantIdentity/get";
+
+/// How the server schedules for the user, as a CalDAV server tells it (see
+/// [`crate::caldav::discovery::Scheduling`]): for the addresses of the
+/// user's participant identities in the account (draft section 3), the
+/// mailto: ones, as this app's events name people by email. It sends the
+/// scheduling messages of a change it is asked to (section 5.9.2), which it
+/// can only do for those. A server that keeps no identities schedules for
+/// no one.
+pub(crate) async fn scheduling(c: &ConnectedClient) -> Result<Scheduling> {
+    let remote = remote_account(c).ok_or_else(not_offered)?;
+    let get = json!({"accountId": remote, "ids": null, "properties": ["calendarAddress"]});
+    let answer = c
+        .calls(&USING, vec![(IDENTITIES, get)])
+        .await
+        .map_err(client::map_error)?
+        .remove(0);
+    let identities = match answer {
+        Answer::Done(response) => list(response),
+        Answer::Failed { kind, .. }
+            if matches!(
+                kind.as_str(),
+                "unknownMethod" | "accountNotSupportedByMethod" | "forbidden"
+            ) =>
+        {
+            Vec::new()
+        }
+        answer => return Err(failure(IDENTITIES, answer)),
+    };
+    let mut addresses: Vec<String> = identities
+        .iter()
+        .filter_map(|identity| identity["calendarAddress"].as_str())
+        .filter_map(|uri| {
+            let uri = uri.trim();
+            uri.get(..7)
+                .filter(|scheme| scheme.eq_ignore_ascii_case("mailto:"))
+                .map(|_| uri[7..].trim().to_ascii_lowercase())
+        })
+        .filter(|address| !address.is_empty())
+        .collect();
+    addresses.sort();
+    addresses.dedup();
+    Ok(Scheduling {
+        auto_schedule: !addresses.is_empty(),
+        addresses,
+    })
+}
+
+/// Keeps the account's calendar connection as `offer` says, for the
+/// account whose `logins` these are.
+async fn keep(
+    db: &Db,
+    account_id: i64,
+    base_url: &str,
+    offer: Offer,
+    logins: Vec<String>,
+) -> Result<Kept> {
+    let (url, wanted, names) = (base_url.to_owned(), offer.clone(), logins.clone());
     if let Some(kept) = db
-        .read(move |conn| kept(conn, account_id, &url, wanted.as_deref()))
+        .read(move |conn| kept(conn, account_id, &url, wanted.as_deref(), &names))
         .await?
     {
         return Ok(kept);
@@ -194,7 +259,10 @@ async fn keep(db: &Db, account_id: i64, base_url: &str, offer: Offer) -> Result<
     let base_url = base_url.to_owned();
     db.write(move |conn| {
         let tx = conn.transaction()?;
-        let changed = match syncing(&tx, account_id, &base_url, offer.as_deref())? {
+        let changed = match offer.as_deref() {
+            Some(remote) if caldav_syncs(&tx, account_id, &base_url, &logins)? => {
+                repo::jmap_calendars::stand_by(&tx, account_id, &base_url, remote)?
+            }
             Some(remote) => {
                 repo::jmap_calendars::offer(&tx, account_id, &base_url, remote)? != Offered::Kept
             }
@@ -213,10 +281,17 @@ fn kept(
     account_id: i64,
     base_url: &str,
     offer: Option<&str>,
+    logins: &[String],
 ) -> Result<Option<Kept>> {
-    let as_offered = match syncing(conn, account_id, base_url, offer)? {
+    let as_offered = match offer {
+        Some(remote) if caldav_syncs(conn, account_id, base_url, logins)? => {
+            repo::jmap_calendars::standing_by(conn, account_id, base_url, remote)?
+        }
         Some(remote) => repo::jmap_calendars::offered(conn, account_id, base_url, remote)?,
-        None => repo::jmap_calendars::of_account(conn, account_id)?.is_none(),
+        None => {
+            repo::jmap_calendars::of_account(conn, account_id)?.is_none()
+                && repo::jmap_calendars::offer_of(conn, account_id)?.is_none()
+        }
     };
     if !as_offered {
         return Ok(None);
@@ -230,36 +305,156 @@ fn kept(
     ))
 }
 
-/// The account on the server whose calendars sync, as `offer` says, unless
-/// a CalDAV server on the same site syncs them.
-fn syncing<'a>(
+/// The names an account signs in with: its login name and its address,
+/// which the CalDAV form fills in when the account has no login name.
+pub(crate) fn logins(config: &AccountConfig) -> Vec<String> {
+    [&config.username, &config.email]
+        .into_iter()
+        .map(|login| login.trim().to_owned())
+        .filter(|login| !login.is_empty())
+        .collect()
+}
+
+/// Whether the CalDAV `connection` syncs the calendars that the JMAP
+/// server at `base_url` offers the account whose `logins` these are: a
+/// generic one on the server's site that signs in as the account does. One
+/// signing in as someone else, such as a team's account on the same
+/// server, syncs other calendars, and they sync beside it.
+pub(crate) fn syncs_the_same(
+    connection: &repo::caldav::ConnectionConfig,
+    base_url: &str,
+    logins: &[String],
+) -> bool {
+    same_calendars(
+        connection.kind,
+        &connection.base_url,
+        &connection.username,
+        base_url,
+        logins,
+    )
+}
+
+/// [`syncs_the_same`], for a CalDAV connection of `kind` to `caldav_url`
+/// signing in as `username`.
+pub(crate) fn same_calendars(
+    kind: CalendarConnectionKind,
+    caldav_url: &str,
+    username: &str,
+    base_url: &str,
+    logins: &[String],
+) -> bool {
+    let user = username.trim();
+    kind == CalendarConnectionKind::Generic
+        && same_site(caldav_url, base_url)
+        && logins.iter().any(|login| login.eq_ignore_ascii_case(user))
+}
+
+/// Whether a CalDAV server syncs the calendars that the JMAP server at
+/// `base_url` offers the account (see [`syncs_the_same`]).
+fn caldav_syncs(
     conn: &Connection,
     account_id: i64,
     base_url: &str,
-    offer: Option<&'a str>,
-) -> Result<Option<&'a str>> {
-    let Some(remote) = offer else {
-        return Ok(None);
-    };
-    let caldav = repo::caldav::account_connections(conn, account_id)?
+    logins: &[String],
+) -> Result<bool> {
+    Ok(repo::caldav::account_connections(conn, account_id)?
         .iter()
-        .any(|connection| {
-            connection.kind == CalendarConnectionKind::Generic
-                && same_site(&connection.base_url, base_url)
-        });
-    Ok((!caldav).then_some(remote))
+        .any(|connection| syncs_the_same(connection, base_url, logins)))
 }
 
-/// Stops syncing the account's JMAP calendars when the CalDAV server at
-/// `caldav_url` is on their server's site, as it syncs the same calendars,
-/// which the user chose it for. Whether it did.
-pub(crate) fn give_way(conn: &Connection, account_id: i64, caldav_url: &str) -> Result<bool> {
-    match repo::jmap_calendars::of_account(conn, account_id)? {
-        Some(connection) if same_site(&connection.base_url, caldav_url) => {
-            repo::jmap_calendars::withdraw(conn, account_id)
+/// Stops syncing the account's JMAP calendars when the CalDAV `connection`
+/// syncs them (see [`syncs_the_same`]), which the user chose it for, and
+/// Settings offers to switch back. Whether it did.
+pub(crate) fn give_way(
+    conn: &Connection,
+    connection: &repo::caldav::ConnectionConfig,
+    logins: &[String],
+) -> Result<bool> {
+    match repo::jmap_calendars::of_account(conn, connection.account_id)? {
+        Some(jmap) if syncs_the_same(connection, &jmap.base_url, logins) => {
+            repo::jmap_calendars::give_way(conn, connection.account_id)
         }
         _ => Ok(false),
     }
+}
+
+/// Switches the account's calendars from the CalDAV `connections`, which
+/// sync what its JMAP server offers as `offer` says (see
+/// [`syncs_the_same`]), to that server: the connections go, and the
+/// account's JMAP connection, which it returns, takes their events over by
+/// their UIDs in its first listing, so that they keep their reminders and
+/// their links to mail. An edit that never reached the CalDAV server stays
+/// as a conflict copy, as the server's event is the JMAP server's too. What
+/// the user chose for the calendars here goes to those of the same names
+/// (see [`repo::jmap_calendars::carry`]).
+pub(crate) fn take_over(
+    conn: &Connection,
+    offer: &repo::jmap_calendars::JmapOffer,
+    connections: &[repo::caldav::ConnectionConfig],
+) -> Result<i64> {
+    let account_id = offer.account_id;
+    let mut calendars = Vec::new();
+    for connection in connections {
+        calendars.extend(repo::caldav::connection_calendars(conn, connection.id)?);
+    }
+    repo::jmap_calendars::offer(conn, account_id, &offer.base_url, &offer.remote_account_id)?;
+    repo::jmap_calendars::carry(conn, account_id, &calendars)?;
+    let to = repo::jmap_calendars::of_account(conn, account_id)?
+        .ok_or_else(not_offered)?
+        .id;
+    // Only a listing tells which of them the server has.
+    repo::jmap_calendars::set_event_state(conn, to, None)?;
+    for calendar in &calendars {
+        for row in repo::calendar::unsent_edits(conn, calendar.id)? {
+            keep_conflict_copy(conn, &row)?;
+            back_to_server_copy(conn, account_id, calendar.id, &row)?;
+        }
+        repo::caldav::hand_over_calendar(conn, calendar.id, to)?;
+    }
+    for connection in connections {
+        repo::caldav::remove_connection(conn, connection.id)?;
+    }
+    Ok(to)
+}
+
+/// Makes the row of an edit that never reached its CalDAV server the
+/// server's event again, as its copy last read says. Without a copy that
+/// reads, the row goes, and the server's event comes as a new one.
+fn back_to_server_copy(
+    conn: &Connection,
+    account_id: i64,
+    calendar_id: i64,
+    row: &SyncRow,
+) -> Result<()> {
+    let event_id = row.event.id;
+    let copy = row.server_raw.as_deref().or(row.ical_raw.as_deref());
+    let read = copy.and_then(|ics| {
+        let events = crate::calendar::parse_ics(ics);
+        let main = events
+            .iter()
+            .find(|event| event.recurrence_id_ms.is_none())
+            .or_else(|| events.first())
+            .cloned()?;
+        Some((ics, main))
+    });
+    let (Some((ics, main)), Some(href)) = (read, row.caldav_href.as_deref()) else {
+        conn.execute("DELETE FROM calendar_events WHERE id = ?1", [event_id])?;
+        return Ok(());
+    };
+    conn.execute(
+        "UPDATE calendar_events SET dirty = 0, edited_fields = 0 WHERE id = ?1",
+        [event_id],
+    )?;
+    repo::calendar::upsert_remote(
+        conn,
+        account_id,
+        calendar_id,
+        href,
+        row.etag.as_deref().unwrap_or_default(),
+        ics,
+        &main,
+    )?;
+    Ok(())
 }
 
 /// Whether two servers' addresses are on one site (see
@@ -358,9 +553,14 @@ fn absorb(synced: &mut Synced, later: Synced) {
 /// while the events are as they last synced, and reads the event back.
 /// Whether the copy here changed. A change made while the events changed
 /// meanwhile waits for the next sync to bring them, as when the server is
-/// out of reach.
+/// out of reach. The server tells the meeting's guests of it when that was
+/// decided (see [`QueuedOccurrence::schedule`]), and when it refuses to,
+/// the change goes without, and this app mails them the updated meeting
+/// (see [`crate::calendar_mail`]). It mails nothing of an occurrence
+/// deleted, as when no server tells the guests.
 pub(crate) async fn change_occurrence(
     db: &Db,
+    bus: &EventBus,
     c: &ConnectedClient,
     connection_id: i64,
     row: &SyncRow,
@@ -404,54 +604,102 @@ pub(crate) async fn change_occurrence(
     if !origin_takes(&server, &patch) {
         return Err(CoreError::Jmap(NOT_ORIGIN.into()));
     }
-    let arguments = json!({
-        "accountId": remote,
-        "ifInState": state,
-        "sendSchedulingMessages": false,
-        "update": {remote_id.as_str(): patch},
-    });
-    let answer = c
-        .calls(&USING, vec![(SET, arguments)])
-        .await
-        .map_err(client::map_error)?
-        .remove(0);
-    let response = match answer {
-        Answer::Done(response) => response,
-        Answer::Failed { kind, .. } if kind == "stateMismatch" => return Err(CoreError::Offline),
-        answer => return Err(failure(SET, answer)),
-    };
-    if let Some(error) = response["notUpdated"].get(&remote_id) {
-        return match error["type"].as_str() {
-            Some("notFound") => Ok(false),
-            _ => Err(CoreError::Jmap(reason(error))),
+    let mut schedule =
+        queued.schedule && has_guests(&server) && !changes::per_user_only(&patch, &server);
+    let mut owed = false;
+    loop {
+        let arguments = json!({
+            "accountId": remote,
+            "ifInState": state,
+            "sendSchedulingMessages": schedule,
+            "update": {remote_id.as_str(): patch},
+        });
+        let answer = c
+            .calls(&USING, vec![(SET, arguments)])
+            .await
+            .map_err(client::map_error)?
+            .remove(0);
+        let response = match answer {
+            Answer::Done(response) => response,
+            Answer::Failed { kind, .. } if kind == "stateMismatch" => {
+                return Err(CoreError::Offline);
+            }
+            // A server that won't send the scheduling messages may take the
+            // change without them.
+            Answer::Failed { kind, .. } if schedule && !kind.starts_with("server") => {
+                (schedule, owed) = (false, true);
+                continue;
+            }
+            answer => return Err(failure(SET, answer)),
         };
+        match response["notUpdated"].get(&remote_id) {
+            Some(error) if schedule && unscheduled_may_go(error) => {
+                (schedule, owed) = (false, true);
+            }
+            Some(error) => {
+                return match error["type"].as_str() {
+                    Some("notFound") => Ok(false),
+                    _ => Err(CoreError::Jmap(reason(error))),
+                };
+            }
+            None => break,
+        }
     }
-    let (uid, queued) = (row.ical_uid.clone(), queued.clone());
+    // The deletion of an occurrence owes nothing, as this app tells of none
+    // when no server does (see [`crate::Core::delete_occurrence`]).
+    let owed = (owed && queued.change.is_some()).then_some(OwedMail::Update {
+        event_id,
+        occurrence: Some(queued.occurrence),
+    });
+    let (uid, queued, account_id) = (row.ical_uid.clone(), queued.clone(), row.event.account_id);
+    let told = owed.is_some();
     db.write(move |conn| {
-        let Some(row) = repo::calendar::sync_row_for(conn, event_id)? else {
-            return Ok(());
-        };
-        // The copy here holds the change already, and an edit of the series
-        // made over it, which goes up next itself. So does the server's copy
-        // that edit was made over, which tells the edit apart.
-        let applied = |raw: &str| {
-            queued
-                .applied(raw, &uid, false)
-                .unwrap_or_else(|| raw.to_owned())
-        };
-        let copy = row.ical_raw.as_deref().map_or(copy, applied);
-        let server_raw = row.server_raw.as_deref().map(applied);
-        repo::jmap_calendars::occurrence_changed(conn, event_id, &copy, server_raw.as_deref())
+        let tx = conn.transaction()?;
+        if let Some(mail) = &owed {
+            crate::calendar_mail::owe(&tx, account_id, mail)?;
+        }
+        if let Some(row) = repo::calendar::sync_row_for(&tx, event_id)? {
+            // The copy here holds the change already, and an edit of the
+            // series made over it, which goes up next itself. So does the
+            // server's copy that edit was made over, which tells the edit
+            // apart.
+            let applied = |raw: &str| {
+                queued
+                    .applied(raw, &uid, false)
+                    .unwrap_or_else(|| raw.to_owned())
+            };
+            let copy = row.ical_raw.as_deref().map_or(copy, applied);
+            let server_raw = row.server_raw.as_deref().map(applied);
+            repo::jmap_calendars::occurrence_changed(&tx, event_id, &copy, server_raw.as_deref())?;
+        }
+        tx.commit()?;
+        Ok(())
     })
     .await?;
-    // The server's copy comes back with the state the events are in now,
-    // which the next change goes in. The changes still to go up stay in the
-    // copies the pull brings, as after a sync.
+    if told {
+        bus.emit(CoreEvent::CalendarMailOwed);
+    }
+    read_back(db, c, &remote, connection, "a changed occurrence").await?;
+    Ok(true)
+}
+
+/// Reads back the event a change just went to, `what`, with the state the
+/// events are in now, which the next change goes in. The changes still to
+/// go up stay in the copies the pull brings, as after a sync. Made in the
+/// state the events last synced to, the change is all the pull brings, so
+/// nothing new shows. The next sync brings it when the pull fails.
+async fn read_back(
+    db: &Db,
+    c: &ConnectedClient,
+    remote: &str,
+    connection: JmapConnection,
+    what: &str,
+) -> Result<()> {
     let account_id = connection.account_id;
     let source = Source {
         db,
         c,
-        remote: &remote,
+        remote,
         page: page_size(c),
         connection,
     };
@@ -460,11 +708,341 @@ pub(crate) async fn change_occurrence(
             db.write(move |conn| {
                 crate::caldav::task::keep_waiting_occurrences(conn, account_id).map(|_| ())
             })
-            .await?;
+            .await
         }
-        // The next sync brings it.
-        Err(error) => tracing::warn!("reading back a changed occurrence failed: {error}"),
+        Err(error) => {
+            tracing::warn!("reading back {what} failed: {error}");
+            Ok(())
+        }
     }
+}
+
+/// Gives the server of the connection `connection_id` the user's answer to
+/// the invitation of `row`, as `queued` says: the participationStatus of
+/// the participant the user answers as, in the server's event or in the
+/// occurrence answered, as the copy here has it (see
+/// [`crate::calendar::with_partstat`]), over the server's copy while the
+/// events are as they last synced. The server tells the organizer when that
+/// was decided (see [`QueuedAnswer::schedule`]), and when it refuses to,
+/// the answer goes without, and this app tells them by mail (see
+/// [`crate::calendar_mail`]). An answer given while the events changed
+/// meanwhile waits for the next sync to bring them, and one to an event or
+/// an occurrence the server no longer has, or that doesn't list the user,
+/// has nothing to answer. The event is read back after it (see
+/// [`read_back`]), so that the next answer goes in the state it left.
+pub(crate) async fn answer(
+    db: &Db,
+    bus: &EventBus,
+    c: &ConnectedClient,
+    connection_id: i64,
+    row: &SyncRow,
+    queued: &QueuedAnswer,
+) -> Result<()> {
+    let remote = remote_account(c).ok_or_else(not_offered)?;
+    let event_id = row.event.id;
+    let (connection, events) = db
+        .read(move |conn| {
+            let Some(connection) = repo::jmap_calendars::get(conn, connection_id)? else {
+                return Ok((None, RowEvents::default()));
+            };
+            let events = repo::jmap_calendars::row_events(conn, &connection, event_id)?;
+            Ok((Some(connection), events))
+        })
+        .await?;
+    let Some((connection, state)) = connection.and_then(|connection| {
+        let state = connection.event_state.clone()?;
+        Some((connection, state))
+    }) else {
+        return Err(CoreError::Offline);
+    };
+    let Some((remote_id, object, current)) = events.series else {
+        return Ok(());
+    };
+    let current = current.ok_or_else(unreadable)?;
+    let answered = match queued.occurrence {
+        Some(occurrence) => crate::calendar::with_occurrence_partstat(
+            &current,
+            occurrence,
+            &queued.attendee,
+            &queued.partstat,
+            now_ms(),
+        ),
+        None => crate::calendar::with_partstat(&current, &queued.attendee, &queued.partstat),
+    };
+    let Some(answered) = answered else {
+        return Ok(());
+    };
+    let server: Map<String, Value> = serde_json::from_str(&object)?;
+    // Nothing changed on the server since `current`, so nothing conflicts.
+    let edit = changes::edits(&current, &answered, &current, &server, &row.ical_uid)
+        .map_err(|error| CoreError::Jmap(error.to_string()))?;
+    let Edit::Patch(patch) = edit else {
+        return Ok(());
+    };
+    // Answered so already.
+    if patch.is_empty() {
+        return Ok(());
+    }
+    if !changes::answer_only(&patch, &server, &queued.attendee) {
+        return Err(CoreError::Jmap(
+            "the server's copy of the invitation can't take the answer alone".into(),
+        ));
+    }
+    let mut schedule = queued.schedule;
+    let mut owed = false;
+    loop {
+        let arguments = json!({
+            "accountId": remote,
+            "ifInState": state,
+            "sendSchedulingMessages": schedule,
+            "update": {remote_id.as_str(): patch},
+        });
+        let answer = c
+            .calls(&USING, vec![(SET, arguments)])
+            .await
+            .map_err(client::map_error)?
+            .remove(0);
+        let response = match answer {
+            Answer::Done(response) => response,
+            Answer::Failed { kind, .. } if kind == "stateMismatch" => {
+                return Err(CoreError::Offline);
+            }
+            // A server that won't send the scheduling messages may take the
+            // answer without them.
+            Answer::Failed { kind, .. } if schedule && !kind.starts_with("server") => {
+                (schedule, owed) = (false, true);
+                continue;
+            }
+            answer => return Err(failure(SET, answer)),
+        };
+        match response["notUpdated"].get(&remote_id) {
+            Some(error) if schedule && unscheduled_may_go(error) => {
+                (schedule, owed) = (false, true);
+            }
+            Some(error) => {
+                return match error["type"].as_str() {
+                    Some("notFound") => Ok(()),
+                    _ => Err(CoreError::Jmap(reason(error))),
+                };
+            }
+            None => break,
+        }
+    }
+    if owed {
+        let (account_id, mail) = (row.event.account_id, OwedMail::Reply(queued.clone()));
+        db.write(move |conn| crate::calendar_mail::owe(conn, account_id, &mail))
+            .await?;
+        bus.emit(CoreEvent::CalendarMailOwed);
+    }
+    // Another answer waiting goes next in the state the answer left.
+    read_back(db, c, &remote, connection, "an answered invitation").await
+}
+
+/// Gives the server of the connection `connection_id` the reminders chosen
+/// here for the event of `row`, `minutes` before it starts: its alerts
+/// that remind by the start give way to one for each (see
+/// [`crate::calendar::edit::with_reminders`]), and an event that took its
+/// calendars' default alerts has these of its own instead (draft section
+/// 6.1). Whether the server has them now, and the event was read back
+/// with them. Not where the user may not change their reminders, nor in
+/// an event the server no longer has: the choice stays on this device
+/// (see [`per_user_target`]).
+pub(crate) async fn remind(
+    db: &Db,
+    c: &ConnectedClient,
+    connection_id: i64,
+    row: &SyncRow,
+    minutes: &[i64],
+) -> Result<bool> {
+    let Some(target) = per_user_target(db, c, connection_id, row).await? else {
+        return Ok(false);
+    };
+    let uid = &row.ical_uid;
+    let Some(mine) = crate::calendar::edit::with_reminders(&target.current, uid, minutes) else {
+        // It reminds so already.
+        return Ok(true);
+    };
+    // Nothing changed on the server since `current`, so nothing conflicts.
+    let edit = changes::edits(&target.current, &mine, &target.current, &target.server, uid)
+        .map_err(|error| CoreError::Jmap(error.to_string()))?;
+    let Edit::Patch(mut patch) = edit else {
+        return Err(CoreError::Jmap(REMINDERS_APART.into()));
+    };
+    if alerts::takes_defaults(&target.server) {
+        patch.retain(|pointer, _| {
+            crate::jsconvert::patch::tokens(pointer)
+                .first()
+                .is_none_or(|first| first != "alerts")
+        });
+        let own =
+            changes::alerts_of(&mine, uid).map_err(|error| CoreError::Jmap(error.to_string()))?;
+        patch.insert("alerts".into(), own);
+        patch.insert("useDefaultAlerts".into(), false.into());
+    }
+    if patch.is_empty() {
+        return Ok(true);
+    }
+    if !changes::per_user_only(&patch, &target.server) {
+        return Err(CoreError::Jmap(REMINDERS_APART.into()));
+    }
+    set_per_user(db, c, target, patch, "chosen reminders").await
+}
+
+/// Tells the server of the connection `connection_id` that a reminder of
+/// the event of `row` was dismissed or snoozed here, as `queued` says,
+/// for the user's other devices (see [`alerts::acknowledgement`]). Whether
+/// its copy changed, and the event was read back so. Not where the user
+/// may not change their reminders, nor in an event the server no longer
+/// has: the dismissal stays on this device (see [`per_user_target`]).
+pub(crate) async fn acknowledge(
+    db: &Db,
+    c: &ConnectedClient,
+    connection_id: i64,
+    row: &SyncRow,
+    queued: &QueuedAcknowledgement,
+) -> Result<bool> {
+    let Some(target) = per_user_target(db, c, connection_id, row).await? else {
+        return Ok(false);
+    };
+    let ack = alerts::Acknowledgement {
+        occurrence: (queued.occurrence != 0).then_some(queued.occurrence),
+        at: queued.at,
+        until: queued.until,
+    };
+    let Some(patch) = alerts::acknowledgement(&target.server, &target.in_effect, &ack) else {
+        return Ok(false);
+    };
+    set_per_user(db, c, target, patch, "a dismissed reminder").await
+}
+
+/// Why chosen reminders don't go up.
+const REMINDERS_APART: &str = "the event's reminders can't change apart from the rest of it";
+
+/// The server's event of a row, for a change of what is the user's own in
+/// it (draft section 5.4), such as its reminders.
+struct PerUserTarget {
+    remote: String,
+    connection: JmapConnection,
+    /// The state the events last synced to, which the change goes in.
+    state: String,
+    remote_id: String,
+    /// The event as the server sent it.
+    server: Map<String, Value>,
+    /// The copy it converts to here.
+    current: String,
+    /// Its alerts as they remind: the default alerts of its calendars when
+    /// it takes those (draft section 6.1).
+    in_effect: Map<String, Value>,
+}
+
+/// The server's event of `row` for a change of what is the user's own in
+/// it. None when the server no longer has it, and when the user may not
+/// change that in each calendar it is in (draft section 4, as
+/// [`repo::jmap_calendars::may_update_private`] reads the rights): in a
+/// calendar shared with them read-only, it stays on this device. While the
+/// events changed since they last synced, the change waits for the next
+/// sync to bring them.
+async fn per_user_target(
+    db: &Db,
+    c: &ConnectedClient,
+    connection_id: i64,
+    row: &SyncRow,
+) -> Result<Option<PerUserTarget>> {
+    let remote = remote_account(c).ok_or_else(not_offered)?;
+    let event_id = row.event.id;
+    let (connection, events, known) = db
+        .read(move |conn| {
+            let Some(connection) = repo::jmap_calendars::get(conn, connection_id)? else {
+                return Ok((None, RowEvents::default(), HashMap::new()));
+            };
+            let events = repo::jmap_calendars::row_events(conn, &connection, event_id)?;
+            let known = repo::jmap_calendars::calendars(conn, connection_id)?;
+            Ok((Some(connection), events, known))
+        })
+        .await?;
+    let Some((connection, state)) = connection.and_then(|connection| {
+        let state = connection.event_state.clone()?;
+        Some((connection, state))
+    }) else {
+        return Err(CoreError::Offline);
+    };
+    let Some((remote_id, object, current)) = events.series else {
+        return Ok(None);
+    };
+    let current = current.ok_or_else(unreadable)?;
+    let server: Map<String, Value> = serde_json::from_str(&object)?;
+    let ids = calendar_ids(&server);
+    let allowed = !ids.is_empty()
+        && ids.iter().all(|id| {
+            known
+                .get(id)
+                .is_some_and(repo::jmap_calendars::may_update_private)
+        });
+    if !allowed {
+        return Ok(None);
+    }
+    let mut effective = server.clone();
+    if alerts::takes_defaults(&server) {
+        take_default_alerts(&mut effective, &ids, &known);
+    }
+    let in_effect = match effective.remove("alerts") {
+        Some(Value::Object(in_effect)) => in_effect,
+        _ => Map::new(),
+    };
+    Ok(Some(PerUserTarget {
+        remote,
+        connection,
+        state,
+        remote_id,
+        server,
+        current,
+        in_effect,
+    }))
+}
+
+/// Sets `patch`, a change of what is the user's own in the event of
+/// `target`, on its server, telling no one else (no scheduling messages),
+/// and reads the event back, `what` the change. The occurrences of a
+/// series go along when it takes alerts out (see
+/// [`alerts::occurrences_along`]). Whether the server took it: not in an
+/// event it no longer has, nor one it forbids, which stays on this device.
+async fn set_per_user(
+    db: &Db,
+    c: &ConnectedClient,
+    target: PerUserTarget,
+    mut patch: Map<String, Value>,
+    what: &str,
+) -> Result<bool> {
+    alerts::occurrences_along(&target.server, &mut patch);
+    let arguments = json!({
+        "accountId": target.remote,
+        "ifInState": target.state,
+        "sendSchedulingMessages": false,
+        "update": {target.remote_id.as_str(): patch},
+    });
+    let answer = c
+        .calls(&USING, vec![(SET, arguments)])
+        .await
+        .map_err(client::map_error)?
+        .remove(0);
+    let response = match answer {
+        Answer::Done(response) => response,
+        Answer::Failed { kind, .. } if kind == "stateMismatch" => {
+            return Err(CoreError::Offline);
+        }
+        answer => return Err(failure(SET, answer)),
+    };
+    if let Some(error) = response["notUpdated"].get(&target.remote_id) {
+        return match error["type"].as_str() {
+            Some("notFound") => Ok(false),
+            Some("forbidden") => {
+                tracing::info!("{what} stay on this device: {}", reason(error));
+                Ok(false)
+            }
+            _ => Err(CoreError::Jmap(reason(error))),
+        };
+    }
+    read_back(db, c, &target.remote, target.connection, what).await?;
     Ok(true)
 }
 
@@ -480,7 +1058,7 @@ fn unreadable() -> CoreError {
 /// change only their own members (draft section 5.9), which the servers
 /// leave to the client.
 fn origin_takes(server: &Map<String, Value>, patch: &Map<String, Value>) -> bool {
-    server.get("isOrigin") != Some(&Value::Bool(false)) || changes::per_user_only(patch)
+    server.get("isOrigin") != Some(&Value::Bool(false)) || changes::per_user_only(patch, server)
 }
 
 /// What uploading changes came to.
@@ -496,11 +1074,16 @@ enum Pushed {
 
 /// A change going up in a CalendarEvent/set call: the push it is, and the
 /// copy of its event that went up, as the copy it was made from in the
-/// next change.
+/// next change. With `schedule`, the server sends the scheduling messages
+/// of the change (see [`schedules`]). `owed` is a change the server
+/// refused to send them for, which goes without them: this app tells of
+/// it by mail once the server took it (see [`crate::calendar_mail`]).
 struct Sending {
     push: PendingPush,
     body: String,
     kind: SendKind,
+    schedule: bool,
+    owed: bool,
 }
 
 enum SendKind {
@@ -550,6 +1133,9 @@ enum Outcome {
     Conflict(PendingPush),
     /// The server refused the change, which goes again next time.
     Refused(PendingPush, String),
+    /// The server took a change without telling the meeting's people of
+    /// it, as it refused to: this app owes them the mail.
+    Owed(i64, OwedMail),
 }
 
 /// What a change needs: a call, or only what became of it recorded.
@@ -561,6 +1147,41 @@ enum Plan {
 impl Sending {
     fn creation_id(&self) -> String {
         format!("n{}", self.push.row.event.id)
+    }
+
+    /// The change again, without the scheduling messages the server refused
+    /// to send for it, which this app then owes.
+    fn unscheduled(self) -> Self {
+        Self {
+            schedule: false,
+            owed: true,
+            ..self
+        }
+    }
+
+    /// The mail this app owes for the change when the server took it
+    /// without sending its scheduling messages: what this app sends of a
+    /// meeting when no server tells its people, its invitation or an
+    /// updated one (see [`crate::Core::tell_guests`]), and the cancellation
+    /// of one made here (see [`crate::Core::delete_event`]). A guest's
+    /// decline, which deleting an invitation sends from a server that
+    /// schedules for them, this app sends none of.
+    fn owed_mail(&self) -> Option<(i64, OwedMail)> {
+        let row = &self.push.row;
+        let event_id = row.event.id;
+        let mail = match &self.kind {
+            _ if !self.owed => return None,
+            SendKind::Create(_) => OwedMail::Invitation { event_id },
+            SendKind::Update { .. } => OwedMail::Update {
+                event_id,
+                occurrence: None,
+            },
+            SendKind::Delete { .. } if row.event.is_local && !row.event.attendees.is_empty() => {
+                OwedMail::Cancellation(Cancelled::of(&row.event, &row.ical_uid, row.sequence))
+            }
+            SendKind::Delete { .. } => return None,
+        };
+        Some((row.event.account_id, mail))
     }
 
     /// About how many bytes it adds to a call.
@@ -646,10 +1267,17 @@ fn sending_of(
         if destroy.is_empty() && leave.is_empty() {
             return Plan::Record(Outcome::Restored(row.event.id));
         }
+        let kind = SendKind::Delete { destroy, leave };
+        let server = events
+            .series
+            .as_ref()
+            .and_then(|(_, object, _)| serde_json::from_str::<Map<String, Value>>(object).ok());
         return Plan::Send(Sending {
-            kind: SendKind::Delete { destroy, leave },
+            schedule: schedules(row, &kind, server.as_ref()),
+            kind,
             body: String::new(),
             push,
+            owed: false,
         });
     }
     let mut body = build_put_body(row, Some(self_email).filter(|email| !email.is_empty()));
@@ -673,10 +1301,13 @@ fn sending_of(
                     "calendarIds".into(),
                     json!({ push.calendar.url.as_str(): true }),
                 );
+                let kind = SendKind::Create(event);
                 Plan::Send(Sending {
-                    kind: SendKind::Create(event),
+                    schedule: schedules(row, &kind, None),
+                    kind,
                     body,
                     push,
+                    owed: false,
                 })
             }
             Err(error) => Plan::Record(Outcome::Refused(push, error.to_string())),
@@ -696,11 +1327,16 @@ fn sending_of(
             remote_id,
             body,
         }),
-        Ok(Edit::Patch(patch)) if origin_takes(&server, &patch) => Plan::Send(Sending {
-            kind: SendKind::Update { remote_id, patch },
-            body,
-            push,
-        }),
+        Ok(Edit::Patch(patch)) if origin_takes(&server, &patch) => {
+            let kind = SendKind::Update { remote_id, patch };
+            Plan::Send(Sending {
+                schedule: schedules(row, &kind, Some(&server)),
+                kind,
+                body,
+                push,
+                owed: false,
+            })
+        }
         Ok(Edit::Patch(_)) => {
             tracing::warn!(event = row.event.id, "{NOT_ORIGIN}");
             Plan::Record(Outcome::Conflict(push))
@@ -708,6 +1344,57 @@ fn sending_of(
         Ok(Edit::Conflict) => Plan::Record(Outcome::Conflict(push)),
         Err(error) => Plan::Record(Outcome::Refused(push, error.to_string())),
     }
+}
+
+/// Whether the server is to send the scheduling messages of `kind`, a
+/// change of the event of `row`, which the server has as `server`, none
+/// for a new one (draft section 5.9.2): as was decided when the change was
+/// made (see [`crate::event_edit::server_schedules`]), for a meeting, one
+/// with guests before or after it, and for what its people hear of, not
+/// the user's own members alone. A deletion that leaves the event in
+/// calendars this app can't take it out of tells no one, and neither does
+/// one of a meeting its organizer cancelled, as CalDAV's Schedule-Reply: F
+/// (RFC 6638 section 8.1).
+fn schedules(row: &SyncRow, kind: &SendKind, server: Option<&Map<String, Value>>) -> bool {
+    let organizer = row
+        .event
+        .organizer
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or_default();
+    let guests_here = row
+        .event
+        .attendees
+        .iter()
+        .any(|guest| !guest.email.trim().eq_ignore_ascii_case(organizer));
+    row.server_schedules
+        && match kind {
+            SendKind::Create(event) => has_guests(event),
+            SendKind::Update { patch, .. } => {
+                !changes::per_user_only(patch, server.unwrap_or(&Map::new()))
+                    && (guests_here || server.is_some_and(has_guests))
+            }
+            SendKind::Delete { leave, .. } => {
+                leave.is_empty()
+                    && server.is_some_and(|server| {
+                        has_guests(server)
+                            && server.get("status").and_then(Value::as_str) != Some("cancelled")
+                    })
+            }
+        }
+}
+
+/// Whether the JSCalendar event `event` has guests: participants other
+/// than its owners.
+fn has_guests(event: &Map<String, Value>) -> bool {
+    event
+        .get("participants")
+        .and_then(Value::as_object)
+        .is_some_and(|participants| {
+            participants
+                .values()
+                .any(|participant| participant.pointer("/roles/owner") != Some(&Value::Bool(true)))
+        })
 }
 
 /// The result of a change in the answer to a CalendarEvent/set call: what
@@ -746,7 +1433,9 @@ fn result(response: &Value, sending: &Sending) -> std::result::Result<Value, Val
 
 /// What a change the server took comes to.
 fn taken_outcome(sending: Sending, server: &Value) -> Option<Outcome> {
-    let Sending { push, body, kind } = sending;
+    let Sending {
+        push, body, kind, ..
+    } = sending;
     let remote_id = match kind {
         // One left in calendars this app can't take it out of stays as the
         // server has it, and the next pull takes it where it is now.
@@ -807,6 +1496,16 @@ fn refusal(sending: Sending, error: &Value) -> Outcome {
         (SendKind::Update { remote_id, .. }, Some("notFound")) => Outcome::Lost(remote_id.clone()),
         _ => Outcome::Refused(sending.push, reason(error)),
     }
+}
+
+/// Whether a change the server refused with SetError `error`, asked to send
+/// its scheduling messages, may go again without them: after any refusal
+/// but notFound, for an event the server no longer has. Not after an answer
+/// that leaves the change out (a null `error`), as a new event may have
+/// gone up then. A change refused for what it is, not for its messages, is
+/// refused again and recorded so.
+fn unscheduled_may_go(error: &Value) -> bool {
+    error.is_object() && error["type"] != "notFound"
 }
 
 /// What a refusal of a change shows: the server's description of its
@@ -946,14 +1645,18 @@ impl Source<'_> {
             let mut rest = sending;
             rest.reverse();
             // Once the server turned a call down whole, each change goes
-            // alone, so that one it can't take holds up no other.
+            // alone, so that one it can't take holds up no other. Changes
+            // whose scheduling messages the server sends go in calls apart.
             let mut alone = false;
             while !rest.is_empty() {
-                let mut call = Vec::new();
+                let mut call: Vec<Sending> = Vec::new();
                 let mut size = 0;
                 while let Some(item) = rest.pop() {
                     let item_size = item.size();
-                    if !call.is_empty() && (alone || size + item_size > budget) {
+                    let apart = call
+                        .first()
+                        .is_some_and(|first| first.schedule != item.schedule);
+                    if !call.is_empty() && (alone || apart || size + item_size > budget) {
                         rest.push(item);
                         break;
                     }
@@ -986,6 +1689,11 @@ impl Source<'_> {
                         if split && call.len() > 1 {
                             alone = true;
                             rest.extend(call.into_iter().rev());
+                        } else if call.iter().all(|item| item.schedule) {
+                            // A server that won't send the scheduling
+                            // messages may take the changes without them,
+                            // and this app tells of them then.
+                            rest.extend(call.into_iter().rev().map(Sending::unscheduled));
                         } else {
                             outcomes.extend(
                                 call.into_iter()
@@ -1006,13 +1714,22 @@ impl Source<'_> {
                     match result(&answer, &item) {
                         Ok(server) => {
                             taken = true;
+                            if let Some((account_id, mail)) = item.owed_mail() {
+                                outcomes.push(Outcome::Owed(account_id, mail));
+                            }
                             outcomes.extend(taken_outcome(item, &server));
                         }
                         // New events a server refused for members it
                         // doesn't take, such as Cyrus for those of other
-                        // vendors, go next without them.
+                        // vendors, go next without them, and a change it
+                        // refused to send the scheduling messages of, as
+                        // for a guest it can't reach (noSupportedScheduleMethods),
+                        // goes without them.
                         Err(error) => match adapted(&item.kind, &error) {
                             Some(kind) => again.push(Sending { kind, ..item }),
+                            None if item.schedule && unscheduled_may_go(&error) => {
+                                again.push(item.unscheduled());
+                            }
                             None => outcomes.push(refusal(item, &error)),
                         },
                     }
@@ -1031,9 +1748,10 @@ impl Source<'_> {
     }
 
     /// Sends a CalendarEvent/set call of `sending`, in `state` when given.
-    /// The server sends no scheduling messages for it: this app tells the
-    /// guests of a meeting itself (see [`crate::event_edit`]).
+    /// The server sends the scheduling messages of the changes when they
+    /// are to (see [`Sending`]), which all of them in a call are or none.
     async fn set(&self, sending: &[Sending], state: Option<&str>) -> Result<SetAnswer> {
+        let schedule = sending.first().is_some_and(|item| item.schedule);
         let mut create = Map::new();
         let mut update = Map::new();
         let mut destroy = Vec::new();
@@ -1056,7 +1774,7 @@ impl Source<'_> {
                 }
             }
         }
-        let mut arguments = json!({"accountId": self.remote, "sendSchedulingMessages": false});
+        let mut arguments = json!({"accountId": self.remote, "sendSchedulingMessages": schedule});
         if let Some(state) = state {
             arguments["ifInState"] = state.into();
         }
@@ -1098,13 +1816,18 @@ impl Source<'_> {
             return Ok(());
         }
         let connection = self.connection.clone();
-        let conflicts = self
+        let (conflicts, owed) = self
             .db
             .write(move |conn| {
                 let tx = conn.transaction()?;
                 let mut conflicts = Vec::new();
+                let mut owed = false;
                 for outcome in recorded {
                     match outcome {
+                        Outcome::Owed(account_id, mail) => {
+                            crate::calendar_mail::owe(&tx, account_id, &mail)?;
+                            owed = true;
+                        }
                         Outcome::Uploaded {
                             push,
                             remote_id,
@@ -1139,9 +1862,12 @@ impl Source<'_> {
                     }
                 }
                 tx.commit()?;
-                Ok(conflicts)
+                Ok((conflicts, owed))
             })
             .await?;
+        if owed {
+            bus.emit(CoreEvent::CalendarMailOwed);
+        }
         for (event_id, summary) in conflicts {
             bus.emit(CoreEvent::CalendarConflict { event_id, summary });
         }
@@ -1420,8 +2146,11 @@ impl Source<'_> {
                         let tx = conn.transaction()?;
                         let settled = repo::jmap_calendars::prune(&tx, &connection, &listed)?;
                         repo::jmap_calendars::set_event_state(&tx, connection.id, Some(&state))?;
+                        // Events a switch from CalDAV handed over that no
+                        // listed event took are gone from the server.
+                        let gone = repo::jmap_calendars::settle_switched(&tx, connection.id)?;
                         tx.commit()?;
-                        Ok(settled.changed)
+                        Ok(settled.changed || gone)
                     })
                     .await?;
                 return Ok(changed || pruned);
@@ -1778,22 +2507,46 @@ mod tests {
     }
 
     #[test]
-    fn a_caldav_server_on_their_site_takes_the_calendars_over() {
+    fn a_caldav_server_on_their_site_takes_the_calendars_over_for_the_same_user() {
         let conn = crate::db::testutil::calendar_conn();
         repo::jmap_calendars::offer(&conn, 1, "https://jmap.example.com", "u1").unwrap();
-        assert!(!give_way(&conn, 1, "https://caldav.example.org/").unwrap());
-        assert!(!give_way(&conn, 2, "https://caldav.example.com/").unwrap());
+        let logins = vec!["alice".to_owned(), "alice@example.com".to_owned()];
+        let caldav =
+            |account_id: i64, base_url: &str, username: &str| repo::caldav::ConnectionConfig {
+                id: 0,
+                account_id,
+                kind: CalendarConnectionKind::Generic,
+                base_url: base_url.to_owned(),
+                username: username.to_owned(),
+                principal_url: None,
+                home_set_url: None,
+                enabled: true,
+                last_error: None,
+            };
+        let elsewhere = caldav(1, "https://caldav.example.org/", "alice");
+        let other_account = caldav(2, "https://caldav.example.com/", "alice");
+        // A team's calendars on the same server sync beside the user's.
+        let someone_else = caldav(1, "https://caldav.example.com/dav/", "team@example.com");
+        for connection in [elsewhere, other_account, someone_else] {
+            assert!(!give_way(&conn, &connection, &logins).unwrap());
+        }
         assert!(
             repo::jmap_calendars::of_account(&conn, 1)
                 .unwrap()
                 .is_some()
         );
-        assert!(give_way(&conn, 1, "https://caldav.example.com/dav/").unwrap());
+        // The user's address, in any case, is the user as much as the name.
+        let same = caldav(1, "https://caldav.example.com/dav/", " Alice@Example.com ");
+        assert!(give_way(&conn, &same, &logins).unwrap());
         assert!(
             repo::jmap_calendars::of_account(&conn, 1)
                 .unwrap()
                 .is_none()
         );
-        assert!(!give_way(&conn, 1, "https://caldav.example.com/dav/").unwrap());
+        assert!(!give_way(&conn, &same, &logins).unwrap());
+        // What the server offers stays noted, for Settings to offer the switch.
+        assert!(
+            repo::jmap_calendars::standing_by(&conn, 1, "https://jmap.example.com", "u1").unwrap()
+        );
     }
 }

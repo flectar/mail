@@ -1,17 +1,44 @@
 import { ActiveTabShape } from "../../components/tab-shape.slint";
+import { WindowChrome } from "../../window-chrome.slint";
 import { Win } from "win.slint";
 
 // The active tab of the tab strip in the Windows look (docs/design-system.md,
 // Looks): the strip's own shape, which opens into the content below it. Its
 // outline is the card's stroke, as around TabView's selected tab
 // (TabViewSelectedItemBorderBrush) and along the line under the strip.
+//
+// That line is one stroke with the outline: it runs along the strip's last
+// pixels from the corner of the layer's stroke, rises round the tab and runs
+// on to the window's end. The tab's fill is the layer's, which lets the
+// window show, so no line may lie under the tab. The tab draws the line on
+// each side of it, from where it stands in the window, whose width the strip
+// has. The outline begins and ends half a pixel inside the shape.
 export component ActiveTab {
     in property <brush> fill;
     // The divider's color, which the card's stroke stands in for here.
     in property <brush> stroke;
 
+    private property <length> at: self.absolute-position.x;
+
     ActiveTabShape {
         fill: root.fill;
         stroke: Win.card-stroke;
+    }
+
+    Rectangle {
+        x: Win.layer-line-x - root.at;
+        y: root.height - 1px;
+        width: max(0px, 0.5px - self.x);
+        height: 1px;
+        background: Win.card-stroke;
+        accessible-role: none;
+    }
+    Rectangle {
+        x: root.width - 0.5px;
+        y: root.height - 1px;
+        width: max(0px, WindowChrome.window-width - root.at - self.x);
+        height: 1px;
+        background: Win.card-stroke;
+        accessible-role: none;
     }
 }

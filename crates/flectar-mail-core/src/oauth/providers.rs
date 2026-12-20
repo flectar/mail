@@ -1,5 +1,5 @@
 use crate::error::{CoreError, Result};
-use crate::models::Provider;
+use crate::models::{MailProtocol, Provider};
 
 /// Incremental-consent scope for Google Calendar (CalDAV access). Not in
 /// the default GOOGLE scopes: mail-only accounts should not be asked for it.
@@ -81,6 +81,44 @@ pub const MICROSOFT: OAuthProviderConfig = OAuthProviderConfig {
     client_secret_env: "",
 };
 
+/// A separate mail audience for Graph. Never request Exchange protocol
+/// scopes when adding or renewing a Graph mailbox, including when asking
+/// for additional permissions (calendar, rules, OneDrive).
+pub(crate) const GRAPH_MAIL: OAuthProviderConfig = OAuthProviderConfig {
+    scopes: &[
+        "https://graph.microsoft.com/Mail.ReadWrite",
+        "https://graph.microsoft.com/Mail.Send",
+        "offline_access",
+        "openid",
+        "profile",
+        "email",
+    ],
+    ..MICROSOFT
+};
+
+/// Requested incrementally when adding a shared mailbox. A separate token
+/// keeps a normal /me session independent of shared mailbox grants.
+pub(crate) const MS_SHARED_SCOPES: [&str; 2] = [
+    "https://graph.microsoft.com/Mail.ReadWrite.Shared",
+    "https://graph.microsoft.com/Mail.Send.Shared",
+];
+pub(super) const GRAPH_SHARED: OAuthProviderConfig = OAuthProviderConfig {
+    scopes: &[MS_SHARED_SCOPES[0], MS_SHARED_SCOPES[1], "offline_access"],
+    ..MICROSOFT
+};
+
+pub(crate) fn for_mail(
+    provider: Provider,
+    protocol: MailProtocol,
+) -> Option<&'static OAuthProviderConfig> {
+    match (provider, protocol) {
+        (Provider::Microsoft, MailProtocol::Graph) => Some(&GRAPH_MAIL),
+        (Provider::Microsoft, MailProtocol::Imap) => Some(&MICROSOFT),
+        (Provider::Gmail, MailProtocol::Gmail) => Some(&GOOGLE),
+        _ => None,
+    }
+}
+
 pub fn for_provider(p: Provider) -> Option<&'static OAuthProviderConfig> {
     match p {
         Provider::Gmail => Some(&GOOGLE),
@@ -146,6 +184,15 @@ fn checked_credentials(
         .map(str::trim)
         .filter(|secret| !secret.is_empty())
         .map(str::to_owned);
+    // OpenHarmony uses Google's desktop client, and its token endpoint needs
+    // the paired secret. Android's installed-app client has none.
+    #[cfg(open_harmony)]
+    if provider == Provider::Gmail && secret.is_none() {
+        return Err(CoreError::Auth(
+            "Google sign-in on OpenHarmony needs the desktop client secret; add it in Sign-in settings."
+                .into(),
+        ));
+    }
     Ok((client_id.trim().to_owned(), secret))
 }
 
@@ -183,7 +230,12 @@ fn bundled_credentials(provider: Provider) -> Option<(String, Option<String>)> {
     // build.rs fills these from the mobile platform's own registrations.
     #[cfg(mobile)]
     let (client_id, client_secret) = match provider {
-        Provider::Gmail => (option_env!("FLECTAR_MOBILE_GOOGLE_CLIENT_ID"), None),
+        // OpenHarmony signs in through Google's desktop client, whose token
+        // endpoint needs its secret; Android's installed-app client has none.
+        Provider::Gmail => (
+            option_env!("FLECTAR_MOBILE_GOOGLE_CLIENT_ID"),
+            option_env!("FLECTAR_MOBILE_GOOGLE_CLIENT_SECRET"),
+        ),
         Provider::Microsoft => (option_env!("FLECTAR_MOBILE_MICROSOFT_CLIENT_ID"), None),
         Provider::Generic => return None,
     };
@@ -224,6 +276,17 @@ pub fn google_reversed_client_id_redirect(client_id: &str) -> Result<String> {
 
 pub fn has_bundled_credentials(provider: Provider) -> bool {
     bundled_credentials(provider).is_some()
+}
+
+/// Whether the registration in use is the one the build bundled, rather than
+/// one entered in Settings or the environment. A platform may need a
+/// different redirect for its own registration, such as OpenHarmony's
+/// custom-scheme Outlook callback.
+pub fn uses_bundled_credentials(provider: Provider) -> bool {
+    let Some((bundled, _)) = bundled_credentials(provider) else {
+        return false;
+    };
+    resolve_credentials(provider).is_ok_and(|(client_id, _)| client_id == bundled)
 }
 
 /// Resolve the OAuth registration used for a new authorization or token
@@ -287,6 +350,30 @@ fn bundled_client_id_env(provider: Provider) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn graph_mail_uses_only_delegated_mail_and_sign_in_scopes() {
+        let graph = for_mail(Provider::Microsoft, MailProtocol::Graph).unwrap();
+        assert_eq!(
+            graph.scopes,
+            [
+                "https://graph.microsoft.com/Mail.ReadWrite",
+                "https://graph.microsoft.com/Mail.Send",
+                "offline_access",
+                "openid",
+                "profile",
+                "email",
+            ]
+        );
+        assert_eq!(
+            for_mail(Provider::Microsoft, MailProtocol::Imap)
+                .unwrap()
+                .scopes,
+            MICROSOFT.scopes
+        );
+        assert!(for_mail(Provider::Gmail, MailProtocol::Graph).is_none());
+        assert!(for_mail(Provider::Generic, MailProtocol::Graph).is_none());
+    }
 
     #[test]
     fn rejects_nil_and_malformed_microsoft_app_ids() {
@@ -353,6 +440,13 @@ mod tests {
             checked_credentials(Provider::Gmail, " custom-google-id ", Some(" secret ")).unwrap(),
             ("custom-google-id".into(), Some("secret".into()))
         );
+    }
+
+    #[cfg(open_harmony)]
+    #[test]
+    fn ohos_google_needs_the_desktop_client_secret() {
+        assert!(checked_credentials(Provider::Gmail, "google-id", None).is_err());
+        assert!(checked_credentials(Provider::Gmail, "google-id", Some("secret")).is_ok());
     }
 
     #[test]
