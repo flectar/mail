@@ -62,9 +62,7 @@ fn try_lock_store(path: &Path) -> Result<File, String> {
     match file.try_lock() {
         Ok(()) => Ok(file),
         Err(TryLockError::WouldBlock) => Err("another process holds the mail store lock".into()),
-        Err(TryLockError::Error(error)) => {
-            Err(format!("could not lock the mail store: {error}"))
-        }
+        Err(TryLockError::Error(error)) => Err(format!("could not lock the mail store: {error}")),
     }
 }
 
@@ -78,8 +76,9 @@ fn wait_for_store_lock(path: &Path, wait: Duration) -> Result<File, String> {
                 std::thread::sleep(Duration::from_millis(50));
             }
             Err(TryLockError::WouldBlock) => {
-                return Err("timed out waiting for the background check to release the mail store"
-                    .into());
+                return Err(
+                    "timed out waiting for the background check to release the mail store".into(),
+                );
             }
             Err(TryLockError::Error(error)) => {
                 return Err(format!("could not lock the mail store: {error}"));
@@ -414,8 +413,7 @@ fn run_mail() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync
     // The window stops any running WorkScheduler check before loading the page;
     // wait for its process to close the store and release this lock. A window
     // left in the background keeps the lock (and its store) for its lifetime.
-    let store_lock =
-        wait_for_store_lock(&internal.join(STORE_LOCK_FILE), Duration::from_secs(10))?;
+    let store_lock = wait_for_store_lock(&internal.join(STORE_LOCK_FILE), Duration::from_secs(10))?;
     // A store opened for an in-process errand closes before the window opens
     // its own.
     flectar_mail::window_starting();
@@ -675,12 +673,8 @@ pub(crate) unsafe extern "C" fn check_for_mail(
         }
         let mut resource: napi_value = core::ptr::null_mut();
         let name = c"flectarCheckForMail";
-        let _ = ffi::napi_create_string_utf8(
-            env,
-            name.as_ptr(),
-            name.to_bytes().len(),
-            &mut resource,
-        );
+        let _ =
+            ffi::napi_create_string_utf8(env, name.as_ptr(), name.to_bytes().len(), &mut resource);
         let data = Box::into_raw(Box::new(CheckWork {
             deferred,
             work: core::ptr::null_mut(),
