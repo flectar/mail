@@ -2054,6 +2054,8 @@ pub fn run_desktop(platform: PlatformContext) -> Result<(), Box<dyn std::error::
         && error.is::<renderer_preferences::GpuStartupError>()
         && !renderer_preferences::gpu_startup_failed()
     {
+        // The GPU failed, not the look the app started in.
+        system_look::starting_again();
         return renderer_preferences::restart_cpu(error.as_ref());
     }
     result
@@ -2122,8 +2124,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let look_choice_path = system_look::choice_file(&platform.paths.data_dir);
     // Before anything of the window exists: a start in the system's look is
     // guarded from here until the window has been in front of the user for a
-    // while (src/system_look/guard.rs).
-    let _look_start = system_look::starting(&platform.paths.data_dir);
+    // while (src/system_look/guard.rs). An error that ends the app before
+    // then leaves the guard for the next launch to find.
+    let look_start = system_look::starting(&platform.paths.data_dir);
     let tabs_path = platform.paths.data_dir.join("tabs.json");
     let preferred_renderer = renderer_preferences::load(&renderer_preference_path);
     let requested_renderer = renderer_preferences::requested(preferred_renderer);
@@ -9551,6 +9554,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     if let Some(error) = gpu_startup_error.borrow_mut().take() {
         return Err(Box::new(renderer_preferences::GpuStartupError(error)));
     }
+    look_start.ended();
     Ok(())
 }
 

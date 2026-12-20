@@ -421,30 +421,44 @@ fn started_by_choice() -> bool {
     }
 }
 
-/// Lives as long as the app runs (`starting`).
+/// Lives as long as the app runs (`starting`), and hears how it ends.
 pub(crate) struct Start(());
+
+impl Start {
+    /// The app ends in order, and takes the guard of its start along,
+    /// however early.
+    pub(crate) fn ended(self) {
+        guard::over();
+    }
+}
 
 impl Drop for Start {
     fn drop(&mut self) {
-        // An app that ends in order takes its guard along, however early. A
-        // panic that ends it before its start is over is a start that failed.
-        if std::thread::panicking() {
-            guard::failed();
-        } else {
-            guard::over();
-        }
+        // Without `ended` before it, an error or a panic ends the app.
+        // Before its start is over, that is a start that failed. After
+        // `ended` nothing is left to do.
+        guard::failed();
     }
 }
 
 /// The app starts for the profile in `data_dir`. In the system's look, as
 /// the saved choice asked, the start is guarded from here until the window
 /// has been in front of the user for a while (`guard`). Call it before
-/// anything of the window exists, and keep the answer until the app ends.
+/// anything of the window exists, keep the answer until the app ends, and
+/// tell it when the app ends in order (`Start::ended`).
 pub(crate) fn starting(data_dir: &Path) -> Start {
     if started_by_choice() {
         guard::begin(guard::file(&choice_file(data_dir)));
     }
     Start(())
+}
+
+/// The start failed for something other than the look, and the app starts
+/// again in the same look: a GPU that didn't start, after which the app
+/// runs once more without it. That start keeps a guard of its own.
+#[cfg(desktop)]
+pub(crate) fn starting_again() {
+    guard::starting_again();
 }
 
 /// How long the window is in front of the user before a start counts as

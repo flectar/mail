@@ -9,6 +9,11 @@
 //! and goes back to Flectar Mail's own look: `super::went_back` in the
 //! program, and FlectarApplication where the package's host picks the look.
 //!
+//! The guard stays behind whenever the app ends before that other than in
+//! order: its process is ended or dies, it panics, or it gives up with an
+//! error. It can't tell of a look that runs and shows a window nobody can
+//! use, which only the person in front of it knows.
+//!
 //! The file is kept locked. The kernel releases the lock when the process
 //! ends, however it ends, which is how a later launch tells a start that is
 //! gone from one still under way, as it does for the profile's owner
@@ -46,6 +51,12 @@ enum Start {
     /// showing its window, or it waits for the system to run it. The guard
     /// comes back for the first time the window shows.
     Hidden { path: PathBuf },
+    /// The app is ending on an error or a panic before its start was over.
+    /// The guard file stays for the next launch to find. It stays locked
+    /// until the process is gone, so that only `starting_again` takes it
+    /// away before then.
+    #[cfg_attr(not(any(desktop, test)), allow(dead_code))]
+    Failed { path: PathBuf, held: Option<File> },
 }
 
 static START: Mutex<Start> = Mutex::new(Start::Over);
@@ -92,7 +103,7 @@ pub(super) fn begin(path: PathBuf) {
 
 /// Whether this start is guarded, now or once its window shows.
 pub(super) fn watched() -> bool {
-    !matches!(*start(), Start::Over)
+    matches!(*start(), Start::Guarded { .. } | Start::Hidden { .. })
 }
 
 /// The app started without showing its window, or waits for the system to
@@ -130,8 +141,12 @@ pub(super) fn showing() -> bool {
 /// The start is over: the window was in front of the user for long enough,
 /// the user chose a look in Settings, or the app ends in order.
 pub(super) fn over() {
-    if let Start::Guarded { path, held } = std::mem::replace(&mut *start(), Start::Over) {
-        release(&path, held);
+    let mut start = start();
+    match std::mem::replace(&mut *start, Start::Over) {
+        Start::Guarded { path, held } => release(&path, held),
+        // A start that failed stays one.
+        failed @ Start::Failed { .. } => *start = failed,
+        Start::Hidden { .. } | Start::Over => {}
     }
 }
 
@@ -147,10 +162,29 @@ pub(super) fn out_of_sight() {
     }
 }
 
-/// The app is ending on a panic. A start that isn't over has failed, and its
-/// guard file stays for the next launch to find.
+/// The app is ending on an error or a panic. A start that isn't over has
+/// failed, and its guard file stays for the next launch to find.
 pub(super) fn failed() {
-    *start() = Start::Over;
+    let mut start = start();
+    match std::mem::replace(&mut *start, Start::Over) {
+        Start::Guarded { path, held } => *start = Start::Failed { path, held },
+        failed @ Start::Failed { .. } => *start = failed,
+        // Nothing of the look was in front of the user, or the start was
+        // over.
+        Start::Hidden { .. } | Start::Over => {}
+    }
+}
+
+/// The start failed for something other than the look, and the app starts
+/// again in the same look, as after a GPU that didn't start. The guard goes,
+/// and the new start keeps one of its own.
+#[cfg(any(desktop, test))]
+pub(super) fn starting_again() {
+    let mut start = start();
+    match std::mem::replace(&mut *start, Start::Over) {
+        Start::Failed { path, held } => release(&path, held),
+        other => *start = other,
+    }
 }
 
 /// Whether a start left its guard at `path` behind: the file is there and
@@ -188,6 +222,12 @@ mod tests {
 
     fn one_at_a_time() -> MutexGuard<'static, ()> {
         ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The process is gone: the kernel lets go of what it held, and its
+    /// files stay.
+    fn process_ends() {
+        *start() = Start::Over;
     }
 
     #[test]
@@ -231,11 +271,21 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let path = file(&folder.path().join("look.json"));
         begin(path.clone());
-        // As a panic that ends the app does. Its process then ends, which
-        // lets go of the file as dropping it does here.
+        // As an error or a panic that ends the app does.
         failed();
         assert!(!watched());
         assert!(path.exists());
+        assert!(!left_behind(&path), "its process is still there");
+        // Nothing that follows in the process takes the guard away, or
+        // lets go of it.
+        over();
+        out_of_sight();
+        hidden();
+        assert!(!showing());
+        failed();
+        assert!(path.exists());
+        assert!(!left_behind(&path));
+        process_ends();
         assert!(left_behind(&path));
         // Every launch that looks finds the same.
         assert!(left_behind(&path));
@@ -250,6 +300,31 @@ mod tests {
         clear(&path);
         assert!(!path.exists());
         clear(&path);
+    }
+
+    #[test]
+    fn a_start_that_begins_again_for_another_reason_takes_its_guard_along() {
+        let _one = one_at_a_time();
+        let folder = tempfile::tempdir().unwrap();
+        let path = file(&folder.path().join("look.json"));
+        begin(path.clone());
+        // The GPU didn't start, which ends the app on an error, and the app
+        // starts again without it.
+        failed();
+        assert!(path.exists());
+        starting_again();
+        assert!(!path.exists());
+        assert!(!watched());
+        assert!(!left_behind(&path));
+
+        // Only a start that failed has a guard to take along.
+        begin(path.clone());
+        starting_again();
+        assert!(watched());
+        assert!(path.exists());
+        over();
+        starting_again();
+        assert!(!path.exists());
     }
 
     #[test]
