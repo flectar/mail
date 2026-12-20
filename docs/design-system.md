@@ -848,6 +848,33 @@ which the Windows job checks). With the default dictionary it is 98,763,702
 bytes. Setup then takes 9.0 s and 289 MiB of memory to install, where it took
 5.8 s and 41 MiB.
 
+A ZIP, a disk image, an Android package and an iOS package pack each file by
+itself, so there the second build is stored in full:
+
+| Package | One look | Both |
+| --- | --- | --- |
+| macOS ZIP, Apple silicon | 57,785,066 bytes | 112,190,133 bytes |
+| macOS disk image, Apple silicon | 64,068,826 bytes | 122,341,413 bytes |
+| macOS app, Apple silicon | 138,883,305 bytes | 270,778,513 bytes |
+| macOS ZIP, Intel | 63,123,333 bytes | 122,845,007 bytes |
+| macOS disk image, Intel | 70,199,625 bytes | 135,346,335 bytes |
+| macOS app, Intel | 151,231,143 bytes | 295,588,287 bytes |
+| Android package, arm64 | 60,388,311 bytes | 115,217,502 bytes |
+| Android libraries as installed, arm64 | 141,551,680 bytes | 277,587,760 bytes |
+| iOS package | 54,303,718 bytes | 107,163,660 bytes |
+| iOS app | 132,493,624 bytes | 263,335,816 bytes |
+
+The packages with both looks are the first such builds, of 2026-12-20. Those
+with one look are the builds of `main` before them, of 2026-12-18 for iOS, of
+2026-12-19 for macOS and of 2026-12-20 for Android.
+
+Google Play allows an app's base module 500 MB as it is downloaded
+([Play Console Help](https://support.google.com/googleplay/android-developer/answer/9859372)).
+The App Store allows an iOS app 4 GB uncompressed, and each of its binaries
+500 MB of `__TEXT` sections
+([App Store Connect Help](https://developer.apple.com/help/app-store-connect/reference/maximum-build-file-sizes/)).
+The program has 121,896,960 bytes of them and the look's library 121,782,272.
+
 ### A look's pictures
 
 The README shows each look on the system it is made for, since a look's font,
