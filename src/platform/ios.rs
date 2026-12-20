@@ -192,13 +192,25 @@ pub(crate) fn open_app_settings() {
     unsafe { flectar_open_app_settings() }
 }
 
-/// Build the platform context for the process launcher in src/desktop.rs.
-pub fn launch_context() -> Result<crate::PlatformContext, flectar_mail_core::error::CoreError> {
+/// The app's folders in its sandbox. Nothing is created or started here:
+/// the launcher reads the look to start in from the data folder before the
+/// app starts (src/system_look.rs).
+pub(crate) fn sandbox_paths()
+-> Result<flectar_mail_core::config::Paths, flectar_mail_core::error::CoreError> {
     let root = std::env::var_os("HOME").map(PathBuf::from).ok_or_else(|| {
         flectar_mail_core::error::CoreError::Other(
             "iOS did not supply the application sandbox.".into(),
         )
     })?;
+    Ok(flectar_mail_core::config::Paths::new(
+        root.join("Library/Application Support/Flectar"),
+        root.join("Library/Caches/Flectar"),
+    ))
+}
+
+/// Build the platform context for the process launcher in src/desktop.rs.
+pub fn launch_context() -> Result<crate::PlatformContext, flectar_mail_core::error::CoreError> {
+    let paths = sandbox_paths()?;
     let sign_in = oauth::broker();
     let authorize = sign_in.clone();
     // SAFETY: on the main thread before the app finishes launching, where iOS
@@ -217,10 +229,7 @@ pub fn launch_context() -> Result<crate::PlatformContext, flectar_mail_core::err
         // The app's own, through crate::platform::spell_checker.
         spelling: None,
         qr_scanner: Some(Arc::new(qr_scanner::IosQrScanner)),
-        paths: flectar_mail_core::config::Paths::new(
-            root.join("Library/Application Support/Flectar"),
-            root.join("Library/Caches/Flectar"),
-        ),
+        paths,
         documents: Arc::new(documents::IosDocuments),
         credentials: Arc::new(super::keychain::KeychainCredentialStore::new(
             security::SecurityKeychain,
