@@ -6,6 +6,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import android.Manifest;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -13,6 +14,7 @@ import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
+import android.os.Build;
 import android.os.SystemClock;
 import android.service.notification.StatusBarNotification;
 
@@ -45,6 +47,13 @@ public final class NotificationsTest {
 
     @Before
     public void nameChannels() {
+        // From API 33 the user grants notifications at runtime, as the app
+        // asks them to. The tests grant it as that user would.
+        if (Build.VERSION.SDK_INT >= 33) {
+            InstrumentationRegistry.getInstrumentation().getUiAutomation()
+                    .grantRuntimePermission(context.getPackageName(),
+                            Manifest.permission.POST_NOTIFICATIONS);
+        }
         Notifications.nameChannels(context, "New mail", "New mail without sound",
                 "Event reminders", "Event reminders without sound");
     }
@@ -291,7 +300,7 @@ public final class NotificationsTest {
 
     @Test
     public void notificationsShowOnThisEmulator() {
-        // API 30 grants notifications without asking.
+        // Granted above, or without asking before API 33.
         assertEquals(0, Notifications.availability(context));
         assertEquals(0, Notifications.backgroundChecks(context));
     }
