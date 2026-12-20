@@ -958,12 +958,29 @@ jobs:
           FLECTAR_UPDATE_CHECKS: github
         run: cargo build --locked --release --no-default-features --features remote-content,gpu-renderer --bin flectar-mail
 
+      # The Apple-style look is the app built again in that look. It ships in
+      # the app as a library, which the program loads when Settings chose it
+      # (src/system_look.rs). No crate of its own builds it: the workspace's
+      # checks and tests would then build the app in that look on a Mac.
+      - name: Build the Apple-style look
+        env:
+          FLECTAR_GOOGLE_DESKTOP_CLIENT_ID: ${{ secrets.FLECTAR_GOOGLE_DESKTOP_CLIENT_ID }}
+          FLECTAR_GOOGLE_DESKTOP_CLIENT_SECRET: ${{ secrets.FLECTAR_GOOGLE_DESKTOP_CLIENT_SECRET }}
+          FLECTAR_MICROSOFT_DESKTOP_CLIENT_ID: ${{ secrets.FLECTAR_MICROSOFT_DESKTOP_CLIENT_ID }}
+          FLECTAR_UPDATE_CHECKS: github
+        # The library is named by its place in the app, which
+        # scripts/package-macos.sh checks, not by where this job built it.
+        run: >-
+          cargo rustc --locked --release --lib --crate-type cdylib
+          --no-default-features --features remote-content,gpu-renderer,look-apple
+          -- -C link-arg=-Wl,-install_name,@executable_path/../Frameworks/libflectar-mail-look.dylib
+
       - name: Create ad-hoc signed app bundle
         run: |
           mkdir -p target/macos
           if ./scripts/package-macos.sh \
             target/release/flectar-mail target/macos \
-            "${{ matrix.architecture }}" 2>&1 | tee target/macos/package.log; then
+            "${{ matrix.architecture }}" target/release/libflectar_mail.dylib 2>&1 | tee target/macos/package.log; then
             # The macos-release job replaces it when it signs with the
             # Developer ID; the release notes say which one shipped.
             printf 'ad-hoc\n' > target/macos/macos-signing.txt
@@ -1112,7 +1129,7 @@ jobs:
         with:
           name: flectar-mail-macos-${{ matrix.architecture }}
           path: target/macos-release
-      - name: Run the PDF preview test on the app from the ZIP
+      - name: Run the PDF preview and look tests on the app from the ZIP
         run: |
           cat target/macos-release/macos-signing.txt
           mkdir target/macos-check
@@ -1121,6 +1138,7 @@ jobs:
           codesign --verify --deep --strict --verbose=2 "$app"
           codesign --display --verbose=2 "$app"
           python3 scripts/test-pdf-preview.py "$app/Contents/MacOS/flectar-mail"
+          python3 scripts/test-macos-look.py "$app"
 
   android:
     needs: metadata
