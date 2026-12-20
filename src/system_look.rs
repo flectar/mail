@@ -519,7 +519,14 @@ fn in_front(app: &crate::AppWindow) -> bool {
         let _ = app;
         !crate::platform::in_background()
     }
-    #[cfg(all(mobile, any(not(background_checks), background_engine)))]
+    // The window starts on a thread of its own, and the user may have gone
+    // on to another app before it got here.
+    #[cfg(background_engine)]
+    {
+        let _ = app;
+        crate::platform::app_is_active()
+    }
+    #[cfg(all(mobile, not(background_checks)))]
     {
         let _ = app;
         true
@@ -553,6 +560,14 @@ pub(crate) fn came_to_front() {
 /// from here on, which is no start that failed.
 #[cfg(background_checks)]
 pub(crate) fn left_the_front() {
+    // Where the system says so on a thread of its own, the guard goes from
+    // the window's. A window that is stuck then keeps it, and the launch
+    // after the user gave up on it goes back to Flectar Mail's own look.
+    #[cfg(background_engine)]
+    if guard::watched() {
+        let _ = slint::invoke_from_event_loop(guard::out_of_sight);
+    }
+    #[cfg(not(background_engine))]
     guard::out_of_sight();
 }
 
