@@ -790,6 +790,52 @@ fn google_prod_id(line: &str) -> bool {
     split_prop(line).is_some_and(|(key, _, value)| key == "PRODID" && from_google(&unescape(value)))
 }
 
+/// `raw` with a PRODID of its own that names Google Calendar (see
+/// [`from_google`]) naming `prod_id` instead, or None when it has none.
+pub(crate) fn without_google_prod_id(raw: &str, prod_id: &str) -> Option<String> {
+    let lines: Vec<&str> = raw.split_inclusive('\n').collect();
+    let mut out = String::with_capacity(raw.len());
+    let (mut depth, mut replaced, mut i) = (0usize, false, 0);
+    while i < lines.len() {
+        let line = lines[i];
+        // The property with the lines folded into it (RFC 5545 section 3.1).
+        let mut end = i + 1;
+        while lines
+            .get(end)
+            .is_some_and(|next| next.starts_with([' ', '\t']))
+        {
+            end += 1;
+        }
+        let unfolded: String = lines[i..end]
+            .iter()
+            .enumerate()
+            .map(|(n, part)| {
+                let part = part.trim_end_matches(['\r', '\n']);
+                if n == 0 { part } else { &part[1..] }
+            })
+            .collect();
+        let starts = |prefix: &str| {
+            unfolded
+                .get(..prefix.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+        };
+        if starts("BEGIN:") {
+            depth += 1;
+        } else if starts("END:") {
+            depth = depth.saturating_sub(1);
+        }
+        if depth == 1 && google_prod_id(&unfolded) {
+            let ending = if line.ends_with("\r\n") { "\r\n" } else { "\n" };
+            out.push_str(&format!("PRODID:{prod_id}{ending}"));
+            replaced = true;
+        } else {
+            lines[i..end].iter().for_each(|part| out.push_str(part));
+        }
+        i = end;
+    }
+    replaced.then_some(out)
+}
+
 /// Whether the calendar whose unfolded lines are `lines` says Google
 /// Calendar wrote it, in a PRODID of its own rather than of a component.
 fn google_wrote(lines: &[Cow<'_, str>]) -> bool {
@@ -2458,6 +2504,22 @@ mod tests {
             read("DESCRIPTION:Room 4 &amp\\; 5\\nSecond line\\n\\nIt&#39\\;s fine\r\n").as_deref(),
             Some("Room 4 & 5\nSecond line\n\nIt's fine")
         );
+    }
+
+    #[test]
+    fn a_google_prod_id_of_the_calendar_gives_way_to_another() {
+        let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Google Inc//Google \r\n Calendar 70.9054//EN\r\n\
+                   BEGIN:VEVENT\r\nUID:a\r\nPRODID:-//Google Inc//Google Calendar//EN\r\n\
+                   END:VEVENT\r\nEND:VCALENDAR\r\n";
+        let ours = without_google_prod_id(raw, "-//Us//EN").unwrap();
+        // Only the calendar's own, folded or not; a component's stays.
+        assert_eq!(
+            ours,
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Us//EN\r\n\
+             BEGIN:VEVENT\r\nUID:a\r\nPRODID:-//Google Inc//Google Calendar//EN\r\n\
+             END:VEVENT\r\nEND:VCALENDAR\r\n"
+        );
+        assert_eq!(without_google_prod_id(&ours, "-//Us//EN"), None);
     }
 
     #[test]

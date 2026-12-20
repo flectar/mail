@@ -2312,7 +2312,6 @@ pub(crate) fn reread_plain_descriptions(conn: &Connection) -> Result<()> {
         description: String,
         join_url: Option<String>,
         google: bool,
-        jmap: bool,
     }
     // The row is the whole event, or the one occurrence it stands for.
     fn event_of(events: Vec<IcsEvent>, starts_at: i64) -> Option<IcsEvent> {
@@ -2326,6 +2325,31 @@ pub(crate) fn reread_plain_descriptions(conn: &Connection) -> Result<()> {
             })?;
         events.into_iter().nth(index)
     }
+    // A JMAP event's copy names the app, not Google, whatever product
+    // made the event (see `jmap::calendars`), so that its description reads
+    // as the plain text its type says it is.
+    let named_google: Vec<(i64, Option<String>, Option<String>)> = conn
+        .prepare(
+            "SELECT e.id, e.ical_raw, e.server_raw FROM calendar_events e
+               JOIN calendars c ON c.id = e.calendar_id
+               JOIN calendar_connections k ON k.id = c.connection_id
+             WHERE k.kind = 'jmap'
+               AND (e.ical_raw LIKE '%Google Calendar%' OR e.server_raw LIKE '%Google Calendar%')",
+        )?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (id, ical_raw, server_raw) in named_google {
+        let ours = |raw: &Option<String>| {
+            raw.as_deref().map(|raw| {
+                crate::calendar::without_google_prod_id(raw, crate::jscalendar::PRODID)
+                    .unwrap_or_else(|| raw.to_owned())
+            })
+        };
+        conn.execute(
+            "UPDATE calendar_events SET ical_raw = ?2, server_raw = ?3 WHERE id = ?1",
+            params![id, ours(&ical_raw), ours(&server_raw)],
+        )?;
+    }
     let mut after = 0;
     loop {
         let rows = conn
@@ -2333,10 +2357,7 @@ pub(crate) fn reread_plain_descriptions(conn: &Connection) -> Result<()> {
                 // Only a copy with a character HTML reads apart could have
                 // read otherwise.
                 "SELECT id, starts_at, description, join_url,
-                   (SELECT url FROM calendars WHERE calendars.id = calendar_events.calendar_id),
-                   (SELECT k.kind FROM calendars c
-                      JOIN calendar_connections k ON k.id = c.connection_id
-                     WHERE c.id = calendar_events.calendar_id)
+                   (SELECT url FROM calendars WHERE calendars.id = calendar_events.calendar_id)
                  FROM calendar_events
                  WHERE id > ?1 AND description IS NOT NULL AND ical_raw IS NOT NULL
                    AND (instr(ical_raw, '&') > 0 OR instr(ical_raw, '<') > 0)
@@ -2349,7 +2370,6 @@ pub(crate) fn reread_plain_descriptions(conn: &Connection) -> Result<()> {
                     description: row.get(2)?,
                     join_url: row.get(3)?,
                     google: on_google(row.get(4)?),
-                    jmap: row.get::<_, Option<String>>(5)?.as_deref() == Some("jmap"),
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -2365,15 +2385,7 @@ pub(crate) fn reread_plain_descriptions(conn: &Connection) -> Result<()> {
             if row.google {
                 continue;
             }
-            // A JMAP event's copy says its description is HTML apart, as
-            // STYLED-DESCRIPTION (see `jmap::calendars`), whatever product
-            // it names.
-            let read = if row.jmap {
-                crate::calendar::parse_ics_as(&raw, Some(false))
-            } else {
-                crate::calendar::parse_ics(&raw)
-            };
-            let Some(now) = event_of(read, row.starts_at) else {
+            let Some(now) = event_of(crate::calendar::parse_ics(&raw), row.starts_at) else {
                 continue;
             };
             if now.description.as_deref() == Some(row.description.as_str()) {
@@ -3912,6 +3924,49 @@ mod tests {
             .map(|(description, ..)| description.clone())
             .collect();
         assert_eq!(after, [as_html, text]);
+        // Its copy names the app now, as a JMAP event's stored since, so
+        // the editor and every later read take it as plain text too, as does
+        // one with nothing that reads apart as HTML.
+        c.execute(
+            "INSERT INTO calendar_events
+               (account_id, ical_uid, starts_at, summary, description, calendar_id,
+                ical_raw, server_raw)
+             VALUES (1, 'b@example.com', 5000, 'Lines', 'One\nTwo', ?1, ?2, ?2)",
+            params![on_jmap, raw(google, "Lines", "One\\nTwo")],
+        )
+        .unwrap();
+        reread_plain_descriptions(&c).unwrap();
+        let copies: Vec<(String, Option<String>)> = c
+            .prepare("SELECT ical_raw, server_raw FROM calendar_events WHERE calendar_id = ?1")
+            .unwrap()
+            .query_map([on_jmap], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(copies.len(), 2);
+        for (ical_raw, server_raw) in &copies {
+            for copy in std::iter::once(ical_raw).chain(server_raw) {
+                assert!(!copy.contains("Google"), "{copy}");
+                assert!(
+                    copy.starts_with(&format!(
+                        "BEGIN:VCALENDAR\r\nPRODID:{}\r\n",
+                        crate::jscalendar::PRODID
+                    )),
+                    "{copy}"
+                );
+            }
+        }
+        let shown = crate::calendar::editor::read(&copies[0].0, "a@example.com", None);
+        assert_eq!(shown.html, None);
+        assert_eq!(
+            crate::calendar::parse_ics(&copies[0].0)[0]
+                .description
+                .as_deref(),
+            Some(text)
+        );
+        let again = stored();
+        reread_plain_descriptions(&c).unwrap();
+        assert_eq!(stored(), again);
 
         // And the copies read so from now on.
         for (.., ical_raw) in &rows[..2] {
