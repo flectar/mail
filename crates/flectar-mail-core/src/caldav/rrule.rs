@@ -438,7 +438,9 @@ impl Rule {
         let (first, last, weeks) = match self.freq {
             Freq::Yearly if !self.by_week_no.is_empty() => {
                 // The year's weeks, which may start in the year before and
-                // end in the year after.
+                // end in the year after. A week across a year's end belongs
+                // to the year its number counts in, which INTERVAL then
+                // steps. RFC 5545 doesn't settle which year that is.
                 let year = i32::try_from(unit).ok()?;
                 let one = week_one(year, self.week_start)?;
                 let next = week_one(year + 1, self.week_start)?;
@@ -650,8 +652,24 @@ pub fn makes_date(rrule: &str, date: NaiveDate) -> Option<bool> {
         // Some hour of a day the rule allows will do.
         return Some(rule.day_matches(date));
     }
-    let period = rule.period(rule.unit_of(midnight))?;
-    Some(period.starts.iter().any(|wall| wall.date() == date))
+    let unit = rule.unit_of(midnight);
+    // A week-numbered year may start in the year before and end in the
+    // year after.
+    let units = if rule.freq == Freq::Yearly && !rule.by_week_no.is_empty() {
+        unit - 1..=unit + 1
+    } else {
+        unit..=unit
+    };
+    let mut read = false;
+    for unit in units {
+        if let Some(period) = rule.period(unit) {
+            read = true;
+            if period.starts.iter().any(|wall| wall.date() == date) {
+                return Some(true);
+            }
+        }
+    }
+    read.then_some(false)
 }
 
 /// Expand a recurring master into concrete occurrences overlapping

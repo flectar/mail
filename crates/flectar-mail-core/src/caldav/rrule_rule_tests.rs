@@ -818,6 +818,21 @@ fn the_start_is_the_first_occurrence_and_counts() {
     ] {
         assert_eq!(super::makes_date(rule, wednesday), made, "{rule}");
     }
+    // A week-numbered year starts or ends in the calendar year next to it.
+    for (rule, date) in [
+        ("FREQ=YEARLY;BYWEEKNO=1;BYDAY=MO", (2025, 12, 29)),
+        ("FREQ=YEARLY;BYWEEKNO=53;BYDAY=FR", (2027, 1, 1)),
+    ] {
+        let date = NaiveDate::from_ymd_opt(date.0, date.1, date.2).unwrap();
+        assert_eq!(super::makes_date(rule, date), Some(true), "{rule}");
+    }
+    assert_eq!(
+        super::makes_date(
+            "FREQ=YEARLY;BYWEEKNO=1;BYDAY=MO",
+            NaiveDate::from_ymd_opt(2025, 12, 22).unwrap()
+        ),
+        Some(false)
+    );
 }
 
 #[test]
