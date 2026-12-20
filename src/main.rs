@@ -3,7 +3,7 @@ mod account_discovery;
 mod account_mail_preferences;
 mod account_status;
 mod address_books;
-#[cfg(any(desktop, local_agents))]
+#[cfg(any(desktop, http_agents))]
 pub mod agents;
 mod ai_features;
 #[cfg(any(test, all(glibc, target_arch = "aarch64")))]
@@ -5754,7 +5754,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         core.file_core(),
                         startup_notification_host.clone(),
                     );
-                    #[cfg(any(desktop, local_agents))]
+                    #[cfg(any(desktop, http_agents))]
                     agents::core_ready(
                         &startup_runtime,
                         &startup_paths_for_ui.data_dir,
@@ -7596,7 +7596,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
 
     register_settings_preference_callbacks(&app, &state, &runtime);
     settings_controller::register_update_callbacks(&app, &state, &runtime, &platform.paths.cache_dir);
-    #[cfg(any(desktop, local_agents))]
+    #[cfg(any(desktop, http_agents))]
     agents::register_settings(&app, &state, &runtime);
 
     account_mail_preferences::register(&app, &state, &runtime);
@@ -9273,7 +9273,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // Messages sent with an undo delay leave now, not at the next start.
     undo::send_before_exit(&runtime);
     // Agents can't reach a closing app, and its endpoint goes with it.
-    #[cfg(any(desktop, local_agents))]
+    #[cfg(any(desktop, http_agents))]
     agents::shutdown();
     let core = state.borrow().core.as_ref().map(CoreMailSource::file_core);
     notifications::withdraw_before_exit(&runtime, core, platform.notifications.clone());

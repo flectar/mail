@@ -55,13 +55,13 @@ pub(crate) fn register(app: &AppWindow, state: &Rc<RefCell<InboxState>>, runtime
     });
     let ui = app.global::<AccessUi>();
     ui.set_available(true);
-    #[cfg(local_agents)]
+    #[cfg(http_agents)]
     {
         ui.set_local_http(true);
         ui.set_ask_to_send(false);
         page.show_http_setup();
     }
-    #[cfg(not(local_agents))]
+    #[cfg(not(http_agents))]
     {
         let clients = Client::ALL
             .iter()
@@ -310,7 +310,7 @@ impl Page {
             .map(|entry| activity_row(&app, entry, &accounts, &folders))
             .collect::<Vec<_>>();
         ui.set_activity(ModelRc::new(VecModel::from(entries)));
-        #[cfg(local_agents)]
+        #[cfg(http_agents)]
         self.show_http_setup();
     }
 
@@ -337,7 +337,7 @@ impl Page {
     /// On OpenHarmony the app serves MCP's Streamable HTTP transport itself,
     /// so the setup text is the loopback address while access is on. The page
     /// draws its own localized hint.
-    #[cfg(local_agents)]
+    #[cfg(http_agents)]
     fn show_http_setup(&self) {
         let Some(app) = self.app.upgrade() else {
             return;

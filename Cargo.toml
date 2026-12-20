@@ -372,6 +372,7 @@ rmcp = { version = "3.10", default-features = false, features = ["server", "tran
 
 # OpenHarmony has no desktop command to launch, so the app serves MCP's
 # Streamable HTTP transport itself on loopback while agent access is on.
+# This is `http_agents`; keep it in step with the alias in build.rs.
 [target.'cfg(target_env = "ohos")'.dependencies]
 bytes = "1"
 http = "1"

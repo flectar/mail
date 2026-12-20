@@ -13,7 +13,7 @@
 mod bridge;
 #[cfg(desktop)]
 pub(crate) mod endpoint;
-#[cfg(local_agents)]
+#[cfg(http_agents)]
 mod http;
 pub(crate) mod protocol;
 mod sandbox;
@@ -26,14 +26,14 @@ pub use bridge::run_bridge_if_requested;
 pub(crate) use settings::register as register_settings;
 
 /// Formats a 128-bit endpoint token as 32 lowercase hex digits.
-#[cfg(any(local_agents, test))]
+#[cfg(any(http_agents, test))]
 pub(super) fn format_endpoint_token(value: u128) -> String {
     format!("{value:032x}")
 }
 
 /// Whether a request path matches the expected token path, comparing every
 /// byte so the check doesn't reveal a shared prefix through timing.
-#[cfg(any(local_agents, test))]
+#[cfg(any(http_agents, test))]
 pub(super) fn request_matches_path(request_path: &str, expected_path: &str) -> bool {
     let request = request_path.as_bytes();
     let expected = expected_path.as_bytes();
@@ -131,9 +131,9 @@ struct Lifecycle {
     #[cfg(desktop)]
     data_dir: PathBuf,
     core: Arc<Core>,
-    #[cfg(not(local_agents))]
+    #[cfg(not(http_agents))]
     server: Option<server::AgentServer>,
-    #[cfg(local_agents)]
+    #[cfg(http_agents)]
     server: Option<http::HttpAgentServer>,
 }
 
@@ -141,7 +141,7 @@ static LIFECYCLE: Mutex<Option<Lifecycle>> = Mutex::new(None);
 
 /// Starts answering agents once the core is ready, if access is on.
 pub(crate) fn core_ready(runtime: &Handle, data_dir: &Path, core: Arc<Core>) {
-    #[cfg(local_agents)]
+    #[cfg(http_agents)]
     let _ = data_dir;
     let settings_core = Arc::clone(&core);
     if let Ok(mut lifecycle) = LIFECYCLE.lock() {
@@ -175,10 +175,10 @@ pub(crate) fn set_enabled(enabled: bool) {
     };
     match (enabled, lifecycle.server.is_some()) {
         (true, false) => {
-            #[cfg(local_agents)]
+            #[cfg(http_agents)]
             let started =
                 http::HttpAgentServer::start(&lifecycle.runtime, Arc::clone(&lifecycle.core));
-            #[cfg(not(local_agents))]
+            #[cfg(not(http_agents))]
             let started = server::AgentServer::start(
                 &lifecycle.runtime,
                 &lifecycle.data_dir,
