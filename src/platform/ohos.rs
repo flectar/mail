@@ -42,10 +42,28 @@ pub(crate) fn connection_metered() -> Option<bool> {
     METERED.get().map(|read| read())
 }
 
-/// The native window is the app while the page is showing; account changes
-/// that request notification permission come from that foreground session.
+/// Whether the app is in front of the user, as the page reports it from the
+/// ability and window lifecycle.
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// The app came to the front (`true`) or went behind another app. Account
+/// changes that request notification permission come from the foreground
+/// session, and returning forgets the mail the user has now seen.
+pub fn set_app_active(active: bool) {
+    ACTIVE.store(active, Ordering::Relaxed);
+    if active {
+        crate::motion::system_changed();
+        #[cfg(background_checks)]
+        {
+            crate::notifications::app_became_active();
+            let _ = slint::invoke_from_event_loop(crate::notifications::ui::came_to_front);
+        }
+    }
+}
+
+/// Whether the app is in front of the user.
 pub(crate) fn app_is_active() -> bool {
-    true
+    ACTIVE.load(Ordering::Relaxed)
 }
 
 /// OpenHarmony has no spell checker for apps.
