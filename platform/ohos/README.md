@@ -361,6 +361,9 @@ HarmonyOS 7.0.0.111 (API 26), 2-in-1 (HUAWEI MateBook Pro):
   system suppresses it for native surfaces with a physical keyboard.
 - Choosing Flectar Mail as the default email app is left to system Settings;
   `defaultAppManager` provides only `isDefaultApplication`.
+- Apps that open the system's email panel (`startAbilityByType('mail')`)
+  don't list Flectar Mail. That needs the `ComposeMail` link feature, which
+  AppGallery reviews, and reading the panel's fields from the Want.
 - The email renderer runs on the CPU (upstream enables the GPU path only on
   desktop).
 
