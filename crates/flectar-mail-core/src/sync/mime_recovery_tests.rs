@@ -705,7 +705,7 @@ async fn changed_uidvalidity_says_the_body_failed() {
     let (f, mut session) = fixture(Behavior::Reset).await;
     let mut events = f.ctx.bus.subscribe();
     let id = f.ids[1];
-    f.ctx.body_failures.asked(f.config.id, id);
+    crate::sync::body_failures::testing::reader_asked(&f.ctx, f.config.id, vec![id]).await;
     assert!(open_second(&f, &mut session).await.is_err());
 
     let state = f

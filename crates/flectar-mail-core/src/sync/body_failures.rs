@@ -88,6 +88,30 @@ struct Entry {
     failure: BodyFailure,
 }
 
+/// A reader that asked for a body.
+#[derive(Debug)]
+struct Asked {
+    account_id: i64,
+    /// What the message is, as [`asked_identity`] gives it, so that a mark
+    /// outliving its row doesn't count for a new message stored under the
+    /// same id.
+    identity: String,
+}
+
+/// What a message is, without its place on the server, which a reset of
+/// its folder's UIDs changes while the reader waits: its account, its
+/// Message-ID, its date and its sender. `None` once the row is gone.
+fn asked_identity(conn: &Connection, message_id: i64) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        "SELECT account_id || '|' || ifnull(message_id, '') || '|' || ifnull(date, '')
+             || '|' || ifnull(from_addr, '')
+         FROM messages WHERE id = ?1",
+        [message_id],
+        |row| row.get(0),
+    )
+    .optional()
+}
+
 /// The message's identity on its server: each transport's own id (an IMAP
 /// UID with its folder's UIDVALIDITY, a JMAP, EWS or Gmail id) and its
 /// Message-ID, or `None` once the row is gone.
@@ -109,11 +133,11 @@ fn identity(conn: &Connection, message_id: i64) -> rusqlite::Result<Option<Strin
 #[derive(Debug, Default)]
 pub struct BodyFailures {
     failures: Mutex<HashMap<i64, Entry>>,
-    /// The bodies a reader asked for, with their accounts. Only their
+    /// The bodies a reader asked for or waits for, by message. Only their
     /// failures are recorded: a body asked for in the background, such as
     /// one read for a code, that fails is released silently, so a reader
     /// that opens it later asks for it again.
-    asked: Mutex<HashMap<i64, i64>>,
+    asked: Mutex<HashMap<i64, Asked>>,
 }
 
 impl BodyFailures {
@@ -121,14 +145,39 @@ impl BodyFailures {
         self.failures.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn asked_map(&self) -> std::sync::MutexGuard<'_, HashMap<i64, i64>> {
+    fn asked_map(&self) -> std::sync::MutexGuard<'_, HashMap<i64, Asked>> {
         self.asked.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Note that a reader asked for the message's body, so a failure to
-    /// download it is recorded and shown.
-    pub fn asked(&self, account_id: i64, message_id: i64) {
-        self.asked_map().insert(message_id, account_id);
+    /// Note that a reader asked for the message's body, or waits for a
+    /// download already underway, so a failure to download it is recorded
+    /// and shown. Called in the writer's transaction, so it is in order with
+    /// [`release_in`].
+    pub fn asked(
+        &self,
+        conn: &Connection,
+        account_id: i64,
+        message_id: i64,
+    ) -> rusqlite::Result<()> {
+        if let Some(identity) = asked_identity(conn, message_id)? {
+            self.asked_map().insert(
+                message_id,
+                Asked {
+                    account_id,
+                    identity,
+                },
+            );
+        }
+        Ok(())
+    }
+
+    /// Whether a reader asked for the message's body, as it is now, which
+    /// the mark is then spent on.
+    fn take_asked(&self, conn: &Connection, message_id: i64) -> rusqlite::Result<bool> {
+        let Some(asked) = self.asked_map().remove(&message_id) else {
+            return Ok(false);
+        };
+        Ok(asked_identity(conn, message_id)?.as_ref() == Some(&asked.identity))
     }
 
     /// Why the message's body couldn't be downloaded, if it couldn't. A
@@ -183,7 +232,8 @@ impl BodyFailures {
     /// Forget the failures of an account, whose worker is replaced.
     pub fn forget_account(&self, account_id: i64) {
         self.map().retain(|_, entry| entry.account_id != account_id);
-        self.asked_map().retain(|_, asked| *asked != account_id);
+        self.asked_map()
+            .retain(|_, asked| asked.account_id != account_id);
     }
 }
 
@@ -217,7 +267,7 @@ pub(crate) fn release_in(
 ) -> crate::error::Result<Vec<i64>> {
     let mut thread_ids = Vec::new();
     for (message_id, failure) in failed {
-        let asked = failures.asked_map().remove(&message_id).is_some();
+        let asked = failures.take_asked(conn, message_id)?;
         if !repo::messages::cancel_body_fetch(conn, message_id)? || !asked {
             continue;
         }
@@ -331,7 +381,7 @@ pub(crate) mod testing {
                 .await
                 .unwrap();
         }
-        ctx.body_failures.asked(1, MESSAGE);
+        reader_asked(&ctx, 1, vec![MESSAGE]).await;
         let events = ctx.bus.subscribe();
         Refused {
             _dir: dir,
@@ -340,6 +390,20 @@ pub(crate) mod testing {
             thread_id,
             events,
         }
+    }
+
+    /// Note that a reader asked for the bodies of `message_ids`.
+    pub(crate) async fn reader_asked(ctx: &SyncCtx, account_id: i64, message_ids: Vec<i64>) {
+        let failures = ctx.body_failures.clone();
+        ctx.db
+            .write(move |conn| {
+                for message_id in message_ids {
+                    failures.asked(conn, account_id, message_id)?;
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
     }
 
     impl Refused {
@@ -489,6 +553,31 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(inherited, None);
+        assert_eq!(ctx.body_failures.recorded(testing::MESSAGE), None);
+    }
+
+    /// A reader's mark for a deleted message doesn't count for a new one
+    /// stored under its id, whose background download fails silently.
+    #[tokio::test]
+    async fn a_mark_stays_with_its_message_not_its_id() {
+        let fixture = testing::refused("imap", true).await;
+        let ctx = &fixture.ctx;
+        let thread_id = fixture.thread_id;
+        ctx.db
+            .write(move |conn| {
+                conn.execute("DELETE FROM messages WHERE id = ?1", [testing::MESSAGE])?;
+                conn.execute(
+                    "INSERT INTO messages (id, thread_id, account_id, folder_id, uid, message_id,
+                         subject, from_addr, date, is_read, body_state)
+                     VALUES (?1, ?2, 1, 1, 6, 'lunch@test.dev', 'Lunch', 'b@test.dev', 2000, 0,
+                             'fetching')",
+                    rusqlite::params![testing::MESSAGE, thread_id],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        release_all(ctx, 1, [testing::MESSAGE], BodyFailure::Failed).await;
         assert_eq!(ctx.body_failures.recorded(testing::MESSAGE), None);
     }
 
