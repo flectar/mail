@@ -42,8 +42,9 @@ enum Start {
     /// for long. The guard file is kept, and locked through `held`, which is
     /// `None` when the file couldn't be written.
     Guarded { path: PathBuf, held: Option<File> },
-    /// The app started without showing its window, so nothing of the look
-    /// was drawn. The guard comes back for the first time the window shows.
+    /// Nothing of the look is in front of the user: the app started without
+    /// showing its window, or it waits for the system to run it. The guard
+    /// comes back for the first time the window shows.
     Hidden { path: PathBuf },
 }
 
@@ -94,8 +95,9 @@ pub(super) fn watched() -> bool {
     !matches!(*start(), Start::Over)
 }
 
-/// The app started without showing its window. The guard goes, and comes
-/// back when the window first shows (`showing`).
+/// The app started without showing its window, or waits for the system to
+/// run it. The guard goes, and comes back when the window first shows
+/// (`showing`).
 pub(super) fn hidden() {
     let mut start = start();
     match std::mem::replace(&mut *start, Start::Over) {
@@ -108,7 +110,8 @@ pub(super) fn hidden() {
 }
 
 /// The window shows. Returns whether that is the first time after a start
-/// without it, which is guarded from here on, for the caller to time.
+/// without it or a wait for the system, which is guarded from here on, for
+/// the caller to time.
 pub(super) fn showing() -> bool {
     let mut start = start();
     match std::mem::replace(&mut *start, Start::Over) {

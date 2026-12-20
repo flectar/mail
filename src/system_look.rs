@@ -466,6 +466,10 @@ fn watch(app: &crate::AppWindow) {
             return;
         };
         if in_front(&app) {
+            // Where the app waited for the system to run it, the guard was
+            // put down (`entering_event_loop`), and is back from here on.
+            #[cfg(all(mobile, background_checks, not(background_engine)))]
+            guard::showing();
             time();
         } else {
             guard::hidden();
@@ -473,6 +477,17 @@ fn watch(app: &crate::AppWindow) {
             crate::window_controller::when_first_shown(&app, shown);
         }
     });
+}
+
+/// The app hands its start to the system's event loop. iOS may start an app
+/// ahead of its use and keep the process waiting at this point for as long
+/// as it likes, or end it there: prewarming, which Apple documented for
+/// iOS 15 as running a start up to this call. Nothing is guarded while the
+/// app waits. The guard comes back on the loop's first turn (`watch`) or
+/// when the app comes to the front, whichever is first.
+pub(crate) fn entering_event_loop() {
+    #[cfg(all(mobile, background_checks, not(background_engine)))]
+    guard::hidden();
 }
 
 /// Whether the window is in front of the user as the event loop starts.

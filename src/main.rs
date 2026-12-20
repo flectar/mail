@@ -9518,6 +9518,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         app.invoke_suspend_rendering(true);
     }
 
+    // iOS may keep the app waiting here before it runs it, with nothing
+    // guarded meanwhile (src/system_look.rs).
+    system_look::entering_event_loop();
     // On desktop the last window can close without ending the app, even
     // without a tray icon. The close and quit handlers end the loop.
     startup_metrics.emit("event_loop_entered", serde_json::Value::Null);
