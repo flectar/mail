@@ -1005,7 +1005,12 @@ unsafe fn install_property(
     let handle = unsafe {
         let mut closure: napi_value = core::ptr::null_mut();
         let rc = ffi::napi_get_named_property(env, bridge, name.as_ptr().cast(), &mut closure);
-        if rc != ffi::NAPI_OK || closure.is_null() {
+        // A missing closure reads as `undefined`, not as an error.
+        let mut kind: ffi::napi_valuetype = 0;
+        if rc != ffi::NAPI_OK
+            || ffi::napi_typeof(env, closure, &mut kind) != ffi::NAPI_OK
+            || kind != ffi::NAPI_FUNCTION
+        {
             slint_ohos_backend::ohos_info!(
                 "mail: setBridge: no {label} closure (rc={rc}); that service stays disabled"
             );

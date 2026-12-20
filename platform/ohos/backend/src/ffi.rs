@@ -28,6 +28,11 @@ pub type napi_status = c_int;
 
 pub const NAPI_OK: napi_status = 0;
 
+/// What `napi_typeof` reports a value to be.
+pub type napi_valuetype = c_int;
+pub const NAPI_OBJECT: napi_valuetype = 6;
+pub const NAPI_FUNCTION: napi_valuetype = 7;
+
 /// Opaque argument bag of a native JS callback.
 pub type napi_callback_info = *mut c_void;
 /// Signature of a native function exposed to JS through `napi_create_function`.
@@ -117,6 +122,11 @@ unsafe extern "C" {
     pub fn napi_create_int64(env: napi_env, value: i64, result: *mut napi_value) -> napi_status;
     pub fn napi_get_boolean(env: napi_env, value: bool, result: *mut napi_value) -> napi_status;
     pub fn napi_get_value_bool(env: napi_env, value: napi_value, result: *mut bool) -> napi_status;
+    pub fn napi_typeof(
+        env: napi_env,
+        value: napi_value,
+        result: *mut napi_valuetype,
+    ) -> napi_status;
     pub fn napi_create_double(env: napi_env, value: f64, result: *mut napi_value) -> napi_status;
     pub fn napi_get_value_int64(env: napi_env, value: napi_value, result: *mut i64) -> napi_status;
     /// With `buf == NULL` and `bufsize == 0` the required length (excluding the

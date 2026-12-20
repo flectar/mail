@@ -247,7 +247,12 @@ unsafe extern "C" fn module_init(env: napi_env, exports: napi_value) -> napi_val
             ffi::OH_NATIVE_XCOMPONENT_OBJ.as_ptr().cast(),
             &mut component_obj,
         );
-        if rc != ffi::NAPI_OK || component_obj.is_null() {
+        // A missing property reads as `undefined`, not as an error.
+        let mut kind: ffi::napi_valuetype = 0;
+        if rc != ffi::NAPI_OK
+            || ffi::napi_typeof(env, component_obj, &mut kind) != ffi::NAPI_OK
+            || kind != ffi::NAPI_OBJECT
+        {
             slint_ohos_backend::ohos_info!("mail: loaded without an XComponent (headless)");
             return exports;
         }
