@@ -2350,6 +2350,24 @@ pub(crate) fn reread_plain_descriptions(conn: &Connection) -> Result<()> {
             params![id, ours(&ical_raw), ours(&server_raw)],
         )?;
     }
+    // And so does the copy of the server's event each row is settled from
+    // again, the server's own JSON staying as it sent it.
+    let server_copies: Vec<(i64, String)> = conn
+        .prepare(
+            "SELECT rowid, ical FROM jmap_calendar_events WHERE ical LIKE '%Google Calendar%'",
+        )?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (rowid, ical) in server_copies {
+        if let Some(ours) =
+            crate::calendar::without_google_prod_id(&ical, crate::jscalendar::PRODID)
+        {
+            conn.execute(
+                "UPDATE jmap_calendar_events SET ical = ?2 WHERE rowid = ?1",
+                params![rowid, ours],
+            )?;
+        }
+    }
     let mut after = 0;
     loop {
         let rows = conn
@@ -3935,7 +3953,24 @@ mod tests {
             params![on_jmap, raw(google, "Lines", "One\\nTwo")],
         )
         .unwrap();
+        // The copy of the server's event such a row is settled from again.
+        c.execute(
+            "INSERT INTO jmap_calendar_events
+               (connection_id, remote_id, uid, calendar_ids, object, ical)
+             VALUES (2, 'e1', 'a@example.com', '[\"a\"]', '{}', ?1)",
+            [raw(google, "Syntax", written)],
+        )
+        .unwrap();
         reread_plain_descriptions(&c).unwrap();
+        let server_copy: String = c
+            .query_row("SELECT ical FROM jmap_calendar_events", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(
+            server_copy,
+            raw(crate::jscalendar::PRODID, "Syntax", written)
+        );
         let copies: Vec<(String, Option<String>)> = c
             .prepare("SELECT ical_raw, server_raw FROM calendar_events WHERE calendar_id = ?1")
             .unwrap()
