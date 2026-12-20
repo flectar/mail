@@ -12081,9 +12081,13 @@ impl Core {
                     let raw = event_editor::occurrence_copy(conn, &row, occurrence)?;
                     let change = match &saved {
                         Some(saved) => {
-                            let shown =
-                                calendar::edit::occurrence_read(&raw, &row.ical_uid, occurrence)
-                                    .ok_or_else(|| CoreError::NotFound("occurrence".into()))?;
+                            let shown = calendar::edit::occurrence_read_on(
+                                &raw,
+                                &row.ical_uid,
+                                occurrence,
+                                row.on_google,
+                            )
+                            .ok_or_else(|| CoreError::NotFound("occurrence".into()))?;
                             let mut change = occurrence_change(saved, &shown);
                             change.editor = (!details.is_empty()).then_some(details.clone());
                             Some(change)
@@ -16578,11 +16582,9 @@ fn editor_changes(
 ) -> Result<(repo::calendar::EditedFields, Option<calendar::IcsEvent>)> {
     let mut shown = row.event.clone();
     let occurrence = if let Some(original) = args.occurrence.filter(|_| shown.rrule.is_some()) {
-        let Some(copy) = row
-            .ical_raw
-            .as_deref()
-            .and_then(|raw| calendar::edit::occurrence_read(raw, &row.ical_uid, original))
-        else {
+        let Some(copy) = row.ical_raw.as_deref().and_then(|raw| {
+            calendar::edit::occurrence_read_on(raw, &row.ical_uid, original, row.on_google)
+        }) else {
             return Err(CoreError::NotFound("occurrence".into()));
         };
         shown.summary = copy.summary.clone();
@@ -16600,7 +16602,7 @@ fn editor_changes(
     let attendees = guests_after_edit(&shown.attendees, &args.attendees);
     let mut changes = repo::calendar::EditedFields::between(&shown, args, &attendees);
     let copy = caldav::push::build_put_body(row, None);
-    let metadata = calendar::editor::read(&copy, &row.ical_uid, args.occurrence);
+    let metadata = calendar::editor::read_on(&copy, &row.ical_uid, args.occurrence, row.on_google);
     if details
         .categories
         .as_ref()

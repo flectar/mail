@@ -655,8 +655,9 @@ pub async fn reread_copy(
     };
     let (account_id, calendar_id, event_id) = (row.event.account_id, calendar.id, row.event.id);
     let raw = resp.body;
+    let google = super::google_calendar_id(&calendar.url).is_some();
     db.write(move |conn| {
-        let events = parse_ics(&raw);
+        let events = crate::calendar::parse_ics_on(&raw, google);
         if let Some(master) = events
             .iter()
             .find(|event| event.recurrence_id_ms.is_none())
@@ -695,7 +696,7 @@ async fn push_delete(db: &Db, t: &dyn Transport, row: &SyncRow, calendar: &Calen
     // Deleting marks every row cancelled, so the server's copy says whether
     // the organizer did.
     let cancelled_by_organizer = row.ical_raw.as_deref().is_some_and(|raw| {
-        crate::calendar::parse_ics(raw)
+        parse_ics(raw)
             .iter()
             .any(|ev| ev.recurrence_id_ms.is_none() && ev.status.as_deref() == Some("CANCELLED"))
     });
@@ -787,7 +788,7 @@ async fn resolve_conflict(
         db.write(move |conn| {
             // Until the server's copy can replace the original row, keep
             // the edit pending without making a new copy on every retry.
-            let master = parse_ics(&ics)
+            let master = crate::calendar::parse_ics_on(&ics, row2.on_google)
                 .into_iter()
                 .find(|e| e.recurrence_id_ms.is_none())
                 .ok_or_else(|| super::err("could not read the conflicting event"))?;
@@ -911,6 +912,7 @@ fn row_edit<'a>(row: &'a SyncRow, self_email: Option<&str>, over_copy: bool) -> 
         // scheduling parameters, even when it was created in another client.
         client_schedules: !ev.is_local && ev.message_id.is_some(),
         attendees,
+        google: row.on_google,
     }
 }
 
@@ -966,7 +968,7 @@ fn generated_body(edit: &EventEdit<'_>, raw: Option<&str>) -> String {
     // the event's link is the one they give. A link changed here replaces
     // them, as a video conference (RFC 7986 §5.11) unless it is the web page.
     let links = raw.is_some_and(|raw| {
-        parse_ics(raw)
+        crate::calendar::parse_ics_on(raw, edit.google)
             .into_iter()
             .find(|event| event.recurrence_id_ms.is_none())
             .is_some_and(|master| master.join_url.as_deref() == edit.join_url)

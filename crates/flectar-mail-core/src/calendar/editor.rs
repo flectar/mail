@@ -672,11 +672,12 @@ fn has_alternative(component: &Component) -> bool {
     })
 }
 
-/// Whether the event in `raw` keeps its formatted description as HTML in
-/// DESCRIPTION, as Google Calendar does, rather than beside plain text.
-fn html_in_description(raw: &str, uid: &str, occurrence: Option<i64>) -> bool {
+/// Whether the event in `raw`, a copy from a calendar on Google (`google`)
+/// or another, keeps its formatted description as HTML in DESCRIPTION, as
+/// Google Calendar does, rather than beside plain text.
+fn html_in_description(raw: &str, uid: &str, occurrence: Option<i64>, google: bool) -> bool {
     let parts = CalendarParts::parse(raw);
-    if !parts.written_by_google() {
+    if !parts.holds_google_html(google) {
         return false;
     }
     let Some(index) = index(&parts, uid, occurrence).or_else(|| index(&parts, uid, None)) else {
@@ -849,8 +850,14 @@ pub(crate) fn with_occurrence_copy(
 }
 
 pub fn read(raw: &str, uid: &str, occurrence: Option<i64>) -> EventEditorDetails {
+    read_on(raw, uid, occurrence, false)
+}
+
+/// [`read`] for a copy from a calendar on Google (`google`), whose
+/// DESCRIPTION may hold HTML whatever its PRODID says, or another.
+pub fn read_on(raw: &str, uid: &str, occurrence: Option<i64>, google: bool) -> EventEditorDetails {
     let parts = CalendarParts::parse(raw);
-    let google = parts.written_by_google();
+    let google = parts.holds_google_html(google);
     let mut result = index(&parts, uid, occurrence)
         .or_else(|| index(&parts, uid, None))
         .map(|i| {
@@ -911,8 +918,8 @@ pub(crate) fn apply_edited(
     patch: &EventEditorPatch,
     google: bool,
 ) -> Result<String> {
-    let keep_html = google && html_in_description(original, uid, occurrence);
-    apply_in_form(raw, uid, occurrence, patch, None, keep_html)
+    let keep_html = google && html_in_description(original, uid, occurrence, google);
+    apply_in_form(raw, uid, occurrence, patch, None, keep_html, google)
 }
 
 /// [`apply_edited`] to a copy whose basic fields the edit left as they were,
@@ -935,9 +942,11 @@ fn apply_with_local_zone(
     patch: &EventEditorPatch,
     local_zone: Option<&str>,
 ) -> Result<String> {
-    apply_in_form(raw, uid, occurrence, patch, local_zone, false)
+    apply_in_form(raw, uid, occurrence, patch, local_zone, false, false)
 }
 
+/// `on_google`: the copy is from a calendar on Google, whose DESCRIPTION
+/// may hold HTML whatever its PRODID says.
 /// `keep_html`: the edited description goes into DESCRIPTION as HTML,
 /// where the event kept it, rather than in X-ALT-DESC.
 fn apply_in_form(
@@ -947,6 +956,7 @@ fn apply_in_form(
     patch: &EventEditorPatch,
     local_zone: Option<&str>,
     keep_html: bool,
+    on_google: bool,
 ) -> Result<String> {
     if occurrence.is_some() && patch.rrule.is_some() {
         return Err(CoreError::Other(
@@ -954,7 +964,7 @@ fn apply_in_form(
         ));
     }
     let mut parts = CalendarParts::parse(raw);
-    let google = parts.written_by_google();
+    let google = parts.holds_google_html(on_google);
     let master = index(&parts, uid, None)
         .ok_or_else(|| CoreError::NotFound("event's calendar copy".into()))?;
     let existing_rule = recurrence_rule(&parts.components[master]);
@@ -1210,7 +1220,15 @@ fn apply_in_form(
     let mut result = parts.render();
     for (original, patch) in inherited {
         if !patch.is_empty() {
-            result = apply_in_form(&result, uid, Some(original), &patch, None, keep_html)?;
+            result = apply_in_form(
+                &result,
+                uid,
+                Some(original),
+                &patch,
+                None,
+                keep_html,
+                on_google,
+            )?;
         }
     }
     Ok(result)
@@ -1969,6 +1987,7 @@ mod tests {
                 organizer: None,
                 client_schedules: false,
                 attendees: vec![],
+                google: false,
             },
         )
         .unwrap()

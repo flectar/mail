@@ -25,7 +25,9 @@ macro_rules! sync_event_select {
             "description, attendees_json, join_url, url, rsvp_status, is_local, ",
             "calendar_id, rrule, starts_at, ends_at, all_day, status, method, ",
             "ical_uid, sequence, caldav_href, etag, ical_raw, deleted, chosen_reminders, ",
-            "edited_fields, server_raw, reminder_minutes, server_schedules ",
+            "edited_fields, server_raw, reminder_minutes, server_schedules, ",
+            "(SELECT url FROM calendars WHERE calendars.id = calendar_events.calendar_id) ",
+            "AS calendar_url ",
             "FROM calendar_events ",
             $tail
         )
@@ -85,6 +87,9 @@ pub struct SyncRow {
     /// Its JMAP server is to tell the meeting's people of the change waiting
     /// to go up, as decided when it was made (see [`note_server_schedules`]).
     pub server_schedules: bool,
+    /// Its calendar is on Google, whose copies keep a formatted description
+    /// as HTML in DESCRIPTION (see [`crate::calendar::description_text`]).
+    pub on_google: bool,
 }
 
 fn sync_row(row: &Row) -> rusqlite::Result<SyncRow> {
@@ -100,6 +105,7 @@ fn sync_row(row: &Row) -> rusqlite::Result<SyncRow> {
         chosen_reminders: super::event_reminders::minutes_column(row.get("chosen_reminders")?),
         edited: EditedFields::from_bits(row.get("edited_fields")?),
         server_schedules: row.get::<_, i64>("server_schedules")? != 0,
+        on_google: on_google(row.get("calendar_url")?),
     })
 }
 
@@ -1343,12 +1349,16 @@ fn pushed_copy_matches(row: &SyncRow, pushed: &str) -> bool {
         return false;
     }
     let metadata = |raw: &str| {
-        let mut values = crate::calendar::parse_ics(raw)
+        let mut values = crate::calendar::parse_ics_on(raw, row.on_google)
             .into_iter()
             .filter(|event| event.uid == row.ical_uid)
             .map(|event| {
-                let details =
-                    crate::calendar::editor::read(raw, &row.ical_uid, event.recurrence_id_ms);
+                let details = crate::calendar::editor::read_on(
+                    raw,
+                    &row.ical_uid,
+                    event.recurrence_id_ms,
+                    row.on_google,
+                );
                 (
                     event.recurrence_id_ms,
                     event.description.filter(|text| !text.is_empty()),
@@ -2222,7 +2232,9 @@ pub(crate) fn reread_descriptions(conn: &Connection) -> Result<()> {
     loop {
         let rows = conn
             .prepare_cached(
-                "SELECT id, starts_at, description FROM calendar_events
+                "SELECT id, starts_at, description,
+                   (SELECT url FROM calendars WHERE calendars.id = calendar_events.calendar_id)
+                 FROM calendar_events
                  WHERE id > ?1 AND description IS NOT NULL AND ical_raw IS NOT NULL
                  ORDER BY id LIMIT 200",
             )?
@@ -2231,6 +2243,7 @@ pub(crate) fn reread_descriptions(conn: &Connection) -> Result<()> {
                     row.get::<_, i64>(0)?,
                     row.get::<_, i64>(1)?,
                     row.get::<_, String>(2)?,
+                    on_google(row.get(3)?),
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -2238,7 +2251,7 @@ pub(crate) fn reread_descriptions(conn: &Connection) -> Result<()> {
             return Ok(());
         };
         after = last.0;
-        for (id, starts_at, description) in rows {
+        for (id, starts_at, description, google) in rows {
             // Only these need the server's copy read.
             if !crate::mime::description_is_html(&description) {
                 continue;
@@ -2249,7 +2262,7 @@ pub(crate) fn reread_descriptions(conn: &Connection) -> Result<()> {
             let text = crate::calendar::description_text(description, true);
             // The row is the whole event, or the one occurrence it stands
             // for, and says what the server's copy says.
-            let events = crate::calendar::parse_ics(&raw);
+            let events = crate::calendar::parse_ics_on(&raw, google);
             let read = events
                 .iter()
                 .find(|event| event.recurrence_id_ms.is_none())
@@ -2265,17 +2278,26 @@ pub(crate) fn reread_descriptions(conn: &Connection) -> Result<()> {
     }
 }
 
-/// Read again the descriptions that were read as HTML from calendars
-/// Google did not write, as [`crate::calendar::parse_ics`] reads them now:
-/// as the plain text they are (RFC 5545 section 3.8.1.5), with the meeting
-/// link found in them. A description or link changed here since, sent or
-/// not, stays as it is.
+/// Whether a calendar at `url` is on Google, whose copies keep a formatted
+/// description as HTML in DESCRIPTION.
+fn on_google(url: Option<String>) -> bool {
+    url.is_some_and(|url| crate::caldav::google_calendar_id(&url).is_some())
+}
+
+/// Read again the descriptions that were read as HTML from copies Google
+/// did not write, on calendars not on Google, and from JMAP events, whose
+/// description is plain text unless its type says otherwise (RFC 8984
+/// section 4.2.3): as the plain text they are (RFC 5545 section 3.8.1.5),
+/// with the meeting link found in them. A description or link changed here
+/// since, sent or not, stays as it is.
 pub(crate) fn reread_plain_descriptions(conn: &Connection) -> Result<()> {
     struct Stored {
         id: i64,
         starts_at: i64,
         description: String,
         join_url: Option<String>,
+        google: bool,
+        jmap: bool,
     }
     // The row is the whole event, or the one occurrence it stands for.
     fn event_of(events: Vec<IcsEvent>, starts_at: i64) -> Option<IcsEvent> {
@@ -2293,8 +2315,16 @@ pub(crate) fn reread_plain_descriptions(conn: &Connection) -> Result<()> {
     loop {
         let rows = conn
             .prepare_cached(
-                "SELECT id, starts_at, description, join_url FROM calendar_events
+                // Only a copy with a character HTML reads apart could have
+                // read otherwise.
+                "SELECT id, starts_at, description, join_url,
+                   (SELECT url FROM calendars WHERE calendars.id = calendar_events.calendar_id),
+                   (SELECT k.kind FROM calendars c
+                      JOIN calendar_connections k ON k.id = c.connection_id
+                     WHERE c.id = calendar_events.calendar_id)
+                 FROM calendar_events
                  WHERE id > ?1 AND description IS NOT NULL AND ical_raw IS NOT NULL
+                   AND (instr(ical_raw, '&') > 0 OR instr(ical_raw, '<') > 0)
                  ORDER BY id LIMIT 200",
             )?
             .query_map(params![after], |row| {
@@ -2303,6 +2333,8 @@ pub(crate) fn reread_plain_descriptions(conn: &Connection) -> Result<()> {
                     starts_at: row.get(1)?,
                     description: row.get(2)?,
                     join_url: row.get(3)?,
+                    google: on_google(row.get(4)?),
+                    jmap: row.get::<_, Option<String>>(5)?.as_deref() == Some("jmap"),
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -2314,7 +2346,19 @@ pub(crate) fn reread_plain_descriptions(conn: &Connection) -> Result<()> {
             let raw: String = conn
                 .prepare_cached("SELECT ical_raw FROM calendar_events WHERE id = ?1")?
                 .query_row(params![row.id], |r| r.get(0))?;
-            let Some(now) = event_of(crate::calendar::parse_ics(&raw), row.starts_at) else {
+            // A calendar on Google keeps them read as HTML.
+            if row.google {
+                continue;
+            }
+            // A JMAP event's copy says its description is HTML apart, as
+            // STYLED-DESCRIPTION (see `jmap::calendars`), whatever product
+            // it names.
+            let read = if row.jmap {
+                crate::calendar::parse_ics_as(&raw, Some(false))
+            } else {
+                crate::calendar::parse_ics(&raw)
+            };
+            let Some(now) = event_of(read, row.starts_at) else {
                 continue;
             };
             if now.description.as_deref() == Some(row.description.as_str()) {
@@ -3814,6 +3858,46 @@ mod tests {
         // Read again, nothing changes.
         reread_plain_descriptions(&c).unwrap();
         assert_eq!(stored(), once);
+
+        // A calendar on Google keeps its copies read as HTML, whatever their
+        // PRODID. A JMAP event's copy is plain text unless its type says
+        // otherwise, whatever product it names.
+        let on_google = seed_calendar_at(
+            &c,
+            "https://apidata.googleusercontent.com/caldav/v2/me%40gmail.com/events",
+            "Google",
+        );
+        c.execute(
+            "INSERT INTO calendar_connections (id, account_id, kind, base_url, remote_account_id)
+             VALUES (2, 1, 'jmap', 'https://jmap.example.com/', 'u1')",
+            [],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO calendars (account_id, connection_id, url) VALUES (1, 2, 'jmap:a')",
+            [],
+        )
+        .unwrap();
+        let on_jmap = c.last_insert_rowid();
+        for (calendar, ical_raw) in [
+            (on_google, raw(other, "Syntax", written)),
+            (on_jmap, raw(google, "Syntax", written)),
+        ] {
+            c.execute(
+                "INSERT INTO calendar_events
+                   (account_id, ical_uid, starts_at, summary, description, calendar_id, ical_raw)
+                 VALUES (1, 'a@example.com', 5000, 'Syntax', ?1, ?2, ?3)",
+                params![as_html, calendar, ical_raw],
+            )
+            .unwrap();
+        }
+        reread_plain_descriptions(&c).unwrap();
+        let after: Vec<String> = stored()[rows.len()..]
+            .iter()
+            .map(|(description, ..)| description.clone())
+            .collect();
+        assert_eq!(after, [as_html, text]);
+
         // And the copies read so from now on.
         for (.., ical_raw) in &rows[..2] {
             assert_eq!(
@@ -3823,6 +3907,67 @@ mod tests {
                 Some(text)
             );
         }
+    }
+
+    #[test]
+    fn a_row_knows_its_calendar_is_on_google() {
+        let c = testutil::calendar_conn();
+        let other = seed_calendar(&c);
+        let google = seed_calendar_at(
+            &c,
+            "https://apidata.googleusercontent.com/caldav/v2/me%40gmail.com/events",
+            "Google",
+        );
+        let on_google = |calendar: Option<i64>| {
+            c.execute(
+                "INSERT INTO calendar_events (account_id, ical_uid, starts_at, calendar_id)
+                 VALUES (1, 'a@example.com', 5000, ?1)",
+                params![calendar],
+            )
+            .unwrap();
+            sync_row_for(&c, c.last_insert_rowid())
+                .unwrap()
+                .unwrap()
+                .on_google
+        };
+        assert!(on_google(Some(google)));
+        assert!(!on_google(Some(other)));
+        assert!(!on_google(None));
+    }
+
+    #[test]
+    fn an_invitation_keeps_its_description_as_the_producer_means_it() {
+        let c = testutil::calendar_conn();
+        let invitation = |prod_id: &str, uid: &str| {
+            format!(
+                "BEGIN:VCALENDAR\r\nPRODID:{prod_id}\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\n\
+                 UID:{uid}\r\nSEQUENCE:0\r\nDTSTAMP:20261101T080000Z\r\n\
+                 DTSTART:20261102T090000Z\r\nDTEND:20261102T100000Z\r\nSUMMARY:Syntax\r\n\
+                 DESCRIPTION:Discuss the <b>literal</b> syntax\\nUse &amp\\; here\r\n\
+                 ORGANIZER:mailto:alice@test.dev\r\nATTENDEE:mailto:me@test.dev\r\n\
+                 END:VEVENT\r\nEND:VCALENDAR\r\n"
+            )
+        };
+        // Plain text, as RFC 5545 has it, from another producer.
+        apply(
+            &c,
+            90,
+            &invitation("-//Example Corp//Calendar//EN", "plain@test"),
+        );
+        assert_eq!(
+            for_message(&c, 90).unwrap()[0].description.as_deref(),
+            Some("Discuss the <b>literal</b> syntax\nUse &amp; here")
+        );
+        // Google's HTML, from Google.
+        apply(
+            &c,
+            91,
+            &invitation("-//Google Inc//Google Calendar 70.9054//EN", "google@test"),
+        );
+        assert_eq!(
+            for_message(&c, 91).unwrap()[0].description.as_deref(),
+            Some("Discuss the literal syntax\nUse & here")
+        );
     }
 
     #[test]

@@ -772,7 +772,11 @@ fn offer_join_link(best: &mut Option<(u8, String)>, rank: u8, url: &str) {
 /// Google Calendar, which writes a formatted description as HTML in
 /// DESCRIPTION, with no alternative representation: its Calendar API has
 /// the description as one field that "can contain HTML". Its CalDAV
-/// copies and the invitations it sends carry this PRODID.
+/// copies and the invitations it sends carry this PRODID. Reading an object
+/// by its PRODID is a deliberate exception to RFC 5545 section 3.7.3, which
+/// says it should not change how the object is read, kept to the one
+/// producer known to put HTML in DESCRIPTION. A copy from a calendar on
+/// Google reads so whatever its PRODID (see [`parse_ics_on`]).
 pub(crate) fn from_google(prod_id: &str) -> bool {
     prod_id
         .trim()
@@ -836,6 +840,12 @@ pub(crate) fn raw_breaks_as_html(html: &str) -> String {
 
 pub fn parse_ics(text: &str) -> Vec<IcsEvent> {
     parse_ics_as(text, None)
+}
+
+/// [`parse_ics`] of a copy from a calendar on Google (`on_google`), whose
+/// DESCRIPTION may hold HTML whatever its PRODID says, or another.
+pub(crate) fn parse_ics_on(text: &str, on_google: bool) -> Vec<IcsEvent> {
+    parse_ics_as(text, on_google.then_some(true))
 }
 
 /// [`parse_ics`], reading descriptions as Google's HTML when `google`
@@ -1485,6 +1495,13 @@ impl CalendarParts {
     /// Whether Google Calendar wrote this calendar (see [`from_google`]).
     fn written_by_google(&self) -> bool {
         self.properties.iter().any(|line| google_prod_id(line))
+    }
+
+    /// Whether this copy, from a calendar on Google (`on_google`) or
+    /// another, has Google's HTML in DESCRIPTION: a calendar on Google says
+    /// so whatever PRODID its copies carry.
+    fn holds_google_html(&self, on_google: bool) -> bool {
+        on_google || self.written_by_google()
     }
 
     fn parse(text: &str) -> Self {

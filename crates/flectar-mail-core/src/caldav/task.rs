@@ -172,14 +172,14 @@ impl OccurrenceChange {
 impl QueuedOccurrence {
     /// `raw`, a copy of the repeating event `uid`, with this change in it:
     /// `raw` itself when it has the change already, None when it has no such
-    /// occurrence (see [`crate::calendar::edit::occurrence_edited`] and
+    /// occurrence (see [`crate::calendar::edit::occurrence_edited_on`] and
     /// [`crate::calendar::edit::without_occurrence`]). `google`: the event is
     /// on a Google calendar (see [`crate::calendar::editor::apply_edited`]).
     pub(crate) fn applied(&self, raw: &str, uid: &str, google: bool) -> Option<String> {
-        use crate::calendar::edit::{OccurrenceEdit, occurrence_edited, without_occurrence};
+        use crate::calendar::edit::{OccurrenceEdit, occurrence_edited_on, without_occurrence};
         match &self.change {
             Some(change) => {
-                let copy = occurrence_edited(
+                let copy = occurrence_edited_on(
                     raw,
                     uid,
                     self.occurrence,
@@ -192,6 +192,7 @@ impl QueuedOccurrence {
                         length: change.length,
                         stamp_ms: self.at,
                     },
+                    google,
                 )?;
                 match &change.editor {
                     Some(patch) => crate::calendar::editor::apply_edited(
