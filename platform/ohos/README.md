@@ -236,8 +236,13 @@ handled (and asserted) in the script, do not "simplify" them away:
   finish; the extension stops the run as soon as its check ends, without
   cancelling the repeating schedule, so it doesn't sit idle for the rest of
   that budget. The check runs in its own process, so a lock file serializes
-  it with the window's store and the window stops any running check before it
-  opens the store.
+  it with the window's store. Before the window waits for that lock it takes
+  a second one, and a running check stops as soon as it sees it, even when
+  the system drops the window's request to stop the check, as it does while
+  the check's process is still starting. The window keeps both locks until
+  its process ends, so while the app stays in the background the system's
+  checks find the store taken and skip. Checks run only once the app's
+  process has ended.
 - **Notification actions**: a button starts the app's `EntryAbility` with the
   action payload; OHOS has no public static-subscriber API to run it without
   the window, so the action is performed as the window opens.
@@ -366,6 +371,10 @@ HarmonyOS 7.0.0.111 (API 26), 2-in-1 (HUAWEI MateBook Pro):
   system suppresses it for native surfaces with a physical keyboard.
 - The email renderer runs on the CPU (upstream enables the GPU path only on
   desktop).
+- New mail is checked in the background only once the app's process has
+  ended (see Background checks above).
+- Event reminders aren't offered yet, since notifications here show only new
+  mail.
 
 ## Tests
 
