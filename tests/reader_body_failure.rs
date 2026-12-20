@@ -59,6 +59,8 @@ const UNREACHABLE: &str =
     "This message couldn't be downloaded. Check the connection and try again.";
 const FAILED: &str = "This message couldn't be downloaded.";
 const TRY_AGAIN: &str = "Try again";
+const ZOOM_IN: &str = "Zoom in";
+const FIND: &str = "Find in message";
 
 struct Headless {
     window: Rc<MinimalSoftwareWindow>,
@@ -107,6 +109,15 @@ fn find_all(window: &slint::Window, label: &str) -> Vec<ItemRc> {
         ControlFlow::<()>::Continue(())
     });
     found
+}
+
+/// Whether Zoom in and Find in message show.
+fn body_controls(window: &slint::Window) -> [bool; 2] {
+    [ZOOM_IN, FIND].map(|label| {
+        find(window, label)
+            .unwrap_or_else(|| panic!("{label} is in the toolbar"))
+            .is_visible()
+    })
 }
 
 /// Whether keyboard focus is in the element labeled `label`.
@@ -164,6 +175,7 @@ fn a_body_that_failed_to_download_says_so_and_asks_again() {
 
     // While it loads, it offers no retry.
     assert!(find(ui.window(), TRY_AGAIN).is_none());
+    assert_eq!(body_controls(ui.window()), [true, true]);
 
     // Offline, it asks for a connection.
     email.set_body_failure("unreachable".into());
@@ -175,6 +187,11 @@ fn a_body_that_failed_to_download_says_so_and_asks_again() {
     settle();
     assert!(find(ui.window(), FAILED).is_some());
     assert!(find(ui.window(), UNREACHABLE).is_none());
+    // Zoom, fit and find have no body to act on, so they're hidden, and
+    // keep their place.
+    let zoom_in = find(ui.window(), ZOOM_IN).expect("Zoom in");
+    let place = zoom_in.geometry();
+    assert_eq!(body_controls(ui.window()), [false, false]);
 
     // The button asks again for the open message, for a screen reader too.
     // The bar also holds a hidden copy of it that measures its width.
@@ -206,4 +223,7 @@ fn a_body_that_failed_to_download_says_so_and_asks_again() {
     settle();
     assert!(find(ui.window(), TRY_AGAIN).is_none());
     assert!(find(ui.window(), FAILED).is_none());
+    // And zoom, fit and find come back where they were.
+    assert_eq!(body_controls(ui.window()), [true, true]);
+    assert_eq!(find(ui.window(), ZOOM_IN).unwrap().geometry(), place);
 }
