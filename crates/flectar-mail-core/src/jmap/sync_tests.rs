@@ -7618,6 +7618,26 @@ fn calendars_server(
     (mock, server)
 }
 
+/// A CalDAV connection of the account to `base_url`, signing in as
+/// `username`.
+async fn caldav_connection(ctx: &SyncCtx, base_url: &str, username: &str) -> i64 {
+    let config = repo::caldav::ConnectionConfig {
+        id: 0,
+        account_id: 1,
+        kind: crate::models::CalendarConnectionKind::Generic,
+        base_url: base_url.to_owned(),
+        username: username.to_owned(),
+        principal_url: None,
+        home_set_url: None,
+        enabled: true,
+        last_error: None,
+    };
+    ctx.calendar_db
+        .write(move |conn| repo::caldav::insert_connection(conn, &config))
+        .await
+        .unwrap()
+}
+
 async fn jmap_connection(ctx: &SyncCtx) -> Option<repo::jmap_calendars::JmapConnection> {
     ctx.calendar_db
         .read(|conn| repo::jmap_calendars::of_account(conn, 1))
@@ -7884,41 +7904,40 @@ async fn jmap_calendars_sync_while_the_session_offers_them() {
     nudges.try_recv().unwrap();
     assert!(events.try_recv().is_err());
 
-    // A CalDAV server on the same site syncs them in its place, as every
-    // event would show twice, until the user removes it.
-    let caldav = ctx
-        .calendar_db
-        .write({
-            let base_url = format!("{}/dav/", mock.connected.base_url);
-            move |conn| {
-                repo::caldav::insert_connection(
-                    conn,
-                    &repo::caldav::ConnectionConfig {
-                        id: 0,
-                        account_id: 1,
-                        kind: crate::models::CalendarConnectionKind::Generic,
-                        base_url,
-                        username: "reader@mail.example".into(),
-                        principal_url: None,
-                        home_set_url: None,
-                        enabled: true,
-                        last_error: None,
-                    },
-                )
-            }
-        })
-        .await
-        .unwrap();
+    // A CalDAV server on the same site that signs in as someone else, such
+    // as a team, syncs other calendars, which sync beside them.
+    let caldav_at = format!("{}/dav/", mock.connected.base_url);
+    let team = caldav_connection(&ctx, &caldav_at, "team@test.dev").await;
+    offer_calendars(&ctx, &mock, &mut known).await;
+    assert!(jmap_connection(&ctx).await.is_some());
+    assert!(events.try_recv().is_err());
+    // One that signs in as the user syncs them in their place, as every
+    // event would show twice, until the user removes it or switches. What
+    // the server offers stays noted for the switch.
+    let caldav = caldav_connection(&ctx, &caldav_at, "ME@test.dev").await;
     offer_calendars(&ctx, &mock, &mut known).await;
     assert!(jmap_connection(&ctx).await.is_none());
     assert!(matches!(
         events.try_recv(),
         Ok(CoreEvent::CalendarUpdated { account_id: 1 })
     ));
-    ctx.calendar_db
-        .write(move |conn| repo::caldav::remove_connection(conn, caldav))
+    let base_url = mock.connected.base_url.clone();
+    let standing_by = ctx
+        .calendar_db
+        .read(move |conn| repo::jmap_calendars::standing_by(conn, 1, &base_url, "mail-account"))
         .await
         .unwrap();
+    assert!(standing_by);
+    let requests = mock.calls("request").len();
+    offer_calendars(&ctx, &mock, &mut known).await;
+    assert_eq!(mock.calls("request").len(), requests);
+    assert!(events.try_recv().is_err());
+    for connection in [caldav, team] {
+        ctx.calendar_db
+            .write(move |conn| repo::caldav::remove_connection(conn, connection))
+            .await
+            .unwrap();
+    }
     offer_calendars(&ctx, &mock, &mut known).await;
     assert!(jmap_connection(&ctx).await.is_some());
 
@@ -7936,12 +7955,278 @@ async fn jmap_calendars_sync_while_the_session_offers_them() {
     assert!(!jmap_connection(&ctx).await.unwrap().enabled);
     assert!(nudges.try_recv().is_err());
 
-    // A server that no longer offers them has them go.
+    // A server that no longer offers them has them go, and the note too.
     offer_calendars(&ctx, &plain, &mut None).await;
     assert!(jmap_connection(&ctx).await.is_none());
+    let noted = ctx
+        .calendar_db
+        .read(|conn| repo::jmap_calendars::offer_of(conn, 1))
+        .await
+        .unwrap();
+    assert_eq!(noted, None);
     for mock in [plain, drafts, mock] {
         mock.task.abort();
     }
+}
+
+/// The iCalendar a CalDAV server holds for the event `uid` titled `title`,
+/// at the time of the mock's events.
+fn caldav_copy(uid: &str, title: &str) -> String {
+    format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\nBEGIN:VEVENT\r\nUID:{uid}\r\n\
+         DTSTAMP:20261201T000000Z\r\nDTSTART;TZID=Europe/Madrid:20261221T090000\r\n\
+         DTEND;TZID=Europe/Madrid:20261221T100000\r\nSUMMARY:{title}\r\nEND:VEVENT\r\n\
+         END:VCALENDAR\r\n"
+    )
+}
+
+/// Stores the CalDAV server's copy of the event `uid` in `calendar`, and
+/// returns its row.
+fn caldav_event(conn: &rusqlite::Connection, calendar: i64, uid: &str, title: &str) -> i64 {
+    let ics = caldav_copy(uid, title);
+    let main = crate::calendar::parse_ics(&ics).remove(0);
+    let href = format!("/dav/{uid}.ics");
+    repo::calendar::upsert_remote(conn, 1, calendar, &href, "\"1\"", &ics, &main).unwrap();
+    conn.query_row(
+        "SELECT id FROM calendar_events WHERE ical_uid = ?1",
+        [uid],
+        |row| row.get(0),
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn calendars_switched_from_caldav_keep_their_events() {
+    let (_dir, ctx, _config) = fixture().await;
+    let writable = |id, name, order| {
+        let mut calendar = jmap_calendar(id, name, order);
+        calendar["myRights"]["mayWriteAll"] = json!(true);
+        calendar
+    };
+    let (server, _calendars) = calendars_server(
+        vec![writable("work", "Work", 1), writable("home", "Home", 2)],
+        vec![
+            calendar_event("e1", &["work"], "Standup"),
+            calendar_event("e2", &["home"], "Dentist"),
+            calendar_event("e3", &["work"], "Retro"),
+        ],
+    );
+    let mock = server.start().await;
+    // The user synced the same calendars over CalDAV, on the same site, and
+    // a team's beside them.
+    let caldav_at = format!("{}/dav/", mock.connected.base_url);
+    let mine = caldav_connection(&ctx, &caldav_at, "me").await;
+    let team = caldav_connection(&ctx, &caldav_at, "team@test.dev").await;
+    let seeded = ctx
+        .calendar_db
+        .write(move |conn| {
+            let config = |id| repo::caldav::get_connection(conn, id).map(Option::unwrap);
+            let (mine, team) = (config(mine)?, config(team)?);
+            let calendar = |connection, url: &str, name, color, shows| {
+                repo::caldav::upsert_calendar_with_initial_enabled(
+                    conn,
+                    connection,
+                    url,
+                    Some(name),
+                    color,
+                    false,
+                    shows,
+                )
+            };
+            let work = calendar(&mine, "/dav/work/", "Work", Some("#112233"), true)?;
+            let home = calendar(&mine, "/dav/home/", "Home", None, false)?;
+            let shared = calendar(&team, "/dav/team/", "Team", None, true)?;
+            repo::caldav::set_default_calendar(conn, 1, home)?;
+            let standup = caldav_event(conn, work, "e1@calendar.example", "Standup");
+            // Dismissed here, which the event keeps.
+            conn.execute(
+                "INSERT INTO calendar_reminders
+                   (event_id, occurrence, account_id, due_at, ends_at, dismissed_at)
+                 VALUES (?1, 0, 1, 10, 20, 15)",
+                [standup],
+            )?;
+            // Moved here, which never reached the CalDAV server.
+            let dentist = caldav_event(conn, home, "e2@calendar.example", "Dentist");
+            let moved = caldav_copy("e2@calendar.example", "Dentist moved");
+            repo::calendar::set_series_copy(conn, dentist, &moved, None)?;
+            conn.execute(
+                "UPDATE calendar_events SET dirty = 1, summary = 'Dentist moved' WHERE id = ?1",
+                [dentist],
+            )?;
+            // Gone from the server since the last CalDAV sync.
+            caldav_event(conn, work, "gone@calendar.example", "Gone");
+            // Made here, and never uploaded.
+            let draft = caldav_event(conn, work, "draft@calendar.example", "Draft");
+            conn.execute(
+                "UPDATE calendar_events SET caldav_href = NULL, etag = NULL, dirty = 1, is_local = 1
+                 WHERE id = ?1",
+                [draft],
+            )?;
+            // Deleted here, which never reached the server.
+            let deleted = caldav_event(conn, work, "e3@calendar.example", "Retro");
+            conn.execute(
+                "UPDATE calendar_events SET deleted = 1, dirty = 1 WHERE id = ?1",
+                [deleted],
+            )?;
+            // Known from mail too.
+            let invitation = caldav_event(conn, work, "invite@calendar.example", "Party");
+            conn.execute(
+                "UPDATE calendar_events SET message_id = 77 WHERE id = ?1",
+                [invitation],
+            )?;
+            caldav_event(conn, shared, "team@calendar.example", "Team lunch");
+            Ok((standup, dentist, draft, invitation))
+        })
+        .await
+        .unwrap();
+    let (standup, dentist, draft, invitation) = seeded;
+    offer_calendars(&ctx, &mock, &mut None).await;
+    assert!(jmap_connection(&ctx).await.is_none());
+
+    let connection = ctx
+        .calendar_db
+        .write(move |conn| {
+            let offer = repo::jmap_calendars::offer_of(conn, 1)?.unwrap();
+            let logins = vec!["me".to_owned(), "me@test.dev".to_owned()];
+            let switching: Vec<_> = repo::caldav::account_connections(conn, 1)?
+                .into_iter()
+                .filter(|connection| {
+                    super::super::calendars::syncs_the_same(connection, &offer.base_url, &logins)
+                })
+                .collect();
+            assert_eq!(
+                switching
+                    .iter()
+                    .map(|connection| connection.id)
+                    .collect::<Vec<_>>(),
+                [mine]
+            );
+            let tx = conn.transaction()?;
+            let connection = super::super::calendars::take_over(&tx, &offer, &switching)?;
+            tx.commit()?;
+            Ok(connection)
+        })
+        .await
+        .unwrap();
+    assert_eq!(jmap_connection(&ctx).await.unwrap().id, connection);
+    let synced = calendar_sync(&ctx, &mock, connection).await;
+    assert!(synced.new_events.is_empty());
+
+    // The server's events are the same events here, which kept their ids,
+    // and the calendars look as the user had them.
+    assert_eq!(
+        shown_events(&ctx).await,
+        showing(&[
+            ("Retro", "Work"),
+            ("Standup", "Work"),
+            ("Team lunch", "Team")
+        ])
+    );
+    let rows = ctx
+        .calendar_db
+        .read(|conn| {
+            let rows = conn
+                .prepare(
+                    "SELECT e.id, e.summary, c.display_name, e.is_local, e.message_id,
+                            e.switched_to, e.dirty
+                     FROM calendar_events e LEFT JOIN calendars c ON c.id = e.calendar_id
+                     ORDER BY e.summary",
+                )?
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, bool>(3)?,
+                        row.get::<_, Option<i64>>(4)?,
+                        row.get::<_, Option<i64>>(5)?,
+                        row.get::<_, bool>(6)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
+        })
+        .await
+        .unwrap();
+    let row = |title: &str| {
+        rows.iter()
+            .find(|row| row.1 == title)
+            .unwrap_or_else(|| panic!("{title} in {rows:?}"))
+    };
+    assert_eq!(row("Standup").0, standup);
+    // One known from mail stays as mail brought it, the server not having it.
+    assert_eq!(
+        (row("Party").0, row("Party").2.as_deref(), row("Party").4),
+        (invitation, None, Some(77))
+    );
+    // The edit that never went up stays beside the server's event, and the
+    // deletion is undone, as the server has the event.
+    assert_eq!(
+        (row("Dentist").0, row("Dentist").2.as_deref()),
+        (dentist, Some("Home"))
+    );
+    assert!(!row("Dentist").6);
+    let copy = row("Dentist moved (conflict copy)");
+    assert_eq!((copy.2.as_deref(), copy.3), (None, true));
+    assert_eq!(row("Retro").2.as_deref(), Some("Work"));
+    // The event made here stays the user's own, and the one the server no
+    // longer has goes.
+    assert_eq!(
+        (row("Draft").0, row("Draft").2.as_deref(), row("Draft").3),
+        (draft, None, true)
+    );
+    assert!(rows.iter().all(|row| row.1 != "Gone" && row.5.is_none()));
+    let calendars = ctx
+        .calendar_db
+        .read(|conn| repo::caldav::list_calendars(conn, Some(1)))
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|calendar| {
+            (
+                calendar.display_name.unwrap(),
+                calendar.connection_id,
+                calendar.color,
+                calendar.enabled,
+                calendar.is_default,
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        calendars,
+        [
+            ("Home".to_owned(), connection, None, false, true),
+            ("Team".to_owned(), team, None, true, false),
+            (
+                "Work".to_owned(),
+                connection,
+                Some("#112233".to_owned()),
+                true,
+                false
+            ),
+        ]
+    );
+    let left = ctx
+        .calendar_db
+        .read(|conn| repo::caldav::account_connections(conn, 1))
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|connection| connection.id)
+        .collect::<Vec<_>>();
+    // The JMAP server first, as Settings lists an account's servers.
+    assert_eq!(left, [connection, team]);
+    // A pass of mail keeps them so, and its reminder stays dismissed.
+    offer_calendars(&ctx, &mock, &mut None).await;
+    assert_eq!(jmap_connection(&ctx).await.unwrap().id, connection);
+    let dismissed = ctx
+        .calendar_db
+        .read(move |conn| repo::event_reminders::get(conn, standup, 0))
+        .await
+        .unwrap()
+        .and_then(|state| state.dismissed_at);
+    assert_eq!(dismissed, Some(15));
+    mock.task.abort();
 }
 
 #[tokio::test]

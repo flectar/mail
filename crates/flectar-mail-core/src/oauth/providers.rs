@@ -184,6 +184,15 @@ fn checked_credentials(
         .map(str::trim)
         .filter(|secret| !secret.is_empty())
         .map(str::to_owned);
+    // OpenHarmony uses Google's desktop client, and its token endpoint needs
+    // the paired secret. Android's installed-app client has none.
+    #[cfg(open_harmony)]
+    if provider == Provider::Gmail && secret.is_none() {
+        return Err(CoreError::Auth(
+            "Google sign-in on OpenHarmony needs the desktop client secret; add it in Sign-in settings."
+                .into(),
+        ));
+    }
     Ok((client_id.trim().to_owned(), secret))
 }
 
@@ -221,7 +230,12 @@ fn bundled_credentials(provider: Provider) -> Option<(String, Option<String>)> {
     // build.rs fills these from the mobile platform's own registrations.
     #[cfg(mobile)]
     let (client_id, client_secret) = match provider {
-        Provider::Gmail => (option_env!("FLECTAR_MOBILE_GOOGLE_CLIENT_ID"), None),
+        // OpenHarmony signs in through Google's desktop client, whose token
+        // endpoint needs its secret; Android's installed-app client has none.
+        Provider::Gmail => (
+            option_env!("FLECTAR_MOBILE_GOOGLE_CLIENT_ID"),
+            option_env!("FLECTAR_MOBILE_GOOGLE_CLIENT_SECRET"),
+        ),
         Provider::Microsoft => (option_env!("FLECTAR_MOBILE_MICROSOFT_CLIENT_ID"), None),
         Provider::Generic => return None,
     };
@@ -262,6 +276,17 @@ pub fn google_reversed_client_id_redirect(client_id: &str) -> Result<String> {
 
 pub fn has_bundled_credentials(provider: Provider) -> bool {
     bundled_credentials(provider).is_some()
+}
+
+/// Whether the registration in use is the one the build bundled, rather than
+/// one entered in Settings or the environment. A platform may need a
+/// different redirect for its own registration, such as OpenHarmony's
+/// custom-scheme Outlook callback.
+pub fn uses_bundled_credentials(provider: Provider) -> bool {
+    let Some((bundled, _)) = bundled_credentials(provider) else {
+        return false;
+    };
+    resolve_credentials(provider).is_ok_and(|(client_id, _)| client_id == bundled)
 }
 
 /// Resolve the OAuth registration used for a new authorization or token
@@ -415,6 +440,13 @@ mod tests {
             checked_credentials(Provider::Gmail, " custom-google-id ", Some(" secret ")).unwrap(),
             ("custom-google-id".into(), Some("secret".into()))
         );
+    }
+
+    #[cfg(open_harmony)]
+    #[test]
+    fn ohos_google_needs_the_desktop_client_secret() {
+        assert!(checked_credentials(Provider::Gmail, "google-id", None).is_err());
+        assert!(checked_credentials(Provider::Gmail, "google-id", Some("secret")).is_ok());
     }
 
     #[test]
