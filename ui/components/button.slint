@@ -9,6 +9,9 @@ import { ButtonFace, FocusRing } from "../look.slint";
 export component Button inherits Rectangle {
     in property <string> text;
     in property <image> icon;
+    // A row with trailing content lines up its label at the start and
+    // reserves this much room before the button's end padding.
+    in property <length> trailing-space;
     in property <bool> has-icon: false;
     in property <bool> colorize-icon: true;
     in property <length> icon-size: LayoutMetrics.icon-size;
@@ -57,6 +60,7 @@ export component Button inherits Rectangle {
         border-radius: root.border-radius;
         text <=> root.text;
         icon: root.icon;
+        trailing-space: root.trailing-space;
         has-icon: root.has-icon;
         colorize-icon: root.colorize-icon;
         icon-size: root.icon-size;

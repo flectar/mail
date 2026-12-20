@@ -1,5 +1,5 @@
 use crate::error::{CoreError, Result};
-use crate::models::{Settings, now_ms, roles};
+use crate::models::{DownloadPolicy, Settings, now_ms, roles};
 use crate::sync::ingest::CHIME_RECENT_MS;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::collections::BTreeMap;
@@ -215,12 +215,22 @@ pub fn get(conn: &Connection, id: i64) -> Result<Option<NotificationOutboxItem>>
     Ok(stmt.query_row(params![id], from_row).optional()?)
 }
 
-/// Pending notifications ready for dispatch, oldest first.
+/// Pending notifications ready for dispatch, oldest first. A row waiting for
+/// its body's preview becomes ready early when the body is cached, or when
+/// its separate preview deadline passes.
 pub fn list_due(conn: &Connection, now: i64, limit: i64) -> Result<Vec<NotificationOutboxItem>> {
     let mut stmt = conn.prepare(&format!(
-        "SELECT {COLUMNS} FROM notification_outbox
-         WHERE state = 'pending' AND (not_before IS NULL OR not_before <= ?1)
-         ORDER BY created_at, id LIMIT ?2"
+        "SELECT {COLUMNS} FROM notification_outbox o
+         WHERE o.state = 'pending'
+           AND (o.not_before IS NULL OR o.not_before <= ?1)
+           AND (o.preview_deadline IS NULL
+                OR o.preview_deadline <= ?1
+                OR NOT EXISTS (
+                    SELECT 1 FROM messages m
+                    WHERE m.id = o.notified_message_id
+                      AND m.body_state <> 'cached'
+                      AND TRIM(COALESCE(m.snippet, '')) = ''))
+         ORDER BY o.created_at, o.id LIMIT ?2"
     ))?;
     let rows = stmt
         .query_map(params![now, limit], from_row)?
@@ -228,8 +238,123 @@ pub fn list_due(conn: &Connection, now: i64, limit: i64) -> Result<Vec<Notificat
     Ok(rows)
 }
 
+/// How long a new-mail notification waits for its body so it can show the
+/// first line under the subject. One wait only: a slow or offline fetch must
+/// not postpone the notification any longer.
+pub const PREVIEW_WAIT_MS: i64 = 2_000;
+
+/// How many notifications may wait for their bodies at once. A large catch-up
+/// run lets the rest go out without a preview so it doesn't tie up the
+/// reader's body connection.
+pub const PREVIEW_WAIT_LIMIT: i64 = 4;
+
+/// A pending notification whose message body may still supply its preview.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreviewWait {
+    pub outbox_id: i64,
+    pub account_id: i64,
+    pub message_id: i64,
+    /// `none` means the body still needs fetching; `fetching` is already on
+    /// its way.
+    pub body_state: String,
+}
+
+/// The part of an account's settings this query needs.
+#[derive(serde::Deserialize)]
+struct DownloadSetting {
+    #[serde(default)]
+    download: DownloadPolicy,
+}
+
+/// Pending notifications that [`decide`] would publish and whose message has
+/// no snippet yet, so the body could still add the first line. Only accounts
+/// that download message bodies ahead of time take part: a headers-only
+/// account fetches a body when it is opened, and the wait must not start that
+/// download earlier. At most `limit` rows wait at once, those still waiting
+/// for their bodies included, so a catch-up run that dispatches in several
+/// batches doesn't start more fetches with each one. The caller fetches the
+/// bodies of the rows returned, then postpones them until
+/// `now + PREVIEW_WAIT_MS`.
+pub fn due_preview_waits(
+    conn: &Connection,
+    settings: &Settings,
+    now: i64,
+    limit: i64,
+) -> Result<Vec<PreviewWait>> {
+    let waiting: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM notification_outbox o
+         JOIN messages m ON m.id = o.notified_message_id
+         WHERE o.state = 'pending'
+           AND o.preview_deadline > ?1
+           AND m.body_state <> 'cached'
+           AND TRIM(COALESCE(m.snippet, '')) = ''",
+        params![now],
+        |row| row.get(0),
+    )?;
+    let limit = limit - waiting;
+    if limit <= 0 {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn.prepare(
+        "SELECT o.*, m.body_state, a.settings_json
+         FROM notification_outbox o
+         JOIN messages m ON m.id = o.notified_message_id
+         JOIN accounts a ON a.id = o.account_id
+         WHERE o.state = 'pending'
+           AND (o.not_before IS NULL OR o.not_before <= ?1)
+           AND o.preview_deadline IS NULL
+           AND m.body_state <> 'cached'
+           AND TRIM(COALESCE(m.snippet, '')) = ''
+         ORDER BY o.created_at, o.id",
+    )?;
+    let rows = stmt
+        .query_map(params![now], |row| {
+            Ok((
+                from_row(row)?,
+                row.get::<_, String>("body_state")?,
+                row.get::<_, String>("settings_json")?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut waits = Vec::new();
+    for (item, body_state, settings_json) in rows {
+        if waits.len() as i64 >= limit {
+            break;
+        }
+        let download = serde_json::from_str::<DownloadSetting>(&settings_json)
+            .map(|settings| settings.download)
+            .unwrap_or_default();
+        if download == DownloadPolicy::Headers {
+            continue;
+        }
+        if !matches!(decide(conn, settings, now, &item)?, Decision::Publish(_)) {
+            continue;
+        }
+        waits.push(PreviewWait {
+            outbox_id: item.id,
+            account_id: item.account_id,
+            message_id: item.notified_message_id,
+            body_state,
+        });
+    }
+    Ok(waits)
+}
+
+/// Mark that a notification gave its body a moment to arrive, with a deadline
+/// separate from `not_before`. Returns whether a pending row was updated.
+pub fn mark_preview_waited(conn: &Connection, id: i64, deadline: i64) -> Result<bool> {
+    Ok(conn.execute(
+        "UPDATE notification_outbox
+         SET preview_deadline = ?2
+         WHERE id = ?1 AND state = 'pending' AND preview_deadline IS NULL",
+        params![id, deadline],
+    )? > 0)
+}
+
 /// Claim a due row immediately before calling the native notification API.
-/// Attempts count actual delivery starts rather than scheduling failures.
+/// Attempts count actual delivery starts rather than scheduling failures. The
+/// preview deadline stays, so a row sent back by `retry` or
+/// `recover_delivering` doesn't wait for its body again.
 pub fn try_claim(conn: &Connection, id: i64, claimed_at: i64) -> Result<bool> {
     Ok(conn.execute(
         "UPDATE notification_outbox
@@ -250,7 +375,7 @@ pub fn mark_delivered(
     Ok(conn.execute(
         "UPDATE notification_outbox
          SET state = 'delivered', in_summary = ?2, delivered_at = ?3, not_before = NULL,
-             last_error = NULL
+             preview_deadline = NULL, last_error = NULL
          WHERE id = ?1 AND state IN ('pending','delivering')",
         params![id, in_summary, delivered_at],
     )? > 0)
@@ -265,7 +390,7 @@ pub fn mark_suppressed(
     Ok(conn.execute(
         "UPDATE notification_outbox
          SET state = 'suppressed', suppressed_at = ?2, suppression_reason = ?3,
-             not_before = NULL, last_error = NULL
+             not_before = NULL, preview_deadline = NULL, last_error = NULL
          WHERE id = ?1 AND state IN ('pending','delivering')",
         params![id, suppressed_at, reason],
     )? > 0)
@@ -599,11 +724,23 @@ fn scope_allows(settings: &Settings, tab: &str) -> bool {
     }
 }
 
-/// When the next postponed notification falls due, if any.
+/// When the next postponed notification falls due, if any. A route wait or
+/// retry uses `not_before`; a preview wait uses its own deadline unless the
+/// body arrived first.
 pub fn next_due_at(conn: &Connection, now: i64) -> Result<Option<i64>> {
     Ok(conn.query_row(
-        "SELECT MIN(not_before) FROM notification_outbox
-         WHERE state = 'pending' AND not_before > ?1",
+        "SELECT MIN(due) FROM (
+             SELECT MAX(COALESCE(o.not_before, 0), COALESCE(o.preview_deadline, 0)) AS due
+             FROM notification_outbox o
+             WHERE o.state = 'pending'
+               AND ((o.not_before IS NOT NULL AND o.not_before > ?1)
+                 OR (o.preview_deadline IS NOT NULL AND o.preview_deadline > ?1
+                     AND EXISTS (
+                         SELECT 1 FROM messages m
+                         WHERE m.id = o.notified_message_id
+                           AND m.body_state <> 'cached'
+                           AND TRIM(COALESCE(m.snippet, '')) = '')))
+         ) WHERE due > ?1",
         params![now],
         |row| row.get(0),
     )?)
@@ -644,6 +781,36 @@ pub fn shown(conn: &Connection) -> Result<Withdrawal> {
         .query_map([], shown_row)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     withdrawal(conn, rows)
+}
+
+/// Whether the notification `account_id` showed for `message_id` is still
+/// about that message: its row is there, it is the row the notification was
+/// shown for, and that notification went to the system on its own. A number
+/// of a row that is gone is given to another row, which a notification still
+/// on screen knows nothing of, so a button on it acts only where this holds.
+///
+/// The system shows one notification for an account's message of a number,
+/// the last it was given, so the one on screen is this message's once the
+/// system has its own. A notification the store has no row of, which a
+/// start over could not read ([`crate::start_over`]), is thereby never taken
+/// for the one of a later message: not of another account's, and not of one
+/// that was told of in a summary or waits to be told of.
+///
+/// It does not hold either while a notification the account showed under
+/// the number for a message that is gone is still on screen: nothing tells
+/// the two apart until that one is taken back.
+pub fn names_its_message(conn: &Connection, account_id: i64, message_id: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM notification_outbox
+                        WHERE message_id = ?2 AND notified_message_id = ?2
+                          AND account_id = ?1 AND in_summary = 0
+                          AND state IN ('delivering', 'delivered', 'withdrawn'))
+            AND NOT EXISTS (SELECT 1 FROM notification_outbox
+                            WHERE notified_message_id = ?2 AND message_id IS NOT ?2
+                              AND account_id = ?1 AND state = 'delivered')",
+        params![account_id, message_id],
+        |row| row.get(0),
+    )?)
 }
 
 fn shown_row(row: &Row) -> rusqlite::Result<(i64, ShownNotification, bool)> {
@@ -781,6 +948,154 @@ mod tests {
         assert_eq!(row.attempts, 3);
         assert_eq!(row.delivered_at, Some(61));
         assert!(list_due(&c, i64::MAX, 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn preview_waits_only_once_and_only_for_bodies_that_download_ahead() {
+        let c = testutil::conn();
+        testutil::seed_account(&c);
+        let settings = Settings::default();
+        let (_, message_id) = testutil::seed_message(&c, "alice@test.dev", "Body", false);
+        let id = enqueue_at(&c, message_id, false, 10).unwrap();
+
+        // IMAP seeds have no snippet until their body is fetched.
+        let waits = due_preview_waits(&c, &settings, 10, 10).unwrap();
+        assert_eq!(waits.len(), 1);
+        assert_eq!(waits[0].outbox_id, id);
+        assert_eq!(waits[0].message_id, message_id);
+        assert_eq!(waits[0].body_state, "none");
+
+        // The preview deadline is separate from not_before and holds the row
+        // only until its body is cached or the deadline passes.
+        assert!(mark_preview_waited(&c, id, 20).unwrap());
+        assert!(due_preview_waits(&c, &settings, 19, 10).unwrap().is_empty());
+        assert!(list_due(&c, 19, 10).unwrap().is_empty());
+        assert_eq!(next_due_at(&c, 10).unwrap(), Some(20));
+
+        // A body that lands early releases the notification before the deadline.
+        c.execute(
+            "UPDATE messages SET body_state = 'cached', snippet = 'Hello' WHERE id = ?1",
+            params![message_id],
+        )
+        .unwrap();
+        assert_eq!(list_due(&c, 15, 10).unwrap().len(), 1);
+        assert_eq!(next_due_at(&c, 15).unwrap(), None);
+
+        // Headers-only accounts fetch a body when it is opened: no wait.
+        let (_, headers_message) = testutil::seed_message(&c, "bob@test.dev", "Headers", false);
+        c.execute(
+            "UPDATE accounts SET settings_json = '{\"download\":\"headers\"}' WHERE id = 1",
+            [],
+        )
+        .unwrap();
+        enqueue_at(&c, headers_message, false, 30).unwrap();
+        assert!(due_preview_waits(&c, &settings, 30, 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn preview_waits_skip_hidden_mail_and_cap_the_batch() {
+        let c = testutil::conn();
+        testutil::seed_account(&c);
+        let settings = Settings::default();
+        let (_, read_message) = testutil::seed_message(&c, "alice@test.dev", "Read", false);
+        enqueue_at(&c, read_message, false, 10).unwrap();
+        let (_, automated) = testutil::seed_message(&c, "news@test.dev", "Digest", true);
+        enqueue_at(&c, automated, false, 10).unwrap();
+
+        // Notifications off: decide suppresses them, so no body is fetched.
+        let off = Settings {
+            notifications_enabled: false,
+            ..Settings::default()
+        };
+        assert!(due_preview_waits(&c, &off, 10, 10).unwrap().is_empty());
+
+        // Read mail and mail outside the notification scope are skipped too.
+        c.execute(
+            "UPDATE messages SET is_read = 1 WHERE id = ?1",
+            params![read_message],
+        )
+        .unwrap();
+        let important = Settings {
+            notification_scope: "important".into(),
+            ..Settings::default()
+        };
+        assert!(
+            due_preview_waits(&c, &important, 10, 10)
+                .unwrap()
+                .is_empty()
+        );
+
+        // A large catch-up waits for only the first few publishable rows; the
+        // rest go out without a preview instead of fetching all their bodies.
+        for index in 0..PREVIEW_WAIT_LIMIT + 2 {
+            let (_, message_id) =
+                testutil::seed_message(&c, "bob@test.dev", &format!("Batch {index}"), false);
+            enqueue_at(&c, message_id, false, 20).unwrap();
+        }
+        let waits = due_preview_waits(&c, &settings, 20, PREVIEW_WAIT_LIMIT).unwrap();
+        assert_eq!(waits.len(), PREVIEW_WAIT_LIMIT as usize);
+        for wait in &waits {
+            assert!(mark_preview_waited(&c, wait.outbox_id, 2020).unwrap());
+        }
+        let settled = settle_due(&c, &settings, 20, 10).unwrap();
+        assert_eq!(settled.claimed.len(), 2);
+
+        // Rows still waiting for their bodies count against the limit, so
+        // the next batch of the same catch-up starts no more fetches.
+        let (_, late_message) = testutil::seed_message(&c, "bob@test.dev", "Late", false);
+        let late = enqueue_at(&c, late_message, false, 21).unwrap();
+        assert!(
+            due_preview_waits(&c, &settings, 21, PREVIEW_WAIT_LIMIT)
+                .unwrap()
+                .is_empty()
+        );
+        // A body that arrives frees its place.
+        c.execute(
+            "UPDATE messages SET body_state = 'cached', snippet = 'Hello' WHERE id = ?1",
+            params![waits[0].message_id],
+        )
+        .unwrap();
+        let waits = due_preview_waits(&c, &settings, 22, PREVIEW_WAIT_LIMIT).unwrap();
+        assert_eq!(
+            waits.iter().map(|wait| wait.outbox_id).collect::<Vec<_>>(),
+            [late]
+        );
+    }
+
+    #[test]
+    fn a_notification_sent_back_for_another_try_waits_for_its_body_once() {
+        let c = testutil::conn();
+        testutil::seed_account(&c);
+        let settings = Settings::default();
+        let (_, message_id) = testutil::seed_message(&c, "alice@test.dev", "Body", false);
+        let id = enqueue_at(&c, message_id, false, 10).unwrap();
+        assert_eq!(
+            due_preview_waits(&c, &settings, 10, PREVIEW_WAIT_LIMIT)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(mark_preview_waited(&c, id, 20).unwrap());
+
+        // The body doesn't come in time, and the host asks for another try.
+        assert!(try_claim(&c, id, 20).unwrap());
+        assert!(retry(&c, id, 30, "busy").unwrap());
+        assert!(
+            due_preview_waits(&c, &settings, 30, PREVIEW_WAIT_LIMIT)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(list_due(&c, 30, 10).unwrap().len(), 1);
+
+        // Nor after the app stopped between the claim and the outcome.
+        assert!(try_claim(&c, id, 30).unwrap());
+        assert_eq!(recover_delivering(&c, 40).unwrap(), 1);
+        assert!(
+            due_preview_waits(&c, &settings, 40, PREVIEW_WAIT_LIMIT)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(list_due(&c, 40, 10).unwrap().len(), 1);
     }
 
     #[test]
@@ -1048,6 +1363,77 @@ mod tests {
         assert!(try_claim(c, id, 20).unwrap());
         assert!(mark_delivered(c, id, in_summary, 30).unwrap());
         (id, message_id)
+    }
+
+    #[test]
+    fn a_notification_names_its_message_until_the_row_is_another() {
+        let c = testutil::conn();
+        testutil::seed_account(&c);
+        let (_, message_id) = testutil::seed_message(&c, "alice@test.dev", "Deployment", false);
+        // Mail nobody was told of has no notification.
+        assert!(!names_its_message(&c, 1, message_id).unwrap());
+        let id = enqueue_at(&c, message_id, false, 10).unwrap();
+        assert!(try_claim(&c, id, 20).unwrap());
+        assert!(mark_delivered(&c, id, false, 21).unwrap());
+        assert!(names_its_message(&c, 1, message_id).unwrap());
+        // Taken back, it is still about the message it was shown for.
+        mark_withdrawn(&c, &[id], 30).unwrap();
+        assert!(names_its_message(&c, 1, message_id).unwrap());
+
+        // The message goes, and another gets its number: the notification
+        // that was shown under it is not about that one.
+        c.execute("DELETE FROM messages WHERE id = ?1", params![message_id])
+            .unwrap();
+        assert!(!names_its_message(&c, 1, message_id).unwrap());
+        let (_, another) = testutil::seed_message(&c, "bob@test.dev", "Another", false);
+        assert_eq!(another, message_id);
+        assert!(!names_its_message(&c, 1, message_id).unwrap());
+        // Until the system has that one's own.
+        let told = enqueue_at(&c, another, false, 40).unwrap();
+        assert!(!names_its_message(&c, 1, message_id).unwrap());
+        assert!(try_claim(&c, told, 41).unwrap());
+        assert!(mark_delivered(&c, told, false, 42).unwrap());
+        assert!(names_its_message(&c, 1, message_id).unwrap());
+
+        // That message goes too, with its notification on screen, and a
+        // third gets the number and is told of: a button of either
+        // notification names the number, so neither acts until the older
+        // one is taken back.
+        c.execute("DELETE FROM messages WHERE id = ?1", params![another])
+            .unwrap();
+        let (_, third) = testutil::seed_message(&c, "cy@test.dev", "A third", false);
+        assert_eq!(third, message_id);
+        let again = enqueue_at(&c, third, false, 50).unwrap();
+        assert!(try_claim(&c, again, 51).unwrap());
+        assert!(mark_delivered(&c, again, false, 52).unwrap());
+        assert!(!names_its_message(&c, 1, message_id).unwrap());
+        mark_withdrawn(&c, &[told], 60).unwrap();
+        assert!(names_its_message(&c, 1, message_id).unwrap());
+    }
+
+    #[test]
+    fn a_notification_the_store_has_no_row_of_is_not_a_later_messages() {
+        // A notification is on screen for a message of the number, and the
+        // store does not know: a start over could not read its row.
+        let c = testutil::conn();
+        testutil::seed_account(&c);
+        let (_, message_id) = testutil::seed_message(&c, "alice@test.dev", "Deployment", false);
+        let id = enqueue_at(&c, message_id, false, 10).unwrap();
+        // Mail that waits to be told of has no notification of its own yet.
+        assert!(!names_its_message(&c, 1, message_id).unwrap());
+        assert!(try_claim(&c, id, 20).unwrap());
+        // Told of in its account's summary, it never has one.
+        assert!(mark_delivered(&c, id, true, 21).unwrap());
+        assert!(!names_its_message(&c, 1, message_id).unwrap());
+        c.execute(
+            "UPDATE notification_outbox SET in_summary = 0 WHERE id = ?1",
+            params![id],
+        )
+        .unwrap();
+        assert!(names_its_message(&c, 1, message_id).unwrap());
+        // The system keeps the notifications of each account apart, so the
+        // one another account had on screen under the number is not this.
+        assert!(!names_its_message(&c, 2, message_id).unwrap());
     }
 
     #[test]

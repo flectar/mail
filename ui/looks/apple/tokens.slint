@@ -55,6 +55,7 @@ export global LayoutMetrics {
     out property <length> corner-radius: 6px;
     out property <length> container-radius: 10px;
     out property <length> small-radius: 4.5px;
+    out property <length> check-radius: root.small-radius;
     // Room on either side of a button's label, and of a field's text.
     out property <length> button-padding: 12px;
     out property <length> field-padding: 8px;
@@ -300,42 +301,66 @@ export global RailMetrics {
 // Mac's window has them: round-shouldered, outline icons, the close button
 // under the pointer only and the current tab's title in semibold.
 export global TabStripMetrics {
-    // The room above the tabs, and how far above its middle a tab's content
-    // is centred.
-    out property <length> top: 6px;
-    out property <length> middle-lift: 1px;
-    // The active tab's corners over the control corners. It stands in the
-    // bar as a box of its own (active-tab.slint), so it has no foot.
-    out property <float> corner-scale: 1.5;
+    // The tabs stand in the middle of the bar, on the line of the window's
+    // buttons: no room above them, and nothing lifts a tab's content.
+    out property <length> top: 0px;
+    out property <length> middle-lift: 0px;
+    // The active tab is a pill in the tabs' track (active-tab.slint,
+    // tabs.slint), so it has no foot. The fill under the pointer on another
+    // tab is a pill of that size: 24 px tall, with twice a control's corners.
+    out property <float> corner-scale: 2;
     out property <length> foot: 0px;
-    // The fill under the pointer on another tab.
-    out property <length> hover-height: 26px;
-    out property <length> hover-corner-inset: 2px;
-    // A tab's icon and label. Every tab's icon is an outline drawing, in the
-    // title color on the active tab.
+    out property <length> hover-height: 24px;
+    out property <length> hover-corner-inset: 0px;
+    // A tab's icon and label stand in the middle of the tab. A label too
+    // long for that starts after the close button's room and runs on to the
+    // pill's end. Every tab's icon is an outline drawing, in the title color
+    // on the active tab.
     out property <length> icon-size: 14px;
     out property <bool> plain-icons: true;
-    out property <length> label-x: 32px;
-    out property <length> label-end: 30px;
+    out property <length> icon-x: 28px;
+    out property <length> label-x: 48px;
+    out property <length> label-end: 12px;
+    out property <bool> centered: true;
     // The active tab's label is semibold and the others' regular.
     out property <bool> bold-active-label: true;
     // The close button shows on the active tab and under the pointer, as a
-    // round one.
+    // round one at the tab's start, as far inside the pill as it is from the
+    // pill's top.
     out property <bool> close-always-shown: false;
+    out property <bool> close-at-start: true;
+    out property <length> close-inset: 5px;
     out property <length> close-width: 18px;
     out property <length> close-height: 18px;
     out property <float> close-corner-scale: 0.9;
-    // The close and new-tab buttons' icons.
+    // The close and new-tab buttons' icons. The new-tab button is a round
+    // one of glass (tabs.slint), as tall as the tabs' track, so its corners
+    // are half its height.
     out property <length> button-icon-size: 12px;
-    out property <length> new-tab-height: 24px;
-    out property <length> new-tab-corner-inset: 0px;
+    out property <length> new-tab-width: 28px;
+    out property <length> new-tab-height: 28px;
+    out property <length> new-tab-corner-inset: LayoutMetrics.corner-radius - root.new-tab-height / 2;
     out property <length> new-tab-gap: 4px;
-    // The strip is a title bar, a shade off the sidebar's ground.
-    out property <bool> on-page: false;
-    // What a strip on the window stands on.
+    // The profile switcher before the tabs is a capsule of glass, as tall as
+    // the tabs' track and the new-tab button.
+    out property <length> profile-height: root.new-tab-height;
+    // The strip is the window itself: a Mac's bar has no fill and no line of
+    // its own, and what is in it floats over the window.
+    out property <bool> on-page: true;
     out property <color> ground: AppTheme.page-bg;
-    // The line under the strip, which the active tab opens.
-    out property <length> border-width: 1px;
+    out property <length> border-width: 0px;
+    // The tabs stand in their track (tabs.slint), so the fill under the
+    // pointer and the rule between two tabs are the washes that show on it:
+    // the one a glass button has under the pointer, and separatorColor.
+    out property <bool> in-track: true;
+    out property <color> track-hover: Apple.tertiary-fill;
+    out property <color> track-rule: Apple.separator-wash;
+    // No layer of the look's own lies under the strip. A pane's bars and the
+    // canvas a document stands on have the pane's own colors, and the active
+    // tab opens into those.
+    out property <bool> layered: false;
+    out property <color> layer: transparent;
+    out property <color> content: transparent;
     // With the tabs switched off there is no bar, and the window's buttons
     // stand in the head of the sidebar's panel, as a Mac's do
     // (switcher.slint). They share the toolbars' row, which is this tall.
@@ -507,25 +532,6 @@ export global SettingsMetrics {
     // The list of pages is a sidebar like every workspace's, on the sidebar's
     // ground with a line beside it.
     out property <bool> sidebar-on-page: false;
-}
-
-// The pill that names the profile the mail shows, in the title bar and across
-// a sidebar (ui/components/profile-switcher.slint).
-export global ProfilePillMetrics {
-    // "All accounts" is words in the title bar, filled only under the
-    // pointer; a profile has its color. In the sidebar's panel it is a
-    // pop-up button, with a quiet fill.
-    out property <bool> plain-all: true;
-    out property <bool> plain-all-in-sidebar: false;
-    // A control's corners, in both places.
-    out property <length> radius: LayoutMetrics.corner-radius;
-    out property <length> sidebar-corner-inset: 0px;
-    // The title bar's small text.
-    out property <relative-font-size> label-size: TypeScale.caption;
-    out property <int> label-weight: 500;
-    // The chevron, and its room at the pill's end.
-    out property <length> chevron-size: 12px;
-    out property <length> chevron-end: 6px;
 }
 
 // What a control is in every view, where its face alone can't say it

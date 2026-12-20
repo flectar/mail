@@ -1,0 +1,128 @@
+import { ControlMetrics, LayoutMetrics } from "../design-system.slint";
+import { FocusVisibleScope } from "focus-visible-scope.slint";
+import { FocusRing, MenuButtonFace } from "../look.slint";
+import { PopupMenu, PopupMenuEntry } from "popup-menu.slint";
+
+// A button that shows what its menu chose and opens that menu: the choice's
+// name, its dot where it has one, and a chevron. The menu is the app's own
+// (popup-menu.slint) and takes its entries as that one does. Return, Space
+// and Down open it with its first entry highlighted, as the WAI-ARIA menu
+// button has it, and a press on the open menu's button closes it
+// (docs/design-system.md).
+export component MenuButton inherits Rectangle {
+    // The choice the button shows: its name and its dot, transparent for
+    // none.
+    in property <string> text;
+    in property <color> dot;
+    // What the button chooses, for screen readers, which hear `text` as its
+    // value. Without one they hear `text` as its name.
+    in property <string> label;
+    // It stands on a bar, such as the one at the window's top, where a look
+    // may draw it as that bar's own buttons.
+    in property <bool> on-bar: false;
+    // The choice narrows what the view shows, as a filter that is on does,
+    // which a look may mark.
+    in property <bool> selected: false;
+    in property <bool> enabled: true;
+    // The menu's entries, as PopupMenu takes them.
+    in property <[PopupMenuEntry]> entries;
+    in property <[PopupMenuEntry]> model;
+    in property <[PopupMenuEntry]> trailing;
+    in property <bool> check-column: false;
+    // Touch-sized rows in the menu, as on phones.
+    in property <bool> compact: false;
+    // The width that shows the whole name, for a button sized to it.
+    out property <length> content-width: face.content-width();
+    out property <bool> open: menu.is-open;
+    out property <bool> focus-visible: keyboard.focus-visible;
+    // As PopupMenu's.
+    callback activated(id: string, index: int);
+
+    private property <string> name: root.label != "" ? root.label : root.text;
+
+    height: LayoutMetrics.medium-control-height;
+    border-radius: LayoutMetrics.corner-radius;
+    forward-focus: keyboard;
+    accessible-role: button;
+    accessible-label: root.name;
+    accessible-value: root.label != "" ? root.text : "";
+    accessible-enabled: root.enabled;
+    accessible-expandable: true;
+    accessible-expanded: root.open;
+    accessible-action-expand => { root.toggle(keyboard.focus-visible); }
+    accessible-action-default => { root.toggle(keyboard.focus-visible); }
+
+    // Opens the menu under the button, or closes the open one.
+    function toggle(from-keyboard: bool) {
+        if !root.enabled {
+            return;
+        }
+        if root.open {
+            menu.close();
+        } else {
+            menu.open-below(root.absolute-position.x, root.absolute-position.y, root.width, root.height, from-keyboard);
+        }
+    }
+
+    // The look's face draws the button and the root stays a plain box, so
+    // Slint builds the button and its menu once (docs/design-system.md,
+    // Don't).
+    face := MenuButtonFace {
+        width: parent.width;
+        height: parent.height;
+        border-radius: root.border-radius;
+        text: root.text;
+        dot: root.dot;
+        on-bar: root.on-bar;
+        selected: root.selected;
+        enabled: root.enabled;
+        hovered: area.has-hover && root.enabled;
+        pressed: area.pressed;
+        focus-visible: keyboard.focus-visible;
+        open: root.open;
+    }
+
+    // A look whose faces draw the focus in their own shape has no ring here.
+    if keyboard.focus-visible && !ControlMetrics.faces-draw-focus : FocusRing {
+        radius: root.border-radius;
+        around-width: root.width;
+        around-height: root.height;
+    }
+
+    keyboard := FocusVisibleScope {
+        enabled: root.enabled;
+        accessible-role: none;
+        key-pressed(event) => {
+            if event.modifiers.control || event.modifiers.meta {
+                return reject;
+            }
+            if event.text == Key.Return || event.text == Key.Space || event.text == Key.DownArrow {
+                root.toggle(true);
+                return accept;
+            }
+            reject
+        }
+    }
+
+    area := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => {
+            keyboard.focus();
+            keyboard.pointer-activated();
+            root.toggle(false);
+        }
+    }
+
+    menu := PopupMenu {
+        label: root.name;
+        entries: root.entries;
+        model: root.model;
+        trailing: root.trailing;
+        check-column: root.check-column;
+        compact: root.compact;
+        // No narrower than its button, as a pop-up button's menu is.
+        min-menu-width: max(128px, root.width);
+        activated(id, index) => { root.activated(id, index); }
+    }
+}

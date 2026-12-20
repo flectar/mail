@@ -1,5 +1,7 @@
+#[path = "support/core.rs"]
+mod test_core;
+
 use flectar_mail_core::{
-    Core,
     config::Paths,
     db::repo,
     models::{Signature, SignatureDefaults},
@@ -9,7 +11,7 @@ use flectar_mail_core::{
 async fn signature_ownership_defaults_sanitization_and_persistence() {
     let temp = tempfile::tempdir().unwrap();
     let paths = Paths::for_tests(temp.path());
-    let core = Core::start(paths.clone()).await.unwrap();
+    let core = test_core::start(paths.clone()).await.unwrap();
     core.db.write(|conn| {
         conn.execute_batch("INSERT INTO accounts(id,email,provider,auth_kind,username,incoming_host,incoming_port,smtp_host,smtp_port,created_at,mail_protocol,settings_json) VALUES (1,'alice@example.org','generic','password','alice','imap.example.org',993,'smtp.example.org',465,0,'imap','{\"connection\":{\"incomingSecurity\":\"tls\",\"smtpSecurity\":\"tls\"}}'),(2,'bob@example.org','generic','password','bob','imap.example.org',993,'smtp.example.org',465,0,'imap','{\"connection\":{\"incomingSecurity\":\"tls\",\"smtpSecurity\":\"tls\"}}')")?;
         Ok(())
@@ -47,7 +49,7 @@ async fn signature_ownership_defaults_sanitization_and_persistence() {
     core.delete_signature(2, saved.id.clone()).await.unwrap();
     assert_eq!(core.get_settings().await.unwrap().signature_list.len(), 1);
     drop(core);
-    let core = Core::start(paths).await.unwrap();
+    let core = test_core::start(paths).await.unwrap();
     let settings = core.get_settings().await.unwrap();
     assert_eq!(
         settings.signature_defaults["1"].new_id,
@@ -75,7 +77,9 @@ async fn protected_drafts_stay_local_and_queued_policy_cannot_downgrade() {
         models::{Address, SaveDraftArgs},
     };
     let temp = tempfile::tempdir().unwrap();
-    let core = Core::start(Paths::for_tests(temp.path())).await.unwrap();
+    let core = test_core::start(Paths::for_tests(temp.path()))
+        .await
+        .unwrap();
     let policy = MailSecurity {
         require_encryption: true,
         signing_fingerprint: "INVALID-IMPORTED-FINGERPRINT".into(),

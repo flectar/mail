@@ -1197,7 +1197,7 @@ impl Core {
                     let mirror = store::load_mirror(conn)?;
                     let local =
                         collections::snapshot(conn, &names, &mirror, (device_id, device_body))?;
-                    Ok(!store::untracked(conn, &local)?
+                    Ok(!store::untracked(conn, &local, &mirror)?
                         && (paused || store::outbox_is_empty(conn)?))
                 })
                 .await?;

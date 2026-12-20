@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
-trap 'status=$?; printf "macOS packaging failed at line %s: %s\n" "$LINENO" "$BASH_COMMAND" >&2; exit "$status"' ERR
+# set -e then exits with the failed command's status.
+trap 'printf "macOS packaging failed at line %s: %s\n" "$LINENO" "$BASH_COMMAND" >&2' ERR
 
-project_dir="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+project_dir="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
 binary_path="${1:-$project_dir/target/release/flectar-mail}"
 output_dir="${2:-$project_dir/target/macos}"
 architecture="${3:-$(uname -m)}"
@@ -72,16 +73,18 @@ sed \
   -e "s/@VERSION@/$native_version/g" \
   "$project_dir/platform/macos/Info.plist.in" > "$app_dir/Contents/Info.plist"
 
-# Sign nested code before the containing app. Distribution signing and
-# notarization replace these ad-hoc identities when Apple credentials exist.
+# Sign nested code before the containing app. These ad-hoc signatures are for
+# builds without Apple credentials; sign-macos-release.sh replaces them with
+# the Developer ID and notarizes the app when the credentials exist.
 codesign --force --sign - "$app_dir/Contents/Frameworks/libpdfium.dylib"
 # The hardened runtime ignores DYLD_ variables, so other programs can't load
 # code into the app to read its keychain items. Its library validation would
 # refuse the PDFium library that the PDF worker loads with dlopen()
 # (src/pdf_preview.rs), because ad-hoc signatures have no Team ID, so the
-# entitlements turn that one check off. Drop them once one Developer ID signs
-# both. With library validation off, Gatekeeper rejects any library or rpath
-# load command that points outside the app and the system.
+# entitlements turn that one check off. The Developer ID signing leaves them
+# out: one team signs both there, which library validation accepts. With
+# library validation off, Gatekeeper rejects any library or rpath load
+# command that points outside the app and the system.
 entitlements="$project_dir/platform/macos/flectar-mail.entitlements"
 plutil -lint "$entitlements"
 codesign --force --options runtime --entitlements "$entitlements" --sign - "$app_dir"
@@ -99,16 +102,6 @@ mkdir -p "$output_dir"
 ditto -c -k --sequesterRsrc --keepParent "$app_dir" "$archive_path.zip"
 printf 'Built %s\n' "$archive_path.zip"
 
-# Use a separate source folder so the disk image contains only the app and the
-# usual Applications shortcut, not the ZIP or a previous disk image.
-staging="$output_dir/dmg-staging"
-rm -rf "$staging"
-mkdir -p "$staging"
-ditto "$app_dir" "$staging/Flectar Mail.app"
-ln -s /Applications "$staging/Applications"
-hdiutil create -volname "Flectar Mail" -srcfolder "$staging" -ov -format UDZO \
-  "$archive_path.dmg"
-hdiutil verify "$archive_path.dmg"
+bash "$project_dir/scripts/macos-disk-image.sh" "$app_dir" "$archive_path.dmg"
 codesign --verify --deep --strict "$app_dir"
-rm -rf "$staging"
 printf 'Built %s\n' "$archive_path.dmg"

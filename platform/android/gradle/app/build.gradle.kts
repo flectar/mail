@@ -43,6 +43,17 @@ android {
         }
     }
 
+    // Lint fails the build on errors. The baseline only keeps the existing
+    // warnings out of the report.
+    // https://developer.android.com/studio/write/lint#snapshot
+    lint {
+        baseline = file("lint-baseline.xml")
+        abortOnError = true
+        // Their messages name the newest versions, so a baseline can't hold
+        // them. Keeping versions current is left to dependency updates.
+        disable += setOf("GradleDependency", "AndroidGradlePluginVersion")
+    }
+
     buildTypes {
         getByName("release") {
             isDebuggable = false

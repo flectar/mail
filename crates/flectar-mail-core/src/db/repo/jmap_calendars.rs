@@ -16,7 +16,8 @@
 //! them as its events say: a row moves with its event, and one whose events
 //! the server destroyed goes as [`calendar::delete_by_href`] says.
 
-use super::{caldav, calendar};
+use super::caldav;
+use super::calendar::{self, SyncRow};
 use crate::calendar::parse_ics;
 use crate::error::{CoreError, Result};
 use crate::events::NewEventInfo;
@@ -289,11 +290,13 @@ pub struct CalendarsPut {
 }
 
 /// Stores calendars the server sent, and removes those it no longer has.
-/// Those the user subscribed to are calendars here, read-only. They show as
-/// the server says (`isVisible`) at first and when that changes there, and
-/// as the user chose here otherwise; the server's color is theirs until the
-/// user picks one here. The events of the other calendars go, and rows move
-/// to the homes they have now.
+/// Those the user subscribed to are calendars here, which the user may
+/// write as the server's rights say. They show as the server says
+/// (`isVisible`) at first and when that changes there, and as the user
+/// chose here otherwise; the server's color is theirs until the user picks
+/// one here. An account without a default calendar takes the server's. The
+/// events of the other calendars go, and rows move to the homes they have
+/// now.
 pub fn put_calendars(
     conn: &Connection,
     connection: &JmapConnection,
@@ -361,9 +364,12 @@ pub fn put_calendars(
         let name = calendar["name"].as_str().filter(|name| !name.is_empty());
         let rgb = calendar["color"].as_str().and_then(color);
         let shows = visible(calendar);
+        let read_only = !writable(calendar);
         let local = here.get(id);
         let current = local.is_some_and(|local| {
-            local.display_name.as_deref() == name && (local.color.is_some() || rgb.is_none())
+            local.display_name.as_deref() == name
+                && (local.color.is_some() || rgb.is_none())
+                && local.read_only == read_only
         });
         if !current {
             caldav::upsert_calendar_with_initial_enabled(
@@ -372,7 +378,7 @@ pub fn put_calendars(
                 id,
                 name,
                 rgb.as_deref(),
-                true,
+                read_only,
                 shows,
             )?;
             put.changed = true;
@@ -394,6 +400,17 @@ pub fn put_calendars(
         if order_of(before.get(id)) != order_of(Some(calendar)) {
             reordered.insert(id.clone());
         }
+    }
+    if put.changed {
+        let server_default = after
+            .iter()
+            .find(|(_, calendar)| calendar["isDefault"].as_bool() == Some(true))
+            .map(|(id, _)| id);
+        let preferred = caldav::connection_calendars(conn, connection_id)?
+            .into_iter()
+            .find(|calendar| Some(&calendar.url) == server_default)
+            .map(|calendar| calendar.id);
+        caldav::ensure_default_calendar(conn, connection.account_id, preferred)?;
     }
     let leaving: HashMap<String, i64> = here
         .iter()
@@ -445,6 +462,41 @@ pub fn put_calendars(
 /// subscriptions show every calendar.
 fn subscribed(calendar: &Value) -> bool {
     calendar["isSubscribed"].as_bool() != Some(false)
+}
+
+/// Whether the user may write events in a calendar: all of them, or those
+/// the user owns and those no one owns (draft section 4). Who may change
+/// which event, the edit gate says (see [`crate::event_edit::allowed`]),
+/// and the server.
+fn writable(calendar: &Value) -> bool {
+    let rights = &calendar["myRights"];
+    rights["mayWriteAll"].as_bool() == Some(true) || rights["mayWriteOwn"].as_bool() == Some(true)
+}
+
+/// Whether the user may change what is theirs alone in the events of a
+/// calendar, such as their reminders (draft section 4, `mayUpdatePrivate`,
+/// which writing all of them implies): also in a calendar they may only
+/// read otherwise.
+pub fn may_update_private(calendar: &Value) -> bool {
+    let rights = &calendar["myRights"];
+    rights["mayUpdatePrivate"].as_bool() == Some(true)
+        || rights["mayWriteAll"].as_bool() == Some(true)
+}
+
+/// Whether the user may change their reminders of the events of
+/// `calendar`, a calendar of a JMAP account, on its server (see
+/// [`may_update_private`]).
+pub fn reminders_changeable(conn: &Connection, calendar: &Calendar) -> Result<bool> {
+    let object: Option<String> = conn
+        .query_row(
+            "SELECT object FROM jmap_calendars WHERE connection_id = ?1 AND remote_id = ?2",
+            params![calendar.connection_id, calendar.url],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(object
+        .and_then(|object| serde_json::from_str::<Value>(&object).ok())
+        .is_some_and(|calendar| may_update_private(&calendar)))
 }
 
 /// Whether a calendar's events show, as the user set it on the server.
@@ -691,6 +743,181 @@ pub fn rehome(conn: &Connection, calendar_id: i64) -> Result<bool> {
     Ok(settle.settled.changed)
 }
 
+/// What the server has of the events a row shows (see [`Settle`]).
+#[derive(Debug, Default)]
+pub struct RowEvents {
+    /// The ids of the server's events of the row's UID that show in the
+    /// row's calendar.
+    pub ids: Vec<String>,
+    /// The event itself among them, apart from its occurrences: its id, its
+    /// JSON as the server sent it, and the iCalendar it converts to.
+    pub series: Option<(String, String, Option<String>)>,
+    /// The iCalendar the row shows of them.
+    pub ical: Option<String>,
+    /// Those of them also in calendars this app can't take them out of,
+    /// as calendars that don't show here or are read-only: their ids, with
+    /// the calendars that this app can take them out of.
+    pub elsewhere: Vec<(String, Vec<String>)>,
+}
+
+/// What the server has of the events the row `event_id` shows, nothing for
+/// a row of no calendar.
+pub fn row_events(
+    conn: &Connection,
+    connection: &JmapConnection,
+    event_id: i64,
+) -> Result<RowEvents> {
+    let row: Option<(String, Option<i64>)> = conn
+        .query_row(
+            "SELECT ical_uid, calendar_id FROM calendar_events WHERE id = ?1",
+            [event_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((uid, Some(calendar_id))) = row else {
+        return Ok(RowEvents::default());
+    };
+    let settle = Settle::new(conn, connection, HashSet::new(), HashSet::new(), false)?;
+    let mut statement = conn.prepare_cached(
+        "SELECT remote_id, recurrence_id, calendar_ids, object, ical FROM jmap_calendar_events
+         WHERE connection_id = ?1 AND uid = ?2 ORDER BY remote_id",
+    )?;
+    let objects = statement
+        .query_map(params![connection.id, uid], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, Option<String>>(4)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    // The calendars the user may take events out of here.
+    let writable: HashSet<String> = caldav::connection_calendars(conn, connection.id)?
+        .into_iter()
+        .filter(|calendar| calendar.enabled && !calendar.read_only)
+        .map(|calendar| calendar.url)
+        .collect();
+    let mut events = RowEvents::default();
+    let mut members = Vec::new();
+    for (remote_id, recurrence_id, calendar_ids, object, ical) in objects {
+        let calendar_ids: Vec<String> = serde_json::from_str(&calendar_ids).unwrap_or_default();
+        if settle.home(&calendar_ids) != Some(calendar_id) {
+            continue;
+        }
+        if !calendar_ids.iter().all(|id| writable.contains(id)) {
+            let here = calendar_ids
+                .iter()
+                .filter(|id| writable.contains(*id))
+                .cloned()
+                .collect();
+            events.elsewhere.push((remote_id.clone(), here));
+        }
+        events.ids.push(remote_id.clone());
+        if recurrence_id.is_none() && events.series.is_none() {
+            events.series = Some((remote_id.clone(), object, ical.clone()));
+        }
+        if let Some(ical) = ical {
+            members.push(Member {
+                remote_id,
+                recurrence_id,
+                ical,
+            });
+        }
+    }
+    events.ical = shape(&uid, members).map(|shaped| shaped.ical);
+    Ok(events)
+}
+
+/// Gives the row `event_id` the server's copy of its event back over the
+/// change made here, which goes, as when the server's copy won over an
+/// edit or a deletion here.
+pub fn take_server_copy(
+    conn: &Connection,
+    connection: &JmapConnection,
+    event_id: i64,
+) -> Result<()> {
+    // Without the copy it showed, the row takes the server's anew.
+    conn.execute(
+        "UPDATE calendar_events
+         SET dirty = 0, deleted = 0, edited_fields = 0, status = NULL, ical_raw = NULL,
+             server_raw = NULL, server_schedules = 0
+         WHERE id = ?1",
+        [event_id],
+    )?;
+    settle_row(conn, connection, event_id)
+}
+
+/// Settles the events of the UID of the row `event_id` again, as when the
+/// server's copy changed: a row with no change waiting to go up takes the
+/// server's copy.
+pub fn settle_row(conn: &Connection, connection: &JmapConnection, event_id: i64) -> Result<()> {
+    let uid: Option<String> = conn
+        .query_row(
+            "SELECT ical_uid FROM calendar_events WHERE id = ?1",
+            [event_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(uid) = uid else {
+        return Ok(());
+    };
+    let mut settle = Settle::new(conn, connection, HashSet::new(), HashSet::new(), false)?;
+    settle.uid(&uid)
+}
+
+/// The row `event_id` as it is now, with what the server has of its event
+/// (see [`row_events`]), while a change of it waits to go up.
+pub fn pending_row(
+    conn: &Connection,
+    connection: &JmapConnection,
+    event_id: i64,
+) -> Result<Option<(SyncRow, RowEvents)>> {
+    let pending: Option<bool> = conn
+        .query_row(
+            "SELECT dirty != 0 OR deleted != 0 FROM calendar_events WHERE id = ?1",
+            [event_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if pending != Some(true) {
+        return Ok(None);
+    }
+    let Some(row) = calendar::sync_row_for(conn, event_id)? else {
+        return Ok(None);
+    };
+    Ok(Some((row, row_events(conn, connection, event_id)?)))
+}
+
+/// Records that one occurrence of the event `event_id` changed on the
+/// server: its copy here reads `ical_raw`, and the server's copy an edit
+/// waiting to go up was made over, if any, `server_raw` (see
+/// [`calendar::set_series_copy`]).
+pub fn occurrence_changed(
+    conn: &Connection,
+    event_id: i64,
+    ical_raw: &str,
+    server_raw: Option<&str>,
+) -> Result<()> {
+    calendar::set_occurrence_copy(conn, event_id, None, ical_raw)?;
+    if let Some(server_raw) = server_raw {
+        conn.execute(
+            "UPDATE calendar_events SET server_raw = ?2 WHERE id = ?1 AND server_raw IS NOT NULL",
+            params![event_id, server_raw],
+        )?;
+    }
+    Ok(())
+}
+
+/// Forgets the server's event `remote_id`, which the server answered it
+/// doesn't have, as a pull does with one it destroyed: a change of the row
+/// that showed it goes up as a new event (see [`row_events`]).
+pub fn lost(conn: &Connection, connection_id: i64, remote_id: &str) -> Result<()> {
+    remove_event(conn, connection_id, remote_id)?;
+    Ok(())
+}
+
 fn stored_uid(conn: &Connection, connection_id: i64, remote_id: &str) -> Result<Option<String>> {
     Ok(conn
         .query_row(
@@ -894,6 +1121,15 @@ impl<'a> Settle<'a> {
             }
             if let Some(row) = at.get(&home) {
                 // A change waiting to go up stays (see `calendar::upsert_remote`).
+                // A new event of this device that the server has already, as
+                // when the answer to its creation got lost, goes up as an
+                // edit of the server's copy.
+                if row.dirty && !row.deleted && row.href.is_none() {
+                    conn.execute(
+                        "UPDATE calendar_events SET caldav_href = ?2, server_raw = ?3 WHERE id = ?1",
+                        params![row.id, shaped.href, shaped.ical],
+                    )?;
+                }
                 if row.dirty || row.deleted {
                     continue;
                 }

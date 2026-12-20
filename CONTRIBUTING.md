@@ -103,6 +103,15 @@ CI runs the tests with [cargo-nextest](https://nexte.st/), which gives each
 test a process of its own. To run them the same way, use
 `cargo nextest run --workspace --all-targets --locked`.
 
+Development and test builds give the workspace crates line tables only, enough
+for file and line numbers in a panic backtrace. Dependencies, including the
+patched crates under `crates/`, get no debug info, so their frames show a
+function name without a file or line. For a debugger session, build with
+`--profile debugging`, for example `cargo build --profile debugging --bin
+flectar-mail` or `cargo test --profile debugging -p flectar-mail-core`. Its
+output goes to `target/debugging`. Cargo's own `--profile debug` doesn't give
+full debug info here.
+
 UI changes must be rendered and inspected in light and dark themes. Responsive
 changes must also be checked at the documented phone and tablet preview sizes.
 Use fictional data in screenshots.
