@@ -479,7 +479,8 @@ export struct AccountRow {
     // every account check, "1", "5", "15", "30" or "60" minutes, or
     // "manual" only when asked.
     check_interval: string,
-    // IMAP and JMAP: the server tells of new mail as it arrives.
+    // IMAP, JMAP, Gmail and Exchange: the server tells of new mail as it
+    // arrives.
     push: bool,
     // IMAP, POP3 and JMAP: how long to wait for the account's servers, in
     // seconds, as "30", "60", "120" or "300".

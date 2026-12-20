@@ -11,7 +11,10 @@ if [[ "${CONFIGURATION:-Debug}" != "Debug" ]]; then
 fi
 
 export PATH="/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH:$HOME/.cargo/bin"
-export CARGO_PROFILE_RELEASE_DEBUG="${CARGO_PROFILE_RELEASE_DEBUG:-1}"
+# Line tables give the dSYM what crash reports need, function names and lines.
+# Fuller debug info makes the release compile swap for hours on CI's 7 GB Macs:
+# the iOS job took 5 h 56 min of its 6 h with it, and 3 h 50 min without.
+export CARGO_PROFILE_RELEASE_DEBUG="${CARGO_PROFILE_RELEASE_DEBUG:-line-tables-only}"
 export CARGO_TARGET_DIR="${DERIVED_FILE_DIR:?}/cargo"
 
 is_simulator=0
@@ -82,6 +85,9 @@ lipo -create -output "$framework/PDFium" "${pdfium_libraries[@]}"
 chmod 755 "$framework/PDFium"
 install_name_tool -id '@rpath/PDFium.framework/PDFium' "$framework/PDFium"
 python3 "$project_dir/scripts/write-pdfium-framework-plist.py" "$framework/Info.plist" "$is_simulator"
+# PDFium reads file metadata, an API the App Store asks a framework to give
+# its reasons for (scripts/check-ios-privacy-manifest.py).
+cp "$project_dir/platform/ios/PDFium.xcprivacy" "$framework/PrivacyInfo.xcprivacy"
 if [[ "${CODE_SIGNING_ALLOWED:-YES}" != "NO" ]]; then
   # Simulator frameworks also need an ad-hoc signature after install_name_tool.
   if [[ "$is_simulator" -eq 1 ]]; then

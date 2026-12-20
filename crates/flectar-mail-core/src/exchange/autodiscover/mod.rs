@@ -22,7 +22,7 @@ mod pox;
 #[cfg(test)]
 mod tests;
 
-use super::{Client, Credentials, Endpoint, auth, lock};
+use super::{Client, Credentials, Endpoint, Read, auth, lock};
 use crate::accounts::autoconfig::split_address;
 use crate::error::{CoreError, Result};
 use crate::net::dns;
@@ -438,7 +438,11 @@ impl Transport for Wire<'_> {
     async fn post(&self, url: &Url, body: &str) -> Result<Reply> {
         let client = self.client(url)?;
         let answer = client
-            .post(&Bytes::from(body.to_owned()), MAX_ANSWER_BYTES, None)
+            .post(
+                &Bytes::from(body.to_owned()),
+                Read::Whole(MAX_ANSWER_BYTES),
+                None,
+            )
             .await?;
         if answer.status.is_success() {
             return Ok(String::from_utf8(answer.body).map_or(Reply::Other, Reply::Answer));

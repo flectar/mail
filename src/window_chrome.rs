@@ -262,6 +262,7 @@ fn register_desktop_events(app: &AppWindow) {
     // Slint keeps one winit event filter per window; this module owns it.
     let weak = app.as_weak();
     let modifiers = Cell::new(winit::keyboard::ModifiersState::empty());
+    crate::next_frame::report_redraws();
     app.window().on_winit_window_event(move |_, event| {
         let Some(app) = weak.upgrade() else {
             return EventResult::Propagate;
@@ -269,7 +270,10 @@ fn register_desktop_events(app: &AppWindow) {
         // Input, resizing and focus changes leave freed memory behind; return
         // it once the window goes still. Repaints don't count: a blinking text
         // cursor would keep the countdown from ever ending.
-        if !matches!(event, winit::event::WindowEvent::RedrawRequested) {
+        if matches!(event, winit::event::WindowEvent::RedrawRequested) {
+            // Work waiting for this frame runs once it is drawn.
+            crate::next_frame::redraw();
+        } else {
             crate::memory::release_free_heap_when_idle();
         }
         // A key pressed anywhere hands help to the keyboard, so the help of a

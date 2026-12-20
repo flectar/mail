@@ -99,6 +99,18 @@ const MAX_INLINE_CID_BYTES_PER_MESSAGE: usize = 16 * 1024 * 1024;
 const MAX_INLINE_CID_BYTES_PER_THREAD: usize = 32 * 1024 * 1024;
 const MAX_INLINE_CID_IMAGES_PER_MESSAGE: usize = 32;
 
+/// Where a message's raw headers are stored, while its sender isn't shown
+/// verified, so the check can be read from them.
+fn unverified_raw_path(
+    conn: &rusqlite::Connection,
+    detail: &MessageDetail,
+) -> Result<Option<String>> {
+    if detail.sender_verification.is_verified() {
+        return Ok(None);
+    }
+    Ok(repo::messages::get_row(conn, detail.id)?.and_then(|row| row.raw_path))
+}
+
 /// How much of a message's inline images go into its HTML at most, and
 /// whether each image names its attachment for the reader's menu.
 #[derive(Clone, Copy)]
@@ -397,19 +409,44 @@ fn validate_folder_leaf(value: &str) -> Result<String> {
 /// A JMAP address book's name, which RFC 9610 section 2 has non-empty and
 /// at most 255 bytes long in UTF-8.
 fn address_book_name(value: &str) -> Result<String> {
+    collection_name(value, "address book")
+}
+
+/// A JMAP calendar's name, which the calendars draft's section 4 has
+/// non-empty and at most 255 bytes long in UTF-8, as address books' are.
+fn calendar_name(value: &str) -> Result<String> {
+    collection_name(value, "calendar")
+}
+
+/// The name of a `what` on a JMAP server, trimmed: not empty, at most 255
+/// bytes long in UTF-8, and without control characters.
+fn collection_name(value: &str, what: &str) -> Result<String> {
     let value = value.trim();
     if value.is_empty() {
-        return Err(CoreError::Other("address book name cannot be empty".into()));
+        return Err(CoreError::Other(format!("{what} name cannot be empty")));
     }
     if value.len() > 255 {
-        return Err(CoreError::Other("address book name is too long".into()));
+        return Err(CoreError::Other(format!("{what} name is too long")));
     }
     if value.chars().any(char::is_control) {
-        return Err(CoreError::Other(
-            "address book name cannot contain control characters".into(),
-        ));
+        return Err(CoreError::Other(format!(
+            "{what} name cannot contain control characters"
+        )));
     }
     Ok(value.to_owned())
+}
+
+/// A color the user chose for a calendar, `#rrggbb`, which the calendars
+/// draft's section 4 allows, in lowercase as the app keeps colors (see
+/// `repo::jmap_calendars::color`).
+fn calendar_color(value: &str) -> Result<String> {
+    let valid = value.len() == 7
+        && value.starts_with('#')
+        && value[1..].chars().all(|ch| ch.is_ascii_hexdigit());
+    if !valid {
+        return Err(CoreError::Other("invalid color".into()));
+    }
+    Ok(value.to_ascii_lowercase())
 }
 
 #[cfg(test)]
@@ -427,6 +464,19 @@ mod address_book_name_tests {
         let fits = "é".repeat(127);
         assert_eq!(address_book_name(&fits).unwrap(), fits);
         assert!(address_book_name(&"é".repeat(128)).is_err());
+    }
+
+    /// Calendar names keep to the same limits, and colors are `#rrggbb`,
+    /// kept in lowercase.
+    #[test]
+    fn calendar_names_and_colors_keep_to_the_draft() {
+        assert_eq!(calendar_name(" Work ").unwrap(), "Work");
+        assert!(calendar_name("").is_err());
+        assert!(calendar_name(&"é".repeat(128)).is_err());
+        assert_eq!(calendar_color("#8B5CF6").unwrap(), "#8b5cf6");
+        for invalid in ["8b5cf6", "#8b5cf", "#8b5cf6ff", "#8b5cfg", "purple"] {
+            assert!(calendar_color(invalid).is_err(), "{invalid}");
+        }
     }
 }
 
@@ -2421,9 +2471,10 @@ impl Core {
         .await
     }
 
-    /// Choose whether an IMAP, JMAP or Gmail account's server tells of new
-    /// mail as it arrives (IMAP IDLE, JMAP's event source; #677 for Gmail),
-    /// or the account checks at its interval instead (#251).
+    /// Choose whether an IMAP, JMAP, Gmail or Exchange account's server
+    /// tells of new mail as it arrives (IMAP IDLE, JMAP's event source; #677
+    /// for Gmail, #809 for Exchange), or the account checks at its interval
+    /// instead (#251).
     pub async fn set_account_push(&self, account_id: i64, push: bool) -> Result<()> {
         self.update_sync_settings(account_id, move |settings| settings.push = push)
             .await
@@ -5894,6 +5945,43 @@ impl Core {
             .await
     }
 
+    /// A message to show before it is opened, read only from what this
+    /// device has stored: `None` while its body isn't stored, or is waiting to
+    /// be read again. It asks the server for nothing, so a body that isn't
+    /// stored waits until the message is opened, and inline images not on
+    /// this device are left out until then. Remote images are never loaded
+    /// here; the reader loads those when the message shows (#1066). A message
+    /// stored whole comes back as [`Self::get_body`] gives it.
+    pub async fn get_stored_body(&self, message_id: i64) -> Result<Option<MessageDetail>> {
+        let (mut detail, cached_raw_path, to_read_again) = self
+            .db
+            .read(move |conn| {
+                let to_read_again = repo::messages::body_to_read_again(conn, message_id)?.is_some();
+                let mut detail = repo::messages::detail(conn, message_id)?;
+                repo::messages::show_messages_inside(conn, std::slice::from_mut(&mut detail))?;
+                let cached_raw_path = unverified_raw_path(conn, &detail)?;
+                Ok((detail, cached_raw_path, to_read_again))
+            })
+            .await?;
+        if to_read_again || detail.body_state != "cached" {
+            return Ok(None);
+        }
+        self.recover_sender_verification(&mut detail, cached_raw_path)
+            .await?;
+        let mut shown = HashSet::new();
+        if let Some(html) = detail.html_body.take() {
+            let drawn = self
+                .draw_cid_images(message_id, html, InlineImageLimits::READER, false)
+                .await;
+            detail.html_body = Some(drawn.html);
+            shown = drawn.shown;
+        }
+        mark_shown_attachments(&mut detail, &shown);
+        self.show_draft_files(std::slice::from_mut(&mut detail))
+            .await?;
+        Ok(Some(detail))
+    }
+
     /// A message to reply to, forward or edit as new: as [`Self::get_body`],
     /// but its images name no attachment, since what it carries goes out,
     /// and its body as it was written. A message it carries, or one an
@@ -6025,35 +6113,15 @@ impl Core {
     /// `as_shown` is whether its body is as the reader shows it, with the
     /// messages it carries and those inside its Outlook message files below
     /// its text, or as it was written (#257).
-    async fn load_body(
+    /// Previously downloaded messages may already have raw headers on disk.
+    /// Recover receiver-stamped sender authentication lazily when shown
+    /// instead of forcing a mailbox-wide header re-download.
+    async fn recover_sender_verification(
         &self,
-        message_id: i64,
-        preview_thread: Option<i64>,
-        limits: InlineImageLimits,
-        as_shown: bool,
-    ) -> Result<MessageDetail> {
-        self.read_body_again(message_id).await;
-        let (mut detail, cached_raw_path) = self
-            .db
-            .read(move |conn| {
-                let mut detail = repo::messages::detail(conn, message_id)?;
-                if as_shown {
-                    repo::messages::show_messages_inside(conn, std::slice::from_mut(&mut detail))?;
-                } else if let Some(written) = repo::messages::written_body(conn, message_id)? {
-                    detail.text_body = written.text;
-                    detail.html_body = written.html;
-                }
-                let cached_raw_path = if detail.sender_verification.is_verified() {
-                    None
-                } else {
-                    repo::messages::get_row(conn, message_id)?.and_then(|row| row.raw_path)
-                };
-                Ok((detail, cached_raw_path))
-            })
-            .await?;
-        // Previously downloaded messages may already have raw headers on disk.
-        // Recover receiver-stamped sender authentication lazily when opened
-        // instead of forcing a mailbox-wide header re-download.
+        detail: &mut MessageDetail,
+        cached_raw_path: Option<String>,
+    ) -> Result<()> {
+        let message_id = detail.id;
         if let Some(raw_path) = cached_raw_path
             && let Ok(raw) =
                 crate::file_io::read_headers(raw_path, MAX_CACHED_HEADER_BYTES, "cached headers")
@@ -6075,6 +6143,33 @@ impl Core {
                 .await?;
             detail.sender_verification = verification;
         }
+        Ok(())
+    }
+
+    async fn load_body(
+        &self,
+        message_id: i64,
+        preview_thread: Option<i64>,
+        limits: InlineImageLimits,
+        as_shown: bool,
+    ) -> Result<MessageDetail> {
+        self.read_body_again(message_id).await;
+        let (mut detail, cached_raw_path) = self
+            .db
+            .read(move |conn| {
+                let mut detail = repo::messages::detail(conn, message_id)?;
+                if as_shown {
+                    repo::messages::show_messages_inside(conn, std::slice::from_mut(&mut detail))?;
+                } else if let Some(written) = repo::messages::written_body(conn, message_id)? {
+                    detail.text_body = written.text;
+                    detail.html_body = written.html;
+                }
+                let cached_raw_path = unverified_raw_path(conn, &detail)?;
+                Ok((detail, cached_raw_path))
+            })
+            .await?;
+        self.recover_sender_verification(&mut detail, cached_raw_path)
+            .await?;
         if detail.body_state == "none" {
             self.request_body(detail.account_id, message_id).await;
         }
@@ -6722,6 +6817,18 @@ impl Core {
         html: String,
         limits: InlineImageLimits,
     ) -> DrawnBody {
+        self.draw_cid_images(message_id, html, limits, true).await
+    }
+
+    /// As [`Self::inline_cid_images`], fetching the images not on this device only when
+    /// `fetch_missing`, and otherwise leaving them out.
+    async fn draw_cid_images(
+        &self,
+        message_id: i64,
+        html: String,
+        limits: InlineImageLimits,
+        fetch_missing: bool,
+    ) -> DrawnBody {
         if !html.contains("cid:") {
             return DrawnBody::unchanged(html);
         }
@@ -6777,7 +6884,12 @@ impl Core {
             {
                 continue;
             }
-            let Ok(path) = self.get_attachment(attachment_id).await else {
+            let path = if fetch_missing {
+                self.get_attachment(attachment_id).await.ok()
+            } else {
+                self.still_cached(attachment_id, file_path).await
+            };
+            let Some(path) = path else {
                 continue;
             };
             let Ok(bytes) = crate::file_io::read(path, max_bytes, "inline image").await else {
@@ -12866,6 +12978,98 @@ impl Core {
         self.nudge_cal(Some(account_id)).await;
         self.bus.emit(CoreEvent::CalendarUpdated { account_id });
         Ok(())
+    }
+
+    /// The calendars of a JMAP account on its server, as it has them now,
+    /// for the user to manage.
+    pub async fn jmap_calendars(&self, account_id: i64) -> Result<JmapCalendars> {
+        let connected = self.jmap_calendars_client(account_id).await?;
+        jmap::calendars::calendars_to_manage(&self.calendar_db, &connected, account_id).await
+    }
+
+    /// Makes `change` to a JMAP account's calendars on its server, and
+    /// returns them as they are then. A color or a default chosen for a
+    /// calendar that syncs here applies here too, once the server took it.
+    /// The rest follows in a sync of the account's calendars, which this
+    /// starts: a calendar that comes or goes here does so then, which this
+    /// waits for a while, to return them as this device has them.
+    pub async fn change_jmap_calendars(
+        &self,
+        account_id: i64,
+        change: CalendarChange,
+    ) -> Result<JmapCalendars> {
+        /// How long the sync that follows may take before the calendars
+        /// return without it.
+        const SYNC_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
+        let change = match change {
+            CalendarChange::Create { name } => CalendarChange::Create {
+                name: calendar_name(&name)?,
+            },
+            CalendarChange::Rename { id, name } => CalendarChange::Rename {
+                id,
+                name: calendar_name(&name)?,
+            },
+            CalendarChange::Recolor { id, color } => CalendarChange::Recolor {
+                id,
+                color: calendar_color(&color)?,
+            },
+            change => change,
+        };
+        let connected = self.jmap_calendars_client(account_id).await?;
+        let comes_or_goes = matches!(
+            change,
+            CalendarChange::Create { .. }
+                | CalendarChange::Subscribe { .. }
+                | CalendarChange::Delete { .. }
+        );
+        let (changed, calendars) =
+            jmap::calendars::change_calendars(&self.calendar_db, &connected, account_id, change)
+                .await?;
+        if changed {
+            self.bus.emit(CoreEvent::CalendarUpdated { account_id });
+        }
+        let task = self.cal_tasks.handle(account_id).await;
+        match task {
+            Some(task) if comes_or_goes => {
+                if tokio::time::timeout(SYNC_AFTER, task.sync_now())
+                    .await
+                    .is_ok()
+                    && let Ok(synced) = jmap::calendars::calendars_to_manage(
+                        &self.calendar_db,
+                        &connected,
+                        account_id,
+                    )
+                    .await
+                {
+                    return Ok(synced);
+                }
+            }
+            _ => self.nudge_cal(Some(account_id)).await,
+        }
+        Ok(calendars)
+    }
+
+    /// A connection to the server of a JMAP account whose calendars sync
+    /// over JMAP on this device, paused or not.
+    async fn jmap_calendars_client(
+        &self,
+        account_id: i64,
+    ) -> Result<jmap::client::ConnectedClient> {
+        let not_offered = || CoreError::NotFound("JMAP calendars".into());
+        let over_jmap = self
+            .calendar_db
+            .read(move |conn| Ok(repo::jmap_calendars::of_account(conn, account_id)?.is_some()))
+            .await?;
+        if !over_jmap {
+            return Err(not_offered());
+        }
+        let config = self.folder_account_config(account_id).await?;
+        if config.mail_protocol != MailProtocol::Jmap {
+            return Err(not_offered());
+        }
+        let secret =
+            credentials::load_async(self.credentials.clone(), account_id, Slot::Password).await?;
+        jmap::client::connect(&config, &secret).await
     }
 
     /// Stop syncing a calendar connection and forget its calendars here (see
@@ -22999,12 +23203,14 @@ fn jmap_contacts_actions_are_send(core: &Core) {
     send(core.change_jmap_address_books(1, AddressBookChange::MakeDefault { id: "a".into() }));
 }
 
-/// And it switches the calendars of JMAP accounts there.
+/// And it switches the calendars of JMAP accounts there, and manages them.
 #[cfg(test)]
 #[allow(dead_code)]
 fn jmap_calendar_switch_is_send(core: &Core) {
     fn send<T: Send>(_: T) {}
     send(core.use_jmap_calendars(1));
+    send(core.jmap_calendars(1));
+    send(core.change_jmap_calendars(1, CalendarChange::MakeDefault { id: "a".into() }));
 }
 
 #[cfg(test)]
@@ -25880,6 +26086,59 @@ mod body_read_again_tests {
         assert!(shown.text_body.unwrap().ends_with("Forwarded body."));
     }
 
+    /// Showing a message ahead of being opened reads only what is stored
+    /// (#1066): a kept body waiting to be read again isn't read or fetched
+    /// again, and isn't offered until the message is opened.
+    #[tokio::test]
+    async fn a_stored_read_leaves_a_body_to_read_again_alone() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let id = kept(&core, None).await;
+
+        assert!(core.get_stored_body(id).await.unwrap().is_none());
+        assert!(marked(&core, id).await);
+        let state = core
+            .db
+            .read(move |conn| Ok(repo::messages::detail(conn, id)?.body_state))
+            .await
+            .unwrap();
+        assert_eq!(state, "cached");
+    }
+
+    #[tokio::test]
+    async fn a_stored_read_offers_a_stored_body_and_not_a_missing_one() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let (stored, missing) = core
+            .db
+            .write(|conn| {
+                db::testutil::seed_account(conn);
+                let (_, stored) =
+                    db::testutil::seed_message(conn, "sender@example.com", "Stored", false);
+                let (_, missing) =
+                    db::testutil::seed_message(conn, "sender@example.com", "Missing", false);
+                conn.execute(
+                    "UPDATE messages SET body_state = 'cached' WHERE id = ?1",
+                    [stored],
+                )?;
+                conn.execute(
+                    "INSERT INTO message_bodies (message_id, text_body) VALUES (?1, 'Kept text.')",
+                    [stored],
+                )?;
+                Ok((stored, missing))
+            })
+            .await
+            .unwrap();
+
+        let detail = core.get_stored_body(stored).await.unwrap().unwrap();
+        assert_eq!(detail.text_body.as_deref(), Some("Kept text."));
+        assert!(core.get_stored_body(missing).await.unwrap().is_none());
+    }
+
     /// Mail stored before Reply-To was kept is answered at the Reply-To of
     /// its original kept here, which the message keeps from then on (#767).
     #[tokio::test]
@@ -26225,6 +26484,45 @@ mod body_image_tests {
         );
         let shown = quoted.attachments.iter().filter(|file| file.in_body);
         assert_eq!(shown.map(|file| file.id).collect::<Vec<_>>(), [logo]);
+    }
+
+    /// A message read ahead from what is stored (#1066) comes back as the
+    /// reader gets it when opened, so opening it lays it out only once. An
+    /// image not on this device is left as it was, not fetched.
+    #[tokio::test]
+    async fn a_stored_read_draws_stored_images_as_the_reader_does() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let (id, [logo, ..]) = seeded(&core, temp.path(), false).await;
+
+        let stored = core.get_stored_body(id).await.unwrap().unwrap();
+        let opened = core.get_body(id).await.unwrap();
+        assert_eq!(stored.html_body, opened.html_body);
+        let shown = |detail: &MessageDetail| {
+            detail
+                .attachments
+                .iter()
+                .map(|file| (file.id, file.in_body))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(shown(&stored), shown(&opened));
+
+        core.db
+            .write(move |conn| {
+                conn.execute(
+                    "UPDATE attachments SET file_path = NULL WHERE id = ?1",
+                    [logo],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let stored = core.get_stored_body(id).await.unwrap().unwrap();
+        let html = stored.html_body.unwrap();
+        assert!(html.contains("src=\"cid:logo@x\""), "{html}");
+        assert!(stored.attachments.iter().all(|file| !file.in_body));
     }
 
     #[tokio::test]

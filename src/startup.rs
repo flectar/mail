@@ -211,6 +211,8 @@ pub(crate) struct WarmStartMailbox {
     pub(crate) detail: String,
     pub(crate) avatar: String,
     pub(crate) is_account: bool,
+    #[serde(default)]
+    pub(crate) spam_trash_overlap: u32,
     pub(crate) count: u32,
 }
 
@@ -242,6 +244,7 @@ impl From<&mail::MailboxEntry> for WarmStartMailbox {
             detail: mailbox.detail.clone(),
             avatar: mailbox.avatar.clone(),
             is_account: mailbox.is_account,
+            spam_trash_overlap: mailbox.spam_trash_overlap,
             count: mailbox.count,
         }
     }
@@ -267,6 +270,7 @@ impl From<WarmStartMailbox> for mail::MailboxEntry {
             detail: mailbox.detail,
             avatar: mailbox.avatar,
             is_account: mailbox.is_account,
+            spam_trash_overlap: mailbox.spam_trash_overlap,
             count: mailbox.count,
         }
     }
@@ -1169,6 +1173,8 @@ pub(crate) fn apply_presentation(app: &AppWindow, settings: &Settings, change: S
     app.set_show_avatars(settings.show_avatars);
     crate::apply_list_rows(app, settings);
     app.set_group_mail_by_date(settings.group_mail_by_date);
+    app.global::<crate::SidebarViewsUi>()
+        .set_include_spam_trash(!settings.exclude_spam_trash_from_account_unread);
     app.set_show_tabs(settings.show_tabs);
     app.set_conversation_view(settings.conversation_view);
     app.set_show_account_markers(settings.show_account_badges);
@@ -1243,7 +1249,12 @@ pub(crate) fn apply_settings(
         apply_device_settings(app, settings);
     }
 
-    crate::sidebar_views::apply(app, state, &settings.sidebar_views);
+    crate::sidebar_views::apply(
+        app,
+        state,
+        &settings.sidebar_views,
+        settings.exclude_spam_trash_from_account_unread,
+    );
     state.borrow_mut().mark_read = settings.mark_read;
     if regroup_by_date {
         state.borrow_mut().mail_groups.clear();
@@ -1497,6 +1508,55 @@ mod warm_start_tests {
                 .iter()
                 .any(|row| row.kind == crate::SidebarRowKind::UnifiedInbox)
         }
+    }
+
+    #[test]
+    fn collapsed_account_counts_follow_the_switch_and_synced_settings() {
+        let harness = Harness::new();
+        let app = &harness.app;
+        crate::sidebar_views::install(app, &harness.state, harness.runtime.handle());
+        let ui = app.global::<crate::SidebarViewsUi>();
+        let mut snapshot = single_account_snapshot();
+        for row in &mut snapshot.mailboxes {
+            if let Some(Scope::Account { mailbox, .. }) = row.scope {
+                match mailbox {
+                    // All three Inbox conversations are unread only in Trash.
+                    crate::StandardMailbox::Inbox => row.spam_trash_overlap = 3,
+                    crate::StandardMailbox::Trash => row.count = 3,
+                    crate::StandardMailbox::Spam => row.count = 2,
+                    _ => {}
+                }
+            }
+        }
+        apply_warm_start_snapshot(app, &harness.state, harness.runtime.handle(), snapshot);
+        crate::sidebar_model::toggle_all_accounts(&mut harness.state.borrow_mut());
+        crate::refresh_sidebar(&harness.state);
+        let total = || {
+            harness
+                .state
+                .borrow()
+                .sidebar_rows
+                .iter()
+                .find(|row| row.kind == crate::SidebarRowKind::Account)
+                .unwrap()
+                .mailbox
+                .count
+        };
+        assert!(ui.get_include_spam_trash());
+        assert_eq!(total(), "8");
+        ui.set_include_spam_trash(false);
+        ui.invoke_choose_spam_trash(false);
+        assert_eq!(total(), "");
+        harness.apply(&Settings::default(), SettingsChange::Synced);
+        assert!(ui.get_include_spam_trash());
+        assert_eq!(total(), "8");
+        let restored = Settings {
+            exclude_spam_trash_from_account_unread: true,
+            ..Settings::default()
+        };
+        harness.apply(&restored, SettingsChange::Restored);
+        assert!(!ui.get_include_spam_trash());
+        assert_eq!(total(), "");
     }
 
     /// One account whose cache was written while the unified inbox was
@@ -1812,6 +1872,7 @@ mod warm_start_tests {
             detail: "person@example.com".into(),
             avatar: "P".into(),
             is_account: false,
+            spam_trash_overlap: 0,
             count: 3,
         }
     }
