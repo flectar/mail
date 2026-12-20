@@ -152,6 +152,12 @@ struct MockJmap {
     contacts: Option<Arc<std::sync::Mutex<MockContacts>>>,
     /// The calendars the server keeps, when it offers JMAP Calendars.
     calendars: Option<Arc<std::sync::Mutex<MockCalendars>>>,
+    /// Mail accounts the Session lists besides the user's, which a test may
+    /// change while the server runs. The Session keeps its state, as Apache
+    /// James's does.
+    shared_accounts: Arc<std::sync::Mutex<serde_json::Map<String, Value>>>,
+    /// While set, the Session isn't served.
+    session_down: Arc<AtomicBool>,
 }
 
 impl Default for MockJmap {
@@ -180,6 +186,8 @@ impl Default for MockJmap {
             guard_scheduled: false,
             contacts: None,
             calendars: None,
+            shared_accounts: Arc::default(),
+            session_down: Arc::default(),
         }
     }
 }
@@ -373,7 +381,16 @@ impl MockJmap {
                         .to_owned(),
                 }
             } else if get {
-                session.to_string()
+                if self.session_down.load(Ordering::SeqCst) {
+                    status = "500 Internal Server Error";
+                    json!({"type": "about:blank", "status": 500}).to_string()
+                } else {
+                    let mut session = session.clone();
+                    for (id, account) in self.shared_accounts.lock().unwrap().iter() {
+                        session["accounts"][id] = account.clone();
+                    }
+                    session.to_string()
+                }
             } else if upload {
                 let mut calls = calls.lock().unwrap();
                 calls.push(("upload".to_owned(), json!(body.len())));
@@ -3266,6 +3283,83 @@ async fn mailboxes_within_the_get_limit_take_one_request() {
     );
     assert_eq!(mock.calls("Mailbox/get").len(), 1);
     assert!(mock.calls("Mailbox/query").is_empty());
+    mock.task.abort();
+}
+
+/// A Session is read again after a while, as a server such as Apache James
+/// lists the accounts it delegates under the same state. Read lately, it
+/// isn't. Changed, its connection gives way, so the pass connects again and
+/// takes the change. One that can't be read leaves the connection as it is.
+#[tokio::test]
+async fn a_session_is_read_again_after_a_while() {
+    let shared = Arc::new(std::sync::Mutex::new(serde_json::Map::new()));
+    let down = Arc::new(AtomicBool::new(false));
+    let mock = MockJmap {
+        shared_accounts: shared.clone(),
+        session_down: down.clone(),
+        ..MockJmap::default()
+    }
+    .start()
+    .await;
+    let base = mock.connected.base_url.clone();
+    shared.lock().unwrap().insert(
+        "team-account".into(),
+        json!({
+            "name": "team@mail.example", "isPersonal": false, "isReadOnly": false,
+            "accountCapabilities": {
+                "urn:ietf:params:jmap:mail": {
+                    "maxMailboxesPerEmail": null, "maxMailboxDepth": 10,
+                    "maxSizeMailboxName": 255, "maxSizeAttachmentsPerEmail": 50_000_000,
+                    "emailQuerySortOptions": ["receivedAt"], "mayCreateTopLevelMailbox": true
+                },
+                "urn:ietf:params:jmap:submission": {
+                    "maxDelayedSend": 0, "submissionExtensions": {}
+                }
+            }
+        }),
+    );
+    let read = std::time::Instant::now();
+    let later = read + SESSION_REREAD_INTERVAL;
+
+    // Read lately, the Session isn't read again, so the change doesn't show.
+    let mut read_at = read;
+    let kept = session_to_reuse(1, Some(mock.connected), &mut read_at, read).await;
+    assert!(kept.is_some());
+    assert_eq!(read_at, read);
+    // A while on it is, and the connection gives way.
+    assert!(
+        session_to_reuse(1, kept, &mut read_at, later)
+            .await
+            .is_none()
+    );
+    assert_eq!(read_at, read);
+
+    // The next connection has the account, and goes on while nothing
+    // changes.
+    let connected = client::connect_with(
+        "reader@mail.example",
+        "reader@mail.example",
+        "example-password",
+        &base,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(connected.client.session().account("team-account").is_some());
+    let kept = session_to_reuse(1, Some(connected), &mut read_at, later).await;
+    assert!(kept.is_some());
+    assert_eq!(read_at, later);
+
+    // A Session that can't be read leaves the connection, and is tried again
+    // after another while.
+    down.store(true, Ordering::SeqCst);
+    let last = later + SESSION_REREAD_INTERVAL;
+    assert!(
+        session_to_reuse(1, kept, &mut read_at, last)
+            .await
+            .is_some()
+    );
+    assert_eq!(read_at, last);
     mock.task.abort();
 }
 

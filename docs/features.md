@@ -559,14 +559,15 @@ address that Stalwart shares with the members of a group. Flectar Mail adds
 them by itself: each time it reads the JMAP account's session from the server,
 every mailbox shared with it gets a card and a place in the sidebar like any
 other account, and one the server no longer shares, or deleted, goes with its
-mail on this device. A new share shows at the next check of the account's
-mail. The mailbox opens with the JMAP account's password and keeps none of its
-own, and its mail, folders and sent mail stay apart from the account's own.
-Flectar Mail opens a shared mailbox the server lets the account change and
-send from, not one shared for reading only. It takes the address the server
-lets you send from there, which is usually the one the server names it by.
-Only its mail opens here, not the calendars or address books of its account
-on the server.
+mail on this device. A new share shows at one of the account's next checks of
+its mail, as Flectar Mail reads the session again whenever the server says it
+changed, and after 15 minutes otherwise. The mailbox opens with the JMAP
+account's password and keeps none of its own, and its mail, folders and sent
+mail stay apart from the account's own. Flectar Mail opens a shared mailbox the
+server lets the account change and send from, not one shared for reading only.
+It takes the address the server lets you send from there, which is usually the
+one the server names it by. Only its mail opens here, not the calendars or
+address books of its account on the server.
 
 A shared mailbox you remove isn't added again by itself. To bring it back,
 choose **Add…** next to **Shared mailboxes** on the JMAP account's card, or

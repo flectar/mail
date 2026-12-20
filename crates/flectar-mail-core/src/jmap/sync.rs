@@ -109,6 +109,12 @@ impl ContactRequests {
 
 const IDENTITY_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
+/// How long a worker goes on with a Session before reading it again, though
+/// no response named another state. RFC 8620 section 2 has the state change
+/// whenever anything in the Session does, but Apache James keeps it as it
+/// delegates accounts, which would otherwise wait for the next connection.
+const SESSION_REREAD_INTERVAL: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
 /// Reads the account's automatic replies back, so that replies set in
 /// webmail show in the app too.
 async fn sync_auto_reply(
@@ -199,6 +205,8 @@ async fn actor(
     // Kept from one sync to the next, with its connection. A failed sync or a
     // changed Session makes the next one connect again.
     let mut session: Option<ConnectedClient> = None;
+    // When the Session of that connection was last read.
+    let mut session_read_at = std::time::Instant::now();
     // What the server said of its calendars in that session.
     let mut calendars_offered: Option<super::calendars::Offer> = None;
     // Pushes come over the one connection of the account's sign-in, which
@@ -271,12 +279,27 @@ async fn actor(
         }
         // Pushes heard from now on are of changes this pass may not see.
         let pass_started = tokio::time::Instant::now();
-        let reused = session.take();
+        // A shared mailbox's Session is its owner's, which that account's
+        // worker reads again.
+        let reused = if config.is_shared_mailbox() {
+            session
+                .take()
+                .filter(|connected| !connected.session_changed())
+        } else {
+            session_to_reuse(
+                config.id,
+                session.take(),
+                &mut session_read_at,
+                std::time::Instant::now(),
+            )
+            .await
+        };
         let outcome = async {
             let connected = match reused {
-                Some(connected) if !connected.session_changed() => connected,
-                _ => {
+                Some(connected) => connected,
+                None => {
                     let connected = connect(&ctx, &config).await?;
+                    session_read_at = std::time::Instant::now();
                     persist_session(&ctx, config.id, &connected).await?;
                     calendars_offered = None;
                     // What the server shares with the account comes with
@@ -586,6 +609,33 @@ async fn next_wake(
             }
         };
     }
+}
+
+/// The connection a pass goes on with: `reused`, the last pass's, unless
+/// the server named another Session state since, or the Session, read again
+/// once `read_at` is [`SESSION_REREAD_INTERVAL`] before `now`, changed. The
+/// pass then connects again, and so takes what changed. A Session that
+/// can't be read again leaves the connection to the pass, whose requests
+/// show what's wrong, and is tried again after another interval.
+async fn session_to_reuse(
+    account_id: i64,
+    reused: Option<ConnectedClient>,
+    read_at: &mut std::time::Instant,
+    now: std::time::Instant,
+) -> Option<ConnectedClient> {
+    let connected = reused.filter(|connected| !connected.session_changed())?;
+    if now.saturating_duration_since(*read_at) < SESSION_REREAD_INTERVAL {
+        return Some(connected);
+    }
+    match connected.session_moved().await {
+        Ok(true) => return None,
+        Ok(false) => {}
+        Err(error) => {
+            tracing::warn!(account_id, %error, "JMAP: the Session couldn't be read again; going on with the one read before");
+        }
+    }
+    *read_at = now;
+    Some(connected)
 }
 
 /// The session account whose contacts the worker of `config` syncs, if the

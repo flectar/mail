@@ -458,6 +458,27 @@ impl ConnectedClient {
     pub fn session_changed(&self) -> bool {
         self.session_changed.load(Ordering::Relaxed)
     }
+
+    /// Reads the Session again over this session's connection, and tells
+    /// whether anything in it changed since it was read. A server names
+    /// another state whenever anything in its Session does (RFC 8620 section
+    /// 2), which [`Self::session_changed`] catches from any response, but
+    /// Apache James keeps one state whatever accounts it lists.
+    pub async fn session_moved(&self) -> jmap_client::Result<bool> {
+        let body = Client::handle_error(asked_to_wait(
+            self.http
+                .get(self.client.session_url())
+                .timeout(self.timeout)
+                .send()
+                .await?,
+        )?)
+        .await?
+        .bytes()
+        .await?;
+        let fresh: Session = serde_json::from_slice(&body)?;
+        // Both as this crate reads them, so that only a change differs.
+        Ok(serde_json::to_value(&fresh)? != serde_json::to_value(&*self.client.session())?)
+    }
 }
 
 /// Turn a user-entered host/base URL into the base expected by RFC 8620
