@@ -1060,7 +1060,6 @@ fn rules_that_keep_few_of_many_starts_stop() {
         "FREQ=DAILY;BYHOUR={hours};BYMINUTE={minutes};BYSECOND={minutes};BYSETPOS=1;COUNT=4000000000"
     );
     let raw = calendar("19000101T0000", &rule, "");
-    let began = std::time::Instant::now();
     let found = expand(
         &rule,
         ny("19000101T0000"),
@@ -1071,15 +1070,14 @@ fn rules_that_keep_few_of_many_starts_stop() {
         ny("20261208T0000"),
     )
     .unwrap();
-    eprintln!("BYSETPOS=1 from 1900: {:?}", began.elapsed());
     // The cap on starts built ends the walk long before the window.
     assert!(found.is_empty());
 }
 
 #[test]
 fn dates_within_a_minute_name_one_occurrence() {
-    // 59 s from a start is the same occurrence, 60 s is another. The
-    // window starts at DTSTART, so the RDATE edges sit on either side of it.
+    // 59 s from a start is the same occurrence, 60 s is another, for EXDATE
+    // and RDATE alike. The edges sit on either side of the rule's starts.
     let extra = "EXDATE;TZID=America/New_York:20261202T085901,20261203T090100\r\n\
                  RDATE;TZID=America/New_York:20261201T090059,20261201T090100,20261203T085901\r\n";
     assert_eq!(
