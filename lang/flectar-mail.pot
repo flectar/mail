@@ -6267,6 +6267,34 @@ msgid "Align right"
 msgstr ""
 
 #: ui/components/composer-actions.slint
+msgid "Paragraph style"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Normal text"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Heading 1"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Heading 2"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Heading 3"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Decrease indent"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Increase indent"
+msgstr ""
+
+#: ui/components/composer-actions.slint
 msgid "Bulleted list"
 msgstr ""
 
@@ -6291,7 +6319,20 @@ msgid "Select text to add a link"
 msgstr ""
 
 #: ui/components/composer-actions.slint
-msgid "Insert image"
+#: ui/components/email-templates.slint
+msgid "Insert"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Image…"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Horizontal line"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Email template…"
 msgstr ""
 
 #: ui/components/composer-actions.slint
@@ -6322,10 +6363,6 @@ msgstr ""
 
 #: ui/components/composer-actions.slint
 msgid "Remove formatting"
-msgstr ""
-
-#: ui/components/composer-actions.slint
-msgid "Insert image…"
 msgstr ""
 
 #: ui/components/composer-actions.slint
@@ -6929,10 +6966,6 @@ msgstr ""
 
 #: ui/components/email-templates.slint
 msgid "Insert template {}"
-msgstr ""
-
-#: ui/components/email-templates.slint
-msgid "Insert"
 msgstr ""
 
 #: ui/components/email-templates.slint
