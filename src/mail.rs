@@ -7,12 +7,12 @@ use flectar_mail_core::{
     events::CoreEvent,
     models::{
         Account, AccountConfig, ActionKind, ActionParams, ActionTarget, AddPasswordAccountArgs,
-        Address, AddressBookChange, BlockOffer, BlockResult, CalendarConnection, CalendarEvent,
-        CancelledSend, CardDavConnection, ConnectCaldavArgs, ConnectCardDavArgs,
+        Address, AddressBookChange, BlockOffer, BlockResult, CalendarChange, CalendarConnection,
+        CalendarEvent, CancelledSend, CardDavConnection, ConnectCaldavArgs, ConnectCardDavArgs,
         ContactRecordCursor, ContactRecordPage, CreateEventArgs, CustomTheme, DraftAttachmentIn,
-        FolderInfo, ForwardedMessage, Importance, InvitationCard, JmapAddressBooks, JmapContacts,
-        KeptForSending, Label, ListOrder, ListOwner, MailGrouping, MailHistory, MailProfile,
-        MailProtocol, MailRule, MailboxBadgeCounts, MessageCursor, MessageDetail,
+        FolderInfo, ForwardedMessage, Importance, InvitationCard, JmapAddressBooks, JmapCalendars,
+        JmapContacts, KeptForSending, Label, ListOrder, ListOwner, MailGrouping, MailHistory,
+        MailProfile, MailProtocol, MailRule, MailboxBadgeCounts, MessageCursor, MessageDetail,
         MessageSearchCursor, MessageSummary, PerformActionArgs, PortableAccountConfig, Provider,
         QueueSendArgs, QueueSendResult, RsvpEventArgs, SaveDraftArgs, ScheduledSend, SearchCursor,
         SenderIdentity, ServerRules, ServerRulesAnswer, ServerSearchCursor, Settings, Snippet,
@@ -245,6 +245,8 @@ pub struct MailboxEntry {
     pub detail: String,
     pub avatar: String,
     pub is_account: bool,
+    /// Part of this folder's badge unread only in Spam or Trash.
+    pub spam_trash_overlap: u32,
     /// The badge: unread conversations or messages of the list the row opens,
     /// or every draft for Drafts. Zero shows none.
     pub count: u32,
@@ -3191,6 +3193,24 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    pub async fn jmap_calendars(&self, account_id: i64) -> Result<JmapCalendars, String> {
+        self.core
+            .jmap_calendars(account_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub async fn change_jmap_calendars(
+        &self,
+        account_id: i64,
+        change: CalendarChange,
+    ) -> Result<JmapCalendars, String> {
+        self.core
+            .change_jmap_calendars(account_id, change)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     /// Sync the Gmail account's Google Contacts, after Google asks in the
     /// browser that `open_url` opens.
     pub async fn connect_google_contacts<F>(
@@ -4349,6 +4369,7 @@ fn append_folder_tree<'a>(
             detail: String::new(),
             avatar: String::new(),
             is_account: false,
+            spam_trash_overlap: 0,
             count: 0,
         });
 
@@ -4393,6 +4414,7 @@ fn mailbox_entries(
             detail: account.email.clone(),
             avatar: avatar_initials(&account_label),
             is_account: true,
+            spam_trash_overlap: 0,
             count: 0,
         });
         append_mailboxes(
@@ -4429,6 +4451,7 @@ fn mailbox_entries(
             detail: String::new(),
             avatar: String::new(),
             is_account: true,
+            spam_trash_overlap: 0,
             count: 0,
         });
         append_mailboxes(&mut entries, account_id, "", folders, false, true);
@@ -4571,6 +4594,7 @@ fn append_mailboxes(
                 detail: String::new(),
                 avatar: String::new(),
                 is_account: false,
+                spam_trash_overlap: 0,
                 count: 0,
             });
         }
@@ -4646,6 +4670,17 @@ fn mailbox_entries_with_counts(
         let Some(counts) = counts else {
             continue;
         };
+        let overlap = &counts.spam_trash_overlap;
+        entry.spam_trash_overlap = badge(match entry.scope {
+            Some(Scope::Account { mailbox, .. }) => match mailbox {
+                StandardMailbox::Inbox => overlap.inbox,
+                StandardMailbox::Sent => overlap.sent,
+                StandardMailbox::Archive => overlap.archive,
+                _ => 0,
+            },
+            Some(Scope::Folder(id)) => overlap.folders.get(&id).copied().unwrap_or(0),
+            _ => 0,
+        });
         entry.count = match entry.scope {
             Some(Scope::Account { mailbox, .. }) => mailbox_badge(mailbox, counts),
             Some(Scope::Folder(folder_id)) => counts
@@ -4694,6 +4729,7 @@ fn unified_mailbox_entries(badges: &[MailboxBadgeCounts]) -> Vec<MailboxEntry> {
             detail: String::new(),
             avatar: String::new(),
             is_account: false,
+            spam_trash_overlap: 0,
             count: mailbox_badge(mailbox, &total),
         });
     }
@@ -5712,6 +5748,11 @@ mod tests {
                 archive: 3,
                 spam: 5,
                 trash: 6,
+                spam_trash_overlap: flectar_mail_core::models::SpamTrashOverlap {
+                    inbox: 2,
+                    folders: HashMap::from([(3, 1)]),
+                    ..Default::default()
+                },
                 important: 3,
                 other: 1,
                 // The Inbox row counts its view, which leaves out snoozes.
@@ -5754,6 +5795,15 @@ mod tests {
         }
         assert_eq!(count(Scope::Folder(3)), 2);
         assert_eq!(count(Scope::Folder(4)), 0);
+        let overlaps = entries
+            .iter()
+            .filter(|entry| entry.spam_trash_overlap > 0)
+            .map(|entry| (entry.scope.unwrap(), entry.spam_trash_overlap))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            overlaps,
+            [(standard(StandardMailbox::Inbox), 2), (Scope::Folder(3), 1)]
+        );
         assert!(
             entries
                 .iter()

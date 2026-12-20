@@ -397,19 +397,44 @@ fn validate_folder_leaf(value: &str) -> Result<String> {
 /// A JMAP address book's name, which RFC 9610 section 2 has non-empty and
 /// at most 255 bytes long in UTF-8.
 fn address_book_name(value: &str) -> Result<String> {
+    collection_name(value, "address book")
+}
+
+/// A JMAP calendar's name, which the calendars draft's section 4 has
+/// non-empty and at most 255 bytes long in UTF-8, as address books' are.
+fn calendar_name(value: &str) -> Result<String> {
+    collection_name(value, "calendar")
+}
+
+/// The name of a `what` on a JMAP server, trimmed: not empty, at most 255
+/// bytes long in UTF-8, and without control characters.
+fn collection_name(value: &str, what: &str) -> Result<String> {
     let value = value.trim();
     if value.is_empty() {
-        return Err(CoreError::Other("address book name cannot be empty".into()));
+        return Err(CoreError::Other(format!("{what} name cannot be empty")));
     }
     if value.len() > 255 {
-        return Err(CoreError::Other("address book name is too long".into()));
+        return Err(CoreError::Other(format!("{what} name is too long")));
     }
     if value.chars().any(char::is_control) {
-        return Err(CoreError::Other(
-            "address book name cannot contain control characters".into(),
-        ));
+        return Err(CoreError::Other(format!(
+            "{what} name cannot contain control characters"
+        )));
     }
     Ok(value.to_owned())
+}
+
+/// A color the user chose for a calendar, `#rrggbb`, which the calendars
+/// draft's section 4 allows, in lowercase as the app keeps colors (see
+/// `repo::jmap_calendars::color`).
+fn calendar_color(value: &str) -> Result<String> {
+    let valid = value.len() == 7
+        && value.starts_with('#')
+        && value[1..].chars().all(|ch| ch.is_ascii_hexdigit());
+    if !valid {
+        return Err(CoreError::Other("invalid color".into()));
+    }
+    Ok(value.to_ascii_lowercase())
 }
 
 #[cfg(test)]
@@ -427,6 +452,19 @@ mod address_book_name_tests {
         let fits = "é".repeat(127);
         assert_eq!(address_book_name(&fits).unwrap(), fits);
         assert!(address_book_name(&"é".repeat(128)).is_err());
+    }
+
+    /// Calendar names keep to the same limits, and colors are `#rrggbb`,
+    /// kept in lowercase.
+    #[test]
+    fn calendar_names_and_colors_keep_to_the_draft() {
+        assert_eq!(calendar_name(" Work ").unwrap(), "Work");
+        assert!(calendar_name("").is_err());
+        assert!(calendar_name(&"é".repeat(128)).is_err());
+        assert_eq!(calendar_color("#8B5CF6").unwrap(), "#8b5cf6");
+        for invalid in ["8b5cf6", "#8b5cf", "#8b5cf6ff", "#8b5cfg", "purple"] {
+            assert!(calendar_color(invalid).is_err(), "{invalid}");
+        }
     }
 }
 
@@ -12992,6 +13030,98 @@ impl Core {
         Ok(())
     }
 
+    /// The calendars of a JMAP account on its server, as it has them now,
+    /// for the user to manage.
+    pub async fn jmap_calendars(&self, account_id: i64) -> Result<JmapCalendars> {
+        let connected = self.jmap_calendars_client(account_id).await?;
+        jmap::calendars::calendars_to_manage(&self.calendar_db, &connected, account_id).await
+    }
+
+    /// Makes `change` to a JMAP account's calendars on its server, and
+    /// returns them as they are then. A color or a default chosen for a
+    /// calendar that syncs here applies here too, once the server took it.
+    /// The rest follows in a sync of the account's calendars, which this
+    /// starts: a calendar that comes or goes here does so then, which this
+    /// waits for a while, to return them as this device has them.
+    pub async fn change_jmap_calendars(
+        &self,
+        account_id: i64,
+        change: CalendarChange,
+    ) -> Result<JmapCalendars> {
+        /// How long the sync that follows may take before the calendars
+        /// return without it.
+        const SYNC_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
+        let change = match change {
+            CalendarChange::Create { name } => CalendarChange::Create {
+                name: calendar_name(&name)?,
+            },
+            CalendarChange::Rename { id, name } => CalendarChange::Rename {
+                id,
+                name: calendar_name(&name)?,
+            },
+            CalendarChange::Recolor { id, color } => CalendarChange::Recolor {
+                id,
+                color: calendar_color(&color)?,
+            },
+            change => change,
+        };
+        let connected = self.jmap_calendars_client(account_id).await?;
+        let comes_or_goes = matches!(
+            change,
+            CalendarChange::Create { .. }
+                | CalendarChange::Subscribe { .. }
+                | CalendarChange::Delete { .. }
+        );
+        let (changed, calendars) =
+            jmap::calendars::change_calendars(&self.calendar_db, &connected, account_id, change)
+                .await?;
+        if changed {
+            self.bus.emit(CoreEvent::CalendarUpdated { account_id });
+        }
+        let task = self.cal_tasks.handle(account_id).await;
+        match task {
+            Some(task) if comes_or_goes => {
+                if tokio::time::timeout(SYNC_AFTER, task.sync_now())
+                    .await
+                    .is_ok()
+                    && let Ok(synced) = jmap::calendars::calendars_to_manage(
+                        &self.calendar_db,
+                        &connected,
+                        account_id,
+                    )
+                    .await
+                {
+                    return Ok(synced);
+                }
+            }
+            _ => self.nudge_cal(Some(account_id)).await,
+        }
+        Ok(calendars)
+    }
+
+    /// A connection to the server of a JMAP account whose calendars sync
+    /// over JMAP on this device, paused or not.
+    async fn jmap_calendars_client(
+        &self,
+        account_id: i64,
+    ) -> Result<jmap::client::ConnectedClient> {
+        let not_offered = || CoreError::NotFound("JMAP calendars".into());
+        let over_jmap = self
+            .calendar_db
+            .read(move |conn| Ok(repo::jmap_calendars::of_account(conn, account_id)?.is_some()))
+            .await?;
+        if !over_jmap {
+            return Err(not_offered());
+        }
+        let config = self.folder_account_config(account_id).await?;
+        if config.mail_protocol != MailProtocol::Jmap {
+            return Err(not_offered());
+        }
+        let secret =
+            credentials::load_async(self.credentials.clone(), account_id, Slot::Password).await?;
+        jmap::client::connect(&config, &secret).await
+    }
+
     /// Stop syncing a calendar connection and forget its calendars here (see
     /// `repo::caldav::forget_calendar` for the events that stay). Nothing
     /// changes on the server. The password goes first: a connection that
@@ -23438,12 +23568,14 @@ fn jmap_contacts_actions_are_send(core: &Core) {
     send(core.change_jmap_address_books(1, AddressBookChange::MakeDefault { id: "a".into() }));
 }
 
-/// And it switches the calendars of JMAP accounts there.
+/// And it switches the calendars of JMAP accounts there, and manages them.
 #[cfg(test)]
 #[allow(dead_code)]
 fn jmap_calendar_switch_is_send(core: &Core) {
     fn send<T: Send>(_: T) {}
     send(core.use_jmap_calendars(1));
+    send(core.jmap_calendars(1));
+    send(core.change_jmap_calendars(1, CalendarChange::MakeDefault { id: "a".into() }));
 }
 
 #[cfg(test)]

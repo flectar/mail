@@ -260,13 +260,14 @@ impl MockJmap {
             session["accounts"]["mail-account"]["accountCapabilities"][contacts] = capability;
             session["primaryAccounts"][contacts] = json!("mail-account");
         }
-        if self.calendars.is_some() {
+        if let Some(server) = &self.calendars {
             let calendars = "urn:ietf:params:jmap:calendars";
+            let may_create = !server.lock().unwrap().may_not_create;
             session["capabilities"][calendars] = json!({});
             session["accounts"]["mail-account"]["accountCapabilities"][calendars] = json!({
                 "maxCalendarsPerEvent": null, "minDateTime": "1900-01-01T00:00:00Z",
                 "maxDateTime": "2100-01-01T00:00:00Z", "maxExpandedQueryDuration": "P1Y",
-                "maxParticipantsPerEvent": null, "mayCreateCalendar": true
+                "maxParticipantsPerEvent": null, "mayCreateCalendar": may_create
             });
             session["primaryAccounts"][calendars] = json!("mail-account");
         }
@@ -1363,6 +1364,12 @@ struct MockCalendars {
     /// scheduling messages of, as Stalwart's when it can't reach a guest
     /// (noSupportedScheduleMethods) or doesn't schedule (forbidden).
     refuse_scheduling: Option<Value>,
+    /// How many calendars Calendar/set created.
+    created_calendars: usize,
+    /// The account capability says the user may not create calendars.
+    may_not_create: bool,
+    /// The SetError Calendar/set answers every change with.
+    refuse_calendars: Option<Value>,
 }
 
 impl MockCalendars {
@@ -1377,6 +1384,148 @@ impl MockCalendars {
     fn destroy_event(&mut self, id: &str) {
         self.events.retain(|event| event["id"] != id);
         self.event_log.push((id.to_owned(), Change::Destroyed));
+    }
+
+    /// Destroys a calendar. Its events leave it, and those in no other one
+    /// go too, unless `keep_events` refuses while it has some (draft
+    /// section 4.3).
+    fn destroy_calendar(&mut self, id: &str, keep_events: bool) -> std::result::Result<(), Value> {
+        if !self.calendars.iter().any(|calendar| calendar["id"] == id) {
+            return Err(json!({"type": "notFound"}));
+        }
+        let held = self
+            .events
+            .iter()
+            .filter(|event| event["calendarIds"].get(id).is_some())
+            .cloned()
+            .collect::<Vec<_>>();
+        if keep_events && !held.is_empty() {
+            return Err(json!({"type": "calendarHasEvent"}));
+        }
+        for mut event in held {
+            event["calendarIds"].as_object_mut().unwrap().remove(id);
+            if event["calendarIds"].as_object().unwrap().is_empty() {
+                self.destroy_event(event["id"].as_str().unwrap());
+            } else {
+                self.put_event(event);
+            }
+        }
+        self.calendars.retain(|calendar| calendar["id"] != id);
+        self.calendar_log.push((id.to_owned(), Change::Destroyed));
+        Ok(())
+    }
+
+    /// Calendar/set as the draft's section 4.3 has it.
+    fn set_calendars(&mut self, args: &Value) -> Value {
+        let old_state = logged_state(self.calendar_log.len());
+        let refused = self.refuse_calendars.clone();
+        let (mut created, mut not_created) = (serde_json::Map::new(), serde_json::Map::new());
+        let mut creations = HashMap::new();
+        for (key, calendar) in args["create"].as_object().into_iter().flatten() {
+            if let Some(error) = &refused {
+                not_created.insert(key.clone(), error.clone());
+                continue;
+            }
+            self.created_calendars += 1;
+            let id = format!("cal{}", self.created_calendars);
+            let rights = json!({
+                "mayReadFreeBusy": true, "mayReadItems": true, "mayWriteAll": true,
+                "mayWriteOwn": true, "mayUpdatePrivate": true, "mayRSVP": true,
+                "mayAdmin": true, "mayDelete": true
+            });
+            let mut calendar = calendar.clone();
+            calendar["id"] = json!(id);
+            calendar["isDefault"] = json!(false);
+            calendar["myRights"] = rights.clone();
+            for (property, default) in [
+                ("sortOrder", json!(0)),
+                ("isSubscribed", json!(true)),
+                ("isVisible", json!(true)),
+            ] {
+                if calendar.get(property).is_none() {
+                    calendar[property] = default;
+                }
+            }
+            self.put_calendar(calendar);
+            created.insert(
+                key.clone(),
+                json!({"id": id, "isDefault": false, "myRights": rights}),
+            );
+            creations.insert(format!("#{key}"), id);
+        }
+        let (mut updated, mut not_updated) = (serde_json::Map::new(), serde_json::Map::new());
+        for (id, patch) in args["update"].as_object().into_iter().flatten() {
+            if let Some(error) = &refused {
+                not_updated.insert(id.clone(), error.clone());
+                continue;
+            }
+            match self.calendars.iter().find(|calendar| calendar["id"] == *id) {
+                Some(calendar) => {
+                    let mut calendar = calendar.clone();
+                    MockContacts::patch(&mut calendar, patch);
+                    self.put_calendar(calendar);
+                    updated.insert(id.clone(), Value::Null);
+                }
+                None => {
+                    not_updated.insert(id.clone(), json!({"type": "notFound"}));
+                }
+            }
+        }
+        let (mut destroyed, mut not_destroyed) = (Vec::new(), serde_json::Map::new());
+        let keep_events = !args["onDestroyRemoveEvents"].as_bool().unwrap_or(false);
+        for id in args["destroy"].as_array().into_iter().flatten() {
+            let id = id.as_str().unwrap();
+            let outcome = match &refused {
+                Some(error) => Err(error.clone()),
+                None => self.destroy_calendar(id, keep_events),
+            };
+            match outcome {
+                Ok(()) => destroyed.push(id.to_owned()),
+                Err(error) => {
+                    not_destroyed.insert(id.to_owned(), error);
+                }
+            }
+        }
+        // Only after a set that went through, and the changed calendars
+        // are reported. A calendar the server doesn't have stays as it is,
+        // as does its default.
+        let succeeded =
+            not_created.is_empty() && not_updated.is_empty() && not_destroyed.is_empty();
+        if let Some(chosen) = args["onSuccessSetIsDefault"].as_str().filter(|_| succeeded) {
+            let chosen = creations
+                .get(chosen)
+                .map_or(chosen, String::as_str)
+                .to_owned();
+            if self
+                .calendars
+                .iter()
+                .any(|calendar| calendar["id"] == chosen)
+            {
+                for calendar in self.calendars.clone() {
+                    let is_default = calendar["id"] == chosen;
+                    if calendar["isDefault"] == is_default {
+                        continue;
+                    }
+                    let id = calendar["id"].as_str().unwrap().to_owned();
+                    let mut calendar = calendar.clone();
+                    calendar["isDefault"] = json!(is_default);
+                    self.put_calendar(calendar);
+                    match created.values_mut().find(|created| created["id"] == id) {
+                        Some(created) => created["isDefault"] = json!(is_default),
+                        None => {
+                            updated.insert(id, json!({"isDefault": is_default}));
+                        }
+                    }
+                }
+            }
+        }
+        json!({
+            "accountId": "mail-account", "oldState": old_state,
+            "newState": logged_state(self.calendar_log.len()),
+            "created": created, "notCreated": not_created,
+            "updated": updated, "notUpdated": not_updated,
+            "destroyed": destroyed, "notDestroyed": not_destroyed,
+        })
     }
 
     /// Moves the state of events on with no change to tell, as Cyrus does
@@ -1537,6 +1686,9 @@ impl MockCalendars {
         }
         if method == "CalendarEvent/set" {
             return self.set(args);
+        }
+        if method == "Calendar/set" {
+            return Ok(self.set_calendars(args));
         }
         let (objects, log, forgotten) = if method.starts_with("CalendarEvent/") {
             (&self.events, &self.event_log, self.forgotten)
@@ -10107,3 +10259,366 @@ async fn jmap_scheduling_is_for_the_users_mailto_identities() {
     }
     mock.task.abort();
 }
+
+/// A calendar the user may write events in and delete, as their own.
+fn own_calendar(id: &str, name: &str, order: u64) -> Value {
+    let mut calendar = jmap_calendar(id, name, order);
+    calendar["myRights"] = json!({
+        "mayReadItems": true, "mayWriteAll": true, "mayWriteOwn": true,
+        "mayUpdatePrivate": true, "mayDelete": true
+    });
+    calendar
+}
+
+/// The calendars of the mock's server as the account's settings list them.
+async fn managed_calendars(ctx: &SyncCtx, mock: &Mock) -> crate::models::JmapCalendars {
+    super::super::calendars::calendars_to_manage(&ctx.calendar_db, &mock.connected, 1)
+        .await
+        .unwrap()
+}
+
+/// Makes `change` to the calendars of the mock's server as the account's
+/// settings do: whether the calendars here changed, and the calendars then.
+async fn change_calendars(
+    ctx: &SyncCtx,
+    mock: &Mock,
+    change: crate::models::CalendarChange,
+) -> crate::error::Result<(bool, crate::models::JmapCalendars)> {
+    super::super::calendars::change_calendars(&ctx.calendar_db, &mock.connected, 1, change).await
+}
+
+fn calendar_names(calendars: &crate::models::JmapCalendars) -> Vec<&str> {
+    calendars
+        .calendars
+        .iter()
+        .map(|calendar| calendar.name.as_str())
+        .collect()
+}
+
+fn calendar_named<'a>(
+    calendars: &'a crate::models::JmapCalendars,
+    name: &str,
+) -> &'a crate::models::JmapCalendar {
+    calendars
+        .calendars
+        .iter()
+        .find(|calendar| calendar.name == name)
+        .unwrap()
+}
+
+/// The calendars of `connection` here, by name: their names, colors, and
+/// whether new events go to them.
+async fn calendars_here(ctx: &SyncCtx, connection: i64) -> Vec<(String, Option<String>, bool)> {
+    let mut here = ctx
+        .calendar_db
+        .read(move |conn| repo::caldav::connection_calendars(conn, connection))
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|calendar| {
+            let name = calendar.display_name.unwrap_or_default();
+            (name, calendar.color, calendar.is_default)
+        })
+        .collect::<Vec<_>>();
+    here.sort();
+    here
+}
+
+fn here(name: &str, color: Option<&str>, is_default: bool) -> (String, Option<String>, bool) {
+    (name.to_owned(), color.map(str::to_owned), is_default)
+}
+
+#[tokio::test]
+async fn jmap_calendars_list_as_the_server_has_them() {
+    let (_dir, ctx, _config) = fixture().await;
+    let mut personal = own_calendar("personal", "Personal", 1);
+    personal["color"] = json!("#E87924");
+    let mut team = own_calendar("team", "Team", 2);
+    team["shareWith"] = json!({"p2": {"mayReadItems": true}});
+    let mut holidays = jmap_calendar("holidays", "holidays", 0);
+    holidays["isSubscribed"] = json!(false);
+    holidays["color"] = json!("purple");
+    let (server, calendars) = calendars_server(vec![team, personal, holidays], Vec::new());
+    calendars.lock().unwrap().may_not_create = true;
+    let mock = server.start().await;
+    let connection = calendars_offered(&ctx, &mock).await;
+    calendar_sync(&ctx, &mock, connection).await;
+    let listed = managed_calendars(&ctx, &mock).await;
+    // By their order, then by name in any case.
+    assert_eq!(calendar_names(&listed), ["holidays", "Personal", "Team"]);
+    assert!(!listed.may_create && listed.has_default);
+    // One that doesn't sync here has the server's color.
+    let holidays = calendar_named(&listed, "holidays");
+    assert!(!holidays.is_subscribed && !holidays.may_write && !holidays.may_delete);
+    assert_eq!(holidays.calendar_id, None);
+    assert_eq!(holidays.color.as_deref(), Some("#800080"));
+    // Those that sync are as they show here.
+    let personal = calendar_named(&listed, "Personal");
+    assert!(personal.is_default && personal.is_subscribed && !personal.shared);
+    assert!(personal.may_write && personal.may_delete);
+    assert!(personal.calendar_id.is_some());
+    assert_eq!(personal.color.as_deref(), Some("#e87924"));
+    let team = calendar_named(&listed, "Team");
+    assert!(team.shared && !team.is_default && team.color.is_none());
+    mock.task.abort();
+}
+
+/// A server that predates `isDefault` has no default for the user to
+/// choose.
+#[tokio::test]
+async fn jmap_calendars_may_have_no_default() {
+    let (_dir, ctx, _config) = fixture().await;
+    let mut personal = own_calendar("personal", "Personal", 1);
+    personal.as_object_mut().unwrap().remove("isDefault");
+    let (server, _calendars) = calendars_server(vec![personal], Vec::new());
+    let mock = server.start().await;
+    let listed = managed_calendars(&ctx, &mock).await;
+    assert!(listed.may_create && !listed.has_default);
+    assert!(!calendar_named(&listed, "Personal").is_default);
+    mock.task.abort();
+}
+
+#[tokio::test]
+async fn jmap_calendar_changes_go_to_the_server_and_events_follow() {
+    use crate::models::CalendarChange::*;
+    let (_dir, ctx, _config) = fixture().await;
+    let (server, calendars) = calendars_server(
+        vec![
+            own_calendar("personal", "Personal", 1),
+            own_calendar("team", "Team", 2),
+        ],
+        vec![
+            calendar_event("e1", &["personal"], "Dentist"),
+            calendar_event("e2", &["team"], "Standup"),
+            calendar_event("e3", &["personal", "team"], "Review"),
+        ],
+    );
+    let mock = server.start().await;
+    let connection = calendars_offered(&ctx, &mock).await;
+    let sync = || calendar_sync(&ctx, &mock, connection);
+    sync().await;
+
+    // A new calendar syncs here.
+    let create = Create {
+        name: "Clients".into(),
+    };
+    let (changed, listed) = change_calendars(&ctx, &mock, create).await.unwrap();
+    assert!(!changed);
+    assert_eq!(calendar_names(&listed), ["Clients", "Personal", "Team"]);
+    let clients = calendar_named(&listed, "Clients");
+    assert!(clients.is_subscribed && !clients.is_default && clients.may_write);
+    assert_eq!(clients.calendar_id, None);
+    assert_eq!(
+        mock.calls("Calendar/set")[0]["create"]["calendar"]["name"],
+        "Clients"
+    );
+    sync().await;
+    let listed = managed_calendars(&ctx, &mock).await;
+    assert!(calendar_named(&listed, "Clients").calendar_id.is_some());
+
+    // Renamed, its events show under its new name.
+    let rename = Rename {
+        id: "team".into(),
+        name: "Team A".into(),
+    };
+    change_calendars(&ctx, &mock, rename).await.unwrap();
+    sync().await;
+    assert_eq!(
+        shown_events(&ctx).await,
+        showing(&[
+            ("Dentist", "Personal"),
+            ("Review", "Personal"),
+            ("Standup", "Team A")
+        ])
+    );
+
+    // A color and a default the server took show here at once. A server
+    // may keep its default, as it does for a calendar it doesn't have, and
+    // says nothing then.
+    let recolor = Recolor {
+        id: "team".into(),
+        color: "#8b5cf6".into(),
+    };
+    let (changed, listed) = change_calendars(&ctx, &mock, recolor).await.unwrap();
+    assert!(changed);
+    assert_eq!(
+        calendar_named(&listed, "Team A").color.as_deref(),
+        Some("#8b5cf6")
+    );
+    let (changed, listed) = change_calendars(&ctx, &mock, MakeDefault { id: "team".into() })
+        .await
+        .unwrap();
+    assert!(changed);
+    assert!(calendar_named(&listed, "Team A").is_default);
+    assert!(!calendar_named(&listed, "Personal").is_default);
+    let (changed, kept) = change_calendars(&ctx, &mock, MakeDefault { id: "gone".into() })
+        .await
+        .unwrap();
+    assert!(!changed);
+    assert_eq!(kept, listed);
+    let chosen = [
+        here("Clients", None, false),
+        here("Personal", None, false),
+        here("Team A", Some("#8b5cf6"), true),
+    ];
+    assert_eq!(calendars_here(&ctx, connection).await, chosen);
+    {
+        let server = calendars.lock().unwrap();
+        let team = server
+            .calendars
+            .iter()
+            .find(|calendar| calendar["id"] == "team");
+        assert_eq!(team.unwrap()["color"], "#8b5cf6");
+    }
+    // The sync that follows finds them as they are.
+    sync().await;
+    assert_eq!(calendars_here(&ctx, connection).await, chosen);
+
+    // Unsubscribed, its events stay on the server, but for those in
+    // another calendar, and new events go to another one here. Subscribed
+    // again, they come back.
+    let hidden = Subscribe {
+        id: "team".into(),
+        subscribed: false,
+    };
+    let (_, listed) = change_calendars(&ctx, &mock, hidden).await.unwrap();
+    assert!(!calendar_named(&listed, "Team A").is_subscribed);
+    sync().await;
+    assert_eq!(
+        shown_events(&ctx).await,
+        showing(&[("Dentist", "Personal"), ("Review", "Personal")])
+    );
+    assert_eq!(
+        calendars_here(&ctx, connection).await,
+        [here("Clients", None, false), here("Personal", None, true)]
+    );
+    let shown = Subscribe {
+        id: "team".into(),
+        subscribed: true,
+    };
+    change_calendars(&ctx, &mock, shown).await.unwrap();
+    sync().await;
+    assert_eq!(shown_events(&ctx).await.len(), 3);
+
+    // Deleted with the events that were only in it.
+    let (_, listed) = change_calendars(&ctx, &mock, Delete { id: "team".into() })
+        .await
+        .unwrap();
+    assert_eq!(calendar_names(&listed), ["Clients", "Personal"]);
+    let set = mock.calls("Calendar/set");
+    assert_eq!(set.last().unwrap()["onDestroyRemoveEvents"], true);
+    sync().await;
+    assert_eq!(
+        shown_events(&ctx).await,
+        showing(&[("Dentist", "Personal"), ("Review", "Personal")])
+    );
+
+    // A change the server refuses says why, and changes nothing here.
+    calendars.lock().unwrap().refuse_calendars =
+        Some(json!({"type": "forbidden", "description": "Not yours to change"}));
+    let recolor = Recolor {
+        id: "personal".into(),
+        color: "#26a269".into(),
+    };
+    let error = change_calendars(&ctx, &mock, recolor).await.unwrap_err();
+    assert!(error.to_string().contains("Not yours to change"), "{error}");
+    assert_eq!(
+        calendars_here(&ctx, connection).await,
+        [here("Clients", None, false), here("Personal", None, true)]
+    );
+    calendars.lock().unwrap().refuse_calendars = Some(json!({"type": "forbidden"}));
+    let create = Create {
+        name: "More".into(),
+    };
+    let error = change_calendars(&ctx, &mock, create).await.unwrap_err();
+    assert!(
+        error.to_string().contains("refused the change: forbidden"),
+        "{error}"
+    );
+    // Cyrus keeps the user subscribed to their own calendars.
+    calendars.lock().unwrap().refuse_calendars =
+        Some(json!({"type": "invalidProperties", "properties": ["isSubscribed"]}));
+    let hidden = Subscribe {
+        id: "personal".into(),
+        subscribed: false,
+    };
+    let error = change_calendars(&ctx, &mock, hidden).await.unwrap_err();
+    assert!(
+        error.to_string().contains("always keeps it synced"),
+        "{error}"
+    );
+    mock.task.abort();
+}
+
+/// The color and the default the user chose for a calendar on another
+/// device show here too. A color of this device's own, such as one a
+/// switch from CalDAV kept, stays while the server's doesn't change.
+#[tokio::test]
+async fn jmap_calendar_colors_and_defaults_chosen_elsewhere_follow() {
+    let (_dir, ctx, _config) = fixture().await;
+    let mut team = own_calendar("team", "Team", 2);
+    team["color"] = json!("#3478f6");
+    let (server, calendars) = calendars_server(
+        vec![own_calendar("personal", "Personal", 1), team.clone()],
+        Vec::new(),
+    );
+    let mock = server.start().await;
+    let connection = calendars_offered(&ctx, &mock).await;
+    calendar_sync(&ctx, &mock, connection).await;
+    assert_eq!(
+        calendars_here(&ctx, connection).await,
+        [
+            here("Personal", None, true),
+            here("Team", Some("#3478f6"), false)
+        ]
+    );
+    ctx.calendar_db
+        .write(move |conn| {
+            let personal = repo::caldav::connection_calendars(conn, connection)?
+                .into_iter()
+                .find(|calendar| calendar.url == "personal")
+                .unwrap();
+            repo::caldav::set_calendar_color(conn, personal.id, Some("#e87924"))
+        })
+        .await
+        .unwrap();
+    {
+        let mut server = calendars.lock().unwrap();
+        let mut personal = own_calendar("personal", "Mine", 1);
+        personal["isDefault"] = json!(false);
+        server.put_calendar(personal);
+        team["isDefault"] = json!(true);
+        team["color"] = json!("#26A269");
+        server.put_calendar(team.clone());
+    }
+    assert!(calendar_sync(&ctx, &mock, connection).await.changed);
+    assert_eq!(
+        calendars_here(&ctx, connection).await,
+        [
+            here("Mine", Some("#e87924"), false),
+            here("Team", Some("#26a269"), true)
+        ]
+    );
+    // So is a calendar made the default before it came here.
+    {
+        let mut server = calendars.lock().unwrap();
+        team["isDefault"] = json!(false);
+        server.put_calendar(team);
+        let mut trips = own_calendar("trips", "Trips", 3);
+        trips["isDefault"] = json!(true);
+        server.put_calendar(trips);
+    }
+    calendar_sync(&ctx, &mock, connection).await;
+    assert_eq!(
+        calendars_here(&ctx, connection).await,
+        [
+            here("Mine", Some("#e87924"), false),
+            here("Team", Some("#26a269"), false),
+            here("Trips", None, true)
+        ]
+    );
+    mock.task.abort();
+}
+
+#[path = "calendar_live_tests.rs"]
+mod calendar_live_tests;
