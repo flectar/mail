@@ -93,6 +93,9 @@ public final class LookLibrariesTest {
         boolean material = FlectarApplication.materialLookSaved(
                 FlectarApplication.choiceFile(context));
         assertFalse(FlectarApplication.materialLookFailed());
+        // And not by a class that found none loaded (loadIfNone), which
+        // knows nothing of the saved look.
+        assertTrue("loaded as the process started", FlectarApplication.loadedAsItStarted());
         assertEquals(new File(FlectarApplication.choiceFile(context).getParentFile(), "look.guard"),
                 FlectarApplication.guardFile(context));
         assertEquals(material, FlectarApplication.runsMaterialLook());

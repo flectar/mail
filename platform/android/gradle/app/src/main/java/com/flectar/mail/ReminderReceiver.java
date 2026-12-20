@@ -12,6 +12,10 @@ import android.content.Intent;
  * runs, otherwise one opened without it.
  */
 public final class ReminderReceiver extends BroadcastReceiver {
+    static {
+        FlectarApplication.loadIfNone();
+    }
+
     /** Show what is due and set the next alarm; returns once done. */
     private static native void nativeRemind(Context context);
 

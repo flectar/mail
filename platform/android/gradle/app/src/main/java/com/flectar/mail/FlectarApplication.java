@@ -31,6 +31,12 @@ import org.json.JSONObject;
  * <p>A start in the Material look that didn't finish takes the choice back
  * to Flectar Mail's own look here, so that no look can keep the app from
  * opening (src/system_look/guard.rs).
+ *
+ * <p>Android runs no onCreate of this class in a process it starts for a
+ * backup or a transfer to another device (restricted backup mode,
+ * https://developer.android.com/identity/data/autobackup). Whatever of the app
+ * starts in such a process loads Flectar Mail's own look for itself
+ * ({@link #loadIfNone}).
  */
 public final class FlectarApplication extends Application {
     private static final String TAG = "flectar-mail";
@@ -43,18 +49,34 @@ public final class FlectarApplication extends Application {
 
     private static volatile boolean runsMaterialLook;
     private static volatile boolean materialLookFailed;
+    /** Whether this process has loaded the app. Guarded by the class. */
+    private static boolean loaded;
+    /** Whether onCreate loaded it, as in every process that ran one. */
+    private static volatile boolean loadedAsItStarted;
 
     @Override
     public void onCreate() {
         super.onCreate();
-        File choice = choiceFile(this);
+        loadedAsItStarted = loadLook(this);
+    }
+
+    /**
+     * Load the app in the look to start in. Returns whether it did, which it
+     * does unless the process has loaded the app already.
+     */
+    private static synchronized boolean loadLook(Context context) {
+        if (loaded) {
+            return false;
+        }
+        File choice = choiceFile(context);
         if (materialLookSaved(choice)
                 && materialLookPackaged()
-                && !wentBack(choice, guardFile(this))) {
+                && !wentBack(choice, guardFile(context))) {
             try {
                 System.loadLibrary(MATERIAL_LOOK);
                 runsMaterialLook = true;
-                return;
+                loaded = true;
+                return true;
             } catch (UnsatisfiedLinkError error) {
                 // The app starts in its own look, and Settings says why.
                 Log.e(TAG, "the Material look didn't load", error);
@@ -62,6 +84,26 @@ public final class FlectarApplication extends Application {
             }
         }
         System.loadLibrary(OWN_LOOK);
+        loaded = true;
+        return true;
+    }
+
+    /** Whether the app was loaded as the process started, in the look to start in. */
+    static boolean loadedAsItStarted() {
+        return loadedAsItStarted;
+    }
+
+    /**
+     * For every class that Android starts and that calls into the app, as the
+     * class loads: the app in Flectar Mail's own look, if this process has
+     * loaded none. onCreate has loaded one in every process but one that
+     * Android started in restricted backup mode.
+     */
+    static synchronized void loadIfNone() {
+        if (!loaded) {
+            System.loadLibrary(OWN_LOOK);
+            loaded = true;
+        }
     }
 
     /** Where Settings saves the look to start in. */

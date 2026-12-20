@@ -10,7 +10,12 @@ can run.
 `FlectarApplication` does that as the process starts, for every class. The
 package holds the app as two libraries, one for each look
 (`docs/design-system.md`, The system's look in the downloads), and a process
-must load only the one Settings chose, so no other class loads a library.
+must load only the one Settings chose, so no other class picks a library.
+Each class that Android starts asks `FlectarApplication` for the app as it
+loads (`loadIfNone`), which loads Flectar Mail's own look only in a process
+that has none: one that Android started for a backup or a transfer to
+another device, where it runs no `FlectarApplication`
+([restricted backup mode](https://developer.android.com/identity/data/autobackup)).
 `NativeActivity` loads `libflectar_mail_entry.so`, which passes the start on
 to the library `FlectarApplication` loaded (`platform/android/entry.c`).
 
@@ -61,21 +66,21 @@ image, which supports ARM64 translation, and retain the instrumentation reports.
 `NativeCallbacksTest` invokes all five native callbacks through the real
 `FlectarActivity` class and packaged Rust library. It intentionally does not
 load the library itself or launch the Activity. No Google account, network
-access, OAuth registration, or mailbox data is needed. Removing the load from
-`FlectarApplication` must make the invocation tests fail with
-`UnsatisfiedLinkError`. These tests verify linkage, not OAuth authorization
-semantics.
+access, OAuth registration, or mailbox data is needed. Removing the loads
+from `FlectarApplication` and from `FlectarActivity` must make the invocation
+tests fail with `UnsatisfiedLinkError`. These tests verify linkage, not OAuth
+authorization semantics.
 
 `LookLibrariesTest` checks which saved choices pick the Material look's
 library, that the package holds both looks' libraries and the one that
 starts them, and that the test's process has loaded only the library of the
-saved look. It also checks that a start in the Material look that left its
-guard behind takes the choice back to Flectar Mail's own look. No test opens
-the app's window, so check the look itself on a device: choose **Material**
-under Settings → General → Appearance → **Look**, close the app with Back and
-open it again. To check the guard there, end the app within ten seconds of
-opening it, with `adb shell am force-stop com.flectar.mail`. The next start
-is in Flectar Mail's own look, and **Look** says why.
+saved look, as it started. It also checks that a start in the Material look
+that left its guard behind takes the choice back to Flectar Mail's own look.
+No test opens the app's window, so check the look itself on a device: choose
+**Material** under Settings → General → Appearance → **Look**, close the app
+with Back and open it again. To check the guard there, end the app within ten
+seconds of opening it, with `adb shell am force-stop com.flectar.mail`. The
+next start is in Flectar Mail's own look, and **Look** says why.
 
 `LauncherIconsTest` switches the launcher entry through every app icon offered
 in Settings and checks that exactly one entry stays visible, then restores the

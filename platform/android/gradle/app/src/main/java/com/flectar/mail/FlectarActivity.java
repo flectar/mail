@@ -31,7 +31,13 @@ import java.security.NoSuchAlgorithmException;
 
 /** NativeActivity host plus the supported Google AuthorizationClient bridge. */
 public final class FlectarActivity extends NativeActivity {
-    // FlectarApplication has loaded the app's library for these by now.
+    static {
+        // FlectarApplication has loaded the app's library by now, in the
+        // look to start in. Only a process that Android started without it
+        // loads one here.
+        FlectarApplication.loadIfNone();
+    }
+
     private static native void nativeSuspendPdfPreview();
     private static native void nativeTrimMemory(int level, int sdk);
     private static native void nativeResumed();
