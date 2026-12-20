@@ -771,22 +771,6 @@ pub(super) fn render_current(
         visible_count < total_count
     });
     app.set_has_selected(selected_email.is_some());
-    app.global::<ReaderUi>()
-        .set_selected_account_uses_labels(selected_email.as_ref().is_some_and(|email| {
-            state.borrow().connected_accounts.iter().any(|account| {
-                account.id == email.account_id && account.mail_protocol == MailProtocol::Gmail
-            })
-        }));
-    app.global::<LocalMailUi>()
-        .set_selected(selected_email.as_ref().is_some_and(|email| {
-            state.borrow().local_mail.map(|local| local.account_id) == Some(email.account_id)
-        }));
-    apply_label_rows(
-        &ReaderRef::main(app),
-        &labels,
-        selected_email.as_ref(),
-        &state.borrow().label_search,
-    );
     app.set_previous_email_id(previous_email_id);
     app.set_next_email_id(next_email_id);
     state.borrow().queue_warm_start_update();
@@ -843,6 +827,10 @@ pub(super) fn render_current(
         next_reader_generation();
         NEW_MESSAGE_WAITING.set(false);
         clear_selection_modes(app, &state.borrow());
+        {
+            let state = state.borrow();
+            show_selected_labels(app, &state, &state.labels, None);
+        }
         app.global::<EmailReader>().invoke_ensure_body(-1);
         email_renderer.borrow_mut().clear();
         state.borrow_mut().kept.clear();
@@ -919,6 +907,27 @@ fn clear_selection_modes(app: &AppWindow, state: &InboxState) {
     app.global::<ReaderUi>().set_rendering_info_open(false);
 }
 
+/// Shows the selected message's label chips, and the label tool and local
+/// mail buttons that go with its account, in the main reader.
+fn show_selected_labels(
+    app: &AppWindow,
+    state: &InboxState,
+    labels: &[flectar_mail_core::models::Label],
+    selected: Option<&MailMessage>,
+) {
+    app.global::<ReaderUi>()
+        .set_selected_account_uses_labels(selected.is_some_and(|email| {
+            state.connected_accounts.iter().any(|account| {
+                account.id == email.account_id && account.mail_protocol == MailProtocol::Gmail
+            })
+        }));
+    app.global::<LocalMailUi>()
+        .set_selected(selected.is_some_and(|email| {
+            state.local_mail.map(|local| local.account_id) == Some(email.account_id)
+        }));
+    apply_label_rows(&ReaderRef::main(app), labels, selected, &state.label_search);
+}
+
 /// Shows the selected message in the main reader.
 #[allow(clippy::too_many_arguments)]
 fn show_selected(
@@ -934,6 +943,13 @@ fn show_selected(
 ) -> Result<(), String> {
     if selection_changed {
         clear_selection_modes(app, &state.borrow());
+    }
+    {
+        // The row as it is now, as its labels may have changed while it
+        // waited for the frame.
+        let state = state.borrow();
+        let row = state.messages.iter().find(|row| row.id == email.id);
+        show_selected_labels(app, &state, &state.labels, Some(row.unwrap_or(&email)));
     }
     let email_id = email.id;
     let thread_subject = email.subject.clone();
@@ -1850,70 +1866,54 @@ pub(super) fn refresh_rows_only(
     // The rows next to the open one change with the list.
     app.set_previous_email_id(neighbors.0);
     app.set_next_email_id(neighbors.1);
-    app.global::<ReaderUi>()
-        .set_selected_account_uses_labels(selected_email.as_ref().is_some_and(|email| {
-            state.borrow().connected_accounts.iter().any(|account| {
-                account.id == email.account_id && account.mail_protocol == MailProtocol::Gmail
-            })
-        }));
-    app.global::<LocalMailUi>()
-        .set_selected(selected_email.as_ref().is_some_and(|email| {
-            state.borrow().local_mail.map(|local| local.account_id) == Some(email.account_id)
-        }));
-    apply_label_rows(
-        &ReaderRef::main(app),
-        &labels,
-        selected_email.as_ref(),
-        &state.borrow().label_search,
-    );
-    // An open scheduled draft shows how a send tried since it opened went.
-    let reader = ReaderRef::main(app);
-    if let Some(email) = selected_email.as_ref()
-        && !reader.send_later().get_open_send_time().is_empty()
-    {
-        project_send_later(&reader, email);
-    }
     refresh_sidebar(state);
-    let selected_domain = selected_email.as_ref().map(|email| {
-        let state = state.borrow();
-        if state.conversation_owner_id == selected_id {
-            state
-                .conversation_messages
-                .get(state.conversation_selected_index)
-                .map(|message| message.domain.clone())
-                .unwrap_or_else(|| email.domain.clone())
-        } else {
-            email.domain.clone()
+    // While a newly selected message waits for the next frame, the reader
+    // keeps showing the previous one, and `show_selected` brings the rest.
+    if !NEW_MESSAGE_WAITING.get() {
+        show_selected_labels(app, &state.borrow(), &labels, selected_email.as_ref());
+        // An open scheduled draft shows how a send tried since it opened went.
+        let reader = ReaderRef::main(app);
+        if let Some(email) = selected_email.as_ref()
+            && !reader.send_later().get_open_send_time().is_empty()
+        {
+            project_send_later(&reader, email);
         }
-    });
-    let selected_icon = selected_domain
-        .as_deref()
-        .and_then(|domain| favicon_icons.get(domain));
-    apply_selected_favicon(&ReaderRef::main(app), selected_icon);
-    let conversation_projection = {
-        let state = state.borrow();
-        (state.conversation_owner_id == selected_id && !state.conversation_messages.is_empty())
-            .then(|| {
-                let viewport_width = email_viewport_size(&ReaderRef::main(app)).0 as f32;
-                let kept = kept_messages::rows(&state, viewport_width);
-                (
-                    make_thread_rows(
-                        &state.conversation_messages,
-                        state.conversation_selected_index,
-                        &favicon_icons,
-                        &kept,
-                    ),
-                    Rc::clone(&state.conversation_rows),
-                )
-            })
-    };
-    if let Some((thread_rows, rows)) = conversation_projection {
-        reconcile_model_rows_by(
-            &rows,
-            thread_rows,
-            |row| row.index,
-            PartialEq::eq,
-        );
+        let selected_domain = selected_email.as_ref().map(|email| {
+            let state = state.borrow();
+            if state.conversation_owner_id == selected_id {
+                state
+                    .conversation_messages
+                    .get(state.conversation_selected_index)
+                    .map(|message| message.domain.clone())
+                    .unwrap_or_else(|| email.domain.clone())
+            } else {
+                email.domain.clone()
+            }
+        });
+        let selected_icon = selected_domain
+            .as_deref()
+            .and_then(|domain| favicon_icons.get(domain));
+        apply_selected_favicon(&ReaderRef::main(app), selected_icon);
+        let conversation_projection = {
+            let state = state.borrow();
+            (state.conversation_owner_id == selected_id && !state.conversation_messages.is_empty())
+                .then(|| {
+                    let viewport_width = email_viewport_size(&ReaderRef::main(app)).0 as f32;
+                    let kept = kept_messages::rows(&state, viewport_width);
+                    (
+                        make_thread_rows(
+                            &state.conversation_messages,
+                            state.conversation_selected_index,
+                            &favicon_icons,
+                            &kept,
+                        ),
+                        Rc::clone(&state.conversation_rows),
+                    )
+                })
+        };
+        if let Some((thread_rows, rows)) = conversation_projection {
+            reconcile_model_rows_by(&rows, thread_rows, |row| row.index, PartialEq::eq);
+        }
     }
     schedule_favicon_fetches(app, state, runtime, &visible_domains);
     // Conversation windows show the labels the list's rows have now.
