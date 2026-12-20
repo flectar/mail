@@ -408,6 +408,7 @@ public final class FlectarActivity extends NativeActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        FlectarApplication.windowOpened();
         super.onCreate(savedInstanceState);
         if (savedInstanceState != null) {
             pendingDocumentRequest=savedInstanceState.getLong("pendingDocumentRequest",-1);

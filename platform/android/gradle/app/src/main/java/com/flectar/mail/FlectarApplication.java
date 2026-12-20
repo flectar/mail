@@ -53,6 +53,8 @@ public final class FlectarApplication extends Application {
     private static boolean loaded;
     /** Whether onCreate loaded it, as in every process that ran one. */
     private static volatile boolean loadedAsItStarted;
+    /** How many windows of the app this process has open. The main thread's. */
+    private static int windows;
 
     @Override
     public void onCreate() {
@@ -204,18 +206,43 @@ public final class FlectarApplication extends Application {
         return runsMaterialLook;
     }
 
+    /** A window of the app opens: FlectarActivity is created. */
+    static void windowOpened() {
+        windows += 1;
+    }
+
     /**
-     * The window closed. A saved look other than the one this process runs
-     * is another library, which only a new process loads, so this process
-     * ends here and the app next opens in the saved look. Android ends a
-     * process without a window whenever it likes as well.
+     * A window of the app closed: FlectarActivity is gone, and so is its
+     * thread. With no window left, a saved look other than the one this
+     * process runs is another library, which only a new process loads, so
+     * this process ends here and the app next opens in the saved look.
+     * Android ends a process without a window whenever it likes as well.
+     *
+     * <p>So does a process whose start in the Material look failed. The app
+     * takes its guard along when its window closes in order, so with no
+     * window left a guard that is still there was left by an error or a
+     * panic, which closes the window and keeps the process. The next start
+     * then is a new process, which finds the guard and goes back to Flectar
+     * Mail's own look.
+     *
+     * <p>Android may take a closed window away only after the next one
+     * opened. That one keeps the process, and decides when it closes.
      */
     static void windowClosed(Context context) {
+        windows -= 1;
+        if (windows > 0) {
+            return;
+        }
         boolean material = materialLookSaved(choiceFile(context)) && materialLookPackaged();
-        if (material != runsMaterialLook) {
-            // Once Android has heard that the activity is gone.
-            new Handler(Looper.getMainLooper())
-                    .post(() -> Process.killProcess(Process.myPid()));
+        boolean failed = runsMaterialLook && guardFile(context).exists();
+        if (material != runsMaterialLook || failed) {
+            // Once Android has heard that the activity is gone, and unless a
+            // window opened meanwhile.
+            new Handler(Looper.getMainLooper()).post(() -> {
+                if (windows == 0) {
+                    Process.killProcess(Process.myPid());
+                }
+            });
         }
     }
 }
