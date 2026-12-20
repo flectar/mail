@@ -49,7 +49,9 @@ as GitHub allows re-runs. A re-run uses the scripts of the original commit,
 so a fix to the signing scripts needs a new run. To test one without
 building the app again, dispatch **Native platform artifacts** on `main`
 with the earlier run's ID in **App Store archive run ID**: that run skips
-the iOS build and signs that run's archive with the current scripts.
+the iOS build and signs that run's archive with the current scripts. The
+earlier run must be one of this workflow's runs from a dispatch on `main` or
+a release tag, and `main` must contain its commit.
 
 Apple processes a build for a few minutes to an hour after the upload. It
 then shows under **TestFlight** in App Store Connect.

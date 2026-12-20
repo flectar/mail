@@ -28,7 +28,7 @@ on:
         type: boolean
         default: true
       app_store_archive_run_id:
-        description: On main, skip the iOS build and sign the App Store archive of this earlier run instead
+        description: "App Store archive run ID: on main, skip the iOS build and sign this earlier run's App Store archive instead"
         type: string
         default: ""
   # A pull request builds packages only when it changes how they are built:
@@ -1312,8 +1312,10 @@ jobs:
         with:
           name: ios-app-store-archive
           path: target/ios-archive
-      # Only an archive that this workflow built from the default branch or
-      # a release tag of this repository.
+      # Only an archive that this workflow, in this repository, built from a
+      # dispatch on the default branch or a push of a v* tag, and only from a
+      # commit the default branch contains. The commit is what counts: a
+      # dispatch on a tag named like the default branch reports that name.
       - name: Check the earlier run
         if: inputs.app_store_archive_run_id != ''
         env:
@@ -1325,12 +1327,24 @@ jobs:
             echo "::error::The archive run ID must be a number."
             exit 1
           fi
-          IFS=$'\t' read -r path event branch repository < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" \
-            --jq '[.path, .event, .head_branch, .head_repository.full_name] | @tsv')
+          IFS=$'\t' read -r path event branch repository sha < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" \
+            --jq '[.path, .event, .head_branch, .head_repository.full_name, .head_sha] | @tsv')
           if [[ "$path" != .github/workflows/native-platforms.yml || "$repository" != "$GITHUB_REPOSITORY" ]] ||
             ! { [[ "$event" == workflow_dispatch && "$branch" == "$DEFAULT_BRANCH" ]] ||
                 [[ "$event" == push && "$branch" == v* ]]; }; then
             echo "::error::Run $RUN_ID is $event of $path on $branch in $repository, not this workflow on $DEFAULT_BRANCH or a release tag."
+            exit 1
+          fi
+          # sha...default is "identical" or "ahead" when the default branch
+          # contains the commit, "diverged" or "behind" otherwise, and an
+          # unknown commit gives an error.
+          if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Run $RUN_ID has no commit SHA."
+            exit 1
+          fi
+          status="$(gh api "repos/$GITHUB_REPOSITORY/compare/$sha...$DEFAULT_BRANCH" --jq .status)" || status=""
+          if [[ "$status" != identical && "$status" != ahead ]]; then
+            echo "::error::Run $RUN_ID built $sha, which $DEFAULT_BRANCH does not contain (${status:-no comparison})."
             exit 1
           fi
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
