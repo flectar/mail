@@ -2,6 +2,7 @@ import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want 
 import { window } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { BusinessError } from '@kit.BasicServicesKit';
+import { keepMailtoLink } from '../common/MailtoLinks';
 import { storedActionToken } from '../common/NotificationPublisher';
 
 const TAG = 'FlectarOhos';
@@ -46,10 +47,7 @@ export default class EntryAbility extends UIAbility {
       return;
     }
     hilog.info(0x0000, TAG, 'mailto link received');
-    const queued = AppStorage.get<string[]>('flectarMailtoLinks') ?? [];
-    if (queued.length < 16) {
-      AppStorage.setOrCreate('flectarMailtoLinks', queued.concat([uri]));
-    }
+    keepMailtoLink(uri);
     this.context.eventHub.emit('flectarMailtoLink', uri);
   }
 

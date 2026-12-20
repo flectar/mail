@@ -11,6 +11,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import { util } from '@kit.ArkTS';
 import { scanQr as scanWithKit } from './ScanQr';
+import { keepMailtoLink, MAILTO_LINKS } from '../common/MailtoLinks';
 import { publishNotification, setBadge, withdrawNotifications } from '../common/NotificationPublisher';
 
 const LOG_TAG = 'FlectarOhos';
@@ -181,12 +182,12 @@ struct Index {
   private mailtoHandler: (uri: string) => void = (uri: string): void => {
     // A mailto: link from the system, already while the app was running.
     // Take the matching queued copy so a later page load doesn't replay it.
-    const queued = AppStorage.get<string[]>('flectarMailtoLinks') ?? [];
+    const queued = AppStorage.get<string[]>(MAILTO_LINKS) ?? [];
     const index = queued.indexOf(uri);
     if (index >= 0) {
       const next = queued.slice();
       next.splice(index, 1);
-      AppStorage.setOrCreate('flectarMailtoLinks', next);
+      AppStorage.setOrCreate(MAILTO_LINKS, next);
     }
     if (this.nativeModule?.mailtoLink !== undefined) {
       hilog.info(0x0000, LOG_TAG, 'mailto link handed to native');
@@ -194,7 +195,7 @@ struct Index {
     } else {
       // The page is still waiting for the XComponent module; keep the link
       // until the native module is ready.
-      this.queuePendingMailto(uri);
+      keepMailtoLink(uri);
     }
   };
   private memoryLevelHandler: (level: number) => void = (level: number): void => {
@@ -812,24 +813,17 @@ struct Index {
     this.nativeModule?.appSetActive?.(this.pageActive);
   }
 
-  private queuePendingMailto(uri: string): void {
-    const queued = AppStorage.get<string[]>('flectarMailtoLinks') ?? [];
-    if (queued.length < 16) {
-      AppStorage.setOrCreate('flectarMailtoLinks', queued.concat([uri]));
-    }
-  }
-
   // Mailto links that arrived before the XComponent installed the bridge
   // wait in order; hand them all over now that the native module is ready.
   private deliverPendingMailto(): void {
-    const pending = AppStorage.get<string[]>('flectarMailtoLinks');
+    const pending = AppStorage.get<string[]>(MAILTO_LINKS);
     if (pending === undefined || pending.length === 0) {
       return;
     }
     if (this.nativeModule?.mailtoLink === undefined) {
       return;
     }
-    AppStorage.setOrCreate('flectarMailtoLinks', []);
+    AppStorage.setOrCreate(MAILTO_LINKS, []);
     for (const uri of pending) {
       hilog.info(0x0000, LOG_TAG, 'pending mailto link handed to native');
       this.nativeModule.mailtoLink(uri);
