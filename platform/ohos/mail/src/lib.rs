@@ -377,6 +377,7 @@ fn run_mail() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync
     if let Some(name) = device::name() {
         flectar_mail::platform::configure_device_name(&name);
     }
+    flectar_mail::platform::configure_agents(device::serves_agents());
     // Mail content and the composer fall back to the same system faces as the
     // Slint UI the backend set up.
     flectar_mail::platform::configure_email_fonts(flectar_mail::platform::EmailFonts {

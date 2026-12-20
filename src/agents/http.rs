@@ -1,7 +1,7 @@
 //! The running app's MCP endpoint on OpenHarmony: MCP's Streamable HTTP
 //! transport served on loopback, on a per-start path token. Desktop starts a
-//! separate `flectar-mail mcp` bridge process; on a 2in1 the app itself can
-//! answer local MCP clients.
+//! separate `flectar-mail mcp` bridge process. On a 2-in-1 device, where no
+//! app can start another, the app itself answers the MCP apps beside it.
 
 use super::{
     mcp_tool, protocol,

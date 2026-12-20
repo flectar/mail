@@ -5,9 +5,10 @@
 //! Mail over a local endpoint only this user can open, which the app opens
 //! only while agent access is on in Settings. On OpenHarmony, where no launcher
 //! command exists, the app serves MCP's Streamable HTTP transport itself on a
-//! loopback address with a per-start path token. Either way there is still one
-//! sync engine and one database writer, and the app alone decides what each
-//! call may see.
+//! loopback address with a per-start path token. It does so only where the
+//! host offers agents: on 2-in-1 devices, since the system suspends an app in
+//! the background. Either way there is still one sync engine and one database
+//! writer, and the app alone decides what each call may see.
 
 #[cfg(desktop)]
 mod bridge;
@@ -116,8 +117,20 @@ struct Lifecycle {
 
 static LIFECYCLE: Mutex<Option<Lifecycle>> = Mutex::new(None);
 
+/// Whether agents can connect on this device at all.
+fn offered() -> bool {
+    #[cfg(http_agents)]
+    if !crate::platform::serves_agents() {
+        return false;
+    }
+    true
+}
+
 /// Starts answering agents once the core is ready, if access is on.
 pub(crate) fn core_ready(runtime: &Handle, data_dir: &Path, core: Arc<Core>) {
+    if !offered() {
+        return;
+    }
     #[cfg(not(desktop))]
     let _ = data_dir;
     let settings_core = Arc::clone(&core);

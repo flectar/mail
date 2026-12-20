@@ -198,6 +198,20 @@ pub(crate) fn device_description() -> flectar_mail_core::device_sync::DeviceDesc
     }
 }
 
+/// Whether the host offers AI agents on this device.
+static SERVES_AGENTS: AtomicBool = AtomicBool::new(false);
+
+/// Offer AI agents on this device, before the application starts. The app
+/// answers them only while it runs in the foreground, so the host offers
+/// them where an agent's app can work beside it. Off until the host says.
+pub fn configure_agents(offered: bool) {
+    SERVES_AGENTS.store(offered, Ordering::Relaxed);
+}
+
+pub(crate) fn serves_agents() -> bool {
+    SERVES_AGENTS.load(Ordering::Relaxed)
+}
+
 /// The animation reduction setting, as the page last reported it.
 static REDUCE_MOTION: AtomicBool = AtomicBool::new(false);
 

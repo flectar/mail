@@ -40,7 +40,8 @@ export struct AgentActivityEntry {
 }
 
 export global AgentAccess {
-    // Agents can connect on this platform: the desktop apps.
+    // Agents can connect on this device: on desktops, and on OpenHarmony's
+    // 2-in-1 devices.
     in property <bool> available;
     // The app serves the local Streamable HTTP endpoint itself, rather than
     // connecting through a desktop bridge command.

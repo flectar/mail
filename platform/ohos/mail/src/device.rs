@@ -35,10 +35,22 @@ pub(super) fn sdk_api_version() -> i32 {
 /// Whether Scan Kit's scanner runs here: on phones and tablets, not on
 /// computers.
 pub(super) fn scans_qr() -> bool {
+    matches!(kind().as_deref(), Some("phone" | "tablet"))
+}
+
+/// Whether Flectar Mail serves AI agents here: on 2-in-1 devices, where an
+/// agent's app can work in a window beside it. The system suspends an app
+/// in the background, and its endpoint with it, so elsewhere an agent's
+/// calls would hang as soon as the user switched to the agent's app.
+pub(super) fn serves_agents() -> bool {
+    kind().as_deref() == Some("2in1")
+}
+
+/// The kind of device, such as "phone", "tablet" or "2in1".
+fn kind() -> Option<String> {
     // SAFETY: the call takes nothing and returns null or a NUL-terminated
     // string that the system keeps.
-    let kind = unsafe { text(OH_GetDeviceType()) };
-    matches!(kind.as_deref(), Some("phone" | "tablet"))
+    unsafe { text(OH_GetDeviceType()) }
 }
 
 /// A system string without surrounding space, if it says anything.

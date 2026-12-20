@@ -44,6 +44,10 @@ struct Page {
 /// Wires the page. It fills itself when shown, and its activity list follows
 /// what agents do while it's open.
 pub(crate) fn register(app: &AppWindow, state: &Rc<RefCell<InboxState>>, runtime: &Handle) {
+    // Settings leaves the page out unless it's available.
+    if !super::offered() {
+        return;
+    }
     let page = Rc::new(Page {
         app: app.as_weak(),
         state: Rc::clone(state),
