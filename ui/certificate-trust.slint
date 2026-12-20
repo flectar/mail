@@ -24,11 +24,13 @@ export enum CertificatePathEnd {
     not-found,
 }
 
-// One certificate of the server's certification path. The root has no
-// issuer.
+// One certificate of the server's certification path. The last one is the
+// root when the path reaches one, which `is-root` says: an issuer that reads
+// as empty doesn't make a certificate a root.
 export struct CertificatePathRow {
     subject: string,
     issuer: string,
+    is-root: bool,
 }
 
 // The certificate a server presented, issued for other names than the
@@ -302,7 +304,7 @@ export component CertificateTrustPanel inherits VerticalLayout {
                 accessible-role: list;
                 accessible-label: @tr("Certification path");
                 for step[index] in root.certificate.path : Text {
-                    text: step.issuer != "" ? @tr("{0}, issued by {1}", step.subject, step.issuer)
+                    text: !step.is-root ? (step.issuer == "" ? step.subject : @tr("{0}, issued by {1}", step.subject, step.issuer))
                         // A path's root, from the list of roots built into the app.
                         : root.certificate.path-end == CertificatePathEnd.bundled ? @tr("{}, a root built into the app", step.subject)
                         // A path's root that the user imported in the account's settings.

@@ -237,12 +237,18 @@ fn untrusted(
     servers: &[Server],
 ) -> UntrustedCertificate {
     let certificate = &mismatch.certificate;
+    // Only the last certificate of a path that reaches a root or an imported
+    // certificate is its root. An issuer that reads as empty, as a name with
+    // neither a common name nor an organization does, isn't one.
+    let last = certificate.path.len().saturating_sub(1);
     let path: Vec<CertificatePathRow> = certificate
         .path
         .iter()
-        .map(|step| CertificatePathRow {
+        .enumerate()
+        .map(|(index, step)| CertificatePathRow {
             subject: step.subject.as_str().into(),
             issuer: step.issuer.clone().unwrap_or_default().into(),
+            is_root: index == last && certificate.anchor != PathAnchor::NotFound,
         })
         .collect();
     // Compared with the trusted one's as it's kept: at most so many names.
@@ -449,6 +455,64 @@ mod tests {
         assert_eq!(
             other_servers(&spaced, &imap),
             [server("SMTP", "smtp.school.example", 465)]
+        );
+    }
+
+    /// The panel's path for `mismatch` with `path` and `anchor`, as
+    /// (subject, issuer, is root) rows.
+    fn shown_path(
+        path: &[(&str, Option<&str>)],
+        anchor: PathAnchor,
+    ) -> Vec<(String, String, bool)> {
+        let mut mismatch = mismatch("imap.school.example", 993, &"ab".repeat(32));
+        mismatch.certificate.anchor = anchor;
+        mismatch.certificate.path = path
+            .iter()
+            .map(
+                |(subject, issuer)| flectar_mail_core::net::tls::PathCertificate {
+                    subject: (*subject).into(),
+                    issuer: issuer.map(str::to_owned),
+                },
+            )
+            .collect();
+        untrusted(&mismatch, None, &[])
+            .path
+            .iter()
+            .map(|row| (row.subject.to_string(), row.issuer.to_string(), row.is_root))
+            .collect()
+    }
+
+    fn step(subject: &str, issuer: &str, is_root: bool) -> (String, String, bool) {
+        (subject.into(), issuer.into(), is_root)
+    }
+
+    #[test]
+    fn an_issuer_that_reads_as_empty_makes_no_root() {
+        // No path: the server's certificate alone, never a root.
+        assert_eq!(
+            shown_path(&[("server", Some(""))], PathAnchor::NotFound),
+            [step("server", "", false)]
+        );
+        // A path to a root, through an intermediate whose issuer reads as
+        // empty: only the last is the root.
+        for anchor in [PathAnchor::Bundled, PathAnchor::Imported] {
+            assert_eq!(
+                shown_path(
+                    &[("server", Some("CA")), ("CA", Some("")), ("Root", None)],
+                    anchor
+                ),
+                [
+                    step("server", "CA", false),
+                    step("CA", "", false),
+                    step("Root", "", true)
+                ],
+                "{anchor:?}"
+            );
+        }
+        // An imported certificate presented as the server's own.
+        assert_eq!(
+            shown_path(&[("server", None)], PathAnchor::Imported),
+            [step("server", "", true)]
         );
     }
 
