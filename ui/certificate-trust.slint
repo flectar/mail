@@ -328,25 +328,40 @@ export component CertificateTrustPanel inherits VerticalLayout {
                 font-size: TypeScale.caption;
                 wrap: word-wrap;
             }
+            // On a phone the buttons stack, the safe choice first, each as
+            // wide as the panel and at least a touch target tall, and their
+            // labels wrap rather than get cut.
             HorizontalLayout {
-                spacing: 8px;
-                alignment: end;
-                Button {
-                    width: max(64px, self.content-width);
-                    text: @tr("Trust this certificate");
-                    enabled: root.enabled;
-                    clicked => {
-                        CertificateTrust.trust();
-                        root.trusted();
+                alignment: root.compact ? LayoutAlignment.stretch : LayoutAlignment.end;
+                GridLayout {
+                    spacing: 8px;
+                    Button {
+                        row: root.compact ? 1 : 0;
+                        col: 0;
+                        min-width: root.compact ? 0px : max(64px, self.content-width);
+                        preferred-width: root.compact ? 0px : max(64px, self.content-width);
+                        height: root.compact ? max(LayoutMetrics.touch-target, self.label-height) : LayoutMetrics.medium-control-height;
+                        wrap-label: root.compact;
+                        text: @tr("Trust this certificate");
+                        enabled: root.enabled;
+                        clicked => {
+                            CertificateTrust.trust();
+                            root.trusted();
+                        }
                     }
-                }
-                // Always enabled: a disabled button can't take the focus,
-                // which would then move on to the next field.
-                cancel := Button {
-                    width: max(64px, self.content-width);
-                    text: @tr("Don't trust");
-                    primary: true;
-                    clicked => { CertificateTrust.pending = false; }
+                    // Always enabled: a disabled button can't take the focus,
+                    // which would then move on to the next field.
+                    cancel := Button {
+                        row: 0;
+                        col: root.compact ? 0 : 1;
+                        min-width: root.compact ? 0px : max(64px, self.content-width);
+                        preferred-width: root.compact ? 0px : max(64px, self.content-width);
+                        height: root.compact ? max(LayoutMetrics.touch-target, self.label-height) : LayoutMetrics.medium-control-height;
+                        wrap-label: root.compact;
+                        text: @tr("Don't trust");
+                        primary: true;
+                        clicked => { CertificateTrust.pending = false; }
+                    }
                 }
             }
         }
