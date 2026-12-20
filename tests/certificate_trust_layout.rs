@@ -72,10 +72,10 @@ fn focused(ui: &TrustLayoutHarness) -> Option<String> {
         .borrow()
         .upgrade();
     while let Some(item) = current {
-        if let Some(label) = item.accessible_string_property(AccessibleStringProperty::Label) {
-            if !label.is_empty() {
-                return Some(label.to_string());
-            }
+        if let Some(label) = item.accessible_string_property(AccessibleStringProperty::Label)
+            && !label.is_empty()
+        {
+            return Some(label.to_string());
         }
         current = item.parent_item(ParentItemTraversalMode::StopAtPopups);
     }
