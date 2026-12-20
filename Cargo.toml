@@ -381,7 +381,7 @@ hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 rand = "0.9"
 rmcp = { version = "3.10", default-features = false, features = ["server", "transport-streamable-http-server"] }
-tokio-util = { version = "0.7", features = ["rt"] }
+tokio-util = "0.7"
 tower = { version = "0.5", features = ["util"] }
 
 [package.metadata.appimage]
