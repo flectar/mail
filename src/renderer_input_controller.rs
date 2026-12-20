@@ -167,6 +167,9 @@ pub(super) fn register_renderer_input_callbacks(
     host.email()
         .on_link_text_at(move |x, y| r.borrow().link_text_at(x, y).into());
     let r = renderer.clone();
+    host.email()
+        .on_text_at(move |x, y| r.borrow().text_at(x, y));
+    let r = renderer.clone();
     host.email().on_link_at(move |x, y| {
         r.borrow()
             .link_at(x, y)
@@ -365,7 +368,8 @@ pub(super) fn register_renderer_input_callbacks(
             return;
         };
         let reader = host.email();
-        let requested_zoom = crate::preview_controls::zoom(&command, r.borrow().zoom, 0.5, 3.0);
+        let requested_zoom =
+            crate::preview_controls::resolve_zoom(&command, r.borrow().zoom, 0.5, 3.0);
         let command = if command.starts_with("zoom-set:") {
             "zoom-set"
         } else {
@@ -377,7 +381,13 @@ pub(super) fn register_renderer_input_callbacks(
             "zoom-set" | "zoom-in" | "zoom-out" | "zoom-reset" | "fit" => {
                 let old = r.borrow().zoom;
                 let zoom = match command {
-                    "zoom-set" => requested_zoom,
+                    "zoom-set" => {
+                        let Some(zoom) = requested_zoom else {
+                            reader.set_zoom_revision(reader.get_zoom_revision().wrapping_add(1));
+                            return;
+                        };
+                        zoom
+                    }
                     "zoom-in" => old * 1.2,
                     "zoom-out" => old / 1.2,
                     "fit" => old / reader.get_width_ratio().max(1.0),

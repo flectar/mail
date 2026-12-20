@@ -8,6 +8,7 @@
 use crate::error::{CoreError, LimitKind, Result};
 use crate::mime::{self, MimePlan, PartLocation};
 use crate::net::{self, MailStream};
+use async_imap::imap_proto::AttributeValue;
 use base64::{Engine as _, engine::general_purpose::STANDARD_NO_PAD};
 use futures::StreamExt;
 use std::collections::{HashMap, HashSet};
@@ -647,7 +648,12 @@ async fn connect_inner(
             "OAuth sign-in needs an encrypted connection.".into(),
         ));
     }
-    let connector = net::tls::connector(&settings.trusted_certificate_pem)?;
+    let connector = net::tls::connector(
+        &settings.trusted_certificate_pem,
+        &settings.certificate_exceptions,
+        host,
+        port,
+    )?;
     let scheme = if security == ConnectionSecurity::Tls {
         "imaps"
     } else {
@@ -720,12 +726,7 @@ async fn tls_handshake(
 ) -> Result<MailStream> {
     let tls = net::tls::handshake(connector, tcp, host)
         .await
-        .map_err(|e| {
-            CoreError::Tls(format!(
-                "IMAP {host}:{port}: {e}. {}",
-                net::tls::handshake_advice(&e)
-            ))
-        })?;
+        .map_err(|e| net::tls::handshake_error("IMAP", host, port, &e))?;
     Ok(MailStream::Tls(Box::new(tls)))
 }
 
@@ -1174,6 +1175,19 @@ async fn select_inner(session: &mut Session, folder: &str) -> Result<SelectedFol
     })
 }
 
+/// Open `folder` read-only (EXAMINE, RFC 9051 6.3.3): nothing done on the
+/// connection can change the mailbox, and opening it marks nothing as seen.
+pub async fn examine(session: &mut Session, folder: &str) -> Result<()> {
+    with_deadline("EXAMINE", METADATA_TIMEOUT, async {
+        session
+            .examine(folder)
+            .await
+            .map(drop)
+            .map_err(command_error)
+    })
+    .await
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct FetchedFlags {
     pub seen: bool,
@@ -1202,9 +1216,14 @@ pub struct FetchedHeader {
     pub mime_plan: Option<MimePlan>,
 }
 
-fn flags_of(fetch: &async_imap::types::Fetch) -> FetchedFlags {
+/// The flags of one message's FETCH reply.
+fn fetched_flags(attributes: &[AttributeValue<'_>]) -> FetchedFlags {
     let mut f = FetchedFlags::default();
-    for flag in fetch.flags() {
+    let flags = attributes.iter().flat_map(|attribute| match attribute {
+        AttributeValue::Flags(flags) => flags.as_slice(),
+        _ => &[],
+    });
+    for flag in flags.map(|flag| async_imap::types::Flag::from(flag.as_ref())) {
         match flag {
             async_imap::types::Flag::Seen => f.seen = true,
             async_imap::types::Flag::Flagged => f.flagged = true,
@@ -1224,7 +1243,7 @@ fn flags_of(fetch: &async_imap::types::Fetch) -> FetchedFlags {
 /// The keyword recording that a read receipt was sent or declined (RFC 3503).
 pub const MDN_SENT: &str = "$MDNSent";
 
-const HEADER_FIELDS: &str = "BODY.PEEK[HEADER.FIELDS (MESSAGE-ID X-FLECTAR-SUBMISSION-ID IN-REPLY-TO REFERENCES SUBJECT FROM TO CC BCC DATE LIST-ID LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST PRECEDENCE AUTO-SUBMITTED AUTHENTICATION-RESULTS BIMI-INDICATOR BIMI-LOCATION RETURN-PATH DISPOSITION-NOTIFICATION-TO DISPOSITION-NOTIFICATION-OPTIONS IMPORTANCE X-PRIORITY X-MSMAIL-PRIORITY PRIORITY)]";
+const HEADER_FIELDS: &str = "BODY.PEEK[HEADER.FIELDS (MESSAGE-ID X-FLECTAR-SUBMISSION-ID IN-REPLY-TO REFERENCES SUBJECT FROM REPLY-TO TO CC BCC DATE LIST-ID LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST PRECEDENCE AUTO-SUBMITTED AUTHENTICATION-RESULTS BIMI-INDICATOR BIMI-LOCATION RETURN-PATH DISPOSITION-NOTIFICATION-TO DISPOSITION-NOTIFICATION-OPTIONS IMPORTANCE X-PRIORITY X-MSMAIL-PRIORITY PRIORITY)]";
 
 /// Fetch envelope headers + flags for a UID set (e.g. "100:200" or "5,7,9").
 pub async fn fetch_headers(session: &mut Session, uid_set: &str) -> Result<Vec<FetchedHeader>> {
@@ -1238,10 +1257,25 @@ pub async fn fetch_headers_with(
     uid_set: &str,
     extra: &[String],
 ) -> Result<Vec<FetchedHeader>> {
+    let mut headers = Vec::new();
+    fetch_headers_into(session, uid_set, extra, &mut headers)
+        .await?
+        .into_result()?;
+    Ok(headers)
+}
+
+/// [`fetch_headers_with`] into `out`, which keeps the headers the server sent
+/// when it then cut the FETCH short, as the returned end says.
+pub async fn fetch_headers_into(
+    session: &mut Session,
+    uid_set: &str,
+    extra: &[String],
+    out: &mut Vec<FetchedHeader>,
+) -> Result<FetchEnd> {
     with_deadline(
         "UID FETCH headers",
         METADATA_TIMEOUT,
-        fetch_headers_inner(session, uid_set, extra),
+        fetch_headers_inner(session, uid_set, extra, out),
     )
     .await
 }
@@ -1264,11 +1298,15 @@ fn header_section(extra: &[String]) -> String {
     }
 }
 
-async fn fetch_headers_inner(
-    session: &mut Session,
+async fn fetch_headers_inner<T>(
+    session: &mut async_imap::Session<T>,
     uid_set: &str,
     extra: &[String],
-) -> Result<Vec<FetchedHeader>> {
+    out: &mut Vec<FetchedHeader>,
+) -> Result<FetchEnd>
+where
+    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
+{
     // Keep header sync independent from BODYSTRUCTURE: an incompatible MIME
     // response must not prevent historical headers from being stored. MIME
     // plans are fetched separately when preparing or opening message bodies.
@@ -1276,30 +1314,77 @@ async fn fetch_headers_inner(
         "(UID FLAGS INTERNALDATE RFC822.SIZE {})",
         header_section(extra)
     );
-    let mut out = Vec::new();
-    {
-        let mut stream = session
-            .uid_fetch(uid_set, &query)
-            .await
-            .map_err(command_error)?;
-        while let Some(item) = stream.next().await {
-            let fetch = item.map_err(command_error)?;
-            let Some(uid) = fetch.uid else { continue };
-            let mime_plan = fetch.bodystructure().map(mime::plan_bodystructure);
+    uid_fetch_replies(
+        session,
+        uid_set,
+        &query,
+        command_error,
+        |uid, attributes| {
+            let mime_plan = attributes.iter().find_map(|attribute| match attribute {
+                AttributeValue::BodyStructure(structure) => {
+                    Some(mime::plan_bodystructure(structure))
+                }
+                _ => None,
+            });
             out.push(FetchedHeader {
                 uid,
-                flags: flags_of(&fetch),
-                internal_date_ms: fetch.internal_date().map(|d| d.timestamp_millis()),
-                size: fetch.size,
-                header_bytes: fetch.header().map(|h| h.to_vec()).unwrap_or_default(),
+                flags: fetched_flags(attributes),
+                internal_date_ms: fetched_internal_date_ms(attributes),
+                size: attributes.iter().find_map(|attribute| match attribute {
+                    AttributeValue::Rfc822Size(size) => Some(*size),
+                    _ => None,
+                }),
+                header_bytes: fetched_header(attributes)
+                    .map(<[u8]>::to_vec)
+                    .unwrap_or_default(),
                 has_attachments: mime_plan
                     .as_ref()
                     .is_some_and(MimePlan::has_file_attachments),
                 mime_plan,
             });
+        },
+    )
+    .await
+}
+
+/// The `INTERNALDATE` of one message's FETCH reply, in milliseconds.
+fn fetched_internal_date_ms(attributes: &[AttributeValue<'_>]) -> Option<i64> {
+    attributes
+        .iter()
+        .find_map(|attribute| match attribute {
+            AttributeValue::InternalDate(date) => Some(date.as_ref()),
+            _ => None,
+        })
+        // RFC 3501's date-time, as async-imap reads it.
+        .and_then(|date| chrono::DateTime::parse_from_str(date, "%d-%b-%Y %H:%M:%S %z").ok())
+        .map(|date| date.timestamp_millis())
+}
+
+/// The header section one message's FETCH reply carries.
+fn fetched_header<'a>(attributes: &'a [AttributeValue<'_>]) -> Option<&'a [u8]> {
+    use async_imap::imap_proto::{MessageSection, SectionPath};
+    attributes.iter().find_map(|attribute| match attribute {
+        AttributeValue::BodySection {
+            section: Some(SectionPath::Full(MessageSection::Header)),
+            data: Some(header),
+            ..
         }
-    }
-    Ok(out)
+        | AttributeValue::Rfc822Header(Some(header)) => Some(header.as_ref()),
+        _ => None,
+    })
+}
+
+/// The whole message one FETCH reply carries.
+fn fetched_body<'a>(attributes: &'a [AttributeValue<'_>]) -> Option<&'a [u8]> {
+    attributes.iter().find_map(|attribute| match attribute {
+        AttributeValue::BodySection {
+            section: None,
+            data: Some(body),
+            ..
+        }
+        | AttributeValue::Rfc822(Some(body)) => Some(body.as_ref()),
+        _ => None,
+    })
 }
 
 /// A BODYSTRUCTURE-derived selective-fetch plan for one remote UID.
@@ -1335,25 +1420,93 @@ fn selective_fetch_error(error: async_imap::error::Error) -> CoreError {
     }
 }
 
-/// async-imap's FETCH stream discards the tagged completion status. Read
-/// selective responses directly so NO/BAD cannot masquerade as missing MIME.
-/// The main actor independently reconciles unsolicited flags and expunges.
+/// A selective FETCH, whose replies that can't be parsed are an `ImapParse`
+/// error, so a caller can fall back to the whole message.
 async fn selective_fetch(
     session: &mut Session,
     uid_set: &str,
     query: &str,
-    mut consume: impl FnMut(u32, &[async_imap::imap_proto::AttributeValue<'_>]),
+    consume: impl FnMut(u32, &[AttributeValue<'_>]),
 ) -> Result<()> {
-    use async_imap::imap_proto::{AttributeValue, Response, Status};
+    uid_fetch_checked(session, uid_set, query, selective_fetch_error, consume).await
+}
+
+/// How a UID FETCH ended, for a caller that keeps the replies of one the
+/// server cut short: those came before the end and are good (RFC 2180
+/// section 4.1.2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FetchEnd {
+    /// The server completed it.
+    Done,
+    /// The server turned it down (NO or BAD) without asking to wait, after
+    /// sending some of the messages or none. Holds its reply.
+    Refused(String),
+    /// The server closed the session partway (BYE), as Dovecot does by
+    /// default for a message it can't read. Holds its reply.
+    Closed(String),
+}
+
+impl FetchEnd {
+    /// The end as an error, for a caller that doesn't keep the replies.
+    fn into_result(self) -> Result<()> {
+        match self {
+            FetchEnd::Done => Ok(()),
+            FetchEnd::Refused(reply) => Err(CoreError::ImapRefused(reply)),
+            FetchEnd::Closed(reply) => Err(closed_during_fetch(&reply)),
+        }
+    }
+}
+
+/// The error of a session the server closed during a FETCH, which ends the
+/// work on that connection.
+pub fn closed_during_fetch(reply: &str) -> CoreError {
+    CoreError::Imap(format!("server closed the session during FETCH: {reply}"))
+}
+
+/// Runs `UID FETCH {uid_set} {query}` and hands each message's reply to
+/// `consume`. async-imap's FETCH stream ends at the tagged reply without
+/// reading its status, and at a BYE as if the FETCH were done, so a FETCH
+/// the server turned down or cut off looked like one that found no more
+/// messages (#968). Here a NO, BAD or BYE is an error, and errors reading the
+/// replies go through `read_error`. The main actor reconciles unsolicited
+/// flags and expunges by itself.
+async fn uid_fetch_checked<T>(
+    session: &mut async_imap::Session<T>,
+    uid_set: &str,
+    query: &str,
+    read_error: fn(async_imap::error::Error) -> CoreError,
+    consume: impl FnMut(u32, &[AttributeValue<'_>]),
+) -> Result<()>
+where
+    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
+{
+    uid_fetch_replies(session, uid_set, query, read_error, consume)
+        .await?
+        .into_result()
+}
+
+/// [`uid_fetch_checked`], which returns how a FETCH the server cut short
+/// ended. A refusal that asks to wait is an error.
+async fn uid_fetch_replies<T>(
+    session: &mut async_imap::Session<T>,
+    uid_set: &str,
+    query: &str,
+    read_error: fn(async_imap::error::Error) -> CoreError,
+    mut consume: impl FnMut(u32, &[AttributeValue<'_>]),
+) -> Result<FetchEnd>
+where
+    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
+{
+    use async_imap::imap_proto::{Response, Status};
     let tag = session
         .run_command(format!("UID FETCH {uid_set} {query}"))
         .await
-        .map_err(selective_fetch_error)?;
+        .map_err(read_error)?;
     loop {
         let response = session
             .read_response()
             .await
-            .map_err(|error| selective_fetch_error(error.into()))?
+            .map_err(|error| read_error(error.into()))?
             .ok_or_else(|| CoreError::Imap("connection closed before FETCH completed".into()))?;
         match response.parsed() {
             Response::Done {
@@ -1361,12 +1514,12 @@ async fn selective_fetch(
                 status,
                 outcome,
             } if *received == tag => {
-                return match status {
-                    Status::Ok => Ok(()),
-                    _ => Err(refusal(ServerReply::from_outcome(
-                        *status == Status::Bad,
-                        outcome,
-                    ))),
+                if *status == Status::Ok {
+                    return Ok(FetchEnd::Done);
+                }
+                return match refusal(ServerReply::from_outcome(*status == Status::Bad, outcome)) {
+                    CoreError::ImapRefused(reply) => Ok(FetchEnd::Refused(reply)),
+                    wait => Err(wait),
                 };
             }
             Response::Done { .. } => {
@@ -1376,8 +1529,13 @@ async fn selective_fetch(
             }
             Response::Data {
                 status: Status::Bye,
-                ..
-            } => return Err(CoreError::Imap("server closed FETCH session".into())),
+                outcome,
+            } => {
+                let text = outcome.information.as_deref().unwrap_or_default().trim();
+                return Ok(FetchEnd::Closed(
+                    format!("BYE {text}").trim_end().to_owned(),
+                ));
+            }
             Response::Fetch(_, attributes) => {
                 if let Some(uid) = attributes.iter().find_map(|attr| match attr {
                     AttributeValue::Uid(uid) => Some(*uid),
@@ -1399,7 +1557,6 @@ async fn fetch_mime_plans_batch_inner(
     if uid_set.is_empty() {
         return Ok(Vec::new());
     }
-    use async_imap::imap_proto::AttributeValue;
     let requested: std::collections::HashSet<u32> = uids.iter().copied().collect();
     let mut result = std::collections::BTreeMap::<u32, MimePlan>::new();
     let mut unparsed = std::collections::HashSet::new();
@@ -1698,18 +1855,14 @@ async fn fetch_flags_inner(
     uid_set: &str,
 ) -> Result<Vec<(u32, FetchedFlags)>> {
     let mut out = Vec::new();
-    {
-        let mut stream = session
-            .uid_fetch(uid_set, "(UID FLAGS)")
-            .await
-            .map_err(command_error)?;
-        while let Some(item) = stream.next().await {
-            let fetch = item.map_err(command_error)?;
-            if let Some(uid) = fetch.uid {
-                out.push((uid, flags_of(&fetch)));
-            }
-        }
-    }
+    uid_fetch_checked(
+        session,
+        uid_set,
+        "(UID FLAGS)",
+        command_error,
+        |uid, attributes| out.push((uid, fetched_flags(attributes))),
+    )
+    .await?;
     Ok(out)
 }
 
@@ -1720,18 +1873,14 @@ pub async fn fetch_internal_dates(
 ) -> Result<Vec<(u32, Option<i64>)>> {
     with_deadline("UID FETCH dates", METADATA_TIMEOUT, async {
         let mut out = Vec::new();
-        {
-            let mut stream = session
-                .uid_fetch(uid_set, "(UID INTERNALDATE)")
-                .await
-                .map_err(command_error)?;
-            while let Some(item) = stream.next().await {
-                let fetch = item.map_err(command_error)?;
-                if let Some(uid) = fetch.uid {
-                    out.push((uid, fetch.internal_date().map(|d| d.timestamp_millis())));
-                }
-            }
-        }
+        uid_fetch_checked(
+            session,
+            uid_set,
+            "(UID INTERNALDATE)",
+            command_error,
+            |uid, attributes| out.push((uid, fetched_internal_date_ms(attributes))),
+        )
+        .await?;
         Ok(out)
     })
     .await
@@ -1757,18 +1906,18 @@ pub async fn fetch_full(session: &mut Session, uid: u32) -> Result<Option<Vec<u8
 
 async fn fetch_full_inner(session: &mut Session, uid: u32) -> Result<Option<Vec<u8>>> {
     let mut body = None;
-    {
-        let mut stream = session
-            .uid_fetch(uid.to_string(), "(UID BODY.PEEK[])")
-            .await
-            .map_err(command_error)?;
-        while let Some(item) = stream.next().await {
-            let fetch = item.map_err(command_error)?;
-            if let Some(b) = fetch.body() {
-                body = Some(b.to_vec());
+    uid_fetch_checked(
+        session,
+        &uid.to_string(),
+        "(UID BODY.PEEK[])",
+        command_error,
+        |_, attributes| {
+            if let Some(found) = fetched_body(attributes) {
+                body = Some(found.to_vec());
             }
-        }
-    }
+        },
+    )
+    .await?;
     Ok(body)
 }
 
@@ -1789,18 +1938,18 @@ async fn fetch_full_batch_inner(
     uid_set: &str,
 ) -> Result<Vec<(u32, Vec<u8>)>> {
     let mut out = Vec::new();
-    {
-        let mut stream = session
-            .uid_fetch(uid_set, "(UID BODY.PEEK[])")
-            .await
-            .map_err(command_error)?;
-        while let Some(item) = stream.next().await {
-            let fetch = item.map_err(command_error)?;
-            if let (Some(uid), Some(b)) = (fetch.uid, fetch.body()) {
-                out.push((uid, b.to_vec()));
+    uid_fetch_checked(
+        session,
+        uid_set,
+        "(UID BODY.PEEK[])",
+        command_error,
+        |uid, attributes| {
+            if let Some(body) = fetched_body(attributes) {
+                out.push((uid, body.to_vec()));
             }
-        }
-    }
+        },
+    )
+    .await?;
     Ok(out)
 }
 
@@ -2082,6 +2231,16 @@ async fn uid_search_after_inner(session: &mut Session, last_seen: u32) -> Result
     Ok(uids)
 }
 
+/// The UIDs from `lo` to `hi` of messages not marked deleted.
+pub async fn uid_search_between(session: &mut Session, lo: u32, hi: u32) -> Result<Vec<u32>> {
+    with_deadline("UID SEARCH range", METADATA_TIMEOUT, async {
+        let mut uids = uid_search_checked(session, &format!("UID {lo}:{hi} UNDELETED")).await?;
+        uids.retain(|uid| (lo..=hi).contains(uid));
+        Ok(uids)
+    })
+    .await
+}
+
 pub async fn uid_search_since(session: &mut Session, date: chrono::NaiveDate) -> Result<Vec<u32>> {
     with_deadline(
         "UID SEARCH SINCE",
@@ -2206,13 +2365,15 @@ async fn uid_move_inner(session: &mut Session, uid: u32, target: &str) -> Result
     store_flag_set_inner(session, &uid.to_string(), "\\Deleted", true).await?;
 
     if capabilities.has_str("UIDPLUS") {
-        let stream = session
-            .uid_expunge(uid.to_string())
-            .await
-            .map_err(command_error)?;
-        futures::pin_mut!(stream);
-        while let Some(item) = stream.next().await {
-            item.map_err(command_error)?;
+        // The copy is in place by now, so a move tried again would copy it
+        // twice. A refused expunge leaves the source marked deleted, as a
+        // server without UIDPLUS does below.
+        match uid_expunge_checked(session, uid).await {
+            Ok(()) => {}
+            Err(error @ (CoreError::ImapRefused(_) | CoreError::RateLimited { .. })) => {
+                tracing::warn!(uid, %error, "move left the source marked deleted");
+            }
+            Err(error) => return Err(error),
         }
         return Ok(());
     }
@@ -2441,14 +2602,21 @@ pub async fn uid_delete_permanently(session: &mut Session, uid: u32) -> Result<(
             ));
         }
         store_flag_inner(session, uid, "\\Deleted", true).await?;
-        let stream = session.uid_expunge(uid.to_string()).await
-            .map_err(command_error)?;
-        futures::pin_mut!(stream);
-        while let Some(item) = stream.next().await {
-            item.map_err(command_error)?;
-        }
-        Ok(())
+        uid_expunge_checked(session, uid).await
     }).await
+}
+
+/// Expunges `uid` from the selected folder. async-imap's expunge streams end
+/// at the tagged reply without reading its status, so one the server turned
+/// down looked done (#968). Here a NO or BAD is an error.
+async fn uid_expunge_checked<T>(session: &mut async_imap::Session<T>, uid: u32) -> Result<()>
+where
+    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
+{
+    session
+        .run_command_and_check_ok(format!("UID EXPUNGE {uid}"))
+        .await
+        .map_err(command_error)
 }
 
 /// Empty the selected Trash mailbox. Mailbox-wide EXPUNGE is appropriate here
@@ -2464,13 +2632,15 @@ pub async fn empty_selected_trash(session: &mut Session) -> Result<()> {
     .await
 }
 
-async fn expunge_all_inner(session: &mut Session) -> Result<()> {
-    let stream = session.expunge().await.map_err(command_error)?;
-    futures::pin_mut!(stream);
-    while let Some(item) = stream.next().await {
-        item.map_err(command_error)?;
-    }
-    Ok(())
+async fn expunge_all_inner<T>(session: &mut async_imap::Session<T>) -> Result<()>
+where
+    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
+{
+    // Read to its tagged reply, as `uid_expunge_checked` is.
+    session
+        .run_command_and_check_ok("EXPUNGE")
+        .await
+        .map_err(command_error)
 }
 
 pub async fn noop(session: &mut Session) -> Result<()> {
@@ -2834,6 +3004,18 @@ mod tests {
     use crate::error::{CoreError, LimitKind};
     use base64::Engine as _;
     use std::time::Duration;
+
+    /// The headers fetched carry Reply-To, which a reply answers (#767),
+    /// also with the headers rules ask for after it.
+    #[test]
+    fn header_fetches_ask_for_reply_to() {
+        for section in [
+            super::header_section(&[]),
+            super::header_section(&["X-Spam".to_owned()]),
+        ] {
+            assert!(section.contains(" FROM REPLY-TO TO "), "{section}");
+        }
+    }
 
     #[test]
     fn idle_pushes_name_what_changed() {
@@ -4049,6 +4231,139 @@ mod tests {
         });
         let uids = uid_search_checked(&mut session, "ALL").await.unwrap();
         assert_eq!(uids, [3, 7, 9]);
+        script.await.unwrap();
+    }
+
+    /// A NO or BAD to a FETCH is the server turning it down, not a FETCH
+    /// that found no more messages (#968). The connection stays in step.
+    #[tokio::test]
+    async fn a_refused_fetch_is_not_one_that_found_nothing() {
+        use super::{command_error, uid_fetch_checked};
+        let (mut session, mut server) = scripted_session().await;
+        let script = tokio::spawn(async move {
+            let tag = server.expect("UID FETCH 5:7 (UID FLAGS)\r\n").await;
+            server.send("* 1 FETCH (UID 5 FLAGS (\\Seen))").await;
+            server.send("* 3 FETCH (UID 7 FLAGS ())").await;
+            server
+                .send(&format!("{tag} NO [SERVERBUG] Internal error occurred"))
+                .await;
+            let tag = server.expect("UID FETCH 8 (UID FLAGS)\r\n").await;
+            server
+                .send(&format!("{tag} BAD Command Argument Error. 11"))
+                .await;
+            let tag = server.expect("NOOP").await;
+            server.send(&format!("{tag} OK")).await;
+        });
+        let mut sent = Vec::new();
+        let error = uid_fetch_checked(
+            &mut session,
+            "5:7",
+            "(UID FLAGS)",
+            command_error,
+            |uid, _| sent.push(uid),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(&error, CoreError::ImapRefused(reply)
+                if reply == "NO [SERVERBUG] Internal error occurred"),
+            "{error:?}"
+        );
+        assert_eq!(sent, [5, 7]);
+        let error = uid_fetch_checked(&mut session, "8", "(UID FLAGS)", command_error, |_, _| {})
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&error, CoreError::ImapRefused(reply)
+                if reply == "BAD Command Argument Error. 11"),
+            "{error:?}"
+        );
+        session.noop().await.unwrap();
+        script.await.unwrap();
+    }
+
+    /// The headers a server sent before it cut a FETCH short, with a NO or
+    /// by closing the session as Dovecot does for a message it can't read,
+    /// are kept, and the end says which it was (#968).
+    #[tokio::test]
+    async fn a_header_fetch_keeps_what_came_before_it_was_cut_short() {
+        use super::{FetchEnd, fetch_headers_inner};
+        let (mut session, mut server) = scripted_session().await;
+        let script = tokio::spawn(async move {
+            let tag = server
+                .expect(
+                    "UID FETCH 5:7 (UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER.FIELDS (",
+                )
+                .await;
+            server
+                .send("* 1 FETCH (UID 5 FLAGS (\\Seen) BODY[HEADER.FIELDS (SUBJECT)] {15}")
+                .await;
+            server.send("Subject: Five\r\n)").await;
+            server
+                .send(&format!("{tag} NO [SERVERBUG] Internal error occurred"))
+                .await;
+            server.expect("UID FETCH 6:7 ").await;
+            server.send("* 2 FETCH (UID 6 FLAGS ())").await;
+            server
+                .send("* BYE FETCH failed: Internal error occurred")
+                .await;
+        });
+        let mut headers = Vec::new();
+        let end = fetch_headers_inner(&mut session, "5:7", &[], &mut headers)
+            .await
+            .unwrap();
+        assert_eq!(
+            end,
+            FetchEnd::Refused("NO [SERVERBUG] Internal error occurred".into())
+        );
+        assert_eq!(headers.len(), 1);
+        assert_eq!(headers[0].uid, 5);
+        assert!(headers[0].flags.seen);
+        assert_eq!(headers[0].header_bytes, b"Subject: Five\r\n");
+        let mut headers = Vec::new();
+        let end = fetch_headers_inner(&mut session, "6:7", &[], &mut headers)
+            .await
+            .unwrap();
+        assert_eq!(
+            end,
+            FetchEnd::Closed("BYE FETCH failed: Internal error occurred".into())
+        );
+        assert_eq!(
+            headers.iter().map(|header| header.uid).collect::<Vec<_>>(),
+            [6]
+        );
+        script.await.unwrap();
+    }
+
+    /// An EXPUNGE the server turns down leaves the messages in place, so it
+    /// is an error rather than done (#968).
+    #[tokio::test]
+    async fn a_refused_expunge_is_not_done() {
+        use super::{expunge_all_inner, uid_expunge_checked};
+        let (mut session, mut server) = scripted_session().await;
+        let script = tokio::spawn(async move {
+            let tag = server.expect("UID EXPUNGE 5\r\n").await;
+            server
+                .send(&format!("{tag} NO [CANNOT] Mailbox is read-only"))
+                .await;
+            let tag = server.expect("EXPUNGE\r\n").await;
+            server
+                .send(&format!("{tag} NO [SERVERBUG] Internal error occurred"))
+                .await;
+            let tag = server.expect("NOOP").await;
+            server.send(&format!("{tag} OK")).await;
+        });
+        let error = uid_expunge_checked(&mut session, 5).await.unwrap_err();
+        assert!(
+            matches!(&error, CoreError::ImapRefused(reply) if reply.contains("Mailbox is read-only")),
+            "{error:?}"
+        );
+        let error = expunge_all_inner(&mut session).await.unwrap_err();
+        assert!(
+            matches!(&error, CoreError::ImapRefused(reply) if reply.contains("Internal error occurred")),
+            "{error:?}"
+        );
+        session.noop().await.unwrap();
         script.await.unwrap();
     }
 }

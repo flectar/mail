@@ -1,5 +1,6 @@
 use crate::favicon::domain_from_address;
 use crate::mail_scope::{LabelKind, Scope, StandardMailbox};
+use crate::recipient_field::{parse_address, recipient_entries};
 use flectar_mail_core::{
     Core, ReminderChoice,
     config::Paths,
@@ -105,6 +106,11 @@ pub struct MailMessage {
     /// reader's details. Mail-list pages know only the To recipients.
     pub to_people: Vec<Address>,
     pub cc_people: Vec<Address>,
+    /// The message's whole Reply-To, which its details list.
+    pub reply_to_people: Vec<Address>,
+    /// Where Reply sends an answer, when the reader shows it under the
+    /// sender (#1111). Loaded with the open message.
+    pub reply_to_line: Option<flectar_mail_core::reply_to_line::ReplyToLine>,
     pub label: String,
     pub unread: bool,
     pub starred: bool,
@@ -182,6 +188,8 @@ impl MailMessage {
             to: email.to.to_owned(),
             to_people: Vec::new(),
             cc_people: Vec::new(),
+            reply_to_people: Vec::new(),
+            reply_to_line: None,
             label: email.label.to_owned(),
             unread: email.unread,
             starred: email.starred,
@@ -284,6 +292,8 @@ pub struct ComposeSource {
     pub from: Address,
     pub to: Vec<Address>,
     pub cc: Vec<Address>,
+    /// Where the author asks replies to go, in place of `from`.
+    pub reply_to: Vec<Address>,
     pub subject: String,
     pub date: i64,
     pub text_body: String,
@@ -292,6 +302,9 @@ pub struct ComposeSource {
     pub html_body: Option<String>,
     /// The message's files, for a forward or an edited copy to carry along.
     pub attachments: Vec<flectar_mail_core::models::AttachmentMeta>,
+    /// The reader shows messages it carries below what was written, which a
+    /// reply, a forward and an edited copy take without them (#257).
+    pub shows_messages: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -398,6 +411,9 @@ pub struct MailMetadata {
     /// Unread mail of `scope` older than the mail history this device
     /// keeps, which only the server has.
     pub server_only_unread: u32,
+    /// What the server said of each folder whose sync it turns down, by
+    /// folder id (#979).
+    pub folder_refusals: std::collections::HashMap<i64, String>,
 }
 
 /// A search kept in the sidebar, with the unread mail it finds here.
@@ -519,6 +535,15 @@ pub fn preview_document(preview: &str) -> String {
 /// How long a refresh the user asked for waits for the servers, as the core
 /// waits for an Inbox. Changes that come later still show.
 const REFRESH_LIMIT: std::time::Duration = std::time::Duration::from_secs(45);
+
+/// Why the core did not start.
+#[derive(Debug)]
+pub struct StartFailure {
+    /// The core's words for it, which the diagnostics hold.
+    pub message: String,
+    /// The store SQLite called damaged, when that stopped the start (#869).
+    pub damaged: Option<flectar_mail_core::db::StoreKind>,
+}
 
 /// Thin native host adapter over the existing offline-first mail core.
 /// Authentication, synchronization, persistence, folder discovery, draft
@@ -708,6 +733,19 @@ impl CoreMailSource {
         })
     }
 
+    /// Whether the notification an account showed for a message is still
+    /// about the message that has its number.
+    pub(crate) async fn notification_names_its_message(
+        &self,
+        account_id: i64,
+        message_id: i64,
+    ) -> Result<bool, String> {
+        self.core
+            .notification_names_its_message(account_id, message_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     pub(crate) fn account_preferences_core(&self) -> Arc<Core> {
         Arc::clone(&self.core)
     }
@@ -730,10 +768,13 @@ impl CoreMailSource {
         paths: Paths,
         credentials: flectar_mail_core::accounts::credentials::CredentialStoreHandle,
         oauth_redirects: flectar_mail_core::oauth::redirect::OAuthRedirectBrokerHandle,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, StartFailure> {
         let core = Core::start_mail_ui_with_platform(paths, credentials, oauth_redirects)
             .await
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| StartFailure {
+                damaged: error.damaged_store(),
+                message: error.to_string(),
+            })?;
         // A list whose saved order can't be read is newest first, as before
         // it was turned around.
         let oldest_first =
@@ -1146,6 +1187,11 @@ impl CoreMailSource {
                 .map_or(0, badge)
         };
         let saved_searches = self.saved_searches_for(profile).await?;
+        let folder_refusals = self
+            .core
+            .folder_refusals()
+            .await
+            .map_err(|error| error.to_string())?;
         Ok(MailMetadata {
             account_revision: self.account_revision(),
             scope,
@@ -1160,6 +1206,7 @@ impl CoreMailSource {
             non_empty_views: crate::sidebar_views::NonEmptyViews::of(&badges),
             local_mail,
             server_only_unread,
+            folder_refusals,
         })
     }
 
@@ -1556,6 +1603,43 @@ impl CoreMailSource {
         ))
     }
 
+    /// Match the list's grouping even when the notified mail isn't in the
+    /// list. The row determines what marking read, archiving and deleting do.
+    #[cfg(desktop)]
+    pub async fn notification_row(
+        &self,
+        account_id: i64,
+        thread_id: i64,
+        message_id: i64,
+    ) -> Result<Option<MailMessage>, String> {
+        let Some(message) = self
+            .core
+            .get_message_summary(message_id)
+            .await
+            .map_err(|error| error.to_string())?
+            .filter(|message| message.account_id == account_id && message.thread_id == thread_id)
+        else {
+            // The notification may have outlived its message or its account.
+            return Ok(None);
+        };
+        let accounts = self
+            .core
+            .list_accounts()
+            .await
+            .map_err(|error| error.to_string())?;
+        let folder = StandardMailbox::Inbox.label();
+        Ok(match self.grouping() {
+            MailGrouping::Messages => message_summary_to_message(message, &accounts, folder),
+            MailGrouping::Conversations => self
+                .core
+                .get_thread_summary(thread_id)
+                .await
+                .map_err(|error| error.to_string())?
+                .filter(|thread| thread.account_id == account_id)
+                .and_then(|thread| summary_to_message(thread, &accounts, folder)),
+        })
+    }
+
     /// Load the selected thread as independent messages. Bodies are still
     /// fetched lazily by the core and the UI expands only one message at a
     /// time, so opening a long conversation does not create a renderer per
@@ -1567,14 +1651,12 @@ impl CoreMailSource {
     ) -> Result<MailConversation, String> {
         // A row of a list without conversations opens only its message.
         if let Some(message_id) = row.message_id {
-            let message = self
-                .core
-                .get_body(message_id)
-                .await
-                .map_err(|error| error.to_string())?;
+            let message = self.reader_body(message_id).await?;
+            let reply_to_line = self.reply_to_line(&message).await;
             let mut message = detail_to_conversation_message(row, &message, true)
                 .ok_or_else(|| "message id is out of range".to_owned())?;
             message.invitation = self.invitation_card(message_id).await;
+            message.reply_to_line = reply_to_line;
             return Ok(MailConversation {
                 messages: vec![message],
             });
@@ -1591,11 +1673,8 @@ impl CoreMailSource {
             .filter(|id| thread.messages.iter().any(|message| message.id == *id))
             .or_else(|| thread.messages.last().map(|message| message.id))
             .ok_or_else(|| "thread has no messages".to_owned())?;
-        let selected = self
-            .core
-            .get_body(selected_message_id)
-            .await
-            .map_err(|error| error.to_string())?;
+        let selected = self.reader_body(selected_message_id).await?;
+        let reply_to_line = self.reply_to_line(&selected).await;
         if let Some(message) = thread
             .messages
             .iter_mut()
@@ -1621,8 +1700,50 @@ impl CoreMailSource {
             .find(|message| i64::from(message.id) == selected_message_id)
         {
             message.invitation = card;
+            message.reply_to_line = reply_to_line;
         }
         Ok(MailConversation { messages })
+    }
+
+    /// The message the reader opens, with the Reply-To that Reply answers:
+    /// mail stored before Reply-To was kept has it only in the original kept
+    /// on this device, which Reply reads, so the reader reads it too.
+    async fn reader_body(&self, message_id: i64) -> Result<MessageDetail, String> {
+        let mut message = self
+            .core
+            .get_body(message_id)
+            .await
+            .map_err(|error| error.to_string())?;
+        if message.reply_to.is_empty() {
+            message.reply_to = self
+                .core
+                .kept_reply_to(message_id)
+                .await
+                .unwrap_or_default();
+        }
+        Ok(message)
+    }
+
+    /// Where Reply would send an answer to `message`, when the reader says
+    /// so under its sender (#1111). It tells one's own addresses with the
+    /// identities of the account Reply answers from, as Reply does.
+    async fn reply_to_line(
+        &self,
+        message: &MessageDetail,
+    ) -> Option<flectar_mail_core::reply_to_line::ReplyToLine> {
+        if message.reply_to.is_empty() {
+            return None;
+        }
+        // Without an account that answers, Reply can't send, and no address
+        // is one's own.
+        let identities = self
+            .answering_account(message)
+            .await
+            .map(|(_, identities, _)| identities)
+            .unwrap_or_default();
+        flectar_mail_core::reply_to_line::reply_to_line(message, |email| {
+            flectar_mail_core::sender_identities::is_own_address(&identities, email)
+        })
     }
 
     pub async fn load_compose_source(
@@ -1650,22 +1771,42 @@ impl CoreMailSource {
             self.answering_account(message).await?;
         // The original's own images come inline, fetched now if they weren't
         // yet: the thread leaves those still downloading as cid: links, which
-        // a reply or forward could not carry. Its files are those the HTML
-        // it carries doesn't show, whatever their disposition says.
-        let (html_body, attachments) = match tokio::time::timeout(
+        // a reply or forward could not carry. Its body is as it was written,
+        // without the messages the reader shows below it (#257). Should that
+        // take too long, it's what the reader shows.
+        let for_compose = tokio::time::timeout(
             COMPOSE_IMAGES_WAIT,
             self.core.get_body_for_compose(message.id),
         )
-        .await
-        {
-            Ok(Ok(detail)) if detail.html_body.is_some() => (detail.html_body, detail.attachments),
-            _ => (message.html_body.clone(), message.attachments.clone()),
+        .await;
+        let (text_body, html_body, attachments, shows_messages, reply_to) = match for_compose {
+            Ok(Ok(detail))
+                if detail.body_state == "cached"
+                    || detail.html_body.is_some()
+                    || detail.text_body.is_some() =>
+            {
+                // The text written differs from the reader's when the
+                // reader shows messages below it.
+                let shows_messages = detail.text_body != message.text_body;
+                (
+                    detail.text_body,
+                    detail.html_body,
+                    detail.attachments,
+                    shows_messages,
+                    // Read from the original for mail stored without it.
+                    detail.reply_to,
+                )
+            }
+            _ => (
+                message.text_body.clone(),
+                message.html_body.clone(),
+                message.attachments.clone(),
+                false,
+                message.reply_to.clone(),
+            ),
         };
         let html_body = html_body.filter(|html| !html.trim().is_empty());
-        let attachments = attachments
-            .into_iter()
-            .filter(|attachment| html_body.is_none() || !attachment.in_body)
-            .collect();
+        let attachments = files_to_carry(attachments, html_body.is_some());
 
         Ok(ComposeSource {
             message_id: message.id,
@@ -1676,15 +1817,18 @@ impl CoreMailSource {
             from: message.from.clone(),
             to: message.to.clone(),
             cc: message.cc.clone(),
+            reply_to,
             subject: message.subject.clone(),
             date: message.date,
-            text_body: message
-                .text_body
-                .clone()
+            // A message not read yet is answered with its preview, but not
+            // one whose text is all the messages it carries.
+            text_body: text_body
                 .filter(|body| !body.trim().is_empty())
-                .unwrap_or_else(|| message.snippet.clone()),
+                .or_else(|| (!shows_messages).then(|| message.snippet.clone()))
+                .unwrap_or_default(),
             html_body,
             attachments,
+            shows_messages,
         })
     }
 
@@ -2053,8 +2197,8 @@ impl CoreMailSource {
             .await
     }
 
-    pub async fn set_load_bimi_logos(&self, enabled: bool) -> Result<(), String> {
-        self.update_settings(move |settings| settings.load_bimi_logos = enabled)
+    pub async fn set_load_sender_icons(&self, enabled: bool) -> Result<(), String> {
+        self.update_settings(move |settings| settings.load_sender_icons = enabled)
             .await
     }
 
@@ -2260,6 +2404,11 @@ impl CoreMailSource {
             .await
     }
 
+    pub async fn set_notification_open_in_window(&self, enabled: bool) -> Result<(), String> {
+        self.update_settings(move |settings| settings.notification_open_in_window = enabled)
+            .await
+    }
+
     pub async fn set_remove_link_tracking(&self, enabled: bool) -> Result<(), String> {
         self.update_settings(move |settings| settings.remove_link_tracking = enabled)
             .await
@@ -2268,6 +2417,33 @@ impl CoreMailSource {
     pub async fn set_single_key_shortcuts(&self, enabled: bool) -> Result<(), String> {
         self.update_settings(move |settings| settings.single_key_shortcuts = enabled)
             .await
+    }
+
+    /// Give actions new keys on one operating system: `None` puts an action
+    /// back to its default keys, and an empty list leaves it with none. The
+    /// other actions and systems keep theirs, so a change synced from
+    /// another device meanwhile stays.
+    pub async fn set_keyboard_shortcuts(
+        &self,
+        system: &'static str,
+        changes: Vec<(String, Option<Vec<Vec<String>>>)>,
+    ) -> Result<(), String> {
+        self.update_settings(move |settings| {
+            let keys = settings
+                .keyboard_shortcuts
+                .entry(system.to_owned())
+                .or_default();
+            for (action, change) in changes {
+                match change {
+                    Some(list) => keys.insert(action, list),
+                    None => keys.remove(&action),
+                };
+            }
+            if keys.is_empty() {
+                settings.keyboard_shortcuts.remove(system);
+            }
+        })
+        .await
     }
 
     pub async fn set_check_for_updates(&self, enabled: bool) -> Result<(), String> {
@@ -2513,6 +2689,11 @@ impl CoreMailSource {
             .await
     }
 
+    pub async fn set_look(&self, look: flectar_mail_core::models::Look) -> Result<(), String> {
+        self.update_settings(move |settings| settings.look = look)
+            .await
+    }
+
     pub async fn set_reduce_motion(&self, preference: &str) -> Result<(), String> {
         let preference = flectar_mail_core::models::ReduceMotion::parse(preference)
             .ok_or("Unknown reduce motion preference")?;
@@ -2735,20 +2916,6 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
-    pub async fn set_tray_settings(
-        &self,
-        show_icon: bool,
-        close_to_tray: bool,
-        start_minimized: bool,
-    ) -> Result<(), String> {
-        self.update_settings(move |settings| {
-            settings.show_tray_icon = show_icon;
-            settings.close_to_tray = close_to_tray;
-            settings.start_minimized = Some(start_minimized);
-        })
-        .await
-    }
-
     pub async fn set_window_frame(&self, frame: &str) -> Result<(), String> {
         let frame = frame.to_owned();
         self.update_settings(move |settings| settings.window_frame = frame)
@@ -2773,10 +2940,11 @@ impl CoreMailSource {
         &self,
         owner_id: i64,
         address: &str,
+        open_url: impl FnOnce(String) -> Result<(), String> + Send,
     ) -> Result<Result<Account, flectar_mail_core::shared_mailboxes::SharedMailboxRefusal>, String>
     {
         self.core
-            .add_microsoft_shared_mailbox(owner_id, address)
+            .add_microsoft_shared_mailbox_with_consent(owner_id, address, Some(open_url))
             .await
             .map_err(|error| error.to_string())
     }
@@ -3545,14 +3713,13 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    /// Adds or edits a password account. The error stays whole, so that a
+    /// certificate issued for other names can be shown (#891).
     pub async fn add_password_account(
         &self,
         args: AddPasswordAccountArgs,
-    ) -> Result<Account, String> {
-        self.core
-            .add_account_password(args)
-            .await
-            .map_err(|error| error.to_string())
+    ) -> Result<Account, flectar_mail_core::error::CoreError> {
+        self.core.add_account_password(args).await
     }
 
     pub async fn start_oauth_with_calendar<F>(
@@ -4078,72 +4245,6 @@ fn compose_args(
 
 fn parse_recipients(value: &str) -> Result<Vec<Address>, String> {
     recipient_entries(value).map(parse_address).collect()
-}
-
-/// The entries of a recipient field. Commas, semicolons and line breaks
-/// separate them: rows wrap onto several lines, and pasted lists often put
-/// one address per line. A separator inside a quoted name, as in
-/// `"Doe, Jane" <jane@example.com>` (RFC 5322 section 3.2.4), doesn't.
-pub(crate) fn recipient_entries(field: &str) -> impl Iterator<Item = &str> {
-    let mut entries = Vec::new();
-    let (mut start, mut quoted, mut escaped) = (0, false, false);
-    for (index, character) in field.char_indices() {
-        match character {
-            _ if escaped => escaped = false,
-            '\\' if quoted => escaped = true,
-            '"' => quoted = !quoted,
-            ',' | ';' | '\n' if !quoted => {
-                entries.push(&field[start..index]);
-                start = index + character.len_utf8();
-            }
-            _ => {}
-        }
-    }
-    entries.push(&field[start..]);
-    entries
-        .into_iter()
-        .map(str::trim)
-        .filter(|entry| !entry.is_empty())
-}
-
-pub(crate) fn parse_address(value: &str) -> Result<Address, String> {
-    let (name, email) = value
-        .rsplit_once('<')
-        .and_then(|(name, email)| email.strip_suffix('>').map(|email| (Some(name), email)))
-        .unwrap_or((None, value));
-    let email = email.trim();
-    // Multiline/pasted input must never smuggle a header break into an
-    // address: reject any surviving control characters.
-    if email.contains(['\r', '\n']) || !email.contains('@') {
-        return Err(format!("invalid recipient: {value}"));
-    }
-    Ok(Address {
-        name: name
-            .map(str::trim)
-            .map(unquoted_name)
-            .filter(|name| !name.is_empty()),
-        email: email.to_owned(),
-    })
-}
-
-/// A display name without the quotes and backslashes a header puts around
-/// it, as copied from a message: `"Doe, Jane"` is `Doe, Jane`.
-fn unquoted_name(name: &str) -> String {
-    let Some(inner) = name
-        .strip_prefix('"')
-        .and_then(|name| name.strip_suffix('"'))
-    else {
-        return name.to_owned();
-    };
-    let mut unquoted = String::with_capacity(inner.len());
-    let mut characters = inner.chars();
-    while let Some(character) = characters.next() {
-        match character {
-            '\\' => unquoted.extend(characters.next()),
-            _ => unquoted.push(character),
-        }
-    }
-    unquoted.trim().to_owned()
 }
 
 const fn standard_mailbox_view(mailbox: StandardMailbox) -> View {
@@ -4924,6 +5025,8 @@ fn summary_to_message(
         to: String::new(),
         to_people: Vec::new(),
         cc_people: Vec::new(),
+        reply_to_people: Vec::new(),
+        reply_to_line: None,
         label: if thread.unread_count > 0 {
             "UNREAD".to_owned()
         } else {
@@ -5054,6 +5157,8 @@ fn message_summary_to_message(
         to: recipients_line(&message.to, &[]),
         to_people: message.to.clone(),
         cc_people: Vec::new(),
+        reply_to_people: Vec::new(),
+        reply_to_line: None,
         label: if message.is_draft {
             "DRAFT".to_owned()
         } else if !message.is_read {
@@ -5173,6 +5278,8 @@ fn detail_to_message(row: &MailMessage, message: &MessageDetail, body_loaded: bo
         to: recipients_line(&message.to, &message.cc),
         to_people: message.to.clone(),
         cc_people: message.cc.clone(),
+        reply_to_people: message.reply_to.clone(),
+        reply_to_line: None,
         label: if message.is_draft {
             "DRAFT".to_owned()
         } else if message.is_outgoing {
@@ -5360,6 +5467,19 @@ fn markdown_options() -> Options {
     Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_SMART_PUNCTUATION
 }
 
+/// The files of a message that a forward, or a copy edited as new, carries:
+/// those the HTML it carries doesn't show, whatever their disposition says,
+/// and none inside a message among them, which that message carries (#257).
+fn files_to_carry(
+    attachments: Vec<flectar_mail_core::models::AttachmentMeta>,
+    carries_html: bool,
+) -> Vec<flectar_mail_core::models::AttachmentMeta> {
+    attachments
+        .into_iter()
+        .filter(|attachment| !(carries_html && attachment.in_body) && !attachment.inside_message)
+        .collect()
+}
+
 /// Render the compose document to safe email HTML. CommonMark is the native
 /// editor format; sanitizing the generated fragment keeps manually typed HTML
 /// inert while retaining email-safe links, underline tags, and formatting.
@@ -5462,9 +5582,9 @@ pub fn fixtures() -> Vec<EmailFixture> {
 mod tests {
     use super::{
         ComposeMessage, MailTarget, SidebarBadges, compose_args, display_thread_subject,
-        mailbox_entries, mailbox_entries_with_counts, markdown_to_html, markdown_to_plain_text,
-        message_summary_to_message, readable_message_html, recipients_line, resolve_scope,
-        server_only_folders, shown_times, sidebar_badges, summary_to_message,
+        files_to_carry, mailbox_entries, mailbox_entries_with_counts, markdown_to_html,
+        markdown_to_plain_text, message_summary_to_message, readable_message_html, recipients_line,
+        resolve_scope, server_only_folders, shown_times, sidebar_badges, summary_to_message,
         unified_mailbox_entries, validated_startup_scope, with_local_mail,
     };
     use crate::mail_scope::{LabelKind, Scope, StandardMailbox};
@@ -5689,6 +5809,7 @@ mod tests {
             (Provider::Generic, MailProtocol::Imap),
             (Provider::Gmail, MailProtocol::Gmail),
             (Provider::Microsoft, MailProtocol::Imap),
+            (Provider::Microsoft, MailProtocol::Graph),
         ] {
             let mut account = test_account();
             account.provider = provider;
@@ -6016,6 +6137,7 @@ mod tests {
                 is_inline: false,
                 in_body: false,
                 holds_files: false,
+                inside_message: false,
             }),
             attachment_total: 2,
         };
@@ -6092,6 +6214,38 @@ mod tests {
         assert!(!html.contains("<script"));
         assert!(!html.contains("alert('no')"));
         assert!(html.contains("Safe"));
+    }
+
+    /// A forward carries a message among the files whole, and not the files
+    /// listed after it as that message's again (#257). An image the HTML it
+    /// carries shows goes with that HTML.
+    #[test]
+    fn a_forward_carries_the_files_of_a_message_inside_it_once() {
+        let file = |id, in_body, inside_message| flectar_mail_core::models::AttachmentMeta {
+            id,
+            filename: None,
+            mime_type: None,
+            size: None,
+            is_inline: in_body,
+            in_body,
+            holds_files: false,
+            inside_message,
+        };
+        let files = || {
+            vec![
+                file(1, false, false),
+                file(2, true, false),
+                file(3, false, false),
+                // The files of the message that file 3 is.
+                file(4, true, true),
+                file(5, false, true),
+            ]
+        };
+        let ids = |files: Vec<flectar_mail_core::models::AttachmentMeta>| {
+            files.iter().map(|file| file.id).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(files_to_carry(files(), true)), [1, 3]);
+        assert_eq!(ids(files_to_carry(files(), false)), [1, 2, 3]);
     }
 
     #[test]

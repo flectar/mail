@@ -87,7 +87,8 @@ fn account_entry(config: &crate::models::AccountConfig, body: Value) -> Entry {
 /// reads, and how mail and contacts behave. Window, notification, sound,
 /// battery and storage choices stay per device, as do AI and OAuth app
 /// settings, which go with secrets kept on each device, accessibility and
-/// update choices, and spelling, whose dictionaries differ between devices.
+/// update choices, spelling, whose dictionaries differ between devices, and
+/// the look, as a system offers only its own.
 pub(crate) const SYNCED_PREFERENCES: &[&str] = &[
     "theme",
     "messageAppearance",
@@ -108,7 +109,7 @@ pub(crate) const SYNCED_PREFERENCES: &[&str] = &[
     "firstWeekday",
     "undoSendSeconds",
     "loadRemoteImages",
-    "loadBimiLogos",
+    "loadSenderIcons",
     "removeLinkTracking",
     "markRead",
     "messageView",
@@ -132,6 +133,9 @@ pub(crate) const SYNCED_PREFERENCES: &[&str] = &[
     "suggestLearnedContacts",
     "showAccountBadges",
     "syncSignIns",
+    // Each device uses only the keys set on its own operating system, as
+    // keyboards differ between them.
+    "keyboardShortcuts",
 ];
 
 /// Settings that become records besides the synced preferences: signatures,
@@ -1998,6 +2002,50 @@ mod tests {
         assert_eq!(super::super::store::track(&conn, &pref, &clock).unwrap(), 0);
     }
 
+    /// A version that didn't know a preference left another device's value
+    /// alone, keeping no hash for it. Updated, the device takes that value
+    /// on instead of putting its own default over every device's (#1125).
+    #[test]
+    fn an_updated_device_takes_on_the_value_of_a_preference_new_to_it() {
+        use super::super::store::{load_mirror, track, untracked};
+        let conn = testutil::conn();
+        let id = [7u8; 16];
+        let mut names = Names::default();
+        names.insert(pref_name("removeLinkTracking"), id);
+        let theirs = entry(PREF, json!({"key": "removeLinkTracking", "value": false}));
+        mirror_row(&conn, &id, &theirs);
+        let mirror = load_mirror(&conn).unwrap();
+        let before = snapshot(&conn, &names, &mirror, ([1; 16], json!({}))).unwrap();
+        let pref = BTreeMap::from([(id, before[&id].clone())]);
+        assert_eq!(pref[&id].body["value"], true);
+
+        // Nothing goes up, and a check that doesn't pull finds nothing to do.
+        let clock = Clock::new([1; 16], None);
+        assert!(!untracked(&conn, &pref, &mirror).unwrap());
+        assert_eq!(track(&conn, &pref, &clock).unwrap(), 0);
+
+        // The next pull takes it on with the other records this device
+        // hasn't taken on yet.
+        let waiting = BTreeMap::from([(id, theirs)]);
+        let applied = apply(&conn, &BTreeMap::new(), &waiting, &before, &before).unwrap();
+        let after = snapshot(&conn, &names, &mirror, ([1; 16], json!({}))).unwrap();
+        settle(&conn, &applied.settled, &after).unwrap();
+        assert!(applied.settings_changed);
+        assert!(!repo::settings::get(&conn).unwrap().remove_link_tracking);
+        let pref = BTreeMap::from([(id, after[&id].clone())]);
+        assert!(!untracked(&conn, &pref, &mirror).unwrap());
+        assert_eq!(track(&conn, &pref, &clock).unwrap(), 0);
+
+        // From then on, a change here goes up as usual.
+        let mut settings = repo::settings::get(&conn).unwrap();
+        settings.remove_link_tracking = true;
+        repo::settings::set(&conn, &settings).unwrap();
+        let edited = snapshot(&conn, &names, &mirror, ([1; 16], json!({}))).unwrap();
+        let pref = BTreeMap::from([(id, edited[&id].clone())]);
+        assert!(untracked(&conn, &pref, &mirror).unwrap());
+        assert_eq!(track(&conn, &pref, &clock).unwrap(), 1);
+    }
+
     #[test]
     fn one_mailbox_added_on_two_devices_ends_under_the_smaller_id() {
         let smaller = "11".repeat(16);
@@ -3107,6 +3155,72 @@ mod tests {
     }
 
     #[test]
+    fn synced_certificate_exceptions_are_checked_before_they_apply() {
+        let sync_id = "e2".repeat(16);
+        let id = sync_id_bytes(&sync_id).unwrap();
+        let conn = testutil::conn();
+        let here = account(&conn, "me@example.com", &sync_id);
+        let exceptions = |conn: &Connection| {
+            repo::accounts::get_config(conn, here)
+                .unwrap()
+                .unwrap()
+                .settings
+                .connection
+                .certificate_exceptions
+        };
+        let body = {
+            let config = repo::accounts::get_config(&conn, here).unwrap().unwrap();
+            account_body(&config, &Settings::default(), 0).unwrap()
+        };
+        let previous = entry(ACCOUNT, body.clone());
+        let exception = json!({
+            "host": "imap.example.com",
+            "port": 993,
+            "sha256": "a".repeat(64),
+            "names": ["*.provider.example"],
+            "issuer": "Provider CA",
+        });
+
+        // A digest no certificate has: the record is ignored.
+        let mut damaged = exception.clone();
+        damaged["sha256"] = json!("not a digest");
+        let mut invalid = body.clone();
+        invalid["settings"]["connection"]["certificateExceptions"] = json!([damaged]);
+        apply_incoming(
+            &conn,
+            id,
+            Incoming {
+                previous: Some(previous.clone()),
+                next: Some(entry(ACCOUNT, invalid)),
+            },
+        );
+        assert!(exceptions(&conn).is_empty());
+
+        let mut valid = body;
+        valid["settings"]["connection"]["certificateExceptions"] = json!([exception]);
+        apply_incoming(
+            &conn,
+            id,
+            Incoming {
+                previous: Some(previous),
+                next: Some(entry(ACCOUNT, valid)),
+            },
+        );
+        assert_eq!(
+            exceptions(&conn),
+            [crate::models::CertificateException {
+                host: "imap.example.com".into(),
+                port: 993,
+                sha256: "a".repeat(64),
+                names: vec!["*.provider.example".into()],
+                organization: None,
+                issuer: "Provider CA".into(),
+                not_after: None,
+            }]
+        );
+    }
+
+    #[test]
     fn checking_and_proxy_settings_stay_on_their_device() {
         use crate::models::CheckInterval;
         use crate::net::proxy::AccountProxy;
@@ -3230,6 +3344,51 @@ mod tests {
                 "{key} is not a settings field"
             );
         }
+    }
+
+    /// Keys changed on another device arrive with their operating system,
+    /// and every system's keys stay in the settings.
+    #[test]
+    fn keyboard_shortcuts_arrive_from_other_devices() {
+        let conn = testutil::conn();
+        let value = json!({"linux": {"archive": [["e"]]}, "windows": {"spam": []}});
+        let applied = apply_incoming(
+            &conn,
+            [7u8; 16],
+            Incoming {
+                previous: None,
+                next: Some(entry(
+                    PREF,
+                    json!({"key": "keyboardShortcuts", "value": value}),
+                )),
+            },
+        );
+        assert!(applied.settings_changed);
+        let shortcuts = repo::settings::get(&conn).unwrap().keyboard_shortcuts;
+        assert_eq!(shortcuts["linux"]["archive"], vec![vec!["e".to_owned()]]);
+        assert!(shortcuts["windows"]["spam"].is_empty());
+    }
+
+    /// Two devices that change keys at once, on different systems or for
+    /// different actions, keep both changes: the value merges by system and
+    /// then by action.
+    #[test]
+    fn keyboard_shortcuts_merge_by_system_and_action() {
+        let body = |value: Value| json!({"key": "keyboardShortcuts", "value": value});
+        let base = body(json!({"linux": {"archive": [["e"]]}}));
+        let local = body(json!({"linux": {"archive": [["e"]], "spam": []}}));
+        let remote = body(json!({
+            "linux": {"archive": [["e"]], "reply": [["Control", "Shift", "y"]]},
+            "macos": {"reply": [["Control", "y"]]},
+        }));
+        let merged = super::super::merge::merge(Some(&base), &local, &remote, true);
+        assert_eq!(
+            merged["value"],
+            json!({
+                "linux": {"archive": [["e"]], "reply": [["Control", "Shift", "y"]], "spam": []},
+                "macos": {"reply": [["Control", "y"]]},
+            })
+        );
     }
 
     /// Apply `incoming` as a run would, with nothing edited here meanwhile.

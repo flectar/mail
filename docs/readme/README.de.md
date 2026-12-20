@@ -26,7 +26,7 @@
     <a href="https://discord.gg/Jk5TUhwdUx"><img src="https://img.shields.io/badge/chat-Discord-5865f2?style=flat&logo=discord&labelColor=white" alt="Chat auf Discord"></a>
   </p>
   <p>
-    <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/language-Rust%201.95%2B-dea584?style=flat" alt="Sprache: Rust 1.95+"></a>
+    <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/language-Rust%201.97%2B-dea584?style=flat" alt="Sprache: Rust 1.97+"></a>
     <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20%7C%20iOS-475569?style=flat" alt="Plattformen: Windows, macOS, Linux, Android, iOS">
   </p>
 </div>
@@ -38,6 +38,99 @@
 </picture>
 
 Flectar Mail ist eine schlanke, native Anwendung für E-Mails, Kalender und Kontakte. Sie startet sofort, bleibt reaktionsschnell und benötigt nur einen Bruchteil des Arbeitsspeichers eines üblichen webbasierten E-Mail-Clients.
+
+## 🎨 Stile
+
+Flectar Mail hat einen eigenen Stil, den im Bild oben und in den übrigen Bildern auf dieser Seite. Unter Omarchy kann es dem Design des Systems folgen, über **Stil** in den [Einstellungen zum Erscheinungsbild](../features.md#appearance). Es lässt sich außerdem im Stil von Windows 11, von Android oder der Apple-Systeme bauen, jeweils mit der Schrift, den Symbolen und dem Fenster des Systems. Diese drei sind vorerst [Build-Optionen](../design-system.md#looks) und noch nicht in den Downloads enthalten.
+
+<table>
+  <thead>
+    <tr>
+      <th width="50%">Windows-Stil</th>
+      <th width="50%">Material-Stil</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td width="50%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/windows-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/windows-light.png">
+          <img src="../../resources/screenshots/looks/windows-light.png" alt="Flectar Mail im Windows-Stil, auf Mica von Windows 11" width="100%">
+        </picture>
+      </td>
+      <td width="50%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/material-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/material-light.png">
+          <img src="../../resources/screenshots/looks/material-light.png" alt="Flectar Mail im Material-Stil" width="100%">
+        </picture>
+      </td>
+    </tr>
+  </tbody>
+</table>
+
+<table>
+  <thead>
+    <tr>
+      <th width="50%">Apple-Stil</th>
+      <th width="50%">Omarchy</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td width="50%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/apple-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/apple-light.png">
+          <img src="../../resources/screenshots/looks/apple-light.png" alt="Flectar Mail im Apple-Stil unter macOS" width="100%">
+        </picture>
+      </td>
+      <td width="50%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/omarchy-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/omarchy-light.png">
+          <img src="../../resources/screenshots/looks/omarchy-light.png" alt="Flectar Mail in den Farben eines Omarchy-Designs" width="100%">
+        </picture>
+      </td>
+    </tr>
+  </tbody>
+</table>
+
+<table>
+  <thead>
+    <tr>
+      <th width="33.33%">Der eigene Stil von Flectar Mail, auf dem Smartphone</th>
+      <th width="33.33%">Material-Stil, auf dem Smartphone</th>
+      <th width="33.33%">Apple-Stil, auf dem Smartphone</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td width="33.33%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/mobile-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/mobile-light.png">
+          <img src="../../resources/screenshots/mobile-light.png" alt="Flectar Mail auf dem Smartphone im eigenen Stil" width="100%">
+        </picture>
+      </td>
+      <td width="33.33%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/material-mobile-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/material-mobile-light.png">
+          <img src="../../resources/screenshots/looks/material-mobile-light.png" alt="Flectar Mail auf dem Smartphone im Material-Stil" width="100%">
+        </picture>
+      </td>
+      <td width="33.33%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/apple-mobile-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/apple-mobile-light.png">
+          <img src="../../resources/screenshots/looks/apple-mobile-light.png" alt="Flectar Mail auf dem Smartphone im Apple-Stil" width="100%">
+        </picture>
+      </td>
+    </tr>
+  </tbody>
+</table>
 
 ## ❓ Warum Flectar Mail?
 
@@ -91,7 +184,7 @@ Gemessen unter Linux mit einem IMAP-Konto (860 Nachrichten), geöffnetem Postein
 | [Kalender, Kontakte und Dateien](../features.md#calendar-contacts-and-files) | Synchronisierung über CalDAV und CardDAV, Dateien über JMAP und WebDAV, Suche in Anhängen, Offline-Dateien und Vorschauen. |
 | [Signaturen und OpenPGP](../features.md#signatures-and-openpgp) | Benannte Signaturen sowie Signieren und Verschlüsseln mit OpenPGP/MIME auf dem Desktop über GnuPG. |
 | [Speicher und Sicherungen](../features.md#storage-and-backups) | Speicherbelegung nach Datentyp, Datenbank-Snapshots, Kontosicherungen und Löschregeln für POP3-Server. |
-| [Konten und E-Mails importieren](../features.md#importing-accounts-and-mail) | Thunderbird, K-9 Mail, mbox, `.eml`, Maildir, Apple Mail und ZIP-Archive. |
+| [Konten und E-Mails importieren](../features.md#importing-accounts-and-mail) | Thunderbird, K-9 Mail, mbox, `.eml`, Outlook-`.msg`, Maildir, Apple Mail und ZIP-Archive. |
 | [HTML-Darstellung](../features.md#html-rendering) | Rendert E-Mail-HTML in Rust mit Blitz, wahlweise auf der CPU oder der GPU. |
 
 ### Vollständige und minimalistische Arbeitsumgebung

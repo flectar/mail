@@ -23,7 +23,9 @@ local-embeddings = [
 [dependencies]
 tokio = { workspace = true, features = ["process"] }
 serde.workspace = true
-serde_json = { workspace = true, features = ["raw_value"] }
+# float_roundtrip reads a float back exactly as it was written, so a
+# JSCalendar member keeps its value through a JSPROP.
+serde_json = { workspace = true, features = ["float_roundtrip", "raw_value"] }
 thiserror.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
@@ -51,7 +53,7 @@ webpki-roots = "1"
 futures = "0.3"
 
 # storage
-rusqlite = { version = "0.41", features = ["backup", "bundled", "functions", "trace"] }
+rusqlite = { version = "0.41", features = ["backup", "bundled", "functions", "hooks", "trace"] }
 
 # Local embeddings use Candle's CPU backend only: no MKL, CUDA, Metal, or
 # Accelerate runtime. Match Candle's tokenizer version so the opt-in feature
@@ -78,6 +80,9 @@ http-body-util = "0.1"
 md4 = "0.11"
 md-5 = "0.11"
 hmac = "0.13"
+# Kerberos for Exchange sign-in: the messages for the KDC and the server,
+# and their checks. The network, the clock and randomness stay here.
+negotiate-auth = "=0.4.0"
 
 # CalDAV (HTTP + multistatus XML); rustls keeps the no-native-TLS property
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2", "form", "json", "socks", "stream", "gzip"] }
@@ -106,6 +111,8 @@ tempfile = "3"
 ring = "0.17"
 # Reads settings from Thunderbird profile exports; flate2 is already linked.
 zip = { version = "9.0.4", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+# Reads Outlook's .msg files, which are compound files (#257).
+cfb = "0.17"
 # The registrable domain of a mail server, for autoconfig's MX step: the
 # Public Suffix List keeps it from looking under a suffix such as co.uk.
 psl = "2"
@@ -126,6 +133,8 @@ cfg_aliases = "0.2"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
+# A KDC that issues tickets the fake Exchange server takes.
+negotiate-auth = { version = "=0.4.0", features = ["testing"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 # This is `not(platform_trust)`. The operating system verifies server
@@ -153,7 +162,7 @@ dbus-secret-service = "4"
 # connect_tcp turns off SYN resends for loopback connections and checks the
 # Windows build first.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Wdk_System_SystemServices", "Win32_Foundation", "Win32_NetworkManagement_Dns", "Win32_Networking_WinSock", "Win32_System_IO", "Win32_System_SystemInformation"] }
+windows-sys = { version = "0.61", features = ["Wdk_System_SystemServices", "Win32_Foundation", "Win32_NetworkManagement_Dns", "Win32_Networking_WinSock", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_SystemInformation"] }
 
 # net::dns asks the system resolver through the C library (res_query,
 # android_res_nquery, DNS-SD) and needs poll and dlsym.

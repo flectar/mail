@@ -1,0 +1,44 @@
+import { LayoutMetrics } from "../../design-system.slint";
+import { LayerCorner, Win } from "win.slint";
+
+// What the tab strip stands on in the Windows look (docs/design-system.md,
+// Looks): the line under it, TabView's bottom border, which is the top edge
+// of the stroke around the layer the content is on (PageSurface). So it has
+// the card's stroke, begins in the rail's last pixel, where that stroke runs
+// down (LayerEdge), and its first pixels are the top of the stroke's corner.
+// The strip draws no line of its own (TabStripMetrics.border-width).
+//
+// The line stops at the active tab, which opens into the layer and has the
+// layer's own fill, as TabView's selected tab has no bottom border
+// (BottomBorderLine). The layer's fill lets the window show, so the tab can't
+// hide a line under it. The tab knows where it stands and draws the line on
+// each side of it (ActiveTab), and the strip draws the corner, and the whole
+// line while it has no tabs.
+export component TabStripSurface inherits Rectangle {
+    // The strip shows its tabs.
+    in property <bool> tabbed;
+
+    Rectangle {
+        x: LayoutMetrics.product-rail-width - 1px;
+        y: root.height - 1px;
+        width: Win.overlay-radius;
+        height: 1px;
+        clip: true;
+        accessible-role: none;
+
+        LayerCorner {
+            x: 0px;
+            y: 0px;
+        }
+    }
+    if !root.tabbed : Rectangle {
+        x: Win.layer-line-x;
+        y: root.height - 1px;
+        width: root.width - self.x;
+        height: 1px;
+        background: Win.card-stroke;
+        accessible-role: none;
+    }
+
+    @children
+}

@@ -11,16 +11,20 @@ mod calendar_files;
 mod embedded;
 pub mod flowed;
 mod html_text;
+pub mod msg;
 mod nesting;
+mod rtf;
 mod seven_bit;
 pub mod tnef;
 
 pub use seven_bit::{seven_bit, seven_bit_for_signing};
 
 pub(crate) use calendar_files::{CalendarPart, Calendars, calendar_part};
-pub use embedded::{EmbeddedHeaders, is_message_type, message_file_name, message_file_stem};
-pub(crate) use embedded::{planned_messages, shows_in_body, with_messages};
-pub(crate) use html_text::{html_description, html_to_text};
+pub use embedded::{
+    EmbeddedHeaders, EmbeddedMessage, is_message_type, message_file_name, message_file_stem,
+};
+pub(crate) use embedded::{message_text, planned_messages, with_messages};
+pub(crate) use html_text::{description_is_html, html_description, html_to_text};
 
 /// Retains our submission identity when a provider replaces Message-ID.
 pub const SUBMISSION_ID_HEADER: &str = "X-Flectar-Submission-ID";
@@ -34,6 +38,9 @@ pub struct ParsedHeaders {
     pub to: Vec<Address>,
     pub cc: Vec<Address>,
     pub bcc: Vec<Address>,
+    /// Where the author asks replies to go (RFC 5322 section 3.6.2), in
+    /// place of From. Empty when the message names none.
+    pub reply_to: Vec<Address>,
     pub date_ms: Option<i64>,
     /// The Message-IDs of In-Reply-To, then those of References it lacks, in
     /// the order threading looks for them.
@@ -93,6 +100,9 @@ pub struct ParsedAttachment {
     pub size: i64,
     pub content_id: Option<String>,
     pub is_inline: bool,
+    /// It's a file of a message that is one of the files, listed with them:
+    /// it goes where that message goes (#257).
+    pub inside_message: bool,
 }
 
 /// Schema version written into `messages.mime_plan_json`.
@@ -103,9 +113,10 @@ pub struct ParsedAttachment {
 /// message began to number that message's parts below 1, and to 6 when
 /// calendar files of other types than text/calendar, such as tickets sent as
 /// application/octet-stream, began to be read for their events (#260), and to
-/// 7 when file names a server sends in RFC 2231 form began to be read (#768):
-/// plans stored under an older rule are rebuilt on demand.
-pub const MIME_PLAN_VERSION: u8 = 7;
+/// 7 when file names a server sends in RFC 2231 form began to be read (#768),
+/// and to 8 when the body began showing a message sent as an attachment too
+/// (#257): plans stored under an older rule are rebuilt on demand.
+pub const MIME_PLAN_VERSION: u8 = 8;
 
 /// A compact, serializable description of the IMAP sections needed to make a
 /// message readable without downloading unrelated attachment bytes.
@@ -307,6 +318,11 @@ pub fn shown_attachment_name(stored: &str) -> String {
     without_bidi_controls(&decode_encoded_words(stored)).into_owned()
 }
 
+/// The name that the app gives attachment `id` when its shown name is empty.
+pub(crate) fn unnamed_attachment_name(id: i64) -> String {
+    format!("attachment-{id}")
+}
+
 /// A sender's or recipient's display name the way it is stored.
 pub(crate) fn display_name(name: &str) -> Option<String> {
     Some(without_bidi_controls(name).trim().to_owned()).filter(|name| !name.is_empty())
@@ -436,15 +452,11 @@ impl PlannedAttachment {
     }
 }
 
-/// Build the selective-fetch plan directly from an IMAP BODYSTRUCTURE tree.
-/// Only readable body parts (plain text, HTML, and calendars) enter
-/// `text_sections`; PDFs, images, and other files are descriptors only.
-pub fn plan_bodystructure(bs: &async_imap::imap_proto::BodyStructure<'_>) -> MimePlan {
-    use async_imap::imap_proto::{
-        BodyContentCommon, BodyContentSinglePart, BodyStructure, ContentEncoding,
-    };
-
-    fn param<'a>(params: &'a async_imap::imap_proto::BodyParams<'_>, key: &str) -> Option<&'a str> {
+mod parameters {
+    pub(super) fn param<'a>(
+        params: &'a async_imap::imap_proto::BodyParams<'_>,
+        key: &str,
+    ) -> Option<&'a str> {
         params.as_ref().and_then(|items| {
             items
                 .iter()
@@ -593,6 +605,148 @@ pub fn plan_bodystructure(bs: &async_imap::imap_proto::BodyStructure<'_>) -> Mim
         }
     }
 
+    /// A part's name: the filename of Content-Disposition, else the name of
+    /// Content-Type, each read in its RFC 2231 form before its plain one, and
+    /// with any RFC 2047 encoded-words in it decoded.
+    pub(super) fn part_name(
+        disposition: Option<&async_imap::imap_proto::BodyParams<'_>>,
+        content_type: &async_imap::imap_proto::BodyParams<'_>,
+    ) -> Option<String> {
+        disposition
+            .and_then(|params| {
+                extended_param(params, "filename").or_else(|| plain_param(params, "filename"))
+            })
+            .or_else(|| {
+                extended_param(content_type, "name").or_else(|| plain_param(content_type, "name"))
+            })
+            .map(|name| super::decode_encoded_words(&name))
+    }
+
+    /// A file's name in a whole message. mail-parser 0.11 converts the
+    /// sections of an RFC 2231 parameter one at a time and reads all but the
+    /// first as UTF-8, so a character split between two sections, or a later
+    /// section in another charset, comes out wrong. When the field mail-parser
+    /// names the part from is split into numbered sections, the part is named
+    /// from the fields as written, the way a BODYSTRUCTURE plan names it.
+    /// mail-parser 1.0 joins the sections before it converts them, so this
+    /// can go with the move to it.
+    pub(super) fn attachment_name(
+        message: &mail_parser::Message<'_>,
+        part: &mail_parser::MessagePart<'_>,
+    ) -> Option<String> {
+        use mail_parser::MimeHeaders;
+
+        sectioned_name(message, part).or_else(|| part.attachment_name().map(str::to_owned))
+    }
+
+    /// The name of a part named by a field split into numbered sections. One
+    /// that comes out with a control or replacement character in it is left
+    /// to mail-parser.
+    fn sectioned_name(
+        message: &mail_parser::Message<'_>,
+        part: &mail_parser::MessagePart<'_>,
+    ) -> Option<String> {
+        use mail_parser::MimeHeaders;
+
+        // A field's parameters as written, from its last copy, the one
+        // mail-parser reads.
+        let params = |field: &str| {
+            let header = part
+                .headers()
+                .iter()
+                .rev()
+                .find(|header| header.name().eq_ignore_ascii_case(field))?;
+            let range = header.offset_start() as usize..header.offset_end() as usize;
+            written_params(std::str::from_utf8(message.raw_message.get(range)?).ok()?)
+        };
+        // mail-parser names a part from Content-Disposition when that has a
+        // filename, and from Content-Type otherwise.
+        let name = if part
+            .content_disposition()
+            .is_some_and(|value| value.has_attribute("filename"))
+        {
+            let disposition =
+                params("Content-Disposition").filter(|params| has_sections(params, "filename"))?;
+            part_name(
+                Some(&disposition),
+                &params("Content-Type").unwrap_or_default(),
+            )
+        } else {
+            let content_type =
+                params("Content-Type").filter(|params| has_sections(params, "name"))?;
+            part_name(None, &content_type)
+        };
+        name.filter(|name| {
+            !name.contains(|c: char| c.is_control() || c == char::REPLACEMENT_CHARACTER)
+        })
+    }
+
+    /// Whether `key` is split into numbered RFC 2231 sections in `params`.
+    fn has_sections(params: &async_imap::imap_proto::BodyParams<'_>, key: &str) -> bool {
+        params.iter().flatten().any(|(name, _)| {
+            name.get(..key.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(key))
+                && name
+                    .get(key.len()..)
+                    .is_some_and(|rest| rest != "*" && rest_2231(rest).is_some())
+        })
+    }
+
+    /// The parameters of a header field as written: `name=value` after each
+    /// `;` that follows the field's value, the value a token or a quoted
+    /// string. Comments, quoted pairs, folds inside a value, a quote left
+    /// open and other shapes give `None`, and leave the name to mail-parser.
+    fn written_params(field: &str) -> Option<async_imap::imap_proto::BodyParams<'_>> {
+        // A token as RFC 2045 defines it.
+        let token = |text: &str| {
+            !text.is_empty()
+                && text
+                    .bytes()
+                    .all(|byte| byte.is_ascii_graphic() && !b"()<>@,;:\\\"/[]?=".contains(&byte))
+        };
+        if field.contains('\\') {
+            return None;
+        }
+        let mut quoted = false;
+        let mut params = Vec::new();
+        for param in field
+            .split(|c| {
+                quoted ^= c == '"';
+                !quoted && c == ';'
+            })
+            .skip(1)
+        {
+            let param = param.trim();
+            if param.is_empty() {
+                continue;
+            }
+            let (name, value) = param.split_once('=')?;
+            let (name, value) = (name.trim(), value.trim());
+            let value = match value.strip_prefix('"') {
+                Some(text) => text
+                    .strip_suffix('"')
+                    .filter(|text| !text.contains(|c: char| c == '"' || c.is_control()))?,
+                None => Some(value).filter(|value| token(value))?,
+            };
+            if !token(name) {
+                return None;
+            }
+            params.push((name.into(), value.into()));
+        }
+        (!quoted).then_some(Some(params))
+    }
+}
+
+/// Build the selective-fetch plan directly from an IMAP BODYSTRUCTURE tree.
+/// Only readable body parts (plain text, HTML, and calendars) enter
+/// `text_sections`; PDFs, images, and other files are descriptors only.
+pub fn plan_bodystructure(bs: &async_imap::imap_proto::BodyStructure<'_>) -> MimePlan {
+    use async_imap::imap_proto::{
+        BodyContentCommon, BodyContentSinglePart, BodyStructure, ContentEncoding,
+    };
+
+    use parameters::{param, part_name};
+
     fn encoding(value: &ContentEncoding<'_>) -> String {
         match value {
             ContentEncoding::SevenBit => "7bit".into(),
@@ -636,18 +790,10 @@ pub fn plan_bodystructure(bs: &async_imap::imap_proto::BodyStructure<'_>) -> Mim
         // A type stored for a part can end up in the reader's markup.
         let mime_type = media_type(common.ty.ty.as_ref(), Some(common.ty.subtype.as_ref()))
             .unwrap_or_else(|| "application/octet-stream".to_owned());
-        let filename = common
-            .disposition
-            .as_ref()
-            .and_then(|value| {
-                extended_param(&value.params, "filename")
-                    .or_else(|| plain_param(&value.params, "filename"))
-            })
-            .or_else(|| {
-                extended_param(&common.ty.params, "name")
-                    .or_else(|| plain_param(&common.ty.params, "name"))
-            })
-            .map(|filename| decode_encoded_words(&filename));
+        let filename = part_name(
+            common.disposition.as_ref().map(|value| &value.params),
+            &common.ty.params,
+        );
         let disposition = common.disposition.as_ref().map(|value| value.ty.as_ref());
         let explicit_attachment = disposition
             .is_some_and(|value| value.eq_ignore_ascii_case("attachment"))
@@ -753,16 +899,16 @@ pub fn plan_bodystructure(bs: &async_imap::imap_proto::BodyStructure<'_>) -> Mim
                     message_file_name(&headers.subject),
                     whole_body,
                 );
-                // One sent as an attachment stays only that, and its bytes
-                // are fetched when it's opened. One the body shows is read as
-                // the body is (#455): its text sections are fetched with the
-                // message's own, and its files are listed with them.
-                let disposition = common.disposition.as_ref().map(|value| value.ty.as_ref());
+                // The body shows it, sent as an attachment or not, and reads
+                // it as the body is (#455, #257): its text sections are
+                // fetched with the message's own, and its files are listed
+                // with them. One deeper than the body shows stays a file,
+                // whose bytes are fetched when it's opened.
                 let mime_type = format!("{}/{}", common.ty.ty, common.ty.subtype);
                 let Ok(index) = u16::try_from(plan.messages.len()) else {
                     return;
                 };
-                if depth >= embedded::MAX_DEPTH || !shows_in_body(&mime_type, disposition) {
+                if depth >= embedded::MAX_DEPTH || !is_message_type(&mime_type) {
                     return;
                 }
                 plan.messages.push(PlannedMessage {
@@ -810,22 +956,32 @@ fn envelope_headers(envelope: &async_imap::imap_proto::Envelope<'_>) -> Embedded
             .to_owned()
     }
     fn addresses(list: Option<&Vec<async_imap::imap_proto::Address<'_>>>) -> Vec<Address> {
-        list.into_iter()
-            .flatten()
-            // A group's start and end have no host (RFC 3501 section 7.4.2).
-            .filter_map(|address| {
-                let mailbox = address.mailbox.as_deref()?;
-                let host = address.host.as_deref()?;
-                Some(Address {
+        let list = list.map(Vec::as_slice).unwrap_or_default();
+        let mut shown = Vec::new();
+        for (index, address) in list.iter().enumerate() {
+            match (address.mailbox.as_deref(), address.host.as_deref()) {
+                (Some(mailbox), Some(host)) => shown.push(Address {
                     name: display_name(&text(address.name.as_deref())),
                     email: format!(
                         "{}@{}",
                         String::from_utf8_lossy(mailbox),
                         String::from_utf8_lossy(host)
                     ),
-                })
-            })
-            .collect()
+                }),
+                // A group's start and end have no host, and its start names
+                // it (RFC 3501 section 7.4.2). One without members shows by
+                // its name, as when the message is read whole.
+                (Some(group), None)
+                    if list
+                        .get(index + 1)
+                        .is_none_or(|next| next.host.is_none() && next.mailbox.is_none()) =>
+                {
+                    shown.extend(embedded::named(Some(&text(Some(group)))));
+                }
+                _ => {}
+            }
+        }
+        shown
     }
     let written = Some(text(envelope.date.as_deref())).filter(|date| !date.is_empty());
     // A date that isn't one keeps the words it was written in.
@@ -2048,12 +2204,26 @@ pub struct ParsedBody {
     pub text: Option<String>,
     /// Sanitized HTML, safe for the native HTML renderer.
     pub html: Option<String>,
+    /// The body as it was written, when the messages it carries show below
+    /// its text (#455, #257).
+    pub written: Option<WrittenBody>,
     pub snippet: String,
     pub attachments: Vec<ParsedAttachment>,
     /// Raw text of any text/calendar parts (meeting invites).
     pub calendar_parts: Vec<String>,
     /// The message is a read receipt that came back.
     pub disposition_report: Option<DispositionReport>,
+}
+
+/// A body as it was written, without the messages it carries that show
+/// below its text: what a reply quotes, and what a forward, Edit as New and a
+/// draft take. Thunderbird's quote leaves such a message's text out too,
+/// unless `mail.reply_quote_inline` is set (#257).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WrittenBody {
+    pub text: Option<String>,
+    /// Sanitized.
+    pub html: Option<String>,
 }
 
 fn addr_from(a: &mail_parser::Addr) -> Option<Address> {
@@ -4048,6 +4218,7 @@ fn parse_headers(msg: &mail_parser::Message) -> ParsedHeaders {
         to: collect_addrs(msg.to()),
         cc: collect_addrs(msg.cc()),
         bcc: collect_addrs(msg.bcc()),
+        reply_to: collect_addrs(msg.reply_to()),
         date_ms: msg.date().map(|d| d.to_timestamp() * 1000),
         references: refs,
         reference_chain,
@@ -4439,8 +4610,13 @@ pub fn parse_message(raw: &[u8]) -> Result<ParsedBody> {
 
     let text = first_body_text(&msg);
     let html = msg.body_html(0).map(|h| sanitize_html(&h));
-    // The messages it carries that the body shows, below its own text (#455).
-    let (text, html) = with_messages(text, html, &embedded::shown_in(&msg, 0));
+    // The messages it carries show below its own text (#455, #257).
+    let shown = embedded::shown_in(&msg, 0);
+    let written = (!shown.is_empty()).then(|| WrittenBody {
+        text: text.clone(),
+        html: html.clone(),
+    });
+    let (text, html) = with_messages(text, html, &shown);
 
     let snippet = make_body_snippet(text.as_deref(), html.as_deref());
 
@@ -4466,6 +4642,7 @@ pub fn parse_message(raw: &[u8]) -> Result<ParsedBody> {
         headers,
         text,
         html,
+        written,
         snippet,
         attachments,
         calendar_parts: calendars.into_vec(),
@@ -4487,9 +4664,9 @@ pub(crate) fn attachments_of(raw: &[u8]) -> Result<Vec<ParsedAttachment>> {
 /// The files of `message`, each by its index among the message's
 /// attachments after `prefix`, the ids of the messages it is inside of: part
 /// `2.0` is the first file of the message that is the third. A message the
-/// body shows lists its files with the message's own, as mail apps list them
-/// (#455). The calendars of the message itself join `calendars`; one inside
-/// a message it carries is that message's, not an invitation.
+/// body shows lists its files with the message's own, as Thunderbird lists
+/// them (#455, #257). The calendars of the message itself join `calendars`;
+/// one inside a message it carries is that message's, not an invitation.
 fn collect_attachments(
     message: &mail_parser::Message,
     prefix: &str,
@@ -4500,8 +4677,9 @@ fn collect_attachments(
     for (i, part) in message.attachments().enumerate() {
         let part_id = format!("{prefix}{i}");
         let media_type = embedded::part_media_type(part);
+        let filename = parameters::attachment_name(message, part);
         if let Some(calendars) = calendars.as_deref_mut()
-            && let Some(calendar) = calendar_part(&media_type, part.attachment_name())
+            && let Some(calendar) = calendar_part(&media_type, filename.as_deref())
             && calendar.reads(part.contents().len() as u64)
         {
             calendars.add(
@@ -4514,15 +4692,11 @@ fn collect_attachments(
         let is_inline = part_is_inline(embedded::disposition(part), content_id.is_some());
         let inner = part.message();
         // A message without a name of its own is named by its subject.
-        let filename = part.attachment_name().map(|s| s.to_string()).or_else(|| {
+        let filename = filename.or_else(|| {
             inner.and_then(|inner| message_file_name(inner.subject().unwrap_or_default()))
         });
         let shown = inner.filter(|_| {
-            depth < embedded::MAX_DEPTH
-                && shows_in_body(
-                    mime_type.as_deref().unwrap_or_default(),
-                    embedded::disposition(part),
-                )
+            depth < embedded::MAX_DEPTH && is_message_type(mime_type.as_deref().unwrap_or_default())
         });
         attachments.push(ParsedAttachment {
             part_id: part_id.clone(),
@@ -4531,6 +4705,7 @@ fn collect_attachments(
             size: part.contents().len() as i64,
             is_inline,
             content_id,
+            inside_message: depth > 0,
         });
         if let Some(inner) = shown {
             collect_attachments(inner, &format!("{part_id}."), depth + 1, attachments, None);
@@ -4629,7 +4804,7 @@ pub fn extract_attachment(raw: &[u8], part_id: &str) -> Result<(Vec<u8>, Option<
         if indexes.peek().is_none() {
             return Ok((
                 part.contents().to_vec(),
-                part.attachment_name().map(|s| s.to_string()),
+                parameters::attachment_name(message, part),
             ));
         }
         message = part
@@ -4637,6 +4812,38 @@ pub fn extract_attachment(raw: &[u8], part_id: &str) -> Result<(Vec<u8>, Option<
             .ok_or_else(|| CoreError::NotFound("attachment".into()))?;
     }
     Err(CoreError::Mime("bad part id".into()))
+}
+
+/// Whether an attachment of `media_type` named `filename` holds files that
+/// list in its place once it's read (#257): a winmail.dat, or an Outlook
+/// message, which lists as the message it holds and that message's files.
+pub fn holds_files(media_type: Option<&str>, filename: Option<&str>) -> bool {
+    tnef::is_tnef(media_type, filename) || msg::is_msg(media_type, filename)
+}
+
+/// An Outlook message file read as the message it holds (#257).
+pub(crate) struct MessageFile {
+    /// The Internet message it stands for.
+    pub eml: Vec<u8>,
+    /// What the body of the mail it came with shows of it, below its own
+    /// text, as it shows a message forwarded inside it.
+    pub shown: EmbeddedMessage,
+    /// The message's files, as [`parse_message`] lists those of a message
+    /// the body shows, each by its part id in `eml`.
+    pub files: Vec<ParsedAttachment>,
+}
+
+/// Outlook message file `bytes` read as the message it holds, or None when
+/// it isn't one.
+pub(crate) fn message_file(bytes: &[u8]) -> Option<MessageFile> {
+    let eml = msg::to_eml(bytes)?;
+    let (shown, files) = {
+        let message = mail_parser::MessageParser::default().parse(&eml)?;
+        let mut files = Vec::new();
+        collect_attachments(&message, "", 1, &mut files, None);
+        (EmbeddedMessage::of(&message, 0), files)
+    };
+    Some(MessageFile { eml, shown, files })
 }
 
 pub struct OutgoingAttachment {
@@ -6171,6 +6378,190 @@ mod tests {
             "alice@example.com"
         );
         assert!(parsed.text.unwrap().contains("Hello Bob"));
+    }
+
+    /// A message carrying one file under `headers`, after a text part.
+    fn with_file(headers: &str) -> String {
+        format!(
+            "Content-Type: multipart/mixed; boundary=b\r\n\r\n\
+             --b\r\nContent-Type: text/plain\r\n\r\nHello\r\n\
+             --b\r\n{headers}\r\n\r\nPDF\r\n--b--\r\n"
+        )
+    }
+
+    #[test]
+    fn whole_message_joins_rfc2231_sections_before_decoding() {
+        let file = "Content-Type: application/octet-stream\r\nContent-Disposition: attachment;";
+        for (headers, expected) in [
+            (
+                "Content-Type: application/pdf; name*0*=UTF-8''%E8%AB;\r\n name*1*=%8B.pdf\r\n\
+                 Content-Disposition: attachment"
+                    .to_owned(),
+                "請.pdf",
+            ),
+            (
+                "Content-Type: application/pdf; name*0*=UTF-8''%E8%AB; name*1*=%8B.pdf".to_owned(),
+                "請.pdf",
+            ),
+            (
+                "Content-Type: application/pdf; name=fallback.pdf\r\n\
+                 Content-Disposition: attachment; FILENAME*0*=UTF-8''%E8;\r\n filename*1*=%AB%8B; filename*2=.pdf"
+                    .to_owned(),
+                "請.pdf",
+            ),
+            (
+                "Content-Type: application/pdf; name*0*=UTF-8''%E8%AB; name*1*=%8B.pdf\r\n\
+                 Content-Disposition: attachment; filename=\"selected;name.pdf\""
+                    .to_owned(),
+                "selected;name.pdf",
+            ),
+            // The example in RFC 2231 section 4.1.
+            (
+                format!(
+                    "{file} filename*0*=us-ascii'en'This%20is%20even%20more%20;\r\n \
+                     filename*1*=%2A%2A%2Afun%2A%2A%2A%20;\r\n filename*2=\"isn't it!\""
+                ),
+                "This is even more ***fun*** isn't it!",
+            ),
+            // Every section is in the charset of the first.
+            (
+                format!("{file} filename*0*=iso-8859-1''caf%E9; filename*1*=%20d%E9j%E0.txt"),
+                "café déjà.txt",
+            ),
+            (
+                format!("{file} filename*0*=shift_jis''%82; filename*1*=%A0.txt"),
+                "あ.txt",
+            ),
+            (
+                format!(
+                    "{file} filename*0*=iso-2022-jp''%1B%24B%24%22%24;\r\n \
+                     filename*1*=%24%1B%28B.txt"
+                ),
+                "あい.txt",
+            ),
+            // A later section in a 7-bit charset reads as ASCII on its own.
+            (
+                format!(
+                    "{file} filename*0*=iso-2022-jp''%1B%24B%24%22;\r\n \
+                     filename*1*=%24%24%1B%28B.txt"
+                ),
+                "あい.txt",
+            ),
+            // Sections come before a plain parameter of the same name.
+            (
+                format!(
+                    "{file} filename=\"request.pdf\"; filename*0*=UTF-8''%E8%AB%8B; filename*1*=.pdf"
+                ),
+                "請.pdf",
+            ),
+            // Encoded-words are decoded once the sections are joined.
+            (
+                format!("{file} filename*0=\"=?UTF-8?B?6KuL?=\"; filename*1=\"=?UTF-8?B?5rGC?=.pdf\""),
+                "請求.pdf",
+            ),
+            // Sections join up to the first one missing.
+            (
+                format!("{file} filename*0*=UTF-8''first; filename*2*=last"),
+                "first",
+            ),
+            // mail-parser reads the last copy of a field.
+            (
+                format!(
+                    "{file} filename*0*=UTF-8''first; filename*1*=.pdf\r\n\
+                     Content-Disposition: attachment; filename*0*=UTF-8''%E8%AB; filename*1*=%8B.pdf"
+                ),
+                "請.pdf",
+            ),
+            // A quoted value is one value, whatever it holds.
+            (
+                "Content-Type: application/octet-stream; other=\"x; name*0*=UTF-8''a; y\";\r\n \
+                 name*0*=UTF-8''%E8%AB; name*1*=%8B.pdf"
+                    .to_owned(),
+                "請.pdf",
+            ),
+            // A filename that doesn't decode leaves the name to Content-Type.
+            (
+                "Content-Type: application/octet-stream; name=plain.pdf\r\n\
+                 Content-Disposition: attachment; filename*0*=UTF-8''%E8; filename*1*=%AB"
+                    .to_owned(),
+                "plain.pdf",
+            ),
+        ] {
+            let raw = with_file(&headers);
+            let parsed = parse_message(raw.as_bytes()).unwrap();
+            let file = &parsed.attachments[0];
+            assert_eq!(file.filename.as_deref(), Some(expected), "{headers}");
+            let (bytes, name) = extract_attachment(raw.as_bytes(), &file.part_id).unwrap();
+            assert_eq!(name.as_deref(), Some(expected), "{headers}");
+            assert_eq!(bytes, b"PDF");
+        }
+    }
+
+    #[test]
+    fn whole_message_leaves_unusual_rfc2231_sections_to_mail_parser() {
+        use mail_parser::MimeHeaders;
+
+        let file = "Content-Type: application/octet-stream\r\nContent-Disposition: attachment;";
+        for params in [
+            // Bytes that aren't UTF-8, and no other name.
+            "filename*0*=UTF-8''%E8; filename*1*=%AB",
+            // A control character.
+            "filename*0*=UTF-8''%E8%AB%8B%00; filename*1*=.pdf",
+            // A comment.
+            "filename*0*=UTF-8''%E8%AB; (note) filename*1*=%8B.pdf",
+        ] {
+            let raw = with_file(&format!("{file} {params}"));
+            let message = mail_parser::MessageParser::default()
+                .parse(raw.as_bytes())
+                .unwrap();
+            let expected = message
+                .attachments()
+                .next()
+                .and_then(|part| part.attachment_name());
+            assert!(expected.is_some(), "{params}");
+            let parsed = parse_message(raw.as_bytes()).unwrap();
+            assert_eq!(
+                parsed.attachments[0].filename.as_deref(),
+                expected,
+                "{params}"
+            );
+            let (_, name) = extract_attachment(raw.as_bytes(), "0").unwrap();
+            assert_eq!(name.as_deref(), expected, "{params}");
+        }
+    }
+
+    #[test]
+    fn a_forwarded_message_joins_rfc2231_sections_too() {
+        use base64::Engine;
+
+        let inner = "Content-Type: multipart/mixed; boundary=i\r\n\r\n\
+                     --i\r\nContent-Type: text/plain\r\n\r\nInside\r\n\
+                     --i\r\nContent-Type: application/octet-stream; name*0*=UTF-8''%E8%AB;\r\n \
+                     name*1*=%8B.pdf\r\n\r\nPDF\r\n--i--\r\n";
+        for (encoding, body) in [
+            ("7bit", inner.to_owned()),
+            (
+                "base64",
+                base64::engine::general_purpose::STANDARD.encode(inner),
+            ),
+        ] {
+            let raw = format!(
+                "Content-Type: multipart/mixed; boundary=b\r\n\r\n\
+                 --b\r\nContent-Type: text/plain\r\n\r\nHello\r\n\
+                 --b\r\nContent-Type: message/rfc822\r\nContent-Transfer-Encoding: {encoding}\r\n\r\n\
+                 {body}\r\n--b--\r\n"
+            );
+            let parsed = parse_message(raw.as_bytes()).unwrap();
+            let file = parsed
+                .attachments
+                .iter()
+                .find(|file| file.part_id == "0.0")
+                .unwrap();
+            assert_eq!(file.filename.as_deref(), Some("請.pdf"), "{encoding}");
+            let (bytes, name) = extract_attachment(raw.as_bytes(), "0.0").unwrap();
+            assert_eq!(name.as_deref(), Some("請.pdf"), "{encoding}");
+            assert_eq!(bytes, b"PDF");
+        }
     }
 
     #[test]

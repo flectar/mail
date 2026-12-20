@@ -1,6 +1,6 @@
 import { ListView, HorizontalBox, VerticalBox } from "std-widgets.slint";
 import { CalendarAgendaRow, CalendarAgendaFilterRow, CalendarEventRow } from "../models.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, TabStripMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Button } from "button.slint";
 import { ToolbarIconButton } from "controls.slint";
@@ -8,6 +8,7 @@ import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { ScrollFade } from "scroll-fade.slint";
 import { Badge } from "badge.slint";
 import { ListScrollbar } from "hide-on-scroll.slint";
+import { Icons } from "../look.slint";
 
 export global CalendarAgendaStyle {
     public pure function color(index: int) -> color {
@@ -34,7 +35,7 @@ export component CalendarAgendaFilter inherits Rectangle {
         width: parent.width;
         height: parent.height;
         compact: root.compact;
-        icon: @image-url("../icons/lucide/outline/filter.svg");
+        icon: Icons.filter;
         icon-color: root.filter-count > 0 ? AppTheme.accent : AppTheme.secondary;
         active: popup.is-open || root.filter-count > 0;
         hover-background: AppTheme.muted-control-bg;
@@ -95,11 +96,11 @@ export component CalendarAgendaFilter inherits Rectangle {
                                 y: (parent.height - self.height) / 2;
                                 width: 18px;
                                 height: 18px;
-                                border-radius: LayoutMetrics.corner-base * 0.4;
+                                border-radius: LayoutMetrics.check-radius;
                                 border-width: 1px;
                                 border-color: CalendarAgendaStyle.color(filter.color-index);
                                 background: filter.checked ? CalendarAgendaStyle.color(filter.color-index) : transparent;
-                                Image { visible: filter.checked; x: 3px; y: 3px; width: 12px; height: 12px; source: @image-url("../icons/lucide/outline/check.svg"); colorize: white; }
+                                Image { visible: filter.checked; x: 3px; y: 3px; width: 12px; height: 12px; source: Icons.check; colorize: white; }
                             }
                             filter-name := Text { x: 36px; y: filter.account == "" ? max(14px, (52px - self.height) / 2) : 6px; width: parent.width - 44px; height: max(24px, self.preferred-height); text: filter.name; color: AppTheme.heading; font-size: TypeScale.body; overflow: elide; vertical-alignment: center; }
                             filter-account := Text { x: 36px; y: filter-name.y + filter-name.height - 1px; width: parent.width - 44px; height: max(17px, self.preferred-height); text: filter.account; color: AppTheme.secondary; font-size: TypeScale.caption; overflow: elide; }
@@ -151,7 +152,9 @@ export component CalendarAgenda inherits Rectangle {
     private property <int> bottom-slots: ceil(root.bottom-room / root.slot);
     private property <length> lift: root.top-slots * root.slot - root.top-room;
     private property <bool> overlaid: root.top-room > 0px || root.bottom-room > 0px;
-    background: AppTheme.surface;
+    // Under a look's own layer the agenda stands on that look's content layer,
+    // and a day's band is a faint fill on it (TabStripMetrics.layered).
+    background: TabStripMetrics.layered ? TabStripMetrics.content : AppTheme.surface;
     forward-focus: agenda-keyboard;
 
     public function scroll-to-selection() {
@@ -227,7 +230,7 @@ export component CalendarAgenda inherits Rectangle {
                     y: 24px;
                     width: parent.width;
                     height: 44px;
-                    background: AppTheme.sidebar-tint;
+                    background: TabStripMetrics.layered ? AppTheme.control-bg : AppTheme.sidebar-tint;
                 }
                 if entry.kind == "day": HorizontalBox {
                     y: 24px;
@@ -283,7 +286,7 @@ export component CalendarAgenda inherits Rectangle {
                             padding-right: 8px;
                             spacing: 6px;
                             cross-axis-alignment: center;
-                            Image { width: 12px; height: 12px; source: @image-url("../icons/lucide/outline/calendar.svg"); colorize: CalendarAgendaStyle.color(entry.event.color-index); }
+                            Image { width: 12px; height: 12px; source: Icons.calendar; colorize: CalendarAgendaStyle.color(entry.event.color-index); }
                             Text { text: entry.event.calendar != "" ? entry.event.calendar : @tr("Local calendar"); color: AppTheme.body; font-size: TypeScale.caption; overflow: elide; horizontal-stretch: 1; }
                         }
                     }
@@ -323,7 +326,7 @@ export component CalendarAgenda inherits Rectangle {
         scrolled => { root.scrolled(); }
     }
     // From below the bars and above the navigation.
-    ScrollFade { y: root.top-cover; width: parent.width; height: max(0px, parent.height - root.top-cover - root.bottom-cover); fade-height: root.edge-gutter; surface-color: AppTheme.surface; content-y: agenda-list.content-y; content-height: agenda-list.content-height; visible-height: agenda-list.visible-height; }
+    ScrollFade { y: root.top-cover; width: parent.width; height: TabStripMetrics.layered ? 0px : max(0px, parent.height - root.top-cover - root.bottom-cover); fade-height: root.edge-gutter; surface-color: AppTheme.surface; content-y: agenda-list.content-y; content-height: agenda-list.content-height; visible-height: agenda-list.visible-height; }
     if root.event-count == 0: VerticalBox {
         y: root.top-room;
         height: max(0px, parent.height - root.top-room - root.bottom-room);
@@ -333,7 +336,7 @@ export component CalendarAgenda inherits Rectangle {
         HorizontalBox {
             padding: 0px;
             alignment: center;
-            Image { width: 36px; height: 36px; source: @image-url("../icons/lucide/outline/calendar.svg"); colorize: AppTheme.muted; }
+            Image { width: 36px; height: 36px; source: Icons.calendar; colorize: AppTheme.muted; }
         }
         Text { text: root.filter-count > 0 ? @tr("No events match your filters") : @tr("No events this month"); color: AppTheme.heading; font-size: TypeScale.body-large; font-weight: 600; horizontal-alignment: center; }
         Text { text: root.filter-count > 0 ? @tr("Show more calendars to see their events.") : @tr("Create an event to start planning your month."); color: AppTheme.secondary; font-size: TypeScale.secondary; horizontal-alignment: center; wrap: word-wrap; }

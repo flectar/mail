@@ -203,6 +203,39 @@ pub struct NewAccount<'a> {
     pub smtp_port: u16,
 }
 
+/// The key in `app_settings` of the highest number of an account that a
+/// start over could not keep (`crate::start_over`).
+pub(crate) const NUMBERS_TAKEN: &str = "accounts.numbers_taken";
+
+/// The number a new account gets: the one above every account's, as SQLite
+/// would give it, above every number of an account that a start over could
+/// not keep, and above that of every account whose removal has not come to
+/// its end. What such an account left outside the store is named by its
+/// number until a launch has removed it, and what is left to do of a removal
+/// is done to whatever account has the number then.
+pub(super) fn next_id(conn: &Connection) -> Result<i64> {
+    Ok(conn.query_row(
+        "SELECT MAX(COALESCE((SELECT MAX(id) FROM accounts), 0),
+                    COALESCE((SELECT CAST(value AS INTEGER) FROM app_settings
+                              WHERE key = ?1), 0),
+                    COALESCE((SELECT MAX(account_id) FROM cross_store_operations
+                              WHERE kind = 'remove_account'), 0)) + 1",
+        [NUMBERS_TAKEN],
+        |row| row.get(0),
+    )?)
+}
+
+/// No new account gets a number up to `number` from now on.
+pub(crate) fn numbers_taken_up_to(conn: &Connection, number: i64) -> Result<()> {
+    conn.execute(
+        "INSERT INTO app_settings (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value
+         WHERE CAST(excluded.value AS INTEGER) > CAST(app_settings.value AS INTEGER)",
+        params![NUMBERS_TAKEN, number.to_string()],
+    )?;
+    Ok(())
+}
+
 pub fn insert(conn: &Connection, a: &NewAccount, settings: &AccountSettings) -> Result<i64> {
     insert_with_sync_state(conn, a, settings, "idle")
 }
@@ -218,9 +251,11 @@ pub fn insert_with_sync_state(
     // the UI must not offer a mutation the server may reject. Other
     // protocols validate the operation when it is attempted.
     let can_create_top_level_mailbox = match a.mail_protocol {
-        MailProtocol::Gmail | MailProtocol::Imap | MailProtocol::Pop3 | MailProtocol::Exchange => {
-            true
-        }
+        MailProtocol::Gmail
+        | MailProtocol::Imap
+        | MailProtocol::Pop3
+        | MailProtocol::Exchange
+        | MailProtocol::Graph => true,
         MailProtocol::Jmap => false,
         MailProtocol::Local => {
             return Err(crate::error::CoreError::Other(
@@ -228,14 +263,15 @@ pub fn insert_with_sync_state(
             ));
         }
     };
+    let id = next_id(conn)?;
     conn.execute(
         "INSERT INTO accounts (email, display_name, avatar_url, provider, auth_kind, mail_protocol, username,
                                jmap_url, jmap_account_id, ews_url,
                                incoming_host, incoming_port, smtp_host, smtp_port, created_at,
                                sort_order, settings_json, sync_state,
-                               can_create_top_level_mailbox)
+                               can_create_top_level_mailbox, id)
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,
-                 COALESCE((SELECT MAX(sort_order) + 1 FROM accounts), 0), ?16, ?17, ?18)",
+                 COALESCE((SELECT MAX(sort_order) + 1 FROM accounts), 0), ?16, ?17, ?18, ?19)",
         params![
             a.email,
             a.display_name,
@@ -255,6 +291,7 @@ pub fn insert_with_sync_state(
             settings_json,
             sync_state,
             can_create_top_level_mailbox,
+            id,
         ],
     )?;
     let account_id = conn.last_insert_rowid();
@@ -268,7 +305,11 @@ pub fn insert_with_sync_state(
     match a.mail_protocol {
         MailProtocol::Pop3 => super::pop3::create_account_state(conn, account_id)?,
         // Folders come from the server.
-        MailProtocol::Gmail | MailProtocol::Imap | MailProtocol::Jmap | MailProtocol::Exchange => {}
+        MailProtocol::Gmail
+        | MailProtocol::Imap
+        | MailProtocol::Jmap
+        | MailProtocol::Exchange
+        | MailProtocol::Graph => {}
         MailProtocol::Local => unreachable!("refused above"),
     }
     Ok(account_id)
@@ -332,6 +373,11 @@ pub fn update_password(conn: &Connection, id: i64, a: &NewAccount) -> Result<()>
     if (old_protocol == MailProtocol::Exchange) != (a.mail_protocol == MailProtocol::Exchange) {
         return Err(crate::error::CoreError::Other(
             "an account can't switch between Exchange and other protocols yet".into(),
+        ));
+    }
+    if (old_protocol == MailProtocol::Graph) != (a.mail_protocol == MailProtocol::Graph) {
+        return Err(crate::error::CoreError::Other(
+            "an account can't switch between Microsoft Graph and other protocols".into(),
         ));
     }
     let jmap_identity_changed = (old_protocol == MailProtocol::Jmap
@@ -1570,7 +1616,8 @@ mod tests {
             )
             .unwrap()
         });
-        super::super::sync_failures::record_header(&conn, inbox, 4, None, "bad header").unwrap();
+        super::super::sync_failures::record_header(&conn, inbox, 4, None, "bad header", None)
+            .unwrap();
         let states = |conn: &Connection| {
             actions.map(|action| {
                 crate::db::repo::actions::get(conn, action)

@@ -1,3 +1,6 @@
+#[path = "support/core.rs"]
+mod test_core;
+
 use flectar_mail_core::Core;
 use flectar_mail_core::config::Paths;
 use flectar_mail_core::models::SenderIdentitySource;
@@ -5,7 +8,7 @@ use flectar_mail_core::models::SenderIdentitySource;
 async fn setup() -> (tempfile::TempDir, Core) {
     let tmp = tempfile::tempdir().unwrap();
     let paths = Paths::for_tests(tmp.path());
-    let core = Core::start(paths).await.unwrap();
+    let core = test_core::start(paths).await.unwrap();
     core.db
         .write(|conn| {
             conn.execute_batch(

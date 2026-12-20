@@ -205,6 +205,8 @@ async fn actor(
     // Kept from one sync to the next, with its connection. A failed sync or a
     // changed Session makes the next one connect again.
     let mut session: Option<ConnectedClient> = None;
+    // What the server said of its calendars in that session.
+    let mut calendars_offered: Option<super::calendars::Offer> = None;
     // Accounts that start together take turns.
     if !wait_for_turn(&ctx, config.id, &mut rx, &mut waiters).await {
         return;
@@ -262,6 +264,7 @@ async fn actor(
                 _ => {
                     let connected = connect(&ctx, &config).await?;
                     persist_session(&ctx, config.id, &connected).await?;
+                    calendars_offered = None;
                     connected
                 }
             };
@@ -318,6 +321,9 @@ async fn actor(
             if let Err(error) = sync_mailbox_counts(&ctx, config.id, &connected).await {
                 tracing::warn!(account_id = config.id, %error, "JMAP mailbox counts failed");
             }
+            // Calendars the server offers sync in the account's calendar
+            // task, and those of a CalDAV server on its site in their place.
+            super::calendars::offer(&ctx, config.id, &connected, &mut calendars_offered).await;
             Ok::<ConnectedClient, CoreError>(connected)
         }
         .await;
@@ -381,6 +387,19 @@ async fn actor(
                     jmap_client::DataType::ContactCard,
                 ]);
             }
+            // And calendars, which the account's calendar task syncs.
+            let account_id = config.id;
+            if ctx
+                .calendar_db
+                .read(move |conn| repo::jmap_calendars::syncs(conn, account_id))
+                .await
+                .unwrap_or(false)
+            {
+                types.extend([
+                    jmap_client::DataType::Calendar,
+                    jmap_client::DataType::CalendarEvent,
+                ]);
+            }
             match connected
                 .client
                 .event_source(Some(types), true, Some(60), None)
@@ -409,6 +428,7 @@ async fn actor(
                 &mut waiters,
                 push.as_mut(),
                 deadline.as_mut(),
+                &ctx.calendars,
                 config.id,
             );
             let wake = match &connected {
@@ -489,75 +509,127 @@ enum Wake {
 }
 
 /// Waits for the next reason to sync: a command, a request for contacts, a
-/// settings change, the sync interval, or a push notification.
+/// settings change, the sync interval, or a push notification. A push of
+/// changed calendars wakes the account's calendar task instead.
+#[allow(clippy::too_many_arguments)]
 async fn next_wake<S>(
     rx: &mut mpsc::Receiver<SyncCmd>,
     contacts: &mut ContactRequests,
     settings: &mut watch::Receiver<crate::models::AccountSettings>,
     waiters: &mut Vec<oneshot::Sender<std::result::Result<(), String>>>,
-    push: Option<&mut S>,
-    deadline: Pin<&mut tokio::time::Sleep>,
+    mut push: Option<&mut S>,
+    mut deadline: Pin<&mut tokio::time::Sleep>,
+    calendars: &crate::caldav::task::CalTasks,
     account_id: i64,
 ) -> Wake
 where
     S: Stream<Item = jmap_client::Result<PushNotification>> + Unpin,
 {
-    let notification = async {
-        match push {
-            Some(stream) => stream.next().await,
-            None => std::future::pending().await,
-        }
-    };
-    // Checks asked for, and the interval, sync contacts as well. Queued
-    // actions and settings concern mail.
-    tokio::select! {
-        command = rx.recv() => match command {
-            None | Some(SyncCmd::Shutdown) => Wake::Shutdown,
-            Some(SyncCmd::SyncNow { complete }) => {
-                waiters.extend(complete);
-                Wake::Sync { contacts: true }
+    loop {
+        let notification = async {
+            match push.as_deref_mut() {
+                Some(stream) => stream.next().await,
+                None => std::future::pending().await,
             }
-            Some(_) => Wake::Sync { contacts: false },
-        },
-        Some(done) = contacts.rx.recv() => {
-            contacts.waiting.push(done);
-            Wake::Contacts
-        }
-        _ = settings.changed() => Wake::Sync { contacts: false },
-        _ = deadline => Wake::Sync { contacts: true },
-        notification = notification => match notification {
-            Some(Ok(PushNotification::StateChange(changes))) => pushed(&changes),
-            Some(Ok(_)) => Wake::Sync { contacts: false },
-            // Contacts may have changed unseen too.
-            Some(Err(error)) => {
-                tracing::debug!(account_id, error=%error, "JMAP push stream ended; polling fallback will continue");
-                Wake::Sync { contacts: true }
+        };
+        // Checks asked for, and the interval, sync contacts as well. Queued
+        // actions and settings concern mail.
+        return tokio::select! {
+            command = rx.recv() => match command {
+                None | Some(SyncCmd::Shutdown) => Wake::Shutdown,
+                Some(SyncCmd::SyncNow { complete }) => {
+                    waiters.extend(complete);
+                    Wake::Sync { contacts: true }
+                }
+                Some(_) => Wake::Sync { contacts: false },
+            },
+            Some(done) = contacts.rx.recv() => {
+                contacts.waiting.push(done);
+                Wake::Contacts
             }
-            None => Wake::Sync { contacts: true },
-        }
+            _ = settings.changed() => Wake::Sync { contacts: false },
+            _ = deadline.as_mut() => Wake::Sync { contacts: true },
+            notification = notification => match notification {
+                Some(Ok(PushNotification::StateChange(changes))) => {
+                    let pushed = Pushed::of(&changes);
+                    if pushed.calendars {
+                        wake_calendars(calendars, account_id);
+                    }
+                    match pushed.wake() {
+                        Some(wake) => wake,
+                        None => continue,
+                    }
+                }
+                Some(Ok(_)) => Wake::Sync { contacts: false },
+                // Contacts and calendars may have changed unseen too.
+                Some(Err(error)) => {
+                    tracing::debug!(account_id, error=%error, "JMAP push stream ended; polling fallback will continue");
+                    wake_calendars(calendars, account_id);
+                    Wake::Sync { contacts: true }
+                }
+                None => {
+                    wake_calendars(calendars, account_id);
+                    Wake::Sync { contacts: true }
+                }
+            }
+        };
     }
 }
 
-/// What a push of changed states asks for: a pass when it tells of mail,
-/// with contacts when it tells of them too (RFC 9610), or contacts alone.
-/// One that names a type jmap-client doesn't know fails to parse instead,
-/// and syncs everything.
-fn pushed(changes: &jmap_client::event_source::Changes) -> Wake {
-    let (mut mail, mut contacts) = (false, false);
-    for account in changes.changed_accounts() {
-        for (kind, _) in changes.changes(account).into_iter().flatten() {
-            match kind {
-                jmap_client::DataType::AddressBook | jmap_client::DataType::ContactCard => {
-                    contacts = true;
+/// Wakes the account's calendar task for a sync. On a task of its own, as
+/// the wait that found the reason may give way to idle work before an
+/// await here finished, which would lose the push it took.
+fn wake_calendars(calendars: &crate::caldav::task::CalTasks, account_id: i64) {
+    let calendars = calendars.clone();
+    tokio::spawn(async move { calendars.nudge(Some(account_id)).await });
+}
+
+/// What a push of changed states told of: mail, contacts (RFC 9610) or
+/// calendars (draft-ietf-jmap-calendars). One that names a type
+/// jmap-client doesn't know fails to parse instead, and syncs everything.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Pushed {
+    mail: bool,
+    contacts: bool,
+    calendars: bool,
+}
+
+impl Pushed {
+    fn of(changes: &jmap_client::event_source::Changes) -> Self {
+        let mut pushed = Self::default();
+        for account in changes.changed_accounts() {
+            for (kind, _) in changes.changes(account).into_iter().flatten() {
+                match kind {
+                    jmap_client::DataType::AddressBook | jmap_client::DataType::ContactCard => {
+                        pushed.contacts = true;
+                    }
+                    jmap_client::DataType::Calendar | jmap_client::DataType::CalendarEvent => {
+                        pushed.calendars = true;
+                    }
+                    _ => pushed.mail = true,
                 }
-                _ => mail = true,
             }
         }
+        pushed
     }
-    if contacts && !mail {
-        Wake::Contacts
-    } else {
-        Wake::Sync { contacts }
+
+    /// What the worker does for it: a pass when it tells of mail, with
+    /// contacts when it tells of them too, or contacts alone. Nothing when
+    /// it tells of calendars alone, which their task syncs.
+    fn wake(&self) -> Option<Wake> {
+        match *self {
+            Self {
+                mail: false,
+                contacts: true,
+                ..
+            } => Some(Wake::Contacts),
+            Self {
+                mail: false,
+                contacts: false,
+                calendars: true,
+            } => None,
+            Self { contacts, .. } => Some(Wake::Sync { contacts }),
+        }
     }
 }
 
@@ -1255,6 +1327,7 @@ fn header_properties(rule_headers: &[String]) -> Vec<EmailProperty> {
         EmailProperty::InReplyTo,
         EmailProperty::References,
         EmailProperty::From,
+        EmailProperty::ReplyTo,
         EmailProperty::To,
         EmailProperty::Cc,
         EmailProperty::Bcc,
@@ -1837,6 +1910,7 @@ async fn persist_emails(
                 let to = addresses(email.to());
                 let cc = addresses(email.cc());
                 let bcc = addresses(email.bcc());
+                let reply_to = addresses(email.reply_to());
                 // Servers may keep the body's line breaks in `preview`, which
                 // the single-line mail list would stack over the row above.
                 let snippet = crate::mime::make_snippet(email.preview().unwrap_or_default());
@@ -1942,7 +2016,8 @@ async fn persist_emails(
                            size=?18, snippet=?19, jmap_blob_id=?20,
                            verification_code=CASE WHEN jmap_blob_id IS NOT ?20 THEN ?23 ELSE verification_code END,
                            body_state=CASE WHEN jmap_blob_id IS NOT ?20 THEN 'none' ELSE body_state END,
-                           raw_path=CASE WHEN jmap_blob_id IS NOT ?20 THEN NULL ELSE raw_path END
+                           raw_path=CASE WHEN jmap_blob_id IS NOT ?20 THEN NULL ELSE raw_path END,
+                           reply_to=?24
                          WHERE id=?1",
                         params![
                             existing.id,
@@ -1968,6 +2043,7 @@ async fn persist_emails(
                             pending_mailboxes as i64,
                             pending_keywords as i64,
                             verification_code,
+                            repo::messages::addresses_or_null(&reply_to)?,
                         ],
                     )?;
                     local_id = existing.id;
@@ -2011,6 +2087,7 @@ async fn persist_emails(
                         to,
                         cc,
                         bcc,
+                        reply_to,
                         date,
                         internal_date: Some(date),
                         is_read,
@@ -2703,12 +2780,12 @@ async fn store_bodies(
             part.content_type()
                 .is_some_and(crate::mime::is_disposition_report_part)
         });
-        // A message carrying one its body shows downloads whole too (#455):
-        // body values leave out the messages inside (RFC 8621 section 4.1.4).
+        // A message carrying another, which its body shows sent as an
+        // attachment or not, downloads whole too (#455, #257): body values
+        // leave out the messages inside (RFC 8621 section 4.1.4).
         let shows_message = attachments.iter().any(|part| {
-            part.content_type().is_some_and(|media_type| {
-                crate::mime::shows_in_body(media_type, part.content_disposition())
-            })
+            part.content_type()
+                .is_some_and(crate::mime::is_message_type)
         });
         let text = if shows_message
             || receipt
@@ -4155,6 +4232,7 @@ pub(super) async fn finish_sent_locally(
                 "DELETE FROM drafts_meta WHERE message_id=?1",
                 params![draft_id],
             )?;
+            repo::messages::read_sent_draft_again(&tx, draft_id)?;
             let staged_paths = repo::messages::take_draft_attachment_paths(&tx, draft_id)?;
             let thread_id = repo::messages::get_row(&tx, draft_id)?.and_then(|row| row.thread_id);
             if let Some(thread_id) = thread_id {

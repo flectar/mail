@@ -722,3 +722,70 @@ async fn an_export_imports_back_with_its_folders_and_states() {
     assert_eq!(again.imported, 2);
     assert_eq!(messages(&core, again.account_id).await, before);
 }
+
+/// Outlook messages (.msg), chosen one by one, named so or not, or in a
+/// folder, import as the messages they stand for (#257). One that isn't
+/// readable is reported, and the rest still come in.
+#[tokio::test]
+async fn outlook_messages_import_as_the_mail_they_are() {
+    use crate::mime::msg::fixture::{Object, msg};
+    let outlook = |subject: &str| {
+        msg(
+            &Object::new()
+                .string(0x001A, "IPM.Note")
+                .string(0x0037, subject)
+                .string(0x0042, "Ana")
+                .string(0x0064, "SMTP")
+                .string(0x0065, "ana@example.org")
+                .string(0x1035, &format!("<{subject}@example.org>"))
+                .string(0x1000, "Saved in Outlook."),
+            &[],
+        )
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let chosen = folder.path().join("Chosen.msg");
+    write(&chosen, outlook("Chosen"));
+    // Mobile pickers can drop extensions.
+    let unnamed = folder.path().join("upload-1");
+    write(&unnamed, outlook("Unnamed"));
+    let saved = folder.path().join("Saved");
+    write(&saved.join("Kept.msg"), outlook("Kept"));
+    // A compound file that holds no message, as a Word 97 document.
+    let mut document = cfb::CompoundFile::create(std::io::Cursor::new(Vec::new())).unwrap();
+    document.create_stream("/WordDocument").unwrap();
+    document.flush().unwrap();
+    write(
+        &saved.join("Broken.msg"),
+        document.into_inner().into_inner(),
+    );
+    let word = folder.path().join("letter");
+    write(&word, std::fs::read(saved.join("Broken.msg")).unwrap());
+
+    assert!(matches!(
+        crate::migration::open(&unnamed).unwrap(),
+        Source::Mail(mail) if mail.folders.len() == 1
+    ));
+    assert_eq!(
+        crate::migration::open(&word).map(|_| ()),
+        Err(SourceError::UnknownFormat)
+    );
+    let mut source = scan_files(&[ChosenFile::at(chosen), ChosenFile::at(unnamed)]).unwrap();
+    source.folders.extend(scan_folder(&saved).unwrap().folders);
+    let (_directory, core) = core().await;
+    let report = import(&core, &source, Destination::Local).await;
+
+    assert_eq!(report.imported, 3);
+    assert_eq!(report.unreadable.len(), 1);
+    assert_eq!(
+        messages(&core, report.account_id)
+            .await
+            .into_iter()
+            .map(|(path, subject, ..)| (path, subject))
+            .collect::<Vec<_>>(),
+        [
+            ("Imported".to_owned(), "Chosen".to_owned()),
+            ("Imported".to_owned(), "Unnamed".to_owned()),
+            ("Saved".to_owned(), "Kept".to_owned()),
+        ]
+    );
+}

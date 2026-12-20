@@ -1,0 +1,49 @@
+import { AppTheme, LayoutMetrics, TabStripMetrics } from "../../design-system.slint";
+import { LayerEdge, Win } from "win.slint";
+
+// The slot around the workspaces in the Windows-style look
+// (docs/design-system.md, Looks). A look that shows the destinations in a
+// place of its own draws them here, over the workspaces, from what the window
+// says: the open destination, the destinations' names, and whether the open
+// workspace's sidebar shows. This look has them in the rail, and draws here
+// the layer the workspaces are on (PageSurface), beside the rail: its fill
+// under them, so that the page is there before a workspace is and while one
+// arrives, as NavigationView's is under a page that slides in, and its
+// stroke, which lies on the window, in the rail's last pixels. Under the bar
+// at the window's top the fill is the commanding layer's, which lets the
+// window show, and the workspaces leave it to be seen in their bars and
+// their sidebars (TabStripMetrics.layer).
+export component SwitcherSlot inherits Rectangle {
+    in property <bool> compact;
+    // The width the workspaces and the rail have together.
+    in property <length> full-width;
+    in property <string> active-view;
+    // The window knows whether the open workspace's sidebar shows, and it does.
+    in property <bool> sidebar-known;
+    in property <bool> sidebar-shown;
+    in property <string> mail-name;
+    in property <string> calendar-name;
+    in property <string> files-name;
+    in property <string> contacts-name;
+    in property <string> settings-name;
+    callback select-view(string);
+    callback open-settings();
+
+    Rectangle {
+        // A phone's page is the whole window.
+        x: root.compact ? 0px : LayoutMetrics.product-rail-width;
+        width: parent.width - self.x;
+        height: parent.height;
+        background: TabStripMetrics.layered ? TabStripMetrics.layer : AppTheme.page-bg;
+        border-top-left-radius: root.compact ? 0px : Win.layer-radius;
+        accessible-role: none;
+    }
+
+    @children
+
+    if !root.compact : LayerEdge {
+        x: LayoutMetrics.product-rail-width - 1px;
+        height: parent.height;
+        cornered: AppTheme.top-bar;
+    }
+}

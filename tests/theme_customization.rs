@@ -7,13 +7,14 @@ use std::{cell::Cell, rc::Rc};
 
 slint::slint! {
     #[edition = "1.19"]
+    #[library_path(look) = "ui/looks/flectar"]
     import { Palette } from "std-widgets.slint";
-    import { ThemeEditor } from "../ui/components/theme-editor.slint";
+    import { ThemeDraft, ThemeEditor } from "../ui/components/theme-editor.slint";
     import { Button } from "../ui/components/button.slint";
     import { IconButton } from "../ui/components/controls.slint";
     import { AppTheme } from "../ui/design-system.slint";
 
-    export { AppTheme }
+    export { AppTheme, ThemeDraft }
 
     export component ThemeHarness inherits Window {
         preferred-width: 920px;
@@ -64,14 +65,65 @@ impl Platform for Headless {
     }
 }
 
-#[test]
-fn low_contrast_palettes_save_retry_and_revert_and_primary_foregrounds_adapt() {
+fn editor() -> (ThemeHarness, Rc<MinimalSoftwareWindow>) {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
     let ui = ThemeHarness::new().unwrap();
     ui.window().set_size(slint::PhysicalSize::new(920, 1160));
     ui.show().unwrap();
 
+    (ui, window)
+}
+
+fn click(ui: &ThemeHarness, x: f32, y: f32) {
+    let position = slint::LogicalPosition::new(x, y);
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position,
+        button: PointerEventButton::Left,
+    });
+    ui.window().dispatch_event(WindowEvent::PointerReleased {
+        position,
+        button: PointerEventButton::Left,
+    });
+}
+
+#[test]
+fn the_picker_follows_a_synced_color_after_a_local_edit() {
+    let (ui, _window) = editor();
+    let draft = ui.global::<ThemeDraft>();
+    let theme = ui.global::<AppTheme>();
+    click(&ui, 500.0, 460.0);
+    assert!(draft.get_dirty());
+
+    // A sync replaces the preview while the saturation map still has focus.
+    let red = Color::from_rgb_u8(255, 0, 0);
+    draft.set_dirty(false);
+    theme.set_custom_light_primary(red);
+    let press = |key: slint::platform::Key| {
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+        ui.window()
+            .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+    };
+
+    // Red is already at full brightness. A no-op must leave it saved.
+    press(slint::platform::Key::UpArrow);
+    assert_eq!(theme.get_custom_light_primary(), red);
+    assert!(!draft.get_dirty());
+
+    // The next edit and Revert both start from the new color.
+    press(slint::platform::Key::DownArrow);
+    let darker = theme.get_custom_light_primary();
+    assert!(darker.red() < 255 && darker.red() > 0);
+    assert_eq!((darker.green(), darker.blue()), (0, 0));
+    assert!(draft.get_dirty());
+    draft.invoke_revert();
+    assert_eq!(theme.get_custom_light_primary(), red);
+}
+
+#[test]
+fn low_contrast_palettes_save_retry_and_revert_and_primary_foregrounds_adapt() {
+    let (ui, window) = editor();
     let calls = Rc::new(Cell::new(0));
     let succeeds = Rc::new(Cell::new(false));
     let saved_primary = Rc::new(Cell::new(Color::default()));
@@ -85,17 +137,7 @@ fn low_contrast_palettes_save_retry_and_revert_and_primary_foregrounds_adapt() {
         success.get()
     });
 
-    let click = |x, y| {
-        let position = slint::LogicalPosition::new(x, y);
-        ui.window().dispatch_event(WindowEvent::PointerPressed {
-            position,
-            button: PointerEventButton::Left,
-        });
-        ui.window().dispatch_event(WindowEvent::PointerReleased {
-            position,
-            button: PointerEventButton::Left,
-        });
-    };
+    let click = |x, y| click(&ui, x, y);
     let draw = || {
         slint::platform::update_timers_and_animations();
         ui.window().request_redraw();

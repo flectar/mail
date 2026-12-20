@@ -1,6 +1,6 @@
 import { HorizontalBox } from "std-widgets.slint";
 import { EmailLink, EmailRow, EmailTile, EmailReader, MailProfileRow, SidebarRow, MailLabelRow, MailListEntry, MessageDetails, ThreadMessageRow } from "../models.slint";
-import { LayoutMetrics, MotionSettings } from "../design-system.slint";
+import { LayoutMetrics, MotionSettings, TabStripMetrics } from "../design-system.slint";
 import { MailSidebar } from "../components/sidebar.slint";
 import { WorkspacePaneResizeHandle } from "../components/workspace-layout.slint";
 import { MailListPane } from "mail-list-pane.slint";
@@ -8,7 +8,6 @@ import { BoundReadingPane, ReaderUi } from "../reader-ui.slint";
 import { TabsUi } from "../components/workspace-navigation.slint";
 import { Shortcuts } from "../shortcuts.slint";
 import { Notice } from "../notice.slint";
-import { KeyboardKeys } from "../components/kbd.slint";
 import { LocalMailUi } from "../local-mail.slint";
 import { MovePickerUi } from "../dialogs/move-dialog.slint";
 import { DialogArea } from "../components/window-backdrop.slint";
@@ -155,6 +154,7 @@ export component MailView inherits FocusScope {
     callback select_scope(string);
     callback toggle_folder(int, bool);
     callback toggle_sidebar_section(string, bool);
+    callback toggle_all_accounts();
     callback filter_folders(string);
     callback request_folder_create(int, int, string, string);
     callback request_label_create(int, string, int, string);
@@ -235,40 +235,37 @@ export component MailView inherits FocusScope {
         }
     }
 
-    KeyBinding {
-        keys: Shortcuts.compose;
-        enabled: LocalMailUi.can-send;
+    // Each action's keys come in a list people can change in Settings. Keys
+    // that type a character wait for the Single-key switch.
+    for shortcut in Shortcuts.compose : KeyBinding {
+        keys: shortcut.keys;
+        enabled: LocalMailUi.can-send && Shortcuts.on(shortcut);
         activated => { root.open_compose(); }
     }
     // Text fields keep Ctrl+Z for their own undo.
-    KeyBinding {
-        keys: Shortcuts.undo;
-        enabled: Notice.can-undo;
+    for shortcut in Shortcuts.undo : KeyBinding {
+        keys: shortcut.keys;
+        enabled: Notice.can-undo && Shortcuts.on(shortcut);
         activated => { Notice.act(); }
     }
-    KeyBinding {
-        keys: Shortcuts.search;
+    for shortcut in Shortcuts.search : KeyBinding {
+        keys: shortcut.keys;
+        enabled: Shortcuts.on(shortcut);
         activated => { root.focus-search(); }
     }
-    KeyBinding {
-        keys: Shortcuts.search-alternate;
-        enabled: Shortcuts.single-keys;
-        activated => { root.focus-search(); }
-    }
-    KeyBinding {
-        keys: Shortcuts.switch-pane;
+    for shortcut in Shortcuts.switch-pane : KeyBinding {
+        keys: shortcut.keys;
+        enabled: Shortcuts.on(shortcut);
         activated => { root.switch-pane(); }
     }
-    KeyBinding {
-        keys: Shortcuts.check-mail;
+    for shortcut in Shortcuts.check-mail : KeyBinding {
+        keys: shortcut.keys;
+        enabled: Shortcuts.on(shortcut);
         activated => { root.check_mail_in_view(); }
     }
-    KeyBinding {
-        keys: Shortcuts.check-all-mail;
-        activated => { root.sync_mail(); }
-    }
-    if KeyboardKeys.apple : KeyBinding {
-        keys: Shortcuts.check-all-mail-alternate;
+    for shortcut in Shortcuts.check-all-mail : KeyBinding {
+        keys: shortcut.keys;
+        enabled: Shortcuts.on(shortcut);
         activated => { root.sync_mail(); }
     }
 
@@ -384,6 +381,7 @@ export component MailView inherits FocusScope {
                 muted-color: root.muted-text;
                 select-scope(scope) => { root.select_scope(scope); }
                 toggle-section(key, open) => { root.toggle_sidebar_section(key, open); }
+                toggle-all-accounts => { root.toggle_all_accounts(); }
                 toggle-folder(id, expanded) => { root.toggle_folder(id, expanded); }
                 filter-folders(query) => { root.filter_folders(query); }
                 request-create-folder(account-id, parent-id, parent-name, account-name) => {
@@ -540,7 +538,9 @@ export component MailView inherits FocusScope {
             y: 0px;
             width: parent.width;
             height: parent.height;
-            background: root.surface;
+            // A look's own layer shows under the strip (TabStripMetrics.layered),
+            // around the list, which has its own ground.
+            background: TabStripMetrics.layered ? transparent : root.surface;
             clip: true;
 
             // Minimal changes the mail content presentation, not desktop
@@ -581,6 +581,7 @@ export component MailView inherits FocusScope {
                     root.compact-page = "list";
                 }
                 toggle-section(key, open) => { root.toggle_sidebar_section(key, open); }
+                toggle-all-accounts => { root.toggle_all_accounts(); }
                 toggle-folder(id, expanded) => { root.toggle_folder(id, expanded); }
                 filter-folders(query) => { root.filter_folders(query); }
                 request-create-folder(account-id, parent-id, parent-name, account-name) => {
@@ -619,7 +620,7 @@ export component MailView inherits FocusScope {
                 height: parent.height;
                 opacity: root.compact-page == "list" ? 1 : 0;
                 animate x { duration: 260ms; easing: spring(0); enabled: MotionSettings.movement; }
-                animate opacity { duration: 170ms; easing: ease-out; }
+                animate opacity { duration: 170ms; easing: ease-out; enabled: MotionSettings.enabled; }
                 compact: root.compact;
                 single-pane-navigation: root.compact;
                 preview-on-navigation: false;
@@ -707,7 +708,7 @@ export component MailView inherits FocusScope {
                 height: parent.height;
                 opacity: root.compact-page == "message" ? 1 : 0;
                 animate x { duration: 260ms; easing: spring(0); enabled: MotionSettings.movement; }
-                animate opacity { duration: 170ms; easing: ease-out; }
+                animate opacity { duration: 170ms; easing: ease-out; enabled: MotionSettings.enabled; }
                 compact: root.compact;
                 window-width: self.width;
                 has_selected: root.has_selected;
@@ -754,7 +755,7 @@ export component MailView inherits FocusScope {
                 z: 100;
                 background: #00000055;
                 opacity: root.folders-open ? 1 : 0;
-                animate opacity { duration: 180ms; easing: ease-out; }
+                animate opacity { duration: 180ms; easing: ease-out; enabled: MotionSettings.enabled; }
                 TouchArea {
                     enabled: root.folders-open;
                     accessible-role: button;
@@ -776,7 +777,7 @@ export component MailView inherits FocusScope {
                 drop-shadow-offset-x: 6px;
                 drop-shadow-color: #00000035;
                 animate x { duration: 260ms; easing: spring(0.08); enabled: MotionSettings.movement; }
-                animate opacity { duration: 180ms; easing: ease-out; }
+                animate opacity { duration: 180ms; easing: ease-out; enabled: MotionSettings.enabled; }
                 animate drop-shadow-blur { duration: 180ms; easing: ease-out; enabled: MotionSettings.movement; }
                 touch-mode: true;
                 show-profiles: true;
@@ -821,6 +822,7 @@ export component MailView inherits FocusScope {
                     root.compact-page = "list";
                 }
                 toggle-section(key, open) => { root.toggle_sidebar_section(key, open); }
+                toggle-all-accounts => { root.toggle_all_accounts(); }
                 toggle-folder(id, expanded) => { root.toggle_folder(id, expanded); }
                 filter-folders(query) => { root.filter_folders(query); }
                 request-create-folder(account-id, parent-id, parent-name, account-name) => {

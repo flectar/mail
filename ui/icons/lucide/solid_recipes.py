@@ -218,7 +218,7 @@ def build(sources):
     for filename, source in {
         "bold": "bold", "code": "code-xml", "italic": "italic", "languages": "languages",
         "link": "link-2", "paperclip": "paperclip", "screen-full": "maximize",
-        "search": "search", "strikethrough": "strikethrough", "typography": "underline",
+        "search": "search", "strikethrough": "strikethrough", "underline": "underline",
     }.items():
         recipes[filename] = Recipe(source, lines(source, *range(len(sources.trees[source])), width=ACTIVE_WIDTH),
                                    "Original line geometry at active weight; no meaningful enclosed fill.")

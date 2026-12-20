@@ -152,6 +152,43 @@ pub fn due_sends(
     Ok(rows)
 }
 
+/// Claim a send that can go out during a Gmail upload. A send must wait
+/// for changes already under way or ahead of it on the same draft.
+pub(crate) fn claim_independent_send(
+    conn: &Connection,
+    account_id: i64,
+    now: i64,
+) -> Result<Option<PendingAction>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, account_id, kind, message_id, thread_id, payload, state,
+                attempts, not_before, created_at
+         FROM pending_actions AS send
+         WHERE account_id = ?1 AND state = 'pending' AND kind = 'send'
+           AND (not_before IS NULL OR not_before <= ?2)
+           AND message_id IS NOT NULL
+           AND NOT EXISTS (
+               SELECT 1 FROM pending_actions AS other
+               WHERE other.message_id = send.message_id
+                 AND (other.state = 'inflight' OR (
+                     other.state = 'pending'
+                     AND (other.not_before IS NULL OR other.not_before <= ?2)
+                     AND (other.created_at, other.id) < (send.created_at, send.id)
+                 ))
+           )
+         ORDER BY created_at, id LIMIT 1",
+    )?;
+    while let Some(action) = stmt
+        .query_row(params![account_id, now], from_row)
+        .optional()?
+    {
+        if try_claim(conn, action.id)? {
+            return Ok(Some(action));
+        }
+        // A shared send whose claim lapsed is now held. Try the next one.
+    }
+    Ok(None)
+}
+
 /// Whether one account has more IMAP/SMTP actions ready to execute now.
 /// CalDAV actions are owned by the calendar task and intentionally excluded.
 pub fn has_due(conn: &Connection, account_id: i64, now: i64) -> Result<bool> {
@@ -212,6 +249,32 @@ pub fn due_calendar(
         .query_map(params![account_id, now, limit], from_row)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
+}
+
+/// Due actions of the kind `kind` in every account, oldest first.
+pub fn due_kind(conn: &Connection, kind: &str, now: i64, limit: i64) -> Result<Vec<PendingAction>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, account_id, kind, message_id, thread_id, payload, state,
+                attempts, not_before, created_at
+         FROM pending_actions
+         WHERE kind = ?1 AND state = 'pending' AND (not_before IS NULL OR not_before <= ?2)
+         ORDER BY created_at ASC, id ASC LIMIT ?3",
+    )?;
+    let rows = stmt
+        .query_map(params![kind, now, limit], from_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// Whether an action of the kind `kind` is due in the account `account_id`.
+pub fn has_due_kind(conn: &Connection, account_id: i64, kind: &str, now: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pending_actions
+                        WHERE account_id = ?1 AND kind = ?2 AND state = 'pending'
+                          AND (not_before IS NULL OR not_before <= ?3))",
+        params![account_id, kind, now],
+        |row| row.get(0),
+    )?)
 }
 
 /// How many of these actions are still to be tried, or being tried: waiting
@@ -785,6 +848,47 @@ pub fn request_unsend(conn: &Connection, id: i64, now_ms: i64) -> Result<bool> {
     )? == 1)
 }
 
+/// A cancel of a held send that the store no longer has: the store was made
+/// anew after the user asked for it (`crate::start_over`), and the server
+/// has yet to hear of it. It names no message here, and comes due at once
+/// for the account's JMAP actor like one asked for just now
+/// ([`request_unsend`]). Returns the send, unless one of the submission is
+/// here already.
+pub fn unsend_held_again(
+    conn: &Connection,
+    account_id: i64,
+    submission_id: &str,
+    email_id: &str,
+    send_at: i64,
+    now_ms: i64,
+) -> Result<Option<i64>> {
+    let known: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pending_actions
+           WHERE account_id = ?1 AND kind = 'send'
+             AND json_extract(payload, '$.jmapHeld.submissionId') = ?2)",
+        params![account_id, submission_id],
+        |row| row.get(0),
+    )?;
+    if known {
+        return Ok(None);
+    }
+    let payload = serde_json::json!({
+        "scheduled": true,
+        "sendAt": send_at,
+        "jmapHeld": {"submissionId": submission_id, "emailId": email_id},
+        "unsend": true,
+    });
+    Ok(Some(enqueue(
+        conn,
+        account_id,
+        "send",
+        None,
+        None,
+        &payload,
+        Some(now_ms),
+    )?))
+}
+
 /// The cancel did not reach the server: the send stays held. Returns whether
 /// it was still waiting to be cancelled.
 pub fn withdraw_unsend(conn: &Connection, id: i64) -> Result<bool> {
@@ -938,7 +1042,9 @@ pub fn counts_settling(conn: &Connection, account_id: i64) -> Result<bool> {
 
 /// Is there any pending action referencing this message (local intent wins over remote flags)?
 pub fn has_pending_for_message(conn: &Connection, message_id: i64) -> Result<bool> {
-    // Its own actions, or marking its whole folder read, still on the way.
+    // Its own actions, or marking its whole folder read, still on the way:
+    // through a UID, or, where the server has none, the mail received
+    // before a time.
     Ok(conn.query_row(
         "SELECT EXISTS (
              SELECT 1 FROM pending_actions
@@ -948,7 +1054,8 @@ pub fn has_pending_for_message(conn: &Connection, message_id: i64) -> Result<boo
              WHERE a.kind = 'mark_folder_read' AND a.state IN ('pending','inflight')
                AND a.account_id = m.account_id
                AND json_extract(a.payload, '$.folderId') = m.folder_id
-               AND m.uid <= json_extract(a.payload, '$.throughUid'))",
+               AND (m.uid <= json_extract(a.payload, '$.throughUid')
+                    OR COALESCE(m.internal_date, m.date) < json_extract(a.payload, '$.before')))",
         params![message_id],
         |r| r.get(0),
     )?)
@@ -1213,6 +1320,25 @@ mod tests {
         .unwrap();
 
         assert!(due(&conn, 1, 1, 20).is_err());
+    }
+
+    #[test]
+    fn a_send_during_an_upload_waits_for_its_time_and_earlier_changes() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        let (_, draft) = testutil::seed_message(&conn, "me@test.dev", "report", false);
+        let payload = serde_json::json!({"draftId": draft});
+        let save = enqueue(&conn, 1, "save_draft", Some(draft), None, &payload, None).unwrap();
+        let send = enqueue(&conn, 1, "send", Some(draft), None, &payload, Some(1_000)).unwrap();
+
+        assert!(claim_independent_send(&conn, 1, 1_000).unwrap().is_none());
+        assert!(try_claim(&conn, save).unwrap());
+        assert!(claim_independent_send(&conn, 1, 1_000).unwrap().is_none());
+        set_state(&conn, save, "done", None).unwrap();
+        assert!(claim_independent_send(&conn, 1, 999).unwrap().is_none());
+        let claimed = claim_independent_send(&conn, 1, 1_000).unwrap().unwrap();
+        assert_eq!(claimed.id, send);
+        assert_eq!(get(&conn, send).unwrap().unwrap().state, "inflight");
     }
 
     #[test]

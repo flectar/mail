@@ -486,6 +486,9 @@ fn restore_preferences(
     if turns_off("loadRemoteImages") {
         settings.load_remote_images = false;
     }
+    if turns_off("loadSenderIcons") {
+        settings.load_sender_icons = false;
+    }
     // Nor does it keep tracking in links that this device takes out.
     if preferences
         .get("removeLinkTracking")
@@ -523,6 +526,13 @@ fn restore_preferences(
         .and_then(|value| value.as_bool())
     {
         settings.single_key_shortcuts = enabled;
+    }
+    // Keys the app refuses, such as Tab, stay unused when it applies them.
+    if let Some(shortcuts) = preferences
+        .get("keyboardShortcuts")
+        .and_then(|value| serde_json::from_value(value.clone()).ok())
+    {
+        settings.keyboard_shortcuts = shortcuts;
     }
     if let Some(languages) = preferences.get("spellingLanguages") {
         settings.spelling_languages = languages.as_array().map(|languages| {
@@ -566,6 +576,12 @@ fn restore_preferences(
         settings.notification_scope = scope.to_owned();
     }
     if let Some(enabled) = preferences
+        .get("notificationOpenInWindow")
+        .and_then(|value| value.as_bool())
+    {
+        settings.notification_open_in_window = enabled;
+    }
+    if let Some(enabled) = preferences
         .get("soundEnabled")
         .and_then(|value| value.as_bool())
     {
@@ -578,24 +594,7 @@ fn restore_preferences(
     {
         settings.sync_interval_minutes = minutes;
     }
-    if let Some(enabled) = preferences
-        .get("closeToTray")
-        .and_then(|value| value.as_bool())
-    {
-        settings.close_to_tray = enabled;
-    }
-    if let Some(enabled) = preferences
-        .get("showTrayIcon")
-        .and_then(|value| value.as_bool())
-    {
-        settings.show_tray_icon = enabled;
-    }
-    if let Some(enabled) = preferences
-        .get("startMinimized")
-        .and_then(|value| value.as_bool())
-    {
-        settings.start_minimized = Some(enabled);
-    }
+    settings.background.restore(preferences);
     if let Some(enabled) = preferences
         .get("showAccountMarkers")
         .and_then(|value| value.as_bool())
@@ -750,7 +749,7 @@ pub(super) fn restore_account_backup(
     app.invoke_mail_profile_changed();
     update_connected_accounts(app, state, runtime, accounts, configs);
     refresh_rows_only(app, state, runtime);
-    apply_settings(app, state, runtime, &settings, SettingsChange::Replaced);
+    apply_settings(app, state, runtime, &settings, SettingsChange::Restored);
     Ok(restore)
 }
 
@@ -1392,9 +1391,11 @@ pub(super) fn register_data_management_callbacks(
                     "timeFormat": settings.time_format,
                     "firstWeekday": settings.first_weekday,
                     "loadRemoteImages": settings.load_remote_images,
+                    "loadSenderIcons": settings.load_sender_icons,
                     "removeLinkTracking": settings.remove_link_tracking,
                     "markRead": settings.mark_read.as_str(),
                     "singleKeyShortcuts": settings.single_key_shortcuts,
+                    "keyboardShortcuts": settings.keyboard_shortcuts,
                     "collectOutgoingContacts": settings.collect_outgoing_contacts,
                     "collectIncomingContacts": settings.collect_incoming_contacts,
                     "contactSuggestAllAccounts": settings.contact_suggest_all_accounts,
@@ -1406,11 +1407,12 @@ pub(super) fn register_data_management_callbacks(
                     "ai": settings.ai,
                     "notificationsEnabled": settings.notifications_enabled,
                     "notificationScope": settings.notification_scope,
+                    "notificationOpenInWindow": settings.notification_open_in_window,
                     "soundEnabled": settings.sound_enabled,
                     "syncIntervalMinutes": settings.sync_interval_minutes,
-                    "closeToTray": settings.close_to_tray,
-                    "showTrayIcon": settings.show_tray_icon,
-                    "startMinimized": settings.starts_minimized(),
+                    "showTrayIcon": settings.background.show_tray_icon,
+                    "keepRunningOnClose": settings.background.keep_running_on_close,
+                    "startInBackground": settings.background.start_in_background,
                     "windowFrame": settings.window_frame,
                     "showAccountMarkers": settings.show_account_badges,
                     "accountColors": account_colors,
@@ -1711,7 +1713,7 @@ pub(super) fn register_data_management_callbacks(
                         &data_reset_state,
                         &data_reset_runtime,
                         &Settings::default(),
-                        SettingsChange::Replaced,
+                        SettingsChange::Reset,
                     );
                     app.global::<TabsUi>().invoke_reset();
                     app.invoke_cancel_storage_usage();
@@ -1833,6 +1835,36 @@ mod tests {
         assert_eq!(settings.ai.model, "bigger");
     }
 
+    /// Keys people changed come back with a backup, for every operating
+    /// system; a value this version can't read leaves the current keys.
+    #[test]
+    fn a_backup_brings_back_keyboard_shortcuts() {
+        use flectar_mail_core::models::Settings;
+        let mut settings = Settings::default();
+        restore_preferences(
+            &mut settings,
+            &serde_json::json!({
+                "keyboardShortcuts": {
+                    "linux": {"archive": [["Control", "e"]], "spam": []},
+                    "macos": {"reply": [["Control", "Shift", "y"]]}
+                }
+            }),
+        );
+        let restored = settings.keyboard_shortcuts.clone();
+        assert_eq!(
+            restored["linux"]["archive"],
+            vec![vec!["Control".to_owned(), "e".to_owned()]]
+        );
+        assert!(restored["linux"]["spam"].is_empty());
+        assert_eq!(restored["macos"].len(), 1);
+
+        restore_preferences(
+            &mut settings,
+            &serde_json::json!({"keyboardShortcuts": {"linux": "archive"}}),
+        );
+        assert_eq!(settings.keyboard_shortcuts, restored);
+    }
+
     /// A backup can stop the app remembering and suggesting people, each
     /// switch on its own, but never start it.
     #[test]
@@ -1883,6 +1915,36 @@ mod tests {
             .collect::<serde_json::Map<_, _>>();
         restore_preferences(&mut settings, &everything_on.into());
         assert_eq!(switches(&settings), switches(&Settings::default()));
+    }
+
+    #[test]
+    fn restoring_background_choices_replaces_legacy_defaults_and_keeps_unrelated_choices() {
+        use flectar_mail_core::models::{BackgroundSettings, Settings};
+        use serde_json::json;
+
+        let mut settings = Settings::default();
+        restore_preferences(
+            &mut settings,
+            &json!({"closeToTray": true, "showTrayIcon": false}),
+        );
+        assert!(settings.background.show_tray_icon);
+        assert!(settings.background.start_in_background);
+        restore_preferences(&mut settings, &json!({"showTrayIcon": false}));
+        let hidden = BackgroundSettings {
+            show_tray_icon: false,
+            keep_running_on_close: true,
+            start_in_background: true,
+        };
+        assert_eq!(settings.background, hidden);
+        restore_preferences(&mut settings, &json!({"theme": "light"}));
+        assert_eq!(settings.background, hidden);
+        restore_preferences(
+            &mut settings,
+            &json!({"showTrayIcon": true, "closeToTray": false}),
+        );
+        assert!(settings.background.show_tray_icon);
+        assert!(!settings.background.keep_running_on_close);
+        assert!(!settings.background.start_in_background);
     }
 
     #[test]

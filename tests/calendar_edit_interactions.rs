@@ -1,13 +1,19 @@
-//! Drive the production event details without a display or a real account.
+//! Drive the production event details and view tabs without a display or a
+//! real account.
+use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
+use i_slint_core::item_tree::ItemRc;
+use i_slint_core::items::AccessibleRole;
+use i_slint_core::window::WindowInner;
 use slint::platform::{
     Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
 use slint::{ComponentHandle, Rgb8Pixel};
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, ops::ControlFlow, rc::Rc};
 
 slint::slint! {
     #[edition = "1.19"]
+    #[library_path(look) = "ui/looks/flectar"]
     import { Palette } from "std-widgets.slint";
     import { CalendarEventRow } from "../ui/models.slint";
     import { FunctionalCalendarView } from "../ui/components/calendar.slint";
@@ -18,6 +24,8 @@ slint::slint! {
         preferred-height: 720px;
         in property <CalendarEventRow> event;
         in property <int> reveal;
+        in property <bool> compact: false;
+        in-out property <string> view-mode: "week";
         in-out property <bool> dark: false;
         callback edited(int);
         callback deleted(int);
@@ -26,6 +34,9 @@ slint::slint! {
         FunctionalCalendarView {
             width: parent.width;
             height: parent.height;
+            compact: root.compact;
+            view-mode: root.view-mode;
+            set-view(mode) => { root.view-mode = mode; }
             sidebar-collapsed: true;
             reveal-event: root.event;
             reveal-request: root.reveal;
@@ -169,5 +180,82 @@ fn event_details_offer_the_actions_the_event_allows() {
     press(&ui, Key::Return);
     render(&window, "local-deleted");
     assert_eq!(deleted.get(), 42);
+    ui.hide().unwrap();
+}
+
+/// The labels of the shown elements with `role`, in tree order. Assistive
+/// technology is told that the others are hidden.
+fn shown_with_role(ui: &CalendarEditHarness, role: AccessibleRole) -> Vec<String> {
+    let inner = WindowInner::from_pub(ui.window());
+    let mut labels = Vec::new();
+    ItemRc::new_root(inner.component()).visit_descendants(|item| {
+        if item.accessible_role() == role && item.is_visible() {
+            let label = item.accessible_string_property(AccessibleStringProperty::Label);
+            labels.push(label.unwrap_or_default().to_string());
+        }
+        ControlFlow::<()>::Continue(())
+    });
+    labels
+}
+
+/// The shown tab labelled `label`.
+fn tab(ui: &CalendarEditHarness, label: &str) -> ItemRc {
+    let inner = WindowInner::from_pub(ui.window());
+    ItemRc::new_root(inner.component())
+        .visit_descendants(|item| {
+            if item.accessible_role() == AccessibleRole::Tab
+                && item.is_visible()
+                && item
+                    .accessible_string_property(AccessibleStringProperty::Label)
+                    .as_deref()
+                    == Some(label)
+            {
+                ControlFlow::Break(item.clone())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .unwrap_or_else(|| panic!("no shown tab {label:?}"))
+}
+
+/// The view tabs on desktops and phones are named, and what they show is
+/// the chosen tab's panel, named as that tab.
+#[test]
+fn view_tabs_name_their_list_and_the_panel_they_show() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = CalendarEditHarness::new().unwrap();
+    ui.window().set_size(slint::PhysicalSize::new(800, 720));
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.show().unwrap();
+    render(&window, "view-tabs-week");
+
+    assert_eq!(shown_with_role(&ui, AccessibleRole::TabList), ["Calendar"]);
+    assert_eq!(
+        shown_with_role(&ui, AccessibleRole::Tab),
+        ["Week", "Month", "Agenda"]
+    );
+    assert_eq!(shown_with_role(&ui, AccessibleRole::TabPanel), ["Week"]);
+    for (label, mode) in [("Month", "month"), ("Agenda", "agenda"), ("Week", "week")] {
+        tab(&ui, label).accessible_action(&AccessibilityAction::Default);
+        render(&window, &format!("view-tabs-{mode}"));
+        assert_eq!(ui.get_view_mode(), mode);
+        assert_eq!(shown_with_role(&ui, AccessibleRole::TabPanel), [label]);
+    }
+
+    // A phone shows the month for the week view, and has no week tab.
+    ui.window().set_size(slint::PhysicalSize::new(390, 780));
+    ui.set_compact(true);
+    render(&window, "view-tabs-phone-month");
+    assert_eq!(shown_with_role(&ui, AccessibleRole::TabList), ["Calendar"]);
+    assert_eq!(
+        shown_with_role(&ui, AccessibleRole::Tab),
+        ["Month", "Agenda"]
+    );
+    assert_eq!(shown_with_role(&ui, AccessibleRole::TabPanel), ["Month"]);
+    tab(&ui, "Agenda").accessible_action(&AccessibilityAction::Default);
+    render(&window, "view-tabs-phone-agenda");
+    assert_eq!(ui.get_view_mode(), "agenda");
+    assert_eq!(shown_with_role(&ui, AccessibleRole::TabPanel), ["Agenda"]);
     ui.hide().unwrap();
 }

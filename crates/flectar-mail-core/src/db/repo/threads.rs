@@ -2,7 +2,7 @@ use crate::error::Result;
 use crate::models::*;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-use super::{is_a_file, parse_addrs, parse_json_column};
+use super::{is_a_file, parse_addrs, parse_json_column, shows_staged_files};
 
 fn summary_from_row(row: &Row) -> rusqlite::Result<ThreadSummary> {
     Ok(ThreadSummary {
@@ -28,26 +28,39 @@ fn summary_from_row(row: &Row) -> rusqlite::Result<ThreadSummary> {
                 .unwrap_or_default(),
         ),
         verification_code: row.get("verification_code")?,
-        first_attachment: row
-            .get::<_, Option<String>>("first_attachment")?
-            .map(|json| {
-                parse_json_column::<(i64, Option<String>, Option<String>, Option<i64>, i64)>(
-                    &json, 16,
-                )
-            })
-            .transpose()?
-            .map(|(id, filename, mime_type, size, unread)| AttachmentMeta {
-                id,
-                holds_files: unread != 0
-                    && crate::mime::tnef::is_tnef(mime_type.as_deref(), filename.as_deref()),
-                filename: filename.map(|name| crate::mime::shown_attachment_name(&name)),
-                mime_type,
-                size,
-                is_inline: false,
-                in_body: false,
-            }),
+        first_attachment: first_attachment(row)?,
         attachment_total: row.get("attachment_total")?,
     })
+}
+
+/// The `first_attachment` column of a list row. A file of a draft can have no
+/// type, thus it gets the type of its name, as the reader gives it.
+fn first_attachment(row: &Row) -> rusqlite::Result<Option<AttachmentMeta>> {
+    let column = row.as_ref().column_index("first_attachment")?;
+    let Some(json) = row.get::<_, Option<String>>(column)? else {
+        return Ok(None);
+    };
+    let (id, filename, mime_type, size, unread) =
+        parse_json_column::<(i64, Option<String>, Option<String>, Option<i64>, i64)>(
+            &json, column,
+        )?;
+    let mime_type = match (mime_type, &filename) {
+        (None, Some(name)) if crate::draft_files::staged_row_id(id).is_some() => {
+            Some(crate::queue::mime_guess_from_name(name))
+        }
+        (mime_type, _) => mime_type,
+    };
+    Ok(Some(AttachmentMeta {
+        id,
+        holds_files: unread != 0
+            && crate::mime::holds_files(mime_type.as_deref(), filename.as_deref()),
+        filename: filename.map(|name| crate::mime::shown_attachment_name(&name)),
+        mime_type,
+        size,
+        is_inline: false,
+        in_body: false,
+        inside_message: false,
+    }))
 }
 
 /// Parse a SQLite `group_concat` result ("1,3,5") into a list of ids.
@@ -69,6 +82,17 @@ macro_rules! thread_tables {
         "FROM threads t
     JOIN accounts a ON a.id = +t.account_id
     LEFT JOIN snoozes s ON s.thread_id = t.id"
+    };
+}
+
+/// SQL that holds for a conversation `t` with a draft whose files the
+/// composer staged. `idx_messages_drafts` has only the drafts, thus the list
+/// reads no other message of the conversation for it.
+macro_rules! has_staged_files {
+    () => {
+        "EXISTS (
+               SELECT 1 FROM messages sm JOIN draft_attachments staged ON staged.draft_id = sm.id
+               WHERE sm.thread_id = t.id AND sm.is_draft = 1)"
     };
 }
 
@@ -104,18 +128,55 @@ const SUMMARY_SELECT: &str = concat!(
               FROM messages m WHERE m.thread_id = t.id
               ORDER BY COALESCE(m.internal_date, m.date) DESC LIMIT 1)
              AS verification_code,
-           (SELECT json_array(f.id, f.filename, f.mime_type, f.size,
-                             f.unpacked IS NULL AND f.parent_id IS NULL)
-              FROM messages fm JOIN attachments f ON f.message_id = fm.id
-              WHERE fm.thread_id = t.id AND ",
+           CASE WHEN ",
+    has_staged_files!(),
+    " THEN
+             (SELECT json_array(id, filename, mime_type, size, unread) FROM (
+                SELECT f.id, f.filename, f.mime_type, f.size,
+                       f.unpacked IS NULL AND f.parent_id IS NULL AS unread,
+                       fm.date, COALESCE(f.parent_id, f.id) AS place, f.id AS step
+                  FROM messages fm JOIN attachments f ON f.message_id = fm.id
+                  WHERE fm.thread_id = t.id AND ",
     is_a_file!("f"),
     "
-              ORDER BY fm.date DESC, COALESCE(f.parent_id, f.id), f.id LIMIT 1) AS first_attachment,
-           (SELECT COUNT(*)
-              FROM messages fm JOIN attachments f ON f.message_id = fm.id
-              WHERE fm.thread_id = t.id AND ",
+                    AND NOT ",
+    shows_staged_files!("fm"),
+    "
+                UNION ALL
+                SELECT -d.id, d.filename, d.mime_type, NULL, 0, fm.date, d.id, d.id
+                  FROM messages fm JOIN draft_attachments d ON d.draft_id = fm.id
+                  WHERE fm.thread_id = t.id AND fm.is_draft = 1)
+              ORDER BY date DESC, place, step LIMIT 1)
+           ELSE
+             (SELECT json_array(f.id, f.filename, f.mime_type, f.size,
+                               f.unpacked IS NULL AND f.parent_id IS NULL)
+                FROM messages fm JOIN attachments f ON f.message_id = fm.id
+                WHERE fm.thread_id = t.id AND ",
     is_a_file!("f"),
-    ") AS attachment_total
+    "
+                ORDER BY fm.date DESC, COALESCE(f.parent_id, f.id), f.id LIMIT 1)
+           END AS first_attachment,
+           CASE WHEN ",
+    has_staged_files!(),
+    " THEN
+             (SELECT COUNT(*)
+                FROM messages fm JOIN attachments f ON f.message_id = fm.id
+                WHERE fm.thread_id = t.id AND ",
+    is_a_file!("f"),
+    "
+                  AND NOT ",
+    shows_staged_files!("fm"),
+    ")
+             + (SELECT COUNT(*)
+                  FROM messages fm JOIN draft_attachments d ON d.draft_id = fm.id
+                  WHERE fm.thread_id = t.id AND fm.is_draft = 1)
+           ELSE
+             (SELECT COUNT(*)
+                FROM messages fm JOIN attachments f ON f.message_id = fm.id
+                WHERE fm.thread_id = t.id AND ",
+    is_a_file!("f"),
+    ")
+           END AS attachment_total
     ",
     thread_tables!()
 );
@@ -379,6 +440,23 @@ pub(super) fn in_drafts() -> String {
     )
 }
 
+/// Message `m` is in neither Trash nor Spam as their lists show mail: no
+/// folder of either role holds it, and in a Gmail account no label of either
+/// role is on it. Starred lists only such mail.
+pub(super) fn not_in_trash_or_spam() -> String {
+    format!(
+        "NOT EXISTS (SELECT 1 FROM folders home
+                     WHERE home.id = m.folder_id AND home.role IN ('{trash}', '{spam}'))
+         AND NOT (EXISTS (SELECT 1 FROM accounts ma
+                          WHERE ma.id = m.account_id AND ma.provider = 'gmail')
+                  AND EXISTS (SELECT 1 FROM message_folders mf
+                              JOIN folders lf ON lf.id = mf.folder_id
+                              WHERE mf.message_id = m.id AND lf.role IN ('{trash}', '{spam}')))",
+        trash = roles::TRASH,
+        spam = roles::SPAM,
+    )
+}
+
 /// What the rows of a mail-list scope are read for.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Reading {
@@ -451,8 +529,17 @@ fn build_filter(
             ));
             where_clauses.push("s.thread_id IS NULL".into());
         }
-        View::Starred if messages => where_clauses.push("m.is_starred = 1".into()),
-        View::Starred => where_clauses.push("t.starred_count > 0".into()),
+        // A star doesn't list mail in Trash or Spam here: a conversation
+        // needs a starred message outside them.
+        View::Starred if messages => {
+            where_clauses.push(format!("m.is_starred = 1 AND {}", not_in_trash_or_spam()))
+        }
+        View::Starred => where_clauses.push(format!(
+            "t.starred_count > 0
+             AND EXISTS (SELECT 1 FROM messages m
+                         WHERE m.thread_id = t.id AND m.is_starred = 1 AND {})",
+            not_in_trash_or_spam()
+        )),
         View::Snoozed => where_clauses.push("s.thread_id IS NOT NULL".into()),
         // From the few scheduled sends and the mail in a server's Scheduled
         // mailbox, rather than every conversation.
@@ -804,24 +891,7 @@ fn message_summary_from_row(row: &Row) -> rusqlite::Result<MessageSummary> {
                 .unwrap_or_default(),
         ),
         verification_code: row.get("verification_code")?,
-        first_attachment: row
-            .get::<_, Option<String>>("first_attachment")?
-            .map(|json| {
-                parse_json_column::<(i64, Option<String>, Option<String>, Option<i64>, i64)>(
-                    &json, 20,
-                )
-            })
-            .transpose()?
-            .map(|(id, filename, mime_type, size, unread)| AttachmentMeta {
-                id,
-                holds_files: unread != 0
-                    && crate::mime::tnef::is_tnef(mime_type.as_deref(), filename.as_deref()),
-                filename: filename.map(|name| crate::mime::shown_attachment_name(&name)),
-                mime_type,
-                size,
-                is_inline: false,
-                in_body: false,
-            }),
+        first_attachment: first_attachment(row)?,
         attachment_total: row.get("attachment_total")?,
     })
 }
@@ -870,17 +940,24 @@ const MESSAGE_SUMMARY_SELECT: &str = concat!(
            (SELECT group_concat(ml.label_id) FROM message_labels ml
               WHERE ml.message_id = m.id) AS label_ids,
            m.verification_code,
-           (SELECT json_array(f.id, f.filename, f.mime_type, f.size,
-                             f.unpacked IS NULL AND f.parent_id IS NULL)
-              FROM attachments f
-              WHERE f.message_id = m.id AND ",
+           COALESCE(
+               (SELECT json_array(-d.id, d.filename, d.mime_type, NULL, 0)
+                  FROM draft_attachments d WHERE d.draft_id = m.id AND m.is_draft = 1
+                  ORDER BY d.id LIMIT 1),
+               (SELECT json_array(f.id, f.filename, f.mime_type, f.size,
+                                  f.unpacked IS NULL AND f.parent_id IS NULL)
+                  FROM attachments f
+                  WHERE f.message_id = m.id AND ",
     is_a_file!("f"),
     "
-              ORDER BY COALESCE(f.parent_id, f.id), f.id LIMIT 1) AS first_attachment,
-           (SELECT COUNT(*) FROM attachments f
-              WHERE f.message_id = m.id AND ",
+                  ORDER BY COALESCE(f.parent_id, f.id), f.id LIMIT 1)) AS first_attachment,
+           COALESCE(
+               NULLIF((SELECT COUNT(*) FROM draft_attachments d
+                         WHERE d.draft_id = m.id AND m.is_draft = 1), 0),
+               (SELECT COUNT(*) FROM attachments f
+                  WHERE f.message_id = m.id AND ",
     is_a_file!("f"),
-    ") AS attachment_total
+    ")) AS attachment_total
     ",
     message_tables!()
 );
@@ -1218,6 +1295,31 @@ mod tests {
         assert_eq!(file.id, receipt);
         assert_eq!(file.size, None);
         assert_eq!(summary().attachment_total, 3);
+
+        // A synced file keeps its stored type, also when it has none. Only a
+        // file of a draft gets the type of its name.
+        conn.execute(
+            "INSERT INTO messages (thread_id, account_id, folder_id, uid, message_id, subject,
+             from_addr, date)
+             VALUES (?1, 1, 1, 3, 'scan', 'Re: Invoice', 'billing@acme.example', 1200)",
+            [thread_id],
+        )
+        .unwrap();
+        let scan_message = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO attachments (message_id, filename, mime_type, is_inline)
+             VALUES (?1, 'scan.pdf', NULL, 0)",
+            [scan_message],
+        )
+        .unwrap();
+        let file = summary().first_attachment.unwrap();
+        assert_eq!(file.filename.as_deref(), Some("scan.pdf"));
+        assert_eq!(file.mime_type, None);
+        let [row] = get_message_summaries(&conn, &[scan_message])
+            .unwrap()
+            .try_into()
+            .unwrap();
+        assert_eq!(row.first_attachment.unwrap().mime_type, None);
     }
 
     #[test]
@@ -1377,6 +1479,101 @@ mod tests {
             }),
             "keyset cursor must seek by account and timestamp: {plan:?}"
         );
+    }
+
+    /// The list finds the files of drafts through the index of drafts, and
+    /// reads no message row of the other conversations for their files.
+    #[test]
+    fn the_list_finds_the_files_of_drafts_without_the_other_messages() {
+        let conn = crate::db::testutil::conn();
+        let plan = list_query_plan(&conn, &scope(View::Inbox)).unwrap();
+        let count = |step: &str| plan.iter().filter(|line| line.contains(step)).count();
+        assert_eq!(
+            count("SEARCH sm USING COVERING INDEX idx_messages_drafts"),
+            2,
+            "{plan:?}"
+        );
+        assert_eq!(
+            count("SEARCH fm USING COVERING INDEX idx_messages_thread "),
+            2,
+            "{plan:?}"
+        );
+    }
+
+    #[test]
+    fn starred_leaves_out_mail_in_trash_and_spam() {
+        let conn = crate::db::testutil::conn();
+        crate::db::testutil::seed_account(&conn);
+        conn.execute_batch(
+            "INSERT INTO folders (id, account_id, path, role) VALUES
+             (2, 1, 'Trash', 'trash'), (3, 1, 'Junk', 'spam');
+             INSERT INTO accounts (id, email, provider, auth_kind, username, incoming_host,
+                                   incoming_port, smtp_host, smtp_port, created_at,
+                                   mail_protocol, settings_json)
+             SELECT 2, 'gmail@test.dev', 'gmail', auth_kind, 'gmail', incoming_host,
+                    incoming_port, smtp_host, smtp_port, created_at, 'gmail', settings_json
+             FROM accounts WHERE id = 1;
+             INSERT INTO folders (id, account_id, path, role) VALUES
+             (4, 2, '[Gmail]/All Mail', 'all'), (5, 2, '[Gmail]/Trash', 'trash');",
+        )
+        .unwrap();
+        // A starred message in the inbox, in Trash, in Spam, and in a Gmail
+        // account's All Mail with the Trash label.
+        let starred = |subject: &str, account: i64, folder: i64| {
+            let (thread_id, message_id) =
+                crate::db::testutil::seed_message(&conn, "sender@example.com", subject, false);
+            conn.execute(
+                "UPDATE messages SET account_id = ?1, folder_id = ?2, is_starred = 1
+                 WHERE id = ?3",
+                params![account, folder, message_id],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE threads SET account_id = ?1 WHERE id = ?2",
+                params![account, thread_id],
+            )
+            .unwrap();
+            recompute(&conn, thread_id).unwrap();
+            (thread_id, message_id)
+        };
+        let (kept, kept_message) = starred("Kept", 1, 1);
+        let (trashed, _) = starred("Trashed", 1, 2);
+        let (junk, _) = starred("Junk", 1, 3);
+        let (labelled, labelled_message) = starred("Labelled", 2, 4);
+        conn.execute(
+            "INSERT INTO message_folders (message_id, folder_id) VALUES (?1, 5)",
+            [labelled_message],
+        )
+        .unwrap();
+        // A reply in Trash leaves its conversation in Starred, whose star is
+        // on a message outside Trash.
+        let (own_thread, reply) =
+            crate::db::testutil::seed_message(&conn, "sender@example.com", "Re: Kept", false);
+        conn.execute(
+            "UPDATE messages SET thread_id = ?1, folder_id = 2 WHERE id = ?2",
+            params![kept, reply],
+        )
+        .unwrap();
+        conn.execute("DELETE FROM threads WHERE id = ?1", [own_thread])
+            .unwrap();
+        recompute(&conn, kept).unwrap();
+
+        let thread_ids = |view| {
+            let mut ids = list(&conn, &scope(view))
+                .unwrap()
+                .threads
+                .iter()
+                .map(|thread| thread.id)
+                .collect::<Vec<_>>();
+            ids.sort_unstable();
+            ids
+        };
+        assert_eq!(thread_ids(View::Starred), [kept]);
+        assert_eq!(count(&conn, &scope(View::Starred)).unwrap(), 1);
+        assert_eq!(message_ids(&conn, &scope(View::Starred)), [kept_message]);
+        // The mail keeps its stars where Trash and Spam list it.
+        assert_eq!(thread_ids(View::Trash), [kept, trashed, labelled]);
+        assert_eq!(thread_ids(View::Spam), [junk]);
     }
 
     /// A conversation whose first message is in the inbox and whose reply was

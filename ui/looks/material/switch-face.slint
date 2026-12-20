@@ -1,0 +1,57 @@
+import { MotionSettings } from "../../design-system.slint";
+import { M3 } from "m3.slint";
+
+// What a Switch looks like in the Material look (docs/design-system.md,
+// Looks): Material 3's switch (SwitchTokens). Off, an outlined track with a
+// small handle; on, the primary color with a larger handle; the handle grows
+// while pressed, in a state layer that follows it.
+export component SwitchFace inherits Rectangle {
+    // The state.
+    in property <bool> checked;
+    in property <bool> enabled;
+    in property <bool> hovered;
+    in property <bool> pressed;
+    in property <bool> focus-visible;
+
+    // The size of a switch in this look: TrackWidth and TrackHeight.
+    out property <length> natural-width: 52px;
+    out property <length> natural-height: 32px;
+
+    private property <bool> held: root.pressed || root.focus-visible;
+    private property <bool> stirred: root.hovered || root.held;
+
+    // SelectedTrackColor, and UnselectedTrackColor inside
+    // UnselectedTrackOutlineColor; at DisabledTrackOpacity while disabled.
+    background: root.checked ? (root.enabled ? M3.primary : M3.on-surface.with-alpha(0.12))
+        : root.enabled ? M3.surface-container-highest : M3.surface-container-highest.with-alpha(0.12);
+    border-width: root.checked ? 0px : 2px;
+    border-color: root.enabled ? M3.outline : M3.on-surface.with-alpha(0.12);
+    animate background { duration: 100ms; enabled: MotionSettings.enabled; }
+
+    // StateLayerSize: 40 px around the handle.
+    Rectangle {
+        x: handle.x + (handle.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 40px;
+        height: 40px;
+        border-radius: self.height / 2;
+        background: !root.enabled ? transparent
+            : M3.layer(root.checked ? M3.primary : M3.on-surface, root.hovered, root.held);
+    }
+
+    handle := Rectangle {
+        // UnselectedHandleWidth, SelectedHandleWidth and PressedHandleWidth,
+        // centered 16 px from the track's end.
+        width: root.enabled && root.pressed ? 28px : root.checked ? 24px : 16px;
+        height: self.width;
+        x: (root.checked ? parent.width - 16px : 16px) - self.width / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: self.height / 2;
+        // SelectedHandleColor and UnselectedHandleColor, at rest and under
+        // the pointer, and their disabled ones.
+        background: root.checked
+            ? (!root.enabled ? M3.surface : root.stirred ? M3.primary-container : M3.on-primary)
+            : !root.enabled ? M3.disabled-content : root.stirred ? M3.on-surface-variant : M3.outline;
+        animate x, width { duration: 200ms; easing: cubic-bezier(0.2, 0, 0, 1); enabled: MotionSettings.movement; }
+    }
+}

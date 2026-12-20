@@ -28,6 +28,10 @@ these aliases with [`cfg_aliases`](https://crates.io/crates/cfg_aliases):
 | `user_notifications` | New-mail notifications through Apple's User Notifications framework (macOS, iOS). |
 | `background_checks` | The system suspends the app in the background and wakes it to check for new mail (iOS, Android). |
 | `background_engine` | The system may start the app without its window, for a check for new mail or a button on a notification (Android). |
+| `app_executable` | The system starts the app by running the `flectar-mail` binary, `src/desktop.rs` (desktop, iOS). Android and OpenHarmony load the library into a host of their own. |
+| `system_symbols` | The build's look shows the system's own symbols as its icons: the Apple-style look, `look-apple`, on macOS and iOS. |
+| `system_material` | The build's look stands on a material the system draws behind the window: the Windows-style look, `look-windows`, on Windows. |
+| `look_flectar` | The build's look is Flectar Mail's own, `ui/looks/flectar`: no `look-*` feature names another. |
 | `rename_noreplace` | Core only: kernels with an atomic no-replace directory rename. |
 | `secret_service` | Core only: desktops where `keyring` stores secrets through the freedesktop Secret Service (Linux, FreeBSD and OpenBSD, not OpenHarmony). |
 
@@ -56,7 +60,7 @@ host-provided service:
 | `credentials` | System keychain (`SystemCredentialStore`) | Implements `CredentialStore` with the platform keystore |
 | `oauth_redirects` | Loopback redirect broker | Implements `OAuthRedirectBroker` (app links, custom schemes) |
 | `external_urls` | System URL launcher | `ExternalUrlOpener::new` with the host's native URL bridge |
-| `notifications` | `None`; `run` creates the platform's own (toasts, User Notifications, the freedesktop server or the portal) | A `NotificationHost` that shows, withdraws and reports on notifications, or `None` where the host has none. The shared app decides what to show, sums up bursts and translates the text; the host lays each notification out, says per notification whether the system took it, and reports clicks and buttons through `respond`, or `respond_then` where the system suspends the app soon after. Where the system wakes the app to check for mail (`background_checks`), the host calls `check_in_background` when it does and `app_became_active` when the app comes to the front |
+| `notifications` | `None`; `run` creates the platform's own (toasts, User Notifications, the freedesktop server or the portal) | A `NotificationHost` that shows, withdraws and reports on notifications, or `None` where the host has none. The shared app decides what to show, sums up bursts and translates the text; the host lays each notification out, says per notification whether the system took it, and reports clicks and buttons through `respond`, or `respond_then` where the system suspends the app soon after. Where the system wakes the app to check for mail (`background_checks`), the host calls `check_in_background` when it does and `app_became_active` when the app comes to the front. It also reports when the app leaves the front, which calls `app_left_the_front` and closes the Gmail IDLE connection: Android through `set_app_active(false)`, iOS through the observer that calls `flectar_memory_pressure(false)` in the background |
 | `spelling` | `None`; the app checks with the system's dictionaries or spell checker itself | A `SpellingHost` where the app has no checker of its own, or `None`. Android's host brings the spell checker chosen in the system's settings, which checks in its own process. The app opens a `SpellingSession` at a message's first check, calls it off the UI thread with the text in pieces, and drops it when the last message closes. iOS needs none, since the app checks with UITextChecker itself |
 
 Mobile hosts use `PlatformContext::app_private(data_root, cache_dir, documents,
@@ -97,8 +101,8 @@ provides these crate-internal items, which shared code calls without a `cfg`:
 | `email_fonts()` | Platform font directory and fallback policy for the email (Blitz/Parley) renderer and the composer on hosts without Fontconfig; `None` when the fontique system backend provides the fonts. The OpenHarmony host supplies its backend's policy with `configure_email_fonts`. |
 | `clipboard_html()` | The HTML on the clipboard, which a formatted paste in the composer uses. It is called only when the user pastes, and returns `None` where the host has no reader, so the paste is plain text. The OpenHarmony host supplies its reader with `configure_clipboard_html`, which leaves out HTML longer than `platform::MAX_CLIPBOARD_HTML_BYTES`, since a paste doesn't use it. |
 
-Hosts that launch through `src/desktop.rs` (desktop and iOS) also provide
-`platform::launch_context()`.
+Hosts that launch through `src/desktop.rs` (`app_executable`: desktop and
+iOS) also provide `platform::launch_context()`.
 
 `DocumentProvider::export()` receives files from two app-private places:
 generated files below the cache directory, and database snapshots, which are
@@ -145,10 +149,11 @@ up changes that one function.
 macOS and iOS lint on GitHub's macOS machines, which are scarce. A pull
 request lints them when it changes Apple code or how every target builds, such
 as the Apple hosts, files named for an Apple system, the manifests, the
-lockfile, build scripts, the toolchain or the quality workflow. Main lints them
+lockfile, build scripts, the toolchain or the lints' own workflow, whose paths
+list in `.github/workflows/apple-lints.yml` says exactly which. Main lints them
 after every merge and release tags before they build, so a break that gets
 past a pull request shows on main and is fixed there. To lint them on a branch,
-run the quality workflow on it by hand.
+run the Apple lints workflow on it by hand.
 
 New platforms start at tier 3. A maintainer may promote a platform once it has
 been kept green for several releases and has an owner for its release builds.

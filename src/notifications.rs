@@ -31,6 +31,7 @@ use std::{
 
 use flectar_mail_core::{
     Core,
+    db::repo::notifications::PREVIEW_WAIT_MS,
     events::CoreEvent,
     models::{ActionKind, ActionTarget, MailGrouping, PerformActionArgs, now_ms},
 };
@@ -376,6 +377,17 @@ pub struct Response {
     pub activation_token: Option<String>,
 }
 
+#[cfg(desktop)]
+impl Response {
+    /// Only a click on an individual mail has a message for a reader window.
+    fn mail_to_open(&self) -> Option<(i64, i64)> {
+        if self.act != Act::Open || self.route.event.is_some() {
+            return None;
+        }
+        self.route.thread_id.zip(self.route.message_id)
+    }
+}
+
 const PAYLOAD_PREFIX: &str = "flectar-mail-notification:1";
 
 /// The text a notification carries back to the app when clicked: what it
@@ -509,10 +521,11 @@ pub fn respond(response: Response) {
         }
         (act, _) => {
             if let Some(message_id) = response.route.message_id {
+                let account_id = response.route.account_id;
                 with_core(move |runtime, core| {
                     let core = Arc::clone(core);
                     runtime.spawn(async move {
-                        act_on(&core, act, message_id).await;
+                        act_on(&core, act, account_id, message_id).await;
                     });
                 });
             }
@@ -575,10 +588,11 @@ pub fn respond_then(response: Response, done: impl FnOnce() + Send + 'static) {
         }
         (act, Some(message_id)) => {
             let awake = crate::platform::stay_awake();
+            let account_id = response.route.account_id;
             with_core(move |runtime, core| {
                 let core = Arc::clone(core);
                 runtime.spawn(async move {
-                    let queued = act_on(&core, act, message_id).await;
+                    let queued = act_on(&core, act, account_id, message_id).await;
                     done();
                     if let Some(action_ids) = queued {
                         // A launch for the button starts the accounts that
@@ -599,14 +613,32 @@ pub fn respond_then(response: Response, done: impl FnOnce() + Send + 'static) {
     }
 }
 
-/// Carry out a button's action on the message; the actions it queued.
-async fn act_on(core: &Core, act: Act, message_id: i64) -> Option<Vec<i64>> {
+/// Carry out a button's action on the message; the actions it queued. A
+/// notification names its message by the number of its row, which is another
+/// message's once that row is gone: the button does nothing unless the
+/// notification its account showed is still about the message of that
+/// number.
+async fn act_on(core: &Core, act: Act, account_id: i64, message_id: i64) -> Option<Vec<i64>> {
     let kind = match act {
         Act::Open | Act::Join | Act::Snooze | Act::Dismiss => return None,
         Act::MarkRead => ActionKind::MarkRead,
         Act::Archive => ActionKind::Archive,
         Act::Delete => ActionKind::Trash,
     };
+    match core
+        .notification_names_its_message(account_id, message_id)
+        .await
+    {
+        Ok(true) => {}
+        Ok(false) => {
+            tracing::info!("notifications: the message of this notification is gone");
+            return None;
+        }
+        Err(error) => {
+            tracing::warn!(%error, "notifications: the action failed");
+            return None;
+        }
+    }
     match core
         .perform_action(PerformActionArgs {
             kind,
@@ -689,9 +721,11 @@ fn core_opened(runtime: &tokio::runtime::Handle, core: &Arc<Core>) {
 /// came while it wasn't running: that is no news for a check in the
 /// background ([`flectar_mail_core::Core::forget_missed`]). The store open
 /// now forgets it, and so does the window's as it opens. A store a check
-/// opens later doesn't: the user hasn't seen what came since.
+/// opens later doesn't: the user hasn't seen what came since. Gmail accounts
+/// wait for new mail in IDLE from now on, until [`app_left_the_front`].
 #[cfg(background_checks)]
 pub(crate) fn app_became_active() {
+    flectar_mail_core::foreground::set_in_front(true);
     FORGET_WHEN_THE_WINDOW_OPENS.store(true, Ordering::Relaxed);
     let ready = ERRANDS
         .lock()
@@ -701,6 +735,13 @@ pub(crate) fn app_became_active() {
     if let Some((_, core)) = ready {
         core.forget_missed();
     }
+}
+
+/// The app is no longer in front of the user, so what runs from now on is
+/// only what the system lets it finish or wakes it for.
+#[cfg(background_checks)]
+pub(crate) fn app_left_the_front() {
+    flectar_mail_core::foreground::set_in_front(false);
 }
 
 /// The app came to the front before the window's store opened.
@@ -968,6 +1009,11 @@ fn dispatch_through(
                 pruned_at = Some(tokio::time::Instant::now());
             }
             let wait = dispatch(&core, host.as_deref(), &window).await;
+            // A preview wait postpones a notification by at most two seconds.
+            // Keep a flush unfinished until the next pass has shown it, so a
+            // background check doesn't report done before its notification is up.
+            let preview_pending = wait
+                .is_some_and(|wait| wait <= Duration::from_millis(PREVIEW_WAIT_MS.unsigned_abs()));
             let mut counting = false;
             if let Some(host) = host.as_deref()
                 && host.controls().badge
@@ -994,13 +1040,20 @@ fn dispatch_through(
                 host.checks_wanted(wanted);
                 told_wanted = Some(wanted);
             }
-            flushed = flushing;
-            FLUSHES_SERVED.send_replace(flushed);
+            if !preview_pending {
+                flushed = flushing;
+                FLUSHES_SERVED.send_replace(flushed);
+            }
             tokio::select! {
                 event = next_event(&mut events) => match event {
                     Event::NewMail => {}
                     Event::MailChanged => {
-                        tokio::time::sleep(WITHDRAW_SETTLE).await;
+                        // A body landing while a preview wait is pending makes
+                        // the notification due now; don't hold it for the
+                        // withdraw settle.
+                        if !preview_pending {
+                            tokio::time::sleep(WITHDRAW_SETTLE).await;
+                        }
                         drain_changes(&mut events);
                         withdraw(&core, host.as_deref(), Withdraw::Stale).await;
                     }
@@ -1523,6 +1576,35 @@ pub mod engine;
 mod tests {
     use super::*;
 
+    #[cfg(desktop)]
+    #[test]
+    fn only_a_click_on_individual_mail_opens_a_reader() {
+        let mut response = Response {
+            route: Route {
+                account_id: 1,
+                thread_id: Some(2),
+                message_id: Some(3),
+                event: None,
+            },
+            act: Act::Open,
+            activation_token: None,
+        };
+        assert_eq!(response.mail_to_open(), Some((2, 3)));
+        response.act = Act::Archive;
+        assert_eq!(response.mail_to_open(), None);
+        response.act = Act::Open;
+        response.route.message_id = None;
+        assert_eq!(response.mail_to_open(), None);
+        response.route.thread_id = None;
+        assert_eq!(response.mail_to_open(), None);
+        response.route.event = Some(EventRoute {
+            event_id: 1,
+            occurrence: 0,
+            starts_at: 10,
+        });
+        assert_eq!(response.mail_to_open(), None);
+    }
+
     #[test]
     fn payloads_round_trip() {
         let route = Route {
@@ -1813,6 +1895,84 @@ mod tests {
             }
         );
         assert_eq!(shown[0].title, "Ana");
+    }
+
+    /// A button acts on the message its notification was shown for, and on
+    /// no message that has that one's number since.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_button_acts_on_the_message_its_notification_was_shown_for() {
+        let profile = tempfile::tempdir().unwrap();
+        let paths = flectar_mail_core::config::Paths::for_tests(profile.path());
+        let store = paths.db_file();
+        // A POP3 account whose server refuses the connection.
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = closed.local_addr().unwrap().port();
+        drop(closed);
+        let minute = 60_000;
+        let now = now_ms();
+        let (arrived, caught_up_at) = (now - 60 * minute, now - 10 * minute);
+        let unread = |db: flectar_mail_core::db::Db| async move {
+            db.read(|conn| {
+                Ok(conn.query_row(
+                    "SELECT coalesce(group_concat(id, ','), '')
+                     FROM (SELECT id FROM messages WHERE is_read = 0 ORDER BY id)",
+                    [],
+                    |row| row.get::<_, String>(0),
+                )?)
+            })
+            .await
+            .unwrap()
+        };
+        {
+            let db = flectar_mail_core::db::Db::open(&store).unwrap();
+            // The notification of the first message is on screen. One that
+            // was shown under the second's number is too, for a message
+            // that is gone.
+            db.write(move |conn| {
+                conn.execute_batch(&format!(
+                    "INSERT INTO accounts (id, email, provider, auth_kind, username,
+                       incoming_host, incoming_port, smtp_host, smtp_port, created_at,
+                       mail_protocol, settings_json, caught_up_at)
+                     VALUES (1, 'me@test.dev', 'generic', 'password', 'me', '127.0.0.1', {port},
+                       '127.0.0.1', {port}, 0, 'pop3',
+                       '{{\"connection\":{{\"incomingSecurity\":\"none\",\"smtpSecurity\":\"none\"}}}}',
+                       {caught_up_at});
+                     INSERT INTO folders (id, account_id, path, role) VALUES (1, 1, 'INBOX', 'inbox');
+                     INSERT INTO threads (id, account_id, subject_norm, unread_count, last_message_at)
+                     VALUES (1, 1, 'lunch', 1, {arrived}), (2, 1, 'dinner', 1, {arrived});
+                     INSERT INTO messages (id, thread_id, account_id, folder_id, subject, from_name,
+                       from_addr, date, internal_date, is_read, is_automated, is_draft, is_outgoing)
+                     VALUES (1, 1, 1, 1, 'Lunch?', 'Ana', 'ana@test.dev', {arrived}, {arrived}, 0, 0, 0, 0),
+                            (2, 2, 1, 1, 'Dinner?', 'Bo', 'bo@test.dev', {arrived}, {arrived}, 0, 0, 0, 0);
+                     INSERT INTO notification_outbox (account_id, message_id, notified_message_id,
+                       thread_id, state, created_at, delivered_at)
+                     VALUES (1, 1, 1, 1, 'delivered', {arrived}, {arrived}),
+                            (1, NULL, 2, NULL, 'delivered', {arrived}, {arrived});"
+                ))?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+            assert_eq!(unread(db).await, "1,2");
+        }
+
+        let core = Core::start_mail_ui_with_credentials(
+            paths,
+            Arc::new(
+                flectar_mail_core::accounts::credentials::DevelopmentFileCredentialStore::new(
+                    profile.path().join("credentials.json"),
+                ),
+            ),
+        )
+        .await
+        .unwrap();
+        assert!(act_on(&core, Act::MarkRead, 1, 2).await.is_none());
+        assert!(act_on(&core, Act::Delete, 1, 2).await.is_none());
+        // Nor does a notification another account showed under the number.
+        assert!(act_on(&core, Act::MarkRead, 2, 1).await.is_none());
+        assert!(act_on(&core, Act::MarkRead, 1, 1).await.is_some());
+        let db = flectar_mail_core::db::Db::open(&store).unwrap();
+        assert_eq!(unread(db).await, "2");
     }
 
     /// Reminders keep the checks in the background going, for the events

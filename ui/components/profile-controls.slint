@@ -1,12 +1,13 @@
 import { ScrollView } from "std-widgets.slint";
 import { AccountRow, MailProfileRow, ProfileMemberRow } from "../models.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, MotionSettings } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Avatar } from "avatar.slint";
 import { Button } from "button.slint";
 import { IconButton } from "controls.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { RuntimeColorPicker } from "theme-editor.slint";
+import { Icons } from "../look.slint";
 
 // The colors offered for profiles and accounts.
 export global ProfilePalette {
@@ -87,7 +88,7 @@ export component ProfileChoiceRow inherits FocusVisibleScope {
         border-color: AppTheme.accent;
         background: root.checked ? AppTheme.accent-pale
             : hit.has-hover ? AppTheme.control-bg : transparent;
-        animate background { duration: 100ms; easing: ease-out; }
+        animate background { duration: 100ms; easing: ease-out; enabled: MotionSettings.enabled; }
     }
     Rectangle {
         x: 14px;
@@ -126,7 +127,7 @@ export component ProfileChoiceRow inherits FocusVisibleScope {
         y: (parent.height - self.height) / 2;
         width: 16px;
         height: 16px;
-        source: @image-url("../icons/lucide/outline/check.svg");
+        source: Icons.check;
         colorize: AppTheme.accent;
         accessible-role: none;
     }
@@ -160,14 +161,14 @@ export component ProfileActionRow inherits FocusVisibleScope {
         border-width: root.focus-visible ? 2px : 0px;
         border-color: AppTheme.accent;
         background: hit.has-hover ? AppTheme.control-bg : transparent;
-        animate background { duration: 100ms; easing: ease-out; }
+        animate background { duration: 100ms; easing: ease-out; enabled: MotionSettings.enabled; }
     }
     Image {
         x: 12px;
         y: (parent.height - self.height) / 2;
         width: 16px;
         height: 16px;
-        source: @image-url("../icons/lucide/outline/plus.svg");
+        source: Icons.plus;
         colorize: AppTheme.accent;
         accessible-role: none;
     }
@@ -221,14 +222,14 @@ export component ProfileMemberChoice inherits FocusVisibleScope {
         border-width: root.focus-visible ? 2px : 0px;
         border-color: AppTheme.accent;
         background: hit.has-hover ? AppTheme.control-bg : transparent;
-        animate background { duration: 100ms; easing: ease-out; }
+        animate background { duration: 100ms; easing: ease-out; enabled: MotionSettings.enabled; }
     }
     Rectangle {
         x: 12px;
         y: (parent.height - self.height) / 2;
         width: 18px;
         height: 18px;
-        border-radius: LayoutMetrics.corner-base * 0.4;
+        border-radius: LayoutMetrics.check-radius;
         border-width: root.member.checked ? 0px : 1px;
         border-color: AppTheme.secondary;
         background: root.member.checked ? AppTheme.accent : AppTheme.input-bg;
@@ -238,7 +239,7 @@ export component ProfileMemberChoice inherits FocusVisibleScope {
             y: (parent.height - self.height) / 2;
             width: 12px;
             height: 12px;
-            source: @image-url("../icons/lucide/outline/check.svg");
+            source: Icons.check;
             colorize: white;
             accessible-role: none;
         }
@@ -380,7 +381,7 @@ export component AccountProfilePicker inherits Rectangle {
                     IconButton {
                         width: LayoutMetrics.desktop-icon-button-size;
                         height: LayoutMetrics.desktop-icon-button-size;
-                        icon: @image-url("../icons/lucide/outline/x.svg");
+                        icon: Icons.x;
                         icon-color: AppTheme.secondary;
                         ghost: true;
                         hover-background: AppTheme.accent-soft;

@@ -104,6 +104,8 @@ pub(super) fn carry_selected_detail(
     summary.to = std::mem::take(&mut selected_detail.to);
     summary.to_people = std::mem::take(&mut selected_detail.to_people);
     summary.cc_people = std::mem::take(&mut selected_detail.cc_people);
+    summary.reply_to_people = std::mem::take(&mut selected_detail.reply_to_people);
+    summary.reply_to_line = selected_detail.reply_to_line.take();
     summary.attachments = std::mem::take(&mut selected_detail.attachments);
     summary.body_pending = false;
 }
@@ -760,6 +762,7 @@ pub(super) fn render_current(
     saved_searches::show(app, &state.borrow());
     let title = list_title(&state.borrow());
     show_list_title(app, &title);
+    show_open_folder_refusal(app, &state.borrow());
     app.set_mail_spans_accounts(state.borrow().view_spans_accounts());
     app.set_trash_view(is_trash_scope(scope));
     app.global::<SnoozeUi>().set_view(scope == Scope::Snoozed);
@@ -1888,6 +1891,7 @@ pub(super) fn refresh_list_metadata(app: &AppWindow, state: &Rc<RefCell<InboxSta
     saved_searches::show(app, &state.borrow());
     let title = list_title(&state.borrow());
     show_list_title(app, &title);
+    show_open_folder_refusal(app, &state.borrow());
     app.set_mail_spans_accounts(state.borrow().view_spans_accounts());
     app.set_trash_view(is_trash_scope(scope));
     app.global::<SnoozeUi>().set_view(scope == Scope::Snoozed);
@@ -1920,7 +1924,7 @@ pub(super) fn schedule_favicon_fetches(
         physical_pixel_side(SENDER_AVATAR_SMALL_SIDE, app.window().scale_factor()),
         physical_pixel_side(SENDER_AVATAR_REGULAR_SIDE, app.window().scale_factor()),
     );
-    let (loader, core, allow_favicon_remote, allow_bimi_remote, tx, pending_count, generation) = {
+    let (loader, core, allow_remote_icons, tx, pending_count, generation) = {
         let mut state = state.borrow_mut();
         // Fetching a spam sender's icon would tell the icon service, and
         // through it whoever watches, which spam the user looked at.
@@ -1937,8 +1941,7 @@ pub(super) fn schedule_favicon_fetches(
         (
             state.favicon_loader.clone(),
             state.core.clone(),
-            state.remote_images_enabled,
-            state.bimi_logos_enabled || state.remote_images_enabled,
+            state.sender_icons_enabled,
             state.favicon_tx.clone(),
             state.favicon_pending.len(),
             state.favicon_generation,
@@ -1995,7 +1998,7 @@ pub(super) fn schedule_favicon_fetches(
             let (result, source) = async {
                 if let Some(core) = &core
                     && let Some(bimi) = core
-                        .bimi_logo_for_domain(&domain, allow_bimi_remote)
+                        .bimi_logo_for_domain(&domain, allow_remote_icons)
                         .await
                 {
                     if bimi.svg.is_some()
@@ -2005,7 +2008,7 @@ pub(super) fn schedule_favicon_fetches(
                     {
                         return (Ok(Some(icons)), FaviconSource::LocalBimi);
                     }
-                    if allow_bimi_remote
+                    if allow_remote_icons
                         && let Ok(Some(icons)) = loader
                             .load_bimi(&bimi, true, pixel_sides.0, pixel_sides.1)
                             .await
@@ -2013,7 +2016,7 @@ pub(super) fn schedule_favicon_fetches(
                         return (Ok(Some(icons)), FaviconSource::RemoteBimi);
                     }
                 }
-                if allow_favicon_remote {
+                if allow_remote_icons {
                     (
                         loader.load(&domain, pixel_sides.0, pixel_sides.1).await,
                         FaviconSource::RemoteFavicon,
@@ -2239,8 +2242,9 @@ pub(super) fn make_mailbox_rows(
                 color: custom_color.unwrap_or_default(),
                 has_custom_color: custom_color.is_some(),
                 // The sidebar sets each account's status, and whether its
-                // menu adds shared mailboxes.
+                // menu adds shared mailboxes, and each folder's refusal.
                 status: AccountStatus::default(),
+                refused: Default::default(),
                 opens_shared_mailboxes: false,
             }
         })
@@ -2307,6 +2311,36 @@ fn show_list_title(app: &AppWindow, title: &MailTitle) {
     let (mailbox, text) = title.ui();
     app.set_selected_scope_mailbox(mailbox);
     app.set_selected_scope_title(text);
+}
+
+/// The folder the list shows, with what the server said when it last turned
+/// down the folder's sync, if it did (#979). Lists of more than one folder
+/// have none.
+fn open_folder_refusal<'a>(
+    scope: Scope,
+    mailboxes: &[MailboxEntry],
+    refusals: &'a HashMap<i64, String>,
+) -> Option<(i64, &'a str)> {
+    let folder_id = mailboxes
+        .iter()
+        .find(|mailbox| {
+            !mailbox.is_account && mailbox.folder_id >= 0 && mailbox.scope == Some(scope)
+        })?
+        .folder_id;
+    refusals
+        .get(&folder_id)
+        .map(|reply| (folder_id, reply.as_str()))
+}
+
+/// Tells the strip over the list what the server said when it last turned
+/// down the sync of the folder the list shows, if it did.
+fn show_open_folder_refusal(app: &AppWindow, state: &InboxState) {
+    let (folder_id, reply) =
+        open_folder_refusal(state.scope, &state.mailboxes, &state.folder_refusals)
+            .unwrap_or((-1, ""));
+    let refusals = app.global::<FolderRefusals>();
+    refusals.set_folder_id(i32::try_from(folder_id).unwrap_or(-1));
+    refusals.set_reply(reply.into());
 }
 
 fn scope_title(
@@ -2632,6 +2666,8 @@ mod tests {
             to: String::new(),
             to_people: Vec::new(),
             cc_people: Vec::new(),
+            reply_to_people: Vec::new(),
+            reply_to_line: None,
             label: String::new(),
             unread: false,
             starred: false,
@@ -2697,6 +2733,72 @@ mod tests {
         );
         assert_eq!(rows(details.cc), ["edsger@example.com"]);
         assert!(details.date.contains("2025"), "{}", details.date);
+    }
+
+    #[test]
+    fn the_details_say_where_replies_go_and_whether_to_warn() {
+        use flectar_mail_core::models::Address;
+        use flectar_mail_core::reply_to_line::ReplyToLine;
+        let mut email = message(1);
+        let details = super::super::mail_render_projection::message_details(&email);
+        assert_eq!(details.reply_to.row_count(), 0);
+        assert_eq!(details.reply_to_addresses, "");
+        assert!(!details.reply_to_warning);
+
+        let people = vec![
+            Address {
+                name: Some("Billing".into()),
+                email: "collect@elsewhere.test".into(),
+            },
+            Address {
+                name: None,
+                email: " desk@elsewhere.test ".into(),
+            },
+        ];
+        // A list that asks replies to go to itself hides the line, and its
+        // details still say so.
+        email.reply_to_people = people.clone();
+        let details = super::super::mail_render_projection::message_details(&email);
+        assert_eq!(details.reply_to_addresses, "");
+        assert_eq!(details.reply_to.row_count(), 2);
+
+        email.reply_to_line = Some(ReplyToLine {
+            addresses: people,
+            warning: true,
+        });
+        let details = super::super::mail_render_projection::message_details(&email);
+        assert_eq!(
+            details.reply_to.row_data(0).unwrap(),
+            "Billing <collect@elsewhere.test>"
+        );
+        assert_eq!(details.reply_to.row_data(1).unwrap(), "desk@elsewhere.test");
+        assert_eq!(
+            details.reply_to_addresses,
+            "collect@elsewhere.test, desk@elsewhere.test"
+        );
+        assert!(details.reply_to_warning);
+    }
+
+    #[test]
+    fn a_refreshed_row_keeps_the_open_messages_reply_to() {
+        use flectar_mail_core::models::Address;
+        use flectar_mail_core::reply_to_line::ReplyToLine;
+        let line = ReplyToLine {
+            addresses: vec![Address {
+                name: None,
+                email: "desk@example.com".into(),
+            }],
+            warning: false,
+        };
+        let mut open = message(1);
+        open.body_pending = false;
+        open.reply_to_line = Some(line.clone());
+        open.reply_to_people = line.addresses.clone();
+        let mut old = vec![open];
+        let mut refreshed = vec![message(1)];
+        carry_selected_detail(&mut old, &mut refreshed, Some(1));
+        assert_eq!(refreshed[0].reply_to_people, line.addresses);
+        assert_eq!(refreshed[0].reply_to_line, Some(line));
     }
 
     #[test]
@@ -2804,6 +2906,7 @@ mod tests {
             is_inline: false,
             in_body: false,
             holds_files: false,
+            inside_message: false,
         }];
         let html_ptr = old[0].html.as_ref().unwrap().as_ptr();
         let text_ptr = old[0].text.as_ref().unwrap().as_ptr();
@@ -3044,6 +3147,7 @@ mod tests {
             is_inline: false,
             in_body: false,
             holds_files: false,
+            inside_message: false,
         });
         email.attachment_total = 3;
         let row = project_row(&email);
@@ -3253,6 +3357,43 @@ mod tests {
             is_account: false,
             count: 0,
         }
+    }
+
+    #[test]
+    fn the_strip_over_the_list_tells_of_the_open_folder_the_server_turned_down() {
+        let sent = Scope::Account {
+            account_id: 3,
+            mailbox: StandardMailbox::Sent,
+        };
+        let mailboxes = [
+            MailboxEntry {
+                folder_id: 5,
+                ..sent_mailbox(sent, "Person")
+            },
+            MailboxEntry {
+                folder_id: 9,
+                is_standard: false,
+                ..sent_mailbox(Scope::Folder(9), "Person")
+            },
+        ];
+        let refusals = HashMap::from([(9, "NO [NOPERM] Permission denied".to_owned())]);
+        let refusal = |scope| open_folder_refusal(scope, &mailboxes, &refusals);
+        assert_eq!(
+            refusal(Scope::Folder(9)),
+            Some((9, "NO [NOPERM] Permission denied"))
+        );
+        assert_eq!(refusal(sent), None);
+        // An account's own Sent is a folder as well.
+        let refusals = HashMap::from([(5, "NO Mailbox is busy".to_owned())]);
+        assert_eq!(
+            open_folder_refusal(sent, &mailboxes, &refusals),
+            Some((5, "NO Mailbox is busy"))
+        );
+        // A list of the Sent mail of every account tells of no one folder.
+        assert_eq!(
+            open_folder_refusal(Scope::Unified(StandardMailbox::Sent), &mailboxes, &refusals),
+            None
+        );
     }
 
     #[test]

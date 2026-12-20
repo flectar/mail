@@ -2,6 +2,7 @@ import { ScrollView } from "std-widgets.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { LineEdit, ToolbarIconButton } from "controls.slint";
+import { Icons } from "../look.slint";
 
 // One choice a search picker shows.
 export struct SearchChoice {
@@ -159,7 +160,7 @@ export component SearchPicker inherits Rectangle {
                     }
                     ToolbarIconButton {
                         compact: root.compact;
-                        icon: @image-url("../icons/lucide/outline/x.svg");
+                        icon: Icons.x;
                         icon-color: AppTheme.secondary;
                         hover-background: AppTheme.muted-control-bg;
                         tooltip-text: @tr("Close");
@@ -173,7 +174,7 @@ export component SearchPicker inherits Rectangle {
                     placeholder-text: root.search-label;
                     input-label: root.search-label;
                     show-leading-icon: true;
-                    leading-icon: @image-url("../icons/lucide/outline/search.svg");
+                    leading-icon: Icons.search;
                     leading-icon-color: AppTheme.muted;
                     edited(value) => { root.search(value); }
                 }

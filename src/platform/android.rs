@@ -202,6 +202,8 @@ pub fn set_app_active(active: bool) {
         crate::motion::system_changed();
         crate::notifications::app_became_active();
         let _ = slint::invoke_from_event_loop(crate::notifications::ui::came_to_front);
+    } else {
+        crate::notifications::app_left_the_front();
     }
 }
 

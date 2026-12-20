@@ -5,6 +5,8 @@ import { TypeScale } from "typography.slint";
 // Server settings looked up from a new account's email address
 // (src/account_discovery.rs).
 export global AccountDiscovery {
+    // Use the built-in Gmail settings and cancel any previous domain lookup.
+    callback use-gmail-servers();
     // "" (nothing to say), "looking", "found" or "none".
     in property <string> state;
     // The email address's domain.

@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 slint::slint! {
     #[edition = "1.19"]
+    #[library_path(look) = "ui/looks/flectar"]
     import { Palette } from "std-widgets.slint";
     import { ToolbarIconButton } from "../ui/components/controls.slint";
     import { ProviderButton } from "../ui/components/provider-button.slint";
@@ -64,11 +65,7 @@ slint::slint! {
             enabled: false;
             text: "Gmail";
             tooltip-text: "Add app keys";
-            foreground: black;
-            muted: gray;
-            surface: white;
-            hover-surface: #eeeeee;
-            button-border: #cccccc;
+            height: 48px;
         }
         // The pane below the first button, drawn after it, like the message
         // below the reader's toolbar.
