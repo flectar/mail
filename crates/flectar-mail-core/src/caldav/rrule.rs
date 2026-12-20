@@ -29,6 +29,9 @@ const MAX_PERIODS: usize = 1_000_000;
 /// The starts one expansion makes at most, those before the window too,
 /// so that a rule with many starts a day can't fill memory.
 const MAX_WALLS: usize = 1_000_000;
+/// The starts one expansion builds at most, those BYSETPOS drops too, so
+/// that a rule keeping few of many starts a period stops.
+const MAX_BUILT: usize = 10_000_000;
 /// How far before the window a series without COUNT starts its walk, so that
 /// an occurrence moved on its own from a little earlier still shows.
 const LEAD_MS: i64 = 366 * 86_400_000;
@@ -285,6 +288,8 @@ struct Period {
     /// The first unit worth walking to next, when the period's day, hour or
     /// minute is ruled out as a whole.
     skip_to: Option<i64>,
+    /// The starts built before BYSETPOS.
+    built: usize,
 }
 
 impl Rule {
@@ -495,19 +500,31 @@ impl Rule {
             let date = start.date();
             if !self.day_matches(date) {
                 let skip_to = Some(self.unit_of(date.succ_opt()?.and_time(chrono::NaiveTime::MIN)));
-                return Some(Period { starts, skip_to });
+                return Some(Period {
+                    starts,
+                    skip_to,
+                    built: 0,
+                });
             }
             if !self.by_hour.is_empty() && !self.by_hour.contains(&start.hour()) {
                 let skip_to =
                     Some(self.unit_of(start.with_minute(0)?.with_second(0)? + Duration::hours(1)));
-                return Some(Period { starts, skip_to });
+                return Some(Period {
+                    starts,
+                    skip_to,
+                    built: 0,
+                });
             }
             if self.freq < Freq::Hourly
                 && !self.by_minute.is_empty()
                 && !self.by_minute.contains(&start.minute())
             {
                 let skip_to = Some(self.unit_of(start.with_second(0)? + Duration::minutes(1)));
-                return Some(Period { starts, skip_to });
+                return Some(Period {
+                    starts,
+                    skip_to,
+                    built: 0,
+                });
             }
             let minutes = if self.freq == Freq::Hourly {
                 self.by_minute.clone()
@@ -534,6 +551,7 @@ impl Rule {
                 }
             }
         }
+        let built = starts.len();
         if !self.by_set_pos.is_empty() {
             let len = starts.len() as i32;
             let mut kept: Vec<NaiveDateTime> = self
@@ -551,6 +569,7 @@ impl Rule {
         Some(Period {
             starts,
             skip_to: None,
+            built,
         })
     }
 
@@ -571,6 +590,7 @@ impl Rule {
         });
         let mut out = Vec::new();
         let mut counted = 0;
+        let mut built = 0usize;
         for _ in 0..MAX_PERIODS {
             let unit = base + k * step;
             let Some(period_start) = self.period_start(unit) else {
@@ -583,6 +603,10 @@ impl Rule {
             let Some(period) = self.period(unit) else {
                 break;
             };
+            built += period.built;
+            if built > MAX_BUILT {
+                break;
+            }
             for wall in period.starts {
                 if wall <= start {
                     continue;

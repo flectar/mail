@@ -1027,7 +1027,38 @@ fn rules_with_many_starts_a_day_stay_bounded() {
         )
         .unwrap();
         assert!(found.len() <= super::MAX_OCCURRENCES, "{rule}");
+        // A day of 86,400 starts is more than one period may make.
+        if !rule.contains("COUNT") && !rule.contains("YEARLY") {
+            continue;
+        }
+        assert!(found.is_empty(), "{rule}");
     }
+}
+
+#[test]
+fn rules_that_keep_few_of_many_starts_stop() {
+    let all = |n: u32| (0..n).map(|v| v.to_string()).collect::<Vec<_>>().join(",");
+    let (hours, minutes) = (all(24), all(60));
+    // BYSETPOS keeps one start of each day's 86,400, so the walk from 1900
+    // would build about 4 * 10^9 of them before the window.
+    let rule = format!(
+        "FREQ=DAILY;BYHOUR={hours};BYMINUTE={minutes};BYSECOND={minutes};BYSETPOS=1;COUNT=4000000000"
+    );
+    let raw = calendar("19000101T0000", &rule, "");
+    let began = std::time::Instant::now();
+    let found = expand(
+        &rule,
+        ny("19000101T0000"),
+        1_000,
+        false,
+        Some(&raw),
+        ny("20261201T0000"),
+        ny("20261208T0000"),
+    )
+    .unwrap();
+    eprintln!("BYSETPOS=1 from 1900: {:?}", began.elapsed());
+    // The cap on starts built ends the walk long before the window.
+    assert!(found.is_empty());
 }
 
 /// The UTC midnights of the all-day dates `dates` ("YYYYMMDD").
