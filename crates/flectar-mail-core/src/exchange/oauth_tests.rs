@@ -238,6 +238,21 @@ async fn sync_state(core: &Core, account_id: i64) -> String {
         .sync_state
 }
 
+/// The account's sync state once no pass runs, as its push signal may start
+/// one at any time, such as the pass after each new subscription.
+async fn settled_state(core: &Core, account_id: i64) -> String {
+    let settled = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let state = sync_state(core, account_id).await;
+            if state != "syncing" {
+                return state;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    });
+    settled.await.expect("the sync settles")
+}
+
 /// The OAuth credentials stored for an account.
 async fn bundle(credentials: &Arc<DevelopmentFileCredentialStore>, id: i64) -> serde_json::Value {
     let stored = credentials::load_async(credentials.clone(), id, Slot::OAuthBundle)
@@ -365,7 +380,7 @@ async fn an_account_signs_in_through_the_organizations_sign_in_page() {
     adfs.revoke();
     adfs.expire_access_tokens();
     assert!(core.sync_accounts(Some(&[account.id])).await.is_err());
-    assert_eq!(sync_state(&core, account.id).await, "needs_reauth");
+    assert_eq!(settled_state(&core, account.id).await, "needs_reauth");
 
     // Signing in again picks up where it was.
     let account = core
@@ -378,7 +393,7 @@ async fn an_account_signs_in_through_the_organizations_sign_in_page() {
         subjects(&core, account.id).await,
         ["Board minutes", "Quarterly plan", "Team lunch"]
     );
-    assert_eq!(sync_state(&core, account.id).await, "idle");
+    assert_eq!(settled_state(&core, account.id).await, "idle");
 
     // Adding it again signs it in again, as one account.
     core.add_exchange_account_oauth_at(args("ana@example.com", &server), &[0], adfs.browser())

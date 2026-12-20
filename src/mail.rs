@@ -7,12 +7,12 @@ use flectar_mail_core::{
     events::CoreEvent,
     models::{
         Account, AccountConfig, ActionKind, ActionParams, ActionTarget, AddPasswordAccountArgs,
-        Address, AddressBookChange, BlockOffer, BlockResult, CalendarConnection, CalendarEvent,
-        CancelledSend, CardDavConnection, ConnectCaldavArgs, ConnectCardDavArgs,
+        Address, AddressBookChange, BlockOffer, BlockResult, CalendarChange, CalendarConnection,
+        CalendarEvent, CancelledSend, CardDavConnection, ConnectCaldavArgs, ConnectCardDavArgs,
         ContactRecordCursor, ContactRecordPage, CreateEventArgs, CustomTheme, DraftAttachmentIn,
-        FolderInfo, ForwardedMessage, Importance, InvitationCard, JmapAddressBooks, JmapContacts,
-        KeptForSending, Label, ListOrder, ListOwner, MailGrouping, MailHistory, MailProfile,
-        MailProtocol, MailRule, MailboxBadgeCounts, MessageCursor, MessageDetail,
+        FolderInfo, ForwardedMessage, Importance, InvitationCard, JmapAddressBooks, JmapCalendars,
+        JmapContacts, KeptForSending, Label, ListOrder, ListOwner, MailGrouping, MailHistory,
+        MailProfile, MailProtocol, MailRule, MailboxBadgeCounts, MessageCursor, MessageDetail,
         MessageSearchCursor, MessageSummary, PerformActionArgs, PortableAccountConfig, Provider,
         QueueSendArgs, QueueSendResult, RsvpEventArgs, SaveDraftArgs, ScheduledSend, SearchCursor,
         SenderIdentity, ServerRules, ServerRulesAnswer, ServerSearchCursor, Settings, Snippet,
@@ -3222,6 +3222,24 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    pub async fn jmap_calendars(&self, account_id: i64) -> Result<JmapCalendars, String> {
+        self.core
+            .jmap_calendars(account_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub async fn change_jmap_calendars(
+        &self,
+        account_id: i64,
+        change: CalendarChange,
+    ) -> Result<JmapCalendars, String> {
+        self.core
+            .change_jmap_calendars(account_id, change)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     /// Sync the Gmail account's Google Contacts, after Google asks in the
     /// browser that `open_url` opens.
     pub async fn connect_google_contacts<F>(
@@ -4064,6 +4082,13 @@ impl CoreMailSource {
     pub async fn remove_calendar_connection(&self, connection_id: i64) -> Result<(), String> {
         self.core
             .remove_calendar_connection(connection_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub async fn use_jmap_calendars(&self, account_id: i64) -> Result<(), String> {
+        self.core
+            .use_jmap_calendars(account_id)
             .await
             .map_err(|error| error.to_string())
     }

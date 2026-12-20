@@ -649,10 +649,11 @@ pub struct AccountSettings {
     /// How often the account checks for new mail.
     #[serde(default)]
     pub check_interval: CheckInterval,
-    /// IMAP, JMAP and Gmail accounts: the server tells of new mail as it
-    /// arrives (IMAP IDLE, JMAP's event source; for Gmail, IMAP IDLE wakes
-    /// the sync through its API). Off, the account checks at its interval
-    /// instead. An account that checks only when asked doesn't
+    /// IMAP, JMAP, Gmail and Exchange accounts: the server tells of new
+    /// mail as it arrives (IMAP IDLE, JMAP's event source; for Gmail, IMAP
+    /// IDLE wakes the sync through its API; for Exchange, the streaming
+    /// notifications of its web services). Off, the account checks at its
+    /// interval instead. An account that checks only when asked doesn't
     /// listen either.
     #[serde(default = "push_default")]
     pub push: bool,
@@ -1828,6 +1829,74 @@ pub enum AddressBookChange {
         id: String,
     },
     /// Deletes it, with its contacts that are in no other address book.
+    Delete {
+        id: String,
+    },
+}
+
+/// The calendars of a JMAP account as its server has them
+/// (draft-ietf-jmap-calendars section 4), for the user to manage.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct JmapCalendars {
+    /// Whether the user may create calendars there.
+    pub may_create: bool,
+    /// Whether the server has a default calendar, which the user can
+    /// choose.
+    pub has_default: bool,
+    /// By their `sortOrder`, then by name.
+    pub calendars: Vec<JmapCalendar>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct JmapCalendar {
+    /// The server's id of it.
+    pub id: String,
+    pub name: String,
+    /// The color it shows in on this device while it syncs here, else the
+    /// server's, as `#rrggbb`. None while it has none.
+    pub color: Option<String>,
+    /// The calendar on this device, while it syncs here.
+    pub calendar_id: Option<i64>,
+    /// Where new events go on this device.
+    pub is_default: bool,
+    /// Its events sync to this device. Those only in calendars the user
+    /// doesn't subscribe to stay on the server.
+    pub is_subscribed: bool,
+    /// The user may add and change its events.
+    pub may_write: bool,
+    /// The user may delete it.
+    pub may_delete: bool,
+    /// Others have access to it.
+    pub shared: bool,
+}
+
+/// A change to a JMAP account's calendars on its server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CalendarChange {
+    Create {
+        name: String,
+    },
+    Rename {
+        id: String,
+        name: String,
+    },
+    /// The color it shows in, as `#rrggbb`.
+    Recolor {
+        id: String,
+        color: String,
+    },
+    /// Its events sync to this device, or stay on the server.
+    Subscribe {
+        id: String,
+        subscribed: bool,
+    },
+    /// New events go to it.
+    MakeDefault {
+        id: String,
+    },
+    /// Deletes it, with its events that are in no other calendar.
     Delete {
         id: String,
     },
@@ -4937,6 +5006,10 @@ pub struct CalendarConnection {
     pub last_error: Option<String>,
     /// Display names of the connection's calendars, in sidebar order.
     pub calendars: Vec<String>,
+    /// A CalDAV server syncing the calendars that the account's JMAP server
+    /// offers, which the user can switch to (see
+    /// [`crate::Core::use_jmap_calendars`]).
+    pub switches_to_jmap: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
