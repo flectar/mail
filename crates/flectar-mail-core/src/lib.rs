@@ -101,7 +101,10 @@ const MAX_INLINE_CID_IMAGES_PER_MESSAGE: usize = 32;
 
 /// Where a message's raw headers are stored, while its sender isn't shown
 /// verified, so the check can be read from them.
-fn unverified_raw_path(conn: &rusqlite::Connection, detail: &MessageDetail) -> Result<Option<String>> {
+fn unverified_raw_path(
+    conn: &rusqlite::Connection,
+    detail: &MessageDetail,
+) -> Result<Option<String>> {
     if detail.sender_verification.is_verified() {
         return Ok(None);
     }
@@ -26092,7 +26095,10 @@ mod body_image_tests {
 
         core.db
             .write(move |conn| {
-                conn.execute("UPDATE attachments SET file_path = NULL WHERE id = ?1", [logo])?;
+                conn.execute(
+                    "UPDATE attachments SET file_path = NULL WHERE id = ?1",
+                    [logo],
+                )?;
                 Ok(())
             })
             .await
