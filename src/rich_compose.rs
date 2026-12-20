@@ -1103,13 +1103,16 @@ impl RichComposeDocument {
                 self.typing_style.heading = self.paragraph_heading(next);
             }
             let (mut anchor, mut cursor) = (anchor, cursor);
+            let (mut start, mut new_end) = (start, new_end);
             if continued {
-                // An item Enter adds or moves out within a list shifts the numbers below it.
+                // An item Enter adds or moves out within a list shifts the numbers below it,
+                // and in a list joined from two, those above it too, which moves the edit.
                 let caret = valid_offset(&self.text, cursor);
                 let renumbering = list_renumbering(&self.text, caret..caret);
-                let mut offsets = [valid_offset(&self.text, anchor), caret];
+                let mut offsets = [valid_offset(&self.text, anchor), caret, start, new_end];
                 splice_plain(&mut self.text, &mut self.styles, &renumbering, &mut offsets);
                 (anchor, cursor) = (to_i32(offsets[0]), to_i32(offsets[1]));
+                (start, new_end) = (offsets[2], offsets[3]);
             }
             self.auto_link_urls();
             self.normalize_alignment(start..new_end);
@@ -7933,6 +7936,24 @@ mod tests {
             enter("\tIndented\nSig", 9),
             ("\tIndented\n\t\nSig".to_owned(), 11)
         );
+    }
+
+    /// Enter in a list joined from two counts the second one on from the first, so the items
+    /// above the caret get longer numbers, and the line end it typed moves with them.
+    #[test]
+    fn enter_in_a_list_joined_from_two_renumbers_the_items_above() {
+        let first: String = (1..=9).map(|n| format!("{n}. item\n")).collect();
+        for last in ["café", "東京"] {
+            let text = format!("{first}1. {last}");
+            let mut document = RichComposeDocument::default();
+            document.synchronize(&text, to_i32(text.len()), to_i32(text.len()));
+            let entered = format!("{text}\n");
+            let at = to_i32(entered.len());
+            let selection = document.synchronize_key_edit(&entered, at, at, "\n");
+            assert_eq!(document.text(), format!("{first}10. {last}\n11. "));
+            assert_eq!(selection.start as usize, document.text().len());
+            assert_style_coverage(&document);
+        }
     }
 
     #[test]
