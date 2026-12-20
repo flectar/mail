@@ -2148,6 +2148,14 @@ msgid "Could not remove calendar: {}"
 msgstr ""
 
 #: ui/app.slint
+msgid "Calendars now sync over JMAP."
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not switch calendars to JMAP: {}"
+msgstr ""
+
+#: ui/app.slint
 msgid "CardDAV connected and initial sync started."
 msgstr ""
 
@@ -4477,6 +4485,11 @@ msgstr ""
 
 #: ui/components/account-calendars.slint
 msgid "Calendar sync error: {}"
+msgstr ""
+
+#: ui/components/account-calendars.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "Switch to JMAP"
 msgstr ""
 
 #: ui/components/account-calendars.slint
@@ -12309,10 +12322,6 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Fix CardDAV"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Switch to JMAP"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
