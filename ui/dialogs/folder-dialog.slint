@@ -6,9 +6,9 @@ import { TypeScale } from "../typography.slint";
 
 // Folder editing belongs to the application overlay layer. Keeping this out of
 // the sidebar prevents clipping and centers the decision in the full window.
-// It names and deletes labels and address books too.
+// It names and deletes labels, address books and calendars too.
 export component FolderDialog inherits Rectangle {
-    // folder, label or address-book.
+    // folder, label, address-book or calendar.
     in property <string> item-kind: "folder";
     in property <string> mode: "create";
     in-out property <string> name: "";
@@ -24,7 +24,7 @@ export component FolderDialog inherits Rectangle {
     // Its mail is kept only on this device, so deleting it can't be undone:
     // a folder of local mail or of a POP3 account.
     in property <bool> device-only: false;
-    // An address book others have access to, who lose it too.
+    // An address book or calendar others have access to, who lose it too.
     in property <bool> shared: false;
     // Why the folder could not be created, while the dialog stays open.
     in property <string> error: "";
@@ -88,12 +88,15 @@ export component FolderDialog inherits Rectangle {
                 height: max(28px, self.preferred-height);
                 text: root.mode == "create" && root.item-kind == "label" ? @tr("New label")
                     : root.mode == "create" && root.item-kind == "address-book" ? @tr("New address book")
+                    : root.mode == "create" && root.item-kind == "calendar" ? @tr("New calendar")
                     : root.mode == "create" ? @tr("New folder")
                     : root.mode == "rename" && root.item-kind == "label" ? @tr("Rename label")
                     : root.mode == "rename" && root.item-kind == "address-book" ? @tr("Rename address book")
+                    : root.mode == "rename" && root.item-kind == "calendar" ? @tr("Rename calendar")
                     : root.mode == "rename" ? @tr("Rename folder")
                     : root.item-kind == "label" ? @tr("Delete label?")
                     : root.item-kind == "address-book" ? @tr("Delete address book?")
+                    : root.item-kind == "calendar" ? @tr("Delete calendar?")
                     : @tr("Delete folder?");
                 color: root.title-color;
                 font-size: TypeScale.heading;
@@ -115,6 +118,10 @@ export component FolderDialog inherits Rectangle {
                             ? root.shared
                                 ? @tr("Delete “{}” and its contacts from the server, for everyone it's shared with too? Contacts also in another address book stay there. This can't be undone.", root.name)
                                 : @tr("Delete “{}” and its contacts from the server? Contacts also in another address book stay there. This can't be undone.", root.name)
+                        : root.item-kind == "calendar"
+                            ? root.shared
+                                ? @tr("Delete “{}” and its events from the server, for everyone it's shared with too? This can't be undone.", root.name)
+                                : @tr("Delete “{}” and its events from the server? This can't be undone.", root.name)
                         : root.device-only
                             ? @tr("Delete “{}” and its contents from this device? This can't be undone.", root.name)
                             : @tr("Delete “{}” and its contents from the mail server?", root.name)
@@ -123,11 +130,15 @@ export component FolderDialog inherits Rectangle {
                             ? @tr("Rename this label in “{}”.", root.parent-name)
                             : root.item-kind == "address-book"
                                 ? @tr("Enter a new name for this address book.")
+                            : root.item-kind == "calendar"
+                                ? @tr("Enter a new name for this calendar.")
                                 : @tr("Enter a new name for this folder.")
                     : root.item-kind == "label"
                         ? @tr("Create a label in “{}”.", root.parent-name)
                     : root.item-kind == "address-book"
                         ? @tr("Create an address book in “{}”.", root.parent-name)
+                    : root.item-kind == "calendar"
+                        ? @tr("Create a calendar in “{}”.", root.parent-name)
                     : root.on-device
                         ? @tr("Mail in this folder is kept only on this device.")
                     : root.parent-name == ""
@@ -199,6 +210,7 @@ export component FolderDialog inherits Rectangle {
                     text: root.mode == "delete" ? @tr("Delete")
                         : root.mode == "create" && root.item-kind == "label" ? @tr("Create label")
                         : root.mode == "create" && root.item-kind == "address-book" ? @tr("Create address book")
+                        : root.mode == "create" && root.item-kind == "calendar" ? @tr("Create calendar")
                         : root.mode == "create" ? @tr("Create folder")
                         : @tr("Save");
                     destructive: root.mode == "delete";

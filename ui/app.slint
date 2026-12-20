@@ -19,6 +19,7 @@ import { SharedMailboxes } from "shared-mailboxes.slint";
 export { MessageSource } from "message-source.slint";
 export { FolderVisibility, FolderShownRow } from "folder-visibility.slint";
 export { AddressBooksUi, AddressBookRow } from "address-books.slint";
+export { CalendarsUi, CalendarRow } from "calendars.slint";
 export { Translation, TranslationLanguage } from "translation.slint";
 export { Ai, AiPromptRow } from "ai.slint";
 export { AiSummary } from "ai-summary.slint";
@@ -664,6 +665,8 @@ export global I18n {
         if (key == "Could not connect CalDAV: {}") { return @tr("Could not connect CalDAV: {}", argument); }
         if (key == "Calendar removed.") { return @tr("Calendar removed."); }
         if (key == "Could not remove calendar: {}") { return @tr("Could not remove calendar: {}", argument); }
+        if (key == "Calendars now sync over JMAP.") { return @tr("Calendars now sync over JMAP."); }
+        if (key == "Could not switch calendars to JMAP: {}") { return @tr("Could not switch calendars to JMAP: {}", argument); }
         if (key == "CardDAV connected and initial sync started.") { return @tr("CardDAV connected and initial sync started."); }
         if (key == "Could not connect CardDAV: {}") { return @tr("Could not connect CardDAV: {}", argument); }
         if (key == "Authorize contacts access in your browser.") { return @tr("Authorize contacts access in your browser."); }
@@ -687,6 +690,16 @@ export global I18n {
         if (key == "Could not stop syncing the address book: {}") { return @tr("Could not stop syncing the address book: {}", argument); }
         if (key == "Could not make the address book the default: {}") { return @tr("Could not make the address book the default: {}", argument); }
         if (key == "The server kept its default address book.") { return @tr("The server kept its default address book."); }
+        // The calendars of JMAP accounts (#910).
+        if (key == "Could not read the calendars: {}") { return @tr("Could not read the calendars: {}", argument); }
+        if (key == "Could not create the calendar: {}") { return @tr("Could not create the calendar: {}", argument); }
+        if (key == "Could not rename the calendar: {}") { return @tr("Could not rename the calendar: {}", argument); }
+        if (key == "Could not change the calendar's color: {}") { return @tr("Could not change the calendar's color: {}", argument); }
+        if (key == "Could not delete the calendar: {}") { return @tr("Could not delete the calendar: {}", argument); }
+        if (key == "Could not sync the calendar: {}") { return @tr("Could not sync the calendar: {}", argument); }
+        if (key == "Could not stop syncing the calendar: {}") { return @tr("Could not stop syncing the calendar: {}", argument); }
+        if (key == "Could not make the calendar the default: {}") { return @tr("Could not make the calendar the default: {}", argument); }
+        if (key == "The server kept its default calendar.") { return @tr("The server kept its default calendar."); }
         // What an account downloads ahead of time (#253).
         if (key == "Updating download settings…") { return @tr("Updating download settings…"); }
         if (key == "Download settings updated.") { return @tr("Download settings updated."); }
@@ -1390,6 +1403,7 @@ export component AppWindow inherits Window {
     callback connect_caldav(int, int, string, string, string);
     callback set_calendar_connection_enabled(int, bool);
     callback remove_calendar_connection(int);
+    callback use_jmap_calendars(int);
     callback connect_carddav(int, string, string, string);
     callback connect_google_contacts(int);
     callback set_account_carddav_enabled(int, bool);
@@ -3207,6 +3221,7 @@ export component AppWindow inherits Window {
             connect_caldav(account-id, connection-id, url, username, password) => { root.connect_caldav(account-id, connection-id, url, username, password); }
             set_calendar_connection_enabled(connection-id, enabled) => { root.set_calendar_connection_enabled(connection-id, enabled); }
             remove_calendar_connection(connection-id) => { root.remove_calendar_connection(connection-id); }
+            use_jmap_calendars(account-id) => { root.use_jmap_calendars(account-id); }
             connect_carddav(account-id, url, username, password) => { root.connect_carddav(account-id, url, username, password); }
             connect_google_contacts(account-id) => { root.connect_google_contacts(account-id); }
             set_account_carddav_enabled(account-id, enabled) => { root.set_account_carddav_enabled(account-id, enabled); }
