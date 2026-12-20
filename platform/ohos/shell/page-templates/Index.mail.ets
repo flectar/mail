@@ -181,7 +181,10 @@ struct Index {
   private memoryLevelHandler: (level: number) => void = (level: number): void => {
     this.nativeModule?.memoryLevel?.(level);
   };
-  private appIconGeneration: number = 0;
+  // The alternate icon Settings chose last ('' for the primary icon), and
+  // whether a switch is under way.
+  private wantedAppIcon: string = '';
+  private switchingAppIcon: boolean = false;
   // Animation reduction in the accessibility settings, which apps can read
   // from API 23.
   private reduceMotionHandler: (reduced: boolean) => void = (reduced: boolean): void => {
@@ -798,29 +801,66 @@ struct Index {
   // wants the alternate icon name from app.json5, or an empty name for the
   // primary orange icon.
   private applyAppIcon(icon: string): void {
-    const generation = ++this.appIconGeneration;
-    const alternate = icon === '' || icon === 'orange' ? '' : icon;
+    this.wantedAppIcon = icon === '' || icon === 'orange' ? '' : icon;
+    if (!this.switchingAppIcon) {
+      this.switchAppIcon().catch((error: BusinessError): void => {
+        hilog.error(0x0000, LOG_TAG, 'app icon switch failed: %{public}s', error.message);
+      });
+    }
+  }
+
+  // Bring the system's icon to the one Settings chose last, one call at a
+  // time, since the system may apply calls made together in either order.
+  // It sets and announces an icon again even when it already shows it, as
+  // the replay at every start would, so it is asked only for a different one.
+  private async switchAppIcon(): Promise<void> {
     if (deviceInfo.sdkApiVersion < 26
       || typeof bundleManager.setAlternateIcon !== 'function') {
       hilog.warn(0x0000, LOG_TAG, 'alternate app icons need API 26');
       return;
     }
-    bundleManager.setAlternateIcon(alternate).then((): void => {
-      if (generation === this.appIconGeneration) {
-        hilog.info(0x0000, LOG_TAG, 'app icon set: %{public}s',
-          alternate.length > 0 ? alternate : 'orange');
+    this.switchingAppIcon = true;
+    try {
+      // Undefined when the system didn't say, so the icon is set anyway.
+      let shown: string | undefined = undefined;
+      try {
+        const icons = await bundleManager.getAlternateIcons();
+        shown = '';
+        for (const info of icons) {
+          if (info.enabled) {
+            shown = info.iconName;
+          }
+        }
+      } catch (error) {
+        hilog.warn(0x0000, LOG_TAG, 'could not read the app icon: %{public}d',
+          (error as BusinessError).code);
       }
-    }).catch((error: BusinessError): void => {
-      if (generation !== this.appIconGeneration) {
-        return;
+      while (shown !== this.wantedAppIcon) {
+        const wanted = this.wantedAppIcon;
+        try {
+          await bundleManager.setAlternateIcon(wanted);
+          shown = wanted;
+          hilog.info(0x0000, LOG_TAG, 'app icon set: %{public}s',
+            wanted.length > 0 ? wanted : 'orange');
+        } catch (error) {
+          const failure = error as BusinessError;
+          if (wanted.length === 0 && failure.code === 17700309) {
+            // No alternate icon was enabled, so the primary one shows.
+            shown = '';
+          } else {
+            hilog.error(0x0000, LOG_TAG, 'app icon switch failed: %{public}d %{public}s',
+              failure.code, failure.message);
+            if (wanted === this.wantedAppIcon) {
+              return;
+            }
+            // Settings chose another icon meanwhile; try that one.
+            shown = undefined;
+          }
+        }
       }
-      if (alternate.length === 0 && error.code === 17700309) {
-        hilog.info(0x0000, LOG_TAG, 'app icon already default');
-        return;
-      }
-      hilog.error(0x0000, LOG_TAG, 'app icon switch failed: %{public}d %{public}s',
-        error.code, error.message);
-    });
+    } finally {
+      this.switchingAppIcon = false;
+    }
   }
 
   // A notification that launched the app arrives before the XComponent has
