@@ -36,11 +36,16 @@ fn main() {
             not(any(feature = "look-windows", feature = "look-material", feature = "look-apple"))
         },
         // The program can start in the look of its system, which ships
-        // beside it as a library (src/system_look.rs): on Windows.
-        look_host: { all(look_flectar, target_os = "windows") },
+        // beside it as a library (src/system_look.rs): on Windows and macOS.
+        look_host: { all(look_flectar, any(target_os = "windows", target_os = "macos")) },
         // The build is in the look of its system and can run as that
-        // library.
-        look_library: { all(feature = "look-windows", target_os = "windows") },
+        // library. cfg_aliases takes no comma after a list's last entry.
+        look_library: {
+            any(
+                all(feature = "look-windows", target_os = "windows"),
+                all(feature = "look-apple", target_os = "macos")
+            )
+        },
     }
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("ios") {
