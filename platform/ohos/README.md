@@ -316,9 +316,9 @@ handled (and asserted) in the script, do not "simplify" them away:
   icon). The page asks the system which icon it shows
   (`bundleManager.getAlternateIcons`) and switches only to a different one,
   one call at a time, since the system sets and announces an icon again even
-  when it already shows it. The alternate PNGs are copies of
-  `resources/app-icon/variants/*-512.png` from the shared repository. The
-  saved choice is stored by the shared app and replayed at startup.
+  when it already shows it. `resources/app-icon/generate.py` renders the
+  alternate PNGs full bleed, like `app_icon.png`. The saved choice is stored
+  by the shared app and replayed at startup.
 
 ## Lint
 
