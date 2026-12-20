@@ -50,7 +50,9 @@ fn only_hosts_with_a_consent_offer_withdrawal_and_it_needs_confirmation() {
     slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
     let app = AppWindow::new().unwrap();
     app.global::<MotionSettings>().set_enabled(false);
-    app.window().set_size(slint::PhysicalSize::new(1320, 800));
+    // Tall enough to show the About page down to the Privacy card, below
+    // the Credits card and Slint's badge, without scrolling.
+    app.window().set_size(slint::PhysicalSize::new(1320, 1000));
     app.set_startup_ready(true);
     app.set_startup_hydrated(true);
     app.set_connected_accounts(ModelRc::new(VecModel::from(vec![AccountRow {
