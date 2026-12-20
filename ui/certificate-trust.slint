@@ -331,9 +331,12 @@ export component CertificateTrustPanel inherits VerticalLayout {
             // Don't trust comes first, drawn left of Trust on a desktop and
             // above it on a phone, as Cancel is in ConfirmationDialog: Tab
             // and screen readers follow declaration order, so it is
-            // declared first too. On a phone the buttons stack, each as wide
-            // as the panel and at least a touch target tall, and their labels
-            // wrap rather than get cut.
+            // declared first too, and it takes the focus when the panel
+            // opens. Unlike ConfirmationDialog, which fills its confirm
+            // button, the panel fills Don't trust: trusting is a risk the
+            // user didn't ask to take. On a phone the buttons stack, each as
+            // wide as the panel and at least a touch target tall, and their
+            // labels wrap rather than get cut.
             HorizontalLayout {
                 alignment: root.compact ? LayoutAlignment.stretch : LayoutAlignment.end;
                 GridLayout {
