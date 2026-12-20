@@ -95,10 +95,20 @@ mod observability {
     pub(super) fn install() {
         static INSTALL: Once = Once::new();
         INSTALL.call_once(|| {
+            use tracing_subscriber::{
+                filter::Targets, layer::SubscriberExt, util::SubscriberInitExt,
+            };
+            // rmcp logs three lines at INFO for every request an AI agent's
+            // app makes.
+            let levels = Targets::new()
+                .with_default(tracing::Level::INFO)
+                .with_target("rmcp", tracing::Level::WARN);
             let _ = tracing_subscriber::fmt()
                 .with_ansi(false)
                 .with_max_level(tracing::Level::INFO)
                 .with_writer(HilogWriter::default)
+                .finish()
+                .with(levels)
                 .try_init();
             // Panics in the cdylib would otherwise kill the process silently
             // (application stderr is not visible on device): route them to
