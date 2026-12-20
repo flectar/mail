@@ -18,10 +18,8 @@ pub const API: &str = "https://graph.microsoft.com/v1.0/";
 const CHUNK_BYTES: u64 = 32 * 320 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(60 * 60);
-const ITEM_SELECT: &str =
-    "id,name,size,folder,file,createdDateTime,lastModifiedDateTime,eTag,cTag,parentReference,shared";
-const DELTA_SELECT: &str =
-    "id,name,size,folder,file,createdDateTime,lastModifiedDateTime,eTag,cTag,parentReference,shared,deleted,root";
+const ITEM_SELECT: &str = "id,name,size,folder,file,remoteItem,createdDateTime,lastModifiedDateTime,eTag,cTag,parentReference,shared";
+const DELTA_SELECT: &str = "id,name,size,folder,file,remoteItem,createdDateTime,lastModifiedDateTime,eTag,cTag,parentReference,shared,deleted,root";
 
 pub struct Page {
     pub nodes: Vec<FileNode>,
@@ -85,6 +83,34 @@ impl OneDriveClient {
         Ok(url)
     }
 
+    /// Build an item URL, supporting both own-drive items and `remoteItem`
+    /// shared items encoded as `drive:<drive_id>:<item_id>`.
+    fn item_url(&self, item_id: &str, suffix: &[&str]) -> Result<Url> {
+        if let Some(rest) = item_id.strip_prefix("drive:")
+            && let Some((drive_id, remote_id)) = rest.split_once(':')
+        {
+            let mut url = self
+                .api
+                .join("drives/")
+                .map_err(|_| err("Could not reach OneDrive."))?;
+            let mut segs = url
+                .path_segments_mut()
+                .map_err(|_| err("Could not reach OneDrive."))?;
+            segs.pop_if_empty()
+                .push(drive_id)
+                .push("items")
+                .push(remote_id)
+                .extend(suffix);
+            drop(segs);
+            return Ok(url);
+        }
+        let mut segs = Vec::with_capacity(2 + suffix.len());
+        segs.push("items");
+        segs.push(item_id);
+        segs.extend_from_slice(suffix);
+        self.drive_url(&segs)
+    }
+
     /// Validate that a pagination/delta link stays on the configured Graph API origin.
     fn same_origin_url(&self, raw: &str) -> Result<Url> {
         let url = Url::parse(raw).map_err(|_| err("OneDrive returned an invalid link."))?;
@@ -109,6 +135,7 @@ impl OneDriveClient {
         if status.is_success() {
             Ok(Ok(body))
         } else {
+            tracing::warn!(status = status.as_u16(), error = %body["error"], "OneDrive Graph API error");
             Ok(Err((status.as_u16(), body)))
         }
     }
@@ -133,7 +160,11 @@ impl OneDriveClient {
             .filter(|id| !id.is_empty())
             .ok_or_else(|| err("OneDrive did not return a drive identifier."))?
             .to_owned();
-        if let Some(name) = drive["name"].as_str().map(str::trim).filter(|n| !n.is_empty()) {
+        if let Some(name) = drive["name"]
+            .as_str()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+        {
             self.drive_name = name.to_owned();
         }
         self.quota_used = drive["quota"]["used"].as_u64();
@@ -177,7 +208,7 @@ impl OneDriveClient {
             let escaped = query.trim().replace('\'', "''");
             let search_seg = format!("search(q='{escaped}')");
             let mut url = match parent_id {
-                Some(id) => self.drive_url(&["items", id, &search_seg])?,
+                Some(id) => self.item_url(id, &[&search_seg])?,
                 None => self.drive_url(&["root", &search_seg])?,
             };
             url.query_pairs_mut()
@@ -186,7 +217,7 @@ impl OneDriveClient {
             url
         } else {
             let mut url = match parent_id {
-                Some(id) => self.drive_url(&["items", id, "children"])?,
+                Some(id) => self.item_url(id, &["children"])?,
                 None => self.drive_url(&["root", "children"])?,
             };
             url.query_pairs_mut()
@@ -201,22 +232,21 @@ impl OneDriveClient {
             .iter()
             .filter_map(|item| self.drive_item_to_node(item))
             .collect();
-        let next_link = body["@odata.nextLink"]
-            .as_str()
-            .map(str::to_owned);
+        let next_link = body["@odata.nextLink"].as_str().map(str::to_owned);
         Ok(Page { nodes, next_link })
     }
 
     /// Fetch one page of `/me/drive/root/delta` (or follow a `next_link` / `delta_link`).
     /// Returns `Err` with `"delta_expired"` marker when Graph responds `410 Gone`.
-    pub async fn delta_page(&self, cursor_url: Option<&str>) -> Result<std::result::Result<DeltaPage, ()>> {
+    pub async fn delta_page(
+        &self,
+        cursor_url: Option<&str>,
+    ) -> Result<std::result::Result<DeltaPage, ()>> {
         let url = if let Some(raw) = cursor_url {
             self.same_origin_url(raw)?
         } else {
             let mut url = self.drive_url(&["root", "delta"])?;
-            url.query_pairs_mut()
-                .append_pair("$top", &super::PAGE_SIZE.to_string())
-                .append_pair("$select", DELTA_SELECT);
+            url.query_pairs_mut().append_pair("$select", DELTA_SELECT);
             url
         };
         let body = match self.call(self.http.get(url)).await? {
@@ -289,7 +319,7 @@ impl OneDriveClient {
     pub async fn create_folder(&self, parent_id: Option<&str>, name: &str) -> Result<FileNode> {
         validate_name(name)?;
         let url = match parent_id {
-            Some(id) => self.drive_url(&["items", id, "children"])?,
+            Some(id) => self.item_url(id, &["children"])?,
             None => self.drive_url(&["root", "children"])?,
         };
         let item = self
@@ -325,16 +355,13 @@ impl OneDriveClient {
         let item = if size == 0 {
             // Graph upload sessions reject 0-byte files; upload empty content directly.
             let url = match replace_id {
-                Some(id) => self.drive_url(&["items", id, "content"])?,
+                Some(id) => self.item_url(id, &["content"])?,
                 None => self.child_action_url(parent_id, name, "content")?,
             };
             self.json(self.http.put(url).body(Vec::new())).await?
         } else {
             let (url, behavior) = match replace_id {
-                Some(id) => (
-                    self.drive_url(&["items", id, "createUploadSession"])?,
-                    "replace",
-                ),
+                Some(id) => (self.item_url(id, &["createUploadSession"])?, "replace"),
                 None => (
                     self.child_action_url(parent_id, name, "createUploadSession")?,
                     conflict_behavior(self.collision),
@@ -435,7 +462,7 @@ impl OneDriveClient {
 
     /// Download `node` to `destination` without leaking the Bearer token on redirect.
     pub async fn download_to(&self, node: &FileNode, destination: &Path) -> Result<()> {
-        let url = self.drive_url(&["items", &node.id, "content"])?;
+        let url = self.item_url(&node.id, &["content"])?;
         let response = self
             .http
             .get(url)
@@ -478,7 +505,7 @@ impl OneDriveClient {
     /// Rename an item in place.
     pub async fn rename(&self, item_id: &str, new_name: &str) -> Result<FileNode> {
         validate_name(new_name)?;
-        let url = self.drive_url(&["items", item_id])?;
+        let url = self.item_url(item_id, &[])?;
         let item = self
             .json(self.http.patch(url).json(&json!({
                 "name": new_name,
@@ -497,7 +524,7 @@ impl OneDriveClient {
         new_name: &str,
     ) -> Result<FileNode> {
         validate_name(new_name)?;
-        let url = self.drive_url(&["items", item_id])?;
+        let url = self.item_url(item_id, &[])?;
         let target_parent = parent_id.unwrap_or(&self.root_id);
         let item = self
             .json(self.http.patch(url).json(&json!({
@@ -512,14 +539,9 @@ impl OneDriveClient {
 
     /// Copy an item into `parent_id` (or root when `None`) as `new_name`.
     /// Polls Graph's async copy monitor briefly so small copies finish before refresh.
-    pub async fn copy(
-        &self,
-        item_id: &str,
-        parent_id: Option<&str>,
-        new_name: &str,
-    ) -> Result<()> {
+    pub async fn copy(&self, item_id: &str, parent_id: Option<&str>, new_name: &str) -> Result<()> {
         validate_name(new_name)?;
-        let mut url = self.drive_url(&["items", item_id, "copy"])?;
+        let mut url = self.item_url(item_id, &["copy"])?;
         url.query_pairs_mut().append_pair(
             "@microsoft.graph.conflictBehavior",
             conflict_behavior(self.collision),
@@ -584,7 +606,7 @@ impl OneDriveClient {
 
     /// Delete an item (moves it to the OneDrive recycle bin).
     pub async fn delete(&self, item_id: &str) -> Result<()> {
-        let url = self.drive_url(&["items", item_id])?;
+        let url = self.item_url(item_id, &[])?;
         let response = self
             .http
             .delete(url)
@@ -608,7 +630,7 @@ impl OneDriveClient {
         if email.is_empty() || email.len() > 256 {
             return Err(err("Enter a recipient email address."));
         }
-        let url = self.drive_url(&["items", item_id, "invite"])?;
+        let url = self.item_url(item_id, &["invite"])?;
         let role = if allow_write { "write" } else { "read" };
         self.json(self.http.post(url).json(&json!({
             "recipients": [{ "email": email }],
@@ -622,7 +644,7 @@ impl OneDriveClient {
 
     /// Create an anonymous sharing link for an item and return its `webUrl`.
     pub async fn create_link(&self, item_id: &str, allow_write: bool) -> Result<String> {
-        let url = self.drive_url(&["items", item_id, "createLink"])?;
+        let url = self.item_url(item_id, &["createLink"])?;
         let link_type = if allow_write { "edit" } else { "view" };
         let created = self
             .call(self.http.post(url).json(&json!({
@@ -648,7 +670,7 @@ impl OneDriveClient {
         if email.is_empty() {
             return Err(err("Enter a recipient email address."));
         }
-        let url = self.drive_url(&["items", item_id, "permissions"])?;
+        let url = self.item_url(item_id, &["permissions"])?;
         let body = self.json(self.http.get(url)).await?;
         let mut removed = 0usize;
         for perm in body["value"].as_array().into_iter().flatten() {
@@ -658,7 +680,7 @@ impl OneDriveClient {
                 .or_else(|| perm["invitation"]["email"].as_str())
                 .is_some_and(|e| e.eq_ignore_ascii_case(email));
             if matches_email && let Some(perm_id) = perm["id"].as_str() {
-                let del_url = self.drive_url(&["items", item_id, "permissions", perm_id])?;
+                let del_url = self.item_url(item_id, &["permissions", perm_id])?;
                 let resp = self
                     .http
                     .delete(del_url)
@@ -676,15 +698,35 @@ impl OneDriveClient {
             }
         }
         if removed == 0 {
-            return Err(err("No matching sharing permission found for that recipient."));
+            return Err(err(
+                "No matching sharing permission found for that recipient.",
+            ));
         }
         Ok(())
     }
 
     fn drive_item_to_node(&self, item: &Value) -> Option<FileNode> {
-        let id = item["id"].as_str()?.to_owned();
+        let remote = item["remoteItem"].as_object();
+        let (id, is_folder, file_obj) = if let Some(remote_obj) = remote
+            && let Some(remote_id) = remote_obj.get("id").and_then(Value::as_str)
+            && let Some(remote_drive) = remote_obj
+                .get("parentReference")
+                .and_then(|r| r.get("driveId"))
+                .and_then(Value::as_str)
+        {
+            (
+                format!("drive:{remote_drive}:{remote_id}"),
+                remote_obj.get("folder").is_some_and(Value::is_object),
+                remote_obj.get("file"),
+            )
+        } else {
+            (
+                item["id"].as_str()?.to_owned(),
+                item["folder"].is_object(),
+                item.get("file"),
+            )
+        };
         let name = item["name"].as_str()?.to_owned();
-        let is_folder = item["folder"].is_object();
         let parent_id = item["parentReference"]["id"]
             .as_str()
             .filter(|pid| !pid.is_empty() && *pid != self.root_id)
@@ -697,7 +739,10 @@ impl OneDriveClient {
         let media_type = if is_folder {
             None
         } else {
-            item["file"]["mimeType"].as_str().map(str::to_owned)
+            file_obj
+                .and_then(|f| f.get("mimeType"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
         };
         let size = if is_folder {
             None
@@ -960,7 +1005,10 @@ mod tests {
         assert_eq!(page1.nodes[0].size, None);
         assert!(!page1.nodes[1].is_directory());
         assert_eq!(page1.nodes[1].blob_id.as_deref(), Some("ctag-1"));
-        assert_eq!(page1.nodes[1].media_type.as_deref(), Some("application/pdf"));
+        assert_eq!(
+            page1.nodes[1].media_type.as_deref(),
+            Some("application/pdf")
+        );
         assert!(page1.next_link.is_some());
 
         let page2 = client
@@ -1051,7 +1099,11 @@ mod tests {
         assert_eq!(std::fs::read(&dest).unwrap(), b"hello onedrive");
 
         let reqs = server_task.await.unwrap();
-        assert!(reqs[2].to_lowercase().contains("authorization: bearer top-secret"));
+        assert!(
+            reqs[2]
+                .to_lowercase()
+                .contains("authorization: bearer top-secret")
+        );
         assert!(!reqs[3].to_lowercase().contains("authorization:"));
     }
 
@@ -1110,7 +1162,10 @@ mod tests {
                 "@odata.deltaLink": format!("{base}me/drive/root/delta?token=t1")
             }),
         ));
-        replies.push(json_reply(410, json!({ "error": { "code": "resyncRequired" } })));
+        replies.push(json_reply(
+            410,
+            json!({ "error": { "code": "resyncRequired" } }),
+        ));
         // delete
         replies.push((204, String::new(), Vec::new()));
 
@@ -1172,7 +1227,10 @@ mod tests {
         let link = client.create_link("f-1", false).await.unwrap();
         assert_eq!(link, "https://1drv.ms/u/s!abc");
 
-        client.invite("f-1", "alice@example.com", true).await.unwrap();
+        client
+            .invite("f-1", "alice@example.com", true)
+            .await
+            .unwrap();
         client.unshare("f-1", "ALICE@EXAMPLE.COM").await.unwrap();
 
         let delta = client.delta_page(None).await.unwrap().unwrap();

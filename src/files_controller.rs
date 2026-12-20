@@ -264,7 +264,20 @@ pub(crate) fn register(
             return;
         }
         if ui.get_busy() {
-            return;
+            // Double-clicking a folder fires `clicked` ("details") immediately
+            // before `double-clicked` ("enter"). Let navigation preempt an
+            // in-flight preview or details read instead of dropping it.
+            if matches!(action.as_str(), "enter" | "up")
+                && preview_pending.swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
+                generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if let Some(task) = pending.borrow_mut().take() {
+                    task.abort();
+                }
+                ui.set_busy(false);
+            } else {
+                return;
+            }
         }
         let Some(core) = inbox.borrow().core.as_ref().map(|c| c.file_core()) else {
             ui.set_status("Mail is still starting. Try again shortly.".into());
@@ -302,7 +315,11 @@ pub(crate) fn register(
         }
         let pdf_source = pdf_document.lock().unwrap().clone();
         let pdf_document = pdf_document.clone();
-        let selected = ui.get_selected();
+        let selected = if action.as_str() == "enter" {
+            a.parse::<i32>().unwrap_or_else(|_| ui.get_selected())
+        } else {
+            ui.get_selected()
+        };
         let collision = ui.get_collision();
         let case_insensitive = ui.get_case_insensitive();
         let action = action.to_string();

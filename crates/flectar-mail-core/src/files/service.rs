@@ -631,9 +631,7 @@ impl FilesService {
                     "jmap",
                 ),
                 FileClient::Dav(c) => (c.root.clone(), c.root.clone(), "dav"),
-                FileClient::OneDrive(c) => {
-                    (c.drive_id.clone(), c.drive_name.clone(), "onedrive")
-                }
+                FileClient::OneDrive(c) => (c.drive_id.clone(), c.drive_name.clone(), "onedrive"),
             };
             let space = super::store::space(&core.files_db, account, remote, name, protocol)
                 .await
@@ -760,7 +758,11 @@ impl FilesService {
                         .list(
                             parent.as_deref(),
                             &self.query,
-                            if more { self.next_link.as_deref() } else { None },
+                            if more {
+                                self.next_link.as_deref()
+                            } else {
+                                None
+                            },
                         )
                         .await
                         .map_err(|e| e.to_string())?;
@@ -1548,7 +1550,9 @@ async fn perform(
                         status = format!("Removed access for {}.", a.trim());
                     }
                     "metadata" | "remove-property" => {
-                        return Err("Editing custom properties is not supported on OneDrive.".into());
+                        return Err(
+                            "Editing custom properties is not supported on OneDrive.".into()
+                        );
                     }
                     "lock" | "unlock" => {
                         return Err("Locks are available through WebDAV.".into());

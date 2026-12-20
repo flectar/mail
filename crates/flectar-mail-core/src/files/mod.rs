@@ -320,9 +320,7 @@ impl Core {
                 && settings.endpoint.is_empty());
         if use_onedrive {
             if config.provider != Provider::Microsoft || config.auth_kind != AuthKind::Oauth2 {
-                return Err(err(
-                    "Connect OneDrive using a Microsoft OAuth account.",
-                ));
+                return Err(err("Connect OneDrive using a Microsoft OAuth account."));
             }
             if config.is_shared_mailbox() {
                 return Err(err(format!(
@@ -348,12 +346,8 @@ impl Core {
                 Err(error) => return Err(error),
             };
             return Ok(FileClient::OneDrive(
-                onedrive::OneDriveClient::connect_as(
-                    Owner::Account(account),
-                    onedrive::API,
-                    token,
-                )
-                .await?,
+                onedrive::OneDriveClient::connect_as(Owner::Account(account), onedrive::API, token)
+                    .await?,
             ));
         }
         if config.auth_kind != AuthKind::Password {

@@ -6,11 +6,11 @@ use crate::{Core, error::Result};
 use rusqlite::{OptionalExtension, params};
 
 pub async fn account(core: &Core, account: i64) -> Result<()> {
-    let _guard = core.file_work_lock.lock().await;
     let settings = core.file_connection_settings(account).await?;
     let mut client = core.connect_files(account, &settings).await?;
     match &mut client {
         FileClient::Jmap(c) => {
+            let _guard = core.file_work_lock.lock().await;
             // A successful session is authoritative about accessible accounts.
             let available = c.accounts.iter().map(|a| a.id.clone()).collect::<Vec<_>>();
             core.files_db.write(move |db|{let tx=db.transaction()?;
@@ -75,6 +75,7 @@ pub async fn account(core: &Core, account: i64) -> Result<()> {
             }
         }
         FileClient::Dav(c) => {
+            let _guard = core.file_work_lock.lock().await;
             let space = store::space(
                 &core.files_db,
                 account,
@@ -177,6 +178,7 @@ pub async fn account(core: &Core, account: i64) -> Result<()> {
                     }
                 }
                 if !full_scan {
+                    let _guard = core.file_work_lock.lock().await;
                     let state = new_delta_link;
                     core.files_db
                         .write(move |db| {
@@ -205,8 +207,8 @@ pub async fn account(core: &Core, account: i64) -> Result<()> {
                 }
             }
             if full_scan {
-                begin(core, space).await?;
                 let mut cursor: Option<String> = None;
+                let mut staged = Vec::new();
                 let final_delta;
                 loop {
                     let page = match c.delta_page(cursor.as_deref()).await? {
@@ -217,9 +219,7 @@ pub async fn account(core: &Core, account: i64) -> Result<()> {
                             ));
                         }
                     };
-                    if !page.upserted.is_empty() {
-                        stage(core, space, page.upserted).await?;
-                    }
+                    staged.extend(page.upserted);
                     if let Some(next) = page.next_link {
                         cursor = Some(next);
                     } else {
@@ -227,10 +227,16 @@ pub async fn account(core: &Core, account: i64) -> Result<()> {
                         break;
                     }
                 }
+                let _guard = core.file_work_lock.lock().await;
+                begin(core, space).await?;
+                if !staged.is_empty() {
+                    stage(core, space, staged).await?;
+                }
                 publish(core, space, final_delta).await?;
             }
         }
     }
+    let _guard = core.file_work_lock.lock().await;
     super::cache::sweep(core, account).await?;
     Ok(())
 }
