@@ -429,7 +429,7 @@ fn back_to_server_copy(
     let event_id = row.event.id;
     let copy = row.server_raw.as_deref().or(row.ical_raw.as_deref());
     let read = copy.and_then(|ics| {
-        let events = crate::calendar::parse_ics(ics);
+        let events = crate::calendar::parse_ics_on(ics, row.on_google);
         let main = events
             .iter()
             .find(|event| event.recurrence_id_ms.is_none())
@@ -2605,6 +2605,95 @@ mod tests {
             editor::read(&ical, "u2@example.com", None)
                 .html
                 .is_some_and(|html| html.contains("<b>this</b>"))
+        );
+    }
+
+    #[test]
+    fn an_unsent_edit_switched_over_reads_its_server_copy_as_its_calendar_does() {
+        let conn = crate::db::testutil::calendar_conn();
+        let offer = repo::jmap_calendars::JmapOffer {
+            account_id: 1,
+            base_url: "https://jmap.example.com".into(),
+            remote_account_id: "u1".into(),
+        };
+        // A copy another product wrote, with markup typed as text.
+        let copy = |uid: &str| {
+            format!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Example Corp//Calendar//EN\r\n\
+                 BEGIN:VEVENT\r\nUID:{uid}\r\nDTSTAMP:20261201T000000Z\r\n\
+                 DTSTART:20261221T090000Z\r\nDTEND:20261221T100000Z\r\nSUMMARY:Syntax\r\n\
+                 DESCRIPTION:Use <b>literal</b> &amp\\; here\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            )
+        };
+        let mut switching = Vec::new();
+        let mut events = Vec::new();
+        for (username, url, uid) in [
+            (
+                "alice",
+                "https://jmap.example.com/dav/work/",
+                "a@example.com",
+            ),
+            (
+                "alice@gmail.com",
+                "https://apidata.googleusercontent.com/caldav/v2/alice%40gmail.com/events",
+                "g@example.com",
+            ),
+        ] {
+            let mut connection = repo::caldav::ConnectionConfig {
+                id: 0,
+                account_id: 1,
+                kind: CalendarConnectionKind::Generic,
+                base_url: url.to_owned(),
+                username: username.to_owned(),
+                principal_url: None,
+                home_set_url: None,
+                enabled: false,
+                last_error: None,
+            };
+            connection.id = repo::caldav::insert_connection(&conn, &connection).unwrap();
+            let calendar = repo::caldav::upsert_calendar_with_initial_enabled(
+                &conn,
+                &connection,
+                url,
+                Some(uid),
+                None,
+                false,
+                true,
+            )
+            .unwrap();
+            let ics = copy(uid);
+            let event = crate::calendar::parse_ics(&ics).remove(0);
+            let href = format!("/{uid}.ics");
+            repo::calendar::upsert_remote(&conn, 1, calendar, &href, "\"1\"", &ics, &event)
+                .unwrap();
+            // Renamed here, which never reached the server.
+            conn.execute(
+                "UPDATE calendar_events SET dirty = 1, summary = 'Renamed' WHERE ical_uid = ?1",
+                [uid],
+            )
+            .unwrap();
+            switching.push(connection);
+            events.push(uid);
+        }
+        take_over(&conn, &offer, &switching).unwrap();
+        let description = |uid: &str| -> Option<String> {
+            conn.query_row(
+                "SELECT description FROM calendar_events
+                 WHERE ical_uid = ?1 AND summary = 'Syntax'",
+                [uid],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        // As written, its calendar not being on Google.
+        assert_eq!(
+            description(events[0]).as_deref(),
+            Some("Use <b>literal</b> &amp; here")
+        );
+        // On Google, whatever its product, read as Google writes it.
+        assert_eq!(
+            description(events[1]).as_deref(),
+            Some("Use literal & here")
         );
     }
 
