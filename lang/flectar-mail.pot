@@ -3793,6 +3793,17 @@ msgid ""
 msgstr ""
 
 #: ui/app.slint
+msgid "Finding your organization's sign-in page…"
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"Complete sign-in in your browser, or choose Cancel here. If the sign-in page "
+"shows an error, your organization's administrator may need to set up Flectar "
+"Mail first."
+msgstr ""
+
+#: ui/app.slint
 msgid "Certificate imported. Connect to verify the server."
 msgstr ""
 
@@ -12994,6 +13005,11 @@ msgstr ""
 msgid ""
 "Proton Bridge: use the local servers, ports and password shown in Bridge, "
 "and match its encryption settings."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
+msgid "Sign in through your organization"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
