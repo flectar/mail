@@ -76,6 +76,28 @@ fn save(path: &Path, mode: RendererMode) -> Result<(), Box<dyn std::error::Error
     Ok(())
 }
 
+/// A launch that finds the guard file of a GPU start that never finished
+/// (`gpu_start`) puts the saved choice back to CPU, as the next start would
+/// end the same way. Returns the choice to start with, and whether that
+/// happened, for Settings to say so. GPU mode stays off until it is chosen
+/// again.
+#[cfg(desktop)]
+pub(crate) fn recover(path: &Path, guard: &Path, preferred: RendererMode) -> (RendererMode, bool) {
+    if !guard.exists() {
+        return (preferred, false);
+    }
+    eprintln!("the last GPU start did not finish; going back to CPU / Low Memory mode");
+    let saved = preferred == RendererMode::Cpu
+        || save(path, RendererMode::Cpu)
+            .inspect_err(|error| eprintln!("could not save renderer preference: {error}"))
+            .is_ok();
+    // An unsaved choice keeps its guard, so the next launch comes here again.
+    if saved && let Err(error) = std::fs::remove_file(guard) {
+        eprintln!("could not remove the GPU start guard: {error}");
+    }
+    (RendererMode::Cpu, true)
+}
+
 /// Set on the CPU process that replaces one whose GPU startup failed.
 const GPU_FALLBACK: &str = "FLECTAR_GPU_FALLBACK";
 
@@ -275,6 +297,43 @@ mod tests {
             std::fs::write(&path, bytes).unwrap();
             assert_eq!(load(&path), RendererMode::Cpu);
         }
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn a_gpu_start_that_never_finished_puts_the_choice_back_to_cpu() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("renderer.json");
+        let guard = crate::gpu_start::guard_path(dir.path());
+        save(&path, RendererMode::Gpu).unwrap();
+        // No guard: the last start finished, or was refused with an error.
+        assert_eq!(
+            recover(&path, &guard, RendererMode::Gpu),
+            (RendererMode::Gpu, false)
+        );
+        assert_eq!(load(&path), RendererMode::Gpu);
+
+        std::fs::write(&guard, "").unwrap();
+        assert_eq!(
+            recover(&path, &guard, RendererMode::Gpu),
+            (RendererMode::Cpu, true)
+        );
+        assert_eq!(load(&path), RendererMode::Cpu);
+        assert!(!guard.exists(), "the next launch starts as chosen");
+        assert_eq!(
+            recover(&path, &guard, load(&path)),
+            (RendererMode::Cpu, false)
+        );
+
+        // A choice that cannot be saved keeps its guard, and CPU mode with it.
+        let unwritable = dir.path().join("missing").join("renderer.json");
+        std::fs::write(dir.path().join("missing"), "").unwrap();
+        std::fs::write(&guard, "").unwrap();
+        assert_eq!(
+            recover(&unwritable, &guard, RendererMode::Gpu),
+            (RendererMode::Cpu, true)
+        );
+        assert!(guard.exists());
     }
 
     #[cfg(all(desktop, feature = "gpu-renderer"))]
