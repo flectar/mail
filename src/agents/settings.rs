@@ -340,17 +340,27 @@ impl Page {
 
     /// On OpenHarmony the app serves MCP's Streamable HTTP transport itself,
     /// so the setup text is the loopback address while access is on. The page
-    /// draws its own localized hint.
+    /// draws its own localized hint. Until the server starts, at the app's
+    /// start, the page shows neither the address nor a failure.
     #[cfg(http_agents)]
     fn show_http_setup(&self) {
+        use super::http::{self, Endpoint};
         let Some(app) = self.app.upgrade() else {
             return;
         };
         let ui = app.global::<AccessUi>();
-        let enabled = ui.get_enabled();
-        let endpoint = enabled.then(super::http::endpoint_url).flatten();
-        ui.set_setup_failed(enabled && endpoint.is_none());
-        ui.set_setup_text(endpoint.unwrap_or_default().into());
+        let endpoint = if ui.get_enabled() {
+            http::endpoint()
+        } else {
+            Endpoint::Closed
+        };
+        let (address, failed) = match endpoint {
+            Endpoint::Open(address) => (address, false),
+            Endpoint::Failed => (String::new(), true),
+            Endpoint::Closed => (String::new(), false),
+        };
+        ui.set_setup_failed(failed);
+        ui.set_setup_text(address.into());
         ui.set_install_label(SharedString::new());
     }
 

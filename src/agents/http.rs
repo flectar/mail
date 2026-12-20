@@ -41,13 +41,25 @@ use tokio_util::sync::CancellationToken;
 /// closed instead of spawning unbounded tasks.
 const MAX_CONNECTIONS: usize = 32;
 
-/// The loopback address currently served, while agents are on.
-static ENDPOINT: Mutex<Option<String>> = Mutex::new(None);
+/// What the settings page shows of the endpoint.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Endpoint {
+    /// Nothing is served: agent access is off, or the app hasn't started
+    /// the server yet.
+    Closed,
+    /// The Streamable HTTP address a local MCP app can use.
+    Open(String),
+    /// The server couldn't start.
+    Failed,
+}
 
-/// The Streamable HTTP address a local MCP app can use, while the server is
-/// running.
-pub(super) fn endpoint_url() -> Option<String> {
-    ENDPOINT.lock().ok().and_then(|endpoint| endpoint.clone())
+static ENDPOINT: Mutex<Endpoint> = Mutex::new(Endpoint::Closed);
+
+pub(super) fn endpoint() -> Endpoint {
+    match ENDPOINT.lock() {
+        Ok(endpoint) => endpoint.clone(),
+        Err(_) => Endpoint::Closed,
+    }
 }
 
 /// Answers MCP requests in the app process, using the same tool dispatch,
@@ -149,16 +161,28 @@ impl Drop for HttpAgentServer {
         self.cancel.cancel();
         self.task.abort();
         if let Ok(mut endpoint) = ENDPOINT.lock()
-            && endpoint.as_deref() == Some(self.url.as_str())
+            && matches!(&*endpoint, Endpoint::Open(url) if *url == self.url)
         {
-            *endpoint = None;
+            *endpoint = Endpoint::Closed;
         }
     }
 }
 
 impl HttpAgentServer {
-    /// Bind loopback and start serving MCP's Streamable HTTP transport.
+    /// Bind loopback and start serving MCP's Streamable HTTP transport. The
+    /// endpoint then shows its address, or that it couldn't start.
     pub(super) fn start(runtime: &Handle, core: Arc<Core>) -> io::Result<Self> {
+        let started = Self::serve(runtime, core);
+        if let Ok(mut endpoint) = ENDPOINT.lock() {
+            *endpoint = match &started {
+                Ok(server) => Endpoint::Open(server.url.clone()),
+                Err(_) => Endpoint::Failed,
+            };
+        }
+        started
+    }
+
+    fn serve(runtime: &Handle, core: Arc<Core>) -> io::Result<Self> {
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
         listener.set_nonblocking(true)?;
         let address = listener.local_addr()?;
@@ -250,9 +274,6 @@ impl HttpAgentServer {
                 });
             }
         });
-        if let Ok(mut endpoint) = ENDPOINT.lock() {
-            *endpoint = Some(url.clone());
-        }
         Ok(Self { cancel, task, url })
     }
 }
@@ -365,7 +386,7 @@ mod tests {
             .await
             .unwrap();
         let server = HttpAgentServer::start(&Handle::current(), Arc::clone(&core)).unwrap();
-        assert_eq!(endpoint_url().as_deref(), Some(server.url.as_str()));
+        assert_eq!(endpoint(), Endpoint::Open(server.url.clone()));
         let (address, token_path) = server
             .url
             .strip_prefix("http://")
@@ -483,6 +504,6 @@ mod tests {
 
         // The address goes with the server.
         drop(server);
-        assert_eq!(endpoint_url(), None);
+        assert_eq!(endpoint(), Endpoint::Closed);
     }
 }
