@@ -26,6 +26,7 @@ mod avatar_tone;
 ))]
 mod badge_pixels;
 mod block_sender;
+mod body_prefetch;
 mod browser;
 pub use browser::ExternalUrlOpener;
 mod calendar;
@@ -5073,6 +5074,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             std::mem::take(&mut *pending)
         };
+        body_prefetch::invalidate(&pending.changed_threads, pending.all_mail_changed);
         if pending.all_mail_changed || !pending.changed_threads.is_empty() {
             mail_list_refresh_requested_for_core.set(true);
             mail_metadata_refresh_requested_for_core.set(true);
@@ -5393,6 +5395,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                             "Message refresh failed: {}",
                             error,
                         ));
+                    }
+                    if is_selected {
+                        mail_view_model::prefetch_neighbours(
+                            &app,
+                            &message_load_state,
+                            &message_load_runtime,
+                        );
                     }
                 }
                 Err(error) => {
