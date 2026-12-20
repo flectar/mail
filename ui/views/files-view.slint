@@ -70,6 +70,8 @@ export global FilesUi {
     in-out property <bool> can-more: false;
     in-out property <bool> can-up: false;
     in-out property <bool> webdav: false;
+    in-out property <bool> onedrive: false;
+    in-out property <bool> account-is-microsoft: false;
     in-out property <string> endpoint;
     in-out property <string> path: @tr("Email attachments");
     in-out property <string> query;
@@ -176,7 +178,7 @@ component FilesNavigation inherits Rectangle {
                                 }
                                 if self.expanded : FilesSidebarItem {
                                     row-height: root.touch-row;
-                                    label: @tr("Server storage");
+                                    label: account.provider == "microsoft" ? @tr("OneDrive") : @tr("Server storage");
                                     icon: SidebarMetrics.plain-icons ? Icons.files : Icons.files-filled;
                                     own-color: SettingsIconPalette.storage;
                                     selected: parent.storage-shown && FilesUi.storage-accounts.length == 0;
@@ -204,7 +206,7 @@ component FilesNavigation inherits Rectangle {
                     spacing: SidebarStyle.row-gap;
                     Rectangle { height: 1px; background: AppTheme.border; }
                     Rectangle { height: 6px; }
-                    if FilesUi.connected && !FilesUi.webdav : FilesSidebarItem {
+                    if FilesUi.connected && !FilesUi.webdav && !FilesUi.onedrive : FilesSidebarItem {
                         row-height: root.touch-row;
                         label: @tr("Sharing activity");
                         icon: SidebarMetrics.plain-icons ? Icons.bell : Icons.bell-filled;
@@ -593,7 +595,13 @@ export component FilesView inherits Rectangle {
                     alignment: center; padding: 24px; spacing: 12px;
                     Image { source: Icons.files; width: 40px; height: 40px; colorize: AppTheme.muted; horizontal-stretch: 0; }
                     Text { text: @tr("No files to show"); color: AppTheme.heading; font-weight: 600; font-size: TypeScale.body; horizontal-alignment: center; }
-                    Text { text: FilesUi.attachments ? @tr("Attachments from synchronized messages will appear here.") : FilesUi.connected ? @tr("Upload a file or create a folder to get started.") : @tr("Select an account and connect its storage."); color: AppTheme.secondary; wrap: word-wrap; horizontal-alignment: center; }
+                    Text { text: FilesUi.attachments ? @tr("Attachments from synchronized messages will appear here.") : FilesUi.connected ? @tr("Upload a file or create a folder to get started.") : FilesUi.account-is-microsoft ? @tr("Connect OneDrive to browse and manage your files.") : @tr("Select an account and connect its storage."); color: AppTheme.secondary; wrap: word-wrap; horizontal-alignment: center; }
+                    if !FilesUi.attachments && !FilesUi.connected && FilesUi.account-is-microsoft : Button {
+                        text: @tr("Connect OneDrive");
+                        primary: true;
+                        enabled: !FilesUi.busy;
+                        clicked => { FilesUi.command("connect", "", "onedrive"); }
+                    }
                 }
                 WorkspaceListTransition {
                     x: 0px;
@@ -857,7 +865,7 @@ export component FilesView inherits Rectangle {
                     Button { text: @tr("Move…"); enabled: root.selected-row.renameable; clicked => { root.value = root.selected-row.name; root.destination = ""; FilesUi.collision = 0; FilesUi.case-insensitive = false; FilesUi.dialog = "move"; } }
                     Button { text: @tr("Copy…"); enabled: root.selected-row.readable; clicked => { root.value = root.selected-row.name; root.destination = ""; root.copy-space = FilesUi.storage-account; FilesUi.collision = 0; FilesUi.case-insensitive = false; FilesUi.dialog = "copy"; } }
                     if !root.selected-row.directory : Button { text: @tr("Replace content…"); enabled: root.selected-row.writable; clicked => { FilesUi.dialog = ""; FilesUi.command("replace", "" + FilesUi.selected, ""); } }
-                    Button { text: @tr("Properties…"); enabled: root.selected-row.writable; clicked => { root.created = root.selected-row.created; root.modified = root.selected-row.modified; root.accessed = root.selected-row.accessed; root.executable = root.selected-row.executable; root.subscribed = root.selected-row.subscribed; root.value = ""; FilesUi.dialog = "metadata"; } }
+                    if !FilesUi.onedrive : Button { text: @tr("Properties…"); enabled: root.selected-row.writable; clicked => { root.created = root.selected-row.created; root.modified = root.selected-row.modified; root.accessed = root.selected-row.accessed; root.executable = root.selected-row.executable; root.subscribed = root.selected-row.subscribed; root.value = ""; FilesUi.dialog = "metadata"; } }
                     Button { text: @tr("Sharing…"); has-icon: true; icon: Icons.share; enabled: root.selected-row.shareable; clicked => { root.value = ""; root.allow-write = false; root.allow-properties=false; root.allow-add = false; root.allow-rename = false; root.allow-delete = false; root.allow-share = false; FilesUi.dialog = "share"; } }
                     if FilesUi.can-lock : Button { text: root.selected-row.owns-lock ? @tr("Release lock") : @tr("Lock…"); enabled: root.selected-row.writable; clicked => { if root.selected-row.owns-lock {FilesUi.dialog="";FilesUi.command("unlock","","");}else{FilesUi.dialog="lock";} } }
                     if FilesUi.can-lock && root.selected-row.owns-lock : Button { text: @tr("Renew lock for 5 minutes"); enabled: root.selected-row.writable; clicked => { FilesUi.dialog = ""; FilesUi.command("lock", "300", ""); } }
@@ -867,16 +875,16 @@ export component FilesView inherits Rectangle {
                 if FilesUi.dialog == "folder" || FilesUi.dialog == "rename" || FilesUi.dialog == "move" || FilesUi.dialog == "copy" : LineEdit { text <=> root.value; input-label: @tr("Name"); placeholder-text: @tr("Name"); }
                 if FilesUi.dialog == "move" || FilesUi.dialog == "copy" : VerticalBox {
                     padding: 0px; spacing: 8px;
-                    if FilesUi.dialog == "copy" && !FilesUi.webdav : Select { height: LayoutMetrics.medium-control-height; vertical-stretch: 0; model: FilesUi.storage-accounts; current-index <=> root.copy-space; }
+                    if FilesUi.dialog == "copy" && !FilesUi.webdav && !FilesUi.onedrive : Select { height: LayoutMetrics.medium-control-height; vertical-stretch: 0; model: FilesUi.storage-accounts; current-index <=> root.copy-space; }
                     Text { text: @tr("Destination folder path (for example /Documents). Leave empty for the current folder, or the root of another storage space."); wrap: word-wrap; color: AppTheme.secondary; font-size: TypeScale.caption; }
                     LineEdit { text <=> root.destination; input-label: @tr("Destination folder"); placeholder-text: "/Documents"; }
                 }
                 if FilesUi.dialog == "share" : VerticalBox {
                     padding: 0px; spacing: 8px;
-                    Text { text: FilesUi.webdav ? @tr("Enter the recipient’s principal URL on this server.") : @tr("Enter the recipient’s email or principal ID on this server."); wrap: word-wrap; color: AppTheme.secondary; font-size: TypeScale.caption; }
-                    LineEdit { text <=> root.value; input-label: @tr("Recipient"); placeholder-text: @tr("Recipient"); }
-                    CheckBox { text: FilesUi.webdav ? @tr("Allow editing") : @tr("Modify content"); checked <=> root.allow-write; }
-                    VerticalBox {
+                    Text { text: FilesUi.onedrive ? @tr("Enter a recipient’s email to invite them, or leave empty to create a shareable link.") : FilesUi.webdav ? @tr("Enter the recipient’s principal URL on this server.") : @tr("Enter the recipient’s email or principal ID on this server."); wrap: word-wrap; color: AppTheme.secondary; font-size: TypeScale.caption; }
+                    LineEdit { text <=> root.value; input-label: @tr("Recipient"); placeholder-text: FilesUi.onedrive ? @tr("Recipient email (optional for link)") : @tr("Recipient"); }
+                    CheckBox { text: FilesUi.webdav || FilesUi.onedrive ? @tr("Allow editing") : @tr("Modify content"); checked <=> root.allow-write; }
+                    if !FilesUi.onedrive : VerticalBox {
                         padding: 0px; spacing: 4px;
                         if FilesUi.webdav : CheckBox {text:@tr("Modify properties");checked <=> root.allow-properties;}
                         CheckBox { text: @tr("Add children"); checked <=> root.allow-add; }
@@ -897,7 +905,7 @@ export component FilesView inherits Rectangle {
                     Text {text:@tr("If a name already exists");color:AppTheme.secondary;}
                     Select {height:LayoutMetrics.medium-control-height;vertical-stretch:0;model:[@tr("Stop and report conflict"),@tr("Keep both with a new name"),@tr("Replace existing"),@tr("Keep newest")];current-index <=> FilesUi.collision;}
                     if FilesUi.collision>=2 : Text {text:@tr("This can replace existing content at the destination.");color:AppTheme.secondary;wrap:word-wrap;}
-                    if !FilesUi.webdav : CheckBox {text:@tr("Compare names without case");checked <=> FilesUi.case-insensitive;}
+                    if !FilesUi.webdav && !FilesUi.onedrive : CheckBox {text:@tr("Compare names without case");checked <=> FilesUi.case-insensitive;}
                 }
                 if FilesUi.dialog == "metadata" : VerticalBox {
                     padding: 0px; spacing: 8px;
@@ -921,7 +929,7 @@ export component FilesView inherits Rectangle {
                 HorizontalBox {
                     padding: 0px;
                     Button { text: @tr("Cancel"); clicked => { FilesUi.dialog = ""; } }
-                    if FilesUi.dialog != "manage" : Button { text: FilesUi.dialog == "delete" ? @tr("Delete permanently") : @tr("Save"); primary: FilesUi.dialog != "delete"; destructive: FilesUi.dialog == "delete"; enabled: !FilesUi.busy && (FilesUi.dialog == "delete" || FilesUi.dialog == "metadata" || FilesUi.dialog == "lock" || FilesUi.dialog == "filter" || root.value != ""); clicked => { if FilesUi.dialog == "metadata" && !FilesUi.webdav {
+                    if FilesUi.dialog != "manage" : Button { text: FilesUi.dialog == "delete" ? @tr("Delete permanently") : FilesUi.dialog == "share" && FilesUi.onedrive && root.value == "" ? @tr("Create link") : @tr("Save"); primary: FilesUi.dialog != "delete"; destructive: FilesUi.dialog == "delete"; enabled: !FilesUi.busy && (FilesUi.dialog == "delete" || FilesUi.dialog == "metadata" || FilesUi.dialog == "lock" || FilesUi.dialog == "filter" || (FilesUi.dialog == "share" && FilesUi.onedrive) || root.value != ""); clicked => { if FilesUi.dialog == "metadata" && !FilesUi.webdav {
                         FilesUi.command("metadata", root.created + "|" + root.modified + "|" + root.accessed, (root.executable ? "x" : "") + (root.subscribed ? "s" : ""));
                     } else if FilesUi.dialog=="filter" {
                         FilesUi.command("filter","","");
@@ -929,7 +937,7 @@ export component FilesView inherits Rectangle {
                         FilesUi.command("lock","300",(root.shared-lock?"s":"")+(root.recursive-lock?"r":""));
                     } else if FilesUi.dialog=="metadata" && FilesUi.webdav {
                         FilesUi.command("metadata",root.value,root.property-namespace+"|"+root.property-name);
-                    } else if FilesUi.dialog == "copy" && !FilesUi.webdav {
+                    } else if FilesUi.dialog == "copy" && !FilesUi.webdav && !FilesUi.onedrive {
                         FilesUi.command("copy-space", root.value, "" + root.copy-space + "|" + root.destination);
                     } else {
                         FilesUi.command(FilesUi.dialog, root.value, FilesUi.dialog == "share" ? (root.allow-write ? "w" : "") + (root.allow-add ? "a" : "") + (root.allow-rename ? "r" : "") + (root.allow-delete ? "d" : "") + (root.allow-share ? "s" : "") + (root.allow-properties ? "p" : "") : root.destination);
@@ -968,8 +976,12 @@ export component FilesView inherits Rectangle {
                     label: account.email; selected: FilesUi.selected-account-id == account.id;
                     clicked(scope) => { root.navigate("account-id", "" + account.id, "attachments"); }
                 }
-                Text { text: @tr("Uses the selected account’s saved credentials."); color: AppTheme.secondary; font-size: TypeScale.caption; }
-                VerticalBox {
+                Text { text: FilesUi.account-is-microsoft ? @tr("Uses your Microsoft account’s OneDrive. Your browser may open to grant OneDrive access.") : @tr("Uses the selected account’s saved credentials."); color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap; }
+                if FilesUi.account-is-microsoft : VerticalBox {
+                    alignment: start; padding: 0px; spacing: 8px;
+                    Button { text: @tr("Connect OneDrive"); primary: true; enabled: FilesUi.account > 0 && !FilesUi.busy; clicked => { root.connection-attempted = true; FilesUi.command("connect", "", "onedrive"); } }
+                }
+                if !FilesUi.account-is-microsoft : VerticalBox {
                     alignment: start; padding: 0px; spacing: 8px;
                     Select { height: LayoutMetrics.medium-control-height; vertical-stretch: 0; model: ["JMAP", "WebDAV"]; current-index: FilesUi.webdav ? 1 : 0; enabled: !FilesUi.busy; selected(value) => { FilesUi.webdav = self.current-index == 1; } }
                     LineEdit { text <=> FilesUi.endpoint; input-label: @tr("Storage URL"); placeholder-text: FilesUi.webdav ? "https://mail.example.com/dav/file/username/" : "https://mail.example.com"; enabled: !FilesUi.busy; horizontal-stretch: 1; }

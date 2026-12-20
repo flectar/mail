@@ -5,6 +5,7 @@ use rusqlite::Connection;
 const MIGRATIONS: &[&str] = &[
     include_str!("migrations/files_001.sql"),
     include_str!("migrations/files_002.sql"),
+    include_str!("migrations/files_003.sql"),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 pub fn run(conn: &mut Connection) -> Result<()> {
@@ -15,10 +16,18 @@ pub fn run(conn: &mut Connection) -> Result<()> {
         ));
     }
     for (index, sql) in MIGRATIONS.iter().enumerate().skip(version as usize) {
-        let tx = conn.transaction()?;
-        tx.execute_batch(sql)?;
-        tx.pragma_update(None, "user_version", (index + 1) as i64)?;
-        tx.commit()?;
+        let target = (index + 1) as i64;
+        if target == 3 {
+            super::migrations::rebuild_tables(conn, "Files", target, |tx| {
+                tx.execute_batch(sql)?;
+                Ok(())
+            })?;
+        } else {
+            let tx = conn.transaction()?;
+            tx.execute_batch(sql)?;
+            tx.pragma_update(None, "user_version", target)?;
+            tx.commit()?;
+        }
     }
     Ok(())
 }

@@ -64,6 +64,7 @@ pub async fn content(
     match client.ok_or_else(|| err("Storage is disconnected."))? {
         FileClient::Jmap(c) => c.download_to(node, &path).await?,
         FileClient::Dav(c) => c.download_to(node, &path).await?,
+        FileClient::OneDrive(c) => c.download_to(node, &path).await?,
     }
     let size = tokio::fs::metadata(&path).await?.len() as i64;
     let remote = node.id.clone();

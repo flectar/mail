@@ -4,6 +4,7 @@ pub mod cache;
 pub mod dav;
 pub mod jmap;
 pub mod mail_search;
+pub mod onedrive;
 pub mod progress;
 #[cfg(test)]
 #[path = "tests.rs"]
@@ -20,7 +21,7 @@ use crate::{
     Core,
     accounts::credentials::{self, Slot},
     error::{CoreError, Result},
-    models::AuthKind,
+    models::{AuthKind, Provider},
     net::proxy::Owner,
 };
 use rusqlite::{OptionalExtension, params};
@@ -170,10 +171,14 @@ pub struct AttachmentFile {
     pub date: i64,
     pub cached: bool,
 }
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConnectionSettings {
+    #[serde(default)]
     pub endpoint: String,
+    #[serde(default)]
     pub webdav: bool,
+    #[serde(default)]
+    pub onedrive: bool,
 }
 
 fn attachment_match_query(query: &str) -> String {
@@ -283,6 +288,20 @@ impl Core {
             tx.commit()?; Ok(())
         }).await
     }
+    /// Grants Microsoft Graph `Files.ReadWrite` consent if not already granted,
+    /// and checks that the account has an accessible OneDrive.
+    pub async fn authorize_onedrive_files(
+        &self,
+        account: i64,
+        open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
+    ) -> Result<()> {
+        let token = self
+            .graph_token_with_consent(account, crate::oauth::providers::MS_FILES_SCOPE, open_url)
+            .await?;
+        onedrive::OneDriveClient::connect_as(Owner::Account(account), onedrive::API, token).await?;
+        Ok(())
+    }
+
     pub async fn connect_files(
         &self,
         account: i64,
@@ -294,6 +313,49 @@ impl Core {
             .into_iter()
             .find(|a| a.id == account)
             .ok_or_else(|| err("Account was removed."))?;
+        let use_onedrive = settings.onedrive
+            || (config.provider == Provider::Microsoft
+                && config.auth_kind == AuthKind::Oauth2
+                && !settings.webdav
+                && settings.endpoint.is_empty());
+        if use_onedrive {
+            if config.provider != Provider::Microsoft || config.auth_kind != AuthKind::Oauth2 {
+                return Err(err(
+                    "Connect OneDrive using a Microsoft OAuth account.",
+                ));
+            }
+            if config.is_shared_mailbox() {
+                return Err(err(format!(
+                    "{} is a shared mailbox, which opens for mail only: its OneDrive isn't available here.",
+                    config.email
+                )));
+            }
+            let token = match self
+                .tokens
+                .access_token_for_scope(
+                    account,
+                    Provider::Microsoft,
+                    crate::oauth::providers::MS_FILES_SCOPE,
+                )
+                .await
+            {
+                Ok(token) => token,
+                Err(CoreError::NeedsReauth) => {
+                    return Err(err(
+                        "OneDrive access is not authorized yet. Use Connect storage to sign in to OneDrive.",
+                    ));
+                }
+                Err(error) => return Err(error),
+            };
+            return Ok(FileClient::OneDrive(
+                onedrive::OneDriveClient::connect_as(
+                    Owner::Account(account),
+                    onedrive::API,
+                    token,
+                )
+                .await?,
+            ));
+        }
         if config.auth_kind != AuthKind::Password {
             return Err(err(
                 "Connect storage using a Stalwart password or application-password account.",
@@ -340,6 +402,7 @@ impl Core {
 pub enum FileClient {
     Jmap(jmap::FileClient),
     Dav(dav::DavClient),
+    OneDrive(onedrive::OneDriveClient),
 }
 
 /// Stream a selected file with a fixed byte length. The opened handle pins the

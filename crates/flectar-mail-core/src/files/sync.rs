@@ -134,6 +134,102 @@ pub async fn account(core: &Core, account: i64) -> Result<()> {
             }
             publish(core, space, None).await?;
         }
+        FileClient::OneDrive(c) => {
+            let space = store::space(
+                &core.files_db,
+                account,
+                c.drive_id.clone(),
+                c.drive_name.clone(),
+                "onedrive",
+            )
+            .await?;
+            let since = core
+                .files_db
+                .read(move |db| {
+                    Ok(
+                        db.query_row("SELECT state FROM spaces WHERE id=?1", [space], |r| {
+                            r.get::<_, Option<String>>(0)
+                        })?,
+                    )
+                })
+                .await?;
+            let mut full_scan = since.is_none();
+            if let Some(delta_link) = since {
+                let mut cursor = Some(delta_link);
+                let mut upserted = Vec::new();
+                let mut deleted = Vec::new();
+                let mut new_delta_link = None;
+                while let Some(url) = cursor.take() {
+                    match c.delta_page(Some(&url)).await? {
+                        Ok(page) => {
+                            upserted.extend(page.upserted);
+                            deleted.extend(page.deleted);
+                            if let Some(next) = page.next_link {
+                                cursor = Some(next);
+                            } else {
+                                new_delta_link = page.delta_link;
+                            }
+                        }
+                        Err(()) => {
+                            full_scan = true;
+                            break;
+                        }
+                    }
+                }
+                if !full_scan {
+                    let state = new_delta_link;
+                    core.files_db
+                        .write(move |db| {
+                            let tx = db.transaction()?;
+                            for id in deleted {
+                                tx.execute(
+                                    "DELETE FROM content_cache WHERE space_id=?1 AND remote_id=?2",
+                                    params![space, id],
+                                )?;
+                                tx.execute(
+                                    "DELETE FROM nodes WHERE space_id=?1 AND remote_id=?2",
+                                    params![space, id],
+                                )?;
+                            }
+                            for node in upserted {
+                                store::upsert(&tx, space, &node)?;
+                            }
+                            tx.execute(
+                                "UPDATE spaces SET state=?2,last_synced_at=?3 WHERE id=?1",
+                                params![space, state, chrono::Utc::now().timestamp_millis()],
+                            )?;
+                            tx.commit()?;
+                            Ok(())
+                        })
+                        .await?;
+                }
+            }
+            if full_scan {
+                begin(core, space).await?;
+                let mut cursor: Option<String> = None;
+                let final_delta;
+                loop {
+                    let page = match c.delta_page(cursor.as_deref()).await? {
+                        Ok(page) => page,
+                        Err(()) => {
+                            return Err(super::err(
+                                "OneDrive delta token expired during full scan.",
+                            ));
+                        }
+                    };
+                    if !page.upserted.is_empty() {
+                        stage(core, space, page.upserted).await?;
+                    }
+                    if let Some(next) = page.next_link {
+                        cursor = Some(next);
+                    } else {
+                        final_delta = page.delta_link;
+                        break;
+                    }
+                }
+                publish(core, space, final_delta).await?;
+            }
+        }
     }
     super::cache::sweep(core, account).await?;
     Ok(())

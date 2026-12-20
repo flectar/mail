@@ -174,6 +174,7 @@ async fn connection_changes_cancel_queued_writes_but_preserve_reconciliation_his
         ConnectionSettings {
             endpoint: "https://one.test".into(),
             webdav: false,
+            onedrive: false,
         },
     )
     .await
@@ -206,6 +207,7 @@ async fn connection_changes_cancel_queued_writes_but_preserve_reconciliation_his
         ConnectionSettings {
             endpoint: "https://two.test".into(),
             webdav: true,
+            onedrive: false,
         },
     )
     .await
@@ -454,4 +456,66 @@ async fn folder_refresh_prunes_revoked_descendants_but_preserves_promoted_childr
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn onedrive_space_protocol_and_settings_roundtrip() {
+    let root = tempfile::tempdir().unwrap();
+    let core = Core::start_mail_ui(Paths::for_tests(root.path()))
+        .await
+        .unwrap();
+    core.db
+        .write(|c| {
+            testutil::seed_account(c);
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let settings = ConnectionSettings {
+        endpoint: String::new(),
+        webdav: false,
+        onedrive: true,
+    };
+    core.save_file_connection_settings(1, settings.clone())
+        .await
+        .unwrap();
+    assert_eq!(core.file_connection_settings(1).await.unwrap(), settings);
+    // Legacy JSON without `onedrive` still deserializes cleanly.
+    let legacy: ConnectionSettings =
+        serde_json::from_str(r#"{"endpoint":"https://files.example","webdav":true}"#).unwrap();
+    assert!(legacy.webdav);
+    assert!(!legacy.onedrive);
+    // Migration 3 allows 'onedrive' in spaces.protocol.
+    let space = store::space(
+        &core.files_db,
+        1,
+        "drive-123".into(),
+        "OneDrive".into(),
+        "onedrive",
+    )
+    .await
+    .unwrap();
+    store::replace_collection(
+        &core.files_db,
+        space,
+        None,
+        vec![FileNode {
+            id: "od-1".into(),
+            name: "Specs.docx".into(),
+            media_type: Some(
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document".into(),
+            ),
+            ..Default::default()
+        }],
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let cached = store::cached(&core.files_db, space, None, "specs".into())
+        .await
+        .unwrap();
+    assert_eq!(cached.len(), 1);
+    assert_eq!(cached[0].id, "od-1");
 }

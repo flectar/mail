@@ -41,6 +41,7 @@ pub(crate) fn register(
     runtime: &tokio::runtime::Handle,
     documents: Arc<dyn crate::documents::DocumentProvider>,
     scratch_root: std::path::PathBuf,
+    opener: crate::ExternalUrlOpener,
 ) {
     app.global::<FilesUi>().set_pdf_supported(true);
     #[cfg(mobile)]
@@ -239,6 +240,14 @@ pub(crate) fn register(
             if let Some(task) = pending.borrow_mut().take() {
                 task.abort();
             }
+            if app.get_oauth_in_progress() {
+                if let Some(core) = inbox.borrow().core.as_ref() {
+                    core.cancel_oauth();
+                }
+                app.set_oauth_in_progress(false);
+                app.set_oauth_authorization_url("".into());
+                app.set_oauth_browser_error(false);
+            }
             ui.set_busy(false);
             ui.set_list_loading(false);
             if preview_pending.swap(false, std::sync::atomic::Ordering::SeqCst) {
@@ -321,8 +330,20 @@ pub(crate) fn register(
             serde_json::json!({"nodeType":match ui.get_file_kind(){1=>Some("file"),2=>Some("directory"),_=>None},"minSize":size(min),"maxSize":size(max),"sort":match ui.get_file_sort(){1=>"size",2=>"nodeType",_=>"name"},"descending":ui.get_descending()}).to_string()
         } else {a.to_string()};
         let b = b.to_string();
+        let onedrive_oauth = action == "connect" && b == "onedrive";
+        if onedrive_oauth {
+            if app.get_oauth_in_progress() || app.get_oauth_settings_saving() {
+                ui.set_status("Another sign-in is already in progress.".into());
+                return;
+            }
+            app.set_oauth_authorization_url("".into());
+            app.set_oauth_browser_error(false);
+            app.set_oauth_in_progress(true);
+        }
+        let selected_account_id = ui.get_selected_account_id();
         let documents = documents.clone();
         let scratch_root = scratch_root.clone();
+        let opener = opener.clone();
         let directory = Arc::clone(&directory);
         let weak = weak.clone();
         progress.reset();
@@ -370,12 +391,40 @@ pub(crate) fn register(
                 }
                 Ok(_) if action == "pdf-page" => Ok(ServiceOutput::Status(String::new())),
                 Ok(document) => {
-                    let name = document
-                        .as_ref()
-                        .filter(|_| matches!(action.as_str(), "upload" | "replace"))
-                        .and_then(|document| document.name());
-                    let path = document.as_ref().map(|document| document.path().to_owned());
-                    files::progress::track(progress, dir.execute(&core, &action, &a, &b, selected, path, name.as_deref())).await
+                    let auth_error = if onedrive_oauth {
+                        let account_id = dir
+                            .account_id()
+                            .or_else(|| (selected_account_id > 0).then_some(i64::from(selected_account_id)));
+                        match account_id {
+                            Some(id) => {
+                                let browser_app = weak.clone();
+                                let opener = opener.clone();
+                                core.authorize_onedrive_files(id, move |url| {
+                                    crate::oauth_browser::begin(browser_app, url, opener)
+                                })
+                                .await
+                                .err()
+                                .map(|e| e.to_string())
+                            }
+                            None => Some("Select a Microsoft account first.".into()),
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(error) = auth_error {
+                        Err(error)
+                    } else {
+                        let name = document
+                            .as_ref()
+                            .filter(|_| matches!(action.as_str(), "upload" | "replace"))
+                            .and_then(|document| document.name());
+                        let path = document.as_ref().map(|document| document.path().to_owned());
+                        files::progress::track(
+                            progress,
+                            dir.execute(&core, &action, &a, &b, selected, path, name.as_deref()),
+                        )
+                        .await
+                    }
                 }
             };
             if action == "download" && result.is_ok()
@@ -429,6 +478,11 @@ pub(crate) fn register(
                     | "clear-notifications"
             );
             let _ = weak.upgrade_in_event_loop(move |app| {
+                if onedrive_oauth {
+                    app.set_oauth_in_progress(false);
+                    app.set_oauth_authorization_url("".into());
+                    app.set_oauth_browser_error(false);
+                }
                 if generation.load(std::sync::atomic::Ordering::SeqCst) != current_generation {
                     return;
                 }
@@ -540,6 +594,9 @@ fn reset_profile(ui: &FilesUi) {
     ui.set_server_attachments(false);
     ui.set_query("".into());
     ui.set_endpoint("".into());
+    ui.set_webdav(false);
+    ui.set_onedrive(false);
+    ui.set_account_is_microsoft(false);
     ui.set_quota("".into());
     ui.set_quota_fraction(-1.0);
     ui.set_status("".into());
@@ -565,6 +622,8 @@ struct Snapshot {
     connected: bool,
     endpoint: String,
     webdav: bool,
+    onedrive: bool,
+    account_is_microsoft: bool,
     can_create: bool,
     can_lock: bool,
     can_more: bool,
@@ -747,6 +806,9 @@ impl Snapshot {
             connected: dir.client.is_some() || dir.cached_space.is_some(),
             endpoint: dir.settings.endpoint.clone(),
             webdav: dir.settings.webdav,
+            onedrive: dir.settings.onedrive
+                || matches!(&dir.client, Some(FileClient::OneDrive(_))),
+            account_is_microsoft: dir.account_is_microsoft,
             can_create: dir.can_create,
             can_lock: matches!(&dir.client,Some(FileClient::Dav(c)) if c.supports_locks),
             can_more: dir.next.is_some(),
@@ -804,6 +866,8 @@ impl Snapshot {
         ui.set_connected(self.connected);
         ui.set_endpoint(self.endpoint.into());
         ui.set_webdav(self.webdav);
+        ui.set_onedrive(self.onedrive);
+        ui.set_account_is_microsoft(self.account_is_microsoft);
         ui.set_can_create(self.can_create);
         ui.set_can_lock(self.can_lock);
         ui.set_can_more(self.can_more);

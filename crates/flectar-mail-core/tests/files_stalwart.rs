@@ -341,6 +341,7 @@ async fn stalwart_durable_sync_and_offline_queue() {
         ConnectionSettings {
             endpoint: base.clone(),
             webdav: false,
+            onedrive: false,
         },
     )
     .await
@@ -481,6 +482,7 @@ async fn stalwart_durable_sync_and_offline_queue() {
         ConnectionSettings {
             endpoint: dav,
             webdav: true,
+            onedrive: false,
         },
     )
     .await
