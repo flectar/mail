@@ -2098,6 +2098,18 @@ fn prepare(object: Value, known: &HashMap<String, Value>) -> Option<StoredEvent>
     for member in JMAP_MEMBERS {
         event.remove(member);
     }
+    // The iCalendar copy is this app's, and the product never goes back to
+    // the server (see `jscalendar::changes`). Under Google Calendar's PRODID
+    // its DESCRIPTION would read as HTML (see `calendar::from_google`), where
+    // the event gives its description a type, plain text by default (RFC
+    // 8984 section 4.2.3), which an HTML one converts to STYLED-DESCRIPTION.
+    if event
+        .get("prodId")
+        .and_then(Value::as_str)
+        .is_some_and(crate::calendar::from_google)
+    {
+        event.remove("prodId");
+    }
     let ical = match crate::jscalendar::to_icalendar(&event) {
         Ok(ical) => Some(ical),
         Err(error) => {
@@ -2357,6 +2369,96 @@ mod tests {
         ] {
             assert_eq!(same_site(a, b), same, "{a} {b}");
         }
+    }
+
+    /// A description is plain text unless its type says otherwise (RFC 8984
+    /// section 4.2.3), even in an event Google's product wrote, as when a
+    /// server kept an invitation from Google, and stays so after an edit here.
+    #[test]
+    fn a_plain_description_stays_plain_under_googles_product() {
+        use crate::calendar::edit::{EditAttendee, EventEdit, edited};
+        use crate::calendar::{editor, parse_ics};
+        let text = "Discuss the <b>literal</b> syntax\nUse &amp; here";
+        for content_type in [None, Some("text/plain")] {
+            let mut event = json!({
+                "@type": "Event", "id": "e1", "uid": "u1@example.com",
+                "calendarIds": {"a": true},
+                "prodId": "-//Google Inc//Google Calendar 70.9054//EN",
+                "title": "Syntax", "start": "2026-12-10T09:00:00",
+                "timeZone": "Europe/Madrid", "duration": "PT1H",
+                "description": text,
+            });
+            if let Some(content_type) = content_type {
+                event["descriptionContentType"] = content_type.into();
+            }
+            let ical = prepare(event, &known()).unwrap().ical.unwrap();
+            let shown = parse_ics(&ical).remove(0);
+            assert_eq!(shown.description.as_deref(), Some(text), "{ical}");
+            assert_eq!(editor::read(&ical, "u1@example.com", None).html, None);
+
+            // Its description edited here, as the event's form saves it.
+            let typed = "Use <b>bold</b> &amp; more";
+            let changed = edited(
+                &ical,
+                &EventEdit {
+                    uid: &shown.uid,
+                    sequence: shown.sequence,
+                    stamp_ms: 0,
+                    starts_at: shown.starts_at_ms,
+                    ends_at: shown.ends_at_ms,
+                    all_day: shown.all_day,
+                    summary: shown.summary.as_deref(),
+                    location: shown.location.as_deref(),
+                    description: Some(typed),
+                    url: shown.url.as_deref(),
+                    join_url: shown.join_url.as_deref(),
+                    status: shown.status.as_deref(),
+                    rrule: shown.rrule.as_deref(),
+                    organizer: shown.organizer.as_deref(),
+                    client_schedules: false,
+                    attendees: Vec::<EditAttendee<'_>>::new(),
+                    google: false,
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                parse_ics(&changed).remove(0).description.as_deref(),
+                Some(typed),
+                "{changed}"
+            );
+            assert_eq!(editor::read(&changed, "u1@example.com", None).html, None);
+            // What goes up says so too.
+            let back = read(&changed);
+            assert_eq!(back["description"], typed);
+            assert!(
+                back.get("descriptionContentType")
+                    .is_none_or(|kind| kind == "text/plain")
+            );
+        }
+        // One whose type is HTML reads as its text, and opens formatted.
+        let html = json!({
+            "@type": "Event", "id": "e2", "uid": "u2@example.com",
+            "calendarIds": {"a": true},
+            "prodId": "-//Google Inc//Google Calendar 70.9054//EN",
+            "title": "Syntax", "start": "2026-12-10T09:00:00",
+            "timeZone": "Europe/Madrid", "duration": "PT1H",
+            "description": "<p>Use <b>this</b> &amp; that</p>",
+            "descriptionContentType": "text/html",
+        });
+        let ical = prepare(html, &known()).unwrap().ical.unwrap();
+        assert_eq!(
+            parse_ics(&ical)
+                .remove(0)
+                .description
+                .as_deref()
+                .map(str::trim_end),
+            Some("Use this & that")
+        );
+        assert!(
+            editor::read(&ical, "u2@example.com", None)
+                .html
+                .is_some_and(|html| html.contains("<b>this</b>"))
+        );
     }
 
     #[test]

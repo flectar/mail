@@ -1123,8 +1123,8 @@ fn html_descriptions_carry_a_plain_one() {
 }
 
 /// A description is plain text unless its type says otherwise (RFC 8984
-/// section 4.2.3), so text that only looks like HTML reads as written,
-/// whatever product the event names, and an HTML one reads as its text.
+/// section 4.2.3), so text that only looks like HTML reads as written, and
+/// an HTML one reads as its text. (Google's product: see `jmap::calendars`.)
 #[test]
 fn a_description_reads_as_its_type_says() {
     let text = "Discuss the <b>literal</b> syntax\nUse &amp; here\n\
@@ -1138,11 +1138,7 @@ fn a_description_reads_as_its_type_says() {
         let html = crate::calendar::editor::read(&ics, "plain@example.com", None).html;
         (description, html, ics)
     };
-    for prod_id in [
-        None,
-        Some("-//Example//EN"),
-        Some("-//Google Inc//Google Calendar 70.9054//EN"),
-    ] {
+    for prod_id in [None, Some("-//Example//EN")] {
         for content_type in [None, Some("text/plain")] {
             let mut event = json!({
                 "uid": "plain@example.com",
