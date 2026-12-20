@@ -3305,6 +3305,10 @@ pub struct MailboxBadgeCounts {
     pub archive: i64,
     pub spam: i64,
     pub trash: i64,
+    /// What to subtract from the other rows when a collapsed account leaves
+    /// out Spam and Trash. The rows themselves keep their regular badges.
+    #[serde(skip)]
+    pub spam_trash_overlap: SpamTrashOverlap,
     /// The inbox's split into Important and Other.
     pub important: i64,
     pub other: i64,
@@ -3315,6 +3319,15 @@ pub struct MailboxBadgeCounts {
     pub labels: Vec<(i64, i64)>,
     /// The built-in mailboxes that hold mail, read or not.
     pub non_empty: NonEmptyMailboxes,
+}
+
+/// Items listed in these mailboxes but unread only in Spam or Trash.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SpamTrashOverlap {
+    pub inbox: i64,
+    pub sent: i64,
+    pub archive: i64,
+    pub folders: std::collections::HashMap<i64, i64>,
 }
 
 /// Which of an account's built-in mailboxes hold mail, read or not, as
@@ -5519,14 +5532,13 @@ mod tests {
 
     #[test]
     fn leaving_spam_and_trash_out_of_account_unread_counts_round_trips() {
-        let settings = Settings::default();
+        let mut settings: Settings =
+            serde_json::from_str(r#"{"theme":"system","undoSendSeconds":10}"#).unwrap();
         assert!(!settings.exclude_spam_trash_from_account_unread);
+        settings.exclude_spam_trash_from_account_unread = true;
         let serialized = serde_json::to_value(&settings).unwrap();
-        assert_eq!(serialized["excludeSpamTrashFromAccountUnread"], false);
-        let parsed: Settings = serde_json::from_str(
-            r#"{"theme":"system","undoSendSeconds":10,"excludeSpamTrashFromAccountUnread":true}"#,
-        )
-        .unwrap();
+        assert_eq!(serialized["excludeSpamTrashFromAccountUnread"], true);
+        let parsed: Settings = serde_json::from_value(serialized).unwrap();
         assert!(parsed.exclude_spam_trash_from_account_unread);
     }
 

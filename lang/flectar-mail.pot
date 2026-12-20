@@ -10979,7 +10979,7 @@ msgid ""
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Leave Spam and Trash out of account unread counts"
+msgid "Include Spam and Trash in account unread counts"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -11418,8 +11418,8 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
-"When an account is collapsed, its unread badge leaves out messages in Spam "
-"and Trash. Open accounts still show each folder's own count."
+"This changes the total beside a collapsed account. Each folder keeps its own "
+"count."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint

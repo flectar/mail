@@ -168,12 +168,16 @@ pub(super) fn apply_background_mail_page(
         let old_counts = state
             .mailboxes
             .iter()
-            .filter_map(|mailbox| Some((mailbox.scope?, mailbox.count)))
+            .filter_map(|mailbox| {
+                Some((mailbox.scope?, (mailbox.count, mailbox.spam_trash_overlap)))
+            })
             .collect::<HashMap<_, _>>();
         let mut mailboxes = mailboxes;
         for mailbox in &mut mailboxes {
-            if let Some(count) = mailbox.scope.and_then(|scope| old_counts.get(&scope)) {
-                mailbox.count = *count;
+            if let Some(&(count, overlap)) = mailbox.scope.and_then(|scope| old_counts.get(&scope))
+            {
+                mailbox.count = count;
+                mailbox.spam_trash_overlap = overlap;
             }
         }
 
@@ -2113,26 +2117,22 @@ pub(super) fn make_mailbox_rows(
         .iter()
         .filter(|mailbox| !mailbox.is_account && mailbox.count > 0)
     {
-        let left_out = exclude_spam_trash_from_account_unread
-            && matches!(
-                mailbox.scope,
-                Some(Scope::Account {
-                    mailbox: StandardMailbox::Spam | StandardMailbox::Trash,
-                    ..
-                })
-            );
-        if !left_out
-            && !matches!(
-                mailbox.scope,
-                Some(Scope::Account {
-                    mailbox: StandardMailbox::Starred | StandardMailbox::Drafts,
-                    ..
-                })
-            )
-        {
-            let total = account_totals.entry(mailbox.account_id).or_default();
-            *total = total.saturating_add(mailbox.count);
-        }
+        let contribution = match mailbox.scope {
+            Some(Scope::Account {
+                mailbox: StandardMailbox::Starred | StandardMailbox::Drafts,
+                ..
+            }) => 0,
+            Some(Scope::Account {
+                mailbox: StandardMailbox::Spam | StandardMailbox::Trash,
+                ..
+            }) if exclude_spam_trash_from_account_unread => 0,
+            _ if exclude_spam_trash_from_account_unread => {
+                mailbox.count.saturating_sub(mailbox.spam_trash_overlap)
+            }
+            _ => mailbox.count,
+        };
+        let total = account_totals.entry(mailbox.account_id).or_default();
+        *total = total.saturating_add(contribution);
         let mut parent = mailbox.parent_folder_id;
         // Broken provider data can loop; no real chain is longer than this.
         for _ in 0..mailboxes.len() {
@@ -3281,6 +3281,7 @@ mod tests {
             detail: String::new(),
             avatar: String::new(),
             is_account: false,
+            spam_trash_overlap: 0,
             count: 0,
         }];
         let labels = vec![flectar_mail_core::models::Label {
@@ -3294,13 +3295,7 @@ mod tests {
             list_visibility: Default::default(),
         }];
 
-        let rows = make_mailbox_rows(
-            &mailboxes,
-            &HashMap::new(),
-            &labels,
-            &HashSet::new(),
-            false,
-        );
+        let rows = make_mailbox_rows(&mailboxes, &HashMap::new(), &labels, &HashSet::new(), false);
         assert!(rows[0].has_custom_color);
         assert_eq!(rows[0].color, slint::Color::from_rgb_u8(0x22, 0xc5, 0x5e));
         assert_eq!(
@@ -3329,6 +3324,7 @@ mod tests {
             detail: String::new(),
             avatar: String::new(),
             is_account: false,
+            spam_trash_overlap: 0,
             count: 0,
         }
     }
@@ -3606,6 +3602,7 @@ mod tests {
             detail: String::new(),
             avatar: String::new(),
             is_account: false,
+            spam_trash_overlap: 0,
             count: 0,
         };
         let mailboxes = vec![
@@ -3650,6 +3647,7 @@ mod tests {
             detail: String::new(),
             avatar: String::new(),
             is_account: scope.is_none(),
+            spam_trash_overlap: 0,
             count,
         };
         let standard = |mailbox| {
@@ -3677,13 +3675,7 @@ mod tests {
                 .unwrap()
         };
 
-        let open = make_mailbox_rows(
-            &mailboxes,
-            &HashMap::new(),
-            &[],
-            &HashSet::new(),
-            false,
-        );
+        let open = make_mailbox_rows(&mailboxes, &HashMap::new(), &[], &HashSet::new(), false);
         assert_eq!(count(&open, "Folder:10"), "");
         assert_eq!(count(&open, "Folder:11"), "6");
         // Starred is a view of other folders and Drafts counts drafts, so the
