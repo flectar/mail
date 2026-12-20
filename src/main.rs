@@ -33,6 +33,7 @@ mod calendar_editor;
 mod calendar_editor_times;
 mod calendar_form;
 mod calendar_layout;
+mod calendars;
 mod certificate_trust;
 mod compose_controller;
 mod compose_editor;
@@ -93,6 +94,7 @@ mod message_source;
 mod motion;
 mod move_picker;
 mod network;
+mod next_frame;
 #[cfg(any(target_os = "macos", test))]
 mod notification_claim;
 mod notifications;
@@ -882,6 +884,8 @@ struct InboxState {
     profile_avatar_tx: UiSender<ProfileAvatarUpdate>,
     remote_images_enabled: bool,
     remote_images_override_id: Option<i32>,
+    /// Leave Spam and Trash out of a collapsed account's unread count.
+    exclude_spam_trash_from_account_unread: bool,
     /// When an opened unread message counts as read.
     mark_read: flectar_mail_core::models::MarkRead,
     /// Whether the mail list shows conversations or each message on its own.
@@ -1532,6 +1536,7 @@ impl InboxState {
             profile_avatar_tx,
             remote_images_enabled,
             remote_images_override_id: None,
+            exclude_spam_trash_from_account_unread: false,
             mark_read: flectar_mail_core::models::MarkRead::Immediately,
             grouping: MailGrouping::Conversations,
             changing_send: false,
@@ -2329,6 +2334,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // The first sidebar, and the cached one, show the mailboxes where they
     // were chosen.
     initial_state.sidebar_views = startup_presentation.sidebar_views.clone();
+    initial_state.exclude_spam_trash_from_account_unread =
+        !app.global::<SidebarViewsUi>().get_include_spam_trash();
     let kept_resource_wake = resource_wake.clone();
     initial_state
         .kept
@@ -7815,6 +7822,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     message_source::install(&app, &state, &runtime, platform.documents.clone());
     folder_visibility::install(&app, &state, &runtime);
     address_books::install(&app, &state, &runtime);
+    calendars::install(&app, &state, &runtime);
     translation::install(&app, &state, &runtime);
     plain_text_view::install(&app, &state, &runtime);
     ai_features::install(&app, &state, &runtime);
@@ -8439,6 +8447,36 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             {
                 Ok(()) => UiMessage::plain("Calendar removed."),
                 Err(error) => UiMessage::detail("Could not remove calendar: {}", error),
+            };
+            let connections = core.load_calendar_connections().await.ok();
+            let _ = updates
+                .send(UiTaskUpdate {
+                    message,
+                    accounts: None,
+                    calendar_connections: connections,
+                    carddav_connections: None,
+                    calendar_error: None,
+                    account_removal: None,
+                    clear_account_form: false,
+                    finishes_account_setup: false,
+                    finishes_oauth: false,
+                })
+                .await;
+        });
+    });
+
+    let state_for_jmap_calendars = Rc::clone(&state);
+    let runtime_for_jmap_calendars = runtime.clone();
+    let updates_for_jmap_calendars = ui_task_tx.clone();
+    app.on_use_jmap_calendars(move |account_id| {
+        let Some(core) = state_for_jmap_calendars.borrow().core.clone() else {
+            return;
+        };
+        let updates = updates_for_jmap_calendars.clone();
+        runtime_for_jmap_calendars.spawn(async move {
+            let message = match core.use_jmap_calendars(i64::from(account_id)).await {
+                Ok(()) => UiMessage::plain("Calendars now sync over JMAP."),
+                Err(error) => UiMessage::detail("Could not switch calendars to JMAP: {}", error),
             };
             let connections = core.load_calendar_connections().await.ok();
             let _ = updates

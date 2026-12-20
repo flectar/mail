@@ -26,7 +26,9 @@ mod bridge;
 mod device;
 mod documents;
 mod metered;
+mod oauth;
 mod proxy;
+mod trust;
 
 /// NAPI module name; must match the XComponent `libraryname` in the ArkTS page
 /// (the loader resolves it to `libflectar_mail_ohos.so`).
@@ -228,6 +230,14 @@ unsafe fn register_module_functions(env: napi_env, exports: napi_value) {
                 &b"notificationResponse\0"[..],
                 bridge::notification_response_napi as ffi::napi_callback,
             ),
+            (
+                &b"oauthRedirect\0"[..],
+                bridge::oauth_redirect_napi as ffi::napi_callback,
+            ),
+            (
+                &b"appSetActive\0"[..],
+                bridge::app_set_active as ffi::napi_callback,
+            ),
         ] {
             let mut function: napi_value = core::ptr::null_mut();
             let rc = ffi::napi_create_function(
@@ -313,6 +323,8 @@ fn run_mail() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync
     }));
 
     configure_native_libraries()?;
+    // Install the system certificate checks before the first connection.
+    trust::install();
 
     let internal = PathBuf::from(APP_DATA_ROOT);
     let cache = PathBuf::from(APP_CACHE_ROOT);
@@ -335,9 +347,9 @@ fn run_mail() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync
         slint_ohos_backend::ohos_info!("mail: using the OHOS Asset Store credential backend");
         Arc::new(OhosAssetCredentialStore)
     };
-    let oauth = Arc::new(
-        flectar_mail::flectar_mail_core::oauth::redirect::LoopbackRedirectBroker::default(),
-    );
+    // Gmail uses the desktop registration's loopback listener; Outlook's
+    // iOS custom-scheme redirect comes back through the ability.
+    let oauth = oauth::broker();
 
     // Import/export go through the system document picker; authorization and
     // external addresses go through the ArkTS bridge (OHOS reaches the system

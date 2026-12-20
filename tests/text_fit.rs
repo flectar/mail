@@ -110,6 +110,7 @@ fn calendar(
         calendar_count,
         enabled,
         error: error.into(),
+        switches_to_jmap: false,
     }
 }
 

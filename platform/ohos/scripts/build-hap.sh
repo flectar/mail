@@ -259,7 +259,8 @@ rm -rf "$WORK_SHELL/entry/build" "$WORK_SHELL/.hvigor"
 # The pages folder only holds the pages generated below, so a fresh checkout
 # has none, and an IDE build's copies must not come along.
 rm -f "$WORK_SHELL/entry/src/main/ets/pages/Index.ets" \
-    "$WORK_SHELL/entry/src/main/ets/pages/ScanQr.ets"
+    "$WORK_SHELL/entry/src/main/ets/pages/ScanQr.ets" \
+    "$WORK_SHELL/entry/src/main/ets/pages/FileStaging.ets"
 mkdir -p "$WORK_SHELL/entry/src/main/ets/pages"
 SHELL_DIR="$WORK_SHELL"
 
@@ -311,11 +312,13 @@ SO="$REPO_DIR/target/$SO_DIR/lib$LIB.so"
 # from the shared hvigor install (this project is not nested under its
 # node_modules directory).
 # The XComponent page pins the `libraryname`; pick the template for this APP.
-# The mail page imports ScanQr, the one module that differs by flavour:
-# HarmonyOS uses Scan Kit, OpenHarmony reports it unavailable.
+# The mail page imports ScanQr, the one module that differs by flavour
+# (HarmonyOS uses Scan Kit, OpenHarmony reports it unavailable), and the
+# shared bounded-copy helper.
 cp "$SHELL_DIR/page-templates/Index.$APP.ets" "$SHELL_DIR/entry/src/main/ets/pages/Index.ets"
 if [ "$APP" = mail ]; then
     cp "$SHELL_DIR/page-templates/ScanQr.$SCAN_KIT.ets" "$SHELL_DIR/entry/src/main/ets/pages/ScanQr.ets"
+    cp "$SHELL_DIR/page-templates/FileStaging.ets" "$SHELL_DIR/entry/src/main/ets/pages/FileStaging.ets"
 fi
 # Align AppScope/app.json5 with the selected bundle for this build: hvigor
 # generates the ArkTS BuildProfile from it, so a BUNDLE override must reach
