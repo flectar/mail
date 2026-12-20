@@ -1,15 +1,25 @@
 #!/usr/bin/env python3
-"""Check the store listing in fastlane/metadata/android against Google Play's
-rules, so a listing that Play Console would refuse, or that would keep the app
-out of Play's recommendations, fails here first.
+"""Check the store listings in fastlane/metadata against the stores' rules,
+so a listing that Play Console or App Store Connect would refuse, or that would
+keep the app out of Play's recommendations, fails here first.
 
-Google Play takes a title of up to 30 characters, a short description of up to
-80, a full description of up to 4,000 and release notes of up to 500 for each
-language. It needs a 512 px icon as a 32-bit PNG and a 1024 x 500 feature
-graphic without alpha. It takes two to eight phone screenshots, but shows an
-app in its recommendations only with at least four, without alpha, at 9:16 or
-16:9 and at least 1080 px on the short side, so those are what this asks for.
-The same files are the listing F-Droid and IzzyOnDroid read.
+The listing in fastlane/metadata/android is Google Play's. Play takes a title
+of up to 30 characters, a short description of up to 80, a full description of
+up to 4,000 and release notes of up to 500 for each language. It needs a 512 px
+icon as a 32-bit PNG and a 1024 x 500 feature graphic without alpha. It takes
+two to eight phone screenshots, but shows an app in its recommendations only
+with at least four, without alpha, at 9:16 or 16:9 and at least 1080 px on the
+short side, so those are what this asks for. The same files are the listing
+F-Droid and IzzyOnDroid read.
+
+The listing in fastlane/metadata/ios is the App Store's. App Store Connect takes
+a name of 2 to 30 characters, a subtitle of up to 30, promotional text of up to
+170, a description and release notes of up to 4,000 each, and keywords of up to
+100 bytes, each longer than two characters. A keyword that repeats the app's
+name is wasted, since the App Store already searches the name. It takes one to
+ten screenshots for each display, without alpha, at one of the display's sizes
+in portrait or landscape: the iPhones with 6.9" and 6.3" displays and the 13"
+iPad, since the app runs on iPad.
 """
 
 import argparse
@@ -28,6 +38,21 @@ FEATURE_GRAPHIC = ("images/featureGraphic.png", 1024, 500, 2, 15 * 1024 * 1024)
 SCREENSHOTS = "images/phoneScreenshots"
 SCREENSHOT_COUNT = range(4, 9)
 SCREENSHOT_BYTES = 8 * 1024 * 1024
+
+APP_STORE = Path("fastlane/metadata/ios")
+APP_STORE_TEXTS = {"name.txt": 30, "subtitle.txt": 30, "promotional_text.txt": 170,
+                   "description.txt": 4000, "release_notes.txt": 4000}
+APP_STORE_REQUIRED = ("name.txt", "subtitle.txt", "description.txt", "keywords.txt")
+KEYWORD_BYTES = 100
+APP_STORE_SCREENSHOTS = "screenshots"
+# Each display's screenshot sizes in portrait, from App Store Connect's
+# screenshot specifications. Landscape turns them around.
+APP_STORE_SCREENS = {
+    "iphone-6.9": {(1260, 2736), (1290, 2796), (1320, 2868)},
+    "iphone-6.3": {(1179, 2556), (1206, 2622)},
+    "ipad-13": {(2064, 2752), (2048, 2732)},
+}
+APP_STORE_SCREENSHOT_COUNT = range(1, 11)
 
 
 def png_header(path):
@@ -74,6 +99,10 @@ def screenshot(path, problems):
 
 
 def check(root):
+    return check_play(root) + check_app_store(root)
+
+
+def check_play(root):
     metadata = root / METADATA
     problems = []
     locales = sorted(path for path in metadata.iterdir() if path.is_dir()) if metadata.is_dir() else []
@@ -125,6 +154,83 @@ def check(root):
     return problems
 
 
+def keywords(path, name, problems):
+    value = path.read_text(encoding="utf-8").removesuffix("\n")
+    size = len(value.encode())
+    if size > KEYWORD_BYTES:
+        problems.append(f"{path} has {size} bytes, more than {KEYWORD_BYTES}")
+    words = [word.strip() for word in value.split(",")]
+    if not value.strip() or any(len(word) <= 2 for word in words):
+        problems.append(f"{path} must list keywords longer than two characters, separated by commas")
+    if any(word != word.strip() or "\n" in word for word in value.split(",")):
+        problems.append(f"{path} must separate its keywords with commas alone, which saves bytes")
+    taken = {part.lower() for part in name.split()}
+    repeated = sorted({word for word in words if word.lower() in taken})
+    if repeated:
+        problems.append(f"{path} repeats the app's name ({', '.join(repeated)}), which the App Store "
+                        "already searches")
+
+
+def app_store_screenshot(path, sizes, problems):
+    width, height, depth, color = png_header(path)
+    if (depth, color) != (8, 2):
+        problems.append(f"{path} must be an 8-bit RGB PNG without alpha")
+    if (width, height) not in sizes and (height, width) not in sizes:
+        expected = ", ".join(f"{w}x{h}" for w, h in sorted(sizes))
+        problems.append(f"{path} is {width}x{height}; this display takes {expected}, "
+                        "in portrait or landscape")
+
+
+def check_app_store(root):
+    metadata = root / APP_STORE
+    problems = []
+    locales = sorted(path for path in metadata.iterdir() if path.is_dir()) if metadata.is_dir() else []
+    if not any(path.name == DEFAULT_LOCALE for path in locales):
+        return [f"{metadata} has no {DEFAULT_LOCALE} listing"]
+    for locale in locales:
+        if not re.fullmatch(r"[a-z]{2,3}(-[A-Z]{2}|-[A-Za-z]{4})?", locale.name):
+            problems.append(f"{locale} is not an App Store language code")
+        expected = set(APP_STORE_TEXTS) | {"keywords.txt", APP_STORE_SCREENSHOTS}
+        for path in sorted(locale.iterdir()):
+            if path.name not in expected:
+                problems.append(f"{path} is not part of an App Store listing")
+        for name in APP_STORE_REQUIRED:
+            if locale.name == DEFAULT_LOCALE and not (locale / name).is_file():
+                problems.append(f"{locale / name} is missing")
+        for name, limit in APP_STORE_TEXTS.items():
+            path = locale / name
+            if path.is_file():
+                text(path, limit, problems)
+        name = locale / "name.txt"
+        if name.is_file() and len(name.read_text(encoding="utf-8").strip()) < 2:
+            problems.append(f"{name} must have at least two characters")
+        if (locale / "keywords.txt").is_file():
+            app_name = (name if name.is_file() else metadata / DEFAULT_LOCALE / "name.txt")
+            keywords(locale / "keywords.txt",
+                     app_name.read_text(encoding="utf-8") if app_name.is_file() else "", problems)
+        screens = locale / APP_STORE_SCREENSHOTS
+        if not screens.is_dir():
+            if locale.name == DEFAULT_LOCALE:
+                problems.append(f"{screens} is missing")
+            continue
+        for path in sorted(screens.iterdir()):
+            if path.name not in APP_STORE_SCREENS:
+                problems.append(f"{path} is not an App Store display: "
+                                f"{', '.join(sorted(APP_STORE_SCREENS))}")
+        for display, sizes in APP_STORE_SCREENS.items():
+            shots = sorted((screens / display).glob("*"))
+            if shots or locale.name == DEFAULT_LOCALE:
+                if len(shots) not in APP_STORE_SCREENSHOT_COUNT:
+                    problems.append(f"{screens / display} has {len(shots)} screenshots; "
+                                    "the App Store takes one to ten")
+                for path in shots:
+                    if path.suffix != ".png":
+                        problems.append(f"{path} must be a PNG")
+                    else:
+                        app_store_screenshot(path, sizes, problems)
+    return problems
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--root", type=Path, default=PROJECT, help=argparse.SUPPRESS)
@@ -136,7 +242,7 @@ def main():
     if problems:
         print("\n".join(problems), file=sys.stderr)
         return 1
-    print("The store listing fits Google Play's limits")
+    print("The store listings fit Google Play's and the App Store's limits")
     return 0
 
 
