@@ -29,8 +29,10 @@ fn cached_families() -> Option<Arc<[SharedString]>> {
 pub(crate) fn system_fonts() -> Database {
     let mut db = Database::new();
     db.load_system_fonts();
-    // OpenHarmony has no Fontconfig, so load its system font directory
-    // explicitly, as the compose editor does.
+    // OpenHarmony ships no Fontconfig, so fontdb's system scan finds
+    // nothing; load the platform font directory explicitly. Without it the
+    // composer falls back to the bundled UI font alone, which has no CJK
+    // coverage (typed Chinese renders as missing glyphs).
     if let Some(fonts) = crate::platform::email_fonts() {
         db.load_fonts_dir(fonts.dir);
     }
