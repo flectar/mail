@@ -2,7 +2,7 @@
 """Check that quality.yml's "Required checks" job waits for every other job.
 
 The merge queue requires that one check alone, so a job left out of its needs
-could fail without stopping a merge. The job must also run with always(), or a
+could fail without stopping a merge. The job must run unless the run was cancelled, or a
 failed job would skip it, and a skipped check counts as passed.
 
 The workflow is read line by line rather than as YAML, so this needs nothing
@@ -59,8 +59,8 @@ def main() -> int:
         errors.append(f"add {', '.join(missing)} to the {GATE} job's needs")
     if unknown:
         errors.append(f"the {GATE} job needs jobs that don't exist: {', '.join(unknown)}")
-    if "    if: always()" not in body:
-        errors.append(f"the {GATE} job must run with if: always()")
+    if "    if: ${{ !cancelled() }}" not in body:
+        errors.append(f"the {GATE} job must run with if: ${{ !cancelled() }}")
     for error in errors:
         print(f"{WORKFLOW}: {error}", file=sys.stderr)
     return 1 if errors else 0
