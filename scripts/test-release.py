@@ -1057,7 +1057,8 @@ output.write_text(json.dumps({
             root = Path(directory)
             layout = root / "package/windows"
             (layout / "LICENSES").mkdir(parents=True)
-            for name in ("flectar-mail.exe", "pdfium.dll", "dxcompiler.dll", "LICENSE", "LICENSES/MIT.txt"):
+            names = ("flectar-mail.exe", "flectar-mail-look.dll", "pdfium.dll", "dxcompiler.dll", "LICENSE", "LICENSES/MIT.txt")
+            for name in names:
                 (layout / name).write_text(name)
             # Stand-ins for the Windows SDK tools record their arguments and
             # keep what they would have packaged.
@@ -1112,6 +1113,7 @@ else:
                 self.assertIn("placeholder identity", result.stdout)
                 packaged = keep / f"flectar-mail-{arch}.msix"
                 self.assertEqual((packaged / "flectar-mail.exe").read_text(), "flectar-mail.exe")
+                self.assertEqual((packaged / "flectar-mail-look.dll").read_text(), "flectar-mail-look.dll")
                 self.assertEqual((packaged / "dxcompiler.dll").read_text(), "dxcompiler.dll")
                 self.assertTrue((packaged / "LICENSES/MIT.txt").is_file())
                 manifest = ET.parse(packaged / "AppxManifest.xml").getroot()

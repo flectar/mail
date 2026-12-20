@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Close the app from its window and require a clean exit.
 
-Usage: python scripts/test-clean-exit.py target/package/windows/flectar-mail.exe [--gdi | --gpu]
+Usage: python scripts/test-clean-exit.py target/package/windows/flectar-mail.exe [--gdi | --gpu | --look]
 
 Starts the app with the current user's profile (a fresh one on CI), waits
 until its local data is ready, posts WM_CLOSE to its window the way the title
@@ -25,6 +25,12 @@ modes can be compared.
 Without --gdi it also maximizes the window and changes the display scale up a
 step and back, as Settings does. The app must keep running and the window must
 stay maximized (#777).
+
+The Windows-style look ships beside the program as a library, which the
+program loads only when that look is chosen (src/system_look.rs). With --look
+the app starts in it and must run from that library. In every other mode the
+library must stay unloaded, so that Flectar Mail's own look pays nothing for
+it.
 """
 import ctypes
 import json
@@ -45,6 +51,7 @@ READY_EVENT = "core_ready_frame"
 READY_SECONDS = 180
 GPU_READY_SECONDS = 60
 SHADER_COMPILER = "dxcompiler.dll"
+LOOK_LIBRARY = "flectar-mail-look.dll"
 SYSTEM_SHADER_COMPILER = "d3dcompiler_47.dll"
 SETTLE_SECONDS = 2
 EXIT_SECONDS = 30
@@ -446,6 +453,8 @@ def main(binary, mode):
         environment["SLINT_SOFTWARE_GDI"] = "1"
     if mode == "GPU":
         environment.update(FLECTAR_RENDERER="gpu", SLINT_WGPU_CPU="1")
+    # A look chosen on the machine must not decide what the other modes test.
+    environment["FLECTAR_LOOK"] = "windows" if mode == "LOOK" else "flectar"
     # Only a profile this run creates is removed, never one that was there.
     created = [path for path in profile_dirs() if not path.exists()]
     process = subprocess.Popen(
@@ -478,6 +487,11 @@ def main(binary, mode):
             if SHADER_COMPILER not in modules or SYSTEM_SHADER_COMPILER in modules:
                 compilers = sorted(modules & {SHADER_COMPILER, SYSTEM_SHADER_COMPILER}) or ["none"]
                 fail(f"GPU mode compiled its shaders with {', '.join(compilers)}, not {SHADER_COMPILER} alone", output)
+        look_loaded = LOOK_LIBRARY in loaded_modules(process.pid)
+        if mode == "LOOK" and not look_loaded:
+            fail(f"the app did not start from {LOOK_LIBRARY}", output)
+        if mode != "LOOK" and look_loaded:
+            fail(f"Flectar Mail's own look loaded {LOOK_LIBRARY}", output)
         private, working_set = memory(process.pid)
         for window, work in windows_outside_work_area(process.pid):
             fail(f"a window at {window} reaches beyond its monitor's work area {work}", output)
@@ -514,7 +528,7 @@ def main(binary, mode):
 
 
 if __name__ == "__main__":
-    modes = {(): "DXGI", ("--gdi",): "GDI", ("--gpu",): "GPU"}
+    modes = {(): "DXGI", ("--gdi",): "GDI", ("--gpu",): "GPU", ("--look",): "LOOK"}
     if len(sys.argv) < 2 or tuple(sys.argv[2:]) not in modes:
         sys.exit(__doc__)
     main(sys.argv[1], modes[tuple(sys.argv[2:])])
