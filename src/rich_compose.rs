@@ -1084,7 +1084,9 @@ impl RichComposeDocument {
                     *style = CharacterStyle::default();
                 });
             }
-            if key_text == "\n"
+            // A line end typed on its own is Enter, also from an on-screen keyboard that
+            // types it without a key event, as Android's can.
+            if (key_text.is_empty() || key_text == "\n")
                 && (if continued {
                     self.text[start..new_end].starts_with('\n')
                 } else {
@@ -7954,6 +7956,20 @@ mod tests {
             assert_eq!(selection.start as usize, document.text().len());
             assert_style_coverage(&document);
         }
+    }
+
+    /// An on-screen keyboard can type a line end without a key event, as Android's can, and
+    /// it ends a heading as Enter does.
+    #[test]
+    fn a_line_end_typed_without_a_key_ends_a_heading_too() {
+        let mut document = RichComposeDocument::default();
+        document.synchronize("Title\nBody", 5, 5);
+        document.format("heading:1", "Title\nBody", 5, 5);
+        document.synchronize_key_edit("Title\n\nBody", 6, 6, "");
+        assert_eq!(document.paragraph_heading(0), 1);
+        assert_eq!(document.paragraph_heading(6), 0);
+        assert_eq!(document.paragraph_heading(7), 0);
+        assert_style_coverage(&document);
     }
 
     #[test]
