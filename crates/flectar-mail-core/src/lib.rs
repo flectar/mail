@@ -29,6 +29,7 @@ pub mod files;
 pub mod foreground;
 pub mod googlecal;
 pub mod graph;
+mod graph_send;
 pub mod graphcal;
 mod html_bodies;
 mod http_body;
@@ -488,6 +489,7 @@ pub use crate::event_reminders::{
     EventReminder, MAX_DEFAULT_REMINDERS, ReminderAhead, ReminderChoice, ReminderOutcome,
     ShownReminder,
 };
+pub use crate::graph_send::{SendPermission, SendPermissionRequest};
 pub use crate::network::{AccountNetwork, NetworkCheck, NetworkSettings, ProxyPassword};
 
 /// Read the presentation state needed to lay out the first application frame.
@@ -5062,7 +5064,9 @@ impl Core {
                 Ok(())
             })
             .await?;
-        self.complete_account_removal(account_id).await
+        self.complete_account_removal(account_id).await?;
+        self.bus.emit(CoreEvent::SendPermissionsChanged);
+        Ok(())
     }
 
     /// The stores whose files SQLite has called damaged since the app
@@ -8332,6 +8336,9 @@ impl Core {
                 .write(move |conn| repo::actions::try_cancel(conn, action_id))
                 .await?
         };
+        if cancelled {
+            self.bus.emit(CoreEvent::SendPermissionsChanged);
+        }
         if cancelled && let Some(draft_id) = draft_id {
             self.forget_reply_reminder(draft_id).await;
         }
@@ -8576,6 +8583,7 @@ impl Core {
         if !cancelled {
             return Ok(CancelledSend::NotScheduled);
         }
+        self.bus.emit(CoreEvent::SendPermissionsChanged);
         self.forget_reply_reminder(draft_id).await;
         Ok(if shared == Some(true) {
             CancelledSend::MayStillGoOut
@@ -8633,6 +8641,16 @@ impl Core {
     /// window) and nudge its actor; one that failed is queued again. Returns
     /// false if it was already sent or cancelled.
     pub async fn send_now(&self, action_id: i64) -> Result<bool> {
+        // A dismissed permission request for a scheduled message can be
+        // reopened explicitly without bypassing its hold or its device claim.
+        if self
+            .db
+            .write(move |conn| repo::graph_sends::reopen(conn, action_id))
+            .await?
+        {
+            self.bus.emit(CoreEvent::SendPermissionsChanged);
+            return Ok(true);
+        }
         // Another device's message goes out from there, as it is.
         if self.retime_others_send(action_id, now_ms()).await? {
             return Ok(true);
@@ -8733,6 +8751,7 @@ impl Core {
     /// also be delivered later behind the user's back.
     pub async fn wait_for_send(&self, action_id: i64) -> Result<()> {
         let observed_at = now_ms();
+        let mut permissions = None;
         loop {
             let status = self
                 .db
@@ -8741,9 +8760,10 @@ impl Core {
                         .query_row(
                             &format!(
                                 "SELECT kind, state, last_error, not_before,
-                                        {}
+                                        {}, {}
                                  FROM pending_actions WHERE id = ?1",
-                                repo::actions::SEND_TAKEN
+                                repo::actions::SEND_TAKEN,
+                                repo::graph_sends::WAITS_FOR_PERMISSION
                             ),
                             rusqlite::params![action_id],
                             |row| {
@@ -8753,13 +8773,15 @@ impl Core {
                                     row.get::<_, Option<String>>(2)?,
                                     row.get::<_, Option<i64>>(3)?,
                                     row.get::<_, bool>(4)?,
+                                    row.get::<_, bool>(5)?,
                                 ))
                             },
                         )
                         .optional()?)
                 })
                 .await?;
-            let Some((kind, state, last_error, not_before, taken)) = status else {
+            let Some((kind, state, last_error, not_before, taken, needs_permission)) = status
+            else {
                 return Err(CoreError::NotFound("send action".into()));
             };
             if kind != "send" {
@@ -8780,6 +8802,18 @@ impl Core {
                 }
                 "cancelled" => {
                     return Err(CoreError::Other("message delivery was cancelled".into()));
+                }
+                // It goes out once the user lets the app send through Graph,
+                // and fails if they won't.
+                "pending" if needs_permission => {
+                    // Subscribe once, then reread the row before sleeping so
+                    // an approval during subscription cannot be missed.
+                    if let Some(events) = permissions.as_mut() {
+                        graph_send::wait_for_change(events, action_id).await;
+                    } else {
+                        permissions = Some(self.bus.subscribe());
+                    }
+                    continue;
                 }
                 // A retryable failure has already been written back to the
                 // pending row. There is a backoff before another claim, so the

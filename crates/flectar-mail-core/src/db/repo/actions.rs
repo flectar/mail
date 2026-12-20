@@ -602,13 +602,15 @@ pub fn try_claim(conn: &Connection, id: i64) -> Result<bool> {
         )
         .optional()?
         .unwrap_or(false);
+    // A device-sync claim or an older due snapshot cannot grant permission.
     if send
         && conn.execute(
             "UPDATE pending_actions SET not_before = ?2
-             WHERE id = ?1 AND state = 'pending' AND EXISTS (
-               SELECT 1 FROM synced_sends s
-               WHERE s.action_id = ?1
-                 AND NOT (s.state = 'scheduled' AND COALESCE(s.may_send_until, 0) > ?3))",
+             WHERE id = ?1 AND state = 'pending' AND (
+               json_extract(payload, '$.needsSendPermission') IS NOT NULL OR EXISTS (
+                 SELECT 1 FROM synced_sends s
+                 WHERE s.action_id = ?1
+                   AND NOT (s.state = 'scheduled' AND COALESCE(s.may_send_until, 0) > ?3)))",
             params![id, HELD, now_ms().saturating_add(CLAIM_MARGIN_MS)],
         )? > 0
     {
