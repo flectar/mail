@@ -19,7 +19,9 @@ Choose **Continue with Outlook or Microsoft 365** on the welcome screen, or
 Exchange Online mailboxes in Microsoft's global cloud. New accounts use
 Microsoft Graph to read and send mail, even if your organization has turned
 off IMAP or SMTP AUTH. Existing accounts keep their mail protocol, including
-when you choose **Reconnect** in Settings → Accounts. The separate
+when you choose **Reconnect** in Settings → Accounts. If Microsoft blocks
+SMTP AUTH, [existing Microsoft IMAP accounts can send through Graph](features.md#microsoft-graph-mail).
+The separate
 **Exchange** setup still uses Exchange Web Services for Exchange Server.
 
 Downloads from GitHub Releases and Google Play include Flectar Mail's own
