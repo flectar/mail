@@ -502,6 +502,30 @@ pub(super) fn accounts_changed(app: &AppWindow) {
     });
 }
 
+/// The composers that wait for one of the sends `action_ids` close, and the
+/// main window follows the messages instead. Returns each send and its draft.
+pub(super) fn hand_over_sends(action_ids: &[i64]) -> Vec<(i64, i64)> {
+    with_composers(|composers| {
+        let sessions = composers.sessions.borrow().clone();
+        sessions
+            .iter()
+            .filter_map(|session| {
+                let action_id = session.send_action.get()?;
+                let draft_id = session.intent.borrow().draft_id?;
+                action_ids.contains(&action_id).then(|| {
+                    session.send_action.set(None);
+                    if let Some(host) = session.host() {
+                        host.ui().set_sending(false);
+                    }
+                    session.dispose();
+                    (action_id, draft_id)
+                })
+            })
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
 /// Open the draft `draft_id` again, as when its sending was taken back.
 pub(super) fn reopen_draft(draft_id: i64) {
     with_composers(|composers| {
@@ -1532,6 +1556,9 @@ impl Composers {
             .find(|session| session.send_action.get() == Some(update.action_id))
             .cloned()
         else {
+            // A permission request may have transferred this composer to
+            // the main window. Reuse its original delivery monitor.
+            crate::undo::handed_over_finished(update.action_id, update.result);
             return;
         };
         let Some(app) = self.app.upgrade() else {
