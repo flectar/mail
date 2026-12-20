@@ -148,6 +148,8 @@ pub(crate) fn register(
             Ok(()) => {
                 settings.set_preferred(mode.key().into());
                 settings.set_error("".into());
+                // The failed start has been answered with a choice.
+                settings.set_gpu_failed(false);
             }
             Err(error) => {
                 eprintln!("could not save renderer preference: {error}");
