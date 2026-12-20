@@ -101,7 +101,7 @@ jobs:
   # past a pull request shows within a day.
   android-tests:
     if: github.event_name == 'schedule'
-    name: Android emulator tests
+    name: Nightly Android emulator tests
     uses: ./.github/workflows/android-tests.yml
     permissions:
       contents: read
