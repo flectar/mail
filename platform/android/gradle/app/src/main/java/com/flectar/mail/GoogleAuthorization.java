@@ -92,10 +92,10 @@ final class GoogleAuthorization {
     static final String ACCOUNT_UNAVAILABLE = "account_unavailable:";
 
     /**
-     * What Rust is told of a failed authorization. Play services reports an
-     * account it can't use, as one that isn't on the device, as
-     * INVALID_ACCOUNT or SIGN_IN_REQUIRED, which Rust answers by letting
-     * the person pick the account.
+     * What Rust is told of a failed authorization. INVALID_ACCOUNT, for an
+     * account name Play services can't use, and SIGN_IN_REQUIRED, for an
+     * account that isn't signed in, are both about the named account, which
+     * Rust answers by letting the person pick the account.
      */
     static String failureText(Exception error) {
         String detail = error.getMessage();

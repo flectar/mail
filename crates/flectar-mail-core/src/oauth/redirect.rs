@@ -21,11 +21,11 @@ pub struct PlatformAuthorization {
     pub expires_in: Option<i64>,
 }
 
-/// What a platform authorization fails with when it named an account the
-/// platform can't use, as one that isn't on the device or is spelled
-/// otherwise there. An interactive request then lets the person pick.
-pub const PLATFORM_ACCOUNT_UNAVAILABLE: &str =
-    "this Google account isn't on this device; add it in the device's settings, or sign in again";
+/// What a platform authorization fails with when the platform can't use
+/// the account it named: one that isn't on the device, is spelled otherwise
+/// there, or isn't signed in. An interactive request then lets the person
+/// pick.
+pub const PLATFORM_ACCOUNT_UNAVAILABLE: &str = "this device can't use this Google account; check that it's signed in on the device, or sign in again";
 
 /// Whether `error` says the account a platform authorization named can't
 /// be used there.
