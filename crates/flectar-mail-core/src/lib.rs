@@ -10808,9 +10808,7 @@ impl Core {
             return Err(CoreError::NotFound("JMAP contacts".into()));
         }
         let config = self.folder_account_config(account_id).await?;
-        let secret =
-            credentials::load_async(self.credentials.clone(), account_id, Slot::Password).await?;
-        jmap::client::connect(&config, &secret).await
+        jmap::client::connect_signed_in(&self.db, &self.credentials, &config).await
     }
 
     /// Google Contacts over CardDAV (#423): re-run the account's Google
@@ -13118,9 +13116,7 @@ impl Core {
         if config.mail_protocol != MailProtocol::Jmap {
             return Err(not_offered());
         }
-        let secret =
-            credentials::load_async(self.credentials.clone(), account_id, Slot::Password).await?;
-        jmap::client::connect(&config, &secret).await
+        jmap::client::connect_signed_in(&self.db, &self.credentials, &config).await
     }
 
     /// Stop syncing a calendar connection and forget its calendars here (see
