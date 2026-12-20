@@ -61,6 +61,14 @@ has a class that a dependency compiles in, so
 `scripts/ios-look-framework.py` fails the packaging when either binary
 defines a class from outside this folder.
 
+A start in the look that doesn't finish goes back to Flectar Mail's own look
+at the next launch
+([docs/design-system.md](../../docs/design-system.md#the-systems-look-in-the-downloads)).
+iOS also starts the app in the background, for a check for mail, where
+nothing of the look is drawn. Such a start guards the first time the app
+comes to the front instead (`flectar_app_in_background` in
+`BackgroundChecks.m`).
+
 ## Accounts and sign-in
 
 Account secrets live in the Keychain, readable once the device has been

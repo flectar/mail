@@ -69,9 +69,13 @@ semantics.
 `LookLibrariesTest` checks which saved choices pick the Material look's
 library, that the package holds both looks' libraries and the one that
 starts them, and that the test's process has loaded only the library of the
-saved look. No test opens the app's window, so check the look itself on a
-device: choose **Material** under Settings → General → Appearance → **Look**,
-close the app with Back and open it again.
+saved look. It also checks that a start in the Material look that left its
+guard behind takes the choice back to Flectar Mail's own look. No test opens
+the app's window, so check the look itself on a device: choose **Material**
+under Settings → General → Appearance → **Look**, close the app with Back and
+open it again. To check the guard there, end the app within ten seconds of
+opening it, with `adb shell am force-stop com.flectar.mail`. The next start
+is in Flectar Mail's own look, and **Look** says why.
 
 `LauncherIconsTest` switches the launcher entry through every app icon offered
 in Settings and checks that exactly one entry stays visible, then restores the

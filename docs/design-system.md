@@ -757,6 +757,30 @@ new one loads the other library. The two come from one package, so no
 version is handed over. When the Material library doesn't load, the app
 starts in its own look and **Look** says that the other couldn't start.
 
+A look that ended the app as it starts would do so at every launch, and
+**Look**, where another is chosen, could not be reached. So a start in the
+system's look is guarded (`src/system_look/guard.rs`). From before its window
+exists until the window has been in front of the user for 10 seconds, the app
+keeps a file, `look.guard`, beside the choice. It holds a lock on the file,
+which the system releases when the process ends, however it ends. A launch
+that finds the file with nothing holding it knows that the last such start
+didn't get that far. It saves Flectar Mail's own look as the choice, with the
+look that stopped, and starts in its own look. The program does that on
+Windows, macOS and iOS, and `FlectarApplication` on Android. **Look** then
+says that Flectar Mail didn't finish starting in that look, and choosing the
+look again tries it again. One such start is enough, where browsers count
+several before their safe mode, since going back takes nothing from the user.
+
+An app that ends in order takes its guard along, and so does one that the
+user leaves for another app on a phone, which the system may end at any time
+from then on. A start without the window, in the background at sign-in or for
+a check for mail on iOS, guards the first time the window shows instead. A
+look that `FLECTAR_LOOK` names for one start isn't guarded, and starts
+whatever became of the last one. `scripts/test-look-start-guard.py` takes the
+packaged app through all of it on Windows and macOS: ended as it starts, the
+next launch in its own look, the look chosen again with a second launch
+beside it, and closed in order.
+
 Only the release jobs build the library, with `cargo rustc --lib
 --crate-type cdylib` and the look's feature. A crate of its own for it would
 have the workspace's checks and tests build the app in that look. On Android

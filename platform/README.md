@@ -112,6 +112,12 @@ can start in its system's look (`look_host`: iOS) provides
 nothing created or started, since the program reads the look to start in
 before the app starts.
 
+A mobile host that the system wakes for a check for mail, and that has no
+engine apart from the window's (`background_checks` without
+`background_engine`: iOS), provides `platform::in_background()`: whether the
+app runs with nobody to see its window. The guard of a start in the system's
+look asks it as the event loop starts (`src/system_look.rs`).
+
 `DocumentProvider::export()` receives files from two app-private places:
 generated files below the cache directory, and database snapshots, which are
 staged as one zip in `snapshot-staging` beside the data directory because Core
