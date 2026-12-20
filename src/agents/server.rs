@@ -2073,6 +2073,7 @@ mod tests {
         );
     }
 
+    #[cfg(desktop)]
     #[tokio::test]
     async fn the_longest_draft_an_agent_may_write_fits_in_one_request() {
         // Every limit the tools advertise at its most, in the characters JSON

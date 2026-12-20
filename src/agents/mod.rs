@@ -131,7 +131,7 @@ struct Lifecycle {
     #[cfg(desktop)]
     data_dir: PathBuf,
     core: Arc<Core>,
-    #[cfg(not(http_agents))]
+    #[cfg(desktop)]
     server: Option<server::AgentServer>,
     #[cfg(http_agents)]
     server: Option<http::HttpAgentServer>,
@@ -141,7 +141,7 @@ static LIFECYCLE: Mutex<Option<Lifecycle>> = Mutex::new(None);
 
 /// Starts answering agents once the core is ready, if access is on.
 pub(crate) fn core_ready(runtime: &Handle, data_dir: &Path, core: Arc<Core>) {
-    #[cfg(http_agents)]
+    #[cfg(not(desktop))]
     let _ = data_dir;
     let settings_core = Arc::clone(&core);
     if let Ok(mut lifecycle) = LIFECYCLE.lock() {
@@ -178,7 +178,7 @@ pub(crate) fn set_enabled(enabled: bool) {
             #[cfg(http_agents)]
             let started =
                 http::HttpAgentServer::start(&lifecycle.runtime, Arc::clone(&lifecycle.core));
-            #[cfg(not(http_agents))]
+            #[cfg(desktop)]
             let started = server::AgentServer::start(
                 &lifecycle.runtime,
                 &lifecycle.data_dir,

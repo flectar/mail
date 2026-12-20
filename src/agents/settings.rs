@@ -61,7 +61,7 @@ pub(crate) fn register(app: &AppWindow, state: &Rc<RefCell<InboxState>>, runtime
         ui.set_ask_to_send(false);
         page.show_http_setup();
     }
-    #[cfg(not(http_agents))]
+    #[cfg(desktop)]
     {
         let clients = Client::ALL
             .iter()
