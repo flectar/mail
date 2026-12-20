@@ -18677,6 +18677,37 @@ mod body_failure_tests {
         );
     }
 
+    /// Reading a neighbour ahead from what is stored (#1066) neither asks
+    /// for its body nor drops the reader's wait for it, so the reader still
+    /// learns that its download failed, and a failure stays until the user
+    /// tries again.
+    #[tokio::test]
+    async fn reading_ahead_keeps_the_readers_wait_and_its_failure() {
+        let (_tmp, core, _, message_id) = core_with_message().await;
+        let mut requests = worker(&core).await;
+        assert!(core.get_stored_body(message_id).await.unwrap().is_none());
+        assert!(requests.try_recv().is_err());
+        assert_eq!(body_state(&core, message_id).await, "none");
+
+        let opened = core.get_body(message_id).await.unwrap();
+        assert_eq!(opened.body_failure, None);
+        assert!(requests.try_recv().is_ok());
+        assert!(core.get_stored_body(message_id).await.unwrap().is_none());
+        assert_eq!(body_state(&core, message_id).await, "fetching");
+
+        body_failures::release_all(&core.sync_ctx(), 1, [message_id], BodyFailure::Failed).await;
+        assert_eq!(
+            core.body_failures.recorded(message_id),
+            Some(BodyFailure::Failed)
+        );
+        assert!(core.get_stored_body(message_id).await.unwrap().is_none());
+        assert!(requests.try_recv().is_err());
+        assert_eq!(
+            core.body_failures.recorded(message_id),
+            Some(BodyFailure::Failed)
+        );
+    }
+
     /// A message opened while a background download of its body runs, as
     /// from its notification, says so when that download fails.
     #[tokio::test]
