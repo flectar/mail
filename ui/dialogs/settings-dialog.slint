@@ -1192,6 +1192,8 @@ export component SettingsDialog inherits Rectangle {
                 + " " + @tr("message list density compact comfortable rows preview lines")
             : card == 4 ? @tr("Sidebar")
                 + " " + @tr("sidebar mailboxes show hide more if not empty starred snoozed sent scheduled archive spam junk trash drafts")
+                + " " + @tr("Include Spam and Trash in account unread counts")
+                + " " + @tr("spam trash unread count collapsed account badge exclude")
             : card == 5 ? @tr("Inbox behavior") + " " + @tr("Unified Inbox") + " " + @tr("Group messages by date")
                 + " " + @tr("Conversation view") + " " + @tr("Keep messages open") + " " + @tr("Mark messages as read")
                 + " " + @tr("Show messages as") + " " + @tr("Plain text in a fixed-width font") + " " + @tr("Read receipts")
@@ -2263,6 +2265,18 @@ export component SettingsDialog inherits Rectangle {
                                                 monochrome: root.monochrome_sidebar_icons;
                                                 title-color: root.body-text;
                                                 neutral-icon-color: root.secondary-text;
+                                            }
+                                        }
+                                        Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
+                                        SettingsSwitchRow {
+                                            compact: root.compact;
+                                            title: @tr("Include Spam and Trash in account unread counts");
+                                            description: @tr("This changes the total beside a collapsed account. Each folder keeps its own count.");
+                                            checked <=> SidebarViewsUi.include-spam-trash;
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            toggled(checked) => {
+                                                SidebarViewsUi.choose-spam-trash(checked);
                                             }
                                         }
                                     }

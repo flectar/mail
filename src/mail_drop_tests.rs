@@ -32,6 +32,7 @@ fn mailbox(scope: Scope, folder_id: i64, label: &str) -> MailboxEntry {
         detail: String::new(),
         avatar: String::new(),
         is_account: false,
+        spam_trash_overlap: 0,
         count: 0,
     }
 }
