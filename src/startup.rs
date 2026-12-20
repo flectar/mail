@@ -668,6 +668,7 @@ pub(crate) struct PendingCoreUpdates {
     pub(crate) send_uncertain: bool,
     /// A send was tried, so the Scheduled view shows how it went.
     pub(crate) send_tried: bool,
+    pub(crate) send_permissions: Option<Vec<flectar_mail_core::SendPermissionRequest>>,
     /// What became of the latest mail copied or moved to other accounts.
     pub(crate) transfers: Option<TransferReport>,
     /// A sync counted older unread mail only on the server again.
@@ -857,6 +858,26 @@ pub(crate) fn spawn_core_event_listener(
     runtime.spawn(async move {
         use tokio::sync::broadcast::error::RecvError;
 
+        // Subscribe first, then recover requests from before startup. A burst
+        // of events always collapses to the latest durable list.
+        let permissions = async || {
+            if let Some(core) = stores.upgrade() {
+                match core.waiting_send_permissions().await {
+                    Ok(requests) => {
+                        pending
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .send_permissions = Some(requests)
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "could not load waiting Microsoft submissions")
+                    }
+                }
+            }
+        };
+        permissions().await;
+        wake.wake();
+
         // Core events come from database work: sync steps, new and changed
         // mail, actions, calendar and contact pulls. A sync leaves the page
         // caches full and the freed pages with the allocator, so hand both
@@ -946,6 +967,10 @@ pub(crate) fn spawn_core_event_listener(
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner())
                         .send_tried = true;
+                    true
+                }
+                Ok(CoreEvent::SendPermissionsChanged) => {
+                    permissions().await;
                     true
                 }
                 Ok(CoreEvent::TransfersFinished(report)) => {
@@ -1044,6 +1069,7 @@ pub(crate) fn spawn_core_event_listener(
                     true
                 }
                 Err(RecvError::Lagged(_)) => {
+                    permissions().await;
                     // Settings and accounts may have changed by sync, and
                     // the status it reported is lost: read them again.
                     accounts_changed.note();
