@@ -9458,7 +9458,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         }
         composer::main_window_suspended(suspended);
         if suspended {
-            app.global::<ReaderUi>().set_email_tiles(ModelRc::default());
+            release_email_tiles(&ReaderRef::main(&app));
         } else {
             if !use_wgpu {
                 let (width, height) = email_viewport_size(&ReaderRef::main(&app));
