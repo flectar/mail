@@ -11,7 +11,6 @@
 use super::*;
 use flectar_mail_core::mailto::{self, Mailbox, Mailto};
 use std::collections::VecDeque;
-use std::sync::{Mutex, OnceLock};
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -100,75 +99,16 @@ thread_local! {
     static LINKS: RefCell<Links> = RefCell::default();
 }
 
-/// Links handed over by a host that receives them on another thread, such as
-/// an Android intent or an OpenHarmony Want. They wait until `install` has
-/// connected the composers.
-static EXTERNAL_LINKS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-static APP_FOR_EXTERNAL_LINKS: OnceLock<Mutex<Option<slint::Weak<AppWindow>>>> = OnceLock::new();
-
-/// Queue mailto links received from the host's system integration. Safe to
-/// call from any thread; links that arrive before the app is ready wait for
-/// `install`.
+/// Open mailto links that a host receives on another thread, such as from an
+/// OpenHarmony Want. They wait for the window, then open as `open` opens
+/// them, with its notices for links that are too many or too long.
 pub fn open_external_links(uris: impl IntoIterator<Item = String>) {
-    let queued = queue_external_links(
-        &mut EXTERNAL_LINKS.lock().unwrap_or_else(|e| e.into_inner()),
-        uris,
-    );
-    if queued == 0 {
-        return;
-    }
-    let weak = APP_FOR_EXTERNAL_LINKS
-        .get()
-        .and_then(|slot| slot.lock().unwrap_or_else(|e| e.into_inner()).clone());
-    if let Some(weak) = weak {
-        let _ = slint::invoke_from_event_loop(move || {
-            if let Some(app) = weak.upgrade() {
-                open_external_pending(&app);
-            }
-        });
-    }
-}
-
-fn queue_external_links(
-    queue: &mut Vec<String>,
-    uris: impl IntoIterator<Item = String>,
-) -> usize {
-    let before = queue.len();
-    let room = MAX_PENDING_LINKS.saturating_sub(before);
-    queue.extend(
-        uris.into_iter()
-            .filter(|uri| mailto::is_mailto(uri) && uri.len() <= mailto::MAX_URI_BYTES)
-            .take(room),
-    );
-    queue.len() - before
-}
-
-fn take_external_links(queue: &mut Vec<String>, room: usize) -> Vec<String> {
-    let mut pending = std::mem::take(queue);
-    pending.truncate(room);
-    pending
-}
-
-fn open_external_pending(app: &AppWindow) {
-    let room = LINKS.with(|links| {
-        let links = links.borrow();
-        MAX_PENDING_LINKS.saturating_sub(links.pending.len())
-    });
-    let pending = take_external_links(
-        &mut EXTERNAL_LINKS.lock().unwrap_or_else(|e| e.into_inner()),
-        room,
-    );
-    if !pending.is_empty() {
-        open(app, "host", pending);
-    }
+    crate::notifications::open_mail_links(uris.into_iter().collect());
 }
 
 /// Connect the composers. Links received before this wait for them.
 pub(super) fn install(app: &AppWindow, composers: Rc<composer::Composers>) {
     LINKS.with(|links| links.borrow_mut().composers = Some(composers));
-    let slot = APP_FOR_EXTERNAL_LINKS.get_or_init(|| Mutex::new(None));
-    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(app.as_weak());
-    open_external_pending(app);
     open_pending_soon(app);
 }
 
@@ -502,43 +442,6 @@ mod tests {
         );
         assert_eq!((queued, unreadable, dropped), (0, 1, 1));
         assert_eq!(links.pending.len(), MAX_PENDING_LINKS);
-    }
-
-    #[test]
-    fn external_links_keep_the_queue_bounded_and_valid() {
-        let mut queue = Vec::new();
-        let added = queue_external_links(
-            &mut queue,
-            [
-                "https://example.com".to_owned(),
-                "mailto:a@example.com".to_owned(),
-            ],
-        );
-        assert_eq!(added, 1);
-        assert_eq!(queue, ["mailto:a@example.com"]);
-        let added = queue_external_links(
-            &mut queue,
-            (0..MAX_PENDING_LINKS + 4).map(|index| format!("mailto:u{index}@example.com")),
-        );
-        assert_eq!(added, MAX_PENDING_LINKS - 1);
-        assert_eq!(queue.len(), MAX_PENDING_LINKS);
-        assert_eq!(
-            queue_external_links(&mut queue, ["mailto:extra@example.com".to_owned()]),
-            0
-        );
-        assert_eq!(queue.len(), MAX_PENDING_LINKS);
-
-        let mut oversized = Vec::new();
-        let too_long = format!("mailto:?body={}", "x".repeat(mailto::MAX_URI_BYTES));
-        assert_eq!(queue_external_links(&mut oversized, [too_long]), 0);
-        assert!(oversized.is_empty());
-
-        let mut batch = (0..MAX_PENDING_LINKS + 3)
-            .map(|index| format!("mailto:u{index}@example.com"))
-            .collect::<Vec<_>>();
-        let kept = take_external_links(&mut batch, MAX_PENDING_LINKS);
-        assert_eq!(kept.len(), MAX_PENDING_LINKS);
-        assert!(batch.is_empty());
     }
 
     fn mailbox(name: Option<&str>, email: &str) -> Mailbox {

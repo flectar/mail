@@ -310,8 +310,9 @@ handled (and asserted) in the script, do not "simplify" them away:
 - **Mail links**: `EntryAbility` declares `mailto` URI skills for
   `ohos.want.action.viewData` and `ohos.want.action.sendToData`. A cold or
   warm `mailto:` Want is passed through the ArkTS page to Rust and opens the
-  composer pre-filled for review. Selecting the default email app remains a
-  system setting (`defaultAppManager` only offers a query API).
+  composer pre-filled for review, with the same limits and notices as a link
+  on desktop. Selecting the default email app remains a system setting
+  (`defaultAppManager` only offers a query API).
 
 ## Lint
 
