@@ -158,8 +158,8 @@ fn refusal_message(refusal: SharedMailboxRefusal, owner: &str, address: &str) ->
             address,
             shared.join(", "),
         ),
-        SharedMailboxRefusal::ReadOnly => UiMessage::detail(
-            "The server shares {} with this account for reading only. Flectar Mail opens a shared mailbox it can change and send from.",
+        SharedMailboxRefusal::CannotSend => UiMessage::detail(
+            "The server shares {} with this account but doesn't let it send from that mailbox. Ask the server's administrator to allow sending from it.",
             address,
         ),
     }
@@ -196,6 +196,9 @@ mod tests {
                 "The server doesn't share a mailbox at sales@contoso.test with megan@contoso.test."
             )
         );
-        assert!(english(SharedMailboxRefusal::ReadOnly).contains("sales@contoso.test"));
+        assert_eq!(
+            english(SharedMailboxRefusal::CannotSend),
+            "The server shares sales@contoso.test with this account but doesn't let it send from that mailbox. Ask the server's administrator to allow sending from it."
+        );
     }
 }

@@ -2400,8 +2400,8 @@ msgstr ""
 
 #: ui/app.slint
 msgid ""
-"The server shares {} with this account for reading only. Flectar Mail opens "
-"a shared mailbox it can change and send from."
+"The server shares {} with this account but doesn't let it send from that "
+"mailbox. Ask the server's administrator to allow sending from it."
 msgstr ""
 
 #: ui/app.slint

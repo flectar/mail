@@ -48,9 +48,11 @@ pub enum SharedMailboxRefusal {
     /// The account's JMAP Session lists no mail account at the address. It
     /// holds the addresses of those it lists that would open, if any.
     NotShared(Vec<String>),
-    /// The JMAP server shares the mailbox but doesn't let the account change
-    /// it or send from it, which a mailbox here needs.
-    ReadOnly,
+    /// The JMAP server shares the mailbox but doesn't let the account send
+    /// from it: the share is read-only, or the server offers no mail
+    /// submission or lists no identity there. A mailbox here must be one the
+    /// account can change and send from.
+    CannotSend,
 }
 
 /// How long the other mail of a shared mailbox waits after Microsoft
@@ -225,7 +227,7 @@ impl Core {
             )));
         };
         let Some(shared_address) = shared.address().map(str::to_owned) else {
-            return Ok(Err(Refusal::ReadOnly));
+            return Ok(Err(Refusal::CannotSend));
         };
         // Found by another of its addresses, the mailbox still takes its
         // own, which another account here may have.
@@ -1831,7 +1833,7 @@ mod tests {
         for address in ["read@example.test", "folders@example.test"] {
             assert_eq!(
                 refusal(&core, owner, address).await,
-                Some(ReadOnly),
+                Some(CannotSend),
                 "{address}"
             );
         }
