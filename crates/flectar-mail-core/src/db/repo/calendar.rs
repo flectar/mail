@@ -1466,7 +1466,7 @@ pub fn take_copy(
         return Ok(None);
     }
     let event_id = row.event.id;
-    let events = crate::calendar::parse_ics(server);
+    let events = crate::calendar::parse_ics_on(server, row.on_google);
     let series = events
         .iter()
         .find(|event| event.recurrence_id_ms.is_none())
