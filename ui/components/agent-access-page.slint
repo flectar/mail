@@ -1,9 +1,9 @@
-import { HorizontalBox, VerticalBox } from "std-widgets.slint";
+import { HorizontalBox, StyleMetrics, VerticalBox } from "std-widgets.slint";
 import { AgentAccess } from "../agent-access.slint";
 import { Button } from "button.slint";
 import { Switch } from "controls.slint";
 import { SettingsSelectRow, SettingsSwitchRow } from "settings-components.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, SettingsMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Icons } from "../look.slint";
 
@@ -49,6 +49,43 @@ component Inset inherits HorizontalBox {
     }
 }
 
+// A settings row's title and description with no control beside them, set
+// as SettingsSelectRow sets its texts, which overhang the boxes' padding.
+component RowTexts inherits Rectangle {
+    in property <string> title;
+    in property <string> description;
+    in property <color> title-color;
+    in property <color> description-color;
+
+    height: 23px + title-text.height + description-text.height;
+    vertical-stretch: 0;
+
+    HorizontalBox {
+        padding-left: SettingsMetrics.flush-rows ? 0px : StyleMetrics.layout-padding;
+        padding-right: SettingsMetrics.flush-rows ? 0px : StyleMetrics.layout-padding;
+        VerticalBox {
+            min-width: 0px;
+            padding-left: SettingsMetrics.flush-rows ? 0px : StyleMetrics.layout-padding;
+            spacing: 2px;
+            title-text := Text {
+                height: max(18px, self.preferred-height);
+                text: root.title;
+                color: root.title-color;
+                font-size: SettingsMetrics.large-row-titles ? TypeScale.body-large : TypeScale.body;
+                font-weight: SettingsMetrics.row-title-weight;
+                wrap: word-wrap;
+            }
+            description-text := Text {
+                height: max(17px, self.preferred-height);
+                text: root.description;
+                color: root.description-color;
+                font-size: TypeScale.caption;
+                wrap: word-wrap;
+            }
+        }
+    }
+}
+
 // Settings → AI agents, below the page's title.
 export component AgentAccessPage inherits VerticalLayout {
     in property <bool> compact;
@@ -65,7 +102,9 @@ export component AgentAccessPage inherits VerticalLayout {
 
     Text {
         height: max(root.compact ? 51px : 34px, self.preferred-height);
-        text: @tr("Let AI apps on this computer, such as a desktop assistant or a local model, read your mail through the Model Context Protocol (MCP). Flectar Mail runs no AI itself.");
+        text: AgentAccess.local-http
+            ? @tr("Let AI apps on this device, such as an assistant or a local model, read your mail through the Model Context Protocol (MCP). Flectar Mail runs no AI itself.")
+            : @tr("Let AI apps on this computer, such as a desktop assistant or a local model, read your mail through the Model Context Protocol (MCP). Flectar Mail runs no AI itself.");
         color: root.secondary-text;
         font-size: TypeScale.secondary;
         vertical-alignment: center;
@@ -264,26 +303,16 @@ export component AgentAccessPage inherits VerticalLayout {
                 description-color: root.faint-text;
                 selected(index, value) => { AgentAccess.choose-client(index); }
             }
-            if AgentAccess.local-http : VerticalLayout {
-                padding-top: 4px;
-                padding-bottom: 4px;
-                spacing: 2px;
-                Text {
-                    text: @tr("MCP app (Streamable HTTP)");
-                    color: root.body-text;
-                    font-size: TypeScale.body;
-                    font-weight: 600;
-                }
-                Text {
-                    text: @tr("The app that runs your agent.");
-                    color: root.faint-text;
-                    font-size: TypeScale.caption;
-                }
+            if AgentAccess.local-http : RowTexts {
+                title: @tr("MCP app (Streamable HTTP)");
+                description: @tr("The app that runs your agent.");
+                title-color: root.body-text;
+                description-color: root.faint-text;
             }
             Inset {
             if AgentAccess.local-http && !AgentAccess.setup-failed : Text {
                 height: max(17px, self.preferred-height);
-                text: @tr("Use this address in an MCP app on this device that supports Streamable HTTP. It only accepts local connections and stops while AI agents are off.");
+                text: @tr("Use this address in an MCP app on this device that supports Streamable HTTP. Keep Flectar Mail open while an agent works. The address changes each time Flectar Mail starts or AI agents are turned on, and only apps on this device can use it.");
                 color: root.secondary-text;
                 font-size: TypeScale.caption;
                 wrap: word-wrap;
@@ -302,49 +331,53 @@ export component AgentAccessPage inherits VerticalLayout {
                 font-size: TypeScale.caption;
                 wrap: word-wrap;
             }
-            Rectangle {
-                visible: !AgentAccess.setup-failed;
-                background: root.code-background;
-                border-radius: LayoutMetrics.small-radius;
-                height: setup-text.preferred-height + 20px;
-                setup-text := TextInput {
-                    x: 12px;
-                    y: 10px;
-                    width: parent.width - 24px;
-                    text: AgentAccess.setup-text;
-                    color: root.body-text;
-                    font-size: TypeScale.caption;
-                    read-only: true;
-                    single-line: false;
-                    wrap: word-wrap;
-                    selection-background-color: AppTheme.accent;
-                    selection-foreground-color: white;
-                    accessible-label: @tr("Setup for the chosen app");
-                }
-            }
-            HorizontalLayout {
-                visible: !AgentAccess.setup-failed;
-                spacing: 10px;
-                alignment: start;
-                Button {
-                    width: max(110px, self.content-width);
-                    height: LayoutMetrics.small-control-height;
-                    text: @tr("Copy");
-                    icon: Icons.copy;
-                    has-icon: true;
-                    clicked => {
-                        setup-text.select-all();
-                        setup-text.copy();
-                        setup-text.clear-selection();
+            // Without an address there's nothing to copy, and no gap is left.
+            if !AgentAccess.setup-failed : VerticalBox {
+                padding: 0px;
+                Rectangle {
+                    background: root.code-background;
+                    border-radius: LayoutMetrics.small-radius;
+                    height: setup-text.preferred-height + 20px;
+                    setup-text := TextInput {
+                        x: 12px;
+                        y: 10px;
+                        width: parent.width - 24px;
+                        text: AgentAccess.setup-text;
+                        color: root.body-text;
+                        font-size: TypeScale.caption;
+                        read-only: true;
+                        single-line: false;
+                        wrap: word-wrap;
+                        selection-background-color: AppTheme.accent;
+                        selection-foreground-color: white;
+                        accessible-label: AgentAccess.local-http
+                            ? @tr("Address for MCP apps")
+                            : @tr("Setup for the chosen app");
                     }
                 }
-                if AgentAccess.install-label != "" : Button {
-                    width: max(150px, self.content-width);
-                    height: LayoutMetrics.small-control-height;
-                    text: AgentAccess.install-label;
-                    icon: Icons.external-link;
-                    has-icon: true;
-                    clicked => { AgentAccess.install(); }
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: start;
+                    Button {
+                        width: max(110px, self.content-width);
+                        height: LayoutMetrics.small-control-height;
+                        text: @tr("Copy");
+                        icon: Icons.copy;
+                        has-icon: true;
+                        clicked => {
+                            setup-text.select-all();
+                            setup-text.copy();
+                            setup-text.clear-selection();
+                        }
+                    }
+                    if AgentAccess.install-label != "" : Button {
+                        width: max(150px, self.content-width);
+                        height: LayoutMetrics.small-control-height;
+                        text: AgentAccess.install-label;
+                        icon: Icons.external-link;
+                        has-icon: true;
+                        clicked => { AgentAccess.install(); }
+                    }
                 }
             }
             }
