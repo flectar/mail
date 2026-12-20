@@ -648,7 +648,12 @@ async fn connect_inner(
             "OAuth sign-in needs an encrypted connection.".into(),
         ));
     }
-    let connector = net::tls::connector(&settings.trusted_certificate_pem)?;
+    let connector = net::tls::connector(
+        &settings.trusted_certificate_pem,
+        &settings.certificate_exceptions,
+        host,
+        port,
+    )?;
     let scheme = if security == ConnectionSecurity::Tls {
         "imaps"
     } else {
@@ -721,12 +726,7 @@ async fn tls_handshake(
 ) -> Result<MailStream> {
     let tls = net::tls::handshake(connector, tcp, host)
         .await
-        .map_err(|e| {
-            CoreError::Tls(format!(
-                "IMAP {host}:{port}: {e}. {}",
-                net::tls::handshake_advice(&e)
-            ))
-        })?;
+        .map_err(|e| net::tls::handshake_error("IMAP", host, port, &e))?;
     Ok(MailStream::Tls(Box::new(tls)))
 }
 
@@ -1173,6 +1173,19 @@ async fn select_inner(session: &mut Session, folder: &str) -> Result<SelectedFol
             })
             .collect(),
     })
+}
+
+/// Open `folder` read-only (EXAMINE, RFC 9051 6.3.3): nothing done on the
+/// connection can change the mailbox, and opening it marks nothing as seen.
+pub async fn examine(session: &mut Session, folder: &str) -> Result<()> {
+    with_deadline("EXAMINE", METADATA_TIMEOUT, async {
+        session
+            .examine(folder)
+            .await
+            .map(drop)
+            .map_err(command_error)
+    })
+    .await
 }
 
 #[derive(Debug, Clone, Default)]

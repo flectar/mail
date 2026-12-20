@@ -9,7 +9,13 @@ authors.
 Slint 1.19 is copyright © SixtyFPS GmbH and Slint contributors. Flectar Mail
 uses Slint under the `GPL-3.0-only` option offered by the Slint crates. The
 license text is in [`LICENSES/GPL-3.0-only.txt`](LICENSES/GPL-3.0-only.txt), and
-the upstream source is <https://github.com/slint-ui/slint>. The locally patched
+the upstream source is <https://github.com/slint-ui/slint>. The iPhone and iPad
+app uses Slint under the `LicenseRef-Slint-Royalty-free-2.0` option instead,
+the Slint Royalty-free Desktop, Mobile, and Web Applications License, because
+the GPL doesn't allow the terms of Apple's App Store. Its text is in
+[`LICENSES/LicenseRef-Slint-Royalty-free-2.0.md`](LICENSES/LicenseRef-Slint-Royalty-free-2.0.md),
+and [`LICENSING.md`](LICENSING.md#additional-permissions) gives the permission
+that combines it with Flectar Mail's code. The locally patched
 `i-slint-backend-winit` 1.19.1 crate retains its upstream license texts in
 [`crates/i-slint-backend-winit/LICENSES`](crates/i-slint-backend-winit/LICENSES).
 Its Wayland file drop patch, source checksum, and removal condition are
@@ -146,6 +152,25 @@ notices and license texts; the Apache-2.0 license is also included in
 | base64 | 0.22.1 | [marshallpierce/rust-base64](https://github.com/marshallpierce/rust-base64) | Export CSP hash encoding |
 | jpeg-decoder | 0.3.2 | [image-rs/jpeg-decoder](https://github.com/image-rs/jpeg-decoder) | Bounded native JPEG downsampling for email images |
 
+## Spell checking
+
+On Linux, Flectar Mail checks spelling with the locally patched `spellbook`
+0.4.2 crate, used under the MPL-2.0 license, whose text it retains in
+[`crates/spellbook/LICENSE`](crates/spellbook/LICENSE) and packages include as
+[`LICENSES/Spellbook-MPL-2.0.txt`](LICENSES/Spellbook-MPL-2.0.txt). The
+upstream source is <https://github.com/helix-editor/spellbook>. Its word index
+patch, source checksum, and verification are documented in
+[`patches/spellbook/README.md`](patches/spellbook/README.md).
+
+Tests and benchmarks read the Hunspell dictionaries in
+`crates/spellbook/vendor`, which no package includes. Their licenses and
+provenance notes are kept with them:
+
+| Files | Source | Licenses |
+| --- | --- | --- |
+| `crates/spellbook/vendor/en_US` | [JetBrains/hunspell-dictionaries](https://github.com/JetBrains/hunspell-dictionaries) | GPL 2.0 ([`license.txt`](crates/spellbook/vendor/en_US/license.txt)) and WordNet 2.1 ([`WordNet_license.txt`](crates/spellbook/vendor/en_US/WordNet_license.txt)) |
+| `crates/spellbook/vendor/fr_FR` | Dictionnaires orthographiques français 7.0, Olivier R., [Grammalecte](https://grammalecte.net/) | MPL-2.0 ([`license.txt`](crates/spellbook/vendor/fr_FR/license.txt)) |
+
 ## PDF preview
 
 Desktop, Android, and iOS packages include a non-V8 PDFium runtime from
@@ -254,6 +279,14 @@ from [android/android-test](https://github.com/android/android-test), under
 Apache-2.0. The license text is included in
 [`LICENSES/Apache-2.0.txt`](LICENSES/Apache-2.0.txt). These dependencies are
 included only in the test APK, not the application APK.
+
+## Mail providers
+
+The [provider icons](ui/icons/brand/README.md) identify services that
+Flectar Mail can connect to. Third-party names and marks belong to their
+respective owners. Their appearance does not imply affiliation or endorsement.
+Zoho and Zoho Mail are trademarks of Zoho Corporation Private Limited and/or
+its affiliates.
 
 ## Screenshot examples
 

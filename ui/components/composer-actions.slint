@@ -9,8 +9,8 @@ import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { SettingsSelect } from "settings-components.slint";
 import { TranslationWords } from "../translation.slint";
 import { PopupMenu, PopupMenuSpace } from "popup-menu.slint";
-import { Icons } from "../look.slint";
 import { KeyboardKeys } from "kbd.slint";
+import { Icons } from "../look.slint";
 
 // How far Tab and Increase indent take a paragraph, in steps, as `MAX_INDENT` in
 // `rich_compose.rs`.
@@ -122,6 +122,9 @@ component ColorPicker inherits Rectangle {
     in property <bool> compact: false;
     // Editors low in a scrolling form need their palette to stay on screen.
     in property <bool> fit-popup-to-window: false;
+    // A picker without its button holds the palette that More tools opens
+    // when the button doesn't fit in the toolbar.
+    in property <bool> trigger-shown: true;
     in property <image> icon;
     in property <string> tooltip-text;
     // The first choice, which takes the color off.
@@ -161,9 +164,23 @@ component ColorPicker inherits Rectangle {
         2 * (root.swatch + root.group-gap) + (row - 2) * (root.swatch + root.gap)
     }
 
+    public function open-palette() {
+        root.highlighted = -1;
+        root.keyboard-used = false;
+        palette-popup.show();
+    }
+
     function choose(value: string) {
         palette-popup.close();
         root.chosen(value);
+    }
+
+    // Escape and Tab leave the palette for its button, when it has one.
+    function leave-palette() {
+        palette-popup.close();
+        if root.trigger-shown {
+            trigger.focus();
+        }
     }
 
     function move-highlight(step: int) {
@@ -179,6 +196,8 @@ component ColorPicker inherits Rectangle {
     }
 
     trigger := ToolbarButton {
+        visible: root.trigger-shown;
+        tab-focusable: root.trigger-shown;
         icon: root.icon;
         icon-color: root.secondary-color;
         hover-background: root.control-hover-color;
@@ -189,9 +208,7 @@ component ColorPicker inherits Rectangle {
             if root.open {
                 palette-popup.close();
             } else {
-                root.highlighted = -1;
-                root.keyboard-used = false;
-                palette-popup.show();
+                root.open-palette();
             }
         }
     }
@@ -233,13 +250,11 @@ component ColorPicker inherits Rectangle {
                         return accept;
                     }
                     if event.text == Key.Escape {
-                        palette-popup.close();
-                        trigger.focus();
+                        root.leave-palette();
                         return accept;
                     }
                     if event.text == Key.Tab {
-                        palette-popup.close();
-                        trigger.focus();
+                        root.leave-palette();
                         return reject;
                     }
                     reject
@@ -407,8 +422,6 @@ export component ComposerToolbar inherits Rectangle {
     in property <bool> can-link: false;
     // Templates are messages to start from, which signatures don't have.
     in property <bool> templates-shown: true;
-    // Reminders wait for replies to a message, which signatures don't get.
-    in property <bool> reminder-shown: true;
     // The message goes out as plain text, with no formatting to apply; signatures always have it.
     in property <bool> plain-text: false;
     in property <bool> format-switch-shown: true;
@@ -428,10 +441,6 @@ export component ComposerToolbar inherits Rectangle {
     callback plain-text-chosen(bool);
     callback insert-image();
     callback open-templates();
-    // When the message reminds the user unless someone replies, as shown,
-    // or empty.
-    in property <string> remind-time;
-    callback remind();
     // A translation service is set up (#240).
     in property <bool> translate-shown: false;
     callback open-translate();
@@ -445,31 +454,57 @@ export component ComposerToolbar inherits Rectangle {
     callback undo();
     callback redo();
 
-    // The tools at the end of the row, in order, each shown while it fits and otherwise in
-    // More, from the last one in. Each takes a button and the spacing before it.
-    private property <bool> rule-on: !root.plain-text && root.paragraph-tools-shown;
-    private property <bool> code-on: !root.plain-text && root.code-shown;
-    private property <bool> link-on: !root.plain-text;
-    private property <bool> image-on: !root.plain-text && root.image-insertion-shown;
-    private property <bool> templates-on: root.templates-shown;
-    private property <bool> reminder-on: root.reminder-shown;
-    private property <bool> translate-on: root.translate-shown && !root.improve-shown;
-    private property <int> rule-at: root.rule-on ? 1 : 0;
-    private property <int> code-at: root.rule-at + (root.code-on ? 1 : 0);
-    private property <int> link-at: root.code-at + (root.link-on ? 1 : 0);
-    private property <int> image-at: root.link-at + (root.image-on ? 1 : 0);
-    private property <int> templates-at: root.image-at + (root.templates-on ? 1 : 0);
-    private property <int> reminder-at: root.templates-at + (root.reminder-on ? 1 : 0);
-    private property <int> translate-at: root.reminder-at + (root.translate-on ? 1 : 0);
-    private property <int> tail-count: root.translate-at;
-    private property <length> tail-slot: 34px;
-    // The room the row has beside the format switch, undo and redo, less the line before
-    // the templates, and how many of the tools fit in it after the ones that always show.
-    // With some left over, More takes the room of one.
-    private property <length> row-room: root.width - 8px - 4px - trailing-main.preferred-width - 8px - 3px;
-    private property <int> tail-fits: max(0, floor((root.row-room - fixed-row.preferred-width) / root.tail-slot));
-    // A phone swipes the row instead, as a touch screen does with a row wider than it.
-    private property <int> tail-room: root.compact || root.tail-fits >= root.tail-count ? root.tail-count : max(0, root.tail-fits - 1);
+    // A desktop row shows the tools that fit and lists the others under More
+    // tools, the last ones first, as the reader's toolbar does with its
+    // actions. A phone's row pans by touch instead. Where each tool ends
+    // follows the row: a button as wide as the look's small control, a tool
+    // with a menu or a palette 32 px, a line 1 px, and 2 px between them. A
+    // line goes with the tool after it.
+    private property <length> gap: 2px;
+    private property <length> button: LayoutMetrics.small-control-height;
+    private property <bool> formatted: !root.plain-text;
+    private property <bool> font-tools: root.formatted && root.font-tools-shown;
+    private property <bool> code-tool: root.formatted && root.code-shown;
+    private property <bool> image-tool: root.formatted && root.image-insertion-shown;
+    // The writing tools offer translating when they are set up.
+    private property <bool> translate-tool: root.translate-shown && !root.improve-shown;
+    // Align shows the alignment the selection has.
+    private property <image> alignment-icon: root.active-align == "center" ? Icons.align-center
+        : root.active-align == "right" ? Icons.align-right
+        : Icons.align-left;
+    // The writing tools stay at the start of the row.
+    private property <length> writing-end: root.improve-shown ? 32px + root.gap + 1px : -root.gap;
+    private property <length> font-end: root.after(root.writing-end, root.font-tools, 32px);
+    private property <length> size-end: root.after(root.font-end, root.font-tools, 32px);
+    private property <length> bold-end: root.after(root.after(root.size-end, root.font-tools, 1px), root.formatted, root.button);
+    private property <length> italic-end: root.after(root.bold-end, root.formatted, root.button);
+    private property <length> underline-end: root.after(root.italic-end, root.formatted, root.button);
+    private property <length> strike-end: root.after(root.underline-end, root.formatted, root.button);
+    private property <length> color-end: root.after(root.strike-end, root.formatted, 32px);
+    private property <length> highlight-end: root.after(root.color-end, root.formatted, 32px);
+    private property <length> clear-end: root.after(root.highlight-end, root.formatted, root.button);
+    private property <length> alignment-end: root.after(root.after(root.clear-end, root.formatted, 1px), root.formatted, 32px);
+    private property <length> bullets-end: root.after(root.alignment-end, root.formatted, root.button);
+    private property <length> numbers-end: root.after(root.bullets-end, root.formatted, root.button);
+    private property <length> quote-end: root.after(root.numbers-end, root.formatted, root.button);
+    private property <length> code-end: root.after(root.quote-end, root.code-tool, root.button);
+    private property <length> link-end: root.after(root.code-end, root.formatted, root.button);
+    private property <length> image-end: root.after(root.link-end, root.image-tool, root.button);
+    private property <length> templates-end: root.after(
+        root.after(root.image-end, root.formatted && root.templates-shown, 1px), root.templates-shown, root.button);
+    private property <length> translate-end: root.after(root.templates-end, root.translate-tool, root.button);
+    // More tools takes the end of the row when the tools don't all fit.
+    private property <bool> overflow: !root.compact && root.translate-end > toolbar-scroll.width;
+    private property <length> room: toolbar-scroll.width - root.gap - root.button;
+
+    pure function after(end: length, shown: bool, width: length) -> length {
+        return shown ? end + root.gap + width : end;
+    }
+
+    // Whether a tool that ends at `end` is in the row rather than under More tools.
+    pure function in-row(end: length) -> bool {
+        return !root.overflow || end <= root.room;
+    }
 
     height: 44px;
     background: root.raised-color;
@@ -491,248 +526,315 @@ export component ComposerToolbar inherits Rectangle {
 
         toolbar-row := HorizontalLayout {
             height: 32px;
-            spacing: 2px;
+            spacing: root.gap;
 
-            fixed-row := HorizontalLayout {
-                spacing: 2px;
-
-                // The writing tools come first, where they show however narrow the
-                // composer is (#241). Translating is one of them then, which keeps
-                // the toolbar as wide as without them.
-                if root.improve-shown : Rectangle {
-                    width: 32px;
-                    height: 32px;
-                    ToolbarButton {
-                        width: parent.width;
-                        height: parent.height;
-                        icon: Icons.sparkles;
-                        icon-color: root.improving ? root.accent-color : root.secondary-color;
-                        hover-background: root.control-hover-color;
-                        tooltip-text: root.improving ? @tr("Improving the text…") : @tr("Writing tools");
-                        clicked => { improve-menu.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible); }
-                    }
-                    improve-menu := PopupMenu {
-                        label: @tr("Writing tools");
-                        entries: [{ id: "proofread", title: @tr("Proofread"), disabled: root.improving }];
-                        model-titles: root.ai-prompts;
-                        model-titles-disabled: root.improving;
-                        trailing: [
-                            { id: "translate", title: @tr("Translate…"), group: 1, hidden: !root.translate-shown },
-                            { id: "edit-prompts", title: @tr("Edit prompts…"), group: 2 },
-                        ];
-                        activated(id, index) => {
-                            if index >= 0 {
-                                root.improve(index);
-                            } else if id == "proofread" {
-                                root.improve(-1);
-                            } else if id == "translate" {
-                                root.open-translate();
-                            } else if id == "edit-prompts" {
-                                root.edit-prompts();
-                            }
+            // The writing tools come first, where they show however narrow the
+            // composer is (#241). Translating is one of them then, which keeps
+            // the toolbar as wide as without them.
+            if root.improve-shown : Rectangle {
+                width: 32px;
+                height: 32px;
+                ToolbarButton {
+                    width: parent.width;
+                    height: parent.height;
+                    icon: Icons.sparkles;
+                    icon-color: root.improving ? root.accent-color : root.secondary-color;
+                    hover-background: root.control-hover-color;
+                    tooltip-text: root.improving ? @tr("Improving the text…") : @tr("Writing tools");
+                    clicked => { improve-menu.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible); }
+                }
+                improve-menu := PopupMenu {
+                    label: @tr("Writing tools");
+                    entries: [{ id: "proofread", title: @tr("Proofread"), disabled: root.improving }];
+                    model-titles: root.ai-prompts;
+                    model-titles-disabled: root.improving;
+                    trailing: [
+                        { id: "translate", title: @tr("Translate…"), group: 1, hidden: !root.translate-shown },
+                        { id: "edit-prompts", title: @tr("Edit prompts…"), group: 2 },
+                    ];
+                    activated(id, index) => {
+                        if index >= 0 {
+                            root.improve(index);
+                        } else if id == "proofread" {
+                            root.improve(-1);
+                        } else if id == "translate" {
+                            root.open-translate();
+                        } else if id == "edit-prompts" {
+                            root.edit-prompts();
                         }
                     }
                 }
-                if root.improve-shown : Rectangle { width: 1px; height: 18px; background: root.subtle-border-color; }
+            }
+            if root.improve-shown : Rectangle { width: 1px; height: 18px; background: root.subtle-border-color; }
 
-                // Plain text has no formatting, lists, links or pictures to offer.
-                if !root.plain-text : HorizontalLayout {
-                    spacing: 2px;
+            // Plain text has no formatting, lists, links or pictures to offer.
+            if root.font-tools && root.in-row(root.font-end) : Rectangle {
+                width: 32px;
+                height: 32px;
 
-                    if root.font-tools-shown : Rectangle {
-                        width: 32px;
-                        height: 32px;
+                ToolbarButton {
+                    icon: Icons.font;
+                    icon-color: root.secondary-color;
+                    hover-background: root.control-hover-color;
+                    tooltip-text: @tr("Font");
+                    clicked => {
+                        // Lists the installed fonts ahead of their picker.
+                        InstalledFonts.wanted();
+                        font-menu.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible);
+                    }
+                }
 
-                        ToolbarButton {
-                            icon: Icons.font;
-                            icon-color: root.secondary-color;
-                            hover-background: root.control-hover-color;
-                            tooltip-text: @tr("Font");
-                            clicked => {
-                                // Lists the installed fonts ahead of their picker.
-                                InstalledFonts.wanted();
-                                font-menu.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible);
-                            }
-                        }
-
-                        font-menu := PopupMenu {
-                            label: @tr("Font");
-                            // Installed fonts… lines up with the fonts above it.
-                            inset: true;
-                            entries: [
-                                { id: "family:default", title: @tr("font" => "Default"), checkable: true, checked: root.active-family == "default" },
-                                { id: "family:serif", title: @tr("font" => "Serif"), checkable: true, checked: root.active-family == "serif" },
-                                { id: "family:monospace", title: @tr("font" => "Fixed width"), checkable: true, checked: root.active-family == "monospace" },
-                                // The installed font the selection is in, by name.
-                                {
-                                    id: "family:" + root.active-family,
-                                    title: root.active-family,
-                                    checkable: true,
-                                    checked: true,
-                                    hidden: root.active-family == "" || root.active-family == "default" || root.active-family == "serif" || root.active-family == "monospace",
-                                },
-                                { id: "installed-fonts", title: @tr("Installed fonts…"), group: 1, hidden: !InstalledFonts.offered },
-                            ];
-                            activated(id, index) => {
-                                if id == "installed-fonts" {
-                                    root.choose-installed-font();
-                                } else {
-                                    root.apply-format(id);
-                                }
-                            }
+                font-menu := PopupMenu {
+                    label: @tr("Font");
+                    // Installed fonts… lines up with the fonts above it.
+                    inset: true;
+                    entries: [
+                        { id: "family:default", title: @tr("font" => "Default"), checkable: true, checked: root.active-family == "default" },
+                        { id: "family:serif", title: @tr("font" => "Serif"), checkable: true, checked: root.active-family == "serif" },
+                        { id: "family:monospace", title: @tr("font" => "Fixed width"), checkable: true, checked: root.active-family == "monospace" },
+                        // The installed font the selection is in, by name.
+                        {
+                            id: "family:" + root.active-family,
+                            title: root.active-family,
+                            checkable: true,
+                            checked: true,
+                            hidden: root.active-family == "" || root.active-family == "default" || root.active-family == "serif" || root.active-family == "monospace",
+                        },
+                        { id: "installed-fonts", title: @tr("Installed fonts…"), group: 1, hidden: !InstalledFonts.offered },
+                    ];
+                    activated(id, index) => {
+                        if id == "installed-fonts" {
+                            root.choose-installed-font();
+                        } else {
+                            root.apply-format(id);
                         }
                     }
-
-                    if root.font-tools-shown : Rectangle {
-                        width: 32px;
-                        height: 32px;
-
-                        ToolbarButton {
-                            icon: Icons.text-size;
-                            icon-color: root.secondary-color;
-                            hover-background: root.control-hover-color;
-                            tooltip-text: @tr("Text size");
-                            clicked => { size-menu.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible); }
-                        }
-
-                        size-menu := PopupMenu {
-                            label: @tr("Text size");
-                            entries: [
-                                { id: "size:small", title: @tr("text size" => "Small"), checkable: true, checked: root.active-size == "small" },
-                                { id: "size:normal", title: @tr("text size" => "Normal"), checkable: true, checked: root.active-size == "normal" },
-                                { id: "size:large", title: @tr("text size" => "Large"), checkable: true, checked: root.active-size == "large" },
-                                { id: "size:huge", title: @tr("text size" => "Huge"), checkable: true, checked: root.active-size == "huge" },
-                            ];
-                            activated(id, index) => { root.apply-format(id); }
-                        }
-                    }
-
-                    if root.font-tools-shown : Rectangle { width: 1px; height: 18px; background: root.subtle-border-color; }
-
-                    ToolbarButton { icon: root.bold-active ? Icons.bold-filled : Icons.bold; icon-color: root.bold-active ? root.accent-color : root.secondary-color; active: root.bold-active; hover-background: root.control-hover-color; active-background: root.accent-background; tooltip-text: @tr("Bold · Ctrl+B"); clicked => { root.apply-format("bold"); } }
-                    ToolbarButton { icon: root.italic-active ? Icons.italic-filled : Icons.italic; icon-color: root.italic-active ? root.accent-color : root.secondary-color; active: root.italic-active; hover-background: root.control-hover-color; active-background: root.accent-background; tooltip-text: @tr("Italic · Ctrl+I"); clicked => { root.apply-format("italic"); } }
-                    ToolbarButton { icon: root.underline-active ? Icons.typography-filled : Icons.typography; icon-color: root.underline-active ? root.accent-color : root.secondary-color; active: root.underline-active; hover-background: root.control-hover-color; active-background: root.accent-background; tooltip-text: @tr("Underline · Ctrl+U"); clicked => { root.apply-format("underline"); } }
-                    ToolbarButton { icon: root.strike-active ? Icons.strikethrough-filled : Icons.strikethrough; icon-color: root.strike-active ? root.accent-color : root.secondary-color; active: root.strike-active; hover-background: root.control-hover-color; active-background: root.accent-background; tooltip-text: @tr("Strikethrough"); clicked => { root.apply-format("strike"); } }
-
-                    ColorPicker {
-                        compact: root.compact;
-                        fit-popup-to-window: root.fit-popups-to-window;
-                        icon: Icons.text-color;
-                        tooltip-text: @tr("Text color");
-                        none-title: @tr("text color" => "Automatic");
-                        current: root.active-color;
-                        accent-color: root.accent-color;
-                        body-color: root.body-color;
-                        control-hover-color: root.control-hover-color;
-                        raised-color: root.raised-color;
-                        secondary-color: root.secondary-color;
-                        subtle-border-color: root.subtle-border-color;
-                        chosen(value) => { root.apply-format("color:" + value); }
-                    }
-
-                    ColorPicker {
-                        compact: root.compact;
-                        fit-popup-to-window: root.fit-popups-to-window;
-                        icon: Icons.highlight;
-                        tooltip-text: @tr("Highlight");
-                        none-title: @tr("No highlight");
-                        current: root.active-highlight;
-                        accent-color: root.accent-color;
-                        body-color: root.body-color;
-                        control-hover-color: root.control-hover-color;
-                        raised-color: root.raised-color;
-                        secondary-color: root.secondary-color;
-                        subtle-border-color: root.subtle-border-color;
-                        chosen(value) => { root.apply-format("highlight:" + value); }
-                    }
-
-                    ToolbarButton { icon: Icons.remove-formatting; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Remove formatting · Ctrl+\\"); clicked => { root.apply-format("clear"); } }
-
-                    Rectangle { width: 1px; height: 18px; background: root.subtle-border-color; }
-
-                    Rectangle {
-                        width: 32px;
-                        height: 32px;
-
-                        ToolbarButton {
-                            icon: root.active-align == "center" ? Icons.align-center
-                                : root.active-align == "right" ? Icons.align-right
-                                : Icons.align-left;
-                            icon-color: root.secondary-color;
-                            hover-background: root.control-hover-color;
-                            tooltip-text: @tr("Align");
-                            clicked => { align-menu.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible); }
-                        }
-
-                        align-menu := PopupMenu {
-                            label: @tr("Align");
-                            entries: [
-                                { id: "align:left", title: @tr("Align left"), checkable: true, checked: root.active-align == "left" },
-                                { id: "align:center", title: @tr("Align center"), checkable: true, checked: root.active-align == "center" },
-                                { id: "align:right", title: @tr("Align right"), checkable: true, checked: root.active-align == "right" },
-                            ];
-                            activated(id, index) => { root.apply-format(id); }
-                        }
-                    }
-
-                    // The paragraph's style, body text or a heading.
-                    if root.paragraph-tools-shown : Rectangle {
-                        width: 32px;
-                        height: 32px;
-
-                        ToolbarButton {
-                            icon: Icons.heading;
-                            icon-color: root.active-heading > 0 ? root.accent-color : root.secondary-color;
-                            active: root.active-heading > 0;
-                            active-background: root.accent-background;
-                            hover-background: root.control-hover-color;
-                            tooltip-text: @tr("Paragraph style");
-                            clicked => { heading-menu.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible); }
-                        }
-
-                        heading-menu := PopupMenu {
-                            label: @tr("Paragraph style");
-                            entries: [
-                                { id: "heading:0", title: @tr("Normal text"), shortcut: KeyboardKeys.text(@keys(Control + Alt + Digit0)), checkable: true, checked: root.active-heading == 0 },
-                                { id: "heading:1", title: @tr("Heading 1"), shortcut: KeyboardKeys.text(@keys(Control + Alt + Digit1)), checkable: true, checked: root.active-heading == 1 },
-                                { id: "heading:2", title: @tr("Heading 2"), shortcut: KeyboardKeys.text(@keys(Control + Alt + Digit2)), checkable: true, checked: root.active-heading == 2 },
-                                { id: "heading:3", title: @tr("Heading 3"), shortcut: KeyboardKeys.text(@keys(Control + Alt + Digit3)), checkable: true, checked: root.active-heading == 3 },
-                            ];
-                            activated(id, index) => { root.apply-format(id); }
-                        }
-                    }
-
-                    ToolbarButton { icon: Icons.list-unordered; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Bulleted list"); clicked => { root.apply-format("bullet"); } }
-                    ToolbarButton { icon: Icons.list-ordered; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Numbered list"); clicked => { root.apply-format("number"); } }
-                    ToolbarButton { icon: Icons.quote; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Quote"); clicked => { root.apply-format("quote"); } }
-                    // Indent, for list items (also Tab) and paragraphs.
-                    if root.paragraph-tools-shown : ToolbarButton { icon: Icons.indent-decrease; icon-color: root.secondary-color; hover-background: root.control-hover-color; interactive: root.active-indent > 0; tooltip-text: @tr("Decrease indent · Ctrl+["); clicked => { root.apply-format("outdent"); } }
-                    if root.paragraph-tools-shown : ToolbarButton { icon: Icons.indent-increase; icon-color: root.secondary-color; hover-background: root.control-hover-color; interactive: root.active-indent < ComposerLimits.max-indent; tooltip-text: @tr("Increase indent · Ctrl+]"); clicked => { root.apply-format("indent"); } }
                 }
             }
 
-            // The tools after these show while they fit, and the rest are in More.
-            if root.rule-on && root.rule-at <= root.tail-room : ToolbarButton { icon: Icons.horizontal-rule; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Horizontal line"); clicked => { root.apply-format("rule"); } }
-            if root.code-on && root.code-at <= root.tail-room : ToolbarButton { icon: root.code-active ? Icons.code-filled : Icons.code; icon-color: root.code-active ? root.accent-color : root.secondary-color; active: root.code-active; hover-background: root.control-hover-color; active-background: root.accent-background; tooltip-text: @tr("Inline code"); clicked => { root.apply-format("code"); } }
-            if root.link-on && root.link-at <= root.tail-room : ToolbarButton { icon: root.link-active ? Icons.link-filled : Icons.link; icon-color: root.link-active ? root.accent-color : root.secondary-color; active: root.link-active; active-background: root.accent-background; interactive: root.can-link; hover-background: root.control-hover-color; tooltip-text: root.can-link ? @tr("Add or edit link") : @tr("Select text to add a link"); clicked => { root.apply-format("link"); } }
-            if root.image-on && root.image-at <= root.tail-room : ToolbarButton { icon: Icons.insert-image; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Insert image"); clicked => { root.insert-image(); } }
+            if root.font-tools && root.in-row(root.size-end) : Rectangle {
+                width: 32px;
+                height: 32px;
 
-            if root.templates-on && root.templates-at <= root.tail-room && !root.plain-text : Rectangle { width: 1px; height: 18px; background: root.subtle-border-color; }
+                ToolbarButton {
+                    icon: Icons.text-size;
+                    icon-color: root.secondary-color;
+                    hover-background: root.control-hover-color;
+                    tooltip-text: @tr("Text size");
+                    clicked => { size-menu.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible); }
+                }
 
-            if root.templates-on && root.templates-at <= root.tail-room : ToolbarButton { icon: Icons.book; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Email templates"); clicked => { root.open-templates(); } }
-            // "Remind me if no reply", for the message being written.
-            if root.reminder-on && root.reminder-at <= root.tail-room : ToolbarButton {
-                icon: root.remind-time != "" ? Icons.bell-filled : Icons.bell;
-                icon-color: root.remind-time != "" ? root.accent-color : root.secondary-color;
-                active: root.remind-time != "";
-                hover-background: root.control-hover-color;
-                active-background: root.accent-background;
-                tooltip-text: root.remind-time != ""
-                    ? @tr("Reminds you {} if nobody replies", root.remind-time)
-                    : @tr("Remind me if no reply");
-                clicked => { root.remind(); }
+                size-menu := PopupMenu {
+                    label: @tr("Text size");
+                    entries: [
+                        { id: "size:small", title: @tr("text size" => "Small"), checkable: true, checked: root.active-size == "small" },
+                        { id: "size:normal", title: @tr("text size" => "Normal"), checkable: true, checked: root.active-size == "normal" },
+                        { id: "size:large", title: @tr("text size" => "Large"), checkable: true, checked: root.active-size == "large" },
+                        { id: "size:huge", title: @tr("text size" => "Huge"), checkable: true, checked: root.active-size == "huge" },
+                    ];
+                    activated(id, index) => { root.apply-format(id); }
+                }
             }
-            if root.translate-on && root.translate-at <= root.tail-room : ToolbarButton { icon: Icons.languages; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Translate"); clicked => { root.open-translate(); } }
+
+            if root.font-tools && root.in-row(root.bold-end) : Rectangle { width: 1px; height: 18px; background: root.subtle-border-color; }
+
+            if root.formatted && root.in-row(root.bold-end) : ToolbarButton { icon: root.bold-active ? Icons.bold-filled : Icons.bold; icon-color: root.bold-active ? root.accent-color : root.secondary-color; active: root.bold-active; hover-background: root.control-hover-color; active-background: root.accent-background; tooltip-text: @tr("Bold · Ctrl+B"); clicked => { root.apply-format("bold"); } }
+            if root.formatted && root.in-row(root.italic-end) : ToolbarButton { icon: root.italic-active ? Icons.italic-filled : Icons.italic; icon-color: root.italic-active ? root.accent-color : root.secondary-color; active: root.italic-active; hover-background: root.control-hover-color; active-background: root.accent-background; tooltip-text: @tr("Italic · Ctrl+I"); clicked => { root.apply-format("italic"); } }
+            if root.formatted && root.in-row(root.underline-end) : ToolbarButton { icon: root.underline-active ? Icons.underline-filled : Icons.underline; icon-color: root.underline-active ? root.accent-color : root.secondary-color; active: root.underline-active; hover-background: root.control-hover-color; active-background: root.accent-background; tooltip-text: @tr("Underline · Ctrl+U"); clicked => { root.apply-format("underline"); } }
+            if root.formatted && root.in-row(root.strike-end) : ToolbarButton { icon: root.strike-active ? Icons.strikethrough-filled : Icons.strikethrough; icon-color: root.strike-active ? root.accent-color : root.secondary-color; active: root.strike-active; hover-background: root.control-hover-color; active-background: root.accent-background; tooltip-text: @tr("Strikethrough"); clicked => { root.apply-format("strike"); } }
+
+            if root.formatted && root.in-row(root.color-end) : ColorPicker {
+                compact: root.compact;
+                fit-popup-to-window: root.fit-popups-to-window;
+                icon: Icons.text-color;
+                tooltip-text: @tr("Text color");
+                none-title: @tr("text color" => "Automatic");
+                current: root.active-color;
+                accent-color: root.accent-color;
+                body-color: root.body-color;
+                control-hover-color: root.control-hover-color;
+                raised-color: root.raised-color;
+                secondary-color: root.secondary-color;
+                subtle-border-color: root.subtle-border-color;
+                chosen(value) => { root.apply-format("color:" + value); }
+            }
+
+            if root.formatted && root.in-row(root.highlight-end) : ColorPicker {
+                compact: root.compact;
+                fit-popup-to-window: root.fit-popups-to-window;
+                icon: Icons.highlight;
+                tooltip-text: @tr("Highlight");
+                none-title: @tr("No highlight");
+                current: root.active-highlight;
+                accent-color: root.accent-color;
+                body-color: root.body-color;
+                control-hover-color: root.control-hover-color;
+                raised-color: root.raised-color;
+                secondary-color: root.secondary-color;
+                subtle-border-color: root.subtle-border-color;
+                chosen(value) => { root.apply-format("highlight:" + value); }
+            }
+
+            if root.formatted && root.in-row(root.clear-end) : ToolbarButton { icon: Icons.remove-formatting; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Remove formatting · Ctrl+\\"); clicked => { root.apply-format("clear"); } }
+
+            if root.formatted && root.in-row(root.alignment-end) : Rectangle { width: 1px; height: 18px; background: root.subtle-border-color; }
+
+            if root.formatted && root.in-row(root.alignment-end) : Rectangle {
+                width: 32px;
+                height: 32px;
+
+                ToolbarButton {
+                    icon: root.alignment-icon;
+                    icon-color: root.secondary-color;
+                    hover-background: root.control-hover-color;
+                    tooltip-text: @tr("Align");
+                    clicked => { align-menu.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible); }
+                }
+
+                align-menu := PopupMenu {
+                    label: @tr("Align");
+                    entries: [
+                        { id: "align:left", title: @tr("Align left"), checkable: true, checked: root.active-align == "left" },
+                        { id: "align:center", title: @tr("Align center"), checkable: true, checked: root.active-align == "center" },
+                        { id: "align:right", title: @tr("Align right"), checkable: true, checked: root.active-align == "right" },
+                    ];
+                    activated(id, index) => { root.apply-format(id); }
+                }
+            }
+
+            if root.formatted && root.in-row(root.bullets-end) : ToolbarButton { icon: Icons.list-unordered; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Bulleted list"); clicked => { root.apply-format("bullet"); } }
+            if root.formatted && root.in-row(root.numbers-end) : ToolbarButton { icon: Icons.list-ordered; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Numbered list"); clicked => { root.apply-format("number"); } }
+            if root.formatted && root.in-row(root.quote-end) : ToolbarButton { icon: Icons.quote; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Quote"); clicked => { root.apply-format("quote"); } }
+            if root.code-tool && root.in-row(root.code-end) : ToolbarButton { icon: root.code-active ? Icons.code-filled : Icons.code; icon-color: root.code-active ? root.accent-color : root.secondary-color; active: root.code-active; hover-background: root.control-hover-color; active-background: root.accent-background; tooltip-text: @tr("Inline code"); clicked => { root.apply-format("code"); } }
+            if root.formatted && root.in-row(root.link-end) : ToolbarButton { icon: root.link-active ? Icons.link-filled : Icons.link; icon-color: root.link-active ? root.accent-color : root.secondary-color; active: root.link-active; active-background: root.accent-background; interactive: root.can-link; hover-background: root.control-hover-color; tooltip-text: root.can-link ? @tr("Add or edit link") : @tr("Select text to add a link"); clicked => { root.apply-format("link"); } }
+            if root.image-tool && root.in-row(root.image-end) : ToolbarButton { icon: Icons.insert-image; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Insert image"); clicked => { root.insert-image(); } }
+
+            if root.formatted && root.templates-shown && root.in-row(root.templates-end) : Rectangle { width: 1px; height: 18px; background: root.subtle-border-color; }
+
+            if root.templates-shown && root.in-row(root.templates-end) : ToolbarButton { icon: Icons.book; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Email templates"); clicked => { root.open-templates(); } }
+            if root.translate-tool && root.in-row(root.translate-end) : ToolbarButton { icon: Icons.languages; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Translate"); clicked => { root.open-translate(); } }
+
+            // The tools that don't fit, which a menu lists in the row's order.
+            // A tool with a menu has a page of it, and a color opens its
+            // palette where More tools is.
+            if root.overflow : Rectangle {
+                width: root.button;
+                height: 32px;
+
+                ToolbarButton {
+                    icon: Icons.kebab-horizontal;
+                    icon-color: root.secondary-color;
+                    hover-background: root.control-hover-color;
+                    active-background: root.control-hover-color;
+                    active: more-menu.is-open;
+                    tooltip-text: @tr("More tools");
+                    clicked => {
+                        if root.font-tools && !root.in-row(root.font-end) {
+                            InstalledFonts.wanted();
+                        }
+                        more-menu.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible);
+                    }
+                }
+
+                more-menu := PopupMenu {
+                    align-end: true;
+                    // The pages' plain titles line up with the others.
+                    inset: true;
+                    label: @tr("More tools");
+                    entries: [
+                        { id: "font", title: @tr("Font"), icon: Icons.font, submenu: "font", hidden: !root.font-tools || root.in-row(root.font-end) },
+                        { id: "size", title: @tr("Text size"), icon: Icons.text-size, submenu: "size", hidden: !root.font-tools || root.in-row(root.size-end) },
+                        { id: "bold", title: @tr("Bold"), checkable: true, checked: root.bold-active, shortcut: KeyboardKeys.text(@keys(Control + B)), group: 1, hidden: !root.formatted || root.in-row(root.bold-end) },
+                        { id: "italic", title: @tr("Italic"), checkable: true, checked: root.italic-active, shortcut: KeyboardKeys.text(@keys(Control + I)), group: 1, hidden: !root.formatted || root.in-row(root.italic-end) },
+                        { id: "underline", title: @tr("Underline"), checkable: true, checked: root.underline-active, shortcut: KeyboardKeys.text(@keys(Control + U)), group: 1, hidden: !root.formatted || root.in-row(root.underline-end) },
+                        { id: "strike", title: @tr("Strikethrough"), checkable: true, checked: root.strike-active, shortcut: KeyboardKeys.text(@keys(Control + Shift + X)), group: 1, hidden: !root.formatted || root.in-row(root.strike-end) },
+                        { id: "text-color", title: @tr("Text color"), icon: Icons.text-color, group: 1, hidden: !root.formatted || root.in-row(root.color-end) },
+                        { id: "highlight", title: @tr("Highlight"), icon: Icons.highlight, group: 1, hidden: !root.formatted || root.in-row(root.highlight-end) },
+                        { id: "clear", title: @tr("Remove formatting"), icon: Icons.remove-formatting, shortcut: KeyboardKeys.text(@keys(Control + BackSlash)), group: 1, hidden: !root.formatted || root.in-row(root.clear-end) },
+                        { id: "align", title: @tr("Align"), icon: root.alignment-icon, submenu: "align", group: 2, hidden: !root.formatted || root.in-row(root.alignment-end) },
+                        { id: "bullet", title: @tr("Bulleted list"), icon: Icons.list-unordered, group: 2, hidden: !root.formatted || root.in-row(root.bullets-end) },
+                        { id: "number", title: @tr("Numbered list"), icon: Icons.list-ordered, group: 2, hidden: !root.formatted || root.in-row(root.numbers-end) },
+                        { id: "quote", title: @tr("Quote"), icon: Icons.quote, group: 2, hidden: !root.formatted || root.in-row(root.quote-end) },
+                        { id: "code", title: @tr("Inline code"), checkable: true, checked: root.code-active, group: 2, hidden: !root.code-tool || root.in-row(root.code-end) },
+                        { id: "link", title: @tr("Add or edit link"), icon: root.link-active ? Icons.link-filled : Icons.link, group: 2, hidden: !root.formatted || root.in-row(root.link-end), disabled: !root.can-link },
+                        { id: "image", title: @tr("Insert image…"), icon: Icons.insert-image, group: 2, hidden: !root.image-tool || root.in-row(root.image-end) },
+                        { id: "templates", title: @tr("Email templates"), icon: Icons.book, group: 3, hidden: !root.templates-shown || root.in-row(root.templates-end) },
+                        { id: "translate", title: @tr("Translate…"), icon: Icons.languages, group: 3, hidden: !root.translate-tool || root.in-row(root.translate-end) },
+                        { id: "family:default", title: @tr("font" => "Default"), checkable: true, checked: root.active-family == "default", parent: "font" },
+                        { id: "family:serif", title: @tr("font" => "Serif"), checkable: true, checked: root.active-family == "serif", parent: "font" },
+                        { id: "family:monospace", title: @tr("font" => "Fixed width"), checkable: true, checked: root.active-family == "monospace", parent: "font" },
+                        {
+                            id: "family:" + root.active-family,
+                            title: root.active-family,
+                            checkable: true,
+                            checked: true,
+                            hidden: root.active-family == "" || root.active-family == "default" || root.active-family == "serif" || root.active-family == "monospace",
+                            parent: "font",
+                        },
+                        { id: "installed-fonts", title: @tr("Installed fonts…"), group: 1, hidden: !InstalledFonts.offered, parent: "font" },
+                        { id: "size:small", title: @tr("text size" => "Small"), checkable: true, checked: root.active-size == "small", parent: "size" },
+                        { id: "size:normal", title: @tr("text size" => "Normal"), checkable: true, checked: root.active-size == "normal", parent: "size" },
+                        { id: "size:large", title: @tr("text size" => "Large"), checkable: true, checked: root.active-size == "large", parent: "size" },
+                        { id: "size:huge", title: @tr("text size" => "Huge"), checkable: true, checked: root.active-size == "huge", parent: "size" },
+                        { id: "align:left", title: @tr("Align left"), checkable: true, checked: root.active-align == "left", parent: "align" },
+                        { id: "align:center", title: @tr("Align center"), checkable: true, checked: root.active-align == "center", parent: "align" },
+                        { id: "align:right", title: @tr("Align right"), checkable: true, checked: root.active-align == "right", parent: "align" },
+                    ];
+                    activated(id, index) => {
+                        if id == "text-color" {
+                            more-color.open-palette();
+                        } else if id == "highlight" {
+                            more-highlight.open-palette();
+                        } else if id == "installed-fonts" {
+                            root.choose-installed-font();
+                        } else if id == "image" {
+                            root.insert-image();
+                        } else if id == "templates" {
+                            root.open-templates();
+                        } else if id == "translate" {
+                            root.open-translate();
+                        } else {
+                            root.apply-format(id);
+                        }
+                    }
+                }
+
+                more-color := ColorPicker {
+                    width: parent.width;
+                    height: parent.height;
+                    trigger-shown: false;
+                    compact: root.compact;
+                    fit-popup-to-window: true;
+                    tooltip-text: @tr("Text color");
+                    none-title: @tr("text color" => "Automatic");
+                    current: root.active-color;
+                    accent-color: root.accent-color;
+                    body-color: root.body-color;
+                    control-hover-color: root.control-hover-color;
+                    raised-color: root.raised-color;
+                    secondary-color: root.secondary-color;
+                    subtle-border-color: root.subtle-border-color;
+                    chosen(value) => { root.apply-format("color:" + value); }
+                }
+
+                more-highlight := ColorPicker {
+                    width: parent.width;
+                    height: parent.height;
+                    trigger-shown: false;
+                    compact: root.compact;
+                    fit-popup-to-window: true;
+                    tooltip-text: @tr("Highlight");
+                    none-title: @tr("No highlight");
+                    current: root.active-highlight;
+                    accent-color: root.accent-color;
+                    body-color: root.body-color;
+                    control-hover-color: root.control-hover-color;
+                    raised-color: root.raised-color;
+                    secondary-color: root.secondary-color;
+                    subtle-border-color: root.subtle-border-color;
+                    chosen(value) => { root.apply-format("highlight:" + value); }
+                }
+            }
         }
     }
 
@@ -744,61 +846,18 @@ export component ComposerToolbar inherits Rectangle {
         height: 32px;
         spacing: 2px;
 
-        if root.tail-room < root.tail-count : Rectangle {
-            width: 32px;
-            height: 32px;
-
-            ToolbarButton {
-                icon: Icons.kebab-horizontal;
-                icon-color: root.secondary-color;
-                hover-background: root.control-hover-color;
-                tooltip-text: @tr("More");
-                clicked => { more-menu.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible); }
-            }
-
-            more-menu := PopupMenu {
-                label: @tr("More");
-                entries: [
-                    { id: "rule", title: @tr("Horizontal line"), icon: Icons.horizontal-rule, hidden: !root.rule-on || root.rule-at <= root.tail-room },
-                    { id: "code", title: @tr("Inline code"), icon: Icons.code, checkable: true, checked: root.code-active, hidden: !root.code-on || root.code-at <= root.tail-room },
-                    { id: "link", title: root.can-link ? @tr("Add or edit link") : @tr("Select text to add a link"), icon: Icons.link, disabled: !root.can-link, hidden: !root.link-on || root.link-at <= root.tail-room },
-                    { id: "image", title: @tr("Insert image"), icon: Icons.insert-image, hidden: !root.image-on || root.image-at <= root.tail-room },
-                    { id: "templates", title: @tr("Email templates"), icon: Icons.book, group: 1, hidden: !root.templates-on || root.templates-at <= root.tail-room },
-                    { id: "reminder", title: root.remind-time != "" ? @tr("Reminds you {} if nobody replies", root.remind-time) : @tr("Remind me if no reply"), icon: Icons.bell, group: 1, checkable: true, checked: root.remind-time != "", hidden: !root.reminder-on || root.reminder-at <= root.tail-room },
-                    { id: "translate", title: @tr("Translate"), icon: Icons.languages, group: 1, hidden: !root.translate-on || root.translate-at <= root.tail-room },
-                ];
-                activated(id, index) => {
-                    if id == "rule" || id == "code" || id == "link" {
-                        root.apply-format(id);
-                    } else if id == "image" {
-                        root.insert-image();
-                    } else if id == "templates" {
-                        root.open-templates();
-                    } else if id == "reminder" {
-                        root.remind();
-                    } else if id == "translate" {
-                        root.open-translate();
-                    }
-                }
-            }
+        if root.format-switch-shown : BarButton {
+            text: root.plain-text ? @tr("Formatted text") : @tr("Plain text");
+            text-color: root.secondary-color;
+            hover-background: root.control-hover-color;
+            accessible-description: root.plain-text
+                ? @tr("Write this message with formatting")
+                : @tr("Send this message as plain text only");
+            clicked => { root.plain-text-chosen(!root.plain-text); }
         }
 
-        trailing-main := HorizontalLayout {
-            spacing: 2px;
-
-            if root.format-switch-shown : BarButton {
-                text: root.plain-text ? @tr("Formatted text") : @tr("Plain text");
-                text-color: root.secondary-color;
-                hover-background: root.control-hover-color;
-                accessible-description: root.plain-text
-                    ? @tr("Write this message with formatting")
-                    : @tr("Send this message as plain text only");
-                clicked => { root.plain-text-chosen(!root.plain-text); }
-            }
-
-            ToolbarButton { icon: Icons.undo; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Undo · Ctrl+Z"); clicked => { root.undo(); } }
-            ToolbarButton { icon: Icons.redo; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Redo · Ctrl+Shift+Z"); clicked => { root.redo(); } }
-        }
+        ToolbarButton { icon: Icons.undo; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Undo · Ctrl+Z"); clicked => { root.undo(); } }
+        ToolbarButton { icon: Icons.redo; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Redo · Ctrl+Shift+Z"); clicked => { root.redo(); } }
     }
 }
 
@@ -1063,6 +1122,8 @@ export component ComposerFooter inherits Rectangle {
     // A signature saves to Settings or is left, with nothing to send or attach.
     in property <bool> signature: false;
     callback save-signature();
+    in property <color> accent-background;
+    in property <color> accent-color;
     in property <color> control-hover-color;
     in property <color> muted-color;
     in property <color> raised-color;
@@ -1071,6 +1132,10 @@ export component ComposerFooter inherits Rectangle {
     callback submit(bool);
     // Pick when the message goes out.
     callback schedule-send();
+    // When the message reminds the user unless someone replies, as shown,
+    // or empty.
+    in property <string> remind-time;
+    callback remind();
     callback pick-attachments();
     // A storage service is there to send files by link from.
     in property <bool> link-sharing: false;
@@ -1080,6 +1145,15 @@ export component ComposerFooter inherits Rectangle {
     // How important the message says it is: 1 high, -1 low, 0 normal.
     in-out property <int> importance: 0;
     callback request-close();
+
+    // "Remind me if no reply" stays beside Schedule send while the bar has
+    // room for it with Attach and Share by link, and More options has it
+    // otherwise, as on phones. The buttons are 32 px, with 2 px between
+    // those that go together and 8 px between groups.
+    private property <length> reminder-room-needed: schedule-button.x + schedule-button.width + 2px + 32px
+        + (root.attachment-picker-supported ? 8px + 32px : 0px)
+        + (root.link-sharing && root.attachment-picker-supported ? 2px + 32px : 0px) + 8px;
+    private property <bool> reminder-in-bar: !root.compact && root.reminder-room-needed <= save-draft.x;
 
             height: 54px;
             background: root.raised-color;
@@ -1142,9 +1216,28 @@ export component ComposerFooter inherits Rectangle {
                 clicked => { root.schedule-send(); }
             }
 
+            // "Remind me if no reply", for the message being written.
+            remind-button := IconButton {
+                visible: !root.signature && root.reminder-in-bar;
+                x: schedule-button.x + schedule-button.width + 2px;
+                y: schedule-button.y;
+                width: schedule-button.width;
+                height: schedule-button.height;
+                icon: root.remind-time != "" ? Icons.bell-filled : Icons.bell;
+                icon-color: root.remind-time != "" ? root.accent-color : root.secondary-color;
+                active: root.remind-time != "";
+                hover-background: root.control-hover-color;
+                active-background: root.accent-background;
+                tooltip-text: root.remind-time != ""
+                    ? @tr("Reminds you {} if nobody replies", root.remind-time)
+                    : @tr("Remind me if no reply");
+                clicked => { root.remind(); }
+            }
+
             attach-button := IconButton {
                 visible: root.attachment-picker-supported && !root.signature;
-                x: schedule-button.x + schedule-button.width + (root.compact ? 4px : 8px);
+                x: (remind-button.visible ? remind-button.x + remind-button.width : schedule-button.x + schedule-button.width)
+                    + (root.compact ? 4px : 8px);
                 y: root.compact ? 5px : 11px;
                 width: root.compact ? 44px : 32px;
                 height: root.compact ? 44px : 32px;
@@ -1215,14 +1308,22 @@ export component ComposerFooter inherits Rectangle {
                     compact: root.compact;
                     label: @tr("More options");
                     entries: [
-                        { id: "receipt", title: @tr("Request a read receipt"), checkable: true, checked: root.request-receipt },
-                        { id: "high", title: @tr("High importance"), checkable: true, checked: root.importance > 0 },
-                        { id: "low", title: @tr("Low importance"), checkable: true, checked: root.importance < 0 },
-                        { id: "share-link", title: @tr("Share files by link"), hidden: !(root.compact && root.link-sharing && root.attachment-picker-supported) },
-                        { id: "discard", title: @tr("Discard"), group: 1, hidden: !root.compact },
+                        {
+                            id: "remind",
+                            title: root.remind-time != "" ? @tr("Change reminder…") : @tr("Remind me if no reply…"),
+                            icon: root.remind-time != "" ? Icons.bell-filled : Icons.bell,
+                            hidden: root.reminder-in-bar,
+                        },
+                        { id: "receipt", title: @tr("Request a read receipt"), checkable: true, checked: root.request-receipt, group: 1 },
+                        { id: "high", title: @tr("High importance"), checkable: true, checked: root.importance > 0, group: 1 },
+                        { id: "low", title: @tr("Low importance"), checkable: true, checked: root.importance < 0, group: 1 },
+                        { id: "share-link", title: @tr("Share files by link"), group: 1, hidden: !(root.compact && root.link-sharing && root.attachment-picker-supported) },
+                        { id: "discard", title: @tr("Discard"), group: 2, hidden: !root.compact },
                     ];
                     activated(id, index) => {
-                        if id == "receipt" {
+                        if id == "remind" {
+                            root.remind();
+                        } else if id == "receipt" {
                             root.request-receipt = !root.request-receipt;
                         } else if id == "high" {
                             root.importance = root.importance > 0 ? 0 : 1;

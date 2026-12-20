@@ -19,8 +19,9 @@ impl ProviderServers {
     }
 }
 
-/// Gmail synchronizes and sends through its REST API. The IMAP and SMTP
-/// endpoints are recorded for completeness and are not contacted.
+/// Gmail synchronizes and sends through its REST API. The SMTP endpoint is
+/// recorded for completeness and is not contacted. The IMAP endpoint only
+/// waits in IDLE to wake the sync when new mail arrives (#677).
 pub const GMAIL: ProviderServers = ProviderServers {
     mail_protocol: MailProtocol::Gmail,
     incoming_host: "imap.gmail.com",
@@ -28,6 +29,18 @@ pub const GMAIL: ProviderServers = ProviderServers {
     incoming_security: ConnectionSecurity::Tls,
     smtp_host: "smtp.gmail.com",
     smtp_port: 465,
+    smtp_security: ConnectionSecurity::Tls,
+};
+
+/// No IMAP or SMTP fallback for a Graph sign-in. Endpoints are fixed by
+/// the Graph client and never taken from an account or backup.
+pub const GRAPH: ProviderServers = ProviderServers {
+    mail_protocol: MailProtocol::Graph,
+    incoming_host: "graph.microsoft.com",
+    incoming_port: 443,
+    incoming_security: ConnectionSecurity::Tls,
+    smtp_host: "",
+    smtp_port: 0,
     smtp_security: ConnectionSecurity::Tls,
 };
 

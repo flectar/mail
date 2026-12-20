@@ -37,6 +37,8 @@
 //! such as `id`, `calendarIds` or `utcStart`; [`to_icalendar`] keeps them
 //! like any other member, so take them out first.
 
+pub mod alerts;
+pub mod changes;
 mod export;
 mod ical;
 mod import;
@@ -313,6 +315,7 @@ fn canonical_patch(main: &Map<String, Value>, key: &str, patch: Value) -> Value 
         normalize_patch(&mut patch);
         return Value::Object(patch);
     }
+    on_series_clock(&mut occurrence, &base);
     normalize_main(&mut occurrence);
     normalize_main(&mut base);
     let changes = crate::jsconvert::patch::diff(&Value::Object(occurrence), &Value::Object(base));
@@ -322,6 +325,53 @@ fn canonical_patch(main: &Map<String, Value>, key: &str, patch: Value) -> Value 
             .map(|(path, value)| (crate::jsconvert::patch::pointer(&path), value))
             .collect(),
     )
+}
+
+/// An occurrence that starts in UTC, `occurrence`, read on the clock of its
+/// series, which `base` starts on: at the same instant, as a patch without
+/// a zone sets it. So an occurrence written in UTC beside a series in a
+/// zone, as RFC 5545 section 3.8.4.4 allows and this app writes those it
+/// changes apart, reads as one the series' zone gives. One that starts in
+/// another zone keeps it, as does a floating or all-day one, or one of a
+/// series in a zone the database doesn't know.
+fn on_series_clock(occurrence: &mut Map<String, Value>, base: &Map<String, Value>) {
+    let clock = |event: &Map<String, Value>| {
+        event
+            .get("timeZone")
+            .and_then(Value::as_str)
+            .and_then(time::iana)
+    };
+    if occurrence.get("timeZone").and_then(Value::as_str) != Some("Etc/UTC") {
+        return;
+    }
+    let (Some(own), Some(series)) = (clock(occurrence), clock(base)) else {
+        return;
+    };
+    if own.time_zone() == series.time_zone()
+        || occurrence.get("showWithoutTime") == Some(&Value::Bool(true))
+    {
+        return;
+    }
+    let Some(wall) = occurrence
+        .get("start")
+        .and_then(Value::as_str)
+        .and_then(time::parse_local)
+        .and_then(|start| own.instant(start))
+        .and_then(|instant| series.wall(instant))
+    else {
+        return;
+    };
+    // An end in the start's zone stays in it.
+    if occurrence
+        .get("endTimeZone")
+        .and_then(Value::as_str)
+        .and_then(time::iana)
+        .is_some_and(|end| end.time_zone() == own.time_zone())
+    {
+        occurrence.remove("endTimeZone");
+    }
+    occurrence.insert("start".into(), time::local_text(wall).into());
+    occurrence.insert("timeZone".into(), series.time_zone().into());
 }
 
 /// The end of a rule as the importer reads it back from UTC: a wall clock

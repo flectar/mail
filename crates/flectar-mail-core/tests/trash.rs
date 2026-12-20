@@ -1,9 +1,14 @@
-use flectar_mail_core::{Core, config::Paths, db::repo};
+#[path = "support/core.rs"]
+mod test_core;
+
+use flectar_mail_core::{config::Paths, db::repo};
 
 #[tokio::test]
 async fn empty_trash_without_a_known_trash_folder_reports_unavailable() {
     let tmp = tempfile::tempdir().unwrap();
-    let core = Core::start(Paths::for_tests(tmp.path())).await.unwrap();
+    let core = test_core::start(Paths::for_tests(tmp.path()))
+        .await
+        .unwrap();
     let error = core.empty_trash(None).await.unwrap_err();
     assert!(
         error
@@ -15,7 +20,9 @@ async fn empty_trash_without_a_known_trash_folder_reports_unavailable() {
 #[tokio::test]
 async fn empty_trash_queues_each_provider_mailbox_even_without_cached_messages() {
     let tmp = tempfile::tempdir().unwrap();
-    let core = Core::start(Paths::for_tests(tmp.path())).await.unwrap();
+    let core = test_core::start(Paths::for_tests(tmp.path()))
+        .await
+        .unwrap();
     core.db
         .write(|conn| {
             conn.execute_batch(

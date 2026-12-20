@@ -166,8 +166,7 @@ impl Default for CosmicComposeEditor {
     fn default() -> Self {
         // FontSystem::new with the UI's Han fallback ahead of cosmic-text's,
         // which picks a single family by the system language.
-        let mut db = cosmic_text::fontdb::Database::new();
-        db.load_system_fonts();
+        let mut db = crate::installed_fonts::system_fonts();
         db.set_monospace_family("Noto Sans Mono");
         db.set_sans_serif_family("Open Sans");
         db.set_serif_family("DejaVu Serif");
@@ -192,6 +191,12 @@ impl Default for CosmicComposeEditor {
         // The fonts the composer offers by name, without loading them again.
         crate::installed_fonts::remember(font_system.db());
         choose_generic_families(font_system.db_mut());
+        Self::with_fonts(font_system)
+    }
+}
+
+impl CosmicComposeEditor {
+    fn with_fonts(mut font_system: FontSystem) -> Self {
         let buffer = Buffer::new(
             &mut font_system,
             Metrics::new(FONT_SIZE_LOGICAL, LINE_HEIGHT_LOGICAL),
@@ -223,9 +228,7 @@ impl Default for CosmicComposeEditor {
             layout_picture_colors: None,
         }
     }
-}
 
-impl CosmicComposeEditor {
     pub fn reset(&mut self) {
         self.layout_key = None;
         self.paint_colors = None;
@@ -2103,6 +2106,94 @@ mod tests {
         });
 
         assert!(has_ui_font, "{UI_FONT_FAMILY} is missing from cosmic-text");
+    }
+
+    /// Check both the IME preedit and the committed text in a fixed-width reply.
+    fn assert_visible_plain_text_reply(editor: &mut CosmicComposeEditor, text: &str) {
+        let mut document = RichComposeDocument::default();
+        let style = ComposeEditorStyle {
+            fixed_width: true,
+            ..spelling_style()
+        };
+        for preedit in [text, ""] {
+            if preedit.is_empty() {
+                let end = text.len() as i32;
+                document.synchronize_key_edit(text, end, end, "");
+            }
+            let rendered = editor.render(
+                &document,
+                document.selection(),
+                320.0,
+                120.0,
+                0.0,
+                1.0,
+                style,
+                preedit,
+            );
+            editor.editor.with_buffer(|buffer| {
+                let mut glyphs = buffer.layout_runs().flat_map(|run| run.glyphs);
+                for ch in text.chars() {
+                    let glyph = glyphs.next().unwrap();
+                    assert_ne!(glyph.glyph_id, 0, "missing {ch}");
+                    assert!(glyph.w.is_finite() && glyph.w > 0.0, "{ch}: {}", glyph.w);
+                }
+            });
+            let pixels = rendered.tiles[0].image.to_rgba8_premultiplied().unwrap();
+            assert!(pixels.as_slice().iter().any(|pixel| pixel.a > 0));
+        }
+    }
+
+    #[test]
+    fn fixed_width_replies_fall_back_to_han_outlines() {
+        let mut db = cosmic_text::fontdb::Database::new();
+        let faces = db.load_font_source(Source::Binary(Arc::new(
+            include_bytes!("../resources/test-fonts/ComposerFallback.ttc").as_slice(),
+        )));
+        let &[fixed, outline, bitmap] = faces.as_slice() else {
+            panic!("expected three faces in the composer test collection");
+        };
+        assert!(db.face(bitmap).unwrap().monospaced);
+        crate::installed_fonts::remove_bitmap_only_monospace_fonts(&mut db);
+        assert!(db.face(bitmap).is_none());
+        assert!(db.face(fixed).unwrap().monospaced);
+        assert!(db.face(outline).is_some());
+
+        db.set_monospace_family("Flectar Mono Test");
+        let fonts = FontSystem::new_with_locale_and_db("en-US".into(), db);
+        let mut editor = CosmicComposeEditor::with_fonts(fonts);
+        for text in ["漢", "〇", "E漢〇F"] {
+            assert_visible_plain_text_reply(&mut editor, text);
+        }
+        editor.editor.with_buffer(|buffer| {
+            let fonts = buffer
+                .layout_runs()
+                .flat_map(|run| run.glyphs)
+                .map(|glyph| glyph.font_id)
+                .collect::<Vec<_>>();
+            assert_eq!(fonts, [fixed, outline, outline, fixed]);
+        });
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn chinese_in_a_fixed_width_plain_text_reply_stays_visible() {
+        assert_visible_plain_text_reply(
+            &mut CosmicComposeEditor::default(),
+            "嘿嘿试试过凤飞飞极乐世界代理费的",
+        );
+    }
+
+    #[test]
+    fn formatted_han_keeps_its_named_font() {
+        let mut editor = CosmicComposeEditor::default();
+        let mut document = RichComposeDocument::default();
+        let text = "漢字";
+        document.format("family:Noto Serif CJK SC", text, 0, text.len() as i32);
+        painted(&mut editor, &document, 320.0, 1.0, spelling_style());
+        editor.editor.with_buffer(|buffer| {
+            let attrs = buffer.lines[0].attrs_list().get_span(0);
+            assert_eq!(attrs.family, Family::Name("Noto Serif CJK SC"));
+        });
     }
 
     #[test]

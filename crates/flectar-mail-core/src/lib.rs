@@ -9,6 +9,7 @@ mod auto_replies;
 pub mod autolabel;
 pub mod caldav;
 pub mod calendar;
+mod calendar_mail;
 pub mod carddav;
 mod cleanup;
 pub mod config;
@@ -25,6 +26,7 @@ pub mod events;
 pub mod exchange;
 mod file_io;
 pub mod files;
+pub mod foreground;
 pub mod googlecal;
 pub mod graph;
 pub mod graphcal;
@@ -57,6 +59,7 @@ pub mod pop3;
 mod prefetch;
 pub mod queue;
 mod read_receipts;
+pub mod reply_to_line;
 pub mod route;
 pub mod rules;
 pub mod scheduler;
@@ -67,6 +70,7 @@ pub mod shared_mailboxes;
 mod sieve;
 pub mod signatures;
 pub mod smtp;
+pub mod start_over;
 pub mod sync;
 mod transfer;
 pub mod translate;
@@ -277,6 +281,21 @@ fn normalize_mail_profile_name(value: &str) -> Result<String> {
     Ok(value.to_owned())
 }
 
+/// Take an account that is gone out of the settings that name accounts.
+fn forget_account_in_settings(settings: &mut Settings, account_id: i64) {
+    for profile in &mut settings.mail_profiles {
+        profile.account_ids.retain(|id| *id != account_id);
+    }
+    retire_active_mail_profile(settings);
+    let account_key = account_id.to_string();
+    settings.account_colors.remove(&account_key);
+    settings.account_themes.remove(&account_key);
+    settings.signature_defaults.remove(&account_key);
+    settings
+        .signature_list
+        .retain(|signature| signature.account_id != account_id);
+}
+
 /// The mail view only shows a profile that exists and has accounts. Drop it
 /// once a deletion or membership change leaves neither.
 fn retire_active_mail_profile(settings: &mut Settings) {
@@ -378,19 +397,44 @@ fn validate_folder_leaf(value: &str) -> Result<String> {
 /// A JMAP address book's name, which RFC 9610 section 2 has non-empty and
 /// at most 255 bytes long in UTF-8.
 fn address_book_name(value: &str) -> Result<String> {
+    collection_name(value, "address book")
+}
+
+/// A JMAP calendar's name, which the calendars draft's section 4 has
+/// non-empty and at most 255 bytes long in UTF-8, as address books' are.
+fn calendar_name(value: &str) -> Result<String> {
+    collection_name(value, "calendar")
+}
+
+/// The name of a `what` on a JMAP server, trimmed: not empty, at most 255
+/// bytes long in UTF-8, and without control characters.
+fn collection_name(value: &str, what: &str) -> Result<String> {
     let value = value.trim();
     if value.is_empty() {
-        return Err(CoreError::Other("address book name cannot be empty".into()));
+        return Err(CoreError::Other(format!("{what} name cannot be empty")));
     }
     if value.len() > 255 {
-        return Err(CoreError::Other("address book name is too long".into()));
+        return Err(CoreError::Other(format!("{what} name is too long")));
     }
     if value.chars().any(char::is_control) {
-        return Err(CoreError::Other(
-            "address book name cannot contain control characters".into(),
-        ));
+        return Err(CoreError::Other(format!(
+            "{what} name cannot contain control characters"
+        )));
     }
     Ok(value.to_owned())
+}
+
+/// A color the user chose for a calendar, `#rrggbb`, which the calendars
+/// draft's section 4 allows, in lowercase as the app keeps colors (see
+/// `repo::jmap_calendars::color`).
+fn calendar_color(value: &str) -> Result<String> {
+    let valid = value.len() == 7
+        && value.starts_with('#')
+        && value[1..].chars().all(|ch| ch.is_ascii_hexdigit());
+    if !valid {
+        return Err(CoreError::Other("invalid color".into()));
+    }
+    Ok(value.to_ascii_lowercase())
 }
 
 #[cfg(test)]
@@ -408,6 +452,19 @@ mod address_book_name_tests {
         let fits = "é".repeat(127);
         assert_eq!(address_book_name(&fits).unwrap(), fits);
         assert!(address_book_name(&"é".repeat(128)).is_err());
+    }
+
+    /// Calendar names keep to the same limits, and colors are `#rrggbb`,
+    /// kept in lowercase.
+    #[test]
+    fn calendar_names_and_colors_keep_to_the_draft() {
+        assert_eq!(calendar_name(" Work ").unwrap(), "Work");
+        assert!(calendar_name("").is_err());
+        assert!(calendar_name(&"é".repeat(128)).is_err());
+        assert_eq!(calendar_color("#8B5CF6").unwrap(), "#8b5cf6");
+        for invalid in ["8b5cf6", "#8b5cf", "#8b5cf6ff", "#8b5cfg", "purple"] {
+            assert!(calendar_color(invalid).is_err(), "{invalid}");
+        }
     }
 }
 
@@ -461,6 +518,7 @@ async fn read_contact_file(
 
 pub(crate) fn validate_portable_account(config: &PortableAccountConfig) -> Result<()> {
     net::tls::trusted_certificates(&config.settings.connection.trusted_certificate_pem)?;
+    net::tls::validate_exceptions(&config.settings.connection.certificate_exceptions)?;
     let email = config.email.trim();
     if email.len() > 320 || !email.contains('@') {
         return Err(CoreError::Other(format!(
@@ -496,7 +554,13 @@ pub(crate) fn validate_portable_account(config: &PortableAccountConfig) -> Resul
         .map(str::trim)
         .filter(|login| !login.is_empty())
     {
-        if config.provider != Provider::Microsoft || config.auth_kind != AuthKind::Oauth2 {
+        if config.provider != Provider::Microsoft
+            || config.auth_kind != AuthKind::Oauth2
+            || !matches!(
+                config.mail_protocol,
+                MailProtocol::Imap | MailProtocol::Graph
+            )
+        {
             return Err(CoreError::Other(format!(
                 "delegated OAuth sign-in is only supported for Microsoft 365 accounts ({email})"
             )));
@@ -516,6 +580,7 @@ pub(crate) fn validate_portable_account(config: &PortableAccountConfig) -> Resul
     let account_kind = (config.provider, config.auth_kind);
     let supported = match config.mail_protocol {
         MailProtocol::Gmail => account_kind == (Provider::Gmail, AuthKind::Oauth2),
+        MailProtocol::Graph => account_kind == (Provider::Microsoft, AuthKind::Oauth2),
         MailProtocol::Imap => matches!(
             account_kind,
             (Provider::Generic, AuthKind::Password) | (Provider::Microsoft, AuthKind::Oauth2)
@@ -553,7 +618,7 @@ pub(crate) fn validate_portable_account(config: &PortableAccountConfig) -> Resul
     }
     let complete = match config.mail_protocol {
         // Provider presets own the server settings of OAuth accounts.
-        MailProtocol::Gmail => true,
+        MailProtocol::Gmail | MailProtocol::Graph => true,
         MailProtocol::Imap if config.provider == Provider::Microsoft => true,
         // An account without an SMTP server only receives mail (#252).
         MailProtocol::Imap | MailProtocol::Pop3 => {
@@ -586,6 +651,9 @@ pub(crate) fn validate_portable_account(config: &PortableAccountConfig) -> Resul
 fn restored_account(mut config: PortableAccountConfig) -> PortableAccountConfig {
     let servers = match config.provider {
         Provider::Gmail => Some(&accounts::providers::GMAIL),
+        Provider::Microsoft if config.mail_protocol == MailProtocol::Graph => {
+            Some(&accounts::providers::GRAPH)
+        }
         Provider::Microsoft => Some(&accounts::providers::MICROSOFT),
         Provider::Generic => None,
     };
@@ -599,6 +667,7 @@ fn restored_account(mut config: PortableAccountConfig) -> PortableAccountConfig 
         connection.incoming_security = servers.incoming_security;
         connection.smtp_security = servers.smtp_security;
         connection.trusted_certificate_pem.clear();
+        connection.certificate_exceptions.clear();
     }
     config.settings.connection.proxy = net::proxy::AccountProxy::App;
     config
@@ -610,7 +679,7 @@ fn restored_account(mut config: PortableAccountConfig) -> PortableAccountConfig 
 /// on this device.
 fn folder_path_delimiter(protocol: MailProtocol, folder: &repo::folders::Folder) -> String {
     match protocol {
-        MailProtocol::Jmap | MailProtocol::Exchange => " / ".to_owned(),
+        MailProtocol::Jmap | MailProtocol::Exchange | MailProtocol::Graph => " / ".to_owned(),
         MailProtocol::Gmail | MailProtocol::Imap => {
             folder.delimiter.clone().unwrap_or_else(|| "/".into())
         }
@@ -643,7 +712,11 @@ fn lowercase_names(names: &[String]) -> Vec<String> {
 fn hides_folders(protocol: MailProtocol) -> bool {
     matches!(
         protocol,
-        MailProtocol::Imap | MailProtocol::Jmap | MailProtocol::Pop3 | MailProtocol::Exchange
+        MailProtocol::Imap
+            | MailProtocol::Jmap
+            | MailProtocol::Pop3
+            | MailProtocol::Exchange
+            | MailProtocol::Graph
     )
 }
 
@@ -652,7 +725,7 @@ fn hides_folders(protocol: MailProtocol) -> bool {
 fn syncs_per_folder(protocol: MailProtocol) -> bool {
     matches!(
         protocol,
-        MailProtocol::Imap | MailProtocol::Jmap | MailProtocol::Exchange
+        MailProtocol::Imap | MailProtocol::Jmap | MailProtocol::Exchange | MailProtocol::Graph
     )
 }
 
@@ -1321,6 +1394,9 @@ pub struct Core {
     /// it with its own matches. Only the last few searches are kept, and none
     /// past a restart.
     server_found: Arc<std::sync::Mutex<ServerFound>>,
+    /// Set while the calendar store may name messages of a mail store that
+    /// started over ([`Core::mail_links_are_stale`]).
+    stale_mail_links: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Searches of the servers and the messages each found, newest search first.
@@ -1362,9 +1438,14 @@ fn without_a_damaged_side_store(step: Result<()>) -> Result<()> {
 }
 
 impl Core {
-    #[cfg(desktop)]
+    #[cfg(any(desktop, test))]
     pub async fn start(paths: Paths) -> Result<Core> {
+        #[cfg(desktop)]
         let credentials = Arc::new(credentials::SystemCredentialStore::for_profile(&paths));
+        #[cfg(not(desktop))]
+        let credentials: CredentialStoreHandle = Arc::new(
+            credentials::DevelopmentFileCredentialStore::for_profile(&paths),
+        );
         Self::start_with_platform(
             paths,
             credentials,
@@ -1378,9 +1459,14 @@ impl Core {
     /// folder discovery, and keyword search stay fully enabled, while the
     /// optional local embedding model is left unloaded until a host that
     /// exposes semantic search asks for it.
-    #[cfg(desktop)]
+    #[cfg(any(desktop, test))]
     pub async fn start_mail_ui(paths: Paths) -> Result<Core> {
+        #[cfg(desktop)]
         let credentials = Arc::new(credentials::SystemCredentialStore::for_profile(&paths));
+        #[cfg(not(desktop))]
+        let credentials: CredentialStoreHandle = Arc::new(
+            credentials::DevelopmentFileCredentialStore::for_profile(&paths),
+        );
         Self::start_mail_ui_with_credentials(paths, credentials).await
     }
 
@@ -1486,6 +1572,7 @@ impl Core {
             accounts_started: Arc::new(tokio::sync::watch::Sender::new(false)),
             missed_since: Arc::new(std::sync::Mutex::new(Some(missed_since))),
             server_found: Arc::default(),
+            stale_mail_links: Arc::default(),
         };
 
         // Finish any destructive operation interrupted between the mail and
@@ -1741,6 +1828,12 @@ impl Core {
         {
             let c = core.clone();
             tokio::spawn(async move { c.transfer_loop().await });
+        }
+
+        // Calendar mail that a JMAP server was to send and refused to.
+        {
+            let c = core.clone();
+            tokio::spawn(async move { c.calendar_mail_loop().await });
         }
 
         // Attachments of accounts set to download everything (#253).
@@ -2202,7 +2295,7 @@ impl Core {
                     MailProtocol::Pop3 => {}
                     // Its next sync lists the folders again when the history
                     // reaches further back than their listings did.
-                    MailProtocol::Exchange => {}
+                    MailProtocol::Exchange | MailProtocol::Graph => {}
                     MailProtocol::Local => {
                         return Err(CoreError::Other(
                             "mail kept on this device has no server history".into(),
@@ -2245,6 +2338,7 @@ impl Core {
                         | MailProtocol::Jmap
                         | MailProtocol::Gmail
                         | MailProtocol::Exchange
+                        | MailProtocol::Graph
                 ) {
                     return Err(CoreError::Other(format!(
                         "{} downloads mail as its provider allows",
@@ -2280,7 +2374,8 @@ impl Core {
                     MailProtocol::Gmail
                     | MailProtocol::Imap
                     | MailProtocol::Jmap
-                    | MailProtocol::Exchange => {}
+                    | MailProtocol::Exchange
+                    | MailProtocol::Graph => {}
                     MailProtocol::Pop3 => {
                         return Err(CoreError::Other(
                             "POP3 accounts keep sent mail on this device".into(),
@@ -2324,7 +2419,8 @@ impl Core {
                     | MailProtocol::Jmap
                     | MailProtocol::Pop3
                     | MailProtocol::Local
-                    | MailProtocol::Exchange => {
+                    | MailProtocol::Exchange
+                    | MailProtocol::Graph => {
                         return Err(CoreError::Other(
                             "only IMAP accounts have folder subscriptions".into(),
                         ));
@@ -2363,9 +2459,10 @@ impl Core {
         .await
     }
 
-    /// Choose whether an IMAP or JMAP account's server tells of new mail as
-    /// it arrives (IMAP IDLE, JMAP's event source), or the account checks at
-    /// its interval instead (#251).
+    /// Choose whether an IMAP, JMAP, Gmail or Exchange account's server
+    /// tells of new mail as it arrives (IMAP IDLE, JMAP's event source; #677
+    /// for Gmail, #809 for Exchange), or the account checks at its interval
+    /// instead (#251).
     pub async fn set_account_push(&self, account_id: i64, push: bool) -> Result<()> {
         self.update_sync_settings(account_id, move |settings| settings.push = push)
             .await
@@ -2862,7 +2959,8 @@ impl Core {
                     | MailProtocol::Imap
                     | MailProtocol::Jmap
                     | MailProtocol::Local
-                    | MailProtocol::Exchange => {
+                    | MailProtocol::Exchange
+                    | MailProtocol::Graph => {
                         return Err(CoreError::Other(
                             "only POP3 accounts remove downloaded mail from their server".into(),
                         ));
@@ -2907,6 +3005,7 @@ impl Core {
             MailProtocol::Exchange => check_exchange(&args, 0)
                 .await
                 .map_err(|error| error.to_string()),
+            MailProtocol::Graph => Err("Use Outlook sign-in for Microsoft Graph.".into()),
             MailProtocol::Gmail => Err(gmail_needs_google_sign_in().to_string()),
             MailProtocol::Local => Err(local_mail_has_no_server().to_string()),
         };
@@ -2969,6 +3068,7 @@ impl Core {
 
     pub async fn add_account_password(&self, args: AddPasswordAccountArgs) -> Result<Account> {
         net::tls::trusted_certificates(&args.connection.trusted_certificate_pem)?;
+        net::tls::validate_exceptions(&args.connection.certificate_exceptions)?;
         let email = normalize_account_email(&args.email)
             .ok_or_else(|| CoreError::Auth("enter a valid email address".into()))?;
         let mut args = AddPasswordAccountArgs {
@@ -3019,6 +3119,14 @@ impl Core {
         if args.connection.incoming_login == LoginMethod::None {
             args.connection.incoming_login = LoginMethod::Automatic;
         }
+        // Exceptions are kept for the servers the account still has (#891).
+        net::tls::retain_for_servers(
+            &mut args.connection.certificate_exceptions,
+            &[
+                (&args.incoming_host, args.incoming_port),
+                (&args.smtp_host, args.smtp_port),
+            ],
+        );
         if args.username.len() > 512
             || args
                 .connection
@@ -3062,6 +3170,11 @@ impl Core {
                 }
                 args.connection.incoming_security = ConnectionSecurity::Tls;
                 args.connection.smtp_security = ConnectionSecurity::Tls;
+            }
+            MailProtocol::Graph => {
+                return Err(CoreError::Auth(
+                    "Use Outlook sign-in for Microsoft Graph.".into(),
+                ));
             }
             MailProtocol::Gmail => return Err(gmail_needs_google_sign_in()),
             MailProtocol::Local => return Err(local_mail_has_no_server()),
@@ -3211,6 +3324,11 @@ impl Core {
             MailProtocol::Exchange => {
                 net::timeouts::scope(server_timeout, check_exchange(&args, checked_as)).await?;
                 None
+            }
+            MailProtocol::Graph => {
+                return Err(CoreError::Auth(
+                    "Use Outlook sign-in for Microsoft Graph.".into(),
+                ));
             }
             MailProtocol::Gmail => return Err(gmail_needs_google_sign_in()),
             MailProtocol::Local => return Err(local_mail_has_no_server()),
@@ -3562,15 +3680,19 @@ impl Core {
     ) -> Result<Account> {
         let servers = match provider {
             Provider::Gmail => &accounts::providers::GMAIL,
-            Provider::Microsoft => &accounts::providers::MICROSOFT,
+            // New Outlook accounts use Graph. Existing mailboxes select their
+            // stored protocol in reauth_account, including IMAP/SMTP.
+            Provider::Microsoft => &accounts::providers::GRAPH,
             Provider::Generic => return Err(CoreError::Auth("not an oauth provider".into())),
         };
+        let cfg = oauth::providers::for_mail(provider, servers.mail_protocol)
+            .ok_or_else(|| CoreError::Auth("unsupported mail sign-in".into()))?;
         credentials::check_available_async(self.credentials.clone()).await?;
         self.recover_incomplete_account_credentials().await?;
 
         let outcome = tokio::select! {
-            r = oauth::flow::authorize_with_broker(
-                provider,
+            r = oauth::flow::authorize_mail(
+                provider, cfg,
                 consent_extra,
                 None,
                 self.oauth_redirects.clone(),
@@ -3594,6 +3716,15 @@ impl Core {
                     "{} is already connected through {}; use that provider to reconnect it",
                     existing.email,
                     existing.provider.as_str()
+                )));
+            }
+            // Reconnecting must never replace a working account's token with
+            // one for a different resource, or reinterpret its cached IDs.
+            if existing.mail_protocol != servers.mail_protocol {
+                return Err(CoreError::Auth(format!(
+                    "{} already uses {}. Sign in again from the existing account in Settings → Accounts.",
+                    existing.email,
+                    existing.mail_protocol.as_str()
                 )));
             }
             return self.reconnect(existing, outcome).await;
@@ -3700,8 +3831,26 @@ impl Core {
         }
         // Only OAuth mailboxes reauth through the browser; password/IMAP
         // accounts recover by re-entering credentials in the account editor.
+        let cfg = oauth::providers::for_mail(account.provider, account.mail_protocol)
+            .ok_or_else(|| CoreError::Auth("unsupported mail sign-in".into()))?;
         let google_scopes;
         let consent_extra: &[&str] = match account.provider {
+            Provider::Microsoft if account.mail_protocol == MailProtocol::Graph => {
+                let owner_id = account.id;
+                let shared = self
+                    .db
+                    .read(move |conn| {
+                        let owner = repo::accounts::get_config(conn, owner_id)?
+                            .ok_or_else(|| CoreError::NotFound("Outlook account".into()))?;
+                        Ok(!repo::accounts::shared_mailboxes_of(conn, &owner)?.is_empty())
+                    })
+                    .await?;
+                if shared {
+                    &oauth::providers::MS_SHARED_SCOPES
+                } else {
+                    &[]
+                }
+            }
             Provider::Microsoft => &[
                 oauth::providers::MS_ONLINE_MEETINGS_SCOPE,
                 oauth::providers::MS_CALENDARS_SCOPE,
@@ -3719,8 +3868,8 @@ impl Core {
             // Hint the provider at the account being repaired so the browser
             // preselects it instead of silently reusing whatever session is
             // active (which then fails the mailbox check).
-            r = oauth::flow::authorize_with_broker(
-                account.provider,
+            r = oauth::flow::authorize_mail(
+                account.provider, cfg,
                 consent_extra,
                 Some(&account.email),
                 self.oauth_redirects.clone(),
@@ -4019,6 +4168,24 @@ impl Core {
     ) -> Result<()> {
         let account_id = account.id;
         let respelled = sign_in_respells(account.provider, &account.email, &outcome.email)?;
+        // Add Outlook can also return the address of an existing shared
+        // mailbox. Only its owner has credentials, even when Microsoft lets
+        // the user sign into that address directly.
+        if account.provider == Provider::Microsoft {
+            self.db
+                .read(move |conn| {
+                    let config = repo::accounts::get_config(conn, account_id)?
+                        .ok_or_else(|| CoreError::NotFound("Outlook account".into()))?;
+                    if let Some(owner) = config.shared_mailbox_owner() {
+                        return Err(CoreError::Auth(format!(
+                            "{} is a shared mailbox. Reconnect {owner} in Settings → Accounts.",
+                            config.email
+                        )));
+                    }
+                    Ok(())
+                })
+                .await?;
+        }
         if respelled {
             let email = outcome.email.clone();
             self.db
@@ -4093,6 +4260,10 @@ impl Core {
                 )?;
                 tx.execute(
                     "DELETE FROM calendar_connections WHERE account_id = ?1",
+                    rusqlite::params![account_id],
+                )?;
+                tx.execute(
+                    "DELETE FROM jmap_calendar_offers WHERE account_id = ?1",
                     rusqlite::params![account_id],
                 )?;
                 tx.commit()?;
@@ -4211,17 +4382,7 @@ impl Core {
                     [format!("files:{account_id}")],
                 )?;
                 let mut settings = repo::settings::get(conn)?;
-                for profile in &mut settings.mail_profiles {
-                    profile.account_ids.retain(|id| *id != account_id);
-                }
-                retire_active_mail_profile(&mut settings);
-                let account_key = account_id.to_string();
-                settings.account_colors.remove(&account_key);
-                settings.account_themes.remove(&account_key);
-                settings.signature_defaults.remove(&account_key);
-                settings
-                    .signature_list
-                    .retain(|signature| signature.account_id != account_id);
+                forget_account_in_settings(&mut settings, account_id);
                 repo::settings::set(conn, &settings)?;
                 // Notifications keep their sender and subject, so they go
                 // too, all but those on screen, which go as they come down.
@@ -4255,7 +4416,370 @@ impl Core {
         Ok(())
     }
 
+    /// Do what a start over of the mail store left for the launch after it
+    /// ([`start_over::Aftermath`]), before anything writes mail or adds an
+    /// account. Each part stays to do until it is done, and the files come
+    /// first: nothing may take one of them for a new message's.
+    ///
+    /// What the calendar store and the files store say is seen to apart. One
+    /// of them that SQLite calls damaged keeps its own part waiting, and
+    /// nothing else: its repair comes back here ([`Core::repair_store`]).
+    async fn finish_start_over(&self) -> Result<()> {
+        let Some(mut left) = self
+            .db
+            .read(|conn| start_over::Aftermath::left(conn))
+            .await?
+        else {
+            return Ok(());
+        };
+        tracing::info!(
+            lost_accounts = left.lost_accounts.len(),
+            "finishing a start over of the mail database"
+        );
+        // Until the calendar store names no message of the store that was
+        // damaged, what it says of a message's number is not trusted.
+        self.stale_mail_links
+            .store(left.mail_links, std::sync::atomic::Ordering::Relaxed);
+        if left.mail_files {
+            let named = self
+                .db
+                .read(|conn| {
+                    let mut statement =
+                        conn.prepare("SELECT raw_path FROM messages WHERE raw_path IS NOT NULL")?;
+                    let mut rows = statement.query([])?;
+                    let mut named = HashSet::new();
+                    while let Some(row) = rows.next()? {
+                        let path: String = row.get(0)?;
+                        if let Some(name) = std::path::Path::new(&path).file_name() {
+                            named.insert(name.to_owned());
+                        }
+                    }
+                    Ok(named)
+                })
+                .await?;
+            let paths = self.paths.clone();
+            let unread = left.unread_files.clone();
+            let (removed, unread) = tokio::task::spawn_blocking(move || {
+                // Those that did not read get their names first: no message
+                // names them either.
+                let unread = start_over::keep_unread_files(&paths, &unread);
+                start_over::forget_unnamed_mail_files(&paths, &named, &unread)
+                    .map(|removed| (removed, unread))
+            })
+            .await
+            .map_err(|error| CoreError::Other(error.to_string()))??;
+            tracing::info!(
+                removed,
+                "removed mail files of the database that was damaged"
+            );
+            left.mail_files = false;
+            left.unread_files = unread;
+            self.leave_of_start_over(&left).await?;
+        } else if !left.unread_files.is_empty() {
+            let paths = self.paths.clone();
+            let unread = left.unread_files.clone();
+            left.unread_files =
+                tokio::task::spawn_blocking(move || start_over::keep_unread_files(&paths, &unread))
+                    .await
+                    .map_err(|error| CoreError::Other(error.to_string()))?;
+            self.leave_of_start_over(&left).await?;
+        }
+        if left.attachment_files {
+            let paths = self.paths.clone();
+            let gone =
+                tokio::task::spawn_blocking(move || start_over::forget_attachment_files(&paths))
+                    .await
+                    .map_err(|error| CoreError::Other(error.to_string()))?;
+            if gone {
+                left.attachment_files = false;
+                self.leave_of_start_over(&left).await?;
+            }
+        }
+        // Then what the calendar and files stores say, before the launch
+        // removes from them what belongs to accounts the mail store does
+        // not have ([`Core::recover_cross_store_state`]).
+        let in_calendar = self.finish_start_over_in_calendar(&mut left).await;
+        let in_files = self.finish_start_over_in_files(&mut left).await;
+        let mut still_there = Vec::new();
+        for account_id in std::mem::take(&mut left.lost_accounts) {
+            // The store's own word comes first: nothing of an account that
+            // is there goes.
+            if self
+                .db
+                .read(move |conn| repo::accounts::protocol(conn, account_id))
+                .await?
+                .is_some()
+            {
+                continue;
+            }
+            // What stays of an account nobody can sign in to keeps no
+            // launch from going on: a keyring that does not answer now is
+            // asked again by the next one. No account gets the number
+            // meanwhile.
+            let unread = left.unread_files.clone();
+            if let Err(error) = self.forget_lost_account(account_id, unread).await {
+                tracing::warn!(account_id, %error, "what a lost account left stays for now");
+                still_there.push(account_id);
+            }
+        }
+        left.lost_accounts = still_there;
+        self.db
+            .write(move |conn| match left.is_done() {
+                true => start_over::Aftermath::done(conn),
+                false => left.leave(conn),
+            })
+            .await?;
+        in_calendar.and(in_files)
+    }
+
+    /// Keep what is left to do of a start over.
+    async fn leave_of_start_over(&self, left: &start_over::Aftermath) -> Result<()> {
+        let left = left.clone();
+        self.db.write(move |conn| left.leave(conn)).await
+    }
+
+    /// The calendar store's part of what a start over left to do, in this
+    /// order: an account may be named by nothing but an event that is no
+    /// account's after the second step, and the calendars of an account that
+    /// is gone go with those of every account the mail store does not have
+    /// ([`Core::recover_cross_store_state`]).
+    async fn finish_start_over_in_calendar(&self, left: &mut start_over::Aftermath) -> Result<()> {
+        let Some(there) = Self::store_is_there(self.paths.calendar_db_file()).await else {
+            return Ok(());
+        };
+        if left.calendar_accounts {
+            let named = match there {
+                true => {
+                    self.calendar_db
+                        .read(|conn| {
+                            let mut statement = conn.prepare(
+                                "SELECT account_id FROM calendar_events
+                                 UNION SELECT account_id FROM calendars
+                                 UNION SELECT account_id FROM calendar_connections
+                                 UNION SELECT account_id FROM pending_actions
+                                 UNION SELECT account_id FROM message_calendars",
+                            )?;
+                            Ok(statement
+                                .query_map([], |row| row.get::<_, i64>(0))?
+                                .collect::<rusqlite::Result<Vec<_>>>()?)
+                        })
+                        .await?
+                }
+                false => Vec::new(),
+            };
+            self.lose_accounts_another_store_names(left, named, |left| {
+                left.calendar_accounts = false;
+            })
+            .await?;
+        }
+        if left.device_events {
+            if there {
+                self.keep_device_events_of_accounts_that_are_gone().await?;
+            }
+            let mut rest = left.clone();
+            rest.device_events = false;
+            self.leave_of_start_over(&rest).await?;
+            *left = rest;
+        }
+        if left.mail_links {
+            if there {
+                self.calendar_db
+                    .write(|conn| {
+                        let tx = conn.transaction()?;
+                        tx.execute(
+                            "UPDATE calendar_events SET message_id = NULL
+                             WHERE message_id IS NOT NULL",
+                            [],
+                        )?;
+                        tx.execute("DELETE FROM message_calendars", [])?;
+                        tx.commit()?;
+                        Ok(())
+                    })
+                    .await?;
+            }
+            let mut rest = left.clone();
+            rest.mail_links = false;
+            self.leave_of_start_over(&rest).await?;
+            *left = rest;
+        }
+        self.stale_mail_links
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// The files store's part of what a start over left to do.
+    async fn finish_start_over_in_files(&self, left: &mut start_over::Aftermath) -> Result<()> {
+        if !left.files_accounts {
+            return Ok(());
+        }
+        let Some(there) = Self::store_is_there(self.paths.files_db_file()).await else {
+            return Ok(());
+        };
+        let named = match there {
+            true => {
+                self.files_db
+                    .read(|conn| {
+                        let mut statement =
+                            conn.prepare("SELECT DISTINCT account_id FROM connections")?;
+                        Ok(statement
+                            .query_map([], |row| row.get::<_, i64>(0))?
+                            .collect::<rusqlite::Result<Vec<_>>>()?)
+                    })
+                    .await?
+            }
+            false => Vec::new(),
+        };
+        self.lose_accounts_another_store_names(left, named, |left| {
+            left.files_accounts = false;
+        })
+        .await
+    }
+
+    /// Whether one of the other stores has a file to read, for what a start
+    /// over left to do in it. A store whose rebuilt file still waits for
+    /// its name is there: it takes the name first, as it does when it opens
+    /// ([`db::repair::finish_swap`]). Where nothing says whether the store
+    /// is there, its part waits for a launch that can tell.
+    async fn store_is_there(path: std::path::PathBuf) -> Option<bool> {
+        let there = tokio::task::spawn_blocking(move || {
+            db::repair::finish_swap(&path)?;
+            path.try_exists()
+        })
+        .await;
+        match there {
+            Ok(Ok(there)) => Some(there),
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "what a start over left in another database waits");
+                None
+            }
+            Err(error) => {
+                tracing::warn!(%error, "what a start over left in another database waits");
+                None
+            }
+        }
+    }
+
+    /// Whether the calendar store may still name messages of a mail store
+    /// that started over, by numbers that are other messages' now
+    /// ([`start_over::Aftermath::mail_links`]). What it says of a message's
+    /// number is nothing until it no longer does.
+    pub(crate) fn mail_links_are_stale(&self) -> bool {
+        self.stale_mail_links
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The accounts the mail store has, and those whose removal the launch
+    /// ends as it was begun. Nothing of any other account stays in a store.
+    async fn accounts_that_stay(&self) -> Result<HashSet<i64>> {
+        self.db
+            .read(|conn| {
+                let mut statement = conn.prepare(
+                    "SELECT id FROM accounts
+                     UNION SELECT account_id FROM cross_store_operations
+                           WHERE kind = 'remove_account'",
+                )?;
+                Ok(statement
+                    .query_map([], |row| row.get::<_, i64>(0))?
+                    .collect::<rusqlite::Result<HashSet<_>>>()?)
+            })
+            .await
+    }
+
+    /// After a start over that did not read every account: the accounts
+    /// another store still names (`named`) and the mail store does not have
+    /// are gone too, and what they left outside the stores goes with what
+    /// the others left ([`start_over::Aftermath::lost_accounts`]). `read`
+    /// notes that the store's names are read.
+    async fn lose_accounts_another_store_names(
+        &self,
+        left: &mut start_over::Aftermath,
+        mut named: Vec<i64>,
+        read: impl FnOnce(&mut start_over::Aftermath),
+    ) -> Result<()> {
+        let accounts = self.accounts_that_stay().await?;
+        named.retain(|account_id| {
+            (1..=start_over::HIGHEST_ACCOUNT).contains(account_id)
+                && !accounts.contains(account_id)
+                && !left.lost_accounts.contains(account_id)
+        });
+        named.sort_unstable();
+        named.dedup();
+        let highest = named.last().copied();
+        let mut rest = left.clone();
+        rest.lost_accounts.append(&mut named);
+        read(&mut rest);
+        let kept = rest.clone();
+        self.db
+            .write(move |conn| {
+                // No account takes the number of one of them meanwhile.
+                if let Some(highest) = highest {
+                    repo::accounts::numbers_taken_up_to(conn, highest)?;
+                }
+                kept.leave(conn)
+            })
+            .await?;
+        *left = rest;
+        Ok(())
+    }
+
+    /// After a start over: an event that is on this device alone would go
+    /// with its account, and nothing has another copy of it. It is no
+    /// account's from now on, as an event made without an account is.
+    async fn keep_device_events_of_accounts_that_are_gone(&self) -> Result<()> {
+        let accounts = self.accounts_that_stay().await?;
+        let there = serde_json::to_string(&accounts.iter().collect::<Vec<_>>())?;
+        let kept = self
+            .calendar_db
+            .write(move |conn| {
+                Ok(conn.execute(
+                    "UPDATE calendar_events SET account_id = 0, message_id = NULL
+                     WHERE account_id <> 0 AND calendar_id IS NULL AND is_local = 1
+                       AND deleted = 0
+                       AND account_id NOT IN (SELECT value FROM json_each(?1))",
+                    [there],
+                )?)
+            })
+            .await?;
+        if kept > 0 {
+            tracing::info!(
+                kept,
+                "kept the events on this device of accounts that are gone"
+            );
+        }
+        Ok(())
+    }
+
+    /// Remove what an account that a start over could not read left outside
+    /// the mail store: its sign-ins and its folders beside the store. The
+    /// files of its mail that did not read stay, `unread` among them, which
+    /// still wait for the names they are kept under
+    /// ([`start_over::forget_mail_folder`]).
+    async fn forget_lost_account(&self, account_id: i64, unread: Vec<(i64, String)>) -> Result<()> {
+        self.tokens.forget_account(account_id).await;
+        Self::forget_account_proxy(account_id);
+        credentials::delete_all_async(self.credentials.clone(), account_id).await?;
+        let paths = self.paths.clone();
+        tokio::task::spawn_blocking(move || {
+            start_over::forget_mail_folder(&paths, account_id, &unread)
+        })
+        .await
+        .map_err(|error| CoreError::Other(error.to_string()))??;
+        for directory in [
+            self.paths.attachments_dir(account_id),
+            self.paths.files_cache_dir(account_id),
+            self.paths.files_staging_dir(account_id),
+        ] {
+            match tokio::fs::remove_dir_all(directory).await {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(CoreError::Io(error)),
+            }
+        }
+        Ok(())
+    }
+
     async fn recover_cross_store_state(&self) -> Result<()> {
+        self.finish_start_over().await?;
         let pending = self
             .db
             .read(|conn| {
@@ -4530,6 +5054,13 @@ impl Core {
                 let core = self.clone();
                 tokio::spawn(async move { core.take_attachment_text_again().await });
             }
+            // What a start over of the mail store left to do in this store
+            // waited for it to read again.
+            if store != db::StoreKind::Mail
+                && let Err(error) = self.finish_start_over().await
+            {
+                tracing::warn!(%error, "what a start over left to do stays for the next launch");
+            }
             // What the screens could not read of the store, they read again.
             match store {
                 db::StoreKind::Mail => {
@@ -4544,6 +5075,41 @@ impl Core {
             }
         }
         Ok(outcome)
+    }
+
+    /// What the latest start over of the mail store kept
+    /// ([`start_over::mail`]), until the user has been told
+    /// ([`Core::start_over_told`]). The app tells it once a launch is over:
+    /// the one that started over, or the first after it that got that far.
+    ///
+    /// It names the damaged file only where that file stays for its time.
+    /// The file goes with an account whose removal ends, so while a removal
+    /// that this launch could not end waits for one that can, none is named.
+    pub async fn started_over(&self) -> Result<Option<start_over::MailKept>> {
+        let damaged_file = db::repair::damaged_file(&self.paths.db_file());
+        self.db
+            .read(move |conn| {
+                let Some(mut kept) = start_over::MailKept::left(conn)? else {
+                    return Ok(None);
+                };
+                let removal_waits: bool = conn.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM cross_store_operations
+                                    WHERE kind = 'remove_account')",
+                    [],
+                    |row| row.get(0),
+                )?;
+                if !removal_waits {
+                    kept.damaged_file = damaged_file;
+                }
+                Ok(Some(kept))
+            })
+            .await
+    }
+
+    /// The user has been told what a start over kept
+    /// ([`Core::started_over`]).
+    pub async fn start_over_told(&self) -> Result<()> {
+        self.db.write(|conn| start_over::MailKept::told(conn)).await
     }
 
     /// How far [`Core::repair_store`] has got with `store`, from 0 to 1.
@@ -4570,6 +5136,25 @@ impl Core {
         // settings while it runs would delete them on every device.
         if let Err(error) = self.device_sync_leave_for_reset().await {
             tracing::warn!(%error, "could not turn Flectar Mail Sync off");
+        }
+        // What a start over left to do is known from the settings alone,
+        // which go below: the sign-ins and the folders of the accounts it
+        // could not read go here, with those of the accounts that are there.
+        if let Err(error) = self.finish_start_over().await {
+            tracing::warn!(%error, "what a start over left to do is not all done");
+        }
+        let lost = self
+            .db
+            .read(|conn| {
+                Ok(start_over::Aftermath::left(conn)?
+                    .map(|left| left.lost_accounts)
+                    .unwrap_or_default())
+            })
+            .await?;
+        for account_id in lost {
+            // Every folder of mail goes below, the files that did not read
+            // among them.
+            self.forget_lost_account(account_id, Vec::new()).await?;
         }
         let account_ids = self
             .db
@@ -4599,8 +5184,14 @@ impl Core {
                      DELETE FROM ai_usage_events;
                      DELETE FROM blocked_senders;
                      DELETE FROM link_services;
-                     DELETE FROM agent_activity;
-                     DELETE FROM app_settings;",
+                     DELETE FROM agent_activity;",
+                )?;
+                // An account that a start over could not read, and that
+                // nothing named, may still have sign-ins under its number:
+                // no account gets one of those numbers after this either.
+                conn.execute(
+                    "DELETE FROM app_settings WHERE key <> ?1",
+                    [repo::accounts::NUMBERS_TAKEN],
                 )?;
                 Ok(())
             })
@@ -4626,6 +5217,13 @@ impl Core {
             })
             .await?;
         self.forget_damaged_stores().await?;
+        // Nothing is left that a start over was asked to keep, nor a file
+        // of mail that one could not read.
+        db::start_over::forget_ask(&self.paths.db_file())?;
+        let paths = self.paths.clone();
+        tokio::task::spawn_blocking(move || start_over::forget_mail_folders(&paths))
+            .await
+            .map_err(|error| CoreError::Other(error.to_string()))??;
         // Account id 0 owns app-level secrets such as the optional AI key.
         credentials::delete_all_async(self.credentials.clone(), 0).await?;
         // Connections go back to the default proxy setting.
@@ -4698,7 +5296,8 @@ impl Core {
             MailProtocol::Gmail
             | MailProtocol::Imap
             | MailProtocol::Jmap
-            | MailProtocol::Exchange => {
+            | MailProtocol::Exchange
+            | MailProtocol::Graph => {
                 return Err(CoreError::Other(
                     "only POP3 accounts and mail kept on this device are here alone".into(),
                 ));
@@ -5301,14 +5900,16 @@ impl Core {
             .await
     }
 
-    async fn request_body(&self, account_id: i64, message_id: i64) {
+    async fn request_body(&self, account_id: i64, message_id: i64) -> bool {
         let claimed = self
             .db
             .write(move |conn| repo::messages::begin_body_fetch(conn, message_id))
             .await
             .unwrap_or(false);
         if !claimed {
-            return;
+            // Another caller already started the fetch, or it finished while
+            // this request was in flight.
+            return true;
         }
         let sent = self
             .handles
@@ -5322,6 +5923,7 @@ impl Core {
                 .write(move |conn| repo::messages::cancel_body_fetch(conn, message_id))
                 .await;
         }
+        sent
     }
 
     /// A message to read, with the images its body shows drawn in, each
@@ -5349,8 +5951,9 @@ impl Core {
 
     /// The Reply-To of the original kept on this device, stored for the
     /// message: mail stored before Reply-To was kept has none in its row.
-    /// Empty when there is no original, or it names none.
-    async fn kept_reply_to(&self, message_id: i64) -> Result<Vec<Address>> {
+    /// Empty when there is no original, or it names none. It reads only the
+    /// original's headers, and downloads nothing.
+    pub async fn kept_reply_to(&self, message_id: i64) -> Result<Vec<Address>> {
         let Some(raw_path) = self
             .db
             .read(move |conn| {
@@ -6635,7 +7238,7 @@ impl Core {
                     })
                     .await?
             }
-            MailProtocol::Exchange => {
+            MailProtocol::Exchange | MailProtocol::Graph => {
                 let config = self.folder_account_config(account_id).await?;
                 if name.contains(repo::ews::DELIMITER) {
                     return Err(CoreError::Other(format!(
@@ -6852,7 +7455,7 @@ impl Core {
                     })
                     .await?;
             }
-            MailProtocol::Exchange => {
+            MailProtocol::Exchange | MailProtocol::Graph => {
                 let config = self.folder_account_config(account_id).await?;
                 let remote_id = self
                     .db
@@ -6980,7 +7583,7 @@ impl Core {
                 sync::delete_folder_tree(&self.sync_ctx(), account_id, folder.path, delimiter)
                     .await?;
             }
-            MailProtocol::Exchange => {
+            MailProtocol::Exchange | MailProtocol::Graph => {
                 let config = self.folder_account_config(account_id).await?;
                 let remote_ids = self
                     .db
@@ -7307,6 +7910,9 @@ impl Core {
     }
 
     async fn forget_invitations(&self, message_ids: Vec<i64>) -> Result<()> {
+        if self.mail_links_are_stale() {
+            return Ok(());
+        }
         let owners = self
             .db
             .read(move |conn| {
@@ -8301,6 +8907,13 @@ impl Core {
                         if updated != 1 {
                             return Err(CoreError::NotFound("draft".into()));
                         }
+                        if mail_protocol == MailProtocol::Graph {
+                            // Keep local edits if Outlook changes the same draft.
+                            tx.execute(
+                                "INSERT OR IGNORE INTO drafts_meta (message_id, mode) VALUES (?1, ?2)",
+                                rusqlite::params![id, args.mode],
+                            )?;
+                        }
                         left_thread = crate::sync::threading::place_reply_draft(&tx, id)?;
                         id
                     }
@@ -8460,7 +9073,7 @@ impl Core {
                     MailProtocol::Imap
                     | MailProtocol::Pop3
                     | MailProtocol::Local
-                    | MailProtocol::Exchange => false,
+                    | MailProtocol::Exchange | MailProtocol::Graph => false,
                 };
                 let sync_remote_account = if !security.enabled() && uploads_drafts {
                     tx.execute(
@@ -8809,7 +9422,7 @@ impl Core {
                         staged_paths = repo::messages::take_draft_attachment_paths(conn, draft_id)?;
                         repo::messages::delete(conn, draft_id)?;
                     }
-                    MailProtocol::Imap | MailProtocol::Exchange
+                    MailProtocol::Imap | MailProtocol::Exchange | MailProtocol::Graph
                         if (row.3.is_some() || row.10) && row.5 != roles::TRASH =>
                     {
                         // This draft exists on the IMAP or Exchange server.
@@ -8840,7 +9453,8 @@ impl Core {
                     MailProtocol::Imap
                     | MailProtocol::Pop3
                     | MailProtocol::Local
-                    | MailProtocol::Exchange => {
+                    | MailProtocol::Exchange
+                    | MailProtocol::Graph => {
                         // Purely local drafts have no remote copy to preserve.
                         staged_paths = repo::messages::take_draft_attachment_paths(conn, draft_id)?;
                         repo::messages::delete(conn, draft_id)?;
@@ -9174,7 +9788,8 @@ impl Core {
             | MailProtocol::Imap
             | MailProtocol::Jmap
             | MailProtocol::Local
-            | MailProtocol::Exchange => {
+            | MailProtocol::Exchange
+            | MailProtocol::Graph => {
                 return Err(error);
             }
         }
@@ -10416,6 +11031,10 @@ impl Core {
                         ev.all_day,
                     )?;
                     event_editor::apply_in(&tx, event_id, None, &details)?;
+                    // Queued with the event, so that its invitations go by
+                    // the way its push is to take (see [`guests_of`]).
+                    let server_schedules =
+                        Self::queue_cal_push(&tx, event_id, account_id, "cal_put", true)?;
                     let guests = if attendees.is_empty() {
                         Vec::new()
                     } else {
@@ -10424,6 +11043,7 @@ impl Core {
                             &row,
                             calendar.as_ref(),
                             scheduling.as_ref(),
+                            server_schedules,
                             &own,
                             &organizer_email,
                         )
@@ -10440,9 +11060,7 @@ impl Core {
                     Ok((event_id, guests))
                 })
                 .await?;
-
-        self.enqueue_cal_push(event_id, account_id, "cal_put")
-            .await?;
+        self.nudge_cal(Some(account_id)).await;
 
         // Microsoft accounts have no CalDAV endpoint, so also write the event
         // into their Outlook / Microsoft 365 calendar via Graph - that is what
@@ -10589,8 +11207,8 @@ impl Core {
                 Ok((row, held_by, held_series, scheduling, default))
             })
             .await?;
-        let (uid, sequence, invitation) = (row.ical_uid, row.sequence, row.ical_raw);
-        let ev = row.event;
+        let invitation = row.ical_raw.clone();
+        let ev = row.event.clone();
         // One occurrence answered on its own: the one asked for in a series,
         // or the one an invitation to that occurrence alone stands for.
         let occurrence = match (&ev.rrule, args.occurrence) {
@@ -10622,83 +11240,24 @@ impl Core {
             &answering.attendee.email,
             default.as_ref(),
             partstat,
+            args.comment
+                .as_deref()
+                .is_some_and(|comment| !comment.trim().is_empty()),
         );
         // Reply goes to the organizer; without one there is nobody to notify,
         // but we still record the response locally.
-        if let Some(organizer) = ev.organizer.clone().filter(|o| !o.is_empty())
+        if let Some(organizer) = ev.organizer.as_deref().filter(|o| !o.is_empty())
             && args.notify
             && route.mails()
         {
-            let ics = calendar::build_reply_ics(&calendar::ReplySpec {
-                invitation: invitation.as_deref(),
-                uid: &uid,
-                recurrence_id_ms: occurrence,
-                all_day: ev.all_day,
-                sequence,
-                summary: ev.summary.as_deref(),
-                organizer: &organizer,
-                attendee: &answering.attendee,
-                sent_by: answering.sent_by.as_deref(),
+            self.mail_answer(
+                &row,
+                &answering,
+                organizer,
                 partstat,
-                comment: args.comment.as_deref(),
-                dtstamp_ms: now_ms(),
-            });
-            let (verb, answered) = match partstat {
-                "ACCEPTED" => ("Accepted", "accepted"),
-                "TENTATIVE" => ("Tentative", "tentatively accepted"),
-                _ => ("Declined", "declined"),
-            };
-            let title = ev.summary.clone().unwrap_or_else(|| "(no title)".into());
-            // The answer is about the subject of the invitation it answers,
-            // which may tell more than the title, such as the date and the
-            // organizer. With that subject after its verb, the answer keeps
-            // to the invitation's topic, so it joins its conversation, as
-            // does its copy in the sent mail. An event whose invitation mail
-            // is not here gives its title.
-            let invitation_subject = match ev.message_id {
-                Some(id) => {
-                    self.db
-                        .read(move |conn| {
-                            Ok(repo::messages::get_row(conn, id)?.map(|row| row.subject))
-                        })
-                        .await?
-                }
-                None => None,
-            };
-            let about = invitation_subject
-                .as_deref()
-                .map(str::trim)
-                .filter(|subject| !subject.is_empty())
-                .unwrap_or(&title);
-            let who = answering
-                .attendee
-                .name
-                .clone()
-                .filter(|name| !name.trim().is_empty())
-                .unwrap_or_else(|| answering.attendee.email.clone());
-            let mut body_text = format!("{who} has {answered} your invitation to {title}.");
-            if let Some(comment) = args
-                .comment
-                .as_deref()
-                .map(str::trim)
-                .filter(|c| !c.is_empty())
-            {
-                body_text.push_str("\n\n");
-                body_text.push_str(comment);
-            }
-            self.send_calendar_mail(CalendarMail {
-                account_id,
-                from: Some(answering.from),
-                to: vec![Address {
-                    name: None,
-                    email: organizer,
-                }],
-                subject: format!("{verb}: {about}"),
-                body_text,
-                ics: &ics,
-                method: "REPLY",
-                in_reply_to: ev.message_id,
-            })
+                args.comment.as_deref(),
+                occurrence,
+            )
             .await?;
         }
 
@@ -10711,6 +11270,12 @@ impl Core {
             meeting: held_series.as_ref().map(|(meeting, _)| meeting.clone()),
             calendar_id: held_series.as_ref().map(|(_, calendar_id)| *calendar_id),
             occurrence,
+            // A JMAP server tells the organizer only when asked to.
+            schedule: args.notify
+                && route == AnswerRoute::Server
+                && held_by
+                    .as_ref()
+                    .is_some_and(|calendar| calendar.kind == CalendarConnectionKind::Jmap),
         };
         let payload = serde_json::to_value(&answer)?;
         // The stored calendar says it too: on the occurrence's own VEVENT for
@@ -10753,8 +11318,9 @@ impl Core {
             AnswerRoute::Server | AnswerRoute::ServerAndMail => {
                 self.nudge_cal(Some(account_id)).await;
             }
+            // The organizer heard of the answer by mail.
             AnswerRoute::Mail { store: true } => {
-                self.enqueue_cal_push(event_id, account_id, "cal_put")
+                self.enqueue_cal_push(event_id, account_id, "cal_put", false)
                     .await?;
             }
             AnswerRoute::Mail { store: false } => {}
@@ -10764,6 +11330,89 @@ impl Core {
             .read(move |conn| repo::calendar::get(conn, event_id))
             .await?
             .ok_or_else(|| CoreError::NotFound("event".into()))
+    }
+
+    /// Tell the organizer, `organizer`, of the invitation of `row` of the
+    /// answer `partstat` by mail (a METHOD:REPLY, RFC 5546 section 3.2.3,
+    /// over iMIP), as `answering` answers, to the occurrence `occurrence`
+    /// alone when given, with the note `comment`.
+    async fn mail_answer(
+        &self,
+        row: &repo::calendar::SyncRow,
+        answering: &Answering,
+        organizer: &str,
+        partstat: &str,
+        comment: Option<&str>,
+        occurrence: Option<i64>,
+    ) -> Result<()> {
+        let ev = &row.event;
+        let ics = calendar::build_reply_ics(&calendar::ReplySpec {
+            invitation: row.ical_raw.as_deref(),
+            uid: &row.ical_uid,
+            recurrence_id_ms: occurrence,
+            all_day: ev.all_day,
+            sequence: row.sequence,
+            summary: ev.summary.as_deref(),
+            organizer,
+            attendee: &answering.attendee,
+            sent_by: answering.sent_by.as_deref(),
+            partstat,
+            comment,
+            dtstamp_ms: now_ms(),
+        });
+        let (verb, answered) = match partstat {
+            "ACCEPTED" => ("Accepted", "accepted"),
+            "TENTATIVE" => ("Tentative", "tentatively accepted"),
+            _ => ("Declined", "declined"),
+        };
+        let title = ev.summary.clone().unwrap_or_else(|| "(no title)".into());
+        // The answer is about the subject of the invitation it answers,
+        // which may tell more than the title, such as the date and the
+        // organizer. With that subject after its verb, the answer keeps
+        // to the invitation's topic, so it joins its conversation, as
+        // does its copy in the sent mail. An event whose invitation mail
+        // is not here gives its title.
+        // The number of the invitation's mail is another message's
+        // until what a start over left in the calendar store is done.
+        let invitation_mail = ev.message_id.filter(|_| !self.mail_links_are_stale());
+        let invitation_subject = match invitation_mail {
+            Some(id) => {
+                self.db
+                    .read(move |conn| Ok(repo::messages::get_row(conn, id)?.map(|row| row.subject)))
+                    .await?
+            }
+            None => None,
+        };
+        let about = invitation_subject
+            .as_deref()
+            .map(str::trim)
+            .filter(|subject| !subject.is_empty())
+            .unwrap_or(&title);
+        let who = answering
+            .attendee
+            .name
+            .clone()
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| answering.attendee.email.clone());
+        let mut body_text = format!("{who} has {answered} your invitation to {title}.");
+        if let Some(comment) = comment.map(str::trim).filter(|c| !c.is_empty()) {
+            body_text.push_str("\n\n");
+            body_text.push_str(comment);
+        }
+        self.send_calendar_mail(CalendarMail {
+            account_id: ev.account_id,
+            from: Some(answering.from.clone()),
+            to: vec![Address {
+                name: None,
+                email: organizer.to_owned(),
+            }],
+            subject: format!("{verb}: {about}"),
+            body_text,
+            ics: &ics,
+            method: "REPLY",
+            in_reply_to: invitation_mail,
+        })
+        .await
     }
 
     /// Edit an event: one made here, or one of the user's own on a calendar
@@ -10900,10 +11549,19 @@ impl Core {
         {
             let mut after = stored.clone();
             after.event.attendees = guests_after_edit(&existing.attendees, &args.attendees);
+            // As the push is to go (see [`Self::queue_cal_push`]).
+            let server_schedules = stored.server_schedules
+                || event_edit::server_schedules(
+                    &after.event,
+                    calendar.as_ref(),
+                    scheduling.as_ref(),
+                    false,
+                );
             if !guests_of(
                 &after,
                 calendar.as_ref(),
                 scheduling.as_ref(),
+                server_schedules,
                 &own,
                 &account.email,
             )
@@ -10924,10 +11582,17 @@ impl Core {
             // The occurrence on its own: as asked, or as its move to another
             // day of the series has it (see `series_edit_from`).
             (Some(occurrence), None) => {
-                self.change_occurrence_with_details(event_id, occurrence, Some(args), details)
+                let server_schedules = self
+                    .change_occurrence_with_details(
+                        event_id,
+                        occurrence,
+                        Some(args),
+                        details,
+                        notify_guests,
+                    )
                     .await?;
                 if notify_guests && account_id != 0 {
-                    self.tell_guests(event_id, &saved).await?;
+                    self.tell_guests(event_id, &saved, server_schedules).await?;
                 }
                 return self
                     .calendar_db
@@ -10940,7 +11605,8 @@ impl Core {
         };
 
         let attendees = guests_after_edit(&existing.attendees, &args.attendees);
-        self.calendar_db
+        let server_schedules = self
+            .calendar_db
             .write(move |conn| {
                 let tx = conn.transaction()?;
                 let before_row = repo::calendar::sync_row_for(&tx, event_id)?
@@ -11012,16 +11678,18 @@ impl Core {
                         event_id,
                         account.as_ref().map(|a| a.email.as_str()),
                         own_change,
+                        notify_guests,
                     )?;
                 }
-                Self::queue_cal_push(&tx, event_id, account_id, "cal_put")?;
+                let server_schedules =
+                    Self::queue_cal_push(&tx, event_id, account_id, "cal_put", notify_guests)?;
                 tx.commit()?;
-                Ok(())
+                Ok(server_schedules)
             })
             .await?;
         self.nudge_cal(Some(account_id)).await;
         if notify_guests && account_id != 0 {
-            self.tell_guests(event_id, &saved).await?;
+            self.tell_guests(event_id, &saved, server_schedules).await?;
         }
         self.bus.emit(CoreEvent::RemindersChanged);
         self.calendar_db
@@ -11046,12 +11714,46 @@ impl Core {
     }
 
     /// Tell the guests of the meeting `event_id` of the change just made to
-    /// it, by mail (iMIP, RFC 6047): each that no calendar server tells (see
-    /// [`event_edit::guests_to_tell`]), sent the meeting as its copy here
-    /// now reads, the parts of it they are invited to (see
-    /// [`calendar::invitation_for`]), from the address that organizes it.
-    /// `saved` is the edit as saved, which the mail's text describes.
-    async fn tell_guests(&self, event_id: i64, saved: &UpdateEventArgs) -> Result<()> {
+    /// it, by mail (see [`Self::mail_guests`]), with `server_schedules` as
+    /// decided for the change. `saved` is the edit as saved, which the
+    /// mail's text describes.
+    async fn tell_guests(
+        &self,
+        event_id: i64,
+        saved: &UpdateEventArgs,
+        server_schedules: bool,
+    ) -> Result<()> {
+        let about = CreateEventArgs {
+            account_id: 0,
+            calendar_id: None,
+            summary: saved.summary.clone(),
+            description: saved.description.clone(),
+            location: saved.location.clone(),
+            join_url: saved.join_url.clone(),
+            starts_at: saved.starts_at,
+            ends_at: saved.ends_at.unwrap_or(saved.starts_at),
+            all_day: saved.all_day,
+            attendees: Vec::new(),
+            url: None,
+        };
+        self.mail_guests(event_id, true, &about, server_schedules)
+            .await
+    }
+
+    /// Mail the guests of the meeting `event_id` its invitation, or with
+    /// `update` an updated one (iMIP, RFC 6047): each that no calendar
+    /// server tells (see [`guests_of`], with `server_schedules` as decided
+    /// for the change), sent the meeting as its copy here now reads, the
+    /// parts of it they are invited to (see [`calendar::invitation_for`]),
+    /// from the address that organizes it. The mail's text describes
+    /// `about`.
+    async fn mail_guests(
+        &self,
+        event_id: i64,
+        update: bool,
+        about: &CreateEventArgs,
+        server_schedules: bool,
+    ) -> Result<()> {
         let (row, calendar, scheduling) = self.edit_context(event_id).await?;
         let account_id = row.event.account_id;
         let (account, own) = self
@@ -11068,6 +11770,7 @@ impl Core {
             &row,
             calendar.as_ref(),
             scheduling.as_ref(),
+            server_schedules,
             &own,
             &account.email,
         );
@@ -11099,24 +11802,21 @@ impl Core {
                 None => mails.push((ics, vec![guest])),
             }
         }
-        let title = match saved.summary.trim() {
+        let title = match about.summary.trim() {
             "" => "(no title)",
             title => title,
         };
+        let (heading, subject) = if update {
+            ("Updated invitation", format!("Updated invitation: {title}"))
+        } else {
+            ("You are invited", format!("Invitation: {title}"))
+        };
         let body_text = invite_body_text(
-            "Updated invitation",
+            heading,
             &CreateEventArgs {
                 account_id,
-                calendar_id: None,
                 summary: title.to_owned(),
-                description: saved.description.clone(),
-                location: saved.location.clone(),
-                join_url: saved.join_url.clone(),
-                starts_at: saved.starts_at,
-                ends_at: saved.ends_at.unwrap_or(saved.starts_at),
-                all_day: saved.all_day,
-                attendees: Vec::new(),
-                url: None,
+                ..about.clone()
             },
         );
         for (ics, to) in mails {
@@ -11124,7 +11824,7 @@ impl Core {
                 account_id,
                 from: from.clone(),
                 to,
-                subject: format!("Updated invitation: {title}"),
+                subject: subject.clone(),
                 body_text: body_text.clone(),
                 ics: &ics,
                 method: "REQUEST",
@@ -11282,9 +11982,9 @@ impl Core {
         event_id: i64,
         email: Option<&str>,
         own: Option<OwnChange>,
+        tell: bool,
     ) -> Result<()> {
-        let row = repo::calendar::sync_row_for(conn, event_id)?
-            .ok_or_else(|| CoreError::NotFound("event".into()))?;
+        let (row, calendar, scheduling) = edit_context_in(conn, event_id)?;
         let mut copy = caldav::push::edited_copy(&row, email)
             .ok_or_else(|| CoreError::NotFound("series".into()))?;
         if let Some(own) = own {
@@ -11297,6 +11997,13 @@ impl Core {
                 occurrence: own.moved,
                 change: Some(own.change),
                 at: now_ms(),
+                schedule: tell
+                    && event_edit::server_schedules(
+                        &row.event,
+                        calendar.as_ref(),
+                        scheduling.as_ref(),
+                        false,
+                    ),
             };
             let waited = !waiting.is_empty();
             let queued = queued.after(
@@ -11306,14 +12013,14 @@ impl Core {
                     .collect::<serde_json::Result<Vec<_>>>()?,
             );
             copy = queued
-                .applied(&copy, &row.ical_uid)
+                .applied(
+                    &copy,
+                    &row.ical_uid,
+                    event_editor::on_google(conn, row.event.calendar_id)?,
+                )
                 .ok_or_else(|| CoreError::NotFound("occurrence".into()))?;
-            let microsoft = row
-                .event
-                .calendar_id
-                .map(|id| repo::caldav::get_calendar(conn, id))
-                .transpose()?
-                .flatten()
+            let microsoft = calendar
+                .as_ref()
                 .is_some_and(|calendar| calendar.kind == CalendarConnectionKind::Microsoft);
             if (waited && row.caldav_href.is_some()) || (microsoft && (waited || metadata_changed))
             {
@@ -11338,7 +12045,8 @@ impl Core {
     /// Delete one occurrence of a repeating event, the one with this
     /// RECURRENCE-ID (ms since the epoch, UTC): the series leaves it out from
     /// then on (EXDATE), here at once and then on its calendar server, whose
-    /// scheduling tells its guests (RFC 6638). An event that doesn't repeat
+    /// scheduling tells its guests (RFC 6638), as a JMAP server's does when
+    /// it schedules for the organizer. An event that doesn't repeat
     /// is deleted, as [`Self::delete_event`] does without telling anyone.
     pub async fn delete_occurrence(&self, event_id: i64, occurrence: i64) -> Result<()> {
         let event = self
@@ -11349,36 +12057,44 @@ impl Core {
         if event.rrule.is_none() {
             return self.delete_event(event_id, false).await;
         }
-        self.change_occurrence(event_id, occurrence, None).await
+        self.change_occurrence(event_id, occurrence, None).await?;
+        Ok(())
     }
 
     /// Change the occurrence `occurrence` of the repeating event `event_id`
     /// on its own as `saved` has it, or delete it with None: in the event's
     /// copy here at once, then on its calendar server (see
     /// [`caldav::task::QueuedOccurrence`]). What goes up is what `saved`
-    /// changes in the occurrence as it reads here.
+    /// changes in the occurrence as it reads here. Its JMAP server tells
+    /// the meeting's guests of the change when it schedules for them, as a
+    /// CalDAV server does. Whether it is to tell them, as decided now (see
+    /// [`event_edit::server_schedules`]).
     async fn change_occurrence(
         &self,
         event_id: i64,
         occurrence: i64,
         saved: Option<UpdateEventArgs>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         self.change_occurrence_with_details(
             event_id,
             occurrence,
             saved,
             calendar::editor::EventEditorPatch::default(),
+            true,
         )
         .await
     }
 
+    /// [`Self::change_occurrence`] with the details of the event's editor,
+    /// and its JMAP server to tell the meeting's guests of it with `tell`.
     async fn change_occurrence_with_details(
         &self,
         event_id: i64,
         occurrence: i64,
         saved: Option<UpdateEventArgs>,
         details: calendar::editor::EventEditorPatch,
-    ) -> Result<()> {
+        tell: bool,
+    ) -> Result<bool> {
         let at = now_ms();
         // One write, so that a pull can't bring a newer copy between reading
         // the copy and writing the change into it.
@@ -11388,21 +12104,11 @@ impl Core {
                 let tx = conn.transaction()?;
                 let result = (|| {
                     let conn = &tx;
-                    let row = repo::calendar::sync_row_for(conn, event_id)?
-                        .ok_or_else(|| CoreError::NotFound("event".into()))?;
-                    if let Some(id) = row.event.calendar_id
-                        && repo::caldav::get_calendar(conn, id)?
-                            .is_some_and(|calendar| calendar.read_only)
-                    {
+                    let (row, calendar, scheduling) = edit_context_in(conn, event_id)?;
+                    if calendar.as_ref().is_some_and(|calendar| calendar.read_only) {
                         return Err(CoreError::Other("calendar is read-only".into()));
                     }
-                    let kind = row
-                        .event
-                        .calendar_id
-                        .map(|id| repo::caldav::get_calendar(conn, id))
-                        .transpose()?
-                        .flatten()
-                        .map(|c| c.kind);
+                    let kind = calendar.as_ref().map(|calendar| calendar.kind);
                     event_editor::validate_provider(&details, kind, row.event.starts_at)?;
                     if details.rrule.is_some() {
                         return Err(CoreError::Other(
@@ -11432,9 +12138,20 @@ impl Core {
                         occurrence,
                         change,
                         at,
+                        schedule: tell
+                            && event_edit::server_schedules(
+                                &row.event,
+                                calendar.as_ref(),
+                                scheduling.as_ref(),
+                                false,
+                            ),
                     };
                     let copy = queued
-                        .applied(&raw, &row.ical_uid)
+                        .applied(
+                            &raw,
+                            &row.ical_uid,
+                            event_editor::on_google(conn, row.event.calendar_id)?,
+                        )
                         .ok_or_else(|| CoreError::NotFound("occurrence".into()))?;
                     if let Some(minutes) = &details.reminders {
                         repo::event_reminders::choose(conn, event_id, minutes)?;
@@ -11451,6 +12168,7 @@ impl Core {
                             return Ok(Some((
                                 row.event.account_id,
                                 row.event.calendar_id.is_some(),
+                                false,
                             )));
                         }
                         // As it reads already, and on its way to the server if it
@@ -11464,7 +12182,8 @@ impl Core {
                         // CalDAV takes overrides along in the initial resource.
                         // Graph creates only the master, so its occurrence
                         // changes must remain queued until an instance exists.
-                        return Ok(Some((account_id, false)));
+                        // A JMAP server tells of the change as of the event.
+                        return Ok(Some((account_id, false, row.server_schedules)));
                     }
                     // Changes still waiting for the same occurrence go up with
                     // this one, which keeps what they changed and it doesn't.
@@ -11484,7 +12203,7 @@ impl Core {
                         &serde_json::to_value(&queued)?,
                         None,
                     )?;
-                    Ok(Some((account_id, true)))
+                    Ok(Some((account_id, true, queued.schedule)))
                 })();
                 match result {
                     Ok(value) => {
@@ -11495,75 +12214,41 @@ impl Core {
                 }
             })
             .await?;
-        let Some((account_id, on_server)) = queued else {
-            return Ok(());
+        let Some((account_id, on_server, server_schedules)) = queued else {
+            return Ok(false);
         };
         if on_server {
             self.nudge_cal(Some(account_id)).await;
         }
         self.bus.emit(CoreEvent::RemindersChanged);
-        Ok(())
+        Ok(server_schedules)
     }
 
-    /// Delete an event. Organized events with attendees email a METHOD:CANCEL
-    /// when `notify`; CalDAV-backed rows become tombstones deleted at the next
-    /// push, purely local rows disappear immediately.
+    /// Delete an event. The guests of a meeting made here hear of its
+    /// cancellation (METHOD:CANCEL) with `notify`: from its JMAP server, as
+    /// the deletion goes up, when that schedules for the organizer, and
+    /// otherwise by mail from here (see [`Self::mail_cancellation`]).
+    /// CalDAV-backed rows become tombstones deleted at the next push, purely
+    /// local rows disappear immediately.
     pub async fn delete_event(&self, event_id: i64, notify: bool) -> Result<()> {
         let ev = self
             .calendar_db
             .read(move |conn| repo::calendar::get(conn, event_id))
             .await?
             .ok_or_else(|| CoreError::NotFound("event".into()))?;
-
-        if notify && ev.is_local && !ev.attendees.is_empty() {
-            let account_id = ev.account_id;
-            let account = self
-                .db
-                .read(move |conn| repo::accounts::get(conn, account_id))
-                .await?
-                .ok_or_else(|| CoreError::NotFound("account".into()))?;
+        let server_tells = notify
+            && self
+                .calendar_db
+                .read(move |conn| Self::server_schedules_in(conn, event_id, true))
+                .await?;
+        if notify && !server_tells && ev.is_local && !ev.attendees.is_empty() {
             let (uid, sequence) = self
                 .calendar_db
                 .read(move |conn| repo::calendar::uid_and_sequence(conn, event_id))
                 .await?
                 .ok_or_else(|| CoreError::NotFound("event".into()))?;
-            let organizer = Address {
-                name: account.display_name.clone(),
-                email: account.email.clone(),
-            };
-            let to: Vec<Address> = ev
-                .attendees
-                .iter()
-                .map(|a| Address {
-                    name: a.name.clone(),
-                    email: a.email.clone(),
-                })
-                .collect();
-            let title = ev.summary.clone().unwrap_or_else(|| "(no title)".into());
-            let ics = calendar::build_cancel_ics(&calendar::InviteSpec {
-                uid: &uid,
-                sequence: sequence + 1,
-                summary: &title,
-                description: None,
-                location: ev.location.as_deref(),
-                join_url: None,
-                organizer: &organizer,
-                attendees: &to,
-                starts_at_ms: ev.starts_at,
-                ends_at_ms: ev.ends_at.unwrap_or(ev.starts_at + 1_800_000),
-                dtstamp_ms: now_ms(),
-            });
-            self.send_calendar_mail(CalendarMail {
-                account_id,
-                from: None,
-                to,
-                subject: format!("Cancelled: {title}"),
-                body_text: format!("{title} has been cancelled."),
-                ics: &ics,
-                method: "CANCEL",
-                in_reply_to: None,
-            })
-            .await?;
+            let meeting = calendar_mail::Cancelled::of(&ev, &uid, sequence);
+            self.mail_cancellation(ev.account_id, &meeting).await?;
         }
 
         // CalDAV rows need the server-side DELETE; keep a tombstone and let
@@ -11575,7 +12260,7 @@ impl Core {
             self.calendar_db
                 .write(move |conn| repo::calendar::mark_deleted(conn, event_id))
                 .await?;
-            self.enqueue_cal_push(event_id, ev.account_id, "cal_delete")
+            self.enqueue_cal_push(event_id, ev.account_id, "cal_delete", server_tells)
                 .await?;
         } else if ev.message_id.is_some() {
             self.calendar_db
@@ -11590,6 +12275,52 @@ impl Core {
         Ok(())
     }
 
+    /// Mail the guests of the meeting `meeting`, which the account
+    /// `account_id` organizes, its cancellation (iMIP, RFC 6047).
+    async fn mail_cancellation(
+        &self,
+        account_id: i64,
+        meeting: &calendar_mail::Cancelled,
+    ) -> Result<()> {
+        let account = self
+            .db
+            .read(move |conn| repo::accounts::get(conn, account_id))
+            .await?
+            .ok_or_else(|| CoreError::NotFound("account".into()))?;
+        let organizer = Address {
+            name: account.display_name.clone(),
+            email: account.email.clone(),
+        };
+        let title = meeting
+            .summary
+            .clone()
+            .unwrap_or_else(|| "(no title)".into());
+        let ics = calendar::build_cancel_ics(&calendar::InviteSpec {
+            uid: &meeting.uid,
+            sequence: meeting.sequence + 1,
+            summary: &title,
+            description: None,
+            location: meeting.location.as_deref(),
+            join_url: None,
+            organizer: &organizer,
+            attendees: &meeting.attendees,
+            starts_at_ms: meeting.starts_at,
+            ends_at_ms: meeting.ends_at.unwrap_or(meeting.starts_at + 1_800_000),
+            dtstamp_ms: now_ms(),
+        });
+        self.send_calendar_mail(CalendarMail {
+            account_id,
+            from: None,
+            to: meeting.attendees.clone(),
+            subject: format!("Cancelled: {title}"),
+            body_text: format!("{title} has been cancelled."),
+            ics: &ics,
+            method: "CANCEL",
+            in_reply_to: None,
+        })
+        .await
+    }
+
     /// Add a CalDAV server to an account, or change one of its CalDAV
     /// connections. The address is a server's, or one calendar's own address
     /// such as a shared mailbox's calendar reached with the account's sign-in.
@@ -11600,9 +12331,11 @@ impl Core {
     /// empty one keeps the saved password of the connection being changed.
     pub async fn connect_caldav(&self, args: ConnectCaldavArgs) -> Result<CalendarConnection> {
         let account_id = args.account_id;
-        self.db
-            .read(move |conn| repo::accounts::get(conn, account_id))
+        let logins = self
+            .db
+            .read(move |conn| repo::accounts::get_config(conn, account_id))
             .await?
+            .map(|config| jmap::calendars::logins(&config))
             .ok_or_else(|| CoreError::NotFound("account".into()))?;
         let existing = match args.connection_id {
             Some(connection_id) => Some(
@@ -11711,7 +12444,7 @@ impl Core {
                         let tx = conn.transaction()?;
                         repo::caldav::update_connection(&tx, &connection)?;
                         store_discovered_calendars(&tx, &connection, &calendars)?;
-                        jmap::calendars::give_way(&tx, account_id, &connection.base_url)?;
+                        jmap::calendars::give_way(&tx, &connection, &logins)?;
                         tx.commit()?;
                         Ok(())
                     })
@@ -11721,7 +12454,7 @@ impl Core {
             None => {
                 // A new connection waits, paused, until its password is saved.
                 connection.enabled = false;
-                let caldav_url = connection.base_url.clone();
+                let added = connection.clone();
                 let connection_id = self
                     .calendar_db
                     .write(move |conn| {
@@ -11756,7 +12489,7 @@ impl Core {
                     .write(move |conn| {
                         let tx = conn.transaction()?;
                         repo::caldav::set_connection_enabled(&tx, connection_id, true)?;
-                        jmap::calendars::give_way(&tx, account_id, &caldav_url)?;
+                        jmap::calendars::give_way(&tx, &added, &logins)?;
                         tx.commit()?;
                         Ok(())
                     })
@@ -11772,8 +12505,7 @@ impl Core {
     }
 
     async fn calendar_connection(&self, connection_id: i64) -> Result<CalendarConnection> {
-        self.calendar_db
-            .read(|conn| repo::caldav::list_connections(conn))
+        self.list_calendar_connections()
             .await?
             .into_iter()
             .find(|connection| connection.id == connection_id)
@@ -11945,26 +12677,39 @@ impl Core {
             // Scope not yet consented (or refresh token stale): widen consent
             // in the browser, then mint the Graph token again.
             Err(CoreError::NeedsReauth) => {
-                credentials::check_available_async(self.credentials.clone()).await?;
-                let outcome = tokio::select! {
-                    r = oauth::flow::authorize_with_broker(
-                        Provider::Microsoft,
-                        scopes,
-                        Some(&account.email),
-                        self.oauth_redirects.clone(),
-                        open_url,
-                    ) => r?,
-                    _ = self.oauth_cancel.notified() => {
-                        return Err(CoreError::Auth("sign-in cancelled".into()));
-                    }
-                };
-                self.store_sign_in(&account, outcome).await?;
+                self.grant_graph_feature(&account, scopes, open_url).await?;
                 self.tokens
                     .access_token_for_scope(account_id, Provider::Microsoft, &scope)
                     .await
             }
             Err(e) => Err(e),
         }
+    }
+
+    /// Widen consent while preserving the original mailbox audience and
+    /// checking that Microsoft signed in the expected user.
+    async fn grant_graph_feature(
+        &self,
+        account: &Account,
+        scopes: &[&str],
+        open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
+    ) -> Result<()> {
+        credentials::check_available_async(self.credentials.clone()).await?;
+        let cfg = oauth::providers::for_mail(account.provider, account.mail_protocol)
+            .ok_or_else(|| CoreError::Auth("unsupported mail sign-in".into()))?;
+        let outcome = tokio::select! {
+            r = oauth::flow::authorize_mail(
+                Provider::Microsoft, cfg,
+                scopes,
+                Some(&account.email),
+                self.oauth_redirects.clone(),
+                open_url,
+            ) => r?,
+            _ = self.oauth_cancel.notified() => {
+                return Err(CoreError::Auth("sign-in cancelled".into()));
+            }
+        };
+        self.store_sign_in(account, outcome).await
     }
 
     /// Create a Microsoft Teams online meeting for a Microsoft account and
@@ -12076,6 +12821,184 @@ impl Core {
         Ok(out)
     }
 
+    /// Syncs a JMAP account's calendars over JMAP rather than over the
+    /// CalDAV servers that sync them now: those on its server's site that
+    /// sign in as the account does (see
+    /// [`jmap::calendars::syncs_the_same`]). A last CalDAV sync uploads the
+    /// changes waiting, and the JMAP calendars take the events over by
+    /// their UIDs, so that their reminders don't come again and their links
+    /// to mail stay. An edit that still didn't upload stays as a conflict
+    /// copy beside the server's event. The account's other calendar servers
+    /// stay as they are.
+    pub async fn use_jmap_calendars(&self, account_id: i64) -> Result<()> {
+        /// How long the last CalDAV sync may take before the switch goes on
+        /// without it.
+        const LAST_CALDAV_SYNC: std::time::Duration = std::time::Duration::from_secs(30);
+        /// What the account's calendars sync over.
+        enum Syncing {
+            /// The CalDAV servers that sync what its JMAP server offers.
+            Caldav(
+                repo::jmap_calendars::JmapOffer,
+                Vec<repo::caldav::ConnectionConfig>,
+            ),
+            /// Its JMAP server, as a switch leaves them, so a second tap
+            /// while the first one's last sync ran has nothing left to do.
+            Jmap,
+        }
+        let not_offered = || CoreError::NotFound("JMAP calendars".into());
+        let logins = self
+            .db
+            .read(move |conn| repo::accounts::get_config(conn, account_id))
+            .await?
+            .filter(|config| config.mail_protocol == MailProtocol::Jmap)
+            .map(|config| jmap::calendars::logins(&config))
+            .ok_or_else(not_offered)?;
+        let syncing = move |conn: &rusqlite::Connection, logins: &[String]| -> Result<Syncing> {
+            let Some(offer) = repo::jmap_calendars::offer_of(conn, account_id)? else {
+                return Err(not_offered());
+            };
+            let connections: Vec<_> = repo::caldav::account_connections(conn, account_id)?
+                .into_iter()
+                .filter(|connection| {
+                    jmap::calendars::syncs_the_same(connection, &offer.base_url, logins)
+                })
+                .collect();
+            if !connections.is_empty() {
+                Ok(Syncing::Caldav(offer, connections))
+            } else if repo::jmap_calendars::of_account(conn, account_id)?.is_some() {
+                Ok(Syncing::Jmap)
+            } else {
+                Err(not_offered())
+            }
+        };
+        let names = logins.clone();
+        if let Syncing::Jmap = self
+            .calendar_db
+            .read(move |conn| syncing(conn, &names))
+            .await?
+        {
+            return Ok(());
+        }
+        if let Some(calendars) = self.cal_tasks.handle(account_id).await {
+            let _ = tokio::time::timeout(LAST_CALDAV_SYNC, calendars.sync_now()).await;
+        }
+        // As found after the last sync, which ran without the user.
+        let Syncing::Caldav(offer, connections) = self
+            .calendar_db
+            .read(move |conn| syncing(conn, &logins))
+            .await?
+        else {
+            return Ok(());
+        };
+        for connection in &connections {
+            self.delete_connection_password(connection).await?;
+        }
+        self.calendar_db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                jmap::calendars::take_over(&tx, &offer, &connections)?;
+                tx.commit()?;
+                Ok(())
+            })
+            .await?;
+        self.refresh_cal_task(account_id).await;
+        self.nudge_cal(Some(account_id)).await;
+        self.bus.emit(CoreEvent::CalendarUpdated { account_id });
+        Ok(())
+    }
+
+    /// The calendars of a JMAP account on its server, as it has them now,
+    /// for the user to manage.
+    pub async fn jmap_calendars(&self, account_id: i64) -> Result<JmapCalendars> {
+        let connected = self.jmap_calendars_client(account_id).await?;
+        jmap::calendars::calendars_to_manage(&self.calendar_db, &connected, account_id).await
+    }
+
+    /// Makes `change` to a JMAP account's calendars on its server, and
+    /// returns them as they are then. A color or a default chosen for a
+    /// calendar that syncs here applies here too, once the server took it.
+    /// The rest follows in a sync of the account's calendars, which this
+    /// starts: a calendar that comes or goes here does so then, which this
+    /// waits for a while, to return them as this device has them.
+    pub async fn change_jmap_calendars(
+        &self,
+        account_id: i64,
+        change: CalendarChange,
+    ) -> Result<JmapCalendars> {
+        /// How long the sync that follows may take before the calendars
+        /// return without it.
+        const SYNC_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
+        let change = match change {
+            CalendarChange::Create { name } => CalendarChange::Create {
+                name: calendar_name(&name)?,
+            },
+            CalendarChange::Rename { id, name } => CalendarChange::Rename {
+                id,
+                name: calendar_name(&name)?,
+            },
+            CalendarChange::Recolor { id, color } => CalendarChange::Recolor {
+                id,
+                color: calendar_color(&color)?,
+            },
+            change => change,
+        };
+        let connected = self.jmap_calendars_client(account_id).await?;
+        let comes_or_goes = matches!(
+            change,
+            CalendarChange::Create { .. }
+                | CalendarChange::Subscribe { .. }
+                | CalendarChange::Delete { .. }
+        );
+        let (changed, calendars) =
+            jmap::calendars::change_calendars(&self.calendar_db, &connected, account_id, change)
+                .await?;
+        if changed {
+            self.bus.emit(CoreEvent::CalendarUpdated { account_id });
+        }
+        let task = self.cal_tasks.handle(account_id).await;
+        match task {
+            Some(task) if comes_or_goes => {
+                if tokio::time::timeout(SYNC_AFTER, task.sync_now())
+                    .await
+                    .is_ok()
+                    && let Ok(synced) = jmap::calendars::calendars_to_manage(
+                        &self.calendar_db,
+                        &connected,
+                        account_id,
+                    )
+                    .await
+                {
+                    return Ok(synced);
+                }
+            }
+            _ => self.nudge_cal(Some(account_id)).await,
+        }
+        Ok(calendars)
+    }
+
+    /// A connection to the server of a JMAP account whose calendars sync
+    /// over JMAP on this device, paused or not.
+    async fn jmap_calendars_client(
+        &self,
+        account_id: i64,
+    ) -> Result<jmap::client::ConnectedClient> {
+        let not_offered = || CoreError::NotFound("JMAP calendars".into());
+        let over_jmap = self
+            .calendar_db
+            .read(move |conn| Ok(repo::jmap_calendars::of_account(conn, account_id)?.is_some()))
+            .await?;
+        if !over_jmap {
+            return Err(not_offered());
+        }
+        let config = self.folder_account_config(account_id).await?;
+        if config.mail_protocol != MailProtocol::Jmap {
+            return Err(not_offered());
+        }
+        let secret =
+            credentials::load_async(self.credentials.clone(), account_id, Slot::Password).await?;
+        jmap::client::connect(&config, &secret).await
+    }
+
     /// Stop syncing a calendar connection and forget its calendars here (see
     /// `repo::caldav::forget_calendar` for the events that stay). Nothing
     /// changes on the server. The password goes first: a connection that
@@ -12127,9 +13050,50 @@ impl Core {
     }
 
     pub async fn list_calendar_connections(&self) -> Result<Vec<CalendarConnection>> {
-        self.calendar_db
-            .read(|conn| repo::caldav::list_connections(conn))
-            .await
+        let (mut connections, offers) = self
+            .calendar_db
+            .read(|conn| {
+                Ok((
+                    repo::caldav::list_connections(conn)?,
+                    repo::jmap_calendars::offers(conn)?,
+                ))
+            })
+            .await?;
+        if offers.is_empty() {
+            return Ok(connections);
+        }
+        let accounts: Vec<i64> = offers.iter().map(|offer| offer.account_id).collect();
+        let logins: HashMap<i64, Vec<String>> = self
+            .db
+            .read(move |conn| {
+                let mut logins = HashMap::new();
+                for account_id in accounts {
+                    // Only an account that reads its mail over JMAP syncs
+                    // what its server offers.
+                    if let Some(config) = repo::accounts::get_config(conn, account_id)?
+                        .filter(|config| config.mail_protocol == MailProtocol::Jmap)
+                    {
+                        logins.insert(account_id, jmap::calendars::logins(&config));
+                    }
+                }
+                Ok(logins)
+            })
+            .await?;
+        for connection in &mut connections {
+            let offer = offers
+                .iter()
+                .find(|offer| offer.account_id == connection.account_id);
+            if let (Some(offer), Some(logins)) = (offer, logins.get(&connection.account_id)) {
+                connection.switches_to_jmap = jmap::calendars::same_calendars(
+                    connection.kind,
+                    &connection.base_url,
+                    &connection.username,
+                    &offer.base_url,
+                    logins,
+                );
+            }
+        }
+        Ok(connections)
     }
 
     /// Pause/resume one calendar connection without deleting local events,
@@ -12222,7 +13186,12 @@ impl Core {
         }
         let account_id = cal.account_id;
         self.calendar_db
-            .write(move |conn| repo::caldav::set_default_calendar(conn, account_id, calendar_id))
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                repo::caldav::set_default_calendar(&tx, account_id, calendar_id)?;
+                tx.commit()?;
+                Ok(())
+            })
             .await?;
         self.bus.emit(CoreEvent::CalendarUpdated { account_id });
         Ok(())
@@ -12277,25 +13246,43 @@ impl Core {
 
     /// Queue a calendar write for the account's calendar task, when the
     /// account has a calendar connection. No-op otherwise (purely local
-    /// calendars).
-    async fn enqueue_cal_push(&self, event_id: i64, account_id: i64, kind: &str) -> Result<()> {
+    /// calendars). See [`Self::queue_cal_push`].
+    async fn enqueue_cal_push(
+        &self,
+        event_id: i64,
+        account_id: i64,
+        kind: &str,
+        tell: bool,
+    ) -> Result<bool> {
         let kind = kind.to_string();
-        self.calendar_db
-            .write(move |conn| Self::queue_cal_push(conn, event_id, account_id, &kind))
+        let server_schedules = self
+            .calendar_db
+            .write(move |conn| Self::queue_cal_push(conn, event_id, account_id, &kind, tell))
             .await?;
         self.nudge_cal(Some(account_id)).await;
-        Ok(())
+        Ok(server_schedules)
     }
 
+    /// Queue the change just made to the event `event_id`, `kind`, to go up
+    /// to its calendar's server, when its account has a calendar connection,
+    /// and note whether its JMAP server is to tell the meeting's people of
+    /// it: with `tell`, when it schedules for them (see
+    /// [`Self::server_schedules_in`]). Whether it is, as the change goes up
+    /// (see [`repo::calendar::note_server_schedules`]).
     fn queue_cal_push(
         conn: &rusqlite::Connection,
         event_id: i64,
         account_id: i64,
         kind: &str,
-    ) -> Result<()> {
+        tell: bool,
+    ) -> Result<bool> {
         if !repo::caldav::account_has_connections(conn, account_id)? {
-            return Ok(());
+            return Ok(false);
         }
+        let deletion = kind == "cal_delete";
+        let server = tell && Self::server_schedules_in(conn, event_id, deletion)?;
+        let server_schedules =
+            repo::calendar::note_server_schedules(conn, event_id, server, deletion)?;
         // Dirty guards the row against being clobbered by a pull that
         // runs between now and the push.
         if kind == "cal_put" {
@@ -12303,7 +13290,24 @@ impl Core {
         }
         let payload = serde_json::json!({ "eventId": event_id });
         repo::actions::enqueue(conn, account_id, kind, None, None, &payload, None)?;
-        Ok(())
+        Ok(server_schedules)
+    }
+
+    /// Whether the JMAP server of the event `event_id` schedules for the
+    /// meeting's people, as a change to it or its `deletion` goes up (see
+    /// [`event_edit::server_schedules`]).
+    fn server_schedules_in(
+        conn: &rusqlite::Connection,
+        event_id: i64,
+        deletion: bool,
+    ) -> Result<bool> {
+        let (row, calendar, scheduling) = edit_context_in(conn, event_id)?;
+        Ok(event_edit::server_schedules(
+            &row.event,
+            calendar.as_ref(),
+            scheduling.as_ref(),
+            deletion,
+        ))
     }
 
     /// Draft + queue a calendar email through the normal send pipeline. The
@@ -12899,7 +13903,10 @@ impl Core {
                     account.id == account_id
                         && !matches!(
                             account.mail_protocol,
-                            MailProtocol::Pop3 | MailProtocol::Local | MailProtocol::Exchange
+                            MailProtocol::Pop3
+                                | MailProtocol::Local
+                                | MailProtocol::Exchange
+                                | MailProtocol::Graph
                         )
                 });
                 if !searchable {
@@ -14656,6 +15663,49 @@ impl Core {
         let settings = Arc::new(self.get_settings().await?);
         loop {
             let now = now_ms();
+            // IMAP delivers headers before bodies. When the account downloads
+            // message bodies ahead of time (and downloads aren't waiting on a
+            // metered connection), give the body fetch a short moment so the
+            // notification can carry the first line. Only rows `decide` would
+            // publish take part, and at most a few at a time, so a catch-up run
+            // doesn't fetch bodies for hidden mail or tie up the reader.
+            // Headers-only accounts fetch a body when it is opened, so the
+            // query skips them and no body is fetched early here. One wait per
+            // row: the next dispatch publishes with whatever is available then.
+            if !self.metered.downloads_wait() {
+                let preview_settings = Arc::clone(&settings);
+                let preview_waits = self
+                    .db
+                    .read(move |conn| {
+                        repo::notifications::due_preview_waits(
+                            conn,
+                            &preview_settings,
+                            now,
+                            repo::notifications::PREVIEW_WAIT_LIMIT,
+                        )
+                    })
+                    .await?;
+                let mut waiting = Vec::new();
+                for wait in &preview_waits {
+                    let fetching = wait.body_state == "fetching"
+                        || (wait.body_state == "none"
+                            && self.request_body(wait.account_id, wait.message_id).await);
+                    if fetching {
+                        waiting.push(wait.outbox_id);
+                    }
+                }
+                if !waiting.is_empty() {
+                    let deadline = now + repo::notifications::PREVIEW_WAIT_MS;
+                    self.db
+                        .write(move |conn| {
+                            for id in waiting {
+                                repo::notifications::mark_preview_waited(conn, id, deadline)?;
+                            }
+                            Ok(())
+                        })
+                        .await?;
+                }
+            }
             let batch_settings = Arc::clone(&settings);
             let (read, claimed, summarized) = self
                 .db
@@ -14756,6 +15806,20 @@ impl Core {
     /// off.
     pub async fn shown_notifications(&self) -> Result<Withdrawal> {
         self.db.read(|conn| repo::notifications::shown(conn)).await
+    }
+
+    /// Whether the notification `account_id` showed for `message_id` is
+    /// still about that message (see
+    /// [`repo::notifications::names_its_message`]). What a notification asks
+    /// for is done only where this holds.
+    pub async fn notification_names_its_message(
+        &self,
+        account_id: i64,
+        message_id: i64,
+    ) -> Result<bool> {
+        self.db
+            .read(move |conn| repo::notifications::names_its_message(conn, account_id, message_id))
+            .await
     }
 
     /// Record that the host took back the notifications of `withdrawal`.
@@ -15566,22 +16630,31 @@ fn schedule_shared_send(
 const UNHOLD_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// Remove the `originals` no message in `store` refers to, returning how
-/// many.
+/// many. One that did not read as the store started over is none of them:
+/// it is the only copy of a message still, and waits for a name of its own
+/// ([`start_over::Aftermath::unread_files`]).
 async fn remove_unreferenced_originals(
     store: rusqlite::Connection,
     originals: Vec<std::path::PathBuf>,
 ) -> Result<usize> {
     let stored = tokio::task::spawn_blocking(move || -> Result<HashSet<std::ffi::OsString>> {
-        let mut statement = store.prepare(
-            "SELECT raw_path FROM messages
-             WHERE raw_path LIKE '%' || ?1 OR raw_path LIKE '%' || ?2",
-        )?;
-        let mut rows = statement.query(DURABLE_ORIGINAL_SUFFIXES)?;
         let mut stored = HashSet::new();
-        while let Some(row) = rows.next()? {
-            let path: String = row.get(0)?;
-            if let Some(name) = std::path::Path::new(&path).file_name() {
-                stored.insert(name.to_owned());
+        {
+            let mut statement = store.prepare(
+                "SELECT raw_path FROM messages
+                 WHERE raw_path LIKE '%' || ?1 OR raw_path LIKE '%' || ?2",
+            )?;
+            let mut rows = statement.query(DURABLE_ORIGINAL_SUFFIXES)?;
+            while let Some(row) = rows.next()? {
+                let path: String = row.get(0)?;
+                if let Some(name) = std::path::Path::new(&path).file_name() {
+                    stored.insert(name.to_owned());
+                }
+            }
+        }
+        if let Some(left) = start_over::Aftermath::left(&store)? {
+            for (_, name) in left.unread_files {
+                stored.insert(name.into());
             }
         }
         Ok(stored)
@@ -15941,11 +17014,6 @@ fn edit_context_in(
     Ok((row, calendar, scheduling))
 }
 
-/// The guests of the meeting `row` that this app tells of it or of a change
-/// to it by mail, as its copy here reads (see [`event_edit::guests_to_tell`]).
-/// None for an event no one organizes, and for one in a Microsoft 365
-/// calendar, whose guests Exchange invites and tells of every change itself
-/// (Microsoft Graph's create and update event).
 #[cfg(test)]
 #[path = "event_from_message_tests.rs"]
 mod event_from_message_tests;
@@ -16006,10 +17074,18 @@ fn event_from(
     }
 }
 
+/// The guests of the meeting `row` that this app tells of it or of a change
+/// to it by mail, as its copy here reads (see [`event_edit::guests_to_tell`]):
+/// all those no calendar server tells, a JMAP server as decided for the
+/// change, `server_schedules` (see [`Core::queue_cal_push`]). None for an
+/// event no one organizes, and for one in a Microsoft 365 calendar, whose
+/// guests Exchange invites and tells of every change itself (Microsoft
+/// Graph's create and update event).
 fn guests_of(
     row: &repo::calendar::SyncRow,
     calendar: Option<&Calendar>,
     scheduling: Option<&caldav::discovery::Scheduling>,
+    server_schedules: bool,
     own: &repo::sender_identities::OwnAddresses,
     email: &str,
 ) -> Vec<Address> {
@@ -16025,7 +17101,9 @@ fn guests_of(
         return Vec::new();
     }
     let copy = caldav::push::build_put_body(row, Some(email));
-    event_edit::guests_to_tell(&copy, organizer, calendar.is_some(), scheduling, own)
+    let server_tells =
+        event_edit::server_tells_guests(calendar, organizer, scheduling, server_schedules);
+    event_edit::guests_to_tell(&copy, server_tells, scheduling, own)
 }
 
 /// The guests of an event after an edit to `chosen`: those it had keep their
@@ -16289,8 +17367,8 @@ struct CalendarMail<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AnswerRoute {
     /// The server holding the event: Exchange or Google, which answer
-    /// through their own APIs, or a CalDAV server that schedules for the
-    /// invited address.
+    /// through their own APIs, or a CalDAV or JMAP server that schedules for
+    /// the invited address.
     Server,
     /// The server stores the answer but tells no one, so it goes by mail too.
     ServerAndMail,
@@ -16303,7 +17381,8 @@ impl AnswerRoute {
     /// `held_by` is the calendar holding the server's copy of the event, if
     /// any; `scheduling` what its server said of scheduling; `client_schedules`
     /// whether that copy is marked as answered by the client. `default` is
-    /// the account's default calendar, which new copies go to.
+    /// the account's default calendar, which new copies go to. `noted`: the
+    /// answer has a note for the organizer.
     fn of(
         held_by: Option<&Calendar>,
         scheduling: Option<&caldav::discovery::Scheduling>,
@@ -16311,17 +17390,22 @@ impl AnswerRoute {
         attendee: &str,
         default: Option<&Calendar>,
         partstat: &str,
+        noted: bool,
     ) -> Self {
         match held_by.map(|calendar| calendar.kind) {
             Some(CalendarConnectionKind::Microsoft | CalendarConnectionKind::Google) => {
                 Self::Server
             }
-            // JMAP calendars are only read here: the answer goes by mail,
-            // and the server's copy stays as it was.
-            Some(CalendarConnectionKind::Jmap) => Self::Mail { store: false },
-            Some(CalendarConnectionKind::Generic) => {
+            // A JMAP server tells the organizer when asked to, which it is
+            // when it schedules for the invited address
+            // (draft-ietf-jmap-calendars section 5.9.2). Its reply carries
+            // no note, as JSCalendar leaves participationComment out
+            // (draft-ietf-calext-jscalendarbis appendix A.2.2), so an
+            // answer with one goes by mail.
+            Some(kind @ (CalendarConnectionKind::Generic | CalendarConnectionKind::Jmap)) => {
                 if !client_schedules
                     && scheduling.is_some_and(|scheduling| scheduling.answers_for(attendee))
+                    && !(noted && kind == CalendarConnectionKind::Jmap)
                 {
                     Self::Server
                 } else {
@@ -19993,6 +21077,8 @@ mod account_backup_import_tests {
         shared.auth_kind = AuthKind::Oauth2;
         shared.settings.connection.oauth_login_email = Some("delegate@contoso.com".into());
         validate_portable_account(&shared).unwrap();
+        shared.mail_protocol = MailProtocol::Graph;
+        validate_portable_account(&shared).unwrap();
 
         // Invalid delegate email is rejected.
         let mut invalid = shared.clone();
@@ -20144,6 +21230,12 @@ mod account_backup_import_tests {
         };
         core.import_account_configs(vec![
             crafted(microsoft),
+            crafted(PortableAccountConfig {
+                provider: Provider::Microsoft,
+                auth_kind: AuthKind::Oauth2,
+                mail_protocol: MailProtocol::Graph,
+                ..portable_imap("graph@contoso.com")
+            }),
             crafted(gmail),
             crafted(portable_imap("me@example.com")),
         ])
@@ -20154,9 +21246,11 @@ mod account_backup_import_tests {
         let restored = |email: &str| configs.iter().find(|config| config.email == email).unwrap();
         for (email, servers) in [
             ("me@contoso.com", &accounts::providers::MICROSOFT),
+            ("graph@contoso.com", &accounts::providers::GRAPH),
             ("me@gmail.com", &accounts::providers::GMAIL),
         ] {
             let config = restored(email);
+            assert_eq!(config.mail_protocol, servers.mail_protocol);
             let connection = &config.settings.connection;
             assert_eq!(
                 (
@@ -20244,6 +21338,39 @@ mod store_damage_tests {
     /// A file that SQLite takes for no database.
     fn write_garbage(path: &std::path::Path) {
         std::fs::write(path, [0xA5; 2 * 4096]).unwrap();
+    }
+
+    /// A calendar store at `path` with an event that came with message 41.
+    fn calendar_store_with_an_invitation(path: &std::path::Path) {
+        let mut conn = rusqlite::Connection::open(path).unwrap();
+        db::calendar_migrations::run(&mut conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO calendar_events (account_id, ical_uid, starts_at, is_local, message_id)
+             VALUES (1, 'invited', 1000, 1, 41);
+             INSERT INTO message_calendars (message_id, account_id, calendar)
+             VALUES (41, 1, 'BEGIN:VCALENDAR');",
+        )
+        .unwrap();
+    }
+
+    /// How many events of the calendar store name a message, and how many
+    /// invitations it keeps by a message's number.
+    async fn named_by_message(core: &Core) -> (i64, i64) {
+        core.calendar_db
+            .read(|conn| {
+                Ok((
+                    conn.query_row(
+                        "SELECT COUNT(*) FROM calendar_events WHERE message_id IS NOT NULL",
+                        [],
+                        |row| row.get(0),
+                    )?,
+                    conn.query_row("SELECT COUNT(*) FROM message_calendars", [], |row| {
+                        row.get(0)
+                    })?,
+                ))
+            })
+            .await
+            .unwrap()
     }
 
     #[tokio::test]
@@ -20363,6 +21490,128 @@ mod store_damage_tests {
         std::fs::remove_file(paths.calendar_db_file()).unwrap();
         core.recover_cross_store_state().await.unwrap();
         assert_eq!(pending(&core).await, (0, 0));
+    }
+
+    /// A start over of the mail store beside a calendar store that SQLite
+    /// calls damaged: what it left to do in that store waits, nothing else
+    /// does, and nothing the calendar store says of a message's number is
+    /// taken for the message that has the number now.
+    #[tokio::test]
+    async fn what_a_start_over_left_waits_for_a_damaged_store_alone() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = Paths::for_tests(temp.path());
+        let core = start(&paths).await.unwrap();
+        let folder = paths.mail_dir(1);
+        std::fs::create_dir_all(&folder).unwrap();
+        let read_from_a_server = folder.join("1-17.eml");
+        std::fs::write(&read_from_a_server, b"a message").unwrap();
+        std::fs::create_dir_all(paths.mail_dir(7)).unwrap();
+        credentials::store_async(core.credentials.clone(), 7, Slot::Password, "secret".into())
+            .await
+            .unwrap();
+        core.db
+            .write(|conn| {
+                db::testutil::seed_account(conn);
+                start_over::Aftermath {
+                    mail_files: true,
+                    unread_files: Vec::new(),
+                    attachment_files: true,
+                    lost_accounts: vec![7],
+                    mail_links: true,
+                    device_events: true,
+                    calendar_accounts: true,
+                    files_accounts: true,
+                }
+                .leave(conn)
+            })
+            .await
+            .unwrap();
+        let left = |core: &Core| {
+            let db = core.db.clone();
+            async move {
+                db.read(|conn| start_over::Aftermath::left(conn))
+                    .await
+                    .unwrap()
+            }
+        };
+
+        write_garbage(&paths.calendar_db_file());
+        without_a_damaged_side_store(core.recover_cross_store_state().await).unwrap();
+        // The files, the account that is gone and the files store's part
+        // are done.
+        assert!(!read_from_a_server.exists());
+        assert!(!paths.mail_dir(7).exists());
+        assert!(
+            credentials::load_async(core.credentials.clone(), 7, Slot::Password)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            left(&core).await,
+            Some(start_over::Aftermath {
+                mail_links: true,
+                device_events: true,
+                calendar_accounts: true,
+                ..Default::default()
+            })
+        );
+        // Meanwhile no message has the invitation of the one that had its
+        // number.
+        assert!(core.mail_links_are_stale());
+        assert!(core.invitation_card(1).await.unwrap().is_none());
+        assert!(matches!(
+            core.add_invitation(1).await,
+            Err(CoreError::NotFound(_))
+        ));
+
+        // The first launch that reads the calendar store does the rest.
+        std::fs::remove_file(paths.calendar_db_file()).unwrap();
+        calendar_store_with_an_invitation(&paths.calendar_db_file());
+        core.recover_cross_store_state().await.unwrap();
+        assert_eq!(left(&core).await, None);
+        assert!(!core.mail_links_are_stale());
+        assert_eq!(named_by_message(&core).await, (0, 0));
+    }
+
+    /// A calendar store whose rebuilt file still waits for its name, as a
+    /// repair that stopped in its swap leaves it, is there. What
+    /// a start over left to do in it is done in it, and not taken for done
+    /// because no file has the store's name yet.
+    #[tokio::test]
+    async fn what_a_start_over_left_is_done_in_a_store_that_waits_for_its_name() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = Paths::for_tests(temp.path());
+        let core = start(&paths).await.unwrap();
+        assert!(!core.calendar_db.is_open());
+        calendar_store_with_an_invitation(&db::repair::tests::rebuilt(&paths.calendar_db_file()));
+        assert!(!paths.calendar_db_file().exists());
+        core.db
+            .write(|conn| {
+                db::testutil::seed_account(conn);
+                start_over::Aftermath {
+                    mail_links: true,
+                    device_events: true,
+                    calendar_accounts: true,
+                    files_accounts: true,
+                    ..Default::default()
+                }
+                .leave(conn)
+            })
+            .await
+            .unwrap();
+
+        core.recover_cross_store_state().await.unwrap();
+
+        assert!(paths.calendar_db_file().exists());
+        assert_eq!(named_by_message(&core).await, (0, 0));
+        assert!(!core.mail_links_are_stale());
+        assert!(
+            core.db
+                .read(|conn| start_over::Aftermath::left(conn))
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 }
 
@@ -20576,6 +21825,296 @@ mod local_data_reset_tests {
     }
 
     #[tokio::test]
+    async fn startup_recovery_finishes_a_start_over() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = Paths::for_tests(temp.path());
+        let core = start_test_core(&paths).await;
+        // The store as a start over leaves it: account 1 came through with
+        // a message kept on this device, and account 7 did not.
+        let folder = paths.mail_dir(1);
+        std::fs::create_dir_all(folder.join("tmp")).unwrap();
+        let kept = folder.join("00000000000000000000000000000005.imported.eml");
+        let unnamed = folder.join("00000000000000000000000000000006.pop3.eml");
+        let sent = folder.join("3.outgoing.eml");
+        let read_from_a_server = folder.join("1-17.eml");
+        let under_way = folder.join("tmp").join("9.part");
+        // Two files of mail kept on this device did not read: one that was
+        // on its way out, and one of the account that is gone. Another that
+        // did not read at an earlier start over has its name from then.
+        let unread_sent = folder.join("4.outgoing.eml");
+        let unread_before = folder.join("4.outgoing.eml.unreadable");
+        let unread_of_lost = paths
+            .mail_dir(7)
+            .join("00000000000000000000000000000009.pop3.eml");
+        std::fs::create_dir_all(paths.mail_dir(7)).unwrap();
+        for file in [
+            &kept,
+            &unnamed,
+            &sent,
+            &read_from_a_server,
+            &under_way,
+            &unread_sent,
+            &unread_before,
+            &unread_of_lost,
+        ] {
+            std::fs::write(file, b"a message").unwrap();
+        }
+        let gone = [
+            paths.attachments_dir(7),
+            paths.files_cache_dir(7),
+            paths.files_staging_dir(7),
+        ];
+        for directory in gone.iter().chain([&paths.mail_dir(7)]) {
+            std::fs::create_dir_all(directory.join("inside")).unwrap();
+            std::fs::write(directory.join("left"), b"left").unwrap();
+        }
+        // An attachment that was opened before, which another program held
+        // on to as the start over removed the others.
+        let opened = paths.attachments_dir(1).join("9").join("a.txt");
+        std::fs::create_dir_all(opened.parent().unwrap()).unwrap();
+        std::fs::write(&opened, b"opened").unwrap();
+        // Account 12 did not read either, and only the calendar store still
+        // names it.
+        for account_id in [7, 12] {
+            credentials::store_async(
+                core.credentials.clone(),
+                account_id,
+                Slot::Password,
+                "secret".into(),
+            )
+            .await
+            .unwrap();
+        }
+        let named = kept.to_string_lossy().into_owned();
+        core.db
+            .write(move |conn| {
+                db::testutil::seed_account(conn);
+                let (_, message) =
+                    db::testutil::seed_message(conn, "ann@example.test", "Kept here", false);
+                conn.execute(
+                    "UPDATE messages SET uid = NULL, raw_path = ?2 WHERE id = ?1",
+                    rusqlite::params![message, named],
+                )?;
+                start_over::Aftermath {
+                    mail_files: true,
+                    unread_files: vec![
+                        (1, "4.outgoing.eml".into()),
+                        (7, "00000000000000000000000000000009.pop3.eml".into()),
+                        // Names nothing in a folder of mail.
+                        (1, "../../flectar-mail.db".into()),
+                    ],
+                    attachment_files: true,
+                    lost_accounts: vec![7],
+                    mail_links: true,
+                    device_events: true,
+                    calendar_accounts: true,
+                    files_accounts: true,
+                }
+                .leave(conn)
+            })
+            .await
+            .unwrap();
+        core.calendar_db
+            .write(|conn| {
+                // The accounts that are gone had events on this device
+                // alone, and one that came with a message.
+                conn.execute(
+                    "INSERT INTO calendar_events
+                     (account_id, ical_uid, starts_at, is_local, message_id)
+                     VALUES (1, 'invited', 1000, 1, 41),
+                            (7, 'mine', 1000, 1, 42),
+                            (7, 'theirs', 1000, 0, 43),
+                            (12, 'alone', 1000, 1, NULL)",
+                    [],
+                )?;
+                conn.execute(
+                    "INSERT INTO message_calendars (message_id, account_id, calendar)
+                     VALUES (41, 1, 'BEGIN:VCALENDAR')",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        core.recover_cross_store_state().await.unwrap();
+
+        // What was named by the number of a row is gone, and nothing that
+        // is the only copy of a message.
+        assert!(!sent.exists() && !read_from_a_server.exists());
+        assert!(kept.exists() && unnamed.exists() && under_way.exists());
+        assert!(gone.iter().all(|directory| !directory.exists()));
+        assert!(!opened.exists());
+        // The files that did not read stay, under names no row's number is
+        // part of and nothing removes: the one of the account that is gone
+        // is all that is left of its folder.
+        let names = |folder: &std::path::Path| {
+            let mut names: Vec<String> = std::fs::read_dir(folder)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
+        };
+        assert_eq!(
+            names(&folder),
+            [
+                "00000000000000000000000000000005.imported.eml",
+                "00000000000000000000000000000006.pop3.eml",
+                "4.outgoing.eml.1.unreadable",
+                "4.outgoing.eml.unreadable",
+                "tmp",
+            ]
+        );
+        assert_eq!(
+            names(&paths.mail_dir(7)),
+            ["00000000000000000000000000000009.pop3.eml.unreadable"]
+        );
+        assert!(paths.db_file().exists());
+        for account_id in [7, 12] {
+            assert!(
+                credentials::load_async(core.credentials.clone(), account_id, Slot::Password)
+                    .await
+                    .is_err(),
+                "{account_id}"
+            );
+        }
+        // No account gets the number of one that is gone.
+        let taken: String = core
+            .db
+            .read(|conn| {
+                Ok(conn.query_row(
+                    "SELECT value FROM app_settings WHERE key = 'accounts.numbers_taken'",
+                    [],
+                    |row| row.get(0),
+                )?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(taken, "12");
+        // The events that were on this device alone are no account's now.
+        // What else those accounts had in the calendar went with them.
+        let owned: Vec<(i64, String)> = core
+            .calendar_db
+            .read(|conn| {
+                Ok(conn
+                    .prepare("SELECT account_id, ical_uid FROM calendar_events ORDER BY ical_uid")?
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect::<rusqlite::Result<_>>()?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            owned,
+            [
+                (0, "alone".to_owned()),
+                (1, "invited".to_owned()),
+                (0, "mine".to_owned())
+            ]
+        );
+        let (events, linked, calendars) = core
+            .calendar_db
+            .read(|conn| {
+                Ok((
+                    conn.query_row("SELECT COUNT(*) FROM calendar_events", [], |row| {
+                        row.get::<_, i64>(0)
+                    })?,
+                    conn.query_row(
+                        "SELECT COUNT(*) FROM calendar_events WHERE message_id IS NOT NULL",
+                        [],
+                        |row| row.get::<_, i64>(0),
+                    )?,
+                    conn.query_row("SELECT COUNT(*) FROM message_calendars", [], |row| {
+                        row.get::<_, i64>(0)
+                    })?,
+                ))
+            })
+            .await
+            .unwrap();
+        assert_eq!((events, linked, calendars), (3, 0, 0));
+        // And it is done once.
+        assert!(
+            core.db
+                .read(|conn| start_over::Aftermath::left(conn))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        std::fs::write(&sent, b"a message on its way out").unwrap();
+        core.recover_cross_store_state().await.unwrap();
+        assert!(sent.exists());
+        // Launches go through the folders of mail for what interrupted
+        // writes left, and take none of the files that did not read for
+        // that.
+        std::fs::remove_file(folder.join("tmp").join("swept")).ok();
+        let (_, behind_launch) = core.interrupted_mail_files().await.unwrap();
+        if let Some(behind_launch) = behind_launch {
+            behind_launch.await;
+        }
+        assert!(folder.join("4.outgoing.eml.unreadable").exists());
+        assert!(
+            paths
+                .mail_dir(7)
+                .join("00000000000000000000000000000009.pop3.eml.unreadable")
+                .exists()
+        );
+    }
+
+    /// Everything goes with the profile: what a start over left to do is
+    /// done first, as nothing says what that was afterwards.
+    #[tokio::test]
+    async fn delete_all_local_data_forgets_what_a_start_over_could_not_read() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = Paths::for_tests(temp.path());
+        let core = start_test_core(&paths).await;
+        let unread = paths
+            .mail_dir(7)
+            .join("00000000000000000000000000000009.pop3.eml.unreadable");
+        std::fs::create_dir_all(paths.mail_dir(7)).unwrap();
+        std::fs::write(&unread, b"a message").unwrap();
+        credentials::store_async(core.credentials.clone(), 7, Slot::Password, "secret".into())
+            .await
+            .unwrap();
+        core.db
+            .write(|conn| {
+                db::testutil::seed_account(conn);
+                repo::accounts::numbers_taken_up_to(conn, 1007)?;
+                start_over::Aftermath {
+                    lost_accounts: vec![7],
+                    ..Default::default()
+                }
+                .leave(conn)
+            })
+            .await
+            .unwrap();
+
+        core.delete_all_local_data().await.unwrap();
+
+        assert!(
+            credentials::load_async(core.credentials.clone(), 7, Slot::Password)
+                .await
+                .is_err()
+        );
+        assert!(!paths.mail_dir(7).exists());
+        // All that is left of the settings: no account gets the number of
+        // one that could not be read and that nothing named.
+        let settings: Vec<(String, String)> = core
+            .db
+            .read(|conn| {
+                Ok(conn
+                    .prepare("SELECT key, value FROM app_settings")?
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect::<rusqlite::Result<_>>()?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            settings,
+            [("accounts.numbers_taken".to_owned(), "1007".to_owned())]
+        );
+    }
+
+    #[tokio::test]
     async fn originals_no_message_referred_to_at_launch_are_removed() {
         let temp = tempfile::tempdir().unwrap();
         let paths = Paths::for_tests(temp.path());
@@ -20590,6 +22129,9 @@ mod local_data_reset_tests {
         let stored = file("00000000000000000000000000000001.pop3.eml");
         let downloaded = file("00000000000000000000000000000002.pop3.eml");
         let imported = file("00000000000000000000000000000003.imported.eml");
+        // One that did not read as the store started over, and has the name
+        // it had still.
+        let unread = file("00000000000000000000000000000004.pop3.eml");
         let stored_path = stored.to_string_lossy().into_owned();
         let message = core
             .db
@@ -20600,6 +22142,11 @@ mod local_data_reset_tests {
                     "UPDATE messages SET raw_path = ?2 WHERE id = ?1",
                     rusqlite::params![message, stored_path],
                 )?;
+                start_over::Aftermath {
+                    unread_files: vec![(1, "00000000000000000000000000000004.pop3.eml".into())],
+                    ..start_over::Aftermath::default()
+                }
+                .leave(conn)?;
                 Ok(message)
             })
             .await
@@ -20617,7 +22164,12 @@ mod local_data_reset_tests {
             })
             .await
             .unwrap();
-        let originals = vec![stored.clone(), downloaded.clone(), imported.clone()];
+        let originals = vec![
+            stored.clone(),
+            downloaded.clone(),
+            imported.clone(),
+            unread.clone(),
+        ];
         assert_eq!(
             remove_unreferenced_originals(store, originals)
                 .await
@@ -20627,6 +22179,7 @@ mod local_data_reset_tests {
         assert!(stored.exists());
         assert!(!downloaded.exists());
         assert!(!imported.exists());
+        assert!(unread.exists());
     }
 
     #[tokio::test]
@@ -21575,6 +23128,154 @@ fn jmap_contacts_actions_are_send(core: &Core) {
     send(core.use_jmap_contacts(1));
     send(core.jmap_address_books(1));
     send(core.change_jmap_address_books(1, AddressBookChange::MakeDefault { id: "a".into() }));
+}
+
+/// And it switches the calendars of JMAP accounts there, and manages them.
+#[cfg(test)]
+#[allow(dead_code)]
+fn jmap_calendar_switch_is_send(core: &Core) {
+    fn send<T: Send>(_: T) {}
+    send(core.use_jmap_calendars(1));
+    send(core.jmap_calendars(1));
+    send(core.change_jmap_calendars(1, CalendarChange::MakeDefault { id: "a".into() }));
+}
+
+#[cfg(test)]
+mod jmap_calendar_switch_tests {
+    use super::*;
+
+    /// A CalDAV connection of account 1 on the site of its JMAP server,
+    /// signing in as `username`, with a calendar of one event, both named
+    /// `name`. Paused, so no task syncs it.
+    fn caldav(conn: &rusqlite::Connection, username: &str, name: &str) -> Result<i64> {
+        let mut connection = repo::caldav::ConnectionConfig {
+            id: 0,
+            account_id: 1,
+            kind: CalendarConnectionKind::Generic,
+            base_url: "https://mail.test.dev/dav/".into(),
+            username: username.into(),
+            principal_url: None,
+            home_set_url: None,
+            enabled: false,
+            last_error: None,
+        };
+        connection.id = repo::caldav::insert_connection(conn, &connection)?;
+        let calendar = repo::caldav::upsert_calendar_with_initial_enabled(
+            conn,
+            &connection,
+            &format!("/dav/{name}/"),
+            Some(name),
+            None,
+            false,
+            true,
+        )?;
+        let ics = format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:{name}\r\n\
+             DTSTAMP:20261201T000000Z\r\nDTSTART:20261221T090000Z\r\n\
+             DTEND:20261221T100000Z\r\nSUMMARY:{name}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        );
+        let event = crate::calendar::parse_ics(&ics).remove(0);
+        let href = format!("/dav/{name}/{name}.ics");
+        repo::calendar::upsert_remote(conn, 1, calendar, &href, "\"1\"", &ics, &event)?;
+        Ok(connection.id)
+    }
+
+    fn switches(connections: Vec<CalendarConnection>) -> Vec<(i64, bool)> {
+        connections
+            .into_iter()
+            .map(|connection| (connection.id, connection.switches_to_jmap))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn the_calendars_a_jmap_server_offers_switch_to_it_from_caldav() {
+        let directory = tempfile::tempdir().unwrap();
+        let credentials: CredentialStoreHandle =
+            Arc::new(credentials::DevelopmentFileCredentialStore::new(
+                directory.path().join("credentials.json"),
+            ));
+        let core =
+            Core::start_mail_ui_with_credentials(Paths::for_tests(directory.path()), credentials)
+                .await
+                .unwrap();
+        core.db
+            .write(|conn| {
+                crate::db::testutil::seed_account(conn);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let (mine, team) = core
+            .calendar_db
+            .write(|conn| {
+                repo::jmap_calendars::stand_by(conn, 1, "https://mail.test.dev/jmap", "u1")?;
+                Ok((
+                    caldav(conn, "Me@Test.dev", "mine")?,
+                    caldav(conn, "team@test.dev", "team")?,
+                ))
+            })
+            .await
+            .unwrap();
+        // An account that reads its mail another way syncs no JMAP calendars.
+        let listed = core.list_calendar_connections().await.unwrap();
+        assert_eq!(switches(listed), [(mine, false), (team, false)]);
+        assert!(core.use_jmap_calendars(1).await.is_err());
+
+        core.db
+            .write(|conn| {
+                conn.execute(
+                    "UPDATE accounts SET mail_protocol = 'jmap' WHERE id = 1",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        // The server that signs in as the account's user switches, and a
+        // team's beside it stays.
+        let listed = core.list_calendar_connections().await.unwrap();
+        assert_eq!(switches(listed), [(mine, true), (team, false)]);
+        core.use_jmap_calendars(1).await.unwrap();
+        let (connections, events) = core
+            .calendar_db
+            .read(|conn| {
+                let connections = repo::caldav::account_connections(conn, 1)?
+                    .into_iter()
+                    .map(|connection| (connection.id, connection.kind))
+                    .collect::<Vec<_>>();
+                let events = conn
+                    .prepare(
+                        "SELECT ical_uid, calendar_id IS NOT NULL, switched_to
+                         FROM calendar_events ORDER BY ical_uid",
+                    )?
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                    .collect::<rusqlite::Result<Vec<(String, bool, Option<i64>)>>>()?;
+                Ok((connections, events))
+            })
+            .await
+            .unwrap();
+        let jmap = connections[0].0;
+        assert_eq!(
+            connections,
+            [
+                (jmap, CalendarConnectionKind::Jmap),
+                (team, CalendarConnectionKind::Generic)
+            ]
+        );
+        // The user's event waits, with its id, for the JMAP server's first
+        // listing to take it over by its UID.
+        assert_eq!(
+            events,
+            [
+                ("mine".to_owned(), false, Some(jmap)),
+                ("team".to_owned(), true, None)
+            ]
+        );
+        // A second tap finds them switched.
+        core.use_jmap_calendars(1).await.unwrap();
+        let listed = core.list_calendar_connections().await.unwrap();
+        assert_eq!(switches(listed), [(jmap, false), (team, false)]);
+    }
 }
 
 #[cfg(test)]
@@ -22999,8 +24700,10 @@ mod invitation_tests {
         core.calendar_db
             .write(move |conn| {
                 conn.execute(
-                    "INSERT INTO calendar_connections (id, account_id, kind, base_url)
-                     VALUES (5, 1, ?1, 'https://dav.example.com/')",
+                    "INSERT INTO calendar_connections
+                         (id, account_id, kind, base_url, remote_account_id)
+                     VALUES (5, 1, ?1, 'https://dav.example.com/',
+                             CASE WHEN ?1 = 'jmap' THEN 'a1' END)",
                     [kind.as_str()],
                 )?;
                 conn.execute(
@@ -23496,6 +25199,144 @@ mod invitation_tests {
             .unwrap();
         assert_eq!(newest_draft(&core).await.0, "Declined: Design review");
     }
+
+    #[tokio::test]
+    async fn a_jmap_server_that_schedules_for_the_guest_tells_the_organizer_when_asked() {
+        let (core, _temp, id) = invited().await;
+        let event = invitations(&core, id).await[0].id;
+        held_by(&core, event, CalendarConnectionKind::Jmap).await;
+        // Until it says it schedules for the address invited, the answer
+        // goes to it and by mail.
+        core.rsvp_event(answer(event, "accepted", None))
+            .await
+            .unwrap();
+        assert_eq!(drafts(&core).await, 1);
+        let queued = queued_answers(&core).await;
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].1.get("schedule"), None);
+        core.calendar_db
+            .write(|conn| {
+                conn.execute(
+                    "UPDATE calendar_connections
+                     SET auto_schedule = 1, schedule_addresses = '[\"me@test.dev\"]',
+                         schedule_checked_at = 1
+                     WHERE id = 5",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        // Then it tells the organizer, asked to, and this app doesn't.
+        core.rsvp_event(answer(event, "tentative", None))
+            .await
+            .unwrap();
+        assert_eq!(drafts(&core).await, 1);
+        let queued = queued_answers(&core).await;
+        assert_eq!(queued.len(), 2);
+        assert_eq!(queued[1].1["schedule"], true);
+        // An answer kept from the organizer asks it not to.
+        core.rsvp_event(RsvpEventArgs {
+            notify: false,
+            ..answer(event, "declined", None)
+        })
+        .await
+        .unwrap();
+        assert_eq!(drafts(&core).await, 1);
+        let queued = queued_answers(&core).await;
+        assert_eq!(queued.len(), 3);
+        assert_eq!(queued[2].1["notify"], false);
+        assert_eq!(queued[2].1.get("schedule"), None);
+        // Its reply can't carry a note, so an answer with one goes by mail,
+        // and the server only keeps it.
+        core.rsvp_event(answer(event, "accepted", Some("Running late")))
+            .await
+            .unwrap();
+        assert_eq!(drafts(&core).await, 2);
+        assert_eq!(
+            newest_draft(&core).await.0,
+            "Accepted: Invitation: Design review"
+        );
+        assert!(sent_answers(&core).await[1].contains("COMMENT:Running late"));
+        let queued = queued_answers(&core).await;
+        assert_eq!(queued.len(), 4);
+        assert_eq!(queued[3].1.get("schedule"), None);
+    }
+
+    #[tokio::test]
+    async fn an_answer_a_jmap_server_refused_to_tell_goes_by_mail() {
+        let (core, _temp, id) = invited().await;
+        let event = invitations(&core, id).await[0].id;
+        held_by(&core, event, CalendarConnectionKind::Jmap).await;
+        let answer = caldav::task::QueuedAnswer {
+            event_id: event,
+            partstat: "ACCEPTED".into(),
+            attendee: "me@test.dev".into(),
+            comment: Some("See you there".into()),
+            notify: true,
+            meeting: None,
+            calendar_id: None,
+            occurrence: None,
+            schedule: true,
+        };
+        core.calendar_db
+            .write(move |conn| calendar_mail::owe(conn, 1, &calendar_mail::OwedMail::Reply(answer)))
+            .await
+            .unwrap();
+        core.bus.emit(CoreEvent::CalendarMailOwed);
+        for _ in 0..200 {
+            if drafts(&core).await > 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(drafts(&core).await, 1);
+        assert_eq!(
+            newest_draft(&core).await.0,
+            "Accepted: Invitation: Design review"
+        );
+        let replies = sent_answers(&core).await;
+        assert_eq!(replies.len(), 1);
+        for line in [
+            "METHOD:REPLY",
+            "ATTENDEE;PARTSTAT=ACCEPTED:mailto:me@test.dev",
+            "COMMENT:See you there",
+        ] {
+            assert!(
+                replies[0].contains(line),
+                "{line} missing from {}",
+                replies[0]
+            );
+        }
+    }
+
+    /// After a start over of the mail store, the number an event has for
+    /// its invitation's mail is another message's until the launch has seen
+    /// to the calendar store. An answer takes nothing from that message.
+    #[tokio::test]
+    async fn an_answer_takes_nothing_from_a_message_number_that_went_stale() {
+        let subject =
+            "Invitation: Design review @ Fri Nov 20, 2026 9am - 10am (UTC) (alice@example.com)";
+        let (core, _temp, id) = invited_as(subject).await;
+        let event = invitations(&core, id).await[0].id;
+        let other_thread = core
+            .db
+            .read(move |conn| Ok(repo::messages::get_row(conn, id)?.unwrap().thread_id))
+            .await
+            .unwrap();
+        core.stale_mail_links
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        core.rsvp_event(answer(event, "tentative", None))
+            .await
+            .unwrap();
+        let (sent, thread) = newest_draft(&core).await;
+        assert_eq!(sent, "Tentative: Design review");
+        assert_ne!(
+            Some(thread),
+            other_thread,
+            "the answer joins no conversation by a number"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -23537,6 +25378,7 @@ mod answer_route_tests {
                 "Me@Example.com",
                 None,
                 "ACCEPTED",
+                false,
             )
         };
         use CalendarConnectionKind::*;
@@ -23548,29 +25390,41 @@ mod answer_route_tests {
             route(Some(calendar(Google)), None, false),
             AnswerRoute::Server
         );
-        // A JMAP calendar is read here, so mail answers for it.
-        assert_eq!(
-            route(Some(calendar(Jmap)), None, false),
-            AnswerRoute::Mail { store: false }
-        );
         let scheduled = || Some(scheduling(&["me@example.com"]));
-        assert_eq!(
-            route(Some(calendar(Generic)), scheduled(), false),
-            AnswerRoute::Server
-        );
-        // A server that doesn't schedule, or not for this address, or whose
-        // copy is marked as answered by the client, stores the answer only.
-        for (scheduling, client) in [
-            (None, false),
-            (Some(Scheduling::default()), false),
-            (Some(scheduling(&["alias@example.com"])), false),
-            (scheduled(), true),
-        ] {
+        for kind in [Generic, Jmap] {
             assert_eq!(
-                route(Some(calendar(Generic)), scheduling, client),
-                AnswerRoute::ServerAndMail
+                route(Some(calendar(kind)), scheduled(), false),
+                AnswerRoute::Server
             );
+            // A server that doesn't schedule, or not for this address, or
+            // whose copy is marked as answered by the client, stores the
+            // answer only.
+            for (scheduling, client) in [
+                (None, false),
+                (Some(Scheduling::default()), false),
+                (Some(scheduling(&["alias@example.com"])), false),
+                (scheduled(), true),
+            ] {
+                assert_eq!(
+                    route(Some(calendar(kind)), scheduling, client),
+                    AnswerRoute::ServerAndMail
+                );
+            }
         }
+        // A JMAP server's reply can't carry a note, so an answer with one
+        // goes by mail.
+        assert_eq!(
+            AnswerRoute::of(
+                Some(&calendar(Jmap)),
+                scheduled().as_ref(),
+                false,
+                "me@example.com",
+                None,
+                "ACCEPTED",
+                true,
+            ),
+            AnswerRoute::ServerAndMail
+        );
         assert!(!AnswerRoute::Server.mails());
         assert!(AnswerRoute::ServerAndMail.mails() && AnswerRoute::ServerAndMail.reaches_server());
     }
@@ -23586,6 +25440,7 @@ mod answer_route_tests {
                 "me@example.com",
                 default.as_ref(),
                 partstat,
+                false,
             )
         };
         assert_eq!(route(None, "ACCEPTED"), AnswerRoute::Mail { store: false });
@@ -24256,6 +26111,104 @@ mod body_read_again_tests {
             assert!(source.reply_to.is_empty());
             assert_eq!(source.text_body.as_deref(), Some("Hi."));
         }
+    }
+
+    /// Seeds a cached message from `noreply@service.example` whose
+    /// original is kept at `raw_path`, with no Reply-To in its row.
+    async fn seed_kept_original(core: &Core, raw_path: String) -> i64 {
+        core.db
+            .write(move |conn| {
+                db::testutil::seed_account(conn);
+                let (_, id) =
+                    db::testutil::seed_message(conn, "noreply@service.example", "Ticket", false);
+                conn.execute(
+                    "UPDATE messages SET body_state = 'cached', raw_path = ?2 WHERE id = ?1",
+                    rusqlite::params![id, raw_path],
+                )?;
+                conn.execute(
+                    "INSERT INTO message_bodies (message_id, text_body) VALUES (?1, 'Hi.')",
+                    [id],
+                )?;
+                Ok(id)
+            })
+            .await
+            .unwrap()
+    }
+
+    async fn stored_reply_to(core: &Core, id: i64) -> Option<String> {
+        core.db
+            .read(move |conn| {
+                Ok(
+                    conn.query_row("SELECT reply_to FROM messages WHERE id = ?1", [id], |row| {
+                        row.get::<_, Option<String>>(0)
+                    })?,
+                )
+            })
+            .await
+            .unwrap()
+    }
+
+    /// An original that names no Reply-To gives none, and leaves the row as
+    /// it was, so nothing claims the message has one (#1111).
+    #[tokio::test]
+    async fn issue_1111_an_original_without_reply_to_stores_nothing() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let original = temp.path().join("kept.eml");
+        std::fs::write(
+            &original,
+            "From: noreply@service.example\r\nTo: me@test.dev\r\nSubject: Ticket\r\n\r\nHi.\r\n",
+        )
+        .unwrap();
+        let id = seed_kept_original(&core, original.to_string_lossy().into_owned()).await;
+
+        assert!(core.kept_reply_to(id).await.unwrap().is_empty());
+        assert!(
+            core.get_body_for_compose(id)
+                .await
+                .unwrap()
+                .reply_to
+                .is_empty()
+        );
+        assert_eq!(stored_reply_to(&core, id).await, None);
+    }
+
+    /// Once read from the original, the Reply-To is the row's: the next load
+    /// gets the same addresses from it, though the original is gone (#1111).
+    #[tokio::test]
+    async fn issue_1111_a_reply_to_read_once_comes_from_the_row_after() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let original = temp.path().join("kept.eml");
+        std::fs::write(
+            &original,
+            "From: noreply@service.example\r\n\
+             Reply-To: Support Team <support@service.example>\r\n\
+             To: me@test.dev\r\n\
+             Subject: Ticket\r\n\
+             \r\n\
+             Hi.\r\n",
+        )
+        .unwrap();
+        let id = seed_kept_original(&core, original.to_string_lossy().into_owned()).await;
+        let expected = vec![Address {
+            name: Some("Support Team".into()),
+            email: "support@service.example".into(),
+        }];
+
+        assert_eq!(core.kept_reply_to(id).await.unwrap(), expected);
+        assert!(stored_reply_to(&core, id).await.is_some());
+        std::fs::remove_file(&original).unwrap();
+        assert!(core.kept_reply_to(id).await.unwrap().is_empty());
+        assert_eq!(core.get_body(id).await.unwrap().reply_to, expected);
+        assert_eq!(
+            core.get_body_for_compose(id).await.unwrap().reply_to,
+            expected
+        );
     }
 
     #[tokio::test]

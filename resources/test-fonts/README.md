@@ -49,3 +49,13 @@ python3 scripts/make-bitmap-strike-test-fonts.py
 Vello's GPU renderer dropped such glyphs or drew them white instead of drawing
 their outlines (issue #342). The tests check that both renderers draw F and E
 from their outlines.
+
+## Composer fallback
+
+`ComposerFallback.ttc` is built by the same script from the same Google Sans
+Flex subset under SIL OFL 1.1. Its three faces model a fixed-width reply on
+macOS. The first is monospaced with outlines and embedded strikes. The two
+fallbacks map 漢 and 〇 to the E and F glyphs so the test needs no installed
+CJK fonts. One has outlines. The other is monospaced and has only Apple
+bitmap tables (`bhed`, `bloc`, `bdat`), like GB18030 Bitmap. The composer
+must skip that face while keeping the other two in the same collection.

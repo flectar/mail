@@ -1328,9 +1328,11 @@ else:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "scripts").mkdir()
-            for name in ("package-ios.sh", "ios-release.py", "android-version-code.py"):
+            for name in ("package-ios.sh", "ios-release.py", "android-version-code.py",
+                         "check-ios-privacy-manifest.py"):
                 shutil.copyfile(SCRIPTS / name, root / "scripts" / name)
             (root / "Cargo.toml").write_text('[package]\nname = "flectar-mail"\nversion = "0.1.0-alpha.8"\n')
+            manifest = SCRIPTS.parent / "platform/ios/PrivacyInfo.xcprivacy"
             tools = root / "bin"
             tools.mkdir()
             calls = root / "calls.log"
@@ -1348,6 +1350,7 @@ app = Path(arguments[arguments.index("-archivePath") + 1], "Products/Application
 for name in ("FlectarMail", "Frameworks/PDFium.framework/PDFium"):
     (app / name).write_bytes(b"binary")
     (app / name).chmod(0o755)
+(app / "PrivacyInfo.xcprivacy").write_bytes(Path({str(manifest)!r}).read_bytes())
 (app / "Info.plist").write_bytes(plistlib.dumps({{
     "CFBundleExecutable": "FlectarMail",
     "CFBundleIdentifier": "com.flectar.mail",
@@ -1358,15 +1361,21 @@ for name in ("FlectarMail", "Frameworks/PDFium.framework/PDFium"):
 """)
             # `codesign --display` fails for unsigned code.
             (tools / "codesign").write_text('#!/bin/sh\n[ "${FAKE_SIGNED:-}" = 1 ]\n')
+            # The stand-in binaries import nothing.
+            (tools / "nm").write_text("#!/bin/sh\n")
             for tool in tools.iterdir():
                 tool.chmod(0o755)
             environment = {**os.environ, "PATH": f"{tools}:{os.environ['PATH']}"}
             environment.pop("SOURCE_DATE_EPOCH", None)
+            environment.pop("NM", None)
             result = subprocess.run(
                 ["bash", "scripts/package-ios.sh", "out"], cwd=root, env=environment,
                 capture_output=True, text=True,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("declares every required reason API it uses", result.stdout)
+            with zipfile.ZipFile(root / "out/flectar-mail-ios-arm64.ipa") as archive:
+                self.assertIn("Payload/FlectarMail.app/PrivacyInfo.xcprivacy", archive.namelist())
             with zipfile.ZipFile(root / "out/flectar-mail-ios-arm64.ipa") as archive:
                 info = plistlib.loads(archive.read("Payload/FlectarMail.app/Info.plist"))
             # Prereleases share the numeric version; the build number orders them.
@@ -1390,7 +1399,7 @@ for name in ("FlectarMail", "Frameworks/PDFium.framework/PDFium"):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             for name in (
-                "scripts/package-macos.sh", "platform/macos/Info.plist.in",
+                "scripts/package-macos.sh", "scripts/macos-disk-image.sh", "platform/macos/Info.plist.in",
                 "platform/macos/com.flectar.mail.login.plist", "platform/macos/flectar-mail.entitlements",
                 "LICENSE", "THIRD_PARTY_NOTICES.md",
                 "resources/fonts/google-sans-flex/OFL.txt", "resources/fonts/google-sans-flex/README.md",
@@ -1680,15 +1689,52 @@ for name in ("FlectarMail", "Frameworks/PDFium.framework/PDFium"):
 
     def test_notes_distinguish_android_preview(self):
         for version in ("0.1.0-beta.1", "0.1.0"):
-            self.assertIn("previews and stable releases share one signing", release_assets.release_notes(version))
-        self.assertIn("does not receive Flathub updates", release_assets.release_notes("0.1.0-beta.1"))
-        self.assertIn("build-provenance attestations", release_assets.release_notes("0.1.0-beta.1"))
-        self.assertIn("Apple silicon and Intel", release_assets.release_notes("0.1.0-beta.1"))
-        self.assertIn("Linux and Windows on x64 and arm64", release_assets.release_notes("0.1.0-beta.1"))
-        self.assertIn("-linux-arm64.rpm", release_assets.release_notes("0.1.0-beta.1"))
-        self.assertIn("sudo apt install ./flectar-mail-0.1.0-beta.1-linux-x64.deb", release_assets.release_notes("0.1.0-beta.1"))
-        self.assertIn("Sideload it with AltStore", release_assets.release_notes("0.1.0-beta.1"))
-        self.assertIn(ios_release.source_address("flectar/mail"), release_assets.release_notes("0.1.0-beta.1"))
+            self.assertIn("previews and stable releases share one signing", release_assets.release_notes(version, "ad-hoc"))
+        self.assertIn("does not receive Flathub updates", release_assets.release_notes("0.1.0-beta.1", "ad-hoc"))
+        self.assertIn("build-provenance attestations", release_assets.release_notes("0.1.0-beta.1", "ad-hoc"))
+        self.assertIn("Apple silicon and Intel", release_assets.release_notes("0.1.0-beta.1", "ad-hoc"))
+        self.assertIn("Linux and Windows on x64 and arm64", release_assets.release_notes("0.1.0-beta.1", "ad-hoc"))
+        self.assertIn("-linux-arm64.rpm", release_assets.release_notes("0.1.0-beta.1", "ad-hoc"))
+        self.assertIn("sudo apt install ./flectar-mail-0.1.0-beta.1-linux-x64.deb", release_assets.release_notes("0.1.0-beta.1", "ad-hoc"))
+        self.assertIn("Sideload it with AltStore", release_assets.release_notes("0.1.0-beta.1", "ad-hoc"))
+        self.assertIn(ios_release.source_address("flectar/mail"), release_assets.release_notes("0.1.0-beta.1", "ad-hoc"))
+
+    def test_notes_say_how_macos_downloads_are_signed(self):
+        adhoc = release_assets.release_notes("0.1.0-beta.1", "ad-hoc")
+        self.assertIn("macOS downloads are ad-hoc signed, not Developer ID signed or notarized", adhoc)
+        notarized = release_assets.release_notes("0.1.0-beta.1", "developer-id")
+        self.assertIn("macOS downloads are signed with a Developer ID and notarized by Apple", notarized)
+        self.assertNotIn("ad-hoc", notarized)
+        for notes in (adhoc, notarized):
+            self.assertIn("macOS requires version 14 or later", notes)
+        with self.assertRaises(ValueError):
+            release_assets.release_notes("0.1.0-beta.1", "throwaway")
+
+    def test_macos_signing_comes_from_both_builds(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory)
+            for architecture in ("arm64", "x64"):
+                (source / f"flectar-mail-macos-{architecture}").mkdir()
+
+            def sign(arm64, x64):
+                for architecture, value in (("arm64", arm64), ("x64", x64)):
+                    path = source / f"flectar-mail-macos-{architecture}/macos-signing.txt"
+                    if value is None:
+                        path.unlink(missing_ok=True)
+                    else:
+                        path.write_text(value + "\n")
+
+            sign("ad-hoc", "ad-hoc")
+            self.assertEqual(release_assets.macos_signing(source), "ad-hoc")
+            sign("developer-id", "developer-id")
+            self.assertEqual(release_assets.macos_signing(source), "developer-id")
+            # One notarized build and one ad-hoc build can't share one note,
+            # and a CI test signing or a missing record never ships.
+            for arm64, x64 in (("developer-id", "ad-hoc"), ("throwaway", "throwaway"), ("ad-hoc", None)):
+                with self.subTest(arm64=arm64, x64=x64):
+                    sign(arm64, x64)
+                    with self.assertRaises(ValueError):
+                        release_assets.macos_signing(source)
 
     def test_metadata_rejects_stale_android_lockfile(self):
         with tempfile.TemporaryDirectory() as directory:

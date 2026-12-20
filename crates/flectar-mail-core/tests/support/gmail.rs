@@ -69,8 +69,17 @@ pub struct Gmail {
     pub requests: Vec<String>,
     pub discarding: Option<String>,
     pub history_page: Option<usize>,
+    /// Gmail says that the account sent too many requests, and names no
+    /// time to wait: the account chooses its wait.
+    pub limited: bool,
+    /// Gmail refuses the access token, as it does after the user took back
+    /// the grant.
+    pub unauthorized: bool,
     /// Signal when the next draft upload arrives and wait for permission to finish it.
     pub hold_upload: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
+    /// Signal when the next read of the history arrives and wait for
+    /// permission to answer it.
+    pub hold_history: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
 }
 
 impl Gmail {
@@ -190,6 +199,18 @@ impl Gmail {
             return (200, json!({"access_token": "access", "expires_in": 3600}));
         }
         let (path, query) = target.split_once('?').unwrap_or((target, ""));
+        if self.unauthorized {
+            let message = "Request had invalid authentication credentials.";
+            return (401, json!({"error": {"code": 401, "message": message}}));
+        }
+        if self.limited {
+            let message = "User-rate limit exceeded.";
+            let reason = json!([{"reason": "userRateLimitExceeded"}]);
+            return (
+                429,
+                json!({"error": {"message": message, "errors": reason}}),
+            );
+        }
         let upload = path.strip_prefix("/upload/gmail/v1/users/me/");
         let path = upload
             .or_else(|| path.strip_prefix("/gmail/v1/users/me/"))
@@ -517,12 +538,16 @@ async fn serve(
         return Ok(());
     };
     let target = rest.split(' ').next().unwrap();
-    if target.starts_with("/upload/gmail/v1/users/me/drafts") {
-        let hold = gmail.lock().unwrap().hold_upload.take();
-        if let Some((started, resume)) = hold {
-            let _ = started.send(());
-            let _ = resume.await;
-        }
+    let hold = if target.starts_with("/upload/gmail/v1/users/me/drafts") {
+        gmail.lock().unwrap().hold_upload.take()
+    } else if target.starts_with("/gmail/v1/users/me/history") {
+        gmail.lock().unwrap().hold_history.take()
+    } else {
+        None
+    };
+    if let Some((started, resume)) = hold {
+        let _ = started.send(());
+        let _ = resume.await;
     }
     let (status, kind, answer) = if target == "/batch/gmail/v1" {
         let mut parts = String::new();

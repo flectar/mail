@@ -26,7 +26,7 @@
     <a href="https://discord.gg/Jk5TUhwdUx"><img src="https://img.shields.io/badge/chat-Discord-5865f2?style=flat&logo=discord&labelColor=white" alt="Chat on Discord"></a>
   </p>
   <p>
-    <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/language-Rust%201.95%2B-dea584?style=flat" alt="Language: Rust 1.95+"></a>
+    <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/language-Rust%201.97%2B-dea584?style=flat" alt="Language: Rust 1.97+"></a>
     <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20%7C%20iOS-475569?style=flat" alt="Platforms: Windows, macOS, Linux, Android, iOS">
   </p>
 </div>
@@ -451,11 +451,13 @@ sign-in page marks the app as unverified, and a work or school account may need
 an administrator to approve the app first, as the
 [installation guide](docs/install.md#signing-in-to-gmail-and-outlook) explains.
 
-Gmail, and Outlook in builds without Flectar Mail's registration, need app
-keys of your own. Use the **Sign-in settings** cog on the welcome screen to add
-your own Google or Microsoft app registration, or connect an IMAP, POP3, or
-JMAP account. On Android, Gmail sign-in through your own Google project needs a
-copy of the app signed with your own key, as the
+The welcome screen offers **Use a Gmail app password** when Google sign-in
+isn't configured. Google requires 2-Step Verification for
+[app passwords](https://support.google.com/accounts/answer/185833).
+Use the **Sign-in settings** cog to add your own Google or Microsoft app
+registration, or **Connect another provider** for IMAP, POP3 or JMAP.
+On Android, Gmail sign-in through your own Google project needs a copy of
+the app signed with your own key, as the
 [installation guide](docs/install.md#using-your-own-google-cloud-project) describes.
 
 The [installation guide](docs/install.md) covers install commands, the Linux
@@ -470,7 +472,7 @@ signing, iOS sideloading, and building from source with
 | 🌍 **Translate** | Translate the app, improve a translation, or review strings on [Weblate](https://translate.flectar.com/), with no programming or GitHub experience required. Translations reach this repository as pull requests, with GitHub attribution for contributors. README translations live here; see [Contributing translations](CONTRIBUTING.md#translations). |
 | ♿ **Accessibility** | Keyboard navigation, light and dark themes, and flexible layouts, with work ongoing. [ACCESSIBILITY.md](ACCESSIBILITY.md) covers current features, testing limitations, and how to report a barrier. |
 | 🔒 **Security** | Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md), and keep their details out of public issues. |
-| 🌐 **Open source** | One open-source application with no separate community edition, licensed under the [GNU Affero General Public License v3](LICENSE). The [licensing overview](LICENSING.md) has the practical details. |
+| 🌐 **Open source** | One open-source application with no separate community edition, licensed under the [GNU Affero General Public License v3](LICENSE), with [additional permissions](LICENSING.md#additional-permissions) for Apple's App Store and Slint. The [licensing overview](LICENSING.md) has the practical details. |
 | 🛠️ **Contribute** | [CONTRIBUTING.md](CONTRIBUTING.md) explains how to help shape the project. |
 | 💬 **Chat** | Ask questions, share ideas, and talk with the developers and the community on [Discord](https://discord.gg/Jk5TUhwdUx). |
 

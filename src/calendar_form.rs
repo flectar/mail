@@ -747,7 +747,7 @@ impl CalendarForm {
                 || self.document.plain_text(),
                 |html| {
                     flectar_mail_core::calendar::editor::html_plain_text(&html)
-                        .trim_end()
+                        .trim()
                         .to_owned()
                 },
             )
@@ -1451,6 +1451,41 @@ mod tests {
             "Newer plain-only description"
         ));
         assert_eq!(document.text(), "Newer plain-only description");
+    }
+
+    #[test]
+    fn a_description_google_wrote_as_html_opens_formatted() {
+        // Google Calendar's own HTML, kept in DESCRIPTION (#1015), as the
+        // editor and the event read it.
+        let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:release@example.com\r\n\
+            DTSTART:20261214T090000Z\r\nSUMMARY:Release\r\n\
+            DESCRIPTION:<ul><li>Post the scope in <a href=\"https://example.com/release\">Release</a> \
+            with <b>expected items</b></li><li>Deploy &amp\\; verify<br><ul><li>Smoke test</li>\
+            </ul></li></ul><br>Schedule &amp\\; Sync:\\n<u>Slides</u> and <i>notes</i>\r\n\
+            END:VEVENT\r\nEND:VCALENDAR\r\n";
+        let details = flectar_mail_core::calendar::editor::read(raw, "release@example.com", None);
+        let text = flectar_mail_core::calendar::parse_ics(raw)
+            .remove(0)
+            .description
+            .unwrap();
+        assert!(
+            text.contains("Schedule & Sync:\nSlides and notes"),
+            "{text}"
+        );
+        let mut document = RichComposeDocument::default();
+        assert!(load_description(
+            &mut document,
+            details.html.as_deref(),
+            &text
+        ));
+        let saved = document.body_html().unwrap();
+        for tag in ["<ul", "<strong>", "href=\"https://example.com/release\""] {
+            assert!(saved.contains(tag), "{saved}");
+        }
+        assert!(same_description_text(
+            &flectar_mail_core::calendar::editor::html_plain_text(&saved),
+            &text,
+        ));
     }
 
     #[test]
@@ -2219,13 +2254,9 @@ mod tests {
         let saved = saves.clone();
         let temp = tempfile::tempdir().unwrap();
         let runtime = Rc::new(tokio::runtime::Runtime::new().unwrap());
-        let core = Rc::new(
-            runtime
-                .block_on(flectar_mail_core::Core::start_mail_ui(
-                    flectar_mail_core::config::Paths::for_tests(temp.path()),
-                ))
-                .unwrap(),
-        );
+        let core = Rc::new(runtime.block_on(crate::test_support::start_core(
+            flectar_mail_core::config::Paths::for_tests(temp.path()),
+        )));
         let saving = core.clone();
         let saving_runtime = runtime.clone();
         let saving_form = form.clone();

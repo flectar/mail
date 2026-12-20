@@ -1,6 +1,6 @@
 //! What the sync of every JMAP data type shares: the calls that read an
 //! account's changes of one type (RFC 8620 section 5.2) and the answers to
-//! /get and /changes, read the same way for each.
+//! /get, /changes and /set, read the same way for each.
 
 use super::client::{Answer, ConnectedClient};
 use crate::error::{CoreError, Result};
@@ -90,6 +90,77 @@ pub(crate) fn page_size(c: &ConnectedClient) -> usize {
         .clamp(1, PAGE)
 }
 
+/// The most bytes of objects one /set call carries.
+const SET_BYTES: usize = 4 * 1024 * 1024;
+
+/// How many changes one /set call takes, and about how many bytes of
+/// objects: half of the largest request, up to a few MiB.
+pub(crate) fn set_limits(c: &ConnectedClient) -> (usize, usize) {
+    let session = c.client.session();
+    let core = session.core_capabilities();
+    (
+        core.map_or(PAGE, |core| core.max_objects_in_set())
+            .clamp(1, PAGE),
+        core.map_or(SET_BYTES, |core| core.max_size_request() / 2)
+            .clamp(64 * 1024, SET_BYTES),
+    )
+}
+
+/// What a server answered to a /set call (RFC 8620 section 5.3).
+pub(crate) enum SetAnswer {
+    Done(Value),
+    /// Nothing of the call went up, as the objects are in another state than
+    /// the one it went over, or only some of it did. Either way a pull brings
+    /// them as they are now, and the rest goes again over them.
+    Outdated,
+    /// The server turned the whole call down, for `reason`, so nothing of it
+    /// went up (section 3.6.2). When `split`, one of its changes may be the
+    /// cause, so each goes again in a call of its own.
+    Refused {
+        reason: String,
+        split: bool,
+    },
+}
+
+/// Reads the answer to a /set call of `method`. One to try again as it is
+/// later, as the server is busy, fails the sync.
+pub(crate) fn set_answer(method: &str, answer: Answer) -> Result<SetAnswer> {
+    let (kind, description) = match answer {
+        Answer::Done(response) => return Ok(SetAnswer::Done(response)),
+        Answer::Failed { kind, description } => (kind, description),
+    };
+    Ok(match kind.as_str() {
+        "stateMismatch" | "serverPartialFail" => SetAnswer::Outdated,
+        "serverUnavailable" => return Err(failure(method, Answer::Failed { kind, description })),
+        _ => SetAnswer::Refused {
+            // Errors of the account or the method, which no change causes.
+            split: !matches!(
+                kind.as_str(),
+                "accountNotFound"
+                    | "accountNotSupportedByMethod"
+                    | "accountReadOnly"
+                    | "forbidden"
+                    | "unknownMethod"
+            ),
+            reason: description
+                .filter(|description| !description.trim().is_empty())
+                .unwrap_or_else(|| format!("the server refused the changes: {kind}")),
+        },
+    })
+}
+
+/// The state the objects are in after a /set call that `answer` answers,
+/// for the next call to go over: its new state when the call went over the
+/// state held, `held`, as one `guarded` by it did, and none when another
+/// change may have come between, so that the next waits for a pull to bring
+/// that one (RFC 8620 section 5.3).
+pub(crate) fn state_after(answer: &Value, held: Option<&str>, guarded: bool) -> Option<String> {
+    let over_held = guarded || held.is_some() && answer["oldState"].as_str() == held;
+    over_held
+        .then(|| answer["newState"].as_str().map(str::to_owned))
+        .flatten()
+}
+
 pub(crate) fn done(answer: Answer, method: &str) -> Result<Value> {
     match answer {
         Answer::Done(response) => Ok(response),
@@ -126,6 +197,16 @@ pub(crate) fn text(response: &Value, key: &str, method: &str) -> Result<String> 
         .ok_or_else(|| CoreError::Jmap(format!("{method} omitted its {key}")))
 }
 
+/// Whether a /set's response has the change under `key` in `answered`: a
+/// map of those created or updated, or a list of those destroyed.
+pub(crate) fn took(response: &Value, answered: &str, key: &str) -> bool {
+    match &response[answered] {
+        Value::Object(changes) => changes.contains_key(key),
+        Value::Array(ids) => ids.iter().any(|id| id == key),
+        _ => false,
+    }
+}
+
 pub(crate) fn strings(value: &Value) -> Vec<String> {
     value
         .as_array()
@@ -133,4 +214,69 @@ pub(crate) fn strings(value: &Value) -> Vec<String> {
         .flatten()
         .filter_map(|id| id.as_str().map(str::to_owned))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn failed(kind: &str, description: Option<&str>) -> Answer {
+        Answer::Failed {
+            kind: kind.into(),
+            description: description.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn a_set_answer_tells_what_went_up_and_what_goes_again() {
+        let done = set_answer("Foo/set", Answer::Done(json!({"newState": "2"}))).unwrap();
+        assert!(matches!(done, SetAnswer::Done(answer) if answer["newState"] == "2"));
+        for kind in ["stateMismatch", "serverPartialFail"] {
+            let answer = set_answer("Foo/set", failed(kind, None)).unwrap();
+            assert!(matches!(answer, SetAnswer::Outdated), "{kind}");
+        }
+        // The server is busy: nothing to blame on a change.
+        let busy = set_answer("Foo/set", failed("serverUnavailable", Some("later")));
+        assert!(matches!(busy, Err(CoreError::Jmap(message)) if message.contains("later")));
+
+        let refused = |kind, description| match set_answer("Foo/set", failed(kind, description)) {
+            Ok(SetAnswer::Refused { reason, split }) => (reason, split),
+            _ => panic!("{kind} wasn't a refusal"),
+        };
+        assert_eq!(
+            refused("invalidArguments", Some("bad patch")),
+            ("bad patch".to_owned(), true)
+        );
+        assert_eq!(
+            refused("requestTooLarge", Some("  ")),
+            (
+                "the server refused the changes: requestTooLarge".to_owned(),
+                true
+            )
+        );
+        assert!(refused("serverFail", None).1);
+        assert!(refused("example.com:limit", None).1);
+        for kind in ["accountReadOnly", "forbidden", "unknownMethod"] {
+            assert!(!refused(kind, None).1, "{kind}");
+        }
+    }
+
+    #[test]
+    fn the_next_set_goes_over_a_state_only_without_a_change_between() {
+        let answer = json!({"oldState": "1", "newState": "2"});
+        // A call that waited for the state the server had.
+        assert_eq!(state_after(&answer, Some("1"), true).as_deref(), Some("2"));
+        // One that didn't, over the state held.
+        assert_eq!(state_after(&answer, Some("1"), false).as_deref(), Some("2"));
+        // Another change came between, or may have.
+        assert_eq!(state_after(&answer, Some("0"), false), None);
+        assert_eq!(state_after(&answer, None, false), None);
+        let unknown = json!({"oldState": null, "newState": "2"});
+        assert_eq!(state_after(&unknown, Some("1"), false), None);
+        // No new state to go over.
+        assert_eq!(
+            state_after(&json!({"oldState": "1"}), Some("1"), true),
+            None
+        );
+    }
 }
