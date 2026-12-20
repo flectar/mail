@@ -2162,11 +2162,22 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         window_chrome::WindowFrame::default,
         window_chrome::WindowFrame::parse,
     );
+    // A GPU start calls the graphics driver from here on: selecting the
+    // backend already looks for a GPU. Until the window's first frame is on
+    // screen, a driver can end the process or never return.
+    #[cfg(desktop)]
+    let _gpu_start = (requested_renderer == renderer_preferences::RendererMode::Gpu
+        && renderer_preferences::GPU_SUPPORTED)
+        .then(|| gpu_start::guard(gpu_guard_path));
+    #[cfg(desktop)]
+    gpu_start::calling();
     #[cfg(desktop)]
     let (use_wgpu, cpu_renderer) = (
         renderer_preferences::select_backend(requested_renderer, window_frame)?,
         "software",
     );
+    #[cfg(desktop)]
+    gpu_start::returned();
     // The platform layer installs the mobile backend and names its renderer.
     #[cfg(mobile)]
     let (use_wgpu, cpu_renderer) = (false, platform::select_renderer()?);
@@ -2203,16 +2214,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // saved list width and window frame. Full settings validation still
     // happens during normal background startup.
     window_chrome::prepare(window_frame);
-    // In GPU mode the window looks for a GPU as it is created, which calls
-    // the graphics driver for the first time. From here until the window's
-    // first frame is on screen, a driver can end the process or never return.
+    // In GPU mode the window looks for a GPU again as it is created.
     #[cfg(desktop)]
-    let _gpu_start = use_wgpu.then(|| gpu_start::guard(gpu_guard_path));
-    #[cfg(desktop)]
-    gpu_start::creating();
+    gpu_start::calling();
     let app = renderer_preferences::initialize_step(use_wgpu, AppWindow::new)?;
     #[cfg(desktop)]
-    gpu_start::created();
+    gpu_start::returned();
     #[cfg(system_symbols)]
     look::apple::show(&app);
     #[cfg(system_material)]

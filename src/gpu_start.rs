@@ -19,18 +19,19 @@
 //! restarts in CPU mode for that run and tries the GPU again at the next
 //! launch, as a refusal can pass: a remote session, a driver being updated.
 //!
-//! The driver is called at three points of a start, and the watchdog times
+//! The driver is called at four points of a start, and the watchdog times
 //! each of them:
 //!
-//! 1. Creating the window's component looks for a GPU (`creating`,
-//!    `created`).
-//! 2. Showing the window only asks for it. The event loop creates the native
+//! 1. Selecting the backend looks for a GPU, which loads the driver
+//!    (`calling`, `returned`).
+//! 2. Creating the window's component looks for one again.
+//! 3. Showing the window only asks for it. The event loop creates the native
 //!    window on its next turn, and the device with it (`showing`, `beat`).
-//! 3. The first frame builds the pipelines, draws and presents (`frame`,
+//! 4. The first frame builds the pipelines, draws and presents (`frame`,
 //!    `presented`).
 //!
 //! The window is shown more than once. Closed to the background it is
-//! destroyed, and showing it again starts from the second point, so each
+//! destroyed, and showing it again starts from the third point, so each
 //! return is guarded as the first start is.
 
 use slint::ComponentHandle;
@@ -106,13 +107,14 @@ impl Drop for Session {
     }
 }
 
-/// The window's component is about to be created, which looks for a GPU.
-pub(crate) fn creating() {
+/// A step of the start that looks for a GPU is about to run: selecting the
+/// backend, or creating the window's component.
+pub(crate) fn calling() {
     STARTS.begin();
 }
 
-/// The component exists. The guard stays until a frame is presented.
-pub(crate) fn created() {
+/// The step is over. The guard stays until a frame is presented.
+pub(crate) fn returned() {
     STARTS.returned();
 }
 
