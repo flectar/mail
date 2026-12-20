@@ -545,8 +545,10 @@ for alternate in app.get("alternateIcons", []):
     icon = alternate.get("icon")
     if isinstance(icon, str) and icon.startswith("$media:"):
         key = "media:" + icon[len("$media:"):]
-        if key in ids:
-            alternate["iconId"] = ids[key]
+        # Without its id the system keeps the icon but can't switch to it.
+        if key not in ids:
+            sys.exit(f"alternate icon {alternate.get('name')!r}: {icon} is not a resource")
+        alternate["iconId"] = ids[key]
 put(module, "descriptionId", "string:module_desc")
 for ability in module.get("abilities", []):
     put(ability, "descriptionId", "string:EntryAbility_desc")
