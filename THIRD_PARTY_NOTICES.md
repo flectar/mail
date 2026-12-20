@@ -156,15 +156,23 @@ upstream source is <https://github.com/helix-editor/spellbook>. Its word index
 patch, source checksum, and verification are documented in
 [`patches/spellbook/README.md`](patches/spellbook/README.md).
 
-OpenHarmony has no system spell checker for apps, so packages for it bundle the
-American English Hunspell dictionary in `crates/spellbook/vendor/en_US`, and
-every package includes its terms. Tests and benchmarks read the dictionaries in
-`crates/spellbook/vendor`, whose provenance notes are kept with them:
+OpenHarmony has no system spell checker for apps, so packages for it bundle an
+American English Hunspell dictionary, kept unmodified in
+[`resources/spelling/en_US`](resources/spelling/en_US/README.md) with the
+checksums that pin it. Every package includes its terms:
+
+| Files | Source | License |
+| --- | --- | --- |
+| `resources/spelling/en_US` | en_US Hunspell dictionary 2020.12.07 from SCOWL, copyright © 2000-2018 Kevin Atkinson, with parts by Geoff Kuenning (the Ispell affix file) and Princeton University (WordNet 1.6), from [LibreOffice dictionaries `208a9fd80b2a182fe20f224cd615119c6323ae2e`](https://github.com/LibreOffice/dictionaries/tree/208a9fd80b2a182fe20f224cd615119c6323ae2e/en) | The terms in its upstream `README_en_US.txt`, packaged as [`LICENSES/en_US-dictionary-SCOWL.txt`](LICENSES/en_US-dictionary-SCOWL.txt) |
+
+Tests and benchmarks read the Hunspell dictionaries in
+`crates/spellbook/vendor`, which no package includes. Their provenance notes
+are kept with them:
 
 | Files | Source | Licenses |
 | --- | --- | --- |
-| `crates/spellbook/vendor/en_US` | en_US Hunspell dictionary 2017.08.24 from SCOWL, copyright © 2000-2016 Kevin Atkinson, with parts by Geoff Kuenning (the Ispell affix file) and Princeton University (WordNet 1.6), from [LibreOffice dictionaries `6feecdc45bb14d46b4273f2cf6c0e3491cbee276`](https://github.com/LibreOffice/dictionaries/tree/6feecdc45bb14d46b4273f2cf6c0e3491cbee276/en) | The terms in its upstream `README_en_US.txt`, packaged as [`LICENSES/en_US-dictionary-SCOWL.txt`](LICENSES/en_US-dictionary-SCOWL.txt). The `license.txt` (GPL 2.0) and `WordNet_license.txt` beside the files cover other parts of LibreOffice's English extension. |
-| `crates/spellbook/vendor/fr_FR` | Dictionnaires orthographiques français 7.0, Olivier R., [Grammalecte](https://grammalecte.net/) | MPL-2.0 ([`license.txt`](crates/spellbook/vendor/fr_FR/license.txt)), in no package |
+| `crates/spellbook/vendor/en_US` | en_US Hunspell dictionary 2017.08.24, from [LibreOffice dictionaries `6feecdc45bb14d46b4273f2cf6c0e3491cbee276`](https://github.com/LibreOffice/dictionaries/tree/6feecdc45bb14d46b4273f2cf6c0e3491cbee276/en) | The terms in that release's [`README_en_US.txt`](https://github.com/LibreOffice/dictionaries/blob/6feecdc45bb14d46b4273f2cf6c0e3491cbee276/en/README_en_US.txt), the same as above. The `license.txt` (GPL 2.0) and `WordNet_license.txt` beside the files cover other parts of LibreOffice's English extension. |
+| `crates/spellbook/vendor/fr_FR` | Dictionnaires orthographiques français 7.0, Olivier R., [Grammalecte](https://grammalecte.net/) | MPL-2.0 ([`license.txt`](crates/spellbook/vendor/fr_FR/license.txt)) |
 
 ## PDF preview
 

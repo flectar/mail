@@ -288,10 +288,10 @@ handled (and asserted) in the script, do not "simplify" them away:
   Mail Sync lists this device by a name people know instead of "Unnamed
   device".
 - **Spell checking**: OpenHarmony has no system spell-checking service for
-  third-party apps, so the app bundles the `en_US` Hunspell dictionary
-  (from `crates/spellbook/vendor`) and checks with
-  `flectar-spell`. The host supplies cache and data directories; words added
-  to the dictionary persist under the app's private files.
+  third-party apps, so the app bundles the `en_US` Hunspell dictionary from
+  `resources/spelling/en_US` and checks with `flectar-spell`. The host
+  supplies cache and data directories; words added to the dictionary persist
+  under the app's private files.
 
 ## Lint
 

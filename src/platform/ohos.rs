@@ -85,13 +85,11 @@ struct BundledDictionary {
     dic: &'static [u8],
 }
 
-const BUNDLED_DICTIONARIES: &[BundledDictionary] = &[
-    BundledDictionary {
-        id: "en_US",
-        aff: include_bytes!("../../crates/spellbook/vendor/en_US/en_US.aff"),
-        dic: include_bytes!("../../crates/spellbook/vendor/en_US/en_US.dic"),
-    },
-];
+const BUNDLED_DICTIONARIES: &[BundledDictionary] = &[BundledDictionary {
+    id: "en_US",
+    aff: include_bytes!("../../resources/spelling/en_US/en_US.aff"),
+    dic: include_bytes!("../../resources/spelling/en_US/en_US.dic"),
+}];
 
 struct OhosSpelling {
     speller: Speller,
