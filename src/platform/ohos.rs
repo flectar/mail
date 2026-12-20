@@ -2,13 +2,13 @@
 //! XComponent Slint backend live in that host tree; this module only holds
 //! what the shared application needs at runtime.
 
-use super::bundled_spelling::{BUNDLED, BundledSpelling};
+use super::bundled_spelling::{BUNDLED, BundledSpelling, STAMP};
 use crate::spelling::Checker;
 use flectar_mail_core::models::AppIcon;
 use std::{
     path::PathBuf,
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -50,71 +50,50 @@ pub(crate) fn app_is_active() -> bool {
     true
 }
 
-/// Spell checking uses the Hunspell dictionaries bundled in the hap, since
-/// OpenHarmony provides no spell-checking service for third-party apps.
+/// OpenHarmony has no spell checker for apps, so the app checks with the
+/// Hunspell dictionary it bundles (`super::bundled_spelling`).
 pub(crate) const CHECKS_SPELLING: bool = true;
 
-/// Where the bundled dictionaries are unpacked and their indexes kept, and
-/// where words the user adds are stored. The host sets both before startup.
-static SPELL_DIRS: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
+/// Where the bundled dictionaries are unpacked and indexed, and where the
+/// words the user adds are kept.
+static SPELLING_DIRS: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
 
-/// The shared spelling checker, created from the bundled dictionaries once a
-/// first attempt succeeds.
-static CHECKER: OnceLock<Arc<dyn Checker>> = OnceLock::new();
-/// Serializes first-time checker setup between the warmup and UI threads.
-static CHECKER_INIT: Mutex<()> = Mutex::new(());
-
-/// Supply the writable cache and durable data directories for spell checking.
-pub fn configure_spell(cache_dir: PathBuf, personal_dir: PathBuf) {
-    if SPELL_DIRS.set((cache_dir, personal_dir)).is_ok() {
-        let _ = std::thread::Builder::new()
-            .name("flectar-spell-warmup".into())
-            .spawn(|| {
-                let _ = spell_checker();
-            });
-    }
+/// Supply the cache directory for the bundled dictionaries and their indexes,
+/// and the data directory for the words the user adds, before the
+/// application starts. Nothing is written there until a message is checked.
+pub fn configure_spelling(cache_dir: PathBuf, personal_dir: PathBuf) {
+    let _ = SPELLING_DIRS.set((cache_dir, personal_dir));
 }
 
-fn spell_dirs() -> Option<(PathBuf, PathBuf)> {
-    if let Some(dirs) = SPELL_DIRS.get() {
-        return Some(dirs.clone());
-    }
-    #[cfg(test)]
-    {
-        static TEST_DIR: OnceLock<tempfile::TempDir> = OnceLock::new();
-        let dir = TEST_DIR.get_or_init(|| tempfile::tempdir().expect("spell test directory"));
-        Some((dir.path().join("cache"), dir.path().join("data")))
-    }
-    #[cfg(not(test))]
-    {
-        None
-    }
+/// The directories for spelling. Tests configure none, so they get a fixed
+/// one, which later runs reuse.
+fn spelling_dirs() -> Option<(PathBuf, PathBuf)> {
+    SPELLING_DIRS.get().cloned().or_else(|| {
+        cfg!(test).then(|| {
+            let dir = std::env::temp_dir().join("flectar-mail-spelling-test");
+            (dir.join("cache"), dir.join("data"))
+        })
+    })
 }
 
+/// The checker for the bundled dictionaries, which touches nothing on disk
+/// until a message is checked.
 pub(crate) fn spell_checker() -> Option<Arc<dyn Checker>> {
+    static CHECKER: OnceLock<Arc<dyn Checker>> = OnceLock::new();
     if let Some(checker) = CHECKER.get() {
         return Some(Arc::clone(checker));
     }
-    let Some((cache_dir, personal_dir)) = spell_dirs() else {
-        tracing::warn!("spelling: writable dictionary directories were not configured");
+    let Some((cache_dir, personal_dir)) = spelling_dirs() else {
+        tracing::warn!("spelling: the host configured no directories for the dictionaries");
         return None;
     };
-    let _initializing = CHECKER_INIT.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(checker) = CHECKER.get() {
-        return Some(Arc::clone(checker));
-    }
-    match BundledSpelling::new(BUNDLED, cache_dir, personal_dir) {
-        Ok(checker) => {
-            tracing::info!("spelling: bundled Hunspell dictionaries available");
-            let checker: Arc<dyn Checker> = Arc::new(checker);
-            let stored = CHECKER.get_or_init(|| Arc::clone(&checker));
-            Some(Arc::clone(stored))
-        }
-        Err(error) => {
-            tracing::warn!(%error, "spelling: could not unpack bundled dictionaries");
-            None
-        }
-    }
+    let checker: Arc<dyn Checker> = Arc::new(BundledSpelling::new(
+        BUNDLED,
+        STAMP,
+        cache_dir,
+        personal_dir,
+    ));
+    Some(Arc::clone(CHECKER.get_or_init(|| checker)))
 }
 
 /// Supply the application's native library directory (the hap's `libs/<abi>`,

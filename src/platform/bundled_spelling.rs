@@ -3,19 +3,26 @@
 //! `resources/spelling/<id>`, with a README that pins its files and its license by their
 //! SHA-256. Every platform's tests cover this module, reading those files from disk.
 //!
-//! `flectar_spell` indexes dictionaries from files, so the bundled ones are unpacked into the
-//! cache, where they are indexed and checked as Linux's installed ones are.
+//! Nothing touches the disk until a message is checked. `flectar_spell` indexes dictionaries
+//! from files, so the first check in a process puts copies of the bundled ones in the cache,
+//! once for each install or update of the app, and indexes them there as on Linux, except
+//! that the indexing runs in the app's own process. Each check then maps the index and keeps
+//! nothing once it returns.
 
 use crate::spelling::{Checker, Language};
 use flectar_spell::{CheckError, Dictionary, IndexCache, PersonalWords, Speller};
 use std::{
     collections::HashMap,
-    fs, io,
+    fs,
+    io::{self, Write},
     ops::Range,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Mutex, PoisonError},
     time::{Duration, Instant},
 };
+
+/// How long a dictionary that couldn't be unpacked or indexed is left out before the next try.
+const RETRY_AFTER: Duration = Duration::from_secs(60);
 
 /// A dictionary the app carries: its name, as `flectar_spell` names dictionaries, and the
 /// bytes of its two files.
@@ -35,116 +42,197 @@ pub(super) const BUNDLED: &[Bundled] = &[Bundled {
     dic: include_bytes!("../../resources/spelling/en_US/en_US.dic"),
 }];
 
+/// The stamp of this build's copies, worked out as the app is built.
+#[cfg(target_env = "ohos")]
+pub(super) const STAMP: u64 = stamp(env!("CARGO_PKG_VERSION"), BUNDLED);
+
+/// What copies of `bundled` are written from: this version of the app, and the name and size
+/// of each file. Copies with another stamp were written by another install or version, which
+/// may also have indexed them differently.
+pub(super) const fn stamp(version: &str, bundled: &[Bundled]) -> u64 {
+    let mut hash = fnv(0xcbf2_9ce4_8422_2325, version.as_bytes());
+    let mut index = 0;
+    while index < bundled.len() {
+        let entry = &bundled[index];
+        hash = fnv(hash, entry.id.as_bytes());
+        hash = fnv(hash, &(entry.aff.len() as u64).to_le_bytes());
+        hash = fnv(hash, &(entry.dic.len() as u64).to_le_bytes());
+        index += 1;
+    }
+    hash
+}
+
+/// FNV-1a, which the build can work out.
+const fn fnv(mut hash: u64, bytes: &[u8]) -> u64 {
+    let mut index = 0;
+    while index < bytes.len() {
+        hash = (hash ^ bytes[index] as u64).wrapping_mul(0x0000_0100_0000_01b3);
+        index += 1;
+    }
+    hash
+}
+
+/// Write `bytes` to `path` whole: to a temporary file first, which reaches the disk before it
+/// takes the name, so a power cut can't leave a file of the right size with other bytes.
+fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut temporary = path.as_os_str().to_owned();
+    temporary.push(format!(".{}.tmp", std::process::id()));
+    let temporary = PathBuf::from(temporary);
+    fs::File::create(&temporary)
+        .and_then(|mut file| {
+            file.write_all(bytes)?;
+            file.sync_all()
+        })
+        .and_then(|()| fs::rename(&temporary, path))
+        .inspect_err(|_| {
+            let _ = fs::remove_file(&temporary);
+        })
+}
+
 pub(super) struct BundledSpelling {
+    bundled: Vec<Bundled>,
+    stamp: u64,
+    /// The copies go in `bundled` there, with the stamp, and their indexes in `index`.
+    cache_dir: PathBuf,
     speller: Speller,
+    /// The copies of `bundled`, in the same order.
     dictionaries: Vec<Dictionary>,
-    /// Dictionaries whose last index attempt failed, and when to retry them.
+    /// Whether the copies were found or put in place since the process started. Held while
+    /// unpacking or indexing, so two messages don't do either twice.
+    setup: Mutex<bool>,
+    /// Dictionaries that couldn't be unpacked or indexed, and when to try them again.
     failed: Mutex<HashMap<String, Instant>>,
-    indexing: Mutex<()>,
-}
-
-fn write_if_changed(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    if fs::read(path).is_ok_and(|existing| existing == bytes) {
-        return Ok(());
-    }
-    let extension = path
-        .extension()
-        .and_then(|value| value.to_str())
-        .unwrap_or("tmp");
-    let temporary = path.with_extension(format!("{extension}.tmp"));
-    fs::write(&temporary, bytes)?;
-    fs::rename(&temporary, path)
-}
-
-fn bundled_stamp(bundled: &[Bundled]) -> String {
-    let mut hash = 0xcbf2_9ce4_8422_2325u64;
-    for entry in bundled {
-        for bytes in [entry.aff, entry.dic] {
-            hash = (hash ^ bytes.len() as u64).wrapping_mul(0x100_0000_01b3);
-            for &byte in bytes {
-                hash = (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3);
-            }
-        }
-    }
-    format!("{}:{hash:016x}", env!("CARGO_PKG_VERSION"))
 }
 
 impl BundledSpelling {
+    /// The checker for `bundled`, whose copies `stamp` describes, unpacked into `cache_dir`
+    /// and with the words the user adds kept in `personal_dir`. Nothing touches the disk until
+    /// a message is checked.
     pub(super) fn new(
-        bundled_dictionaries: &[Bundled],
+        bundled: &[Bundled],
+        stamp: u64,
         cache_dir: PathBuf,
         personal_dir: PathBuf,
-    ) -> io::Result<Self> {
-        let bundled = cache_dir.join("bundled");
-        fs::create_dir_all(&bundled)?;
-        let stamp_path = bundled.join("stamp");
-        let expected_stamp = bundled_stamp(bundled_dictionaries);
-        let stamp_matches =
-            fs::read_to_string(&stamp_path).is_ok_and(|stamp| stamp.trim_end() == expected_stamp);
-        let mut write_stamp = !stamp_matches;
-        let mut dictionaries = Vec::new();
-        for entry in bundled_dictionaries {
-            let aff = bundled.join(format!("{}.aff", entry.id));
-            let dic = bundled.join(format!("{}.dic", entry.id));
-            // A matching stamp lets later launches skip reading the unpacked
-            // dictionaries to compare them byte for byte.
-            let unchanged = |path: &Path, bytes: &[u8]| {
-                stamp_matches
-                    && fs::metadata(path).is_ok_and(|metadata| {
-                        metadata.is_file() && metadata.len() == bytes.len() as u64
-                    })
-            };
-            if !unchanged(&aff, entry.aff) {
-                write_if_changed(&aff, entry.aff)?;
-                write_stamp = true;
-            }
-            if !unchanged(&dic, entry.dic) {
-                write_if_changed(&dic, entry.dic)?;
-                write_stamp = true;
-            }
-            dictionaries.push(Dictionary {
+    ) -> Self {
+        let copies = cache_dir.join("bundled");
+        let dictionaries = bundled
+            .iter()
+            .map(|entry| Dictionary {
                 name: entry.id.to_owned(),
-                aff,
-                dic,
-            });
-        }
-        if write_stamp {
-            fs::write(&stamp_path, &expected_stamp)?;
-        }
-        let speller = Speller::new(
-            IndexCache::new(cache_dir.join("index")),
-            Some(PersonalWords::new(personal_dir)),
-        );
-        Ok(Self {
-            speller,
+                aff: copies.join(format!("{}.aff", entry.id)),
+                dic: copies.join(format!("{}.dic", entry.id)),
+            })
+            .collect();
+        Self {
+            bundled: bundled.to_vec(),
+            stamp,
+            speller: Speller::new(
+                IndexCache::new(cache_dir.join("index")),
+                Some(PersonalWords::new(personal_dir)),
+            ),
+            cache_dir,
             dictionaries,
+            setup: Mutex::new(false),
             failed: Mutex::new(HashMap::new()),
-            indexing: Mutex::new(()),
-        })
+        }
     }
 
-    fn dictionaries_for(&self, languages: &[String]) -> Vec<Dictionary> {
-        let failed = self.failed.lock().unwrap_or_else(|e| e.into_inner());
-        let now = Instant::now();
-        languages
-            .iter()
-            .filter_map(|id| {
-                self.dictionaries
-                    .iter()
-                    .find(|dictionary| &dictionary.name == id)
-            })
-            .filter(|dictionary| {
-                failed
-                    .get(&dictionary.name)
-                    .is_none_or(|retry_at| *retry_at <= now)
-            })
-            .cloned()
-            .collect()
+    /// Put the copies in place where they aren't, and return how many files that wrote. When
+    /// the stamp differs, the copies and their indexes start over. Otherwise the stamp vouches
+    /// for the copies' bytes, so only a missing copy or one of another size is written again.
+    fn unpack(&self) -> io::Result<usize> {
+        let copies = self.cache_dir.join("bundled");
+        let indexes = self.cache_dir.join("index");
+        let stamp_path = copies.join("stamp");
+        let stamp = format!("{:016x}\n", self.stamp);
+        let current = fs::read_to_string(&stamp_path).is_ok_and(|found| found == stamp);
+        if !current {
+            // An earlier version may have bundled other dictionaries, or indexed differently.
+            for old in [&copies, &indexes] {
+                if let Err(error) = fs::remove_dir_all(old)
+                    && error.kind() != io::ErrorKind::NotFound
+                {
+                    return Err(error);
+                }
+            }
+        }
+        fs::create_dir_all(copies)?;
+        let mut written = 0;
+        for (entry, dictionary) in self.bundled.iter().zip(&self.dictionaries) {
+            for (path, bytes) in [(&dictionary.aff, entry.aff), (&dictionary.dic, entry.dic)] {
+                let in_place = current
+                    && fs::metadata(path).is_ok_and(|metadata| {
+                        metadata.is_file() && metadata.len() == bytes.len() as u64
+                    });
+                if !in_place {
+                    write_atomically(path, bytes)?;
+                    written += 1;
+                }
+            }
+        }
+        if !current {
+            // Last, so that the stamp only ever vouches for copies in place.
+            write_atomically(&stamp_path, stamp.as_bytes())?;
+        }
+        Ok(written)
+    }
+
+    /// The copies for `languages`, in that order, leaving out any that failed a moment ago.
+    /// The first call that wants one since the process started puts the copies in place.
+    fn dictionaries(&self, languages: &[String]) -> Vec<Dictionary> {
+        let wanted: Vec<Dictionary> = {
+            let failed = self.failed.lock().unwrap_or_else(PoisonError::into_inner);
+            let now = Instant::now();
+            languages
+                .iter()
+                .filter_map(|id| {
+                    self.dictionaries
+                        .iter()
+                        .find(|dictionary| &dictionary.name == id)
+                })
+                .filter(|dictionary| {
+                    failed
+                        .get(&dictionary.name)
+                        .is_none_or(|retry_at| *retry_at <= now)
+                })
+                .cloned()
+                .collect()
+        };
+        if wanted.is_empty() {
+            return wanted;
+        }
+        let mut unpacked = self.setup.lock().unwrap_or_else(PoisonError::into_inner);
+        if !*unpacked {
+            match self.unpack() {
+                Ok(written) => {
+                    *unpacked = true;
+                    if written > 0 {
+                        tracing::info!(written, "spelling: unpacked the bundled dictionaries");
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "spelling: could not unpack the bundled dictionaries");
+                    self.back_off(&self.dictionaries);
+                    return Vec::new();
+                }
+            }
+        }
+        wanted
+    }
+
+    /// Leave `dictionaries` out for a while, since they couldn't be unpacked or indexed.
+    fn back_off(&self, dictionaries: &[Dictionary]) {
+        let retry_at = Instant::now() + RETRY_AFTER;
+        let mut failed = self.failed.lock().unwrap_or_else(PoisonError::into_inner);
+        for dictionary in dictionaries {
+            failed.insert(dictionary.name.clone(), retry_at);
+        }
     }
 
     fn index(&self, unindexed: &[Dictionary]) {
-        let _indexing = self.indexing.lock().unwrap_or_else(|e| e.into_inner());
+        let _setup = self.setup.lock().unwrap_or_else(PoisonError::into_inner);
         for dictionary in unindexed {
+            // Another message may have indexed it while this one waited.
             if self.speller.cache().is_built(dictionary) {
                 continue;
             }
@@ -152,51 +240,49 @@ impl BundledSpelling {
                 Ok(()) => {
                     self.failed
                         .lock()
-                        .unwrap_or_else(|e| e.into_inner())
+                        .unwrap_or_else(PoisonError::into_inner)
                         .remove(&dictionary.name);
                     tracing::info!(
                         dictionary = %dictionary.name,
-                        "spelling: indexed bundled dictionary"
+                        "spelling: indexed a bundled dictionary"
                     );
                 }
                 Err(error) => {
                     tracing::warn!(
                         %error,
                         dictionary = %dictionary.name,
-                        "spelling: bundled dictionary unusable"
+                        "spelling: could not index a bundled dictionary"
                     );
-                    self.failed
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .insert(
-                            dictionary.name.clone(),
-                            Instant::now() + Duration::from_secs(60),
-                        );
+                    self.back_off(std::slice::from_ref(dictionary));
                 }
             }
         }
     }
 
+    /// Run `checked` on the copies for `languages`, first putting back any that were deleted
+    /// and indexing those that need it. Where no copy is usable, `checked` gets none, so
+    /// nothing is misspelled, as on Linux.
     fn with_dictionaries<T>(
         &self,
         languages: &[String],
         checked: impl Fn(&[Dictionary]) -> Result<T, CheckError>,
     ) -> Result<T, String> {
-        let dictionaries = self.dictionaries_for(languages);
-        if dictionaries.is_empty() {
-            return Err("No usable spelling dictionary is available.".into());
-        }
-        match checked(&dictionaries) {
+        let result = match checked(&self.dictionaries(languages)) {
+            // The system cleared the cache while the app ran.
+            Err(CheckError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+                *self.setup.lock().unwrap_or_else(PoisonError::into_inner) = false;
+                checked(&self.dictionaries(languages))
+            }
+            result => result,
+        };
+        let result = match result {
             Err(CheckError::Unindexed(unindexed)) => {
                 self.index(&unindexed);
-                let dictionaries = self.dictionaries_for(languages);
-                if dictionaries.is_empty() {
-                    return Err("No usable spelling dictionary is available.".into());
-                }
-                checked(&dictionaries).map_err(|error| error.to_string())
+                checked(&self.dictionaries(languages))
             }
-            result => result.map_err(|error| error.to_string()),
-        }
+            result => result,
+        };
+        result.map_err(|error| error.to_string())
     }
 }
 
@@ -218,9 +304,6 @@ impl Checker for BundledSpelling {
         skip: &[Range<usize>],
         ignored: &[String],
     ) -> Result<Vec<Range<usize>>, String> {
-        if languages.is_empty() {
-            return Ok(Vec::new());
-        }
         self.with_dictionaries(languages, |dictionaries| {
             self.speller.check(text, dictionaries, skip, |word| {
                 ignored.iter().any(|ignored| ignored == word)
@@ -277,12 +360,22 @@ mod tests {
         dic: b"2\nsaluton\nmondo\n",
     };
 
-    /// The same dictionary as an update of the app changes it.
+    /// The same dictionary as another build of the app changes it.
     const UPDATED: Bundled = Bundled {
         id: "eo",
         aff: SMALL.aff,
         dic: b"3\nsaluton\nmondo\nkato\n",
     };
+
+    /// The checker as `version` of the app starts it, with its cache and data in `root`.
+    fn start(root: &Path, bundled: Bundled, version: &str) -> BundledSpelling {
+        BundledSpelling::new(
+            &[bundled],
+            stamp(version, &[bundled]),
+            root.join("cache"),
+            root.join("data"),
+        )
+    }
 
     fn misspelled(checker: &BundledSpelling, text: &str, language: &str) -> Vec<String> {
         checker
@@ -325,15 +418,7 @@ mod tests {
     #[test]
     fn the_bundled_english_dictionary_checks_suggests_and_keeps_added_words() {
         let root = tempfile::tempdir().unwrap();
-        let start = || {
-            BundledSpelling::new(
-                &[english()],
-                root.path().join("cache"),
-                root.path().join("data"),
-            )
-            .unwrap()
-        };
-        let checker = start();
+        let checker = start(root.path(), english(), "1");
         let ids: Vec<String> = checker
             .languages()
             .into_iter()
@@ -357,7 +442,8 @@ mod tests {
         checker.add_word("Flectar", "en_US").unwrap();
         assert!(misspelled(&checker, "Flectar", "en_US").is_empty());
         // The word stays added when the app starts again.
-        assert!(misspelled(&start(), "Flectar", "en_US").is_empty());
+        let restarted = start(root.path(), english(), "1");
+        assert!(misspelled(&restarted, "Flectar", "en_US").is_empty());
         assert_eq!(
             fs::read_to_string(root.path().join("data/en_US.dic")).unwrap(),
             "Flectar\n"
@@ -365,20 +451,30 @@ mod tests {
     }
 
     #[test]
+    fn nothing_is_written_until_a_message_is_checked() {
+        let root = tempfile::tempdir().unwrap();
+        let checker = start(root.path(), SMALL, "1");
+        assert_eq!(checker.languages().len(), 1);
+        assert!(misspelled(&checker, "saluton kato", "xx_XX").is_empty());
+        assert!(!root.path().join("cache").exists());
+
+        assert_eq!(misspelled(&checker, "saluton kato", "eo"), ["kato"]);
+        assert!(root.path().join("cache/bundled/stamp").is_file());
+    }
+
+    #[test]
     fn a_second_start_rewrites_nothing() {
         let root = tempfile::tempdir().unwrap();
         let cache = root.path().join("cache");
-        let start =
-            || BundledSpelling::new(&[SMALL], cache.clone(), root.path().join("data")).unwrap();
-        let first = start();
+        let first = start(root.path(), SMALL, "1");
         assert_eq!(misspelled(&first, "saluton kato", "eo"), ["kato"]);
-        // The index names the dictionary's time, so it's indexed again once dated back.
+        // The index names the copies' times, so it's indexed again once they're dated back.
         backdate(&cache);
         assert_eq!(misspelled(&first, "saluton kato", "eo"), ["kato"]);
         backdate(&cache);
         let before = listing(&cache);
 
-        let second = start();
+        let second = start(root.path(), SMALL, "1");
         assert_eq!(misspelled(&second, "saluton kato", "eo"), ["kato"]);
         assert_eq!(listing(&cache), before);
     }
@@ -387,37 +483,84 @@ mod tests {
     fn a_changed_short_or_missing_file_is_written_again_and_indexed() {
         let root = tempfile::tempdir().unwrap();
         let cache = root.path().join("cache");
-        let start = |bundled: Bundled| {
-            BundledSpelling::new(&[bundled], cache.clone(), root.path().join("data")).unwrap()
-        };
-        assert_eq!(misspelled(&start(SMALL), "saluton kato", "eo"), ["kato"]);
-        // An update of the app that changes the dictionary.
-        assert!(misspelled(&start(UPDATED), "saluton kato", "eo").is_empty());
+        let small = start(root.path(), SMALL, "1");
+        assert_eq!(misspelled(&small, "saluton kato", "eo"), ["kato"]);
+        // A build that changes the dictionary.
+        let updated = start(root.path(), UPDATED, "1");
+        assert!(misspelled(&updated, "saluton kato", "eo").is_empty());
 
         // A copy cut short, as by a full disk, and a deleted one.
         let dic = cache.join("bundled/eo.dic");
         fs::write(&dic, b"1\nsaluton\n").unwrap();
-        assert!(misspelled(&start(UPDATED), "saluton kato", "eo").is_empty());
-        assert_eq!(fs::read(&dic).unwrap(), UPDATED.dic);
+        let restarted = start(root.path(), UPDATED, "1");
+        assert!(misspelled(&restarted, "saluton kato", "eo").is_empty());
+        assert_eq!(fs::read(dic).unwrap(), UPDATED.dic);
         let aff = cache.join("bundled/eo.aff");
         fs::remove_file(&aff).unwrap();
-        assert!(misspelled(&start(UPDATED), "saluton kato", "eo").is_empty());
-        assert_eq!(fs::read(&aff).unwrap(), UPDATED.aff);
+        let restarted = start(root.path(), UPDATED, "1");
+        assert!(misspelled(&restarted, "saluton kato", "eo").is_empty());
+        assert_eq!(fs::read(aff).unwrap(), UPDATED.aff);
     }
 
     #[test]
-    fn unknown_spelling_languages_are_refused() {
+    fn a_cleared_cache_is_unpacked_again() {
         let root = tempfile::tempdir().unwrap();
-        let checker = BundledSpelling::new(
-            &[SMALL],
-            root.path().join("cache"),
-            root.path().join("data"),
-        )
-        .unwrap();
-        let error = checker
-            .check("hello", &["xx_XX".to_owned()], &[], &[])
-            .unwrap_err();
-        assert!(error.contains("No usable spelling dictionary"), "{error}");
+        let cache = root.path().join("cache");
+        let checker = start(root.path(), SMALL, "1");
+        assert_eq!(misspelled(&checker, "saluton kato", "eo"), ["kato"]);
+        // The system clears the app's cache while it runs: all of it, or the copies alone.
+        for cleared in [cache.clone(), cache.join("bundled")] {
+            fs::remove_dir_all(cleared).unwrap();
+            assert_eq!(misspelled(&checker, "saluton kato", "eo"), ["kato"]);
+            assert!(cache.join("bundled/eo.dic").is_file());
+        }
+    }
+
+    #[test]
+    fn an_update_leaves_nothing_of_the_version_before() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = root.path().join("cache");
+        let before = start(root.path(), SMALL, "1");
+        assert_eq!(misspelled(&before, "saluton kato", "eo"), ["kato"]);
+        // What the version before left: a dictionary it bundled and this one doesn't, and
+        // indexes in a format this one can't read.
+        fs::write(cache.join("bundled/fr_FR.dic"), b"1\nbonjour\n").unwrap();
+        fs::write(cache.join("index/fr_FR-0123456789abcdef.idx"), b"old").unwrap();
+        for (path, _) in listing(&cache.join("index")) {
+            fs::write(path, b"another format").unwrap();
+        }
+
+        let updated = start(root.path(), SMALL, "2");
+        assert_eq!(misspelled(&updated, "saluton kato", "eo"), ["kato"]);
+        assert!(!cache.join("bundled/fr_FR.dic").exists());
+        assert!(!cache.join("index/fr_FR-0123456789abcdef.idx").exists());
+    }
+
+    #[test]
+    fn no_usable_dictionary_checks_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        // A language that isn't bundled.
+        let checker = start(root.path(), SMALL, "1");
+        assert!(misspelled(&checker, "saluton kato", "xx_XX").is_empty());
+        let unknown = ["xx_XX".to_owned()];
+        assert!(checker.suggest("kato", &unknown).unwrap().is_empty());
+
+        // A dictionary that can't be indexed, also when asked again.
+        let broken = Bundled {
+            id: "eo",
+            aff: b"SET ISCII-DEVANAGARI\n",
+            dic: SMALL.dic,
+        };
+        let checker = start(&root.path().join("broken"), broken, "1");
+        for _ in 0..2 {
+            assert!(misspelled(&checker, "saluton kato", "eo").is_empty());
+        }
+
+        // A cache that can't be written to.
+        let file = root.path().join("file");
+        fs::write(&file, b"").unwrap();
+        let checker = start(&file, SMALL, "1");
+        assert!(misspelled(&checker, "saluton kato", "eo").is_empty());
     }
 
     /// The files a dictionary's README pins, each with its SHA-256: the rows of its table,

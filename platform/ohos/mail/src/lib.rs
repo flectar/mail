@@ -318,7 +318,7 @@ fn run_mail() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync
     let cache = PathBuf::from(APP_CACHE_ROOT);
     fs::create_dir_all(&internal)?;
     fs::create_dir_all(&cache)?;
-    flectar_mail::platform::configure_spell(cache.join("spelling"), internal.join("spelling"));
+    flectar_mail::platform::configure_spelling(cache.join("spelling"), internal.join("spelling"));
 
     // Credentials live in the system Asset Store. Debug builds may opt into a
     // plaintext file store on devices where the asset service is unavailable;
