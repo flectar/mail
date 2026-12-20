@@ -384,6 +384,7 @@ pub(super) fn trim_while_hidden(app: &AppWindow) {
 
 /// Run `hook` once the window is visible: now, or when a background start
 /// first shows it.
+#[cfg(desktop)]
 pub(super) fn when_first_shown(app: &AppWindow, hook: impl FnOnce() + 'static) {
     if app.window().is_visible() {
         hook();

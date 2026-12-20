@@ -146,11 +146,13 @@ fn beat(app: slint::Weak<crate::AppWindow>, call: u64) {
 
 /// A frame is about to be drawn and presented. Returns whether it is the
 /// first of a start, for the caller to report once it is on screen.
+#[cfg_attr(not(feature = "gpu-renderer"), allow(dead_code))]
 pub(crate) fn frame() -> bool {
     STARTS.frame()
 }
 
 /// A frame of the window is on screen: this start is over.
+#[cfg_attr(not(feature = "gpu-renderer"), allow(dead_code))]
 pub(crate) fn presented() {
     STARTS.finish();
 }
