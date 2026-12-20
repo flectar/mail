@@ -18,6 +18,7 @@ pub mod event_reminders;
 pub mod ews;
 pub mod folders;
 pub mod gmail;
+pub(crate) mod graph_contacts;
 pub(crate) mod graph_sends;
 pub mod jmap_calendars;
 pub mod jmap_contacts;
