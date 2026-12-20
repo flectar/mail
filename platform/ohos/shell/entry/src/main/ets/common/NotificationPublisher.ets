@@ -11,6 +11,10 @@ import { util } from '@kit.ArkTS';
 
 const LOG_TAG = 'FlectarOhos';
 export const ACTION_TOKEN_STORE = 'flectar_notifications';
+// The token in GSKV, under a name of its own: earlier builds keep it in an XML
+// file named ACTION_TOKEN_STORE, and the system won't open a name as GSKV once
+// its XML file exists.
+const SHARED_ACTION_TOKEN_STORE = 'flectar_notification_token';
 export const ACTION_TOKEN_KEY = 'action_token';
 // NotificationFlagStatus.TYPE_CLOSE; the SDK does not export the enum here.
 const NOTIFICATION_FLAG_CLOSE = 2;
@@ -66,11 +70,15 @@ export function actionToken(context: common.Context): Promise<string> {
 
 // GSKV keeps the token safe for the window and the background check, which
 // run in separate processes; XML preferences must not be shared that way.
+// A system without GSKV keeps the XML store.
 function actionTokenOptions(): preferences.Options {
-  return {
-    name: ACTION_TOKEN_STORE,
-    storageType: preferences.StorageType.GSKV,
-  };
+  if (preferences.isStorageTypeSupported(preferences.StorageType.GSKV)) {
+    return {
+      name: SHARED_ACTION_TOKEN_STORE,
+      storageType: preferences.StorageType.GSKV,
+    };
+  }
+  return { name: ACTION_TOKEN_STORE };
 }
 
 async function loadActionToken(context: common.Context): Promise<string> {
