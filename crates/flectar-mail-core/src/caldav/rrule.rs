@@ -27,10 +27,12 @@ const MAX_OCCURRENCES: usize = 250;
 /// February 30, stops. A rule with COUNT is walked from its start.
 const MAX_PERIODS: usize = 1_000_000;
 /// The starts one expansion makes at most, those before the window too,
-/// so that a rule with many starts a day can't fill memory.
+/// so that a rule with many starts a day can't fill memory. A rule that
+/// reaches it shows only the occurrences found before.
 const MAX_WALLS: usize = 1_000_000;
 /// The starts one expansion builds at most, those BYSETPOS drops too, so
-/// that a rule keeping few of many starts a period stops.
+/// that a rule keeping few of many starts a period stops. A rule that
+/// reaches it shows only the occurrences found before.
 const MAX_BUILT: usize = 10_000_000;
 /// How far before the window a series without COUNT starts its walk, so that
 /// an occurrence moved on its own from a little earlier still shows.
@@ -485,6 +487,7 @@ impl Rule {
             let per_day = self.by_hour.len() * self.by_minute.len() * self.by_second.len();
             // A period with more starts than one view may hold ends the walk.
             if days.len().saturating_mul(per_day) > MAX_CANDIDATES {
+                self.reached("starts in one period");
                 return None;
             }
             for date in days {
@@ -596,18 +599,19 @@ impl Rule {
         for _ in 0..MAX_PERIODS {
             let unit = base + k * step;
             let Some(period_start) = self.period_start(unit) else {
-                break;
+                return out;
             };
             // A year of weeks may start up to three days before its year.
             if period_start - Duration::days(7) > horizon {
-                break;
+                return out;
             }
             let Some(period) = self.period(unit) else {
-                break;
+                return out;
             };
             built += period.built;
             if built > MAX_BUILT {
-                break;
+                self.reached("starts built");
+                return out;
             }
             for wall in period.starts {
                 if wall <= start {
@@ -615,7 +619,11 @@ impl Rule {
                 }
                 // With the start, COUNT walls are all there may be.
                 let full = self.count.is_some_and(|count| out.len() + 1 >= count);
-                if wall > horizon || counted >= MAX_CANDIDATES || out.len() >= MAX_WALLS || full {
+                if wall > horizon || full {
+                    return out;
+                }
+                if counted >= MAX_CANDIDATES || out.len() >= MAX_WALLS {
+                    self.reached("starts made");
                     return out;
                 }
                 counted += usize::from(wall >= shown);
@@ -626,7 +634,15 @@ impl Rule {
                 None => k + 1,
             };
         }
+        self.reached("periods walked");
         out
+    }
+
+    /// Notes that the cap `cap` stopped a walk, so that a series shown cut
+    /// off can be told from one that ends. Only the cap and the frequency,
+    /// nothing of the event.
+    fn reached(&self, cap: &str) {
+        tracing::debug!(cap, freq = ?self.freq, "repeat rule walk stopped at a cap");
     }
 }
 
