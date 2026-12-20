@@ -555,9 +555,9 @@ struct Summary {
     not_after: Option<i64>,
 }
 
-const SEQUENCE: u8 = 0x30;
+pub(super) const SEQUENCE: u8 = 0x30;
 const SET: u8 = 0x31;
-const OID: u8 = 0x06;
+pub(super) const OID: u8 = 0x06;
 /// The `[0]` that holds a certificate's version.
 const VERSION: u8 = 0xa0;
 /// id-at-commonName and id-at-organizationName (RFC 5280 A.1).
@@ -603,7 +603,7 @@ fn described(name: &[u8]) -> String {
 
 /// The first DER element of `input`: its tag, its contents, and what
 /// follows it.
-fn element(input: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+pub(super) fn element(input: &[u8]) -> Option<(u8, &[u8], &[u8])> {
     let (&tag, rest) = input.split_first()?;
     // Tags above 30 take more bytes, and no element read here has one.
     if tag & 0x1f == 0x1f {
@@ -630,7 +630,7 @@ fn element(input: &[u8]) -> Option<(u8, &[u8], &[u8])> {
     Some((tag, contents, rest))
 }
 
-fn expect(input: &[u8], tag: u8) -> Option<(&[u8], &[u8])> {
+pub(super) fn expect(input: &[u8], tag: u8) -> Option<(&[u8], &[u8])> {
     let (found, contents, rest) = element(input)?;
     (found == tag).then_some((contents, rest))
 }
