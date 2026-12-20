@@ -33,6 +33,10 @@ struct Cache {
     /// Rows being read, with their thread and the token their result must
     /// still carry to be kept.
     in_flight: HashMap<i32, (Option<i64>, u64)>,
+    /// Rows whose conversation was over [`BUDGET`], with their thread and
+    /// message, so they aren't read again while they stay next to the open
+    /// message.
+    too_big: HashMap<i32, (Option<i64>, Option<i64>)>,
     next_token: u64,
 }
 
@@ -45,6 +49,7 @@ pub(crate) fn clear() {
     CACHE.with_borrow_mut(|cache| {
         cache.entries.clear();
         cache.in_flight.clear();
+        cache.too_big.clear();
     });
 }
 
@@ -62,6 +67,7 @@ pub(crate) fn invalidate(changed_threads: &HashSet<i64>, all: bool) {
         cache.entries.retain(|entry| keep(entry.thread_id));
         // Reads under way for those threads may have seen the old state.
         cache.in_flight.retain(|_, (thread, _)| keep(*thread));
+        cache.too_big.retain(|_, (thread, _)| keep(*thread));
         if render_timings_enabled() {
             eprintln!(
                 "body prefetch invalidate all={all} threads={} dropped={}",
@@ -108,6 +114,7 @@ fn keep_only(rows: &[MailMessage]) {
     CACHE.with_borrow_mut(|cache| {
         cache.entries.retain(|entry| wanted(entry.row_id));
         cache.in_flight.retain(|row_id, _| wanted(*row_id));
+        cache.too_big.retain(|row_id, _| wanted(*row_id));
     });
 }
 
@@ -132,63 +139,76 @@ pub(crate) fn load(core: &CoreMailSource, runtime: &tokio::runtime::Handle, rows
         if row.thread_id.is_none() && row.message_id.is_none() {
             continue;
         }
-        let token = CACHE.with_borrow_mut(|cache| {
-            if cache.in_flight.contains_key(&row.id)
-                || cache.entries.iter().any(|entry| entry.row_id == row.id)
-            {
-                None
-            } else {
-                cache.next_token = cache.next_token.wrapping_add(1);
-                cache.in_flight.insert(row.id, (row.thread_id, cache.next_token));
-                Some(cache.next_token)
-            }
-        });
-        let Some(token) = token else {
+        let Some(token) = start_read(&row) else {
             continue;
         };
         let core = core.clone();
         runtime.spawn(async move {
             let result = core.load_stored_conversation(&row).await;
-            let _ = slint::invoke_from_event_loop(move || {
-                CACHE.with_borrow_mut(|cache| {
-                    if cache.in_flight.get(&row.id).map(|(_, t)| *t) != Some(token) {
-                        return;
-                    }
-                    cache.in_flight.remove(&row.id);
-                    let conversation = match result {
-                        Ok(Some(conversation)) => conversation,
-                        // Not stored yet: it loads the usual way when opened.
-                        Ok(None) => return,
-                        Err(error) => {
-                            if render_timings_enabled() {
-                                eprintln!("body prefetch failed: {error}");
-                            }
-                            return;
-                        }
-                    };
-                    if render_timings_enabled() {
-                        eprintln!(
-                            "body prefetch loaded row={} messages={}",
-                            row.id,
-                            conversation.messages.len()
-                        );
-                    }
-                    if size(&conversation) > BUDGET {
-                        if render_timings_enabled() {
-                            eprintln!("body prefetch over budget row={}", row.id);
-                        }
-                        return;
-                    }
-                    cache.entries.push(Entry {
-                        row_id: row.id,
-                        thread_id: row.thread_id,
-                        message_id: row.message_id,
-                        conversation,
-                    });
-                });
-            });
+            let _ = slint::invoke_from_event_loop(move || finish_read(&row, token, result));
         });
     }
+}
+
+/// Marks `row` as being read and gives the token its result must carry, or
+/// `None` when it is cached, being read, or known to be over [`BUDGET`].
+fn start_read(row: &MailMessage) -> Option<u64> {
+    CACHE.with_borrow_mut(|cache| {
+        if cache.in_flight.contains_key(&row.id)
+            || cache.entries.iter().any(|entry| entry.row_id == row.id)
+            || cache.too_big.get(&row.id) == Some(&(row.thread_id, row.message_id))
+        {
+            return None;
+        }
+        cache.next_token = cache.next_token.wrapping_add(1);
+        cache
+            .in_flight
+            .insert(row.id, (row.thread_id, cache.next_token));
+        Some(cache.next_token)
+    })
+}
+
+/// Keeps what was read for `row`, if it's still wanted with `token`.
+fn finish_read(row: &MailMessage, token: u64, result: Result<Option<MailConversation>, String>) {
+    CACHE.with_borrow_mut(|cache| {
+        if cache.in_flight.get(&row.id).map(|(_, t)| *t) != Some(token) {
+            return;
+        }
+        cache.in_flight.remove(&row.id);
+        let conversation = match result {
+            Ok(Some(conversation)) => conversation,
+            // Not stored yet: it loads the usual way when opened.
+            Ok(None) => return,
+            Err(error) => {
+                if render_timings_enabled() {
+                    eprintln!("body prefetch failed: {error}");
+                }
+                return;
+            }
+        };
+        if render_timings_enabled() {
+            eprintln!(
+                "body prefetch loaded row={} messages={}",
+                row.id,
+                conversation.messages.len()
+            );
+        }
+        if size(&conversation) > BUDGET {
+            if render_timings_enabled() {
+                eprintln!("body prefetch over budget row={}", row.id);
+            }
+            cache
+                .too_big
+                .insert(row.id, (row.thread_id, row.message_id));
+            return;
+        }
+        cache.entries.push(Entry {
+            row_id: row.id,
+            thread_id: row.thread_id,
+            message_id: row.message_id,
+            conversation,
+        });
+    });
 }
 
 #[cfg(test)]
@@ -235,6 +255,36 @@ mod tests {
         keep(5, 50);
         clear();
         assert!(take_row(5, Some(50), None).is_none());
+    }
+
+    /// A conversation over the budget isn't kept, and isn't read again while
+    /// its row stays next to the open message and its thread is unchanged.
+    #[test]
+    fn a_conversation_over_the_budget_is_read_once() {
+        let read_too_big = || {
+            let token = start_read(&row(1)).unwrap();
+            let mut message = row(1);
+            message.html = Some("a".repeat(BUDGET + 1));
+            let messages = vec![message];
+            finish_read(&row(1), token, Ok(Some(MailConversation { messages })));
+        };
+        clear();
+        read_too_big();
+        assert!(
+            CACHE.with_borrow(|cache| cache.entries.is_empty()),
+            "not kept"
+        );
+        assert_eq!(start_read(&row(1)), None, "not read again");
+        keep_only(&[row(2)]);
+        assert!(start_read(&row(1)).is_some(), "read again once it's left");
+        clear();
+        read_too_big();
+        invalidate(&HashSet::from([10]), false);
+        assert!(
+            start_read(&row(1)).is_some(),
+            "read again once it's changed"
+        );
+        clear();
     }
 
     #[test]
