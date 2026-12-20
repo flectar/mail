@@ -1103,6 +1103,54 @@ fn blocks_message() -> MailMessage {
     message
 }
 
+/// A newly selected message waits for the frame that shows the list's new
+/// highlight (#1066). Until then the reader keeps the previous message whole,
+/// its label chips included, and then shows the new one whole.
+#[test]
+fn a_new_message_waits_whole_for_the_next_frame() {
+    let label = |id: i64, name: &str| flectar_mail_core::models::Label {
+        id,
+        name: name.into(),
+        color: "#6b7280".into(),
+        keyword: format!("label{id}"),
+        position: id,
+        owner_account_id: None,
+        is_auto: false,
+        list_visibility: Default::default(),
+    };
+    let mut first = blocks_message();
+    first.labels = vec![1];
+    let mut second = first.clone();
+    second.id = first.id + 1;
+    second.thread_id = first.thread_id.map(|thread| thread + 1);
+    second.message_id = first.message_id.map(|message| message + 1);
+    second.labels = vec![2];
+    let (first_id, second_id) = (first.id, second.id);
+    let view = SoftwareReader::new(vec![first, second]);
+    view.state.borrow_mut().labels = vec![label(1, "News"), label(2, "Work")];
+    view.state.borrow_mut().selected_id = Some(first_id);
+    view.render();
+    let shown = || {
+        let chips = view
+            .app
+            .global::<ReaderUi>()
+            .get_mail_labels()
+            .iter()
+            .map(|row| row.id)
+            .collect::<Vec<_>>();
+        (view.app.global::<EmailReader>().get_message_id(), chips)
+    };
+    assert_eq!(shown(), (first_id, vec![1]));
+
+    crate::next_frame::report_redraws();
+    view.state.borrow_mut().selected_id = Some(second_id);
+    render_current(&view.app, &view.state, view.runtime.handle()).unwrap();
+    assert_eq!(shown(), (first_id, vec![1]), "until the frame is drawn");
+    crate::next_frame::redraw();
+    slint::platform::update_timers_and_animations();
+    assert_eq!(shown(), (second_id, vec![2]));
+}
+
 /// Until the window reports the reading pane's width, tiles are painted for
 /// the fallback width, and the ratio they're drawn at must follow it: against
 /// a width of 0 it scaled them up hundreds of times.
