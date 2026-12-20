@@ -10597,3 +10597,6 @@ async fn jmap_calendar_colors_and_defaults_chosen_elsewhere_follow() {
     );
     mock.task.abort();
 }
+
+#[path = "calendar_live_tests.rs"]
+mod calendar_live_tests;
