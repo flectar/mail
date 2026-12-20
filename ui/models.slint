@@ -454,6 +454,9 @@ export struct AccountRow {
     jmap_url: string,
     // An Exchange account's Exchange Web Services address.
     ews_url: string,
+    // An Exchange account that signs in through its organization's sign-in
+    // page (#809), which Reconnect opens again, rather than with a password.
+    organization_sign_in: bool,
     incoming_security: string,
     smtp_security: string,
     trusted_certificate_pem: string,
