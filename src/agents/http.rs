@@ -17,8 +17,8 @@ use hyper_util::rt::TokioIo;
 use rmcp::{
     ErrorData, RoleServer, ServerHandler,
     model::{
-        CallToolRequestParams, CallToolResponse, ListToolsResult, PaginatedRequestParams,
-        ServerConfig, Tool,
+        CallToolRequestParams, CallToolResponse, Implementation, ListToolsResult,
+        PaginatedRequestParams, ServerConfig, Tool,
     },
     service::RequestContext,
     transport::{
@@ -82,14 +82,25 @@ impl ServerHandler for DirectHandler {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let agent = context
-            .client_info()
-            .map(|client| client.title.unwrap_or(client.name))
-            .unwrap_or_default();
+        let agent = client_name(context.client_info());
         let request = super::request_from_call(request, agent);
         let response = server::answer(&self.core, &self.limiter, request).await;
         Ok(super::response_from_call(response))
     }
+}
+
+/// The name an MCP app gave itself, or nothing. Stateless requests carry
+/// the app's name only from protocol 2026-07-28 on. For older apps rmcp
+/// reports its own default, named after rmcp, so that counts as no name
+/// and the activity log says "Unnamed agent".
+fn client_name(client: Option<Implementation>) -> String {
+    let Some(client) = client else {
+        return String::new();
+    };
+    if client.title.is_none() && client.name == Implementation::default().name {
+        return String::new();
+    }
+    client.title.unwrap_or(client.name)
 }
 
 /// The random path token that guards the loopback endpoint.
@@ -227,6 +238,28 @@ mod tests {
         assert_eq!(token.len(), 32);
         assert!(token.bytes().all(|byte| byte.is_ascii_hexdigit()));
         assert_ne!(token, new_token());
+    }
+
+    #[test]
+    fn apps_that_give_no_name_are_unnamed() {
+        // What rmcp reports for an app on a protocol before 2026-07-28.
+        assert_eq!(client_name(Some(Implementation::default())), "");
+        assert_eq!(client_name(Some(Implementation::new("rmcp", "0.1.0"))), "");
+        assert_eq!(client_name(None), "");
+        assert_eq!(
+            client_name(Some(Implementation::new("claude-code", "2.1.0"))),
+            "claude-code"
+        );
+        assert_eq!(
+            client_name(Some(
+                Implementation::new("claude-code", "2.1.0").with_title("Claude Code")
+            )),
+            "Claude Code"
+        );
+        assert_eq!(
+            client_name(Some(Implementation::new("rmcp", "0.1.0").with_title("Ask"))),
+            "Ask"
+        );
     }
 
     #[test]
