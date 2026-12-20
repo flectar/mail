@@ -396,6 +396,56 @@ pub fn handshake_advice(error: &std::io::Error) -> &'static str {
     certificate_or_version_advice(error).unwrap_or("Check SSL/TLS versus STARTTLS for this port.")
 }
 
+/// Whether an HTTPS request failed in its TLS handshake, such as over a
+/// certificate this device doesn't trust, which an HTTP client also counts
+/// as a failure to connect. The server was reached, so it isn't a matter of
+/// the connection.
+pub fn is_handshake_failure(error: &(dyn std::error::Error + 'static)) -> bool {
+    let mut cause = Some(error);
+    while let Some(error) = cause {
+        if error.is::<rustls::Error>() {
+            return true;
+        }
+        // tokio-rustls puts its error in an `io::Error`, which the client
+        // may wrap in another, and an `io::Error`'s `source` skips the
+        // error it holds.
+        cause = match error.downcast_ref::<std::io::Error>() {
+            Some(io) => io
+                .get_ref()
+                .map(|inner| inner as &(dyn std::error::Error + 'static)),
+            None => error.source(),
+        };
+    }
+    false
+}
+
+/// An HTTPS request whose TLS handshake fails: the server answers it in
+/// plain HTTP. No certificate is involved.
+#[cfg(test)]
+pub(crate) async fn failed_handshake() -> reqwest::Error {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("https://{}/", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut hello = [0; 512];
+        let _ = stream.read(&mut hello).await;
+        let _ = stream
+            .write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
+            .await;
+    });
+    let error = client_builder()
+        .build()
+        .unwrap()
+        .get(&url)
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await
+        .unwrap_err();
+    server.abort();
+    error
+}
+
 /// `handshake_advice` for an HTTPS address, where STARTTLS doesn't apply.
 pub fn https_handshake_advice(error: &std::io::Error) -> &'static str {
     certificate_or_version_advice(error)

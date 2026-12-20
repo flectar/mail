@@ -1219,7 +1219,11 @@ fn ignore_not_found(result: Result<Value>) -> Result<()> {
 }
 
 fn network_error(error: reqwest::Error) -> CoreError {
-    if error.is_timeout() || error.is_connect() {
+    // A failed TLS handshake reached the server, so the device isn't
+    // offline, though the HTTP client counts it as a failure to connect.
+    if crate::net::tls::is_handshake_failure(&error) {
+        CoreError::Network(crate::jmap::client::transport_failure(&error))
+    } else if error.is_timeout() || error.is_connect() {
         CoreError::Offline
     } else {
         CoreError::Network(error.to_string())
@@ -8938,6 +8942,16 @@ mod body_retry_tests {
                 "{id}"
             );
         }
+    }
+
+    /// A failed TLS handshake, such as over a certificate this device
+    /// doesn't trust, isn't the device being offline, so the reader doesn't
+    /// say to check the connection.
+    #[tokio::test]
+    async fn a_failed_tls_handshake_is_not_offline() {
+        let error = network_error(crate::net::tls::failed_handshake().await);
+        assert!(!matches!(error, CoreError::Offline), "{error}");
+        assert_eq!(BodyFailure::of(&error), BodyFailure::Failed, "{error}");
     }
 
     /// When Gmail asks to wait, the reader stops asking, the account
