@@ -65,8 +65,9 @@ on:
       - "scripts/stage-pdfium.py"
       - "scripts/test-pdf-preview.py"
       - "scripts/test-rpm.sh"
-  # Packages main every night with the jobs a pull request runs. Off the
-  # hour, when GitHub is least likely to delay or drop a scheduled run.
+  # Packages main every night with the jobs a pull request runs, and runs the
+  # Android emulator tests. Off the hour, when GitHub is least likely to delay
+  # or drop a scheduled run.
   schedule:
     - cron: "43 2 * * *"
   push:
@@ -94,6 +95,16 @@ jobs:
     permissions:
       contents: read
       packages: read
+
+  # A pull request runs these by itself, and only when it changes what they
+  # test (android-tests.yml). Main runs them every night, so a break that gets
+  # past a pull request shows within a day.
+  android-tests:
+    if: github.event_name == 'schedule'
+    name: Android emulator tests
+    uses: ./.github/workflows/android-tests.yml
+    permissions:
+      contents: read
 
   metadata:
     name: Release preflight
