@@ -13050,7 +13050,12 @@ impl Core {
         }
         let account_id = cal.account_id;
         self.calendar_db
-            .write(move |conn| repo::caldav::set_default_calendar(conn, account_id, calendar_id))
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                repo::caldav::set_default_calendar(&tx, account_id, calendar_id)?;
+                tx.commit()?;
+                Ok(())
+            })
             .await?;
         self.bus.emit(CoreEvent::CalendarUpdated { account_id });
         Ok(())

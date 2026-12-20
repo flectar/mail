@@ -569,10 +569,17 @@ pub fn set_calendar_color(conn: &Connection, calendar_id: i64, color: Option<&st
 }
 
 /// Exactly one default (new-event target) per account, whichever of its
-/// connections holds it.
+/// connections holds it. The old default goes first: SQLite checks
+/// `idx_calendars_one_default` at each row an update changes, so a single
+/// statement that sets the new default and clears the old one fails when
+/// it reaches the new one first.
 pub fn set_default_calendar(conn: &Connection, account_id: i64, calendar_id: i64) -> Result<()> {
     conn.execute(
-        "UPDATE calendars SET is_default = (id = ?2) WHERE account_id = ?1",
+        "UPDATE calendars SET is_default = 0 WHERE account_id = ?1 AND is_default = 1 AND id <> ?2",
+        params![account_id, calendar_id],
+    )?;
+    conn.execute(
+        "UPDATE calendars SET is_default = 1 WHERE account_id = ?1 AND id = ?2",
         params![account_id, calendar_id],
     )?;
     Ok(())
@@ -774,6 +781,11 @@ pub(crate) mod tests {
             Some("#dc2626")
         );
 
+        set_default_calendar(&c, 1, b).unwrap();
+        assert_eq!(default_calendar(&c, 1).unwrap().unwrap().id, b);
+        // Back to an older one too, which the update reaches first.
+        set_default_calendar(&c, 1, a).unwrap();
+        assert_eq!(default_calendar(&c, 1).unwrap().unwrap().id, a);
         set_default_calendar(&c, 1, b).unwrap();
         assert_eq!(default_calendar(&c, 1).unwrap().unwrap().id, b);
         set_calendar_enabled(&c, b, false).unwrap();
