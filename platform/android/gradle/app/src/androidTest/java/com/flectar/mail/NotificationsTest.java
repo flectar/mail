@@ -41,6 +41,10 @@ public final class NotificationsTest {
     private static final String JOIN = "flectar-mail-notification:1;join;1;;" + EVENT;
     private static final String SNOOZE = "flectar-mail-notification:1;snooze;1;;" + EVENT;
     private static final String DISMISS = "flectar-mail-notification:1;dismiss;1;;" + EVENT;
+    // Mail that came a minute ago and an event that starts in ten. Newer
+    // Android drops a notification whose time is weeks in the past.
+    private static final long RECEIVED = System.currentTimeMillis() - 60_000L;
+    private static final long STARTS = System.currentTimeMillis() + 600_000L;
 
     private final Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
     private final NotificationManager manager = context.getSystemService(NotificationManager.class);
@@ -87,7 +91,7 @@ public final class NotificationsTest {
                 "Lunch?",
                 "Lunch?\nShall we meet at noon?",
                 "me@example.com",
-                1_700_000_000_000L,
+                RECEIVED,
                 0,
                 1,
                 OPEN,
@@ -107,7 +111,7 @@ public final class NotificationsTest {
                 "Today 10:00 \u2013 10:30",
                 "Today 10:00 \u2013 10:30\nRoom 4",
                 "me@example.com",
-                1_764_068_400_000L,
+                STARTS,
                 endsAt,
                 1,
                 OPEN_EVENT,
@@ -257,7 +261,7 @@ public final class NotificationsTest {
                 "Ana, Bo",
                 "",
                 "",
-                1_700_000_000_000L,
+                RECEIVED,
                 0,
                 5,
                 "flectar-mail-notification:1;open;1;;",
