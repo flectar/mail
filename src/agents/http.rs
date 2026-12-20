@@ -50,8 +50,9 @@ pub(super) fn endpoint_url() -> Option<String> {
     ENDPOINT.lock().ok().and_then(|endpoint| endpoint.clone())
 }
 
-/// Answers one MCP session in the app process, using the same tool dispatch,
-/// permissions, rate limits and activity log as the desktop bridge.
+/// Answers MCP requests in the app process, using the same tool dispatch,
+/// permissions, rate limits and activity log as the desktop bridge. It
+/// offers the tools apps in sandboxes of their own can use.
 #[derive(Clone)]
 struct DirectHandler {
     core: Arc<Core>,
@@ -69,12 +70,18 @@ impl ServerHandler for DirectHandler {
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
         Ok(ListToolsResult::with_all_items(
-            tools::TOOLS.iter().map(mcp_tool).collect(),
+            tools::TOOLS
+                .iter()
+                .filter_map(tools::for_sandboxed_apps)
+                .map(|tool| mcp_tool(&tool))
+                .collect(),
         ))
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
-        tools::find(name).map(mcp_tool)
+        tools::find(name)
+            .and_then(tools::for_sandboxed_apps)
+            .map(|tool| mcp_tool(&tool))
     }
 
     async fn call_tool(
