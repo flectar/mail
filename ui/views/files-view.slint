@@ -3,7 +3,7 @@ import { InfiniteScrollController } from "../components/infinite-scroll-controll
 import { ScrollFade } from "../components/scroll-fade.slint";
 import { HorizontalBox, VerticalBox, ListView, ScrollView } from "std-widgets.slint";
 import { Select } from "../components/select.slint";
-import { AppTheme, LayoutMetrics, MailIconPalette, MotionSettings, ServiceIconPalette, SettingsIconPalette, SidebarMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, MailIconPalette, MotionSettings, ServiceIconPalette, SettingsIconPalette, SidebarMetrics, TabStripMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Button } from "../components/button.slint";
 import { DetailEmptyState } from "../components/detail-empty-state.slint";
@@ -19,10 +19,18 @@ import { WindowChrome, WindowDragArea } from "../window-chrome.slint";
 import { HideOnScroll, ListScrollbar, SlidingBars } from "../components/hide-on-scroll.slint";
 import { PullRefresh, PullToRefresh } from "../components/pull-to-refresh.slint";
 import { Icons } from "../look.slint";
+import { FileDay, FileWords } from "../file-words.slint";
 
 export struct FileRow {
-    identity: string, name: string, detail: string, size: string, date: string, directory: bool,
-    // The local day `date` shows, kept to format it again for a new language.
+    identity: string, name: string, size: string, directory: bool,
+    // Who sent a file from mail, and under which subject.
+    detail: string,
+    // A stored file says what it is and when it last changed instead, in
+    // FileWords' words: its kind and its format's own name, then which day
+    // that was and the day written out.
+    kind: string, format: string, day: FileDay, date: string,
+    // The local day `day` and `date` word, kept to word it again in another
+    // language or on another day.
     iso-date: string,
     attachment: bool, readable: bool, writable: bool, renameable: bool,
     deletable: bool, shareable: bool, locked: bool, owns-lock: bool,
@@ -332,6 +340,10 @@ export component FilesView inherits Rectangle {
         root.showing-details = action == "details";
         FilesUi.command(action, index, "");
     }
+    // The line under a file's name.
+    pure function row-detail(row: FileRow) -> string {
+        return row.attachment ? row.detail : FileWords.summary(row.kind, row.format, row.day, row.date);
+    }
     pagination := InfiniteScrollController {
         active: root.active && root.list-visible && !root.setup && !root.search-pending;
         can-load-more: FilesUi.can-more; loading: FilesUi.busy;
@@ -406,7 +418,10 @@ export component FilesView inherits Rectangle {
     private property <bool> executable;
     private property <bool> subscribed;
     private property <FileRow> selected-row: FilesUi.selected >= 0 && FilesUi.selected < FilesUi.rows.length ? FilesUi.rows[FilesUi.selected] : {name: ""};
-    background: AppTheme.surface;
+    // A look's own layer shows under the strip (TabStripMetrics.layered): in
+    // the sidebar, in the list's bars and around what the detail shows. The
+    // list has its own ground below its bars.
+    background: TabStripMetrics.layered ? transparent : AppTheme.surface;
     forward-focus: files-focus;
     files-focus := FocusScope {
         width: parent.width; height: parent.height;
@@ -451,7 +466,7 @@ export component FilesView inherits Rectangle {
                 height: root.bars-height;
                 bars-cover: bars-scroll.bars-cover;
                 bars-opacity: bars-scroll.bars-opacity;
-                background: AppTheme.surface;
+                background: TabStripMetrics.layered ? transparent : AppTheme.surface;
 
             bars-layout := VerticalLayout {
                 Rectangle {
@@ -542,7 +557,10 @@ export component FilesView inherits Rectangle {
                 height: max(0px, (root.bars-overlay ? list-column.height : status-line.y) - root.bars-height + root.bars-room);
                 // The spinner comes down from under the bars.
                 top-inset: root.bars-room;
-                background: AppTheme.surface;
+                // The list's ground. Under a look's own layer it is that look's
+                // content layer, and what stands on it has no fill of its own at
+                // rest (TabStripMetrics.layered).
+                background: TabStripMetrics.layered ? TabStripMetrics.content : AppTheme.surface;
                 // On phones, pulling the list down from its top refreshes it.
                 enabled: root.bars-overlay && !FilesUi.busy && !root.search-pending;
                 at-top: file-list.content-y >= -1px;
@@ -554,7 +572,7 @@ export component FilesView inherits Rectangle {
                     y: root.bars-room;
                     width: max(0px, parent.width - 2 * LayoutMetrics.list-row-inset);
                     height: max(0px, parent.height - root.bars-room);
-                    background: AppTheme.surface;
+                    background: TabStripMetrics.layered ? transparent : AppTheme.surface;
                     clip: true;
 
                     for index in 8 : WorkspaceListLoadingRow {
@@ -601,18 +619,27 @@ export component FilesView inherits Rectangle {
                             + (index == FilesUi.rows.length - 1 ? root.list-bottom-room : 0px);
                     file-row := Rectangle {
                         y: index == 0 ? root.bars-room : 0px;
-                        x: LayoutMetrics.list-row-inset; width: max(0px, file-list.visible-width - 2 * LayoutMetrics.list-row-inset); height: 82px; border-radius: LayoutMetrics.small-radius; background: FilesUi.selected == index ? AppTheme.accent-soft : hit.has-hover ? AppTheme.sidebar-tint : transparent;
+                        x: LayoutMetrics.list-row-inset; width: max(0px, file-list.visible-width - 2 * LayoutMetrics.list-row-inset); height: 82px; border-radius: LayoutMetrics.small-radius; background: FilesUi.selected == index ? AppTheme.accent-soft : hit.has-hover ? (TabStripMetrics.layered ? AppTheme.muted-control-bg : AppTheme.sidebar-tint) : transparent;
                         HorizontalBox {
                             padding: 12px; spacing: 12px;
                             Image { width: 24px; height: 24px; source: row.directory ? Icons.file-directory : row.attachment ? Icons.paperclip : Icons.file; colorize: row.directory ? AppTheme.accent : AppTheme.secondary; }
                             VerticalBox {
                                 padding: 0px; spacing: 4px;
-                                Text { text: row.name; color: AppTheme.heading; font-size: TypeScale.body; font-weight: 600; overflow: elide; }
-                                Text { text: row.detail; color: AppTheme.secondary; font-size: TypeScale.caption; overflow: elide; }
+                                // The name's line ends in the file's size and
+                                // its lock. The line below runs under them.
+                                HorizontalBox {
+                                    padding: 0px; spacing: 12px;
+                                    Text { text: row.name; color: AppTheme.heading; font-size: TypeScale.body; font-weight: 600; overflow: elide; }
+                                    Text { text: row.size; color: AppTheme.secondary; font-size: TypeScale.caption; width: 70px; horizontal-alignment: right; }
+                                    // As tall as the line, so the lock's own
+                                    // height doesn't hold the line to it.
+                                    if row.locked : Rectangle {
+                                        width: LayoutMetrics.icon-size;
+                                        Image { y: 0px; width: parent.width; height: self.width; source: Icons.lock; colorize: AppTheme.muted; }
+                                    }
+                                }
+                                Text { text: root.row-detail(row); color: AppTheme.secondary; font-size: TypeScale.caption; overflow: elide; }
                             }
-
-                            Text { text: row.size; color: AppTheme.secondary; font-size: TypeScale.caption; width: 70px; horizontal-alignment: right; }
-                            if row.locked : Image { width: LayoutMetrics.icon-size; height: LayoutMetrics.icon-size; source: Icons.lock; colorize: AppTheme.muted; }
                         }
                         row-focus := FocusScope {
                             enabled: !FilesUi.busy;
@@ -622,7 +649,7 @@ export component FilesView inherits Rectangle {
                                 return reject;
                             }
                         hit := TouchArea {
-                            enabled: !FilesUi.busy; mouse-cursor: pointer; accessible-role: button; accessible-label: row.name + ", " + row.detail; accessible-checked: FilesUi.selected == index;
+                            enabled: !FilesUi.busy; mouse-cursor: pointer; accessible-role: button; accessible-label: row.name + ", " + root.row-detail(row); accessible-checked: FilesUi.selected == index;
                             clicked => { row-focus.focus(); FilesUi.selected = index; root.show(row.directory ? "details" : "preview", "" + index); }
                             double-clicked => { FilesUi.selected = index; if row.directory { FilesUi.command("enter", "" + index, ""); } else { root.show("preview", "" + index); } }
                             accessible-action-default => { row-focus.focus(); FilesUi.selected = index; root.show(row.directory ? "details" : "preview", "" + index); }
@@ -646,7 +673,8 @@ export component FilesView inherits Rectangle {
                 // From below the bars and above the status line.
                 ScrollFade {
                     x: file-list.x; y: file-list.y + root.list-top-cover; width: file-list.visible-width;
-                    height: max(0px, file-list.visible-height - root.list-top-cover - root.list-bottom-cover);
+                    // No fade to a color where a look's own layer shows in the list.
+                    height: TabStripMetrics.layered ? 0px : max(0px, file-list.visible-height - root.list-top-cover - root.list-bottom-cover);
                     surface-color: AppTheme.surface; content-y: file-list.content-y;
                     content-height: file-list.content-height; visible-height: file-list.visible-height;
                 }
@@ -693,7 +721,7 @@ export component FilesView inherits Rectangle {
                 y: parent.height - self.height - root.navigation-cover;
                 width: parent.width;
                 height: status-layout.preferred-height;
-                background: AppTheme.surface;
+                background: TabStripMetrics.layered ? TabStripMetrics.content : AppTheme.surface;
             status-layout := HorizontalBox {
                 padding: 12px;
                 Text { text: FilesUi.busy ? (FilesUi.transfer-status!="" ? FilesUi.transfer-status : @tr("Working…")) : FilesUi.status; color: AppTheme.secondary; wrap: word-wrap; font-size: TypeScale.caption; horizontal-stretch: 1; }
@@ -715,7 +743,7 @@ export component FilesView inherits Rectangle {
             }
         }
         if root.detail-visible : Rectangle {
-            horizontal-stretch: 1; min-width: 0px; background: AppTheme.surface;
+            horizontal-stretch: 1; min-width: 0px; background: TabStripMetrics.layered ? transparent : AppTheme.surface;
             if WindowChrome.controls-visible : WindowDragArea { width: parent.width; height: WindowChrome.band-height; }
             VerticalBox {
                 width: parent.width; height: parent.height;
@@ -732,7 +760,7 @@ export component FilesView inherits Rectangle {
                     if !FilesUi.activity-open && !FilesUi.attachments : ToolbarIconButton { icon-color: AppTheme.secondary; icon: Icons.kebab-horizontal; tooltip-text: @tr("Manage"); interactive: !FilesUi.busy; clicked => { FilesUi.dialog = "manage"; } }
                     if !root.single-surface : ToolbarIconButton { icon-color: AppTheme.secondary; icon: Icons.x; tooltip-text: @tr("Close"); clicked => { FilesUi.preview-open = false; if FilesUi.busy { FilesUi.command("cancel", "", ""); } FilesUi.command("release-preview", "", ""); } }
                 }
-                if FilesUi.preview-open && !FilesUi.activity-open : Text { vertical-stretch: 0; text: root.selected-row.detail; wrap: word-wrap; color: AppTheme.secondary; font-size: TypeScale.caption; }
+                if FilesUi.preview-open && !FilesUi.activity-open : Text { vertical-stretch: 0; text: root.row-detail(root.selected-row); wrap: word-wrap; color: AppTheme.secondary; font-size: TypeScale.caption; }
                 if !FilesUi.preview-open : DetailEmptyState {
                     vertical-stretch: 1;
                     icon: Icons.files;
@@ -761,7 +789,7 @@ export component FilesView inherits Rectangle {
             height: parent.height;
             background: #00000060;
             opacity: root.navigation-open ? 1 : 0;
-            animate opacity { duration: 180ms; easing: ease-out; }
+            animate opacity { duration: 180ms; easing: ease-out; enabled: MotionSettings.enabled; }
             TouchArea {
                 enabled: root.navigation-open;
                 clicked => { root.navigation-open = false; }
@@ -779,7 +807,7 @@ export component FilesView inherits Rectangle {
             drop-shadow-offset-x: 6px;
             drop-shadow-color: #00000035;
             animate x { duration: 260ms; easing: spring(0.08); enabled: MotionSettings.movement; }
-            animate opacity { duration: 180ms; easing: ease-out; }
+            animate opacity { duration: 180ms; easing: ease-out; enabled: MotionSettings.enabled; }
             animate drop-shadow-blur { duration: 180ms; easing: ease-out; enabled: MotionSettings.movement; }
             VerticalBox {
                 padding: 0px; spacing: 0px;

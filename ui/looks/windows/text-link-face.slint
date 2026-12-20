@@ -1,4 +1,4 @@
-import { AppTheme, LayoutMetrics } from "../../design-system.slint";
+import { AppTheme, LayoutMetrics, MotionSettings } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
 import { Icons } from "icons.slint";
 import { Win } from "win.slint";
@@ -22,7 +22,7 @@ export component TextLinkFace inherits Rectangle {
     border-width: root.focus-visible ? 2px : 0px;
     border-color: AppTheme.focus-ring;
     background: root.pressed ? Win.subtle-pressed : root.hovered ? Win.subtle-hover : transparent;
-    animate background { duration: 83ms; }
+    animate background { duration: 83ms; enabled: MotionSettings.enabled; }
 
     content := HorizontalLayout {
         padding-left: 8px;

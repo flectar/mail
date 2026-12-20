@@ -1,4 +1,4 @@
-import { AppTheme, LayoutMetrics } from "../../design-system.slint";
+import { AppTheme, LayoutMetrics, MotionSettings } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
 import { Apple, CheckMark, PopUpChevrons } from "apple.slint";
 import { FocusRing } from "focus-ring.slint";
@@ -25,7 +25,7 @@ export component SelectFace inherits Rectangle {
     Rectangle {
         border-radius: Apple.grown(root.border-radius, root.height);
         background: root.held ? Apple.control-pressed : root.hovered ? Apple.control-hover : Apple.control;
-        animate background { duration: 100ms; easing: ease-out; }
+        animate background { duration: 100ms; easing: ease-out; enabled: MotionSettings.enabled; }
     }
 
     // The focus ring, around the same corners.

@@ -969,6 +969,42 @@ impl BaseDocument {
     /// it so that stale NodeIds are never dereferenced after the slot is freed.
     pub(crate) fn remove_node_from_tree(&mut self, node_id: NodeId) -> Option<Node> {
         self.clear_interaction_state_for_removed_node(node_id);
+        // A node can be laid out by a node that does not own it, for example an
+        // anonymous block, and can outlive it. Clear each `layout_parent` that
+        // points here, so no surviving node walks into a freed slot.
+        let laid_out: Vec<NodeId> = self
+            .nodes
+            .get(node_id)
+            .map(|node| {
+                let mut ids = node.children.to_vec();
+                ids.extend(node.layout_children.borrow().iter().flatten().copied());
+                ids
+            })
+            .unwrap_or_default();
+        // An anonymous inline root also lays out, directly, the children of a
+        // `display: contents` element and the content, `::before` and `::after`
+        // of an element a block splits, which outlive it in a `<details>`
+        // closed again. Look through the elements without boxes of their own
+        // that it holds too. A removed element takes its subtree with it.
+        let anonymous = self.nodes.get(node_id).is_some_and(|node| node.is_anonymous());
+        let mut pending = laid_out;
+        while let Some(child_id) = pending.pop() {
+            let Some(child) = self.nodes.get(child_id) else {
+                continue;
+            };
+            if child.layout_parent.get() == Some(node_id) {
+                child.layout_parent.set(None);
+            }
+            if anonymous && child.layout_children.borrow().is_none() {
+                pending.extend(
+                    child
+                        .before()
+                        .into_iter()
+                        .chain(child.children.iter().copied())
+                        .chain(child.after()),
+                );
+            }
+        }
         self.nodes.remove(node_id)
     }
 

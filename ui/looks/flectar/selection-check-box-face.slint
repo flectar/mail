@@ -1,9 +1,11 @@
 import { AppTheme, LayoutMetrics } from "../../design-system.slint";
+import { FocusRing } from "focus-ring.slint";
 import { Icons } from "icons.slint";
 
 // What a SelectionCheckBox looks like in the default look
 // (docs/design-system.md, Looks): the box that chooses an item of a list,
 // checked, clear or partly checked, on a soft disc when it covers an avatar.
+// The focus ring goes around the box, or around the disc over an avatar.
 export component SelectionCheckBoxFace inherits Rectangle {
     // The variant: over an avatar, which it replaces while items are chosen.
     in property <bool> avatar-overlay;
@@ -17,27 +19,35 @@ export component SelectionCheckBoxFace inherits Rectangle {
 
     opacity: root.enabled ? 1 : 0.45;
 
-    Rectangle {
+    // The disc that keeps the box readable on a picture. Over an avatar it is
+    // the control's edge, so that is where the focus shows.
+    disc := Rectangle {
         x: (parent.width - 24px) / 2;
         y: (parent.height - 24px) / 2;
         width: 24px;
         height: 24px;
-        border-radius: root.avatar-overlay ? self.width / 2 : LayoutMetrics.small-radius;
-        border-width: root.focus-visible ? 2px : 0px;
-        border-color: AppTheme.accent;
+        border-radius: self.width / 2;
+        border-width: root.avatar-overlay && root.focus-visible ? 1px : 0px;
+        border-color: AppTheme.focus-ring;
         background: root.avatar-overlay ? AppTheme.surface.with-alpha(0.72) : transparent;
         drop-shadow-blur: root.avatar-overlay ? 7px : 0px;
         drop-shadow-offset-y: root.avatar-overlay ? 1px : 0px;
         drop-shadow-color: root.avatar-overlay ? #00000038 : transparent;
 
-        Rectangle {
+        if root.avatar-overlay && root.focus-visible : FocusRing {
+            radius: disc.border-radius;
+            around-width: disc.width;
+            around-height: disc.height;
+        }
+
+        check := Rectangle {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             width: 18px;
             height: 18px;
-            border-radius: max(2px, LayoutMetrics.corner-base * 0.4);
+            border-radius: LayoutMetrics.check-radius;
             border-width: root.checked || root.indeterminate ? 0px : 1px;
-            border-color: AppTheme.secondary;
+            border-color: root.focus-visible && !root.avatar-overlay ? AppTheme.focus-ring : AppTheme.secondary;
             background: root.checked || root.indeterminate ? AppTheme.accent : AppTheme.input-bg;
 
             Image {
@@ -52,6 +62,12 @@ export component SelectionCheckBoxFace inherits Rectangle {
                 colorize: white;
                 image-fit: contain;
                 accessible-role: none;
+            }
+
+            if root.focus-visible && !root.avatar-overlay : FocusRing {
+                radius: check.border-radius;
+                around-width: check.width;
+                around-height: check.height;
             }
         }
     }

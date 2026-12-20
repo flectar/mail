@@ -23,7 +23,7 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     let app = AppWindow::new().unwrap();
     app.global::<ZoomApi>()
         .on_resolve(|action, current, min, max| {
-            crate::preview_controls::zoom(&action, current, min, max)
+            crate::preview_controls::zoom_or_invalid(&action, current, min, max)
         });
     app.set_startup_ready(true);
     app.set_startup_hydrated(true);
@@ -899,7 +899,7 @@ fn mailto_links_open_without_losing_the_draft(
         app,
         state,
         runtime,
-        crate::documents::default_provider(),
+        std::sync::Arc::new(crate::test_support::NoDocuments),
         std::env::temp_dir(),
         false,
     );

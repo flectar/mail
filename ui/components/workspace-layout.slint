@@ -1,5 +1,5 @@
 import { HorizontalBox } from "std-widgets.slint";
-import { AppTheme, LayoutMetrics, MotionSettings, RailMetrics, SidebarMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, MotionSettings, RailMetrics, SidebarMetrics, TabStripMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { LineEdit, ToolbarIconButton } from "controls.slint";
 import { PopupMenu, PopupMenuEntry } from "popup-menu.slint";
@@ -30,7 +30,8 @@ export component WorkspaceFrame inherits PageSurface {
     y: 0px;
     width: max(0px, root.available-width - root.base-x);
     height: max(0px, root.available-height - (root.compact && root.reserve-compact-navigation ? LayoutMetrics.compact-navigation-height : 0px));
-    background: AppTheme.page-bg;
+    // A look's own layer under the strip shows through the frame.
+    background: TabStripMetrics.layered ? transparent : AppTheme.page-bg;
     clip: true;
     opacity: 0.72 + root.reveal-progress * 0.28;
     flat: root.compact;
@@ -146,7 +147,7 @@ export component WorkspacePaneResizeHandle inherits Rectangle {
 
     private property <color> line-color: resize-hit.pressed || resize-hit.has-hover || resize-focus.focus-visible
         ? root.active-color : root.divider-color;
-    animate line-color { duration: 150ms; easing: ease-out; }
+    animate line-color { duration: 150ms; easing: ease-out; enabled: MotionSettings.enabled; }
 
     width: LayoutMetrics.divider-width;
     horizontal-stretch: 0;
@@ -156,8 +157,9 @@ export component WorkspacePaneResizeHandle inherits Rectangle {
         height: parent.height;
         divider-color: root.line-color;
         // The handle sits over the frame's page color; the panes on both
-        // sides meet the tab strip on the plain surface.
-        backdrop: AppTheme.surface;
+        // sides meet the tab strip on the plain surface, or on a look's
+        // own layer, which shows there.
+        backdrop: TabStripMetrics.layered ? transparent : AppTheme.surface;
     }
 
     resize-focus := FocusVisibleScope {

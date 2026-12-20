@@ -1,5 +1,5 @@
 import { HorizontalBox } from "std-widgets.slint";
-import { LayoutMetrics } from "../../design-system.slint";
+import { LayoutMetrics, MotionSettings } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
 import { FocusRing } from "focus-ring.slint";
 import { M3 } from "m3.slint";
@@ -13,6 +13,7 @@ export component ButtonFace inherits Rectangle {
     // The content.
     in property <string> text;
     in property <image> icon;
+    in property <length> trailing-space;
     in property <bool> has-icon;
     in property <bool> colorize-icon;
     in property <length> icon-size;
@@ -64,7 +65,7 @@ export component ButtonFace inherits Rectangle {
         drop-shadow-blur: 3px;
         drop-shadow-offset-y: 1px;
         drop-shadow-color: root.filled && root.enabled && root.hovered && !root.pressed ? M3.shadow-1 : transparent;
-        animate background, drop-shadow-color { duration: 100ms; }
+        animate background, drop-shadow-color { duration: 100ms; enabled: MotionSettings.enabled; }
 
         // The focus indicator follows the pill.
         if root.focus-visible : FocusRing {
@@ -77,9 +78,9 @@ export component ButtonFace inherits Rectangle {
     label-row := HorizontalBox {
         // LeadingSpace, TrailingSpace and IconLabelSpace.
         padding-left: LayoutMetrics.button-padding;
-        padding-right: LayoutMetrics.button-padding;
+        padding-right: LayoutMetrics.button-padding + root.trailing-space;
         spacing: 8px;
-        alignment: center;
+        alignment: root.trailing-space > 0px ? start : center;
         cross-axis-alignment: center;
 
         if root.has-icon : Image {
@@ -100,7 +101,7 @@ export component ButtonFace inherits Rectangle {
             font-size: TypeScale.body;
             font-weight: 500;
             letter-spacing: 0.1px;
-            horizontal-alignment: center;
+            horizontal-alignment: root.trailing-space > 0px ? left : center;
             vertical-alignment: center;
             overflow: root.label-overflow;
             wrap: root.wrap-label ? word-wrap : no-wrap;

@@ -1634,6 +1634,7 @@ mod tests {
             },
             to: vec![],
             cc: vec![],
+            reply_to: vec![],
             subject: "S".into(),
             date,
             is_read: true,

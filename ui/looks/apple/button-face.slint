@@ -1,5 +1,5 @@
 import { HorizontalBox } from "std-widgets.slint";
-import { AppTheme, LayoutMetrics } from "../../design-system.slint";
+import { AppTheme, LayoutMetrics, MotionSettings } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
 import { Apple } from "apple.slint";
 import { FocusRing } from "focus-ring.slint";
@@ -13,6 +13,7 @@ export component ButtonFace inherits Rectangle {
     // The content.
     in property <string> text;
     in property <image> icon;
+    in property <length> trailing-space;
     in property <bool> has-icon;
     in property <bool> colorize-icon;
     in property <length> icon-size;
@@ -47,7 +48,7 @@ export component ButtonFace inherits Rectangle {
     Rectangle {
         border-radius: Apple.grown(root.border-radius, root.height);
         background: root.fill-color;
-        animate background { duration: 100ms; easing: ease-out; }
+        animate background { duration: 100ms; easing: ease-out; enabled: MotionSettings.enabled; }
     }
 
     // The focus ring goes around the face's grown corners, which only the
@@ -60,11 +61,11 @@ export component ButtonFace inherits Rectangle {
 
     label-row := HorizontalBox {
         padding-left: LayoutMetrics.button-padding;
-        padding-right: LayoutMetrics.button-padding;
+        padding-right: LayoutMetrics.button-padding + root.trailing-space;
         padding-top: 0px;
         padding-bottom: 0px;
         spacing: 5px;
-        alignment: center;
+        alignment: root.trailing-space > 0px ? start : center;
         cross-axis-alignment: center;
 
         if root.has-icon : Image {
@@ -81,7 +82,7 @@ export component ButtonFace inherits Rectangle {
             color: root.foreground;
             font-size: TypeScale.body;
             font-weight: root.filled ? 500 : 400;
-            horizontal-alignment: center;
+            horizontal-alignment: root.trailing-space > 0px ? left : center;
             vertical-alignment: center;
             overflow: root.label-overflow;
             wrap: root.wrap-label ? word-wrap : no-wrap;

@@ -53,6 +53,7 @@ export global LayoutMetrics {
     out property <length> corner-radius: 8px;
     out property <length> container-radius: 16px;
     out property <length> small-radius: 4px;
+    out property <length> check-radius: M3.corner-check-box;
     // ButtonSmallTokens' LeadingSpace, and a text field's padding.
     out property <length> button-padding: 16px;
     out property <length> field-padding: 16px;
@@ -311,27 +312,47 @@ export global TabStripMetrics {
     // The fill under the pointer on another tab.
     out property <length> hover-height: 32px;
     out property <length> hover-corner-inset: 0px;
-    // A tab's icon and label. Every tab's icon is a Material Symbol in one
-    // color, in the title color on the active tab.
+    // A tab's icon and label, from the tab's start. Every tab's icon is a
+    // Material Symbol in one color, in the title color on the active tab.
     out property <length> icon-size: 18px;
     out property <bool> plain-icons: true;
+    out property <length> icon-x: 12px;
     out property <length> label-x: 40px;
     out property <length> label-end: 40px;
+    out property <bool> centered: false;
     // Every label has one weight.
     out property <bool> bold-active-label: false;
-    // The close button shows on the active tab and under the pointer.
+    // The close button shows on the active tab and under the pointer, 8 px
+    // from the tab's end.
     out property <bool> close-always-shown: false;
+    out property <bool> close-at-start: false;
+    out property <length> close-inset: 8px;
     out property <length> close-width: 24px;
     out property <length> close-height: 24px;
     out property <float> close-corner-scale: 1.5;
     // The close and new-tab buttons' icons.
     out property <length> button-icon-size: 18px;
+    out property <length> new-tab-width: 32px;
     out property <length> new-tab-height: 32px;
     out property <length> new-tab-corner-inset: 0px;
     out property <length> new-tab-gap: 4px;
+    // The profile switcher before the tabs is a chip, 32 px tall
+    // (FilterChipTokens.ContainerHeight).
+    out property <length> profile-height: LayoutMetrics.small-control-height;
     // The strip is the window itself, as the rail is.
     out property <bool> on-page: true;
     out property <color> ground: AppTheme.page-bg;
+    // The tabs stand on the strip itself, so the fill under the pointer and
+    // the rule between two tabs have the strip's own colors.
+    out property <bool> in-track: false;
+    out property <color> track-hover: transparent;
+    out property <color> track-rule: transparent;
+    // No layer of the look's own lies under the strip. A pane's bars and the
+    // canvas a document stands on have the pane's own colors, and the active
+    // tab opens into those.
+    out property <bool> layered: false;
+    out property <color> layer: transparent;
+    out property <color> content: transparent;
     // The line under the strip, which the active tab opens.
     out property <length> border-width: 1px;
     // With the tabs switched off, a window that draws its own frame keeps
@@ -515,23 +536,6 @@ export global SettingsMetrics {
     // The list of pages is a sidebar like every workspace's, on the sidebar's
     // ground with a line beside it.
     out property <bool> sidebar-on-page: false;
-}
-
-// The pill that names the profile the mail shows, in the title bar and across
-// a sidebar (ui/components/profile-switcher.slint).
-export global ProfilePillMetrics {
-    // "All accounts" has a quiet fill; a profile has its color.
-    out property <bool> plain-all: false;
-    out property <bool> plain-all-in-sidebar: false;
-    // A chip's corners, CornerSmall, in both places.
-    out property <length> radius: LayoutMetrics.corner-radius;
-    out property <length> sidebar-corner-inset: 0px;
-    // Label large: 14 px, medium.
-    out property <relative-font-size> label-size: TypeScale.secondary;
-    out property <int> label-weight: 500;
-    // The chevron is a chip's 18 px icon, and its room at the pill's end.
-    out property <length> chevron-size: 18px;
-    out property <length> chevron-end: 4px;
 }
 
 // What a control is in every view, where its face alone can't say it

@@ -624,6 +624,14 @@ export component LineEdit inherits Rectangle {
             single-line: true;
             vertical-alignment: center;
             input-type: root.revealed ? InputType.text : root.input-type;
+            // The macOS backend also keeps Dictation out of a revealed
+            // password. Keep the field's hints when only its mask changes.
+            input-method-hints: {
+                capitalization: root.input-type == InputType.password
+                    ? CapitalizationMode.none : CapitalizationMode.sentences,
+                auto-correct: root.input-type != InputType.password,
+                auto-complete: root.input-type != InputType.password,
+            };
             accessible-label: root.input-label;
             accessible-description: root.input-description;
             enabled: root.enabled;

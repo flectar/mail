@@ -14,28 +14,58 @@ don't ask.
 
 ## Signing in to Gmail and Outlook
 
-Starting with 0.1.0-beta.2, downloads from GitHub Releases and Google Play sign
-in to Outlook and Microsoft 365 with Flectar Mail's own Microsoft app
-registration, with nothing to set up. Microsoft hasn't verified Flectar as the
-app's publisher yet, so Microsoft's sign-in page shows the app as unverified. A
-personal Microsoft account, such as Outlook.com or Hotmail, can accept it
-there. In a work or school organization, an administrator usually has to
-approve Flectar Mail once for everyone first, since Microsoft's default
-settings ask for that for apps that read mail over IMAP, whether or not their
-publisher is verified. Earlier releases need your own Microsoft app
-registration.
+Choose **Continue with Outlook or Microsoft 365** on the welcome screen, or
+**Add Outlook or Microsoft 365** in Settings → Accounts. This includes
+Exchange Online mailboxes in Microsoft's global cloud. New accounts use
+Microsoft Graph to read and send mail, even if your organization has turned
+off IMAP or SMTP AUTH. Existing accounts keep their mail protocol, including
+when you choose **Reconnect** in Settings → Accounts. The separate
+**Exchange** setup still uses Exchange Web Services for Exchange Server.
+
+Downloads from GitHub Releases and Google Play include Flectar Mail's own
+Microsoft app registration. Microsoft may show Flectar as an unverified
+publisher. Your organization's [Microsoft Entra consent policy](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/manage-app-consent-policies)
+can require an administrator to approve the app. Switching to Graph doesn't
+override that policy. For mail, Flectar requests the delegated Microsoft Graph
+permissions [`Mail.ReadWrite` and `Mail.Send`](https://learn.microsoft.com/en-us/graph/permissions-reference)
+and the sign-in scopes `openid`, `profile`, `email` and `offline_access`.
+Connecting a calendar or [a shared mailbox](features.md#shared-mailboxes)
+can ask for additional permissions.
+
+If you supply a Microsoft client ID, use an app registration you or your
+organization set up for Flectar Mail. On desktop, register
+[`http://localhost` as a redirect URI](https://learn.microsoft.com/en-us/entra/identity-platform/reply-url)
+under **Mobile and desktop applications**. Leave the client secret unset.
+Copying an ID from another app in Enterprise applications won't configure
+that app's redirects or grant Flectar access to mail.
+
+Choose **Connect another provider** for IMAP, POP3 or JMAP. The logos on
+this button all open the same setup form. [Fastmail](https://www.fastmail.com/help/articles/1500000278342/),
+[iCloud Mail](https://support.apple.com/en-us/102525) and
+[Yandex Mail](https://www.yandex.com/support/yandex-360/customers/mail/en/mail-clients/others.html)
+work with IMAP and an app password. For [Zoho Mail](https://www.zoho.com/mail/help/imap-access.html),
+enable IMAP in your account settings if your plan supports it. [Stalwart](https://stalw.art/) also
+supports JMAP. On a computer, [Proton Mail Bridge](https://proton.me/support/imap-smtp-and-pop3-setup)
+requires a paid Proton Mail plan. Use the local server details and password
+from Bridge.
 
 Google OAuth verification requires an annual CASA security assessment, which
 depends on sponsor support for a community project like Flectar. Until that
 verification is funded and complete, a stable release with Gmail OAuth
 configured by default isn't possible. You can help by
-[sponsoring Flectar](https://github.com/sponsors/flectar). Until then, Gmail
-sign-in needs your own Google app registration.
+[sponsoring Flectar](https://github.com/sponsors/flectar).
 
-Builds without OAuth app keys keep Gmail and Outlook sign-in disabled. Use the
-**Sign-in settings** cog on the welcome screen to save your own Google or
-Microsoft app registration, or connect an IMAP, POP3, or JMAP account. Custom
-keys are shared with Settings and take precedence over bundled keys; clearing a
+Choose **Continue with Gmail** for Google sign-in when it's configured.
+Otherwise the welcome screen offers **Use a Gmail app password** for IMAP
+and SMTP. [Google app passwords](https://support.google.com/accounts/answer/185833)
+require 2-Step Verification and are unavailable on some accounts. Flectar
+only needs your email address and the app password. Keep your regular
+Google password private.
+
+Use the **Sign-in settings** cog on the welcome screen to save your own
+Google or Microsoft app registration. If Microsoft sign-in isn't configured,
+**Set up Outlook or Microsoft 365** opens the Microsoft settings directly. Custom
+keys are shared with Settings and take precedence over bundled keys. Clearing a
 custom client ID restores the defaults when available. Each provider enables
 separately once its configuration is saved. A Google app needs the Gmail API
 turned on in its Google Cloud project. Google Calendar also needs the CalDAV
@@ -53,11 +83,13 @@ add Gmail with a Google app password.
 
 ## Windows and macOS
 
-Windows previews are unsigned; macOS previews are ad-hoc signed and not
-notarized, so operating-system security prompts are expected. Install updates
-manually. On macOS, move Flectar Mail to the Applications folder and open it
-from there: macOS may not show notifications from a copy anywhere else, such as
-one in a temporary folder.
+Windows previews are unsigned; macOS previews up to beta 1 are ad-hoc signed
+and not notarized, so operating-system security prompts are expected. Later
+macOS downloads are signed with a Developer ID and notarized once that is set
+up ([macOS signing](macos-signing.md)), and each release's notes say which
+signing it has. Install updates manually. On macOS, move Flectar Mail to the
+Applications folder and open it from there: macOS may not show notifications
+from a copy anywhere else, such as one in a temporary folder.
 
 Windows downloads come in x64 and arm64 builds. A Windows on Arm PC can run
 the x64 build through emulation, but the arm64 build runs natively. The
@@ -284,10 +316,11 @@ notifications for it, as
 [New-mail notifications](features.md#new-mail-notifications) describes.
 
 Starting with 0.1.0-beta.2, releases sign in to Outlook with Flectar Mail's own
-Microsoft app registration. Gmail needs your own key in **Sign-in settings**,
-and keys there must be iOS registrations, either a Google OAuth client of type
-iOS or a Microsoft app registration with the iOS / macOS platform and the
-redirect `msauth.com.flectar.mail://auth`.
+Microsoft app registration. For Gmail, use a Google app password or set up
+Google sign-in with your own key in **Sign-in settings**. Keys there must
+be iOS registrations, either a Google OAuth client of type iOS or a
+Microsoft app registration with the iOS / macOS platform and the redirect
+`msauth.com.flectar.mail://auth`.
 
 ## HarmonyOS and OpenHarmony
 

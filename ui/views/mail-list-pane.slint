@@ -10,7 +10,7 @@ import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
 import { LabelChip } from "../components/label-chip.slint";
 import { MailboxWords } from "../mailbox-words.slint";
 import { TypeScale } from "../typography.slint";
-import { AppTheme, LayoutMetrics, MailIconPalette, MailListMetrics, MotionSettings, RailMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, MailIconPalette, MailListMetrics, MotionSettings, RailMetrics, TabStripMetrics } from "../design-system.slint";
 import { ScrollFade } from "../components/scroll-fade.slint";
 import { WorkspaceSearchToolbar } from "../components/workspace-layout.slint";
 import { WorkspaceListLoadingRow, WorkspaceListTransition } from "../components/workspace-list.slint";
@@ -992,7 +992,9 @@ export component MailListPane inherits FocusScope {
 
                 width: LayoutMetrics.list-pane-width;
                 vertical-stretch: 1;
-                Rectangle { background: root.surface; }
+                // Under the bars a look's own layer may show (TabStripMetrics.layered).
+                // The list has its ground below them either way.
+                Rectangle { background: TabStripMetrics.layered ? transparent : root.surface; }
 
                 SlidingBars {
                     x: 0px;
@@ -1009,7 +1011,7 @@ export component MailListPane inherits FocusScope {
                         height: root.compact ? LayoutMetrics.compact-header-height
                             : MailListMetrics.titled-head ? MailListMetrics.titled-head-height
                             : LayoutMetrics.desktop-mail-toolbar-height;
-                        background: root.surface;
+                        background: TabStripMetrics.layered ? transparent : root.surface;
                         // The look's head around the toolbar, where it draws one
                         // (ui/look-parts.slint). It has the toolbar's leading button and
                         // the new email's button then, so it is told what they are told.
@@ -1129,7 +1131,7 @@ export component MailListPane inherits FocusScope {
 
                     bulk-toolbar := Rectangle {
                         height: root.bulk-toolbar-height;
-                        background: root.surface;
+                        background: TabStripMetrics.layered ? transparent : root.surface;
                         // Its actions show as it opens and go as it closes. Their
                         // help is drawn by the window, so nothing has to reach
                         // past the toolbar.
@@ -1155,7 +1157,7 @@ export component MailListPane inherits FocusScope {
                             checked: root.emails.length > 0 && root.selection-count == root.emails.length;
                             indeterminate: root.selection-count > 0 && root.selection-count < root.emails.length;
                             accessible-label: self.checked ? @tr("Clear selection") : @tr("Select all messages on this page");
-                            animate opacity { duration: 120ms; }
+                            animate opacity { duration: 120ms; enabled: MotionSettings.enabled; }
                             toggled(checked) => { root.set_all_emails_checked(checked); }
                         }
 
@@ -1169,7 +1171,7 @@ export component MailListPane inherits FocusScope {
                             height: LayoutMetrics.desktop-icon-button-size;
                             background: transparent;
                             opacity: root.selection-mode ? 1 : 0;
-                            animate opacity { duration: 120ms; }
+                            animate opacity { duration: 120ms; enabled: MotionSettings.enabled; }
 
                             ToolbarIconButton {
                                 x: 0px;
@@ -1275,7 +1277,10 @@ export component MailListPane inherits FocusScope {
                         height: max(0px, root.height - root.bars-height + root.bars-room);
                         // The spinner comes down from under the bars.
                         top-inset: root.bars-room;
-                        background: root.surface;
+                        // The list's ground. Under a look's own layer it is that
+                        // look's content layer, and what stands on it has no fill of
+                        // its own at rest (TabStripMetrics.layered).
+                        background: TabStripMetrics.layered ? TabStripMetrics.content : root.surface;
                         // On phones, pulling the list down from its top checks the
                         // accounts in view, as F5 does on a keyboard.
                         enabled: root.compact && !root.loading && root.search_query == "";
@@ -1411,7 +1416,7 @@ export component MailListPane inherits FocusScope {
                                 private property <color> fill: mail-data.checked ? root.accent-soft
                                     : mail-data.selected ? (MailListMetrics.accent-selection && !root.compact ? root.accent : root.selected-row)
                                     : self.hovered ? root.muted-control-bg
-                                    : root.surface;
+                                    : TabStripMetrics.layered ? transparent : root.surface;
                                 private property <bool> touch-pending: false;
                                 private property <bool> long-press-triggered: false;
                                 private property <float> touch-start-x: 0;
@@ -1425,11 +1430,11 @@ export component MailListPane inherits FocusScope {
                                 border-radius: MailListMetrics.round-rows ? LayoutMetrics.container-radius : LayoutMetrics.small-radius;
                                 clip: true;
                                 opacity: !entry.is_header && row-drag.dragging ? 0.55 : 1;
-                                background: entry.is_header ? root.surface : mail-row.fill;
+                                background: entry.is_header ? (TabStripMetrics.layered ? transparent : root.surface) : mail-row.fill;
                                 border-width: !entry.is_header && list-keyboard.focus-visible && root.keyboard-email-id == mail-data.id ? 2px : 0px;
                                 border-color: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
                                     ? MailListMetrics.selected-soft-ink : root.accent;
-                                animate opacity { duration: 120ms; }
+                                animate opacity { duration: 120ms; enabled: MotionSettings.enabled; }
                                 accessible-role: none;
 
                                 Rectangle {
@@ -2102,7 +2107,7 @@ export component MailListPane inherits FocusScope {
                                                 accessible-label: mail-data.checked
                                                     ? @tr("Deselect {}", mail-data.sender)
                                                     : @tr("Select {}", mail-data.sender);
-                                                animate opacity { duration: 120ms; }
+                                                animate opacity { duration: 120ms; enabled: MotionSettings.enabled; }
                                                 toggled(checked) => { root.set_email_checked(mail-data.id, checked); }
                                             }
                                         }
@@ -2138,7 +2143,7 @@ export component MailListPane inherits FocusScope {
                                     group-key: entry.group_key;
                                     message-count: entry.group_count;
                                     expanded: entry.expanded;
-                                    surface: root.surface;
+                                    surface: TabStripMetrics.layered ? transparent : root.surface;
                                     hover-color: root.control-bg;
                                     text-color: root.secondary-text;
                                     secondary-color: root.muted-text;
@@ -2172,7 +2177,7 @@ export component MailListPane inherits FocusScope {
                             y: root.bars-room;
                             width: max(0px, parent.width - 2 * LayoutMetrics.list-row-inset);
                             height: max(0px, parent.height - root.bars-room);
-                            background: root.surface;
+                            background: TabStripMetrics.layered ? transparent : root.surface;
                             clip: true;
 
                             for index in 7 : WorkspaceListLoadingRow {
@@ -2193,7 +2198,7 @@ export component MailListPane inherits FocusScope {
                             y: root.bars-room;
                             width: max(0px, parent.width - 2 * LayoutMetrics.list-row-inset);
                             height: min(max(0px, parent.height - root.bars-room), ServerSearchUi.stage == "" ? 120px : 220px);
-                            background: root.surface;
+                            background: TabStripMetrics.layered ? transparent : root.surface;
                             VerticalBox {
                                 alignment: start;
                                 padding-top: 28px;
@@ -2223,7 +2228,9 @@ export component MailListPane inherits FocusScope {
                             x: mail-list-scroll.x;
                             y: mail-list-scroll.y + root.list-top-cover;
                             width: mail-list-scroll.visible-width;
-                            height: RailMetrics.compact-bar-floats ? max(0px, mail-list-scroll.visible-height - root.list-top-cover)
+                            // No fade to a color where a look's own layer shows in the list.
+                            height: TabStripMetrics.layered ? 0px
+                                : RailMetrics.compact-bar-floats ? max(0px, mail-list-scroll.visible-height - root.list-top-cover)
                                 : max(0px, mail-list-scroll.visible-height - root.list-top-cover - root.navigation-cover);
                             surface-color: root.surface;
                             content-y: mail-list-scroll.content-y;

@@ -49,6 +49,8 @@ pub enum AuthKind {
 pub enum MailProtocol {
     /// The Gmail REST API for synchronization, labels, drafts, and sending.
     Gmail,
+    /// Microsoft Graph for an Outlook or Microsoft 365 mailbox.
+    Graph,
     /// IMAP access with SMTP submission.
     Imap,
     /// RFC 8620/8621 JMAP Mail and EmailSubmission.
@@ -74,6 +76,7 @@ impl MailProtocol {
             Self::Pop3 => "pop3",
             Self::Local => "local",
             Self::Exchange => "exchange",
+            Self::Graph => "graph",
         }
     }
 
@@ -85,6 +88,7 @@ impl MailProtocol {
             "pop3" => Some(Self::Pop3),
             "local" => Some(Self::Local),
             "exchange" => Some(Self::Exchange),
+            "graph" => Some(Self::Graph),
             _ => None,
         }
     }
@@ -95,7 +99,7 @@ impl MailProtocol {
     pub const fn has_multi_mailbox_messages(self) -> bool {
         match self {
             Self::Gmail | Self::Jmap => true,
-            Self::Imap | Self::Pop3 | Self::Local | Self::Exchange => false,
+            Self::Imap | Self::Pop3 | Self::Local | Self::Exchange | Self::Graph => false,
         }
     }
 }
@@ -316,6 +320,11 @@ pub struct MailConnectionSettings {
     /// validity checks still apply. Contains public certificates, never keys.
     #[serde(default)]
     pub trusted_certificate_pem: String,
+    /// Server certificates the user accepted for this account although they
+    /// don't name its servers (#891). Each covers one certificate on one
+    /// host and port, and waives only the name check.
+    #[serde(default)]
+    pub certificate_exceptions: Vec<CertificateException>,
     /// The proxy the account's connections go through: the app's, none, or
     /// its own (#250).
     #[serde(default)]
@@ -348,6 +357,7 @@ impl MailConnectionSettings {
             incoming_security,
             smtp_security,
             trusted_certificate_pem: String::new(),
+            certificate_exceptions: Vec::new(),
             proxy: crate::net::proxy::AccountProxy::App,
             incoming_login: LoginMethod::Automatic,
             smtp_login: LoginMethod::Automatic,
@@ -363,6 +373,41 @@ impl MailConnectionSettings {
             .map_or(crate::net::timeouts::STANDARD, |seconds| {
                 std::time::Duration::from_secs(u64::from(seconds))
             })
+    }
+}
+
+/// A server certificate the user accepted for one of an account's servers
+/// although it is issued for other names, as when a hosting provider serves
+/// its own certificate for every domain it hosts (#891). The certificate's
+/// chain and validity period are still checked, and a new certificate,
+/// such as a renewed one, needs to be accepted again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CertificateException {
+    /// The server's host name as the account names it.
+    pub host: String,
+    pub port: u16,
+    /// SHA-256 of the server's certificate (DER), as lowercase hex.
+    pub sha256: String,
+    /// What the certificate says, to show beside a new certificate the
+    /// server presents later: the DNS names it's issued for, the
+    /// organization it's issued to and who issued it.
+    #[serde(default)]
+    pub names: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub organization: Option<String>,
+    #[serde(default)]
+    pub issuer: String,
+    /// When the certificate expires, in seconds since 1970, to show.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_after: Option<i64>,
+}
+
+impl CertificateException {
+    /// Whether this exception is for the server at `host` and `port`. Host
+    /// names compare without regard to case, as DNS names do.
+    pub fn is_for(&self, host: &str, port: u16) -> bool {
+        self.port == port && self.host.eq_ignore_ascii_case(host)
     }
 }
 
@@ -604,9 +649,10 @@ pub struct AccountSettings {
     /// How often the account checks for new mail.
     #[serde(default)]
     pub check_interval: CheckInterval,
-    /// IMAP and JMAP accounts: the server tells of new mail as it arrives
-    /// (IMAP IDLE, JMAP's event source). Off, the account checks at its
-    /// interval instead. An account that checks only when asked doesn't
+    /// IMAP, JMAP and Gmail accounts: the server tells of new mail as it
+    /// arrives (IMAP IDLE, JMAP's event source; for Gmail, IMAP IDLE wakes
+    /// the sync through its API). Off, the account checks at its interval
+    /// instead. An account that checks only when asked doesn't
     /// listen either.
     #[serde(default = "push_default")]
     pub push: bool,
@@ -1227,7 +1273,7 @@ impl AccountConfig {
     pub fn opens_shared_mailboxes(&self) -> bool {
         self.provider == Provider::Microsoft
             && self.auth_kind == AuthKind::Oauth2
-            && self.mail_protocol == MailProtocol::Imap
+            && matches!(self.mail_protocol, MailProtocol::Imap | MailProtocol::Graph)
             && !self.is_shared_mailbox()
             && !self.personal_microsoft_account()
     }
@@ -1248,6 +1294,7 @@ impl AccountConfig {
     pub fn opens_shared_mailbox(&self, shared: &AccountConfig) -> bool {
         shared.shared_mailbox_owner().is_some_and(|owner| {
             self.provider == Provider::Microsoft
+                && self.mail_protocol == shared.mail_protocol
                 && self.auth_kind == AuthKind::Oauth2
                 && !self.is_shared_mailbox()
                 && crate::accounts::same_mailbox(&self.email, owner)
@@ -1278,7 +1325,10 @@ impl AccountConfig {
     pub fn sends_mail(&self) -> bool {
         match self.mail_protocol {
             MailProtocol::Imap | MailProtocol::Pop3 => !self.smtp_host.is_empty(),
-            MailProtocol::Gmail | MailProtocol::Jmap | MailProtocol::Exchange => true,
+            MailProtocol::Gmail
+            | MailProtocol::Jmap
+            | MailProtocol::Exchange
+            | MailProtocol::Graph => true,
             MailProtocol::Local => false,
         }
     }
@@ -2033,6 +2083,11 @@ pub struct MessageDetail {
     pub from: Address,
     pub to: Vec<Address>,
     pub cc: Vec<Address>,
+    /// Where the author asks replies to go (RFC 5322 section 3.6.2), in
+    /// place of `from`. Empty when the message names none, and for mail
+    /// stored before Reply-To was kept, unless the original read for a reply
+    /// names it.
+    pub reply_to: Vec<Address>,
     pub subject: String,
     pub date: i64,
     pub is_read: bool,
@@ -3412,7 +3467,8 @@ impl MessageAppearance {
 }
 
 /// Whether the interface reduces motion (#231): as the operating system asks,
-/// or always, or never.
+/// or always, or never. `NoAnimations` goes further than reducing motion: fades
+/// and color changes happen at once too, and a wheel step lands at once.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ReduceMotion {
@@ -3420,6 +3476,8 @@ pub enum ReduceMotion {
     System,
     On,
     Off,
+    #[serde(rename = "none")]
+    NoAnimations,
 }
 
 impl ReduceMotion {
@@ -3428,6 +3486,7 @@ impl ReduceMotion {
             Self::System => "system",
             Self::On => "on",
             Self::Off => "off",
+            Self::NoAnimations => "none",
         }
     }
 
@@ -3436,6 +3495,7 @@ impl ReduceMotion {
             "system" => Some(Self::System),
             "on" => Some(Self::On),
             "off" => Some(Self::Off),
+            "none" => Some(Self::NoAnimations),
             _ => None,
         }
     }
@@ -4332,6 +4392,11 @@ pub struct Settings {
     /// in `threads.routed_tab`).
     #[serde(default)]
     pub notification_tabs: Vec<String>,
+    /// On the desktop, a click on a new-mail notification opens the
+    /// conversation in a window of its own instead of bringing the main
+    /// window up. Off by default, which keeps the main window's behavior.
+    #[serde(default)]
+    pub notification_open_in_window: bool,
     /// Rich signatures. An account may own several; the composer picks one by
     /// mode via `signature_defaults` (or a manual override).
     #[serde(default)]
@@ -4698,6 +4763,7 @@ impl Default for Settings {
             check_for_updates: true,
             notification_scope: default_notification_scope(),
             notification_tabs: Vec::new(),
+            notification_open_in_window: false,
             signature_list: Vec::new(),
             signature_defaults: std::collections::HashMap::new(),
             account_themes: std::collections::HashMap::new(),
@@ -4805,9 +4871,9 @@ pub struct CalendarEvent {
 }
 
 /// How a calendar connection reaches its server. An account holds at most
-/// one Google or Microsoft connection, which signs in with the account's own
-/// OAuth tokens, and any number of CalDAV connections with their own
-/// username and app password (for example a shared mailbox's calendar).
+/// one Google, Microsoft or JMAP connection, which signs in as the account
+/// does, and any number of CalDAV connections with their own username and
+/// app password (for example a shared mailbox's calendar).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CalendarConnectionKind {
@@ -4817,6 +4883,9 @@ pub enum CalendarConnectionKind {
     Generic,
     /// Outlook and Microsoft 365 over Microsoft Graph.
     Microsoft,
+    /// A JMAP account's server, which offers its calendars
+    /// (draft-ietf-jmap-calendars). It comes and goes with that offer.
+    Jmap,
 }
 
 impl CalendarConnectionKind {
@@ -4825,6 +4894,7 @@ impl CalendarConnectionKind {
             Self::Google => "google",
             Self::Generic => "generic",
             Self::Microsoft => "microsoft",
+            Self::Jmap => "jmap",
         }
     }
 
@@ -4833,6 +4903,7 @@ impl CalendarConnectionKind {
             "google" => Some(Self::Google),
             "generic" => Some(Self::Generic),
             "microsoft" => Some(Self::Microsoft),
+            "jmap" => Some(Self::Jmap),
             _ => None,
         }
     }
@@ -5198,6 +5269,7 @@ mod tests {
             MailProtocol::Pop3,
             MailProtocol::Local,
             MailProtocol::Exchange,
+            MailProtocol::Graph,
         ] {
             assert_eq!(MailProtocol::parse(protocol.as_str()), Some(protocol));
         }
@@ -5254,7 +5326,12 @@ mod tests {
         assert!(s.show_avatars);
         assert_eq!(s.message_appearance, MessageAppearance::System);
         assert_eq!(s.reduce_motion, ReduceMotion::System);
-        for motion in [ReduceMotion::System, ReduceMotion::On, ReduceMotion::Off] {
+        for motion in [
+            ReduceMotion::System,
+            ReduceMotion::On,
+            ReduceMotion::Off,
+            ReduceMotion::NoAnimations,
+        ] {
             assert_eq!(ReduceMotion::parse(motion.as_str()), Some(motion));
         }
         assert_eq!(s.interface_text_size, InterfaceTextSize::Default);
@@ -5310,6 +5387,8 @@ mod tests {
         assert_eq!(s.new_mail_account, None);
         // One message is open at a time until Settings says otherwise.
         assert!(!s.keep_messages_open);
+        // A notification opens the main window until Settings says otherwise.
+        assert!(!s.notification_open_in_window);
         // New installs draw their own frame; a saved choice stays.
         assert_eq!(s.window_frame, "integrated");
         let saved: Settings = serde_json::from_str(

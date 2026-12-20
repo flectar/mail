@@ -1,3 +1,4 @@
+import { MotionSettings } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
 import { Apple } from "apple.slint";
 
@@ -26,7 +27,7 @@ export component CompactNavItemFace inherits Rectangle {
     Rectangle {
         border-radius: self.height / 2;
         background: root.active ? Apple.fill : root.hovered ? Apple.tertiary-fill : transparent;
-        animate background { duration: 140ms; easing: ease-out; }
+        animate background { duration: 140ms; easing: ease-out; enabled: MotionSettings.enabled; }
     }
 
     Image {
@@ -36,7 +37,7 @@ export component CompactNavItemFace inherits Rectangle {
         height: 22px;
         source: root.filled-icon;
         colorize: root.ink;
-        animate colorize { duration: 140ms; easing: ease-out; }
+        animate colorize { duration: 140ms; easing: ease-out; enabled: MotionSettings.enabled; }
         image-fit: contain;
         accessible-role: none;
     }
@@ -52,7 +53,7 @@ export component CompactNavItemFace inherits Rectangle {
         color: root.ink;
         font-size: TypeScale.micro;
         font-weight: root.active ? 600 : 500;
-        animate color { duration: 140ms; easing: ease-out; }
+        animate color { duration: 140ms; easing: ease-out; enabled: MotionSettings.enabled; }
         horizontal-alignment: center;
         vertical-alignment: center;
         overflow: elide;

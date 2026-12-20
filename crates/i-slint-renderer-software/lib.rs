@@ -2699,7 +2699,7 @@ impl<'a, T: ProcessScene> SceneBuilder<'a, T> {
                 )
                 .round()
                 .cast();
-                if let Some(buffer) = image_inner.render_to_buffer(Some(svg_target_size)) {
+                if let Some(buffer) = svg_cache::render(image_inner, svg_target_size) {
                     let buf_size = buffer.size().cast::<f32>();
 
                     let alpha = if colorize.alpha() > 0 {
@@ -4062,5 +4062,92 @@ fn path_partial_render_stays_in_dirty_region() {
             }
         }
         assert_partial_render_is_identical(screen_size, screen, &region, draw);
+    }
+}
+
+/// SVG pictures rendered at a size, kept for the frames that follow. The
+/// renderer otherwise runs resvg again each time it draws a picture, while the
+/// GPU renderers keep a texture per source and size. Renderings stay within
+/// `BUDGET` bytes, and the least recently drawn goes first.
+#[cfg(feature = "std")]
+mod svg_cache {
+    use super::*;
+    use i_slint_core::graphics::ImageCacheKey;
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    /// The bytes of renderings kept: the pixels of a 1280 × 800 window.
+    const BUDGET: usize = 1280 * 800 * 4;
+    /// A larger rendering isn't kept, so one picture can't push out the icons.
+    const LARGEST: usize = BUDGET / 4;
+
+    type Key = (ImageCacheKey, euclid::Size2D<u32, PhysicalPx>);
+
+    struct Entry {
+        buffer: SharedImageBuffer,
+        bytes: usize,
+        last_use: u64,
+    }
+
+    #[derive(Default)]
+    struct Cache {
+        entries: HashMap<Key, Entry>,
+        bytes: usize,
+        uses: u64,
+    }
+
+    std::thread_local!(static CACHE: RefCell<Cache> = RefCell::default());
+
+    pub(super) fn render(
+        image: &ImageInner,
+        size: euclid::Size2D<u32, PhysicalPx>,
+    ) -> Option<SharedImageBuffer> {
+        // A picture made at run time has no source to tell it apart by.
+        let source = ImageCacheKey::new(image).filter(|_| image.is_svg());
+        let Some(source) = source else {
+            return image.render_to_buffer(Some(size));
+        };
+        CACHE.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            cache.uses += 1;
+            let last_use = cache.uses;
+            let key = (source, size);
+            if let Some(entry) = cache.entries.get_mut(&key) {
+                entry.last_use = last_use;
+                return Some(entry.buffer.clone());
+            }
+            let buffer = image.render_to_buffer(Some(size))?;
+            let bytes = buffer.width() as usize * buffer.height() as usize * 4;
+            if bytes <= LARGEST {
+                cache.bytes += bytes;
+                cache.entries.insert(key, Entry { buffer: buffer.clone(), bytes, last_use });
+                while cache.bytes > BUDGET {
+                    let Some(oldest) = cache
+                        .entries
+                        .iter()
+                        .min_by_key(|(_, entry)| entry.last_use)
+                        .map(|(key, _)| key.clone())
+                    else {
+                        break;
+                    };
+                    if let Some(entry) = cache.entries.remove(&oldest) {
+                        cache.bytes -= entry.bytes;
+                    }
+                }
+            }
+            Some(buffer)
+        })
+    }
+}
+
+#[cfg(not(feature = "std"))]
+mod svg_cache {
+    use super::*;
+
+    pub(super) fn render(
+        image: &ImageInner,
+        size: euclid::Size2D<u32, PhysicalPx>,
+    ) -> Option<SharedImageBuffer> {
+        image.render_to_buffer(Some(size))
     }
 }

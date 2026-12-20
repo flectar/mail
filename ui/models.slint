@@ -318,6 +318,13 @@ export struct MessageDetails {
     to: [string],
     cc: [string],
     date: string,
+    // Where Reply sends an answer, when the header shows it (#1111): each
+    // address as the details list it, and the addresses on one line.
+    reply_to: [string],
+    reply_to_addresses: string,
+    // Replies leave the sender's organization and nothing verifies the
+    // sender, so the line warns.
+    reply_to_warning: bool,
 }
 
 // Email HTML is rasterized into bounded vertical tiles. Coordinates are
@@ -387,6 +394,24 @@ export struct CalendarConnectionRow {
     error: string,
 }
 
+// A server certificate an account accepts although it is issued for other
+// names (#891), as the account's form shows and saves it.
+export struct CertificateExceptionRow {
+    host: string,
+    port: int,
+    // SHA-256 of the certificate, lowercase hex.
+    sha256: string,
+    // What the certificate says, as the core stores it: its DNS names
+    // joined by ", ", its organization and its issuer.
+    names: string,
+    organization: string,
+    issuer: string,
+    // When it expires, in seconds since 1970 as the core stores it, and as
+    // a date to show.
+    not-after: string,
+    expires: string,
+}
+
 export struct AccountRow {
     id: int,
     drag_key: string,
@@ -429,6 +454,7 @@ export struct AccountRow {
     incoming_security: string,
     smtp_security: string,
     trusted_certificate_pem: string,
+    certificate_exceptions: [CertificateExceptionRow],
     incoming_host: string,
     incoming_port: string,
     smtp_host: string,
@@ -793,6 +819,8 @@ export global EmailReader {
     pure callback link-at(float, float) -> string;
     // What the link at a point shows.
     pure callback link-text-at(float, float) -> string;
+    // Whether text is drawn at a point, rather than an image or empty space.
+    pure callback text-at(float, float) -> bool;
     // A link's address as its tooltip and menus show it, which is how to
     // read it: its site last whole, a site's name that could pass for
     // another in ASCII, and no user name or password (#257).

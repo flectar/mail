@@ -1,0 +1,15 @@
+version: 2
+updates:
+  # The Android app's Gradle build: the Android Gradle plugin, the Google
+  # libraries in app/build.gradle.kts and the Gradle wrapper.
+  - package-ecosystem: "gradle"
+    directory: "/platform/android/gradle"
+    schedule:
+      interval: "monthly"
+    groups:
+      android:
+        patterns:
+          - "*"
+    commit-message:
+      prefix: "chore"
+      include: "scope"

@@ -74,8 +74,15 @@ fn window(id: u64) -> ReaderWindow {
     }
 }
 
-#[test]
-fn conversations_open_in_windows_of_their_own_and_close_once_they_leave() {
+pub(crate) struct Inbox {
+    pub(crate) app: AppWindow,
+    pub(crate) state: Rc<RefCell<InboxState>>,
+    core: CoreMailSource,
+    pub(crate) runtime: tokio::runtime::Runtime,
+    _dir: tempfile::TempDir,
+}
+
+pub(crate) fn inbox() -> Inbox {
     slint::platform::set_platform(Box::new(Headless)).unwrap();
     let app = AppWindow::new().unwrap();
     app.set_startup_ready(true);
@@ -113,9 +120,6 @@ fn conversations_open_in_windows_of_their_own_and_close_once_they_leave() {
     mail_work::register(&app, &state, runtime.handle());
     mail_work::refresh(&app, &state, runtime.handle(), false, &[]).unwrap();
     settle(&app, &runtime, &state);
-    let rows = state.borrow().messages.clone();
-    assert_eq!(rows.len(), 2);
-
     reader_window::install(
         &app,
         &state,
@@ -123,6 +127,22 @@ fn conversations_open_in_windows_of_their_own_and_close_once_they_leave() {
         documents::default_provider(),
         ExternalUrlOpener::new(|_| Ok(())),
     );
+    Inbox {
+        app,
+        state,
+        core,
+        runtime,
+        _dir: dir,
+    }
+}
+
+#[test]
+fn conversations_open_in_windows_of_their_own_and_close_once_they_leave() {
+    let inbox = inbox();
+    let app = &inbox.app;
+    let state = &inbox.state;
+    let rows = state.borrow().messages.clone();
+    assert_eq!(rows.len(), 2);
     let windows = app.global::<ReaderWindows>();
     assert!(windows.get_available());
 
@@ -170,4 +190,275 @@ fn conversations_open_in_windows_of_their_own_and_close_once_they_leave() {
     // The window's own close button closes it too.
     second.invoke_request_close();
     assert_eq!(reader_window::open_windows(), 0);
+}
+
+#[test]
+fn a_notification_selects_its_message_and_follows_the_lists_grouping() {
+    let inbox = inbox();
+    let core = &inbox.core;
+    let runtime = &inbox.runtime;
+    runtime.block_on(core.file_core().db.write(|conn| {
+        conn.execute(
+            "INSERT INTO messages (id,account_id,thread_id,folder_id,uid,subject,from_addr,date,is_read,body_state)
+             VALUES (3,1,1,1,3,'Re: Quarterly plan','sender@example.test',3,0,'cached')",
+            [],
+        )?;
+        conn.execute(
+            "UPDATE threads SET message_count=2, unread_count=2, last_message_at=3 WHERE id=1",
+            [],
+        )?;
+        Ok(())
+    })).unwrap();
+    let row = |account, thread, message| {
+        runtime
+            .block_on(core.notification_row(account, thread, message))
+            .unwrap()
+    };
+    assert!(row(2, 1, 3).is_none());
+    assert!(row(1, 2, 3).is_none());
+    assert!(row(1, 1, 4).is_none());
+
+    let conversation = row(1, 1, 3).unwrap();
+    assert_eq!(MailTarget::of(&conversation), Some(MailTarget::Thread(1)));
+    inbox.app.global::<ReaderWindows>().invoke_open(1);
+    // Stand in for the asynchronous load on this headless platform.
+    let loaded = runtime
+        .block_on(core.load_conversation(&conversation, Some(1)))
+        .unwrap();
+    reader_window::with_messages(1, |messages| *messages = loaded.messages).unwrap();
+    assert_eq!(reader_window::shown_conversation_message(1), Some(1));
+    assert!(reader_window::open_notified(conversation, 3, None));
+    assert_eq!(reader_window::open_windows(), 1);
+    assert_eq!(reader_window::shown_conversation_message(1), Some(3));
+    assert!(!inbox.app.window().is_visible());
+
+    // A single-message window for the first message mustn't claim a click
+    // on its reply, or mark both as read.
+    core.set_grouping(MailGrouping::Messages);
+    inbox.state.borrow_mut().grouping = MailGrouping::Messages;
+    assert!(reader_window::open_notified(row(1, 1, 1).unwrap(), 1, None));
+    assert!(reader_window::open_notified(row(1, 1, 3).unwrap(), 3, None));
+    assert!(reader_window::open_notified(row(1, 1, 3).unwrap(), 3, None));
+    assert_eq!(reader_window::open_windows(), 3);
+    let target = MailTarget::of(&reader_window::row(3).unwrap()).unwrap();
+    assert_eq!(
+        target,
+        MailTarget::Message {
+            id: 3,
+            thread_id: 1
+        }
+    );
+    runtime
+        .block_on(core.perform_message_action(target, "mark_read"))
+        .unwrap();
+    assert!(row(1, 1, 1).unwrap().unread);
+    assert!(!row(1, 1, 3).unwrap().unread);
+    for id in 1..=3 {
+        window(id).invoke_request_close();
+    }
+}
+
+/// The rows of a mail database that starts over (#948) are other rows' in
+/// the new one, so no window names a conversation by a number from before:
+/// none opens from the rows that show before the launch has the mail open,
+/// and the ones that are open close.
+#[test]
+fn no_window_names_a_conversation_by_a_number_from_before_a_start_over() {
+    let inbox = inbox();
+    let app = &inbox.app;
+    let state = &inbox.state;
+    let rows = state.borrow().messages.clone();
+    let windows = app.global::<ReaderWindows>();
+
+    // The launch has not opened the mail: the rows are the ones the last run
+    // left.
+    let core = state.borrow_mut().core.take();
+    assert!(core.is_some());
+    windows.invoke_open(rows[0].id);
+    assert_eq!(reader_window::open_windows(), 0);
+    state.borrow_mut().core = core;
+
+    windows.invoke_open(rows[0].id);
+    windows.invoke_open(rows[1].id);
+    assert_eq!(reader_window::open_windows(), 2);
+    reader_window::close_all();
+    assert_eq!(reader_window::open_windows(), 0);
+    assert!(reader_window::host(1).is_none() && reader_window::host(2).is_none());
+}
+
+/// Opens message `id` of conversation `id` in the account's inbox: from
+/// `from`, to `to`, with the Reply-To `reply_to` stored, and, when given,
+/// the original kept at `raw_path`.
+fn open_message(
+    inbox: &Inbox,
+    id: i64,
+    from: &str,
+    to: &str,
+    reply_to: Option<&str>,
+    raw_path: Option<String>,
+) -> MailMessage {
+    // SQL text: the values here hold no quotes.
+    let text =
+        |value: Option<String>| value.map_or("NULL".to_owned(), |value| format!("'{value}'"));
+    let address = |email: &str| format!("[{{\"name\":null,\"email\":\"{email}\"}}]");
+    let sql = format!(
+        "INSERT INTO threads (id,account_id,subject_norm,last_message_at,message_count,unread_count)
+         VALUES ({id},1,'Invoice',{id},1,0);
+         INSERT INTO messages (id,account_id,thread_id,folder_id,uid,subject,from_addr,to_json,reply_to,raw_path,date,is_read,body_state)
+         VALUES ({id},1,{id},1,{id},'Invoice','{from}',{to},{reply_to},{raw_path},{id},1,'cached');",
+        to = text(Some(address(to))),
+        reply_to = text(reply_to.map(address)),
+        raw_path = text(raw_path),
+    );
+    inbox
+        .runtime
+        .block_on(inbox.core.file_core().db.write(move |conn| {
+            conn.execute_batch(&sql)?;
+            Ok(())
+        }))
+        .unwrap();
+    load_message(inbox, id)
+}
+
+/// Loads message `id` of conversation `id` as the reader opens it.
+fn load_message(inbox: &Inbox, id: i64) -> MailMessage {
+    let mut row = inbox.state.borrow().messages[0].clone();
+    row.id = i32::try_from(id).unwrap();
+    row.thread_id = Some(id);
+    row.message_id = Some(id);
+    let mut loaded = inbox
+        .runtime
+        .block_on(inbox.core.load_conversation(&row, Some(id)))
+        .unwrap();
+    assert_eq!(loaded.messages.len(), 1);
+    loaded.messages.remove(0)
+}
+
+/// The reader's Reply-To line tells the account's own addresses as Reply
+/// does (#1111): a From of one's own is anyone's to write, so it gets no
+/// pass, while one's own message to someone else is followed up with them
+/// and shows no line, and one's own address in Reply-To is left out.
+#[test]
+fn the_reply_to_line_knows_the_accounts_own_addresses() {
+    let inbox = inbox();
+    let own = "fixture@example.test";
+
+    // A message from and to one's own address, whose replies go elsewhere.
+    let forged = open_message(&inbox, 3, own, own, Some("collect@elsewhere.test"), None);
+    let line = forged.reply_to_line.expect("a Reply-To line");
+    assert!(line.warning);
+    assert_eq!(line.addresses[0].email, "collect@elsewhere.test");
+
+    // One's own message to someone else: Reply follows it up with them.
+    let sent = open_message(
+        &inbox,
+        4,
+        own,
+        "ana@example.org",
+        Some("desk@elsewhere.test"),
+        None,
+    );
+    assert_eq!(sent.reply_to_line, None);
+    // The details still list it.
+    assert_eq!(sent.reply_to_people[0].email, "desk@elsewhere.test");
+
+    // One's own address in Reply-To is left out, as Reply leaves it out, and
+    // replies then go to the sender alone.
+    let mine = open_message(
+        &inbox,
+        5,
+        "ana@example.org",
+        "team@example.org",
+        Some(own),
+        None,
+    );
+    assert_eq!(mine.reply_to_line, None);
+}
+
+/// Mail stored before Reply-To was kept has it only in the original kept on
+/// this device, which Reply reads, so the reader reads it too (#1111).
+#[test]
+fn the_reply_to_line_reads_the_kept_original_of_older_mail() {
+    let inbox = inbox();
+    let original = inbox._dir.path().join("kept.eml");
+    std::fs::write(
+        &original,
+        "From: Billing <billing@bank.example>\r\n\
+         Reply-To: Desk <collect@elsewhere.test>\r\n\
+         To: fixture@example.test\r\n\
+         Subject: Invoice\r\n\
+         \r\n\
+         Please reply.\r\n",
+    )
+    .unwrap();
+    let message = open_message(
+        &inbox,
+        3,
+        "billing@bank.example",
+        "fixture@example.test",
+        None,
+        Some(original.to_string_lossy().into_owned()),
+    );
+    let line = message.reply_to_line.expect("a Reply-To line");
+    assert!(line.warning);
+    assert_eq!(line.addresses[0].email, "collect@elsewhere.test");
+    assert_eq!(message.reply_to_people[0].name.as_deref(), Some("Desk"));
+
+    // The Reply-To read is the row's now: the next load shows the same line,
+    // though the original is gone.
+    std::fs::remove_file(&original).unwrap();
+    let again = load_message(&inbox, 3);
+    assert_eq!(again.reply_to_line, Some(line));
+    assert_eq!(again.reply_to_people, message.reply_to_people);
+
+    // Without a kept original there is nothing to read.
+    let plain = open_message(
+        &inbox,
+        4,
+        "billing@bank.example",
+        "fixture@example.test",
+        None,
+        None,
+    );
+    assert_eq!(plain.reply_to_line, None);
+    assert!(plain.reply_to_people.is_empty());
+}
+
+/// An original that is gone, or one that names no Reply-To, leaves the
+/// reader without a line, and the message opens as before (#1111).
+#[test]
+fn the_reply_to_line_stays_out_without_a_reply_to_to_read() {
+    let inbox = inbox();
+    let gone = inbox._dir.path().join("gone.eml");
+    let missing = open_message(
+        &inbox,
+        3,
+        "billing@bank.example",
+        "fixture@example.test",
+        None,
+        Some(gone.to_string_lossy().into_owned()),
+    );
+    assert_eq!(missing.reply_to_line, None);
+    assert!(missing.reply_to_people.is_empty());
+
+    let original = inbox._dir.path().join("kept.eml");
+    std::fs::write(
+        &original,
+        "From: Billing <billing@bank.example>\r\n\
+         To: fixture@example.test\r\n\
+         Subject: Invoice\r\n\
+         \r\n\
+         Please pay.\r\n",
+    )
+    .unwrap();
+    let without = open_message(
+        &inbox,
+        4,
+        "billing@bank.example",
+        "fixture@example.test",
+        None,
+        Some(original.to_string_lossy().into_owned()),
+    );
+    assert_eq!(without.reply_to_line, None);
+    assert!(without.reply_to_people.is_empty());
 }

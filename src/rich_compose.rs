@@ -526,10 +526,74 @@ impl FontFamily {
         usable.then(|| Self::Named(name.into()))
     }
 
+    /// Sorts a font list by its first font: serif, monospace, or else the reader's own.
+    pub(crate) fn classify(value: &str) -> Self {
+        let first = value
+            .split(',')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .trim_matches(['"', '\''])
+            .to_ascii_lowercase();
+        const MONOSPACE: [&str; 17] = [
+            "monospace",
+            "courier",
+            "consolas",
+            "menlo",
+            "monaco",
+            "lucida console",
+            "source code",
+            "fira code",
+            "fira mono",
+            "roboto mono",
+            "sf mono",
+            "ubuntu mono",
+            "cascadia",
+            "jetbrains mono",
+            "andale mono",
+            "dejavu sans mono",
+            "liberation mono",
+        ];
+        const SERIF: [&str; 16] = [
+            "serif",
+            "times",
+            "georgia",
+            "garamond",
+            "cambria",
+            "palatino",
+            "book antiqua",
+            "baskerville",
+            "didot",
+            "bodoni",
+            "constantia",
+            "century schoolbook",
+            "liberation serif",
+            "noto serif",
+            "dejavu serif",
+            "merriweather",
+        ];
+        if MONOSPACE.iter().any(|name| first.contains(name))
+            || (first.contains("mono") && !first.contains("monotype"))
+        {
+            Self::Monospace
+        } else if !first.contains("sans")
+            && (first
+                .split(|character: char| !character.is_alphanumeric())
+                .any(|word| word == "serif")
+                || SERIF
+                    .iter()
+                    .any(|name| first == *name || first.starts_with(&format!("{name} "))))
+        {
+            Self::Serif
+        } else {
+            Self::Default
+        }
+    }
+
     /// The generic family a named font is sent with, for readers without it: monospace or
     /// serif when its name says so, as pasted fonts are sorted, or else sans-serif.
     fn fallback(name: &str) -> &'static str {
-        match crate::compose_paste::classify_family(name) {
+        match Self::classify(name) {
             Self::Monospace => "monospace",
             Self::Serif => "serif",
             _ => "sans-serif",
@@ -3094,7 +3158,7 @@ fn append_html_run(
     let css = run_css(style);
     if let Some(css) = &css {
         output.push_str("<span style=\"");
-        output.push_str(css);
+        crate::email_document::append_escaped(output, css);
         output.push_str("\">");
     }
     let tags = [
@@ -5541,6 +5605,21 @@ mod tests {
         document.load("Hi", 0, 0);
         document.format("family:Arial, Helvetica", "Hi", 0, 2);
         assert_eq!(document.style_at(0).unwrap().family, FontFamily::Default);
+    }
+
+    #[test]
+    fn style_attributes_escape_html_special_characters() {
+        let style = CharacterStyle {
+            family: FontFamily::Named("A&B \"C\" <D>".into()),
+            ..CharacterStyle::default()
+        };
+        let mut output = String::new();
+        let mut after_space = false;
+        append_html_run(&mut output, "x", 0..1, 1, &style, &mut after_space);
+        assert_eq!(
+            output,
+            "<span style=\"font-family:'A&amp;B &quot;C&quot; &lt;D&gt;', sans-serif\">x</span>"
+        );
     }
 
     #[test]

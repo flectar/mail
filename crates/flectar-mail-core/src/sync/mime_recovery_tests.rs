@@ -284,20 +284,7 @@ async fn fixture(behavior: Behavior) -> (Fixture, Option<Session>) {
     let credentials: CredentialStoreHandle = Arc::new(
         credentials::DevelopmentFileCredentialStore::new(dir.path().join("credentials.json")),
     );
-    let tokens = TokenProvider::new(
-        credentials.clone(),
-        Arc::new(crate::oauth::redirect::LoopbackRedirectBroker::default()),
-    );
-    let ctx = SyncCtx {
-        db,
-        calendar_db,
-        bus: EventBus::new(),
-        paths,
-        tokens,
-        credentials,
-        pace: Default::default(),
-        metered: Default::default(),
-    };
+    let ctx = SyncCtx::for_tests(db, calendar_db, paths, credentials);
     let (mut config, folder) = ctx
         .db
         .write(move |conn| {
@@ -341,6 +328,7 @@ async fn fixture(behavior: Behavior) -> (Fixture, Option<Session>) {
         smtp_username: None,
         server_timeout_secs: None,
         oauth_login_email: None,
+        certificate_exceptions: Vec::new(),
     };
     credentials::store_async(
         ctx.credentials.clone(),

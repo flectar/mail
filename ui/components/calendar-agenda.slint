@@ -1,6 +1,6 @@
 import { ListView, HorizontalBox, VerticalBox } from "std-widgets.slint";
 import { CalendarAgendaRow, CalendarAgendaFilterRow, CalendarEventRow } from "../models.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, TabStripMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Button } from "button.slint";
 import { ToolbarIconButton } from "controls.slint";
@@ -96,7 +96,7 @@ export component CalendarAgendaFilter inherits Rectangle {
                                 y: (parent.height - self.height) / 2;
                                 width: 18px;
                                 height: 18px;
-                                border-radius: LayoutMetrics.corner-base * 0.4;
+                                border-radius: LayoutMetrics.check-radius;
                                 border-width: 1px;
                                 border-color: CalendarAgendaStyle.color(filter.color-index);
                                 background: filter.checked ? CalendarAgendaStyle.color(filter.color-index) : transparent;
@@ -152,7 +152,9 @@ export component CalendarAgenda inherits Rectangle {
     private property <int> bottom-slots: ceil(root.bottom-room / root.slot);
     private property <length> lift: root.top-slots * root.slot - root.top-room;
     private property <bool> overlaid: root.top-room > 0px || root.bottom-room > 0px;
-    background: AppTheme.surface;
+    // Under a look's own layer the agenda stands on that look's content layer,
+    // and a day's band is a faint fill on it (TabStripMetrics.layered).
+    background: TabStripMetrics.layered ? TabStripMetrics.content : AppTheme.surface;
     forward-focus: agenda-keyboard;
 
     public function scroll-to-selection() {
@@ -228,7 +230,7 @@ export component CalendarAgenda inherits Rectangle {
                     y: 24px;
                     width: parent.width;
                     height: 44px;
-                    background: AppTheme.sidebar-tint;
+                    background: TabStripMetrics.layered ? AppTheme.control-bg : AppTheme.sidebar-tint;
                 }
                 if entry.kind == "day": HorizontalBox {
                     y: 24px;
@@ -324,7 +326,7 @@ export component CalendarAgenda inherits Rectangle {
         scrolled => { root.scrolled(); }
     }
     // From below the bars and above the navigation.
-    ScrollFade { y: root.top-cover; width: parent.width; height: max(0px, parent.height - root.top-cover - root.bottom-cover); fade-height: root.edge-gutter; surface-color: AppTheme.surface; content-y: agenda-list.content-y; content-height: agenda-list.content-height; visible-height: agenda-list.visible-height; }
+    ScrollFade { y: root.top-cover; width: parent.width; height: TabStripMetrics.layered ? 0px : max(0px, parent.height - root.top-cover - root.bottom-cover); fade-height: root.edge-gutter; surface-color: AppTheme.surface; content-y: agenda-list.content-y; content-height: agenda-list.content-height; visible-height: agenda-list.visible-height; }
     if root.event-count == 0: VerticalBox {
         y: root.top-room;
         height: max(0px, parent.height - root.top-room - root.bottom-room);

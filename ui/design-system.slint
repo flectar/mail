@@ -2,7 +2,7 @@
 // differ from one look to the next: the sizes of things in `LayoutMetrics` and
 // the colors in `AppTheme` (docs/design-system.md, Looks). The rest is the same
 // in every look.
-export { AppTheme, AvatarTones, ControlMetrics, LayoutMetrics, MailListMetrics, ProfilePillMetrics, RailMetrics, ReaderMetrics, SettingsMetrics, SidebarMetrics, TabStripMetrics } from "@look/tokens.slint";
+export { AppTheme, AvatarTones, ControlMetrics, LayoutMetrics, MailListMetrics, RailMetrics, ReaderMetrics, SettingsMetrics, SidebarMetrics, TabStripMetrics } from "@look/tokens.slint";
 import { AppTheme } from "@look/tokens.slint";
 
 // The look the interface is drawn in (docs/design-system.md). Flectar Mail's
@@ -22,15 +22,18 @@ export global LookSettings {
 // README screenshot generator can opt out so they capture the settled state
 // without changing the motion users see in the application.
 // Animations. `enabled` turns every animation off, for deterministic tests
-// and screenshots. Reduce motion keeps fades and color changes but drops
-// movement, so slides, growing panels, bounce and reveals happen at once.
+// and screenshots, and for the No animations choice of Reduce motion. Reduce
+// motion keeps fades and color changes but drops movement, so slides, growing
+// panels, bounce and reveals happen at once.
 export global MotionSettings {
-    in-out property <bool> enabled: true;
-    // The Reduce motion setting, "system", "on" or "off".
+    in-out property <bool> enabled: root.preference != "none";
+    // The Reduce motion setting, "system", "on", "off" or "none", which is No
+    // animations.
     in-out property <string> preference: "system";
     // The operating system asks apps to reduce motion.
     in-out property <bool> system-reduced: false;
-    out property <bool> reduced: root.preference == "on" || (root.preference == "system" && root.system-reduced);
+    out property <bool> reduced: root.preference == "on" || root.preference == "none"
+        || (root.preference == "system" && root.system-reduced);
     // Whether things may move as they change.
     out property <bool> movement: root.enabled && !root.reduced;
     callback choose(string);

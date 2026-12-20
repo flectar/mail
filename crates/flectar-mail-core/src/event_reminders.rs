@@ -33,7 +33,7 @@ use crate::db::repo::{
 };
 use crate::error::{CoreError, Result};
 use crate::events::CoreEvent;
-use crate::models::{CalendarConnectionKind, CalendarEvent, Settings, now_ms};
+use crate::models::{Calendar, CalendarConnectionKind, CalendarEvent, Settings, now_ms};
 
 const MINUTE_MS: i64 = 60_000;
 const DAY_MS: i64 = 24 * 60 * MINUTE_MS;
@@ -510,7 +510,7 @@ impl Core {
         occurrence: Option<i64>,
     ) -> Result<ReminderChoice> {
         let defaults = default_alarms(&self.get_settings().await?);
-        let (row, source, calendar) = self
+        let (row, source, calendar, changeable) = self
             .calendar_db
             .read(move |conn| {
                 let row = repo::calendar::sync_row_for(conn, event_id)?;
@@ -519,7 +519,11 @@ impl Core {
                     Some(id) => repo::caldav::get_calendar(conn, id)?,
                     None => None,
                 };
-                Ok((row, source, calendar))
+                let changeable = match &calendar {
+                    Some(calendar) => reminders_changeable(conn, calendar)?,
+                    None => true,
+                };
+                Ok((row, source, calendar, changeable))
             })
             .await?;
         let row = row
@@ -527,8 +531,13 @@ impl Core {
             .ok_or_else(|| CoreError::NotFound("event".into()))?;
         let mut event = row.event;
         event.recurrence_id = occurrence;
-        let (alarms, defaults) =
-            alarms_for(&event, source.as_ref(), &defaults, &mut HashMap::new());
+        let (alarms, defaults) = alarms_for(
+            &event,
+            source.as_ref(),
+            &defaults,
+            None,
+            &mut HashMap::new(),
+        );
         let leads: Vec<i64> = alarms.iter().filter_map(Alarm::lead_minutes).collect();
         let others = alarms
             .iter()
@@ -541,7 +550,7 @@ impl Core {
             minutes,
             defaults,
             others,
-            changeable: calendar.is_none_or(|calendar| !calendar.read_only),
+            changeable,
         })
     }
 
@@ -555,7 +564,7 @@ impl Core {
         occurrence: Option<i64>,
         minutes: Vec<i64>,
     ) -> Result<ReminderChoice> {
-        let (row, calendar) = self
+        let (row, calendar, changeable) = self
             .calendar_db
             .read(move |conn| {
                 let row = repo::calendar::sync_row_for(conn, event_id)?;
@@ -563,13 +572,17 @@ impl Core {
                     Some(id) => repo::caldav::get_calendar(conn, id)?,
                     None => None,
                 };
-                Ok((row, calendar))
+                let changeable = match &calendar {
+                    Some(calendar) => reminders_changeable(conn, calendar)?,
+                    None => true,
+                };
+                Ok((row, calendar, changeable))
             })
             .await?;
         let row = row
             .filter(|row| !row.deleted)
             .ok_or_else(|| CoreError::NotFound("event".into()))?;
-        if calendar.as_ref().is_some_and(|calendar| calendar.read_only) {
+        if !changeable {
             return Err(CoreError::Other(
                 "the event's calendar can only be read".into(),
             ));
@@ -703,7 +716,13 @@ fn plan(
         if end <= now {
             continue;
         }
-        let (alarms, _) = alarms_for(event, sources.get(&event.id), defaults, &mut parsed);
+        let (alarms, _) = alarms_for(
+            event,
+            sources.get(&event.id),
+            defaults,
+            Some((start, end)),
+            &mut parsed,
+        );
         let reminder = || EventReminder {
             account_id: event.account_id,
             event_id: event.id,
@@ -743,8 +762,17 @@ fn plan(
         let Some((due_at, alarm)) = latest else {
             continue;
         };
-        plan.current.insert(key, due_at);
         let previous = states.get(&key);
+        // A snooze that went off by the time the reminder last showed came
+        // back as it showed, as when the snooze reached the server only
+        // after it ended: the reminder stays as it is.
+        let due_at = match previous {
+            Some(state) if alarm.snooze && state.shown_at.is_some_and(|shown| shown >= due_at) => {
+                state.due_at
+            }
+            _ => due_at,
+        };
+        plan.current.insert(key, due_at);
         // When it came due: as its alarm went off, or as it was to show
         // again.
         let came_due = match previous {
@@ -824,9 +852,10 @@ fn dismissed(
 /// Queue a reminder of `occurrence` of event `event_id`, dismissed at `at`
 /// or snoozed until `until`, for its calendar's server, which tells the
 /// user's other devices (see [`crate::caldav::task::QueuedAcknowledgement`]):
-/// when the event is on a server, in a calendar the user may change, other
-/// than a Google one, whose reminders stay on each device. The account
-/// whose calendars then have that to do.
+/// when the event is on a server, in a calendar whose reminders the user
+/// may change there (see [`reminders_changeable`]), other than a Google
+/// one, whose reminders stay on each device. The account whose calendars
+/// then have that to do.
 fn send_acknowledgement(
     conn: &rusqlite::Connection,
     event_id: i64,
@@ -844,19 +873,36 @@ fn send_acknowledgement(
         Some(id) => repo::caldav::get_calendar(conn, id)?,
         None => None,
     };
-    let reaches = calendar.is_some_and(|calendar| {
-        !calendar.read_only
-            && matches!(
-                calendar.kind,
-                CalendarConnectionKind::Generic | CalendarConnectionKind::Microsoft
-            )
-    });
+    let reaches = match &calendar {
+        Some(calendar) => match calendar.kind {
+            CalendarConnectionKind::Generic | CalendarConnectionKind::Microsoft => {
+                !calendar.read_only
+            }
+            CalendarConnectionKind::Jmap => reminders_changeable(conn, calendar)?,
+            CalendarConnectionKind::Google => false,
+        },
+        None => false,
+    };
     if !reaches {
         return Ok(None);
     }
     let account_id = row.event.account_id;
     repo::event_reminders::send_acknowledgement(conn, account_id, event_id, occurrence, at, until)?;
     Ok(Some(account_id))
+}
+
+/// Whether the user may change the reminders of the events of `calendar`
+/// on its server: in a calendar whose events they may change, and in a
+/// JMAP one also where only what is theirs alone is (see
+/// [`repo::jmap_calendars::reminders_changeable`]).
+fn reminders_changeable(conn: &rusqlite::Connection, calendar: &Calendar) -> Result<bool> {
+    if !calendar.read_only {
+        return Ok(true);
+    }
+    if calendar.kind == CalendarConnectionKind::Jmap {
+        return repo::jmap_calendars::reminders_changeable(conn, calendar);
+    }
+    Ok(false)
 }
 
 /// What a reminder's state becomes once the app tried to show it.
@@ -932,14 +978,17 @@ pub(crate) fn kept_here(event: &CalendarEvent) -> bool {
 
 /// The alarms an occurrence reminds by, and whether they are the default
 /// reminders: an event kept here has those until it is on a calendar
-/// server, which then has them too.
+/// server, which then has them too. `span`, the occurrence's start and
+/// end, brings in a snooze kept with the series' alarms (see
+/// [`EventAlarms::of`]).
 fn alarms_for(
     event: &CalendarEvent,
     source: Option<&Source>,
     defaults: &[Alarm],
+    span: Option<(i64, i64)>,
     parsed: &mut HashMap<i64, EventAlarms>,
 ) -> (Vec<Alarm>, bool) {
-    if let Some(alarms) = alarms_of(event, source, parsed) {
+    if let Some(alarms) = alarms_of(event, source, span, parsed) {
         return (alarms, false);
     }
     let on_server = source.is_some_and(|source| source.on_server);
@@ -956,6 +1005,7 @@ fn alarms_for(
 fn alarms_of(
     event: &CalendarEvent,
     source: Option<&Source>,
+    span: Option<(i64, i64)>,
     parsed: &mut HashMap<i64, EventAlarms>,
 ) -> Option<Vec<Alarm>> {
     let source = source?;
@@ -964,7 +1014,7 @@ fn alarms_of(
         parsed
             .entry(event.id)
             .or_insert_with(|| alarms::parse(raw))
-            .of(event.recurrence_id)
+            .of(event.recurrence_id, span)
     };
     if let Some(chosen) = &source.chosen {
         // The copy's other alarms stay, as its server will have them (see
@@ -1003,7 +1053,7 @@ fn most_reminders(kind: Option<CalendarConnectionKind>) -> Option<usize> {
     match kind? {
         CalendarConnectionKind::Microsoft => Some(1),
         CalendarConnectionKind::Google => Some(MAX_DEFAULT_REMINDERS),
-        CalendarConnectionKind::Generic => None,
+        CalendarConnectionKind::Generic | CalendarConnectionKind::Jmap => None,
     }
 }
 

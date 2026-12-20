@@ -154,6 +154,10 @@ pub enum CoreEvent {
     /// reminder settings changed. Changes a sync brings come as
     /// [`Self::CalendarUpdated`].
     RemindersChanged,
+    /// Calendar mail is owed: a JMAP server refused to tell the people of a
+    /// meeting of a change made here, which this app tells them of by mail
+    /// then (see [`crate::calendar_mail`]).
+    CalendarMailOwed,
     /// A local edit lost against the server (kept as a conflict copy).
     CalendarConflict {
         event_id: i64,

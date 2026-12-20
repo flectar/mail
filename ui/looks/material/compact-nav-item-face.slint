@@ -33,7 +33,7 @@ export component CompactNavItemFace inherits Rectangle {
         height: 32px;
         border-radius: LayoutMetrics.corner-base * 1.6;
         background: root.active || root.hovered ? root.active-background : transparent;
-        animate background { duration: 140ms; easing: ease-out; }
+        animate background { duration: 140ms; easing: ease-out; enabled: MotionSettings.enabled; }
 
         Image {
             x: (parent.width - self.width) / 2;
@@ -42,7 +42,7 @@ export component CompactNavItemFace inherits Rectangle {
             height: root.active ? 24px : 22px;
             source: root.active ? root.filled-icon : root.outline-icon;
             colorize: root.active ? AppTheme.title : root.muted-color;
-            animate colorize { duration: 140ms; easing: ease-out; }
+            animate colorize { duration: 140ms; easing: ease-out; enabled: MotionSettings.enabled; }
             animate width, height { duration: 180ms; easing: spring(0.12); enabled: MotionSettings.movement; }
             image-fit: contain;
             accessible-role: none;
@@ -59,7 +59,7 @@ export component CompactNavItemFace inherits Rectangle {
         color: root.active ? AppTheme.title : root.muted-color;
         font-size: TypeScale.caption;
         font-weight: root.active ? 700 : 600;
-        animate color { duration: 140ms; easing: ease-out; }
+        animate color { duration: 140ms; easing: ease-out; enabled: MotionSettings.enabled; }
         horizontal-alignment: center;
         vertical-alignment: center;
         overflow: elide;
