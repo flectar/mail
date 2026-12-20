@@ -120,12 +120,19 @@ export async function publishNotification(
       const actionAgent = await actionAgents[index];
       actionButtons.push({ title: actions[index].title, wantAgent: actionAgent });
     }
+    const preview = request.preview.trim();
+    // A 2in1's compact notification card shows only the title and text; it
+    // does not surface additionalText unless the card is expanded, and the
+    // card offers no obvious expand affordance. Put the preview into the
+    // text there so the collapsed card carries it. Phones and tablets keep
+    // the standard layout, and this publisher is OHOS-only.
+    const compact_preview = deviceInfo.deviceType === '2in1' && preview.length > 0;
     const normal: notificationManager.NotificationBasicContent = {
       title: request.title,
-      text: request.body,
+      text: compact_preview ? `${request.body}\n${preview}` : request.body,
     };
-    if (request.preview.length > 0) {
-      normal.additionalText = request.preview;
+    if (preview.length > 0 && !compact_preview) {
+      normal.additionalText = preview;
     }
     const notification: notificationManager.NotificationRequest = {
       id,

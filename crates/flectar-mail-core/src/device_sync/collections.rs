@@ -3154,6 +3154,72 @@ mod tests {
     }
 
     #[test]
+    fn synced_certificate_exceptions_are_checked_before_they_apply() {
+        let sync_id = "e2".repeat(16);
+        let id = sync_id_bytes(&sync_id).unwrap();
+        let conn = testutil::conn();
+        let here = account(&conn, "me@example.com", &sync_id);
+        let exceptions = |conn: &Connection| {
+            repo::accounts::get_config(conn, here)
+                .unwrap()
+                .unwrap()
+                .settings
+                .connection
+                .certificate_exceptions
+        };
+        let body = {
+            let config = repo::accounts::get_config(&conn, here).unwrap().unwrap();
+            account_body(&config, &Settings::default(), 0).unwrap()
+        };
+        let previous = entry(ACCOUNT, body.clone());
+        let exception = json!({
+            "host": "imap.example.com",
+            "port": 993,
+            "sha256": "a".repeat(64),
+            "names": ["*.provider.example"],
+            "issuer": "Provider CA",
+        });
+
+        // A digest no certificate has: the record is ignored.
+        let mut damaged = exception.clone();
+        damaged["sha256"] = json!("not a digest");
+        let mut invalid = body.clone();
+        invalid["settings"]["connection"]["certificateExceptions"] = json!([damaged]);
+        apply_incoming(
+            &conn,
+            id,
+            Incoming {
+                previous: Some(previous.clone()),
+                next: Some(entry(ACCOUNT, invalid)),
+            },
+        );
+        assert!(exceptions(&conn).is_empty());
+
+        let mut valid = body;
+        valid["settings"]["connection"]["certificateExceptions"] = json!([exception]);
+        apply_incoming(
+            &conn,
+            id,
+            Incoming {
+                previous: Some(previous),
+                next: Some(entry(ACCOUNT, valid)),
+            },
+        );
+        assert_eq!(
+            exceptions(&conn),
+            [crate::models::CertificateException {
+                host: "imap.example.com".into(),
+                port: 993,
+                sha256: "a".repeat(64),
+                names: vec!["*.provider.example".into()],
+                organization: None,
+                issuer: "Provider CA".into(),
+                not_after: None,
+            }]
+        );
+    }
+
+    #[test]
     fn checking_and_proxy_settings_stay_on_their_device() {
         use crate::models::CheckInterval;
         use crate::net::proxy::AccountProxy;

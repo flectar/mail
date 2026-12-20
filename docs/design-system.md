@@ -104,6 +104,18 @@ moves on, and Escape closes the list and keeps the value. The value changes only
 when one is chosen, so moving through the list or scrolling over it never saves
 anything. Finding a value by typing its first letters isn't there yet.
 
+**Menu button** (`menu-button.slint`) shows what its menu chose and opens that
+menu: the choice's name, its dot where it has one, and a chevron. The menu is
+the app's own and takes its entries as that one does. `on-bar` is for a button
+on a bar, such as the one at the window's top, where a look draws it as that
+bar's own buttons, and `selected` is for a choice that narrows what the view
+shows, which a look may mark. The keys follow the
+[WAI-ARIA menu button](https://www.w3.org/WAI/ARIA/apg/patterns/menu-button/).
+Return, Space and Down open the menu on its first entry, and a press on the
+button of an open menu closes it. The profile switcher is one
+(`profile-switcher.slint`). Its profiles come from the Rust code as entries
+(`ProfileMenu`), because Slint can't make one list out of another.
+
 **Text field** (`LineEdit` in `controls.slint`) and **text area** (`TextEdit`
 in `controls.slint`) take typed text. A text area is at least 80 px tall.
 
@@ -178,6 +190,10 @@ a line between groups, and destructive entries in red.
   sometimes is `hidden`, so one list covers every case. A line separates two
   shown entries whose `group` differs. `model` and `model-titles` add entries
   from a model after the fixed ones, and `trailing` comes after them.
+- An entry can have a `dot` of its own color where an icon would be, such as
+  a profile's, and a `detail`, a few words at its end. With `check-column` the
+  checks keep the first column and the icons and dots have the next one, so an
+  entry shows its check beside its dot, as WinUI's and AppKit's menus do.
 - A submenu is a page. An entry with a `submenu` opens the entries whose
   `parent` names it, in place of the menu and under a Back row, as phone menus
   show them.
@@ -316,7 +332,12 @@ for the default look:
   `SidebarMetrics.group-labels-in-capitals ? @tr("ACCOUNTS") : @tr("Accounts")`,
   or such a value joined to the condition an element already has. Slint keeps
   the side this look takes, and the other look's text never reaches the build
-  or its translations.
+  or its translations. Both sides have one type: a color beside
+  `color.with-alpha()`, which is a brush, leaves a conversion in the default
+  look's code. Slint also settles which bindings are constant before it folds
+  a choice. So where the other look's side reads a property of the view, the
+  choice stands in each binding that uses it and not in a property of its
+  own, and a binding that others read stays as it was.
 - A face or a surface that stands where an element stood.
 - A part, which stands where a control stood (see below).
 - A slot, which stands around what a view already has (see below).
@@ -339,6 +360,7 @@ has and the look draws the rest.
 | `IconButton` and the buttons built on it | `IconButtonFace` |
 | `LineEdit`, `TextEdit`, `AddressField`, and through them the date and time fields | `FieldFace` |
 | `Select` | `SelectFace`, and `SelectOptionFace` for a value in its list |
+| `MenuButton` | `MenuButtonFace` |
 | `Tabs` | `TabTrackFace` for the track and `TabFace` for each tab |
 | `Switch`, `CheckBox`, `SelectionCheckBox`, `RadioButton` | `SwitchFace`, `CheckBoxFace`, `SelectionCheckBoxFace`, `RadioButtonFace` |
 | `TextLink`, `Badge` | `TextLinkFace`, `BadgeFace` |
@@ -443,6 +465,8 @@ differ.
 | --- | --- | --- | --- |
 | The head of a list | `ListHeadSlot` | The message list's toolbar | The list's name and what its filter leaves out, with the sidebar's button and the new email's as round buttons beside them |
 | The destinations | `SwitcherSlot` | The workspaces, in `ui/app.slint` | The rail's destinations as one capsule in the head of the sidebar's panel, and as a column of round buttons at the window's edge while no sidebar shows |
+| The tabs' track | `TabsSlot` | The tabs of the tab strip | The gray capsule a Mac's tabs stand in, behind them. The active tab is a pill inside it, which `ActiveTab` draws |
+| The new-tab button's ground | `NewTabSlot` | The icon of the tab strip's new-tab button | The round button of glass the icon stands on, with the wash that follows the pointer |
 
 The Windows-style look draws something in the second one too: the layer the
 workspaces are on, under them, and the layer's edge, which lies in the rail's
@@ -580,6 +604,34 @@ color (`ReaderMetrics.paper-card`), the list of Settings' pages stands on the
 page (`SettingsMetrics.sidebar-on-page`) and a chip's name is of regular
 weight (`MailListMetrics.chip-weight`).
 
+Under the bar at the window's top the layer is the commanding layer Microsoft
+lays on Mica Alt (`LayerOnMicaBaseAltFillColorDefault`), which lets the ground
+show, and what a pane lists is on the content layer on that
+(`LayerFillColorDefault`), which lets it show as well, so the window is one
+material from the tabs down. `TabStripMetrics.layered` says so,
+`TabStripMetrics.layer` is the commanding layer's fill, which `SwitcherSlot`
+draws once, and `TabStripMetrics.content` is the content layer's. A view
+leaves the commanding layer to be seen by a choice in a ground it has,
+`TabStripMetrics.layered ? transparent : root.surface`: in a sidebar, in a
+pane's bars and in the canvas around a message, a contact or a page of
+Settings. The ground of a list or a grid takes the content layer once,
+`TabStripMetrics.layered ? TabStripMetrics.content : root.surface`, and what
+stands on that ground in the same color, a row at rest, a header or a cell,
+is clear there, since a second coat of a color that lets the ground show
+would darken it. A card of Settings is on the content layer too, which
+`CardSurface` sees to for the cards it draws. What stands in a card on the
+raised color takes a control's fill there. A document, a message's paper or a
+file's preview, and whatever opens over the window, a dialog or a menu, keep
+their colors, as does any ground that makes no such choice. An edge fade is to
+a color, so the fade of a pane that lets the ground show has no height there.
+The active tab has the commanding layer's fill and opens into it, so the line
+along the layer's top stops at the tab. The tab draws the line on each side of
+it (`ActiveTab`), and the strip's surface draws it while the strip has no
+tabs, which the bar tells it (`tabbed`). What covers a workspace with a color
+of its own, as the files' transfers do, has the tab in that color while it
+shows. The other looks have no such layers: `layered` is false in them, and
+each choice folds to what the view had.
+
 The Material-style look, `ui/looks/material`, is built in with the Cargo
 feature `look-material`. Its measures, colors and states are Material 3's,
 each named in a comment by the token it is. Its colors are Material 3's
@@ -619,9 +671,10 @@ bar across its top (`TabStripMetrics.bar-for-controls`): the window's buttons
 stand in the panel's head, in a row of the look's height
 (`TabStripMetrics.controls-row`, which `WindowChrome.band-height` hands the
 Rust code that places a Mac's buttons), and the capsule comes after them. Under
-them "All accounts" is a pop-up button with a quiet fill
-(`ProfilePillMetrics.plain-all-in-sidebar`), and words in the bar with the
-tabs. While no sidebar shows, the column of destinations starts under that row.
+them the profile switcher is a pop-up button with a quiet fill, and in the bar
+with the tabs a capsule of glass as tall as the tabs' track (`MenuButtonFace`,
+`TabStripMetrics.profile-height`). While no sidebar shows, the column of
+destinations starts under that row.
 With tabs on, the bar that holds them is the window's. The message list has its
 name over it, with the sidebar's button and the new email's beside it
 (`MailListMetrics.titled-head`, `ListHeadSlot`), so the sidebar's own button
