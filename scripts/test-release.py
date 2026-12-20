@@ -1334,6 +1334,21 @@ else:
             self.assertFalse((root / "refused.ipa").exists())
             ios_release.write_ipa(app, root / "accepted.ipa", "0.1.0", "1000008")
 
+    def test_ios_license_check_matches_what_the_project_bundles(self):
+        # check_app's notices are the ones the Xcode project copies into the
+        # app, so a notice added to or dropped from one is caught in the other.
+        project = (SCRIPTS.parent / "platform/ios/project.yml").read_text()
+        bundled = set(re.findall(r'cp (?:-R )?"\$SRCROOT/\.\./\.\./([^"]+)" "\$app_license_dir/\1"', project))
+        prefix = "Licenses/Flectar Mail/"
+        checked = set()
+        for name in ios_release.LICENSE_FILES:
+            self.assertTrue(name.startswith(prefix), name)
+            source = name.removeprefix(prefix)
+            checked.add(source.split("/")[0])
+            # The source exists, so the copy can produce the checked file.
+            self.assertTrue((SCRIPTS.parent / source).is_file(), source)
+        self.assertEqual(checked, bundled)
+
     def test_ios_packaging_stamps_the_release_version(self):
         # Run the real script with stand-ins for the Xcode tools, which only
         # exist on macOS.
