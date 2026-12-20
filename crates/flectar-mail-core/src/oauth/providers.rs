@@ -81,13 +81,16 @@ pub const MICROSOFT: OAuthProviderConfig = OAuthProviderConfig {
     client_secret_env: "",
 };
 
+pub(crate) const MS_MAIL_SEND_SCOPE: &str = "https://graph.microsoft.com/Mail.Send";
+pub(crate) const MS_MAIL_WRITE_SCOPE: &str = "https://graph.microsoft.com/Mail.ReadWrite";
+
 /// A separate mail audience for Graph. Never request Exchange protocol
 /// scopes when adding or renewing a Graph mailbox, including when asking
 /// for additional permissions (calendar, rules, OneDrive).
 pub(crate) const GRAPH_MAIL: OAuthProviderConfig = OAuthProviderConfig {
     scopes: &[
-        "https://graph.microsoft.com/Mail.ReadWrite",
-        "https://graph.microsoft.com/Mail.Send",
+        MS_MAIL_WRITE_SCOPE,
+        MS_MAIL_SEND_SCOPE,
         "offline_access",
         "openid",
         "profile",

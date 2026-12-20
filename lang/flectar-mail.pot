@@ -3669,6 +3669,28 @@ msgid "Message was not sent: {} Your draft is preserved."
 msgstr ""
 
 #: ui/app.slint
+msgid ""
+"Microsoft blocked SMTP for {}. Allow Flectar Mail to send queued messages "
+"through Microsoft Graph?"
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"Large attachments from {} need a draft in Microsoft 365. Allow Flectar Mail "
+"to read, write and send mail?"
+msgstr ""
+
+#: ui/app.slint
+msgid "Finish signing in to {} in your browser to send your queued mail."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"Microsoft did not grant permission for {}. Try again or contact your "
+"administrator."
+msgstr ""
+
+#: ui/app.slint
 msgid "Draft saved locally (#{})."
 msgstr ""
 
@@ -4470,6 +4492,7 @@ msgstr ""
 #: ui/components/confirmation-dialog.slint
 #: ui/components/email-composer.slint
 #: ui/components/email-templates.slint
+#: ui/components/notice-toast.slint
 #: ui/components/rule-editor.slint
 #: ui/device-sync.slint
 #: ui/dialogs/block-sender-dialog.slint
@@ -7520,6 +7543,12 @@ msgstr ""
 
 #: ui/components/notice-toast.slint
 msgid "Open draft"
+msgstr ""
+
+#: ui/components/notice-toast.slint
+#: ui/dialogs/settings-dialog.slint
+#: ui/remote-images.slint
+msgid "Allow"
 msgstr ""
 
 #: ui/components/oauth-browser-help.slint
@@ -12102,11 +12131,6 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Replace the changes"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-#: ui/remote-images.slint
-msgid "Allow"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint

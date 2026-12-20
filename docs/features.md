@@ -509,6 +509,19 @@ you compose stay on this device until you send. You can move mail between
 folders in the mailbox, but you can't import messages or copy them from
 another account into a Graph mailbox.
 
+If you already use IMAP with a Microsoft sign-in, Flectar keeps reading mail
+over IMAP. When Microsoft refuses SMTP sign-in with `535 5.7.139`, Flectar
+tries [sending through Graph](https://learn.microsoft.com/en-us/graph/api/user-sendmail?view=graph-rest-1.0).
+If Microsoft requires permission, choose **Allow** and finish signing in to
+send the waiting messages. Closing the request leaves unsent mail in Drafts.
+Scheduled messages stay in Scheduled. Choose **Send now** to reopen the request.
+
+Direct sends use `Mail.Send`. Uploading large attachments to a temporary
+draft also needs `Mail.ReadWrite`. After a successful Graph send, Flectar
+remembers that choice for this account on this device. Shared IMAP mailboxes
+and read receipts still use SMTP. Your organization must allow the app to
+use Graph, and IMAP must still be available to receive mail.
+
 For large files, Flectar can [upload attachments to a temporary draft](https://learn.microsoft.com/en-us/graph/outlook-large-attachments)
 before sending. Microsoft documents a limitation with large uploads in
 shared mailboxes. Signed and encrypted messages must fit in a single request
