@@ -168,12 +168,16 @@ pub(super) fn apply_background_mail_page(
         let old_counts = state
             .mailboxes
             .iter()
-            .filter_map(|mailbox| Some((mailbox.scope?, mailbox.count)))
+            .filter_map(|mailbox| {
+                Some((mailbox.scope?, (mailbox.count, mailbox.spam_trash_overlap)))
+            })
             .collect::<HashMap<_, _>>();
         let mut mailboxes = mailboxes;
         for mailbox in &mut mailboxes {
-            if let Some(count) = mailbox.scope.and_then(|scope| old_counts.get(&scope)) {
-                mailbox.count = *count;
+            if let Some(&(count, overlap)) = mailbox.scope.and_then(|scope| old_counts.get(&scope))
+            {
+                mailbox.count = count;
+                mailbox.spam_trash_overlap = overlap;
             }
         }
 
@@ -2171,6 +2175,7 @@ pub(super) fn make_mailbox_rows(
     avatars: &HashMap<i64, ProfileAvatarImages>,
     labels: &[flectar_mail_core::models::Label],
     collapsed_folder_ids: &HashSet<i64>,
+    exclude_spam_trash_from_account_unread: bool,
 ) -> Vec<MailboxRow> {
     // Index label colors once; matching every folder against the entire label
     // catalog makes large provider trees unnecessarily quadratic.
@@ -2188,23 +2193,29 @@ pub(super) fn make_mailbox_rows(
     // A collapsed row adds what it hides to its own badge, as in Thunderbird:
     // a folder its subfolders, an account all its folders. Starred lists mail
     // of other folders and Drafts counts drafts, so neither adds to its
-    // account.
+    // account. Spam and Trash add unless the user leaves them out.
     let mut hidden = HashMap::<i64, u32>::new();
     let mut account_totals = HashMap::<i64, u32>::new();
     for mailbox in mailboxes
         .iter()
         .filter(|mailbox| !mailbox.is_account && mailbox.count > 0)
     {
-        if !matches!(
-            mailbox.scope,
+        let contribution = match mailbox.scope {
             Some(Scope::Account {
                 mailbox: StandardMailbox::Starred | StandardMailbox::Drafts,
                 ..
-            })
-        ) {
-            let total = account_totals.entry(mailbox.account_id).or_default();
-            *total = total.saturating_add(mailbox.count);
-        }
+            }) => 0,
+            Some(Scope::Account {
+                mailbox: StandardMailbox::Spam | StandardMailbox::Trash,
+                ..
+            }) if exclude_spam_trash_from_account_unread => 0,
+            _ if exclude_spam_trash_from_account_unread => {
+                mailbox.count.saturating_sub(mailbox.spam_trash_overlap)
+            }
+            _ => mailbox.count,
+        };
+        let total = account_totals.entry(mailbox.account_id).or_default();
+        *total = total.saturating_add(contribution);
         let mut parent = mailbox.parent_folder_id;
         // Broken provider data can loop; no real chain is longer than this.
         for _ in 0..mailboxes.len() {
@@ -3353,6 +3364,7 @@ mod tests {
             detail: String::new(),
             avatar: String::new(),
             is_account: false,
+            spam_trash_overlap: 0,
             count: 0,
         }];
         let labels = vec![flectar_mail_core::models::Label {
@@ -3366,7 +3378,7 @@ mod tests {
             list_visibility: Default::default(),
         }];
 
-        let rows = make_mailbox_rows(&mailboxes, &HashMap::new(), &labels, &HashSet::new());
+        let rows = make_mailbox_rows(&mailboxes, &HashMap::new(), &labels, &HashSet::new(), false);
         assert!(rows[0].has_custom_color);
         assert_eq!(rows[0].color, slint::Color::from_rgb_u8(0x22, 0xc5, 0x5e));
         assert_eq!(
@@ -3395,6 +3407,7 @@ mod tests {
             detail: String::new(),
             avatar: String::new(),
             is_account: false,
+            spam_trash_overlap: 0,
             count: 0,
         }
     }
@@ -3452,6 +3465,7 @@ mod tests {
             &HashMap::new(),
             &[],
             &HashSet::new(),
+            false,
         );
         assert_eq!(rows[0].role, MailboxRole::Sent);
         assert_eq!(rows[1].role, MailboxRole::None);
@@ -3671,6 +3685,7 @@ mod tests {
             detail: String::new(),
             avatar: String::new(),
             is_account: false,
+            spam_trash_overlap: 0,
             count: 0,
         };
         let mailboxes = vec![
@@ -3680,7 +3695,13 @@ mod tests {
             folder(20, -1, 0, false, "Receipts"),
         ];
 
-        let rows = make_mailbox_rows(&mailboxes, &HashMap::new(), &[], &HashSet::from([10]));
+        let rows = make_mailbox_rows(
+            &mailboxes,
+            &HashMap::new(),
+            &[],
+            &HashSet::from([10]),
+            false,
+        );
 
         assert_eq!(
             rows.iter().map(|row| row.folder_id).collect::<Vec<_>>(),
@@ -3709,6 +3730,7 @@ mod tests {
             detail: String::new(),
             avatar: String::new(),
             is_account: scope.is_none(),
+            spam_trash_overlap: 0,
             count,
         };
         let standard = |mailbox| {
@@ -3724,6 +3746,7 @@ mod tests {
             entry(-1, -1, false, standard(StandardMailbox::Starred), 3),
             entry(3, -1, false, standard(StandardMailbox::Drafts), 2),
             entry(4, -1, false, standard(StandardMailbox::Spam), 5),
+            entry(5, -1, false, standard(StandardMailbox::Trash), 3),
             entry(10, -1, true, Some(Scope::Folder(10)), 0),
             entry(11, 10, true, Some(Scope::Folder(11)), 6),
             entry(12, 11, false, Some(Scope::Folder(12)), 7),
@@ -3735,19 +3758,39 @@ mod tests {
                 .unwrap()
         };
 
-        let open = make_mailbox_rows(&mailboxes, &HashMap::new(), &[], &HashSet::new());
+        let open = make_mailbox_rows(&mailboxes, &HashMap::new(), &[], &HashSet::new(), false);
         assert_eq!(count(&open, "Folder:10"), "");
         assert_eq!(count(&open, "Folder:11"), "6");
         // Starred is a view of other folders and Drafts counts drafts, so the
-        // account adds up Inbox, its subfolder, Spam and the folder tree.
-        assert_eq!(open[0].count, "23");
+        // account adds up Inbox, its subfolder, Spam, Trash and the folder
+        // tree.
+        assert_eq!(open[0].count, "26");
 
-        let collapsed =
-            make_mailbox_rows(&mailboxes, &HashMap::new(), &[], &HashSet::from([1, 10]));
+        let collapsed = make_mailbox_rows(
+            &mailboxes,
+            &HashMap::new(),
+            &[],
+            &HashSet::from([1, 10]),
+            false,
+        );
         assert_eq!(count(&collapsed, "Account:1:Inbox"), "5");
         assert_eq!(count(&collapsed, "Folder:10"), "13");
-        assert_eq!(collapsed[0].count, "23");
+        assert_eq!(collapsed[0].count, "26");
         assert!(collapsed.iter().all(|row| row.scope != "Folder:12"));
+
+        // Leaving Spam and Trash out changes only the account's total: their
+        // own rows still show their unread mail.
+        let excluded = make_mailbox_rows(
+            &mailboxes,
+            &HashMap::new(),
+            &[],
+            &HashSet::from([1, 10]),
+            true,
+        );
+        assert_eq!(excluded[0].count, "18");
+        assert_eq!(count(&excluded, "Account:1:Spam"), "5");
+        assert_eq!(count(&excluded, "Account:1:Trash"), "3");
+        assert_eq!(count(&excluded, "Folder:10"), "13");
     }
 
     #[test]
