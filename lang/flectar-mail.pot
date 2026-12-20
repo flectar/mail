@@ -113,6 +113,7 @@ msgid "Address books"
 msgstr ""
 
 #: ui/address-books.slint
+#: ui/calendars.slint
 #: ui/components/account-mail-preferences.slint
 #: ui/components/calendar.slint
 #: ui/components/composer-fields.slint
@@ -152,6 +153,7 @@ msgid "Reading the address books…"
 msgstr ""
 
 #: ui/address-books.slint
+#: ui/calendars.slint
 #: ui/device-sync.slint
 #: ui/dialogs/settings-dialog.slint
 #: ui/folder-visibility.slint
@@ -164,21 +166,25 @@ msgid "Default"
 msgstr ""
 
 #: ui/address-books.slint
+#: ui/calendars.slint
 msgid "Shared"
 msgstr ""
 
 #: ui/address-books.slint
+#: ui/calendars.slint
 #: ui/views/contacts-view.slint
 msgid "Read-only"
 msgstr ""
 
 #: ui/address-books.slint
+#: ui/calendars.slint
 #: ui/components/account-calendars.slint
 #: ui/folder-visibility.slint
 msgid "Sync {}"
 msgstr ""
 
 #: ui/address-books.slint
+#: ui/calendars.slint
 msgid "Actions for {}"
 msgstr ""
 
@@ -192,6 +198,7 @@ msgid "New address book"
 msgstr ""
 
 #: ui/address-books.slint
+#: ui/calendars.slint
 msgid "Rename…"
 msgstr ""
 
@@ -201,6 +208,7 @@ msgid "Make default"
 msgstr ""
 
 #: ui/address-books.slint
+#: ui/calendars.slint
 #: ui/device-sync.slint
 #: ui/dialogs/settings-dialog.slint
 #: ui/views/files-view.slint
@@ -379,6 +387,7 @@ msgid "API key, if the server asks for one"
 msgstr ""
 
 #: ui/ai.slint
+#: ui/calendars.slint
 #: ui/components/account-mail-preferences.slint
 #: ui/components/composer-actions.slint
 #: ui/components/theme-editor.slint
@@ -478,6 +487,7 @@ msgid ""
 msgstr ""
 
 #: ui/app-icon.slint
+#: ui/calendars.slint
 #: ui/components/composer-actions.slint
 msgid "Orange"
 msgstr ""
@@ -493,12 +503,14 @@ msgid "Light"
 msgstr ""
 
 #: ui/app-icon.slint
+#: ui/calendars.slint
 #: ui/components/composer-actions.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Blue"
 msgstr ""
 
 #: ui/app-icon.slint
+#: ui/calendars.slint
 #: ui/components/composer-actions.slint
 #: ui/components/theme-editor.slint
 #: ui/views/mail-reading-pane.slint
@@ -506,6 +518,7 @@ msgid "Green"
 msgstr ""
 
 #: ui/app-icon.slint
+#: ui/calendars.slint
 #: ui/components/composer-actions.slint
 #: ui/components/theme-editor.slint
 #: ui/views/mail-reading-pane.slint
@@ -2249,6 +2262,42 @@ msgid "The server kept its default address book."
 msgstr ""
 
 #: ui/app.slint
+msgid "Could not read the calendars: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not create the calendar: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not rename the calendar: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not change the calendar's color: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not delete the calendar: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not sync the calendar: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not stop syncing the calendar: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not make the calendar the default: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "The server kept its default calendar."
+msgstr ""
+
+#: ui/app.slint
 msgid "Updating download settings…"
 msgstr ""
 
@@ -3569,6 +3618,28 @@ msgid "Message was not sent: {} Your draft is preserved."
 msgstr ""
 
 #: ui/app.slint
+msgid ""
+"Microsoft blocked SMTP for {}. Allow Flectar Mail to send queued messages "
+"through Microsoft Graph?"
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"Large attachments from {} need a draft in Microsoft 365. Allow Flectar Mail "
+"to read, write and send mail?"
+msgstr ""
+
+#: ui/app.slint
+msgid "Finish signing in to {} in your browser to send your queued mail."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"Microsoft did not grant permission for {}. Try again or contact your "
+"administrator."
+msgstr ""
+
+#: ui/app.slint
 msgid "Draft saved locally (#{})."
 msgstr ""
 
@@ -3741,6 +3812,17 @@ msgstr ""
 msgid ""
 "Autodiscover signs in with your password. Enter it to find the Exchange "
 "server."
+msgstr ""
+
+#: ui/app.slint
+msgid "Finding your organization's sign-in page…"
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"Complete sign-in in your browser, or choose Cancel here. If the sign-in page "
+"shows an error, your organization's administrator may need to set up Flectar "
+"Mail first."
 msgstr ""
 
 #: ui/app.slint
@@ -4317,6 +4399,83 @@ msgstr ""
 msgid "Turn off"
 msgstr ""
 
+#: ui/calendars.slint
+#: ui/components/account-calendars.slint
+#: ui/components/calendar.slint
+msgid "Calendars"
+msgstr ""
+
+#: ui/calendars.slint
+msgid ""
+"The calendars on this account's server. New events go to the default one, "
+"and events only in calendars that don't sync stay on the server."
+msgstr ""
+
+#: ui/calendars.slint
+msgid "Reading the calendars…"
+msgstr ""
+
+#: ui/calendars.slint
+msgctxt "calendar"
+msgid "Default"
+msgstr ""
+
+#: ui/calendars.slint
+msgid "No calendars"
+msgstr ""
+
+#: ui/calendars.slint
+#: ui/dialogs/folder-dialog.slint
+msgid "New calendar"
+msgstr ""
+
+#: ui/calendars.slint
+msgid "Color…"
+msgstr ""
+
+#: ui/calendars.slint
+msgctxt "calendar"
+msgid "Make default"
+msgstr ""
+
+#: ui/calendars.slint
+msgid "Calendar color"
+msgstr ""
+
+#: ui/calendars.slint
+msgid "Choose the color “{}” shows in."
+msgstr ""
+
+#: ui/calendars.slint
+#: ui/components/account-mail-preferences.slint
+#: ui/components/composer-actions.slint
+#: ui/components/confirmation-dialog.slint
+#: ui/components/email-composer.slint
+#: ui/components/email-templates.slint
+#: ui/components/notice-toast.slint
+#: ui/components/rule-editor.slint
+#: ui/device-sync.slint
+#: ui/dialogs/block-sender-dialog.slint
+#: ui/dialogs/calendar-details-dialog.slint
+#: ui/dialogs/calendar-event-dialog.slint
+#: ui/dialogs/contact-import-dialog.slint
+#: ui/dialogs/folder-dialog.slint
+#: ui/dialogs/import-dialog.slint
+#: ui/dialogs/oauth-setup-dialog.slint
+#: ui/dialogs/saved-search-dialog.slint
+#: ui/dialogs/settings-dialog.slint
+#: ui/dialogs/shortcut-editor.slint
+#: ui/dialogs/store-damage-dialog.slint
+#: ui/dialogs/unsubscribe-dialog.slint
+#: ui/link-services.slint
+#: ui/network.slint
+#: ui/shared-mailboxes.slint
+#: ui/views/contacts-view.slint
+#: ui/views/files-view.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Cancel"
+msgstr ""
+
 #: ui/certificate-trust.slint
 msgid "{0}, trusted {1}, new {2}, changed"
 msgstr ""
@@ -4502,11 +4661,6 @@ msgstr ""
 
 #: ui/components/account-calendars.slint
 msgid "Connect Outlook calendar"
-msgstr ""
-
-#: ui/components/account-calendars.slint
-#: ui/components/calendar.slint
-msgid "Calendars"
 msgstr ""
 
 #: ui/components/account-calendars.slint
@@ -4714,34 +4868,6 @@ msgstr ""
 
 #: ui/components/account-mail-preferences.slint
 msgid "Add sender address"
-msgstr ""
-
-#: ui/components/account-mail-preferences.slint
-#: ui/components/composer-actions.slint
-#: ui/components/confirmation-dialog.slint
-#: ui/components/email-composer.slint
-#: ui/components/email-templates.slint
-#: ui/components/rule-editor.slint
-#: ui/device-sync.slint
-#: ui/dialogs/block-sender-dialog.slint
-#: ui/dialogs/calendar-details-dialog.slint
-#: ui/dialogs/calendar-event-dialog.slint
-#: ui/dialogs/contact-import-dialog.slint
-#: ui/dialogs/folder-dialog.slint
-#: ui/dialogs/import-dialog.slint
-#: ui/dialogs/oauth-setup-dialog.slint
-#: ui/dialogs/saved-search-dialog.slint
-#: ui/dialogs/settings-dialog.slint
-#: ui/dialogs/shortcut-editor.slint
-#: ui/dialogs/store-damage-dialog.slint
-#: ui/dialogs/unsubscribe-dialog.slint
-#: ui/link-services.slint
-#: ui/network.slint
-#: ui/shared-mailboxes.slint
-#: ui/views/contacts-view.slint
-#: ui/views/files-view.slint
-#: ui/views/mail-reading-pane.slint
-msgid "Cancel"
 msgstr ""
 
 #: ui/components/account-mail-preferences.slint
@@ -6141,6 +6267,34 @@ msgid "Align right"
 msgstr ""
 
 #: ui/components/composer-actions.slint
+msgid "Paragraph style"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Normal text"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Heading 1"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Heading 2"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Heading 3"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Decrease indent"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Increase indent"
+msgstr ""
+
+#: ui/components/composer-actions.slint
 msgid "Bulleted list"
 msgstr ""
 
@@ -6165,7 +6319,20 @@ msgid "Select text to add a link"
 msgstr ""
 
 #: ui/components/composer-actions.slint
-msgid "Insert image"
+#: ui/components/email-templates.slint
+msgid "Insert"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Image…"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Horizontal line"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Email template…"
 msgstr ""
 
 #: ui/components/composer-actions.slint
@@ -6196,10 +6363,6 @@ msgstr ""
 
 #: ui/components/composer-actions.slint
 msgid "Remove formatting"
-msgstr ""
-
-#: ui/components/composer-actions.slint
-msgid "Insert image…"
 msgstr ""
 
 #: ui/components/composer-actions.slint
@@ -6806,10 +6969,6 @@ msgid "Insert template {}"
 msgstr ""
 
 #: ui/components/email-templates.slint
-msgid "Insert"
-msgstr ""
-
-#: ui/components/email-templates.slint
 msgid "Edit template"
 msgstr ""
 
@@ -7375,6 +7534,11 @@ msgstr ""
 
 #: ui/components/notice-toast.slint
 msgid "Open draft"
+msgstr ""
+
+#: ui/components/notice-toast.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "Allow"
 msgstr ""
 
 #: ui/components/oauth-browser-help.slint
@@ -9549,11 +9713,19 @@ msgid "Rename address book"
 msgstr ""
 
 #: ui/dialogs/folder-dialog.slint
+msgid "Rename calendar"
+msgstr ""
+
+#: ui/dialogs/folder-dialog.slint
 msgid "Delete label?"
 msgstr ""
 
 #: ui/dialogs/folder-dialog.slint
 msgid "Delete address book?"
+msgstr ""
+
+#: ui/dialogs/folder-dialog.slint
+msgid "Delete calendar?"
 msgstr ""
 
 #: ui/dialogs/folder-dialog.slint
@@ -9584,6 +9756,16 @@ msgid ""
 msgstr ""
 
 #: ui/dialogs/folder-dialog.slint
+msgid ""
+"Delete “{}” and its events from the server, for everyone it's shared "
+"with too? This can't be undone."
+msgstr ""
+
+#: ui/dialogs/folder-dialog.slint
+msgid "Delete “{}” and its events from the server? This can't be undone."
+msgstr ""
+
+#: ui/dialogs/folder-dialog.slint
 msgid "Delete “{}” and its contents from this device? This can't be undone."
 msgstr ""
 
@@ -9600,6 +9782,10 @@ msgid "Enter a new name for this address book."
 msgstr ""
 
 #: ui/dialogs/folder-dialog.slint
+msgid "Enter a new name for this calendar."
+msgstr ""
+
+#: ui/dialogs/folder-dialog.slint
 msgid "Enter a new name for this folder."
 msgstr ""
 
@@ -9609,6 +9795,10 @@ msgstr ""
 
 #: ui/dialogs/folder-dialog.slint
 msgid "Create an address book in “{}”."
+msgstr ""
+
+#: ui/dialogs/folder-dialog.slint
+msgid "Create a calendar in “{}”."
 msgstr ""
 
 #: ui/dialogs/folder-dialog.slint
@@ -9630,6 +9820,10 @@ msgstr ""
 
 #: ui/dialogs/folder-dialog.slint
 msgid "Create address book"
+msgstr ""
+
+#: ui/dialogs/folder-dialog.slint
+msgid "Create calendar"
 msgstr ""
 
 #: ui/dialogs/folder-dialog.slint
@@ -10992,6 +11186,14 @@ msgid ""
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Include Spam and Trash in account unread counts"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "spam trash unread count collapsed account badge exclude"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Inbox behavior"
 msgstr ""
 
@@ -11419,6 +11621,12 @@ msgstr ""
 msgid ""
 "Choose when the sidebar shows each mailbox, in every account. The Inbox "
 "always shows, and so does the mailbox you have open."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"This changes the total beside a collapsed account. Each folder keeps its own "
+"count."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -11907,10 +12115,6 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Replace the changes"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Allow"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -12861,6 +13065,11 @@ msgid ""
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
+msgid "Sign in through your organization"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Save account"
 msgstr ""
 
@@ -12921,6 +13130,10 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Address books of {}"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Calendars of {}"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint

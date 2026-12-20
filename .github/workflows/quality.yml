@@ -64,6 +64,10 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check formatting
         run: cargo fmt --all -- --check
+      # Only a self-hosted runner can build the OpenHarmony workspace
+      # (ohos.yml), but its format check needs no SDK, so pull requests run it.
+      - name: Check the OpenHarmony workspace's formatting
+        run: cargo fmt --manifest-path platform/ohos/Cargo.toml --all -- --check
       - name: Validate repository support files
         shell: bash
         run: |
