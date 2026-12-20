@@ -22,6 +22,7 @@ mod kerberos;
 #[cfg(test)]
 mod kerberos_tests;
 pub(crate) mod mail;
+pub(crate) mod notifications;
 mod ntlm;
 pub mod oauth;
 #[cfg(test)]
@@ -249,9 +250,37 @@ pub struct Client {
     /// The way of signing in the server offered besides Kerberos, for when
     /// Kerberos can't sign in.
     fallback: Mutex<Option<Scheme>>,
+    /// Where requests go, for a client of notifications.
+    affinity: Option<Affinity>,
 }
 
-/// An answer, read in full when it succeeded or carries a SOAP fault.
+/// How much of an answer a request reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Read {
+    /// All of it, up to this many bytes.
+    Whole(usize),
+    /// The body of a successful answer as it comes, which may take as long
+    /// as the server keeps it open ([`Client::stream`]). An answer that
+    /// failed is read whole, up to [`FAULT_LIMIT`].
+    Stream,
+}
+
+impl Read {
+    /// The most of an answer read whole.
+    fn limit(self) -> usize {
+        match self {
+            Read::Whole(max_bytes) => max_bytes,
+            Read::Stream => FAULT_LIMIT,
+        }
+    }
+}
+
+/// The most of a failed answer to a streamed request that is read: a SOAP
+/// fault or a response message that turned the request down.
+const FAULT_LIMIT: usize = 64 * 1024;
+
+/// An answer, read in full when it succeeded or carries a SOAP fault, but
+/// for a streamed one's body, which comes with its connection.
 struct Answer {
     status: StatusCode,
     headers: HeaderMap,
@@ -259,6 +288,11 @@ struct Answer {
     /// Whether the body was read to its end, which readies the connection
     /// for the next request.
     read: bool,
+    /// The body of a successful streamed answer, still to be read. Boxed,
+    /// with its connection, as few answers have them.
+    stream: Option<Box<Incoming>>,
+    /// The connection a streamed body comes on, kept until it's read.
+    connection: Option<Box<Connection>>,
 }
 
 impl Answer {
@@ -266,11 +300,101 @@ impl Answer {
     /// web page, stays unread, so its connection closes.
     fn unread(response: Response<Incoming>) -> Self {
         let (head, _) = response.into_parts();
+        Self::told(head.status, head.headers)
+    }
+
+    /// An answer of `status` and `headers` whose body isn't read.
+    fn told(status: StatusCode, headers: HeaderMap) -> Self {
         Self {
-            status: head.status,
-            headers: head.headers,
+            status,
+            headers,
             body: Vec::new(),
             read: false,
+            stream: None,
+            connection: None,
+        }
+    }
+}
+
+/// The body of a successful answer as the server sends it, on a connection
+/// of its own ([`Client::stream`]).
+pub(crate) struct Streamed {
+    /// Kept open until the body ends or is let go.
+    _connection: Connection,
+    body: Incoming,
+    /// The server, for errors.
+    authority: String,
+}
+
+impl Streamed {
+    /// The next part of the body, or `None` once it ended. Fails when the
+    /// connection breaks, or when nothing came for `quiet`.
+    pub(crate) async fn next(&mut self, quiet: Duration) -> Result<Option<Bytes>> {
+        use http_body_util::BodyExt as _;
+        loop {
+            let frame = tokio::time::timeout(quiet, self.body.frame())
+                .await
+                .map_err(|_| {
+                    CoreError::Network(format!(
+                        "{} sent nothing for {}s",
+                        self.authority,
+                        quiet.as_secs()
+                    ))
+                })?;
+            match frame {
+                None => return Ok(None),
+                // Trailers, and empty parts, tell nothing.
+                Some(Ok(frame)) => {
+                    if let Ok(data) = frame.into_data()
+                        && !data.is_empty()
+                    {
+                        return Ok(Some(data));
+                    }
+                }
+                Some(Err(error)) => {
+                    return Err(CoreError::Network(format!(
+                        "{} broke off its answer: {error}",
+                        self.authority
+                    )));
+                }
+            }
+        }
+    }
+}
+
+/// Routes a client's requests to the Mailbox server that keeps the queue of
+/// its mailbox's events, as notifications need on Exchange 2013 and later:
+/// the mailbox's address in `X-AnchorMailbox` and `X-PreferServerAffinity`
+/// on each request, and the `X-BackEndOverrideCookie` a subscription's
+/// answer sets on those that follow ("Maintain affinity between a group of
+/// subscriptions and the Mailbox server in Exchange").
+struct Affinity {
+    anchor: HeaderValue,
+    /// The cookie, as `name=value`, once an answer set it.
+    cookie: Mutex<Option<HeaderValue>>,
+}
+
+/// The cookie that names the Mailbox server a subscription is on.
+const AFFINITY_COOKIE: &str = "X-BackEndOverrideCookie";
+
+impl Affinity {
+    /// Keeps the cookie `headers` set, if they set it.
+    fn remember(&self, headers: &HeaderMap) {
+        let set = headers
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .filter_map(|value| value.split(';').next())
+            .map(str::trim)
+            .find(|pair| {
+                pair.split_once('=').is_some_and(|(name, value)| {
+                    name.trim().eq_ignore_ascii_case(AFFINITY_COOKIE) && !value.is_empty()
+                })
+            })
+            .and_then(|pair| HeaderValue::from_str(pair).ok());
+        if let Some(mut cookie) = set {
+            cookie.set_sensitive(true);
+            *lock(&self.cookie) = Some(cookie);
         }
     }
 }
@@ -314,7 +438,29 @@ impl Client {
             idle: Mutex::new(Vec::new()),
             scheme: Mutex::new(None),
             fallback: Mutex::new(None),
+            affinity: None,
         })
+    }
+
+    /// This client with its requests routed to the Mailbox server of the
+    /// mailbox at `address`, as notifications need (see [`Affinity`]).
+    pub(crate) fn with_affinity(mut self, address: &str) -> Result<Self> {
+        let anchor = HeaderValue::from_str(address.trim()).map_err(|_| {
+            CoreError::Exchange(format!("{address} can't name a mailbox in a request"))
+        })?;
+        self.affinity = Some(Affinity {
+            anchor,
+            cookie: Mutex::new(None),
+        });
+        Ok(self)
+    }
+
+    /// Forgets the Mailbox server an earlier subscription was on, so the
+    /// next request goes to the one that has the mailbox now.
+    pub(crate) fn forget_affinity(&self) {
+        if let Some(affinity) = &self.affinity {
+            *lock(&affinity.cookie) = None;
+        }
     }
 
     /// Run an EWS operation, given as the element of the SOAP body, such
@@ -322,8 +468,28 @@ impl Client {
     /// of at most `max_bytes`.
     pub async fn call(&self, operation: &str, max_bytes: usize) -> Result<String> {
         let envelope = Bytes::from(soap::envelope(operation));
-        let answer = self.post(&envelope, max_bytes, None).await?;
+        let answer = self.post(&envelope, Read::Whole(max_bytes), None).await?;
         self.checked(answer)
+    }
+
+    /// Run an operation whose answer the server sends in parts over a long
+    /// time, as GetStreamingEvents, on a connection of its own, and return
+    /// the body as it comes. An answer that failed is the error it reports.
+    pub(crate) async fn stream(&self, operation: &str) -> Result<Streamed> {
+        let envelope = Bytes::from(soap::envelope(operation));
+        let mut answer = self.post(&envelope, Read::Stream, None).await?;
+        match (answer.stream.take(), answer.connection.take()) {
+            (Some(body), Some(connection)) => Ok(Streamed {
+                _connection: *connection,
+                body: *body,
+                authority: self.server.authority.clone(),
+            }),
+            // A failure, or a success without a body to stream.
+            _ => Err(match self.checked(answer) {
+                Ok(_) => self.not_exchange(),
+                Err(error) => error,
+            }),
+        }
     }
 
     /// Run an operation that mustn't run twice, such as a send. `before`
@@ -339,7 +505,9 @@ impl Client {
         before: BeforeSend<'_>,
     ) -> Result<String> {
         let envelope = Bytes::from(soap::envelope(operation));
-        let answer = self.post(&envelope, max_bytes, Some(before)).await?;
+        let answer = self
+            .post(&envelope, Read::Whole(max_bytes), Some(before))
+            .await?;
         // EWS answers a request it turned down with a SOAP fault, or with
         // a status of its own before reading it. Any other failure, as from
         // a proxy that gave up waiting for the server, may come after the
@@ -414,7 +582,7 @@ impl Client {
     async fn post(
         &self,
         envelope: &Bytes,
-        max_bytes: usize,
+        read: Read,
         once: Option<BeforeSend<'_>>,
     ) -> Result<Answer> {
         let mut opened = 0;
@@ -426,13 +594,12 @@ impl Client {
             }
         };
         loop {
-            match self
-                .exchange(&mut connection, envelope, max_bytes, once)
-                .await?
-            {
-                Outcome::Answered(answer) => {
+            match self.exchange(&mut connection, envelope, read, once).await? {
+                Outcome::Answered(mut answer) => {
                     if answer.read {
                         self.keep(connection);
+                    } else if answer.stream.is_some() {
+                        answer.connection = Some(Box::new(connection));
                     }
                     return Ok(answer);
                 }
@@ -456,14 +623,14 @@ impl Client {
         &self,
         connection: &mut Connection,
         envelope: &Bytes,
-        max_bytes: usize,
+        read: Read,
         once: Option<BeforeSend<'_>>,
     ) -> Result<Outcome> {
         let credentials = match &self.access {
             SignIn::Password(credentials) => credentials,
             SignIn::Token(tokens) => {
                 return self
-                    .with_token(connection, tokens.as_ref(), envelope, max_bytes, once)
+                    .with_token(connection, tokens.as_ref(), envelope, read, once)
                     .await;
             }
         };
@@ -499,7 +666,7 @@ impl Client {
                     else {
                         return Ok(Outcome::Closed);
                     };
-                    self.answer_once(response, max_bytes, once)
+                    self.answer_once(response, read, once)
                         .await
                         .map(Outcome::Answered)
                 }
@@ -518,13 +685,13 @@ impl Client {
                         connection.signed_in = false;
                         continue;
                     }
-                    self.answer_once(response, max_bytes, once)
+                    self.answer_once(response, read, once)
                         .await
                         .map(Outcome::Answered)
                 }
                 Scheme::Kerberos => {
                     match self
-                        .sign_in_kerberos(connection, credentials, envelope, max_bytes, once)
+                        .sign_in_kerberos(connection, credentials, envelope, read, once)
                         .await?
                     {
                         Kerberos::Done(outcome) => Ok(outcome),
@@ -537,7 +704,7 @@ impl Client {
                     }
                 }
                 Scheme::Ntlm | Scheme::Negotiate => {
-                    self.sign_in(connection, scheme, credentials, envelope, max_bytes, once)
+                    self.sign_in(connection, scheme, credentials, envelope, read, once)
                         .await
                 }
             };
@@ -552,7 +719,7 @@ impl Client {
         connection: &mut Connection,
         tokens: &dyn Tokens,
         envelope: &Bytes,
-        max_bytes: usize,
+        read: Read,
         once: Option<BeforeSend<'_>>,
     ) -> Result<Outcome> {
         let mut rejected = None;
@@ -574,7 +741,7 @@ impl Client {
                 continue;
             }
             return self
-                .answer_once(response, max_bytes, once)
+                .answer_once(response, read, once)
                 .await
                 .map(Outcome::Answered);
         }
@@ -588,7 +755,7 @@ impl Client {
         scheme: Scheme,
         credentials: &Credentials,
         envelope: &Bytes,
-        max_bytes: usize,
+        read: Read,
         once: Option<BeforeSend<'_>>,
     ) -> Result<Outcome> {
         let negotiate = ntlm::negotiate();
@@ -627,7 +794,7 @@ impl Client {
         let Sent::Answered(response) = self.send_body(connection, request, once).await? else {
             return Ok(Outcome::Closed);
         };
-        let answer = self.answer_once(response, max_bytes, once).await?;
+        let answer = self.answer_once(response, read, once).await?;
         connection.signed_in = true;
         Ok(Outcome::Answered(answer))
     }
@@ -657,10 +824,10 @@ impl Client {
     async fn answer_once(
         &self,
         response: Response<Incoming>,
-        max_bytes: usize,
+        read: Read,
         once: Option<BeforeSend<'_>>,
     ) -> Result<Answer> {
-        match self.answer(response, max_bytes).await {
+        match self.answer(response, read).await {
             Err(error @ CoreError::Auth(_)) => Err(error),
             Err(error) if once.is_some() => Err(self.uncertain(&error.to_string())),
             answer => answer,
@@ -681,7 +848,9 @@ impl Client {
     /// Exchange Web Services, which always asks to sign in.
     async fn challenges(&self, response: Response<Incoming>) -> Result<Vec<auth::Challenge>> {
         if response.status() != StatusCode::UNAUTHORIZED {
-            let answer = self.answer(response, CHALLENGE_BODY_LIMIT).await?;
+            let answer = self
+                .answer(response, Read::Whole(CHALLENGE_BODY_LIMIT))
+                .await?;
             return Err(match self.checked(answer) {
                 Ok(_) => self.not_exchange(),
                 Err(error) => error,
@@ -696,8 +865,11 @@ impl Client {
     /// server turned them down: the next request asks again how to sign
     /// in, in case the server changed, and nothing here tries again, so a
     /// wrong password counts against the account's lockout limit once.
-    async fn answer(&self, response: Response<Incoming>, max_bytes: usize) -> Result<Answer> {
+    async fn answer(&self, response: Response<Incoming>, read: Read) -> Result<Answer> {
         let (head, body) = response.into_parts();
+        if let Some(affinity) = &self.affinity {
+            affinity.remember(&head.headers);
+        }
         if head.status == StatusCode::UNAUTHORIZED {
             *lock(&self.scheme) = None;
             return Err(CoreError::Auth(match &self.access {
@@ -710,17 +882,16 @@ impl Client {
                 SignIn::Token(_) => format!("{} turned down the sign-in", self.server.authority),
             }));
         }
-        let mut answer = Answer {
-            status: head.status,
-            headers: head.headers,
-            body: Vec::new(),
-            read: false,
-        };
+        let mut answer = Answer::told(head.status, head.headers);
+        if answer.status.is_success() && read == Read::Stream {
+            answer.stream = Some(Box::new(body));
+            return Ok(answer);
+        }
         // Other answers are told by their status and headers, so their
         // bodies, often whole web pages, stay unread and the connection
         // closes.
         if answer.status.is_success() || answer.status == StatusCode::INTERNAL_SERVER_ERROR {
-            answer.body = connection::read_body(body, max_bytes, "Exchange answer").await?;
+            answer.body = connection::read_body(body, read.limit(), "Exchange answer").await?;
             answer.read = true;
         }
         Ok(answer)
@@ -749,10 +920,8 @@ impl Client {
         self.adopt(&auth::challenges(&headers));
         self.keep(connection);
         Ok(Answer {
-            status: StatusCode::UNAUTHORIZED,
-            headers,
-            body: Vec::new(),
             read: true,
+            ..Answer::told(StatusCode::UNAUTHORIZED, headers)
         })
     }
 
@@ -851,6 +1020,13 @@ impl Client {
                 .expect("a scheme and base64 make a valid header");
             value.set_sensitive(true);
             headers.insert(header::AUTHORIZATION, value);
+        }
+        if let Some(affinity) = &self.affinity {
+            headers.insert("x-anchormailbox", affinity.anchor.clone());
+            headers.insert("x-preferserveraffinity", HeaderValue::from_static("true"));
+            if let Some(cookie) = lock(&affinity.cookie).clone() {
+                headers.insert(header::COOKIE, cookie);
+            }
         }
         request
     }
