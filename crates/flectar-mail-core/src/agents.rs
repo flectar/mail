@@ -85,7 +85,9 @@ impl Core {
             .read(move |conn| repo::messages::detail(conn, message_id))
             .await?;
         if message.body_state == "none" {
-            let _ = self.request_body(message.account_id, message_id).await;
+            let _ = self
+                .request_body(message.account_id, message_id, false)
+                .await;
         }
         self.show_staged_attachments(std::slice::from_mut(&mut message))
             .await?;

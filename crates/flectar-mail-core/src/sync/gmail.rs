@@ -8803,6 +8803,9 @@ mod body_retry_tests {
             })
             .await
             .unwrap();
+        for (id, _) in messages {
+            ctx.body_failures.asked(1, *id);
+        }
     }
 
     async fn body_state(ctx: &SyncCtx, id: i64) -> String {

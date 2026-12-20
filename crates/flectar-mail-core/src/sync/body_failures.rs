@@ -107,11 +107,28 @@ fn identity(conn: &Connection, message_id: i64) -> rusqlite::Result<Option<Strin
 
 /// The bodies that failed to download since launch, by message.
 #[derive(Debug, Default)]
-pub struct BodyFailures(Mutex<HashMap<i64, Entry>>);
+pub struct BodyFailures {
+    failures: Mutex<HashMap<i64, Entry>>,
+    /// The bodies a reader asked for, with their accounts. Only their
+    /// failures are recorded: a body asked for in the background, such as
+    /// one read for a code, that fails is released silently, so a reader
+    /// that opens it later asks for it again.
+    asked: Mutex<HashMap<i64, i64>>,
+}
 
 impl BodyFailures {
     fn map(&self) -> std::sync::MutexGuard<'_, HashMap<i64, Entry>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.failures.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn asked_map(&self) -> std::sync::MutexGuard<'_, HashMap<i64, i64>> {
+        self.asked.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Note that a reader asked for the message's body, so a failure to
+    /// download it is recorded and shown.
+    pub fn asked(&self, account_id: i64, message_id: i64) {
+        self.asked_map().insert(message_id, account_id);
     }
 
     /// Why the message's body couldn't be downloaded, if it couldn't. A
@@ -160,17 +177,19 @@ impl BodyFailures {
     /// Forget the message's failure, so that opening it asks again.
     pub fn forget(&self, message_id: i64) {
         self.map().remove(&message_id);
+        self.asked_map().remove(&message_id);
     }
 
     /// Forget the failures of an account, whose worker is replaced.
     pub fn forget_account(&self, account_id: i64) {
         self.map().retain(|_, entry| entry.account_id != account_id);
+        self.asked_map().retain(|_, asked| *asked != account_id);
     }
 }
 
 /// Release the claims of `failed` that are still open, record why each
-/// failed, and tell the reader. A body stored meanwhile stays, with no
-/// failure.
+/// that a reader asked for failed, and tell the reader. A body stored
+/// meanwhile stays, with no failure.
 pub(crate) async fn release(ctx: &SyncCtx, account_id: i64, failed: Vec<(i64, BodyFailure)>) {
     if failed.is_empty() {
         return;
@@ -198,7 +217,8 @@ pub(crate) fn release_in(
 ) -> crate::error::Result<Vec<i64>> {
     let mut thread_ids = Vec::new();
     for (message_id, failure) in failed {
-        if !repo::messages::cancel_body_fetch(conn, message_id)? {
+        let asked = failures.asked_map().remove(&message_id).is_some();
+        if !repo::messages::cancel_body_fetch(conn, message_id)? || !asked {
             continue;
         }
         // Recorded with the release, so a request can't claim the body
@@ -311,6 +331,7 @@ pub(crate) mod testing {
                 .await
                 .unwrap();
         }
+        ctx.body_failures.asked(1, MESSAGE);
         let events = ctx.bus.subscribe();
         Refused {
             _dir: dir,

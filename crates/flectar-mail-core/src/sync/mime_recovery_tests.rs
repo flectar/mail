@@ -705,6 +705,7 @@ async fn changed_uidvalidity_says_the_body_failed() {
     let (f, mut session) = fixture(Behavior::Reset).await;
     let mut events = f.ctx.bus.subscribe();
     let id = f.ids[1];
+    f.ctx.body_failures.asked(f.config.id, id);
     assert!(open_second(&f, &mut session).await.is_err());
 
     let state = f
