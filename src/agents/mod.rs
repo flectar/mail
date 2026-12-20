@@ -13,7 +13,8 @@
 mod bridge;
 #[cfg(desktop)]
 pub(crate) mod endpoint;
-#[cfg(http_agents)]
+// Linux desktop tests run it too, since CI builds no OpenHarmony.
+#[cfg(any(http_agents, all(test, linux_desktop)))]
 mod http;
 pub(crate) mod protocol;
 mod sandbox;
@@ -24,30 +25,6 @@ pub(crate) mod tools;
 #[cfg(desktop)]
 pub use bridge::run_bridge_if_requested;
 pub(crate) use settings::register as register_settings;
-
-/// Formats a 128-bit endpoint token as 32 lowercase hex digits.
-#[cfg(any(http_agents, test))]
-pub(super) fn format_endpoint_token(value: u128) -> String {
-    format!("{value:032x}")
-}
-
-/// Whether a request path matches the expected token path, comparing every
-/// byte so the check doesn't reveal a shared prefix through timing.
-#[cfg(any(http_agents, test))]
-pub(super) fn request_matches_path(request_path: &str, expected_path: &str) -> bool {
-    let request = request_path.as_bytes();
-    let expected = expected_path.as_bytes();
-    if request.len() != expected.len() {
-        return false;
-    }
-    request
-        .iter()
-        .zip(expected)
-        .fold(0u8, |difference, (actual, wanted)| {
-            difference | (actual ^ wanted)
-        })
-        == 0
-}
 
 use self::protocol::{Request, Response};
 use flectar_mail_core::Core;
@@ -356,22 +333,6 @@ mod tests {
                 r#"'/home/alex/Alex'\''s "$HOME" `date`'"#
             );
         }
-    }
-
-    #[test]
-    fn endpoint_tokens_and_paths_are_strict() {
-        assert_eq!(
-            format_endpoint_token(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef),
-            "0123456789abcdef0123456789abcdef"
-        );
-        let path = format!(
-            "/mcp/{}",
-            format_endpoint_token(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef)
-        );
-        assert!(request_matches_path(&path, &path));
-        assert!(!request_matches_path("/mcp/other", &path));
-        assert!(!request_matches_path("/mcp/", &path));
-        assert!(!request_matches_path("/", &path));
     }
 
     #[cfg(desktop)]

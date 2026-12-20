@@ -4,7 +4,7 @@
 //! answer local MCP clients.
 
 use super::{
-    format_endpoint_token, mcp_tool, protocol, request_matches_path,
+    mcp_tool, protocol,
     server::{self, RateLimiter},
     server_config, tools,
 };
@@ -113,6 +113,28 @@ fn client_name(client: Option<Implementation>) -> String {
 /// The random path token that guards the loopback endpoint.
 fn new_token() -> String {
     format_endpoint_token(rand::random::<u128>())
+}
+
+/// Formats a 128-bit endpoint token as 32 lowercase hex digits.
+fn format_endpoint_token(value: u128) -> String {
+    format!("{value:032x}")
+}
+
+/// Whether a request path matches the expected token path, comparing every
+/// byte so the check doesn't reveal a shared prefix through timing.
+fn request_matches_path(request_path: &str, expected_path: &str) -> bool {
+    let request = request_path.as_bytes();
+    let expected = expected_path.as_bytes();
+    if request.len() != expected.len() {
+        return false;
+    }
+    request
+        .iter()
+        .zip(expected)
+        .fold(0u8, |difference, (actual, wanted)| {
+            difference | (actual ^ wanted)
+        })
+        == 0
 }
 
 /// The running loopback MCP server. Dropping it stops listening.
@@ -238,9 +260,17 @@ impl HttpAgentServer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flectar_mail_core::models::AgentOutcome;
+    use http::Method;
+    use http_body_util::Full;
+    use serde_json::{Value, json};
 
     #[test]
     fn endpoint_tokens_are_128_bit_hex() {
+        assert_eq!(
+            format_endpoint_token(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef),
+            "0123456789abcdef0123456789abcdef"
+        );
         let token = new_token();
         assert_eq!(token.len(), 32);
         assert!(token.bytes().all(|byte| byte.is_ascii_hexdigit()));
@@ -277,5 +307,182 @@ mod tests {
         assert!(!request_matches_path("/mcp/other", &path));
         assert!(!request_matches_path("/mcp/", &path));
         assert!(!request_matches_path("/", &path));
+    }
+
+    /// Sends `request` on a connection of its own and reads the whole answer.
+    async fn send(address: &str, request: HttpRequest<Full<Bytes>>) -> HttpResponse<Bytes> {
+        let stream = tokio::net::TcpStream::connect(address).await.unwrap();
+        let (mut sender, connection) =
+            hyper::client::conn::http1::handshake::<_, Full<Bytes>>(TokioIo::new(stream))
+                .await
+                .unwrap();
+        tokio::spawn(connection);
+        let answer = async {
+            let (parts, body) = sender.send_request(request).await.unwrap().into_parts();
+            let body = body.collect().await.unwrap().to_bytes();
+            HttpResponse::from_parts(parts, body)
+        };
+        tokio::time::timeout(Duration::from_secs(10), answer)
+            .await
+            .expect("an answer in time")
+    }
+
+    /// A JSON-RPC message as an MCP app posts it, on the 2025-11-25
+    /// protocol most apps still speak.
+    fn post(address: &str, path: &str, message: &Value) -> HttpRequest<Full<Bytes>> {
+        HttpRequest::post(path)
+            .header(http::header::HOST, address)
+            .header(http::header::ACCEPT, "application/json, text/event-stream")
+            .header(http::header::CONTENT_TYPE, "application/json")
+            .header("mcp-protocol-version", "2025-11-25")
+            .body(Full::new(Bytes::from(message.to_string())))
+            .unwrap()
+    }
+
+    /// The JSON-RPC answer in an event stream.
+    fn answer(response: &HttpResponse<Bytes>) -> Value {
+        assert_eq!(response.status(), StatusCode::OK);
+        std::str::from_utf8(response.body())
+            .unwrap()
+            .lines()
+            .filter_map(|line| line.strip_prefix("data:"))
+            .filter_map(|data| serde_json::from_str::<Value>(data.trim()).ok())
+            .find(|message| message.get("id").is_some())
+            .expect("an answer")
+    }
+
+    /// An MCP app on the device reaches the tools through the endpoint, and
+    /// nothing else gets past it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn local_apps_call_the_tools_and_nothing_else_reaches_them() {
+        let profile = tempfile::tempdir().unwrap();
+        let core = Arc::new(
+            Core::start(flectar_mail_core::config::Paths::for_tests(profile.path()))
+                .await
+                .unwrap(),
+        );
+        core.update_agent_access(|access| access.enabled = true)
+            .await
+            .unwrap();
+        let server = HttpAgentServer::start(&Handle::current(), Arc::clone(&core)).unwrap();
+        assert_eq!(endpoint_url().as_deref(), Some(server.url.as_str()));
+        let (address, token_path) = server
+            .url
+            .strip_prefix("http://")
+            .and_then(|url| url.split_once('/'))
+            .unwrap();
+        let address = address.to_owned();
+        let path = format!("/{token_path}");
+        let initialize = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+                "clientInfo": { "name": "test-app", "version": "1.0" },
+            },
+        });
+
+        // Without the token there's nothing there.
+        let wrong = format!("/mcp/{}", format_endpoint_token(0));
+        for elsewhere in [wrong.as_str(), "/mcp/", "/"] {
+            let response = send(&address, post(&address, elsewhere, &initialize)).await;
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{elsewhere}");
+            assert!(response.body().is_empty());
+        }
+
+        // Web pages can't use it, not even one served from its own address,
+        // and neither can a site that rebinds its name to it.
+        for origin in [
+            "https://example.com".to_owned(),
+            format!("http://{address}"),
+        ] {
+            let mut request = post(&address, &path, &initialize);
+            request
+                .headers_mut()
+                .insert(http::header::ORIGIN, origin.parse().unwrap());
+            let response = send(&address, request).await;
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{origin}");
+        }
+        let mut rebound = post(&address, &path, &initialize);
+        rebound
+            .headers_mut()
+            .insert(http::header::HOST, "example.com".parse().unwrap());
+        assert_eq!(
+            send(&address, rebound).await.status(),
+            StatusCode::FORBIDDEN
+        );
+
+        // Every request stands alone, so there's no stream to open and no
+        // session to end.
+        for method in [Method::GET, Method::DELETE] {
+            let request = HttpRequest::builder()
+                .method(method.clone())
+                .uri(&path)
+                .header(http::header::HOST, &address)
+                .header(http::header::ACCEPT, "text/event-stream")
+                .body(Full::new(Bytes::new()))
+                .unwrap();
+            let response = send(&address, request).await;
+            assert_eq!(
+                response.status(),
+                StatusCode::METHOD_NOT_ALLOWED,
+                "{method}"
+            );
+            assert_eq!(response.headers()[http::header::ALLOW], "POST");
+        }
+
+        let initialized = answer(&send(&address, post(&address, &path, &initialize)).await);
+        assert_eq!(initialized["result"]["protocolVersion"], "2025-11-25");
+        assert_eq!(initialized["result"]["serverInfo"]["name"], "flectar-mail");
+
+        // The file tools and asking to send are left out.
+        let list = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" });
+        let listed = answer(&send(&address, post(&address, &path, &list)).await);
+        let listed = listed["result"]["tools"].as_array().unwrap();
+        let offered = tools::TOOLS
+            .iter()
+            .filter_map(tools::for_sandboxed_apps)
+            .map(|tool| tool.name)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            listed
+                .iter()
+                .map(|tool| tool["name"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            offered
+        );
+        assert_eq!(offered.len(), tools::TOOLS.len() - 2);
+        for tool in listed {
+            let name = &tool["name"];
+            assert_ne!(name, "save_attachment");
+            assert_ne!(name, "send_draft");
+            assert!(
+                tool["inputSchema"]["properties"].get("attach").is_none(),
+                "{name}"
+            );
+        }
+
+        let call = json!({
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": { "name": "list_accounts", "arguments": {} },
+        });
+        let called = answer(&send(&address, post(&address, &path, &call)).await);
+        assert_eq!(called["result"]["isError"], false, "{called}");
+        assert_eq!(called["result"]["structuredContent"]["accounts"], json!([]));
+
+        // The call is in the activity log. Before protocol 2026-07-28 an app
+        // names itself only when it opens, which a stateless server forgets.
+        let activity = core.agent_activity(10).await.unwrap();
+        assert_eq!(
+            activity
+                .iter()
+                .map(|entry| (entry.agent.as_str(), entry.tool.as_str(), entry.outcome))
+                .collect::<Vec<_>>(),
+            [("Unnamed agent", "list_accounts", AgentOutcome::Done)]
+        );
+
+        // The address goes with the server.
+        drop(server);
+        assert_eq!(endpoint_url(), None);
     }
 }
