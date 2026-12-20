@@ -748,12 +748,14 @@ pub fn expand(
     instances.dedup_by_key(|(start, _)| *start);
     if let Some(raw) = ical_raw {
         let time = (!all_day).then(|| dtstart.time());
-        for (start, end) in added_dates(raw, time) {
-            if !instances
-                .iter()
-                .any(|(made, _)| same_occurrence(*made, start))
-            {
+        let made: Vec<i64> = instances.iter().map(|(start, _)| *start).collect();
+        let mut added = added_dates(raw, time);
+        added.sort_by_key(|(start, _)| *start);
+        let mut last: Option<i64> = None;
+        for (start, end) in added {
+            if !near(&made, start) && last.is_none_or(|last| !same_occurrence(last, start)) {
                 instances.push((start, end));
+                last = Some(start);
             }
         }
         instances.sort_by_key(|(start, _)| *start);
@@ -774,15 +776,18 @@ pub fn expand(
         }
     }
 
+    exdates.sort_unstable();
+    overrides.sort_by_key(|(orig, _, _)| *orig);
     let mut occurrences: Vec<Occurrence> = Vec::new();
     for (start, own_end) in instances {
-        if exdates.iter().any(|ex| same_occurrence(*ex, start)) {
+        if near(&exdates, start) {
             continue;
         }
         let original = start;
+        let at = overrides.partition_point(|(orig, _, _)| *orig <= start - SAME_MS);
         let (start, end) = match overrides
-            .iter()
-            .find(|(orig, _, _)| same_occurrence(*orig, start))
+            .get(at)
+            .filter(|(orig, _, _)| same_occurrence(*orig, start))
         {
             Some((_, s, e)) => (*s, *e),
             None => (start, own_end.unwrap_or(start + duration_ms)),
@@ -805,7 +810,19 @@ pub fn expand(
 /// treat anything within the same civil day + exact-time matches as the same
 /// occurrence when exact, else compare with minute tolerance.
 fn same_occurrence(a: i64, b: i64) -> bool {
-    (a - b).abs() < 60_000
+    (a - b).abs() < SAME_MS
+}
+
+/// How close two starts are to name one occurrence.
+const SAME_MS: i64 = 60_000;
+
+/// Whether the sorted starts `sorted` hold one that names the same
+/// occurrence as `at` (see [`same_occurrence`]).
+fn near(sorted: &[i64], at: i64) -> bool {
+    let index = sorted.partition_point(|start| *start <= at - SAME_MS);
+    sorted
+        .get(index)
+        .is_some_and(|start| same_occurrence(*start, at))
 }
 
 #[cfg(test)]

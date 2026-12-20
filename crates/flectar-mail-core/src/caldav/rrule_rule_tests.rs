@@ -1076,6 +1076,23 @@ fn rules_that_keep_few_of_many_starts_stop() {
     assert!(found.is_empty());
 }
 
+#[test]
+fn dates_within_a_minute_name_one_occurrence() {
+    // 59 s from a start is the same occurrence, 60 s is another. The
+    // window starts at DTSTART, so the RDATE edges sit on either side of it.
+    let extra = "EXDATE;TZID=America/New_York:20261202T085901,20261203T090100\r\n\
+                 RDATE;TZID=America/New_York:20261201T090059,20261201T090100,20261203T085901\r\n";
+    assert_eq!(
+        starts(
+            "20261201T0900",
+            "FREQ=DAILY;COUNT=3",
+            extra,
+            "20270101T0000"
+        ),
+        list(&["20261201T0900", "20261201T0901", "20261203T0900"])
+    );
+}
+
 /// The UTC midnights of the all-day dates `dates` ("YYYYMMDD").
 fn utc_dates(dates: &[&str]) -> Vec<i64> {
     dates
