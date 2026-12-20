@@ -16,11 +16,11 @@ use tokio::sync::broadcast;
 #[path = "graph_tests.rs"]
 mod graph_tests;
 
-struct Fixture<T = FakeExchange> {
+pub(super) struct Fixture<T = FakeExchange> {
     _dir: tempfile::TempDir,
-    _server: T,
-    ctx: SyncCtx,
-    config: AccountConfig,
+    pub(super) _server: T,
+    pub(super) ctx: SyncCtx,
+    pub(super) config: AccountConfig,
     session: Session,
     live_since: i64,
     counted: HashSet<i64>,
@@ -41,7 +41,7 @@ fn context() -> (tempfile::TempDir, SyncCtx) {
     (dir, ctx)
 }
 
-async fn fixture(mailbox: &Mailbox) -> Fixture {
+pub(super) async fn fixture(mailbox: &Mailbox) -> Fixture {
     fixture_with(mailbox, MailHistory::All).await
 }
 
@@ -112,9 +112,9 @@ async fn fixture_with(mailbox: &Mailbox, history: MailHistory) -> Fixture {
 
 /// A message as the tests compare them: its folder's path, its subject,
 /// whether it's read and whether it's starred.
-type Kept = (String, String, bool, bool);
+pub(super) type Kept = (String, String, bool, bool);
 
-fn kept(path: &str, subject: &str, read: bool, starred: bool) -> Kept {
+pub(super) fn kept(path: &str, subject: &str, read: bool, starred: bool) -> Kept {
     (path.into(), subject.into(), read, starred)
 }
 
@@ -124,10 +124,16 @@ impl<T> Fixture<T> {
     }
 
     async fn pass_checking(&mut self, checks: &HashSet<i64>) -> Pass {
+        self.pass_of(&Scope::Everything, checks).await
+    }
+
+    /// A pass of what `scope` covers.
+    async fn pass_of(&mut self, scope: &Scope, checks: &HashSet<i64>) -> Pass {
         sync_mail(
             &self.ctx,
             &self.config,
             &mut self.session,
+            scope,
             self.live_since,
             checks,
             &mut self.counted,
@@ -169,7 +175,7 @@ impl<T> Fixture<T> {
     }
 
     /// The account's messages, by folder and subject.
-    async fn messages(&self) -> Vec<Kept> {
+    pub(super) async fn messages(&self) -> Vec<Kept> {
         let account_id = self.config.id;
         self.ctx
             .db
@@ -984,4 +990,143 @@ async fn a_folder_left_out_syncs_when_it_is_checked() {
         fixture.messages().await,
         vec![kept("Archive 2020", "Old project", false, false)]
     );
+}
+
+#[tokio::test]
+async fn a_pass_of_what_events_named_reads_only_those_folders() {
+    let mailbox = Mailbox::new();
+    let mut fixture = fixture(&mailbox).await;
+    fixture.pass().await;
+    mailbox.add_item(Mail::message("m-1", "f-inbox", "Pushed", &ago(0)));
+    mailbox.add_item(Mail::message("m-2", "f-junk", "Not yet", &ago(0)));
+    let before = mailbox.operations().len();
+
+    let inbox = Scope::Pushed(crate::exchange::notifications::Changes {
+        folders: HashSet::from(["f-inbox".to_owned()]),
+        tree: false,
+    });
+    fixture.pass_of(&inbox, &HashSet::new()).await;
+    assert_eq!(
+        fixture.messages().await,
+        vec![kept("Inbox", "Pushed", false, false)]
+    );
+    let operations = &mailbox.operations()[before..];
+    assert!(
+        !operations.contains(&"SyncFolderHierarchy".to_owned()),
+        "{operations:?}"
+    );
+    let listed = mailbox.requests("SyncFolderItems");
+    assert!(listed[listed.len() - 1].contains(r#"Id="f-inbox""#));
+    assert_eq!(
+        operations
+            .iter()
+            .filter(|operation| *operation == "SyncFolderItems")
+            .count(),
+        1
+    );
+
+    // The tree, when events said it changed, then the folders named.
+    mailbox.add_folder("f-projects", ROOT, "Projects");
+    mailbox.add_item(Mail::message("m-3", "f-projects", "Plans", &ago(0)));
+    let projects = Scope::Pushed(crate::exchange::notifications::Changes {
+        folders: HashSet::from(["f-projects".to_owned()]),
+        tree: true,
+    });
+    fixture.pass_of(&projects, &HashSet::new()).await;
+    assert_eq!(
+        fixture.messages().await,
+        vec![
+            kept("Inbox", "Pushed", false, false),
+            kept("Projects", "Plans", false, false),
+        ]
+    );
+    // A pass of everything finds the rest.
+    fixture.pass().await;
+    assert_eq!(fixture.messages().await.len(), 3);
+}
+
+/// The worker with push on: the server's events bring mail in without a
+/// check, with passes of the folder they name.
+#[tokio::test]
+async fn pushed_mail_comes_in_without_a_check() {
+    let mailbox = Mailbox::new();
+    // A page holds one change, so a burst takes more than one pass.
+    mailbox.set_page(1);
+    let fixture = fixture(&mailbox).await;
+    let mut config = fixture.config.clone();
+    config.settings.push = true;
+    config.settings.check_interval = crate::models::CheckInterval::Minutes(60);
+    let (_settings, settings_rx) = watch::channel(config.settings.clone());
+    let (commands, rx) = mpsc::channel(8);
+    let (_bodies, body_rx) = mpsc::channel(8);
+    let mut events = fixture.ctx.bus.subscribe();
+    let tasks = spawn(
+        fixture.ctx.clone(),
+        config,
+        rx,
+        body_rx,
+        settings_rx,
+        FolderChecks::default(),
+    );
+    let patience = std::time::Duration::from_secs(20);
+    // The first pass, the subscription, and the pass of everything after it.
+    let mut idle = 0;
+    tokio::time::timeout(patience, async {
+        while idle < 2 {
+            if let Ok(CoreEvent::AccountState { sync_state, .. }) = events.recv().await
+                && sync_state == "idle"
+            {
+                idle += 1;
+            }
+        }
+    })
+    .await
+    .expect("two passes");
+    assert_eq!(mailbox.subscriptions().len(), 1);
+    assert_eq!(mailbox.requests("SyncFolderHierarchy").len(), 2);
+
+    let before = mailbox.operations().len();
+    for n in 0..6 {
+        mailbox.add_item(Mail::message(
+            &format!("m-{n}"),
+            "f-inbox",
+            &format!("Pushed {n}"),
+            &ago(0),
+        ));
+    }
+    tokio::time::timeout(patience, async {
+        while fixture.messages().await.len() < 6 {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the pushed mail");
+    let operations = mailbox.operations()[before..].to_vec();
+    // The tree once, for the Inbox's own event, and only the Inbox's items,
+    // in two passes.
+    assert_eq!(
+        operations
+            .iter()
+            .filter(|operation| *operation == "SyncFolderHierarchy")
+            .count(),
+        1,
+        "{operations:?}"
+    );
+    let listed = mailbox.requests("SyncFolderItems");
+    let pushed = &listed[listed.len()
+        - operations
+            .iter()
+            .filter(|o| *o == "SyncFolderItems")
+            .count()..];
+    assert!(pushed.len() >= 6, "{}", pushed.len());
+    assert!(
+        pushed
+            .iter()
+            .all(|request| request.contains(r#"Id="f-inbox""#))
+    );
+
+    let _ = commands.send(SyncCmd::Shutdown).await;
+    for task in tasks {
+        task.abort();
+    }
 }

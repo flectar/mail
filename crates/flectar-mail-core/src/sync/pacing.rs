@@ -202,8 +202,8 @@ pub(crate) fn check_interval(settings: &AccountSettings, app: Duration) -> Optio
 }
 
 /// Whether the server tells the account of new mail as it arrives (IMAP
-/// IDLE, JMAP's event source). An account that checks only when asked
-/// doesn't listen either.
+/// IDLE, JMAP's event source, Exchange's streaming notifications). An
+/// account that checks only when asked doesn't listen either.
 pub(crate) fn push(settings: &AccountSettings) -> bool {
     settings.push && settings.check_interval != CheckInterval::Manual
 }

@@ -8,7 +8,7 @@
 use super::client::{self, Answer, CORE_CAPABILITY, ConnectedClient};
 use super::methods::{
     self, Changes, Kind, SetAnswer, done, list, objects, page_size, read_changes, set_answer,
-    set_limits, state_after, strings, text,
+    set_limits, state_after, strings, text, took,
 };
 use crate::carddav::vcard::Card;
 use crate::db::repo::{
@@ -264,16 +264,6 @@ pub(crate) async fn change_address_books(
         return Err(CoreError::Jmap(reason(error)));
     }
     Ok(managed_books(c, &remote, objects(answer(), BOOKS.get)?))
-}
-
-/// Whether a /set's response has the change under `key` in `answered`: a
-/// map of those created or updated, or a list of those destroyed.
-fn took(response: &Value, answered: &str, key: &str) -> bool {
-    match &response[answered] {
-        Value::Object(changes) => changes.contains_key(key),
-        Value::Array(ids) => ids.iter().any(|id| id == key),
-        _ => false,
-    }
 }
 
 fn not_offered() -> CoreError {
