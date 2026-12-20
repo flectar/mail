@@ -582,6 +582,18 @@ pub struct AccountSnapshot {
 }
 
 impl CoreMailSource {
+    pub async fn bimi_logo_for_domain(
+        &self,
+        domain: &str,
+        allow_dns_discovery: bool,
+    ) -> Option<flectar_mail_core::models::BimiLogo> {
+        self.core
+            .bimi_logo_for_domain(domain, allow_dns_discovery)
+            .await
+            .ok()
+            .flatten()
+    }
+
     pub fn account_revision(&self) -> u64 {
         self.account_revision
             .load(std::sync::atomic::Ordering::Acquire)
@@ -2182,6 +2194,11 @@ impl CoreMailSource {
 
     pub async fn set_load_remote_images(&self, enabled: bool) -> Result<(), String> {
         self.update_settings(move |settings| settings.load_remote_images = enabled)
+            .await
+    }
+
+    pub async fn set_load_sender_icons(&self, enabled: bool) -> Result<(), String> {
+        self.update_settings(move |settings| settings.load_sender_icons = enabled)
             .await
     }
 
@@ -5312,13 +5329,10 @@ fn detail_to_message(row: &MailMessage, message: &MessageDetail, body_loaded: bo
         can_block: !message.is_draft && !message.is_outgoing && message.from.email.contains('@'),
         sender_blocked: message.sender_blocked,
         invitation: None,
-        receipt: message
-            .receipt_request
-            .clone()
-            .map(|request| ReceiptAsk {
-                message_id: message.id,
-                request,
-            }),
+        receipt: message.receipt_request.clone().map(|request| ReceiptAsk {
+            message_id: message.id,
+            request,
+        }),
         returned_receipts: message.returned_receipts.clone(),
         verification_code: row.verification_code.clone(),
         account_uses_labels: row.account_uses_labels,

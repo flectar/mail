@@ -131,6 +131,13 @@ impl Importer {
         }
         let sender_verification =
             repo::messages::vouched(conn, self.account_id, headers.sender_verification)?;
+        repo::messages::store_bimi_logo(
+            conn,
+            sender_verification,
+            headers.from.as_ref().map(|addr| addr.email.as_str()),
+            headers.bimi_indicator.as_deref(),
+            headers.bimi_location.as_deref(),
+        )?;
         let thread_id = super::threading::resolve_thread(conn, self.account_id, headers)?;
         let message = NewMessage {
             account_id: self.account_id,
@@ -356,6 +363,13 @@ pub(crate) fn store_body(
     let verification =
         repo::messages::vouched_for_message(conn, message_id, parsed.headers.sender_verification)?;
     repo::messages::set_sender_verification(conn, message_id, verification)?;
+    repo::messages::store_bimi_logo(
+        conn,
+        verification,
+        parsed.headers.from.as_ref().map(|addr| addr.email.as_str()),
+        parsed.headers.bimi_indicator.as_deref(),
+        parsed.headers.bimi_location.as_deref(),
+    )?;
     repo::messages::store_body(
         conn,
         message_id,

@@ -2888,7 +2888,7 @@ msgid "Remote images unavailable: {}"
 msgstr ""
 
 #: ui/app.slint
-msgid "Remote body images and sender favicons enabled."
+msgid "Remote body images enabled."
 msgstr ""
 
 #: ui/app.slint
@@ -2897,6 +2897,26 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Could not refresh message images: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Remote sender icons are unavailable in this minimal build."
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not save sender-icons setting: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Sender icons enabled."
+msgstr ""
+
+#: ui/app.slint
+msgid "Sender icons disabled."
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not refresh sender icons: {}"
 msgstr ""
 
 #: ui/app.slint
@@ -11486,7 +11506,7 @@ msgid "Only when I answer"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Load sender favicons and images embedded in message bodies."
+msgid "Load images embedded in message bodies."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -11495,6 +11515,16 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Off by default to block tracking pixels and minimize memory use."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Load sender icons"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"Load verified BIMI SVG logos and sender favicons, even when remote images in "
+"messages are blocked."
 msgstr ""
 
 #. "utm_source" is part of web addresses; it stays as it is.

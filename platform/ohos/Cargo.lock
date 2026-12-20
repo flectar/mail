@@ -2139,6 +2139,7 @@ dependencies = [
  "pulldown-cmark",
  "qrcode",
  "reqwest",
+ "resvg",
  "rfd",
  "rmcp",
  "rspolib",

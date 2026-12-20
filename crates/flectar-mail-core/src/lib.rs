@@ -6044,17 +6044,23 @@ impl Core {
                     detail.text_body = written.text;
                     detail.html_body = written.html;
                 }
-                let cached_raw_path = if detail.sender_verification.is_verified() {
-                    None
-                } else {
-                    repo::messages::get_row(conn, message_id)?.and_then(|row| row.raw_path)
-                };
+                let needs_bimi_recovery = detail.sender_verification.has_bimi()
+                    && !repo::messages::has_bimi_logo_for_email(
+                        conn,
+                        Some(detail.from.email.as_str()),
+                    )?;
+                let cached_raw_path =
+                    if detail.sender_verification.is_verified() && !needs_bimi_recovery {
+                        None
+                    } else {
+                        repo::messages::get_row(conn, message_id)?.and_then(|row| row.raw_path)
+                    };
                 Ok((detail, cached_raw_path))
             })
             .await?;
         // Previously downloaded messages may already have raw headers on disk.
-        // Recover receiver-stamped sender authentication lazily when opened
-        // instead of forcing a mailbox-wide header re-download.
+        // Recover receiver-stamped sender authentication (and BIMI logo data)
+        // lazily when opened instead of forcing a mailbox-wide header re-download.
         if let Some(raw_path) = cached_raw_path
             && let Ok(raw) =
                 crate::file_io::read_headers(raw_path, MAX_CACHED_HEADER_BYTES, "cached headers")
@@ -6071,6 +6077,13 @@ impl Core {
                         headers.sender_verification,
                     )?;
                     repo::messages::set_sender_verification(conn, message_id, verification)?;
+                    repo::messages::store_bimi_logo(
+                        conn,
+                        verification,
+                        headers.from.as_ref().map(|addr| addr.email.as_str()),
+                        headers.bimi_indicator.as_deref(),
+                        headers.bimi_location.as_deref(),
+                    )?;
                     Ok(verification)
                 })
                 .await?;
@@ -6138,6 +6151,79 @@ impl Core {
                 Ok(event_from(&detail, header_id.as_deref(), automated, &own))
             })
             .await
+    }
+
+    /// Look up a verified BIMI brand logo (`BIMI-Indicator` SVG and/or
+    /// `BIMI-Location` HTTPS URL) for `domain`.
+    ///
+    /// Checks receiver-stamped records stored in SQLite first (for `domain`
+    /// and its organizational domain). When none is stored yet and
+    /// `allow_dns_discovery` is true, queries DNS `default._bimi.<domain>`
+    /// (falling back to the organizational domain) only if the mailbox holds
+    /// at least one authenticated message from `domain`.
+    pub async fn bimi_logo_for_domain(
+        &self,
+        domain: &str,
+        allow_dns_discovery: bool,
+    ) -> Result<Option<BimiLogo>> {
+        let domain = domain.trim().trim_end_matches('.').to_ascii_lowercase();
+        if domain.is_empty() {
+            return Ok(None);
+        }
+        let org_domain = psl::domain_str(&domain)
+            .filter(|org| *org != domain)
+            .map(str::to_owned);
+
+        let domain_for_db = domain.clone();
+        let org_for_db = org_domain.clone();
+        let (stored, verified) = self
+            .db
+            .read(move |conn| {
+                if let Some(logo) = repo::messages::bimi_logo_for_domain(conn, &domain_for_db)? {
+                    return Ok((Some(logo), true));
+                }
+                if let Some(org) = &org_for_db
+                    && let Some(logo) = repo::messages::bimi_logo_for_domain(conn, org)?
+                {
+                    return Ok((Some(logo), true));
+                }
+                let verified = allow_dns_discovery
+                    && repo::messages::domain_has_verified_mail(conn, &domain_for_db)?;
+                Ok((None, verified))
+            })
+            .await?;
+
+        if stored.is_some() || !allow_dns_discovery || !verified {
+            return Ok(stored);
+        }
+
+        let discovered = if let Some(location) = crate::net::dns::bimi_location(&domain).await {
+            Some((domain.clone(), location))
+        } else if let Some(org) = &org_domain {
+            crate::net::dns::bimi_location(org)
+                .await
+                .map(|location| (org.clone(), location))
+        } else {
+            None
+        };
+
+        let Some((answering_domain, location)) = discovered else {
+            return Ok(None);
+        };
+        let cache_domain = answering_domain.clone();
+        let cache_location = location.clone();
+        let _ = self
+            .db
+            .write(move |conn| {
+                repo::messages::cache_bimi_location_for_domain(conn, &cache_domain, &cache_location)
+            })
+            .await;
+
+        Ok(Some(BimiLogo {
+            domain: answering_domain,
+            svg: None,
+            location: Some(location),
+        }))
     }
 
     /// The stored message a `mid:` link names: in `account_id`, the event's

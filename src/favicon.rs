@@ -1,4 +1,7 @@
-use flectar_mail_core::net::proxy::{Owner, SharedClient};
+use flectar_mail_core::{
+    models::BimiLogo,
+    net::proxy::{Owner, SharedClient},
+};
 use image::{DynamicImage, ImageReader, Limits, Rgba, RgbaImage, imageops::FilterType};
 use reqwest::{StatusCode, Url, header::CONTENT_TYPE};
 use sha2::{Digest, Sha256};
@@ -16,6 +19,7 @@ use tokio::io::AsyncReadExt;
 // nearest-neighbour sampling for the final scale operation.
 const SERVICE_ICON_SIZE: u32 = 128;
 const MAX_ICON_BYTES: u64 = 256 * 1024;
+const MAX_BIMI_SVG_BYTES: u64 = 128 * 1024;
 const MAX_PROFILE_BYTES: u64 = 1024 * 1024;
 const MAX_ICON_DIMENSION: u32 = 2_048;
 const MAX_ICON_DECODE_BYTES: u64 = 16 * 1024 * 1024;
@@ -85,6 +89,44 @@ static FAVICON_HTTP: SharedClient = SharedClient::new(|builder| {
         .redirect(service_redirect_policy("twenty-icons.com"))
 });
 
+fn trusted_bimi_url(url: &Url) -> bool {
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let lower = host.to_ascii_lowercase();
+    if lower.is_empty()
+        || lower == "localhost"
+        || lower.ends_with(".localhost")
+        || lower.ends_with(".local")
+        || lower.parse::<IpAddr>().is_ok()
+    {
+        return false;
+    }
+    url.scheme() == "https"
+        && url.port_or_known_default() == Some(443)
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.fragment().is_none()
+}
+
+fn bimi_redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() > 3 || !trusted_bimi_url(attempt.url()) {
+            attempt.stop()
+        } else {
+            attempt.follow()
+        }
+    })
+}
+
+static BIMI_HTTP: SharedClient = SharedClient::new(|builder| {
+    builder
+        .user_agent("Flectar Mail native BIMI logo/0.1")
+        .connect_timeout(Duration::from_secs(3))
+        .timeout(Duration::from_secs(8))
+        .redirect(bimi_redirect_policy())
+});
+
 static AVATAR_HTTP: SharedClient = SharedClient::new(|builder| {
     builder
         .user_agent("Flectar Mail native account avatar/0.1")
@@ -137,15 +179,15 @@ impl FaviconLoader {
                     continue;
                 }
             };
-            let icons = match decode_brand_icons(bytes.clone(), small_pixel_side, regular_pixel_side)
-                .await
-            {
-                Ok(icons) => icons,
-                Err(error) => {
-                    retryable_error.get_or_insert(error);
-                    continue;
-                }
-            };
+            let icons =
+                match decode_brand_icons(bytes.clone(), small_pixel_side, regular_pixel_side).await
+                {
+                    Ok(icons) => icons,
+                    Err(error) => {
+                        retryable_error.get_or_insert(error);
+                        continue;
+                    }
+                };
 
             // Cache the resolved brand asset under the original sender host.
             // Later rows therefore avoid both the exact-host and parent lookup.
@@ -192,6 +234,111 @@ impl FaviconLoader {
             .await
             .map(Some)
             .ok_or_else(|| "sender icon response could not be read within its size limit".into())
+    }
+
+    /// Render a verified BIMI brand logo from either its embedded
+    /// `BIMI-Indicator` SVG (offline, zero network requests) or, when
+    /// `allow_remote` is true, its `BIMI-Location` HTTPS SVG URL.
+    pub async fn load_bimi(
+        &self,
+        bimi: &BimiLogo,
+        allow_remote: bool,
+        small_pixel_side: u32,
+        regular_pixel_side: u32,
+    ) -> Result<Option<FaviconImages>, String> {
+        if let Some(svg) = &bimi.svg
+            && let Ok(icons) = decode_bimi_svg_icons(
+                svg.as_bytes().to_vec(),
+                small_pixel_side,
+                regular_pixel_side,
+            )
+            .await
+        {
+            return Ok(Some(icons));
+        }
+
+        if !allow_remote {
+            return Ok(None);
+        }
+        let Some(location) = &bimi.location else {
+            return Ok(None);
+        };
+        let Ok(url) = Url::parse(location) else {
+            return Ok(None);
+        };
+        if !trusted_bimi_url(&url) {
+            return Ok(None);
+        }
+
+        let cache_id = format!("{}|{}", bimi.domain, url.as_str());
+        let cache_path = self.bimi_cache_path(&cache_id);
+        if let Some(bytes) = read_fresh(&cache_path, CACHE_TTL, MAX_BIMI_SVG_BYTES).await {
+            match decode_bimi_svg_icons(bytes, small_pixel_side, regular_pixel_side).await {
+                Ok(icons) => return Ok(Some(icons)),
+                Err(_) => {
+                    let _ = tokio::fs::remove_file(&cache_path).await;
+                }
+            }
+        }
+
+        let missing_path = self.bimi_missing_path(&cache_id);
+        if is_fresh(&missing_path, MISSING_TTL).await {
+            return Ok(None);
+        }
+
+        let Some(bytes) = self.fetch_bimi_svg_bytes(&url).await? else {
+            mark_missing(&missing_path).await;
+            return Ok(None);
+        };
+        let icons =
+            decode_bimi_svg_icons(bytes.clone(), small_pixel_side, regular_pixel_side).await?;
+        let _ = tokio::fs::write(&cache_path, bytes).await;
+        let _ = tokio::fs::remove_file(&missing_path).await;
+        Ok(Some(icons))
+    }
+
+    async fn fetch_bimi_svg_bytes(&self, url: &Url) -> Result<Option<Vec<u8>>, String> {
+        let client = BIMI_HTTP
+            .get(Owner::App)
+            .map_err(|error| format!("could not create BIMI client: {error}"))?;
+        let response = client
+            .get(url.clone())
+            .send()
+            .await
+            .map_err(|error| error.to_string())?;
+        if !classify_icon_status(response.status())? {
+            return Ok(None);
+        }
+        if response
+            .content_length()
+            .is_some_and(|length| length > MAX_BIMI_SVG_BYTES)
+        {
+            return Err("BIMI SVG response is too large".into());
+        }
+        if let Some(content_type) = response
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            && !content_type
+                .to_ascii_lowercase()
+                .starts_with("image/svg+xml")
+        {
+            return Err("BIMI response is not an SVG image".into());
+        }
+        response_bytes_bounded(response, MAX_BIMI_SVG_BYTES)
+            .await
+            .map(Some)
+            .ok_or_else(|| "BIMI SVG response could not be read within its size limit".into())
+    }
+
+    fn bimi_cache_path(&self, key: &str) -> PathBuf {
+        self.cache_dir
+            .join(format!("{}.bimi-v1.svg", cache_key(key)))
+    }
+
+    fn bimi_missing_path(&self, key: &str) -> PathBuf {
+        self.cache_dir
+            .join(format!("{}.bimi-v1.missing", cache_key(key)))
     }
 
     fn cache_path(&self, domain: &str) -> PathBuf {
@@ -380,15 +527,84 @@ async fn decode_brand_icons(
 ) -> Result<FaviconImages, String> {
     tokio::task::spawn_blocking(move || {
         let decoded = decode_bounded(bytes)?.into_rgba8();
-        let layout = brand_layout(&decoded);
-        let premultiplied = premultiply_alpha(decoded);
-        Ok(FaviconImages {
-            small: render_brand_icon(&premultiplied, &layout, small_pixel_side),
-            regular: render_brand_icon(&premultiplied, &layout, regular_pixel_side),
-        })
+        Ok(render_brand_icons(
+            decoded,
+            small_pixel_side,
+            regular_pixel_side,
+        ))
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+async fn decode_bimi_svg_icons(
+    bytes: Vec<u8>,
+    small_pixel_side: u32,
+    regular_pixel_side: u32,
+) -> Result<FaviconImages, String> {
+    tokio::task::spawn_blocking(move || {
+        let decoded = rasterize_bimi_svg(&bytes, SERVICE_ICON_SIZE)?;
+        Ok(render_brand_icons(
+            decoded,
+            small_pixel_side,
+            regular_pixel_side,
+        ))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+fn render_brand_icons(
+    decoded: RgbaImage,
+    small_pixel_side: u32,
+    regular_pixel_side: u32,
+) -> FaviconImages {
+    let layout = brand_layout(&decoded);
+    let premultiplied = premultiply_alpha(decoded);
+    FaviconImages {
+        small: render_brand_icon(&premultiplied, &layout, small_pixel_side),
+        regular: render_brand_icon(&premultiplied, &layout, regular_pixel_side),
+    }
+}
+
+fn rasterize_bimi_svg(bytes: &[u8], pixel_side: u32) -> Result<RgbaImage, String> {
+    if bytes.is_empty() || bytes.len() as u64 > MAX_BIMI_SVG_BYTES {
+        return Err("BIMI SVG payload is empty or exceeds the 128 KiB limit".into());
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| "BIMI SVG is not valid UTF-8")?;
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("<!doctype") || lower.contains("<!entity") {
+        return Err("BIMI SVG contains disallowed DTD/entity declarations".into());
+    }
+
+    let options = resvg::usvg::Options {
+        resources_dir: None,
+        image_href_resolver: resvg::usvg::ImageHrefResolver {
+            resolve_data: Box::new(|_, _, _| None),
+            resolve_string: Box::new(|_, _| None),
+        },
+        ..Default::default()
+    };
+    let tree = resvg::usvg::Tree::from_data(bytes, &options)
+        .map_err(|error| format!("invalid BIMI SVG: {error}"))?;
+    let size = tree.size();
+    let (width, height) = (size.width(), size.height());
+    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+        return Err("BIMI SVG has invalid dimensions".into());
+    }
+
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(pixel_side, pixel_side)
+        .ok_or_else(|| "could not allocate BIMI raster surface".to_string())?;
+    let scale = (pixel_side as f32 / width).min(pixel_side as f32 / height);
+    let dx = (pixel_side as f32 - width * scale) / 2.0;
+    let dy = (pixel_side as f32 - height * scale) / 2.0;
+    let transform = resvg::tiny_skia::Transform::from_scale(scale, scale).post_translate(dx, dy);
+    resvg::render(&tree, transform, &mut pixmap.as_mut());
+
+    let mut image = RgbaImage::from_raw(pixel_side, pixel_side, pixmap.take())
+        .ok_or_else(|| "could not convert BIMI raster surface".to_string())?;
+    unpremultiply_alpha(&mut image);
+    Ok(image)
 }
 
 /// Where a brand icon sits inside the circular avatar and what fills the
@@ -904,7 +1120,10 @@ mod tests {
         let account_avatars = ProfileAvatarLoader::new(&cache_root).unwrap();
 
         assert_eq!(sender_icons.cache_dir, cache_root.join("sender-icons"));
-        assert_eq!(account_avatars.cache_dir, cache_root.join("account-avatars"));
+        assert_eq!(
+            account_avatars.cache_dir,
+            cache_root.join("account-avatars")
+        );
         assert!(sender_icons.cache_dir.is_dir());
         assert!(account_avatars.cache_dir.is_dir());
     }
@@ -1177,5 +1396,48 @@ mod tests {
         );
         assert!(trusted_profile_avatar_url("https://example.com/avatar.png").is_none());
         assert!(trusted_profile_avatar_url("http://lh3.googleusercontent.com/a/profile").is_none());
+    }
+
+    #[tokio::test]
+    async fn bimi_svg_renders_circular_brand_icons_and_rejects_unsafe_input() {
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+            <rect width="100" height="100" fill="#1a73e8"/>
+            <circle cx="50" cy="50" r="24" fill="#ffffff"/>
+        </svg>"##;
+        let icons = decode_bimi_svg_icons(svg.to_vec(), 24, 40).await.unwrap();
+        assert_eq!((icons.small.width, icons.small.height), (24, 24));
+        assert_eq!((icons.regular.width, icons.regular.height), (40, 40));
+        // Corners outside the circular clip are transparent.
+        assert_eq!(icons.regular.pixels[3], 0);
+        // Center pixel is opaque white from the inner circle.
+        let center = ((20 * icons.regular.width + 20) * 4) as usize;
+        assert_eq!(icons.regular.pixels[center + 3], 255);
+        assert!(icons.regular.pixels[center] > 230);
+
+        // DTD/ENTITY and oversized SVGs are rejected.
+        let dtd = br#"<!DOCTYPE svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"/>"#;
+        assert!(decode_bimi_svg_icons(dtd.to_vec(), 24, 40).await.is_err());
+
+        let huge = vec![b' '; (MAX_BIMI_SVG_BYTES + 1) as usize];
+        assert!(decode_bimi_svg_icons(huge, 24, 40).await.is_err());
+    }
+
+    #[test]
+    fn bimi_urls_require_https_public_hosts() {
+        assert!(trusted_bimi_url(
+            &Url::parse("https://brand.example/logo.svg").unwrap()
+        ));
+        assert!(!trusted_bimi_url(
+            &Url::parse("http://brand.example/logo.svg").unwrap()
+        ));
+        assert!(!trusted_bimi_url(
+            &Url::parse("https://localhost/logo.svg").unwrap()
+        ));
+        assert!(!trusted_bimi_url(
+            &Url::parse("https://127.0.0.1/logo.svg").unwrap()
+        ));
+        assert!(!trusted_bimi_url(
+            &Url::parse("https://brand.example:8443/logo.svg").unwrap()
+        ));
     }
 }

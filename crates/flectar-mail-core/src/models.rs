@@ -148,6 +148,20 @@ impl SenderVerification {
     pub fn is_verified(self) -> bool {
         self != Self::None
     }
+
+    pub fn has_bimi(self) -> bool {
+        matches!(self, Self::Bimi | Self::Brand)
+    }
+}
+
+/// Verified BIMI brand logo data extracted from receiver-stamped headers
+/// (`BIMI-Indicator` and/or `BIMI-Location`) for a sender domain.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BimiLogo {
+    pub domain: String,
+    pub svg: Option<String>,
+    pub location: Option<String>,
 }
 
 impl AuthKind {
@@ -4215,6 +4229,9 @@ pub struct Settings {
     pub link_password: bool,
     #[serde(default)]
     pub load_remote_images: bool,
+    /// Load verified BIMI SVG logos and sender favicons from the network.
+    #[serde(default)]
+    pub load_sender_icons: bool,
     /// When an unread message the user opens counts as read.
     #[serde(default)]
     pub mark_read: MarkRead,
@@ -4714,6 +4731,7 @@ impl Default for Settings {
             link_expiry_days: default_link_expiry_days(),
             link_password: false,
             load_remote_images: false,
+            load_sender_icons: false,
             mark_read: MarkRead::Immediately,
             message_view: MessageView::Original,
             plain_text_fixed_width: default_plain_text_fixed_width(),

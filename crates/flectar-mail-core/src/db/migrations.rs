@@ -132,6 +132,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!(
         "migrations/107_notification_preview_waited.sql"
     )),
+    Migration::Plain(include_str!("migrations/108_bimi_logos.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -663,6 +664,7 @@ mod tests {
             "attachment_messages",
             "attachment_text_fts",
             "attachments",
+            "bimi_logos",
             "blocked_senders",
             "bodies_to_read_again",
             "contact_accounts",

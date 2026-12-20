@@ -124,6 +124,37 @@ pub(crate) async fn text_value(name: &str, key: &str) -> Option<String> {
         })
 }
 
+/// The HTTPS SVG logo URL (`l=https://...`) published in a `v=BIMI1` DNS TXT
+/// record at `default._bimi.<domain>`, if any.
+pub(crate) async fn bimi_location(domain: &str) -> Option<String> {
+    let domain = domain.trim().trim_end_matches('.').to_ascii_lowercase();
+    if domain.is_empty() {
+        return None;
+    }
+    let records = query(&format!("default._bimi.{domain}"), TYPE_TXT).await?;
+    for record in records {
+        let Record::Txt(strings) = record else {
+            continue;
+        };
+        let joined: Vec<u8> = strings.into_iter().flatten().collect();
+        let Ok(text) = std::str::from_utf8(&joined) else {
+            continue;
+        };
+        let is_bimi1 = text.split(';').any(|part| {
+            part.split_once('=').is_some_and(|(k, v)| {
+                k.trim().eq_ignore_ascii_case("v") && v.trim().eq_ignore_ascii_case("BIMI1")
+            })
+        });
+        if !is_bimi1 {
+            continue;
+        }
+        if let Some(url) = crate::mime::parse_bimi_location(text) {
+            return Some(url);
+        }
+    }
+    None
+}
+
 // Each platform's resolver: the answer records of one kind for a name.
 // Blocks.
 #[cfg(android_resolver)]

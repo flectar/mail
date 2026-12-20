@@ -599,6 +599,7 @@ pub(crate) struct StartupSnapshot {
     pub(crate) scope: Scope,
     pub(crate) page: Option<mail::MailPage>,
     pub(crate) remote_images_enabled: bool,
+    pub(crate) sender_icons_enabled: bool,
     pub(crate) accounts: Vec<Account>,
     pub(crate) account_configs: Vec<AccountConfig>,
     pub(crate) local_mail: Option<flectar_mail_core::models::LocalMail>,
@@ -771,6 +772,9 @@ pub(crate) async fn load_startup_snapshot(
         remote_images_enabled: settings
             .as_ref()
             .is_some_and(|settings| settings.load_remote_images),
+        sender_icons_enabled: settings
+            .as_ref()
+            .is_some_and(|settings| settings.load_sender_icons),
         accounts,
         account_configs: configs.unwrap_or_default(),
         local_mail: local_mail.ok().flatten(),
@@ -1213,6 +1217,8 @@ pub(crate) fn apply_settings(
     let closes_kept_messages = app.get_keep_messages_open() && !settings.keep_messages_open;
     let remote_images = settings.load_remote_images && cfg!(feature = "remote-content");
     let remote_images_changed = app.get_remote_images_enabled() != remote_images;
+    let sender_icons = settings.load_sender_icons && cfg!(feature = "remote-content");
+    let sender_icons_changed = app.get_sender_icons_enabled() != sender_icons;
 
     apply_presentation(app, settings, change);
     apply_reading(app, settings, change);
@@ -1269,6 +1275,9 @@ pub(crate) fn apply_settings(
     if remote_images_changed && change != SettingsChange::Startup {
         // Through the toggle's own handler: it also starts or stops loading.
         app.invoke_set_remote_images(remote_images);
+    }
+    if sender_icons_changed && change != SettingsChange::Startup {
+        app.invoke_set_sender_icons(sender_icons);
     }
 }
 

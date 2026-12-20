@@ -638,6 +638,7 @@ export component SettingsDialog inherits Rectangle {
     in-out property <bool> contact_suggest_all_accounts: false;
     in-out property <bool> suggest_learned_contacts: true;
     in-out property <bool> remote-images-enabled: false;
+    in-out property <bool> sender-icons-enabled: false;
     in-out property <bool> keep_running_on_close: false;
     in-out property <bool> show_tray_icon: false;
     in-out property <bool> start_in_background: false;
@@ -861,6 +862,7 @@ export component SettingsDialog inherits Rectangle {
             : provider == "microsoft" ? root.microsoft_oauth_available : true;
     }
     callback set-remote-images(bool);
+    callback set-sender-icons(bool);
     pure callback make_account_transfer(string) -> data-transfer;
     pure callback read_account_transfer(data-transfer) -> string;
     callback reorder_account(string, int, bool);
@@ -2391,26 +2393,45 @@ export component SettingsDialog inherits Rectangle {
                                 }
 
                                 if root.general-card-shown(7) : CardSurface {
-                                    height: (root.compact ? 54px : 58px) + remote-title.height + remote-description.height + remote-note.height;
+                                    height: self.preferred-height;
                                     fill: root.surface;
                                     edge: root.border-subtle;
-                                    HorizontalBox {
+                                    VerticalBox {
                                         padding-top: 18px;
                                         padding-right: 20px;
                                         padding-bottom: 18px;
                                         padding-left: 20px;
-                                        spacing: 16px;
-                                        VerticalBox {
-                                            spacing: 5px;
-                                            remote-title := Text { height: max(20px, self.preferred-height); text: @tr("Remote images"); color: SettingsMetrics.accent-headings ? AppTheme.accent : root.heading; font-size: TypeScale.subtitle; font-weight: SettingsMetrics.heading-weight; }
-                                            remote-description := Text { height: max(root.compact ? 38px : 17px, self.preferred-height); text: root.remote-images-available ? @tr("Load sender favicons and images embedded in message bodies.") : @tr("Unavailable in this minimal build."); color: root.faint-text; font-size: TypeScale.secondary; wrap: word-wrap; }
-                                            remote-note := Text { height: max(root.compact ? 34px : 17px, self.preferred-height); text: @tr("Off by default to block tracking pixels and minimize memory use."); color: root.faint-text; font-size: TypeScale.caption; wrap: word-wrap; }
+                                        spacing: 14px;
+                                        HorizontalBox {
+                                            padding: 0px;
+                                            spacing: 16px;
+                                            VerticalBox {
+                                                padding: 0px;
+                                                spacing: 5px;
+                                                remote-title := Text { height: max(20px, self.preferred-height); text: @tr("Remote images"); color: SettingsMetrics.accent-headings ? AppTheme.accent : root.heading; font-size: TypeScale.subtitle; font-weight: SettingsMetrics.heading-weight; }
+                                                remote-description := Text { height: max(root.compact ? 38px : 17px, self.preferred-height); text: root.remote-images-available ? @tr("Load images embedded in message bodies.") : @tr("Unavailable in this minimal build."); color: root.faint-text; font-size: TypeScale.secondary; wrap: word-wrap; }
+                                                remote-note := Text { height: max(root.compact ? 34px : 17px, self.preferred-height); text: @tr("Off by default to block tracking pixels and minimize memory use."); color: root.faint-text; font-size: TypeScale.caption; wrap: word-wrap; }
+                                            }
+                                            Rectangle { horizontal-stretch: 1; }
+                                            SettingsSwitch {
+                                                enabled: root.remote-images-available;
+                                                checked: root.remote-images-enabled;
+                                                toggled => { root.set-remote-images(self.checked); }
+                                            }
                                         }
-                                        Rectangle { horizontal-stretch: 1; }
-                                        SettingsSwitch {
+                                        Rectangle {
+                                            height: 1px;
+                                            background: root.border-subtle;
+                                        }
+                                        SettingsSwitchRow {
+                                            compact: root.compact;
                                             enabled: root.remote-images-available;
-                                            checked: root.remote-images-enabled;
-                                            toggled => { root.set-remote-images(self.checked); }
+                                            title: @tr("Load sender icons");
+                                            description: @tr("Load verified BIMI SVG logos and sender favicons, even when remote images in messages are blocked.");
+                                            checked: root.sender-icons-enabled;
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            toggled(checked) => { root.set-sender-icons(checked); }
                                         }
                                     }
                                 }

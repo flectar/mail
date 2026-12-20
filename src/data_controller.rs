@@ -486,6 +486,9 @@ fn restore_preferences(
     if turns_off("loadRemoteImages") {
         settings.load_remote_images = false;
     }
+    if turns_off("loadSenderIcons") {
+        settings.load_sender_icons = false;
+    }
     // Nor does it keep tracking in links that this device takes out.
     if preferences
         .get("removeLinkTracking")
@@ -1388,6 +1391,7 @@ pub(super) fn register_data_management_callbacks(
                     "timeFormat": settings.time_format,
                     "firstWeekday": settings.first_weekday,
                     "loadRemoteImages": settings.load_remote_images,
+                    "loadSenderIcons": settings.load_sender_icons,
                     "removeLinkTracking": settings.remove_link_tracking,
                     "markRead": settings.mark_read.as_str(),
                     "singleKeyShortcuts": settings.single_key_shortcuts,
