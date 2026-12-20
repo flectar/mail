@@ -11,6 +11,7 @@ import dalvik.system.BaseDexClassLoader;
 
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -26,6 +27,10 @@ import org.json.JSONObject;
  * resolves in the one loaded here. NativeActivity starts the window through
  * libflectar_mail_entry.so, which passes the start on to that library
  * (platform/android/entry.c).
+ *
+ * <p>A start in the Material look that didn't finish takes the choice back
+ * to Flectar Mail's own look here, so that no look can keep the app from
+ * opening (src/system_look/guard.rs).
  */
 public final class FlectarApplication extends Application {
     private static final String TAG = "flectar-mail";
@@ -42,7 +47,10 @@ public final class FlectarApplication extends Application {
     @Override
     public void onCreate() {
         super.onCreate();
-        if (materialLookSaved(choiceFile(this)) && materialLookPackaged()) {
+        File choice = choiceFile(this);
+        if (materialLookSaved(choice)
+                && materialLookPackaged()
+                && !wentBack(choice, guardFile(this))) {
             try {
                 System.loadLibrary(MATERIAL_LOOK);
                 runsMaterialLook = true;
@@ -59,6 +67,51 @@ public final class FlectarApplication extends Application {
     /** Where Settings saves the look to start in. */
     static File choiceFile(Context context) {
         return new File(new File(context.getFilesDir(), "data"), "look.json");
+    }
+
+    /**
+     * Where the app in the Material look keeps the guard of its start:
+     * beside the choice, from before its window exists until the window has
+     * been in front of the user for a while.
+     */
+    static File guardFile(Context context) {
+        return new File(new File(context.getFilesDir(), "data"), "look.guard");
+    }
+
+    /**
+     * Whether the choice is back at Flectar Mail's own look because the last
+     * start in the Material look didn't finish: it left its guard behind.
+     * This process is new and the app runs in one, so the start that wrote
+     * the guard is gone. The choice then says what happened, for Settings to
+     * tell, as src/system_look.rs writes it where the program picks the look.
+     */
+    static boolean wentBack(File choice, File guard) {
+        if (!guard.exists()) {
+            return false;
+        }
+        // A choice that can't be saved keeps its guard, and the next start
+        // comes here again.
+        File saving = new File(choice.getPath() + ".tmp");
+        try (FileOutputStream output = new FileOutputStream(saving)) {
+            String saved = new JSONObject()
+                    .put("look", "flectar")
+                    .put("stopped", "material")
+                    .toString();
+            output.write((saved + "\n").getBytes(StandardCharsets.UTF_8));
+            output.getFD().sync();
+        } catch (IOException | JSONException error) {
+            Log.w(TAG, "the look to start in can't be saved", error);
+            saving.delete();
+            return true;
+        }
+        if (saving.renameTo(choice)) {
+            guard.delete();
+        } else {
+            Log.w(TAG, "the look to start in can't be saved");
+            saving.delete();
+        }
+        Log.w(TAG, "the last start in the Material look didn't finish");
+        return true;
     }
 
     /**

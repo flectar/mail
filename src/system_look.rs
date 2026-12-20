@@ -15,9 +15,16 @@
 //! The choice is this device's and must be known before the window and the
 //! databases exist, so it has a small file of its own, as the renderer has
 //! (`renderer_preferences`). It takes effect at the next start.
+//!
+//! A start in the system's look that doesn't finish takes the choice back to
+//! Flectar Mail's own look, so that no look can keep the app from opening
+//! (`guard`).
+
+mod guard;
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// The look of the system this build runs on, as the saved choice and
 /// Settings name it. `None` where the system has no look of its own.
@@ -46,6 +53,23 @@ pub(crate) const SHOWN: &str = if cfg!(feature = "look-windows") {
 struct Choice {
     #[serde(default)]
     look: String,
+    /// The system's look, when a start in it didn't finish and the app went
+    /// back to its own (`went_back`). Settings says so until a look is
+    /// chosen there again.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    stopped: String,
+}
+
+impl Choice {
+    /// The look to start in: the system's when the choice names it, and
+    /// Flectar Mail's own for anything else, as after the data moved here
+    /// from another system.
+    fn start(&self) -> &'static str {
+        match SYSTEM {
+            Some(system) if self.look == system => system,
+            _ => "flectar",
+        }
+    }
 }
 
 /// Where the look to start in is saved.
@@ -53,9 +77,9 @@ pub(crate) fn choice_file(data_dir: &Path) -> PathBuf {
     data_dir.join("look.json")
 }
 
-/// The saved look to start in. Flectar Mail's own without a readable choice,
-/// and when the choice is another system's, as after the data moved here.
-pub(crate) fn load(path: &Path) -> String {
+/// The saved choice. Empty, which starts Flectar Mail's own look, without a
+/// readable one.
+fn read(path: &Path) -> Choice {
     let result = (|| -> Result<Choice, Box<dyn std::error::Error>> {
         let mut bytes = Vec::new();
         std::fs::File::open(path)?
@@ -66,41 +90,69 @@ pub(crate) fn load(path: &Path) -> String {
         }
         Ok(serde_json::from_slice(&bytes)?)
     })();
-    match result {
-        Ok(choice) if Some(choice.look.as_str()) == SYSTEM => choice.look,
-        Ok(_) => "flectar".into(),
-        Err(error) => {
-            if path.exists() {
-                eprintln!("the saved look can't be read; starting in Flectar Mail's own: {error}");
-            }
-            "flectar".into()
+    result.unwrap_or_else(|error| {
+        if path.exists() {
+            eprintln!("the saved look can't be read; starting in Flectar Mail's own: {error}");
         }
-    }
+        Choice::default()
+    })
 }
 
-/// The look this start asks for: `FLECTAR_LOOK` when it names one, which a
-/// test or a shortcut sets, and the saved one otherwise.
+/// The look `FLECTAR_LOOK` names for this start, which a test or a shortcut
+/// sets. It comes before the saved one.
+#[cfg(any(look_host, look_library))]
+fn named() -> Option<String> {
+    let look = std::env::var("FLECTAR_LOOK").ok()?;
+    (look == "flectar" || Some(look.as_str()) == SYSTEM).then_some(look)
+}
+
+/// The look this start asks for: the one `FLECTAR_LOOK` names, and the saved
+/// one otherwise.
 #[cfg(look_host)]
 fn requested(path: &Path) -> String {
-    match std::env::var("FLECTAR_LOOK") {
-        Ok(look) if look == "flectar" || Some(look.as_str()) == SYSTEM => look,
-        Ok(_) => {
+    named().unwrap_or_else(|| {
+        if std::env::var_os("FLECTAR_LOOK").is_some() {
             eprintln!("invalid FLECTAR_LOOK; using the saved look");
-            load(path)
         }
-        Err(_) => load(path),
-    }
+        read(path).start().into()
+    })
 }
 
-fn save(path: &Path, look: &str) -> Result<(), Box<dyn std::error::Error>> {
+/// Save the look to start in. `stopped` is empty for a choice Settings
+/// makes, and names the system's look when a start in it didn't finish.
+fn save(path: &Path, look: &str, stopped: &str) -> Result<(), Box<dyn std::error::Error>> {
     let parent = path.parent().ok_or("the saved look has no folder")?;
     std::fs::create_dir_all(parent)?;
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
-    serde_json::to_writer(&mut file, &Choice { look: look.into() })?;
+    let choice = Choice {
+        look: look.into(),
+        stopped: stopped.into(),
+    };
+    serde_json::to_writer(&mut file, &choice)?;
     file.write_all(b"\n")?;
     file.as_file().sync_all()?;
     file.persist(path)?;
     Ok(())
+}
+
+/// Whether the choice is back at Flectar Mail's own look because the last
+/// start in `system`, the system's look, didn't finish: it left its guard
+/// behind (`guard`). The choice then says so, for Settings to tell.
+#[cfg(any(look_host, test))]
+fn went_back(choice: &Path, guard_file: &Path, system: &str) -> bool {
+    if guard::left_behind(guard_file) {
+        // A choice that can't be saved keeps its guard, and the next launch
+        // comes here again.
+        match save(choice, "flectar", system) {
+            Ok(()) => guard::clear(guard_file),
+            Err(error) => eprintln!("the look to start in can't be saved: {error}"),
+        }
+        return true;
+    }
+    // A launch beside this one may have gone back just now. It saves the
+    // choice before it takes the guard away, so a guard that is gone leaves
+    // the choice to read.
+    read(choice).look != system
 }
 
 /// The program and its look library run as one app over one set of data, so
@@ -176,14 +228,23 @@ fn data_dir() -> Option<PathBuf> {
 
 /// Start the app in the system's look when this start asks for it. The
 /// answer is the app's exit code. `None` goes on in Flectar Mail's own look:
-/// nothing asks for the system's, or its library is missing or didn't start.
+/// nothing asks for the system's, its last start didn't finish, or its
+/// library is missing or didn't start.
 ///
 /// # Safety
 /// The program calls this before it starts the app: no other thread runs,
 /// and nothing of the app has started.
 #[cfg(look_host)]
 pub unsafe fn run_if_chosen() -> Option<i32> {
-    if requested(&choice_file(&data_dir()?)) == "flectar" {
+    let choice = choice_file(&data_dir()?);
+    if requested(&choice) == "flectar" {
+        return None;
+    }
+    // A look named for this start is tried whatever became of the last one.
+    if named().is_none() && went_back(&choice, &guard::file(&choice), SYSTEM?) {
+        eprintln!(
+            "the last start in the system's look didn't finish; starting in Flectar Mail's own"
+        );
         return None;
     }
     let library = library()?;
@@ -342,16 +403,173 @@ fn offered() -> bool {
     }
 }
 
+/// Whether the app runs in the system's look because the saved choice asked
+/// the package for it. A look that `FLECTAR_LOOK` names for one start says
+/// nothing of the saved one, and a build in that look may run by itself.
+fn started_by_choice() -> bool {
+    #[cfg(look_host)]
+    {
+        false
+    }
+    #[cfg(not(look_host))]
+    {
+        #[cfg(look_library)]
+        if named().is_some() {
+            return false;
+        }
+        Some(SHOWN) == SYSTEM && OTHER_LOOK_PACKAGED.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// Lives as long as the app runs (`starting`).
+pub(crate) struct Start(());
+
+impl Drop for Start {
+    fn drop(&mut self) {
+        // An app that ends in order takes its guard along, however early. A
+        // panic that ends it before its start is over is a start that failed.
+        if std::thread::panicking() {
+            guard::failed();
+        } else {
+            guard::over();
+        }
+    }
+}
+
+/// The app starts for the profile in `data_dir`. In the system's look, as
+/// the saved choice asked, the start is guarded from here until the window
+/// has been in front of the user for a while (`guard`). Call it before
+/// anything of the window exists, and keep the answer until the app ends.
+pub(crate) fn starting(data_dir: &Path) -> Start {
+    if started_by_choice() {
+        guard::begin(guard::file(&choice_file(data_dir)));
+    }
+    Start(())
+}
+
+/// How long the window is in front of the user before a start counts as
+/// over. Firefox takes 30 seconds from when its windows are up, and goes to
+/// its safe mode after several starts that didn't get there. Here one such
+/// start is enough, so the time is shorter: too short to reach the choice in
+/// Settings in, and long enough for the first frames with the mailbox in
+/// them.
+const SHOWN_FOR: Duration = Duration::from_secs(10);
+
+/// Follow a guarded start from the event loop's first turn until it is over.
+fn watch(app: &crate::AppWindow) {
+    use slint::ComponentHandle;
+    #[cfg(all(look_library, target_os = "macos"))]
+    macos::end_with_the_app();
+    let weak = app.as_weak();
+    slint::Timer::single_shot(Duration::ZERO, move || {
+        let Some(app) = weak.upgrade() else {
+            return;
+        };
+        if in_front(&app) {
+            time();
+        } else {
+            guard::hidden();
+            #[cfg(desktop)]
+            crate::window_controller::when_first_shown(&app, shown);
+        }
+    });
+}
+
+/// Whether the window is in front of the user as the event loop starts.
+fn in_front(app: &crate::AppWindow) -> bool {
+    // A start in the background leaves the window hidden.
+    #[cfg(desktop)]
+    {
+        use slint::ComponentHandle;
+        app.window().is_visible()
+    }
+    // Woken for a check for mail, a system with no engine apart from the
+    // window's starts all of the app, with nobody to see it.
+    #[cfg(all(mobile, background_checks, not(background_engine)))]
+    {
+        let _ = app;
+        !crate::platform::in_background()
+    }
+    #[cfg(all(mobile, any(not(background_checks), background_engine)))]
+    {
+        let _ = app;
+        true
+    }
+}
+
+/// The window shows. The first time after a start without it is timed,
+/// where a system starts the app that way.
+#[cfg_attr(not(any(desktop, background_checks)), allow(dead_code))]
+fn shown() {
+    if guard::showing() {
+        time();
+    }
+}
+
+/// The start is over once the window has been in front for `SHOWN_FOR`.
+fn time() {
+    slint::Timer::single_shot(SHOWN_FOR, guard::over);
+}
+
+/// The app came to the front of the user.
+#[cfg(background_checks)]
+pub(crate) fn came_to_front() {
+    if guard::watched() {
+        // Timers belong to the event loop's thread.
+        let _ = slint::invoke_from_event_loop(shown);
+    }
+}
+
+/// The user went on to another app. The system may end this one at any time
+/// from here on, which is no start that failed.
+#[cfg(background_checks)]
+pub(crate) fn left_the_front() {
+    guard::out_of_sight();
+}
+
+#[cfg(all(look_library, target_os = "macos"))]
+mod macos {
+    use block2::RcBlock;
+    use objc2_app_kit::NSApplicationWillTerminateNotification;
+    use objc2_foundation::{NSNotification, NSNotificationCenter};
+    use std::ptr::NonNull;
+
+    /// Quit from the menu or the Dock ends the app inside AppKit, which
+    /// never returns to the event loop's caller, so the end of `run` isn't
+    /// reached. AppKit says so first, and a start that is quit is over as
+    /// one that ends in order is.
+    pub(super) fn end_with_the_app() {
+        let block = RcBlock::new(|_: NonNull<NSNotification>| super::guard::over());
+        // SAFETY: the name is AppKit's own constant, and the block only
+        // takes the guard away, which any thread may do.
+        let observer = unsafe {
+            NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+                Some(NSApplicationWillTerminateNotification),
+                None,
+                None,
+                &block,
+            )
+        };
+        // The observer lasts as long as the app.
+        std::mem::forget(observer);
+    }
+}
+
 /// Show the choice in Settings and save what it chooses to `path`.
 pub(crate) fn register(app: &crate::AppWindow, path: PathBuf) {
     use slint::ComponentHandle;
     let Some(system) = SYSTEM.filter(|_| offered()) else {
         return;
     };
+    if guard::watched() {
+        watch(app);
+    }
     let settings = app.global::<crate::LookSettings>();
     settings.set_system_look(system.into());
     settings.set_shown_look(SHOWN.into());
-    let start = load(&path);
+    let saved = read(&path);
+    settings.set_system_look_stopped(saved.stopped == system);
+    let start = saved.start();
     // The program runs the app itself only in its own look. When this start
     // asked for the system's, its library didn't start.
     #[cfg(look_host)]
@@ -370,10 +588,16 @@ pub(crate) fn register(app: &crate::AppWindow, path: PathBuf) {
         };
         let look = if look == system { system } else { "flectar" };
         let settings = app.global::<crate::LookSettings>();
-        match save(&path, look) {
+        match save(&path, look, "") {
             Ok(()) => {
+                // A start that got as far as this choice is over, and a
+                // guard left behind would take the choice back at the next
+                // launch.
+                guard::over();
+                guard::clear(&guard::file(&path));
                 settings.set_start_look(look.into());
                 settings.set_system_look_failed(false);
+                settings.set_system_look_stopped(false);
             }
             Err(error) => eprintln!("the look to start in can't be saved: {error}"),
         }
@@ -388,18 +612,86 @@ mod tests {
     fn the_saved_look_starts_only_where_the_system_has_it() {
         let folder = tempfile::tempdir().unwrap();
         let path = choice_file(folder.path());
-        assert_eq!(load(&path), "flectar");
+        assert_eq!(read(&path).start(), "flectar");
         if let Some(system) = SYSTEM {
-            save(&path, system).unwrap();
-            assert_eq!(load(&path), system);
+            save(&path, system, "").unwrap();
+            assert_eq!(read(&path).start(), system);
         }
         // Another system's look, as after the data moved here, and anything
         // unreadable start Flectar Mail's own.
-        save(&path, "another").unwrap();
-        assert_eq!(load(&path), "flectar");
+        save(&path, "another", "").unwrap();
+        assert_eq!(read(&path).start(), "flectar");
         std::fs::write(&path, b"{").unwrap();
-        assert_eq!(load(&path), "flectar");
+        assert_eq!(read(&path).start(), "flectar");
         std::fs::write(&path, vec![b' '; 5000]).unwrap();
-        assert_eq!(load(&path), "flectar");
+        assert_eq!(read(&path).start(), "flectar");
+    }
+
+    #[test]
+    fn a_start_that_left_its_guard_takes_the_choice_back() {
+        let folder = tempfile::tempdir().unwrap();
+        let choice = choice_file(folder.path());
+        let guard_file = guard::file(&choice);
+        save(&choice, "windows", "").unwrap();
+        // No guard: the last start finished.
+        assert!(!went_back(&choice, &guard_file, "windows"));
+        assert_eq!(
+            std::fs::read_to_string(&choice).unwrap(),
+            "{\"look\":\"windows\"}\n"
+        );
+
+        // A guard nobody holds: the last start didn't.
+        std::fs::write(&guard_file, b"").unwrap();
+        assert!(went_back(&choice, &guard_file, "windows"));
+        assert!(!guard_file.exists());
+        // As FlectarApplication writes it too.
+        assert_eq!(
+            std::fs::read_to_string(&choice).unwrap(),
+            "{\"look\":\"flectar\",\"stopped\":\"windows\"}\n"
+        );
+        let saved = read(&choice);
+        assert_eq!(saved.start(), "flectar");
+        assert_eq!(saved.stopped, "windows");
+        // A launch that read the choice before this one took it back finds
+        // the guard gone and the choice changed.
+        assert!(went_back(&choice, &guard_file, "windows"));
+
+        // Choosing the look again in Settings tries it again.
+        save(&choice, "windows", "").unwrap();
+        assert_eq!(read(&choice).stopped, "");
+        assert!(!went_back(&choice, &guard_file, "windows"));
+    }
+
+    #[test]
+    fn a_start_under_way_keeps_the_choice() {
+        let folder = tempfile::tempdir().unwrap();
+        let choice = choice_file(folder.path());
+        let guard_file = guard::file(&choice);
+        save(&choice, "windows", "").unwrap();
+        // As the app holds its guard while it starts.
+        let held = std::fs::File::create(&guard_file).unwrap();
+        held.try_lock().unwrap();
+        assert!(!went_back(&choice, &guard_file, "windows"));
+        assert!(guard_file.exists());
+        assert_eq!(read(&choice).look, "windows");
+        // Its process is gone before the start was over.
+        drop(held);
+        assert!(went_back(&choice, &guard_file, "windows"));
+        assert_eq!(read(&choice).stopped, "windows");
+    }
+
+    #[test]
+    fn a_choice_that_cannot_be_saved_keeps_its_guard() {
+        let folder = tempfile::tempdir().unwrap();
+        // A file where the choice's folder would be.
+        std::fs::write(folder.path().join("data"), b"").unwrap();
+        let choice = choice_file(&folder.path().join("data"));
+        let guard_file = folder.path().join("look.guard");
+        std::fs::write(&guard_file, b"").unwrap();
+        // Flectar Mail's own look starts all the same, and the next launch
+        // tries to save again.
+        assert!(went_back(&choice, &guard_file, "windows"));
+        assert!(guard_file.exists());
+        assert!(went_back(&choice, &guard_file, "windows"));
     }
 }

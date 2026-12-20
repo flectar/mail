@@ -11466,6 +11466,12 @@ msgid "This look couldn't start. Install Flectar Mail again to repair it."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid ""
+"Flectar Mail didn't finish starting in the {} look last time. Choose it "
+"again to retry."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Changes take effect after restarting Flectar Mail."
 msgstr ""
 

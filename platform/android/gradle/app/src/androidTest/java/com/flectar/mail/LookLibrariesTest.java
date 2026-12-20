@@ -18,6 +18,7 @@ import java.io.FileOutputStream;
 import java.io.FileReader;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.Arrays;
 
 import org.junit.After;
@@ -29,6 +30,7 @@ import org.junit.runner.RunWith;
 public final class LookLibrariesTest {
     private final Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
     private final File choice = new File(context.getCacheDir(), "look-test.json");
+    private final File guard = new File(context.getCacheDir(), "look-test.guard");
 
     private boolean chooses(String saved) throws IOException {
         try (FileOutputStream output = new FileOutputStream(choice)) {
@@ -40,6 +42,7 @@ public final class LookLibrariesTest {
     @After
     public void removeChoice() {
         choice.delete();
+        guard.delete();
     }
 
     @Test
@@ -60,6 +63,23 @@ public final class LookLibrariesTest {
     }
 
     @Test
+    public void aStartThatLeftItsGuardTakesTheChoiceBack() throws IOException {
+        guard.delete();
+        assertTrue(chooses("{\"look\":\"material\"}\n"));
+        assertFalse("the last start finished", FlectarApplication.wentBack(choice, guard));
+        assertTrue(FlectarApplication.materialLookSaved(choice));
+
+        assertTrue(guard.createNewFile());
+        assertTrue("the last start didn't", FlectarApplication.wentBack(choice, guard));
+        assertFalse(guard.exists());
+        assertFalse(FlectarApplication.materialLookSaved(choice));
+        // As the app reads it for Settings (src/system_look.rs).
+        assertEquals("{\"look\":\"flectar\",\"stopped\":\"material\"}\n",
+                new String(Files.readAllBytes(choice.toPath()), StandardCharsets.UTF_8));
+        assertFalse("nothing is left to take back", FlectarApplication.wentBack(choice, guard));
+    }
+
+    @Test
     public void thePackageHoldsBothLooksAndWhatStartsThem() {
         BaseDexClassLoader loader = (BaseDexClassLoader) context.getClassLoader();
         assertNotNull(loader.findLibrary(FlectarApplication.OWN_LOOK));
@@ -73,6 +93,8 @@ public final class LookLibrariesTest {
         boolean material = FlectarApplication.materialLookSaved(
                 FlectarApplication.choiceFile(context));
         assertFalse(FlectarApplication.materialLookFailed());
+        assertEquals(new File(FlectarApplication.choiceFile(context).getParentFile(), "look.guard"),
+                FlectarApplication.guardFile(context));
         assertEquals(material, FlectarApplication.runsMaterialLook());
         // Two libraries of the app in one process would each keep the app's
         // state, and Java would call into whichever came first.
