@@ -119,14 +119,15 @@ pub(super) fn trusted_elsewhere(
 }
 
 /// The choice to trust a certificate that the form just made, for the
-/// connection it makes now. Taken, so that a later connection, as after the
-/// user changed a server, asks again.
+/// connection its Trust button starts now. Every run of the form takes it,
+/// so that a later one, as after the user changed a server, asks again.
 pub(super) fn take_consent() -> Option<Consent> {
     CONSENT.with_borrow_mut(Option::take)
 }
 
 /// The servers of the account `args` sets up other than `mismatch`'s, which
-/// trusting its certificate also covers if they present it too.
+/// trusting its certificate also covers if they present it too. Their hosts
+/// are trimmed, as the core trims them before it connects.
 pub(super) fn other_servers(
     args: &AddPasswordAccountArgs,
     mismatch: &CertificateMismatch,
@@ -137,8 +138,8 @@ pub(super) fn other_servers(
         _ => None,
     };
     let servers = [
-        incoming.map(|protocol| (protocol, &args.incoming_host, args.incoming_port)),
-        Some(("SMTP", &args.smtp_host, args.smtp_port)),
+        incoming.map(|protocol| (protocol, args.incoming_host.trim(), args.incoming_port)),
+        Some(("SMTP", args.smtp_host.trim(), args.smtp_port)),
     ];
     servers
         .into_iter()
@@ -149,7 +150,7 @@ pub(super) fn other_servers(
         })
         .map(|(protocol, host, port)| Server {
             protocol,
-            host: host.clone(),
+            host: host.to_owned(),
             port,
         })
         .collect()
@@ -430,6 +431,25 @@ mod tests {
         let shown = untrusted(&imap, None, &other_servers(&args(), &imap));
         assert_eq!(shown.also_covers, "SMTP smtp.school.example:465");
         assert_eq!(shown.path_end, CertificatePathEnd::NotFound);
+    }
+
+    #[test]
+    fn hosts_are_named_as_the_core_connects_to_them() {
+        let spaced = AddPasswordAccountArgs {
+            incoming_host: " imap.school.example ".into(),
+            smtp_host: "smtp.school.example\t".into(),
+            ..args()
+        };
+        let smtp = mismatch("smtp.school.example", 465, &"ab".repeat(32));
+        assert_eq!(
+            other_servers(&spaced, &smtp),
+            [server("IMAP", "imap.school.example", 993)]
+        );
+        let imap = mismatch("imap.school.example", 993, &"ab".repeat(32));
+        assert_eq!(
+            other_servers(&spaced, &imap),
+            [server("SMTP", "smtp.school.example", 465)]
+        );
     }
 
     #[test]
