@@ -46,19 +46,32 @@ static INITIALIZED: AtomicBool = AtomicBool::new(false);
 /// time, so two sync engines never write the same database.
 const STORE_LOCK_FILE: &str = "mail-store.lock";
 static STORE_LOCK: Mutex<Option<File>> = Mutex::new(None);
+/// The window holds this lock from before it waits for the store's until its
+/// process ends. A check doesn't start while it's held, and a running one
+/// stops once it is, so the window doesn't wait out a check's run even when
+/// the system drops the window's request to stop it, as it does while the
+/// check's process is still starting.
+const WINDOW_LOCK_FILE: &str = "mail-window.lock";
+/// The longest the window waits for a check to close its store. The system
+/// ends a check after two minutes. Past this the window opens the store
+/// anyway, as a window that never shows is worse than a check beside it.
+const STORE_WAIT_LIMIT: Duration = Duration::from_secs(150);
+/// How often a running check looks for the window.
+#[cfg(background_engine)]
+const WINDOW_LOOK_EVERY: Duration = Duration::from_millis(250);
 
-fn open_store_lock(path: &Path) -> Result<File, String> {
+fn open_lock_file(path: &Path) -> std::io::Result<File> {
     File::options()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
         .open(path)
-        .map_err(|error| format!("could not open the mail store lock: {error}"))
 }
 
 fn try_lock_store(path: &Path) -> Result<File, String> {
-    let file = open_store_lock(path)?;
+    let file = open_lock_file(path)
+        .map_err(|error| format!("could not open the mail store lock: {error}"))?;
     match file.try_lock() {
         Ok(()) => Ok(file),
         Err(TryLockError::WouldBlock) => Err("another process holds the mail store lock".into()),
@@ -66,24 +79,73 @@ fn try_lock_store(path: &Path) -> Result<File, String> {
     }
 }
 
-fn wait_for_store_lock(path: &Path, wait: Duration) -> Result<File, String> {
-    let deadline = Instant::now() + wait;
+/// Take the window's lock, which stops a running check. `None` when it can't
+/// be taken: the window opens all the same.
+fn hold_window_lock(path: &Path) -> Option<File> {
+    let file = match open_lock_file(path) {
+        Ok(file) => file,
+        Err(error) => {
+            tracing::warn!(%error, "mail: could not open the window lock");
+            return None;
+        }
+    };
+    // A check holds this lock only for the moment it looks at it.
+    match file.lock() {
+        Ok(()) => Some(file),
+        Err(error) => {
+            tracing::warn!(%error, "mail: could not take the window lock");
+            None
+        }
+    }
+}
+
+/// Wait for a check in the background to close its store and release the
+/// store's lock. `None` when the lock can't be had: the window opens the
+/// store anyway.
+fn wait_for_store_lock(path: &Path) -> Option<File> {
+    let file = match open_lock_file(path) {
+        Ok(file) => file,
+        Err(error) => {
+            tracing::warn!(%error, "mail: could not open the mail store lock");
+            return None;
+        }
+    };
+    let deadline = Instant::now() + STORE_WAIT_LIMIT;
+    let mut waiting = false;
     loop {
-        let file = open_store_lock(path)?;
         match file.try_lock() {
-            Ok(()) => return Ok(file),
+            Ok(()) => return Some(file),
             Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                if !waiting {
+                    tracing::info!("mail: waiting for the background check to close the store");
+                    waiting = true;
+                }
                 std::thread::sleep(Duration::from_millis(50));
             }
             Err(TryLockError::WouldBlock) => {
-                return Err(
-                    "timed out waiting for the background check to release the mail store".into(),
-                );
+                tracing::error!("mail: the background check kept the store; opening it anyway");
+                return None;
             }
             Err(TryLockError::Error(error)) => {
-                return Err(format!("could not lock the mail store: {error}"));
+                tracing::warn!(%error, "mail: could not lock the mail store");
+                return None;
             }
         }
+    }
+}
+
+/// Whether the window holds its lock, as it does from before it waits for
+/// the store. Takes the lock for a moment. An error counts as no window,
+/// and the store's lock still keeps the two apart.
+#[cfg(background_engine)]
+fn window_holds_lock(file: &File) -> bool {
+    match file.try_lock() {
+        Ok(()) => {
+            let _ = file.unlock();
+            false
+        }
+        Err(TryLockError::WouldBlock) => true,
+        Err(TryLockError::Error(_)) => false,
     }
 }
 
@@ -410,10 +472,13 @@ fn run_mail() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync
     let cache = PathBuf::from(APP_CACHE_ROOT);
     fs::create_dir_all(&internal)?;
     fs::create_dir_all(&cache)?;
-    // The window stops any running WorkScheduler check before loading the page;
-    // wait for its process to close the store and release this lock. A window
-    // left in the background keeps the lock (and its store) for its lifetime.
-    let store_lock = wait_for_store_lock(&internal.join(STORE_LOCK_FILE), Duration::from_secs(10))?;
+    // The window asks the system to stop a running WorkScheduler check before
+    // loading the page, and its lock stops the check too. Wait for the check's
+    // process to close the store and release the store's lock. The window
+    // keeps both locks for its lifetime, so while it stays in the background
+    // the system's checks find the store taken and skip.
+    let window_lock = hold_window_lock(&internal.join(WINDOW_LOCK_FILE));
+    let store_lock = wait_for_store_lock(&internal.join(STORE_LOCK_FILE));
     // A store opened for an in-process errand closes before the window opens
     // its own.
     flectar_mail::window_starting();
@@ -482,6 +547,7 @@ fn run_mail() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync
     let result = flectar_mail::run(platform).map_err(|err| err.to_string());
     flectar_mail::window_ended();
     drop(store_lock);
+    drop(window_lock);
     result?;
     Ok(())
 }
@@ -561,6 +627,11 @@ impl flectar_mail::NotificationHost for PageNotifications {
 #[cfg(background_engine)]
 pub(crate) fn engine_services() -> Result<flectar_mail::EngineServices, String> {
     let internal = PathBuf::from(APP_DATA_ROOT);
+    let window = open_lock_file(&internal.join(WINDOW_LOCK_FILE))
+        .map_err(|error| format!("could not open the window lock: {error}"))?;
+    if window_holds_lock(&window) {
+        return Err("the window has the mail store".into());
+    }
     let lock = try_lock_store(&internal.join(STORE_LOCK_FILE))?;
     {
         let mut held = STORE_LOCK
@@ -589,6 +660,27 @@ unsafe fn undefined(env: napi_env) -> napi_value {
     value
 }
 
+/// Stop check `work_id` while the window holds its lock, until the check
+/// ends. The window may come before the check is far enough along to stop,
+/// so this keeps asking while the window waits.
+#[cfg(background_engine)]
+fn watch_for_window(work_id: i32, ended: &std::sync::mpsc::Receiver<()>) {
+    let window = match open_lock_file(&PathBuf::from(APP_DATA_ROOT).join(WINDOW_LOCK_FILE)) {
+        Ok(file) => file,
+        Err(error) => {
+            tracing::warn!(%error, "mail: could not watch for the window");
+            return;
+        }
+    };
+    while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+        ended.recv_timeout(WINDOW_LOOK_EVERY)
+    {
+        if window_holds_lock(&window) {
+            flectar_mail::stop_check(work_id);
+        }
+    }
+}
+
 #[cfg(background_engine)]
 struct CheckWork {
     deferred: ffi::napi_deferred,
@@ -604,7 +696,23 @@ unsafe extern "C" fn check_work_execute(_env: napi_env, data: *mut c_void) {
     proxy::install();
     metered::install();
     trust::install();
+    let (check_ended, ended) = std::sync::mpsc::channel::<()>();
+    let work_id = work.work_id;
+    let watch = match std::thread::Builder::new()
+        .name("window-watch".into())
+        .spawn(move || watch_for_window(work_id, &ended))
+    {
+        Ok(watch) => Some(watch),
+        Err(error) => {
+            tracing::warn!(%error, "mail: could not watch for the window");
+            None
+        }
+    };
     work.every = flectar_mail::check_for_mail(engine_services, work.work_id);
+    drop(check_ended);
+    if let Some(watch) = watch {
+        let _ = watch.join();
+    }
     let held = STORE_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
