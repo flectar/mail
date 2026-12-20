@@ -59,6 +59,7 @@ pub mod pop3;
 mod prefetch;
 pub mod queue;
 mod read_receipts;
+pub mod reply_to_line;
 pub mod route;
 pub mod rules;
 pub mod scheduler;
@@ -5898,14 +5899,16 @@ impl Core {
             .await
     }
 
-    async fn request_body(&self, account_id: i64, message_id: i64) {
+    async fn request_body(&self, account_id: i64, message_id: i64) -> bool {
         let claimed = self
             .db
             .write(move |conn| repo::messages::begin_body_fetch(conn, message_id))
             .await
             .unwrap_or(false);
         if !claimed {
-            return;
+            // Another caller already started the fetch, or it finished while
+            // this request was in flight.
+            return true;
         }
         let sent = self
             .handles
@@ -5919,6 +5922,7 @@ impl Core {
                 .write(move |conn| repo::messages::cancel_body_fetch(conn, message_id))
                 .await;
         }
+        sent
     }
 
     /// A message to read, with the images its body shows drawn in, each
@@ -5946,8 +5950,9 @@ impl Core {
 
     /// The Reply-To of the original kept on this device, stored for the
     /// message: mail stored before Reply-To was kept has none in its row.
-    /// Empty when there is no original, or it names none.
-    async fn kept_reply_to(&self, message_id: i64) -> Result<Vec<Address>> {
+    /// Empty when there is no original, or it names none. It reads only the
+    /// original's headers, and downloads nothing.
+    pub async fn kept_reply_to(&self, message_id: i64) -> Result<Vec<Address>> {
         let Some(raw_path) = self
             .db
             .read(move |conn| {
@@ -15657,6 +15662,49 @@ impl Core {
         let settings = Arc::new(self.get_settings().await?);
         loop {
             let now = now_ms();
+            // IMAP delivers headers before bodies. When the account downloads
+            // message bodies ahead of time (and downloads aren't waiting on a
+            // metered connection), give the body fetch a short moment so the
+            // notification can carry the first line. Only rows `decide` would
+            // publish take part, and at most a few at a time, so a catch-up run
+            // doesn't fetch bodies for hidden mail or tie up the reader.
+            // Headers-only accounts fetch a body when it is opened, so the
+            // query skips them and no body is fetched early here. One wait per
+            // row: the next dispatch publishes with whatever is available then.
+            if !self.metered.downloads_wait() {
+                let preview_settings = Arc::clone(&settings);
+                let preview_waits = self
+                    .db
+                    .read(move |conn| {
+                        repo::notifications::due_preview_waits(
+                            conn,
+                            &preview_settings,
+                            now,
+                            repo::notifications::PREVIEW_WAIT_LIMIT,
+                        )
+                    })
+                    .await?;
+                let mut waiting = Vec::new();
+                for wait in &preview_waits {
+                    let fetching = wait.body_state == "fetching"
+                        || (wait.body_state == "none"
+                            && self.request_body(wait.account_id, wait.message_id).await);
+                    if fetching {
+                        waiting.push(wait.outbox_id);
+                    }
+                }
+                if !waiting.is_empty() {
+                    let deadline = now + repo::notifications::PREVIEW_WAIT_MS;
+                    self.db
+                        .write(move |conn| {
+                            for id in waiting {
+                                repo::notifications::mark_preview_waited(conn, id, deadline)?;
+                            }
+                            Ok(())
+                        })
+                        .await?;
+                }
+            }
             let batch_settings = Arc::clone(&settings);
             let (read, claimed, summarized) = self
                 .db
@@ -26062,6 +26110,104 @@ mod body_read_again_tests {
             assert!(source.reply_to.is_empty());
             assert_eq!(source.text_body.as_deref(), Some("Hi."));
         }
+    }
+
+    /// Seeds a cached message from `noreply@service.example` whose
+    /// original is kept at `raw_path`, with no Reply-To in its row.
+    async fn seed_kept_original(core: &Core, raw_path: String) -> i64 {
+        core.db
+            .write(move |conn| {
+                db::testutil::seed_account(conn);
+                let (_, id) =
+                    db::testutil::seed_message(conn, "noreply@service.example", "Ticket", false);
+                conn.execute(
+                    "UPDATE messages SET body_state = 'cached', raw_path = ?2 WHERE id = ?1",
+                    rusqlite::params![id, raw_path],
+                )?;
+                conn.execute(
+                    "INSERT INTO message_bodies (message_id, text_body) VALUES (?1, 'Hi.')",
+                    [id],
+                )?;
+                Ok(id)
+            })
+            .await
+            .unwrap()
+    }
+
+    async fn stored_reply_to(core: &Core, id: i64) -> Option<String> {
+        core.db
+            .read(move |conn| {
+                Ok(
+                    conn.query_row("SELECT reply_to FROM messages WHERE id = ?1", [id], |row| {
+                        row.get::<_, Option<String>>(0)
+                    })?,
+                )
+            })
+            .await
+            .unwrap()
+    }
+
+    /// An original that names no Reply-To gives none, and leaves the row as
+    /// it was, so nothing claims the message has one (#1111).
+    #[tokio::test]
+    async fn issue_1111_an_original_without_reply_to_stores_nothing() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let original = temp.path().join("kept.eml");
+        std::fs::write(
+            &original,
+            "From: noreply@service.example\r\nTo: me@test.dev\r\nSubject: Ticket\r\n\r\nHi.\r\n",
+        )
+        .unwrap();
+        let id = seed_kept_original(&core, original.to_string_lossy().into_owned()).await;
+
+        assert!(core.kept_reply_to(id).await.unwrap().is_empty());
+        assert!(
+            core.get_body_for_compose(id)
+                .await
+                .unwrap()
+                .reply_to
+                .is_empty()
+        );
+        assert_eq!(stored_reply_to(&core, id).await, None);
+    }
+
+    /// Once read from the original, the Reply-To is the row's: the next load
+    /// gets the same addresses from it, though the original is gone (#1111).
+    #[tokio::test]
+    async fn issue_1111_a_reply_to_read_once_comes_from_the_row_after() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let original = temp.path().join("kept.eml");
+        std::fs::write(
+            &original,
+            "From: noreply@service.example\r\n\
+             Reply-To: Support Team <support@service.example>\r\n\
+             To: me@test.dev\r\n\
+             Subject: Ticket\r\n\
+             \r\n\
+             Hi.\r\n",
+        )
+        .unwrap();
+        let id = seed_kept_original(&core, original.to_string_lossy().into_owned()).await;
+        let expected = vec![Address {
+            name: Some("Support Team".into()),
+            email: "support@service.example".into(),
+        }];
+
+        assert_eq!(core.kept_reply_to(id).await.unwrap(), expected);
+        assert!(stored_reply_to(&core, id).await.is_some());
+        std::fs::remove_file(&original).unwrap();
+        assert!(core.kept_reply_to(id).await.unwrap().is_empty());
+        assert_eq!(core.get_body(id).await.unwrap().reply_to, expected);
+        assert_eq!(
+            core.get_body_for_compose(id).await.unwrap().reply_to,
+            expected
+        );
     }
 
     #[tokio::test]
