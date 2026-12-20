@@ -138,6 +138,50 @@ pub(crate) async fn write_durable_via(
     write_replacing(path.as_ref(), bytes, context, true, Some(scratch)).await
 }
 
+/// [`write_durable_via`] for a caller that has no runtime to wait on: a
+/// start over of the mail store (`crate::start_over`), which runs before the
+/// app has one for it.
+pub(crate) fn write_durable_via_blocking(
+    scratch: &Path,
+    path: &Path,
+    bytes: &[u8],
+) -> std::io::Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| std::io::Error::other("the destination has no parent"))?;
+    for directory in [parent, scratch] {
+        std::fs::create_dir_all(directory)?;
+    }
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("file");
+    let temporary = scratch.join(format!(".{name}.{:016x}.partial", rand::random::<u64>()));
+    let written = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&temporary)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        #[cfg(windows)]
+        if std::fs::symlink_metadata(path).is_ok() {
+            std::fs::remove_file(path)?;
+        }
+        std::fs::rename(&temporary, path)?;
+        // As in `write_replacing`.
+        #[cfg(unix)]
+        std::fs::File::open(parent)?.sync_all()?;
+        Ok(())
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    written
+}
+
 /// Temporary files of interrupted [`write_atomic`] and [`write_durable`]
 /// calls, which nothing references.
 fn is_partial_write(name: &str) -> bool {

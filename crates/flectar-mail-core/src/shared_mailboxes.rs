@@ -1,6 +1,7 @@
 //! Microsoft 365 shared mailboxes (#266). One is added from an Outlook
 //! account with Full Access to it and opens with that account's sign-in, as
-//! in Microsoft's own apps: IMAP signs in with the shared address and the
+//! in Microsoft's own apps. Graph addresses the shared mailbox via /users
+//! with separately consented scopes. IMAP signs in with its address and the
 //! account's token, and SMTP signs in as the account itself, with the shared
 //! address as the sender, which takes Send As. The shared mailbox keeps no
 //! tokens of its own, so one sign-in, refreshed once, serves them all.
@@ -83,13 +84,27 @@ pub(crate) fn sync_failure(config: &AccountConfig, error: &CoreError) -> String 
 impl Core {
     /// Add the Microsoft 365 shared mailbox at `address`, which the Outlook
     /// account `owner_id` has Full Access to. It opens with that account's
-    /// sign-in, so no browser opens: signing in to the mailbox and opening
-    /// its Inbox prove the access first. A shared mailbox added from another
-    /// Outlook account moves to this one.
+    /// sign-in. This entry point only uses permissions already granted.
     pub async fn add_microsoft_shared_mailbox(
         &self,
         owner_id: i64,
         address: &str,
+    ) -> Result<std::result::Result<Account, SharedMailboxRefusal>> {
+        self.add_microsoft_shared_mailbox_with_consent(
+            owner_id,
+            address,
+            None::<fn(String) -> std::result::Result<(), String>>,
+        )
+        .await
+    }
+
+    /// Check the mailbox's Inbox before saving it. A Graph account may
+    /// need one browser prompt to authorize shared mail.
+    pub async fn add_microsoft_shared_mailbox_with_consent(
+        &self,
+        owner_id: i64,
+        address: &str,
+        open_url: Option<impl FnOnce(String) -> std::result::Result<(), String> + Send>,
     ) -> Result<std::result::Result<Account, SharedMailboxRefusal>> {
         use SharedMailboxRefusal as Refusal;
         let Some(address) = crate::normalize_account_email(address) else {
@@ -119,7 +134,8 @@ impl Core {
                 Some(current) if same_mailbox(current, &owner.email) => {
                     return Ok(Err(Refusal::AlreadyAdded));
                 }
-                Some(_) => Some(account),
+                Some(_) if account.mail_protocol == owner.mail_protocol => Some(account),
+                Some(_) => return Ok(Err(Refusal::OtherAccount)),
                 None => return Ok(Err(Refusal::OtherAccount)),
             },
         };
@@ -139,7 +155,7 @@ impl Core {
             avatar_url: None,
             provider: Provider::Microsoft,
             auth_kind: AuthKind::Oauth2,
-            mail_protocol: MailProtocol::Imap,
+            mail_protocol: owner.mail_protocol,
             username: address.clone(),
             jmap_url: String::new(),
             jmap_account_id: None,
@@ -156,7 +172,38 @@ impl Core {
             Some(moved) => moved.proxy_owner(),
             None => owner.proxy_owner(),
         };
-        if let Err(refusal) = self.open_shared_mailbox(&owner, &mailbox, route).await? {
+        let opened = if owner.mail_protocol == MailProtocol::Graph {
+            let client =
+                crate::graph::mail::Mail::shared(owner.id, route, &address, self.tokens.clone())?;
+            let mut inbox = client.folder_id("inbox").await;
+            if matches!(inbox, Err(CoreError::NeedsReauth))
+                && let Some(open_url) = open_url
+            {
+                let account = self
+                    .db
+                    .read(move |conn| repo::accounts::get(conn, owner_id))
+                    .await?
+                    .ok_or_else(|| CoreError::NotFound("Outlook account".into()))?;
+                self.grant_graph_feature(
+                    &account,
+                    &crate::oauth::providers::MS_SHARED_SCOPES,
+                    open_url,
+                )
+                .await?;
+                inbox = client.folder_id("inbox").await;
+            }
+            match inbox {
+                Ok(_) => Ok(()),
+                Err(CoreError::NeedsReauth | CoreError::Auth(_)) => Err(Refusal::NeedsSignIn),
+                Err(CoreError::NotFound(_) | CoreError::ExchangeRefused(_)) => {
+                    Err(Refusal::NotOpened)
+                }
+                Err(error) => return Err(error),
+            }
+        } else {
+            self.open_shared_mailbox(&owner, &mailbox, route).await?
+        };
+        if let Err(refusal) = opened {
             return Ok(Err(refusal));
         }
 
@@ -469,6 +516,21 @@ mod tests {
             ("127.0.0.1", port)
         );
         // It keeps no sign-in of its own, and signs in with the account's.
+        let direct = crate::oauth::flow::OAuthOutcome {
+            email: added.email.clone(),
+            display_name: None,
+            avatar_url: None,
+            microsoft_tenant: None,
+            access_token: "unused-token".into(),
+            expires_in: Some(3600),
+            refresh_token: Some("unused-refresh".into()),
+            client_id: "oauth-client".into(),
+            client_secret: None,
+        };
+        assert!(matches!(
+            core.store_sign_in(&added, direct).await,
+            Err(CoreError::Auth(reason)) if reason.contains("megan@contoso.test")
+        ));
         assert!(
             credentials::load_async(core.credentials.clone(), id, Slot::OAuthBundle)
                 .await

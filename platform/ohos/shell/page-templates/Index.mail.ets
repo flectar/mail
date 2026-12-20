@@ -99,6 +99,8 @@ interface FlectarNativeModule {
     imagePath: string) => void;
   setNotificationAvailability?: (state: number) => void;
   notificationResponse?: (payload: string, openOnly: boolean) => void;
+  oauthRedirect?: (uri: string) => void;
+  appSetActive?: (active: boolean) => void;
 }
 
 @Entry
@@ -121,6 +123,13 @@ struct Index {
   private pendingImePassword: boolean | undefined = undefined;
   private pendingImeReason: inputMethod.RequestKeyboardReason | undefined = undefined;
   private observedWindow: window.Window | undefined = undefined;
+  // The app is in front of the user. The ability and window lifecycle both
+  // report it; the native side uses it for permission prompts and checks.
+  private pageActive: boolean = false;
+  private setAppActive(active: boolean): void {
+    this.pageActive = active;
+    this.nativeModule?.appSetActive?.(active);
+  }
   // Moving the window moves the surface on the screen without a layout pass.
   private windowRectHandler = (_options: window.RectChangeOptions): void => {
     this.applyImeCursor();
@@ -129,11 +138,28 @@ struct Index {
     if (type === window.WindowEventType.WINDOW_ACTIVE) {
       this.imeReattachTried = false;
       this.reattachIme();
+      this.setAppActive(true);
       this.refreshNotificationAvailability();
+    } else if (type === window.WindowEventType.WINDOW_INACTIVE
+      || type === window.WindowEventType.WINDOW_HIDDEN) {
+      this.setAppActive(false);
     }
   };
+  private appForegroundHandler: () => void = (): void => {
+    this.setAppActive(true);
+    this.refreshNotificationAvailability();
+  };
   private appBackgroundHandler: () => void = (): void => {
+    this.setAppActive(false);
     this.nativeModule?.suspendPreview?.();
+  };
+  private oauthRedirectHandler = (uri: string): void => {
+    if (this.nativeModule?.oauthRedirect !== undefined) {
+      AppStorage.setOrCreate('flectarOAuthRedirect', '');
+      this.nativeModule.oauthRedirect(uri);
+    } else {
+      AppStorage.setOrCreate('flectarOAuthRedirect', uri);
+    }
   };
   private notificationResponseHandler = (payload: string, openOnly?: boolean): void => {
     // Only the ability's word lets a payload act; anything else only opens,
@@ -178,9 +204,11 @@ struct Index {
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
       AppStorage.setOrCreate('flectarColorMode', context.config.colorMode ?? -1);
+      context.eventHub.on('flectarForeground', this.appForegroundHandler);
       context.eventHub.on('flectarBackground', this.appBackgroundHandler);
       context.eventHub.on('flectarMemoryLevel', this.memoryLevelHandler);
       context.eventHub.on('flectarNotificationPayload', this.notificationResponseHandler);
+      context.eventHub.on('flectarOAuthRedirect', this.oauthRedirectHandler);
     } catch (error) {
       hilog.error(0x0000, LOG_TAG, 'could not read the system color mode: %{public}s',
         (error as BusinessError).message);
@@ -204,10 +232,12 @@ struct Index {
     this.applySystemColorScheme(this.colorMode);
     this.applyReduceMotion();
     this.observeWindow();
+    this.setAppActive(true);
     this.refreshNotificationAvailability();
   }
 
   onPageHide(): void {
+    this.setAppActive(false);
     this.nativeModule?.suspendPreview?.();
   }
 
@@ -231,9 +261,11 @@ struct Index {
     }
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      context.eventHub.off('flectarForeground', this.appForegroundHandler);
       context.eventHub.off('flectarBackground', this.appBackgroundHandler);
       context.eventHub.off('flectarMemoryLevel', this.memoryLevelHandler);
       context.eventHub.off('flectarNotificationPayload', this.notificationResponseHandler);
+      context.eventHub.off('flectarOAuthRedirect', this.oauthRedirectHandler);
     } catch (error) {
       hilog.error(0x0000, LOG_TAG, 'background listener cleanup failed: %{public}s',
         (error as BusinessError).message);
@@ -758,6 +790,8 @@ struct Index {
     this.observeWindow();
     this.refreshNotificationAvailability();
     this.deliverPendingNotification();
+    this.deliverPendingOAuthRedirect();
+    this.nativeModule?.appSetActive?.(this.pageActive);
   }
 
   // The icon picker in Settings sends the icon's stable name; the system
@@ -800,6 +834,16 @@ struct Index {
     AppStorage.setOrCreate('flectarNotificationPayload', '');
     AppStorage.setOrCreate('flectarNotificationOpenOnly', true);
     this.nativeModule?.notificationResponse?.(pending, openOnly);
+  }
+
+  // A browser sign-in that returned while the page was still loading.
+  private deliverPendingOAuthRedirect(): void {
+    const pending = AppStorage.get<string>('flectarOAuthRedirect');
+    if (pending === undefined || pending.length === 0) {
+      return;
+    }
+    AppStorage.setOrCreate('flectarOAuthRedirect', '');
+    this.nativeModule?.oauthRedirect?.(pending);
   }
 
   private reportBridgeResult(

@@ -143,6 +143,8 @@ impl From<WarmStartMessage> for mail::MailMessage {
             to: String::new(),
             to_people: Vec::new(),
             cc_people: Vec::new(),
+            reply_to_people: Vec::new(),
+            reply_to_line: None,
             label: message.label,
             unread: message.unread,
             starred: message.starred,
@@ -601,6 +603,9 @@ pub(crate) struct StartupSnapshot {
     pub(crate) account_configs: Vec<AccountConfig>,
     pub(crate) local_mail: Option<flectar_mail_core::models::LocalMail>,
     pub(crate) settings: Option<Settings>,
+    /// What a start over of the mail database kept, where the user has not
+    /// been told yet (#948).
+    pub(crate) started_over: Option<flectar_mail_core::start_over::MailKept>,
 }
 
 pub(crate) struct StartupCalendarSnapshot {
@@ -748,6 +753,9 @@ pub(crate) async fn load_startup_snapshot(
     );
 
     let (accounts, scope, page) = mail.unwrap_or_else(|_| (Vec::new(), Scope::UNIFIED_INBOX, None));
+    // The database says it until the dialog that tells it is closed: the
+    // launch that started over can end before it gets here.
+    let started_over = core.file_core().started_over().await.ok().flatten();
     metrics.emit(
         "startup_queries_loaded",
         serde_json::json!({
@@ -767,6 +775,7 @@ pub(crate) async fn load_startup_snapshot(
         account_configs: configs.unwrap_or_default(),
         local_mail: local_mail.ok().flatten(),
         settings,
+        started_over,
     })
 }
 
@@ -1744,6 +1753,8 @@ mod warm_start_tests {
             to: "secret-recipient@example.com".into(),
             to_people: Vec::new(),
             cc_people: Vec::new(),
+            reply_to_people: Vec::new(),
+            reply_to_line: None,
             label: "UNREAD".into(),
             unread: true,
             starred: false,

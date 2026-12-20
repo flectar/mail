@@ -1789,7 +1789,60 @@ async fn imported_certificate_still_checks_hostname() {
         .await
         .err()
         .unwrap();
-    assert!(error.to_string().contains("not valid for name"), "{error}");
+    // The name is checked even for an imported certificate: the error offers
+    // to trust it for this server instead.
+    let flectar_mail_core::error::CoreError::CertificateNameMismatch(mismatch) = &error else {
+        panic!("{error}");
+    };
+    assert_eq!(mismatch.certificate.names, ["wrong.example"]);
+    assert!(!mismatch.changed);
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn imap_starttls_uses_the_accounts_certificate_exceptions() {
+    const WRONG: &str = include_str!("fixtures/tls/wrong-host.pem");
+    let mut config = settings_with_certificate(ConnectionSecurity::Starttls, WRONG);
+    let (port, task) = imap_server_with_certificate(true, false, WRONG).await;
+    let error = imap::connect_with_settings("127.0.0.1", port, credentials(), &config)
+        .await
+        .err()
+        .unwrap();
+    let flectar_mail_core::error::CoreError::CertificateNameMismatch(mismatch) = &error else {
+        panic!("{error}");
+    };
+    assert_eq!((mismatch.protocol, mismatch.port), ("IMAP", port));
+    task.await.unwrap();
+    let (port, task) = imap_server_with_certificate(true, false, WRONG).await;
+    config.certificate_exceptions = vec![CertificateException {
+        port,
+        ..mismatch.exception()
+    }];
+    let session = imap::connect_with_settings("127.0.0.1", port, credentials(), &config)
+        .await
+        .unwrap();
+    imap::logout(session).await;
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn smtp_reports_a_certificate_for_other_names_as_such() {
+    const WRONG: &str = include_str!("fixtures/tls/wrong-host.pem");
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let task = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        assert!(acceptor_for(WRONG).accept(tcp).await.is_err());
+    });
+    let config = smtp_config(port, ConnectionSecurity::Tls, WRONG);
+    let error = smtp::test_connection(&config, &smtp::SmtpAuth::Password("pw".into()))
+        .await
+        .unwrap_err();
+    let flectar_mail_core::error::CoreError::CertificateNameMismatch(mismatch) = &error else {
+        panic!("{error}");
+    };
+    assert_eq!((mismatch.protocol, mismatch.port), ("SMTP", port));
+    assert_eq!(mismatch.certificate.names, ["wrong.example"]);
     task.await.unwrap();
 }
 

@@ -25,6 +25,11 @@ const SWEPT: &str = "swept";
 /// How the names of the notes of originals being written end.
 const NOTE_SUFFIX: &str = ".originals";
 
+/// The scratch folder of the account's mail folder at `directory`.
+pub(crate) fn scratch_of(directory: &Path) -> PathBuf {
+    directory.join(SCRATCH)
+}
+
 /// Write `bytes` as `name` in an account's mail folder, whole or not at all,
 /// and return the file's path.
 pub(crate) async fn write(

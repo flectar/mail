@@ -26,7 +26,7 @@
     <a href="https://discord.gg/Jk5TUhwdUx"><img src="https://img.shields.io/badge/chat-Discord-5865f2?style=flat&logo=discord&labelColor=white" alt="الدردشة على Discord"></a>
   </p>
   <p>
-    <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/language-Rust%201.95%2B-dea584?style=flat" alt="اللغة: Rust 1.95+"></a>
+    <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/language-Rust%201.97%2B-dea584?style=flat" alt="اللغة: Rust 1.97+"></a>
     <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20%7C%20iOS-475569?style=flat" alt="المنصات: Windows وmacOS وLinux وAndroid وiOS">
   </p>
 </div>
@@ -470,7 +470,7 @@
 | 🌍 **الترجمة** | ترجم التطبيق، أو حسّن ترجمة موجودة، أو راجع النصوص المترجمة عبر [Weblate](https://translate.flectar.com/)؛ لا تحتاج إلى خبرة بالبرمجة أو GitHub. تصل الترجمات إلى هذا المستودع كطلبات سحب، وتُنسب المساهمات إلى أصحابها على GitHub. تُصان ترجمات README في هذا المستودع؛ راجع [المساهمة في الترجمات](../../CONTRIBUTING.md#translations). |
 | ♿ **إمكانية الوصول** | يوفر Flectar Mail التنقل بلوحة المفاتيح والسمات الفاتحة والداكنة والتخطيطات المرنة، ويستمر العمل على إمكانية الوصول. راجع [ACCESSIBILITY.md](../../ACCESSIBILITY.md) للاطلاع على الميزات الحالية وحدود الاختبار وكيفية الإبلاغ عن عائق. |
 | 🔒 **الأمان** | للإبلاغ عن ثغرة بصورة خاصة، اتبع [SECURITY.md](../../SECURITY.md). يرجى عدم نشر تفاصيل الثغرات في البلاغات العامة. |
-| 🌐 **مفتوح المصدر** | Flectar Mail تطبيق واحد مفتوح المصدر، ولا توجد نسخة مجتمعية منفصلة. وهو مرخّص بموجب [GNU Affero General Public License v3](../../LICENSE). اقرأ [نظرة عامة على الترخيص](../../LICENSING.md) للتفاصيل العملية. |
+| 🌐 **مفتوح المصدر** | Flectar Mail تطبيق واحد مفتوح المصدر، ولا توجد نسخة مجتمعية منفصلة. وهو مرخّص بموجب [GNU Affero General Public License v3](../../LICENSE)، مع [أذونات إضافية](../../LICENSING.md#additional-permissions) لمتجر App Store من Apple ولـ Slint. اقرأ [نظرة عامة على الترخيص](../../LICENSING.md) للتفاصيل العملية. |
 | 🛠️ **المساهمة** | راجع [CONTRIBUTING.md](../../CONTRIBUTING.md) للمساعدة في تطوير المشروع. |
 | 💬 **الدردشة** | اطرح أسئلتك، وشارك أفكارك، وتحدّث مع فريق التطوير والمجتمع عبر [Discord](https://discord.gg/Jk5TUhwdUx). |
 

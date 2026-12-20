@@ -3,10 +3,11 @@
 //! and Microsoft Graph instead.
 //!
 //! This part connects and signs in: SOAP requests over HTTPS on HTTP/1.1
-//! connections, which NTLM signs in one at a time ([MS-NTHT]), with Basic
-//! when the server offers nothing else, or with an OAuth token from the
-//! organization's sign-in page ([`oauth`]). [`autodiscover`] finds the
-//! address of a mailbox's web services, and [`mail`] reads the mailbox.
+//! connections, which Kerberos ([`kerberos`]) or NTLM signs in one at a
+//! time ([MS-NTHT]), with Basic when the server offers nothing else, or
+//! with an OAuth token from the organization's sign-in page ([`oauth`]).
+//! [`autodiscover`] finds the address of a mailbox's web services, and
+//! [`mail`] reads the mailbox.
 //!
 //! [MS-NTHT]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-ntht/
 
@@ -17,6 +18,9 @@ pub mod autodiscover;
 pub(crate) mod changes;
 mod channel_bindings;
 mod connection;
+mod kerberos;
+#[cfg(test)]
+mod kerberos_tests;
 pub(crate) mod mail;
 mod ntlm;
 pub mod oauth;
@@ -46,6 +50,7 @@ use http_body_util::Full;
 use hyper::body::{Bytes, Incoming};
 use hyper::header::{self, HeaderValue};
 use hyper::{HeaderMap, Method, Request, Response, StatusCode, Uri};
+use kerberos::Kerberos;
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -152,8 +157,8 @@ pub trait Tokens: Send + Sync {
 
 /// How a client signs in.
 enum SignIn {
-    /// With a user name and password, over NTLM or Basic as the server
-    /// asks.
+    /// With a user name and password, over Kerberos, NTLM or Basic as the
+    /// server asks.
     Password(Credentials),
     /// With an OAuth access token, as a Bearer token (RFC 6750 2.1).
     Token(Arc<dyn Tokens>),
@@ -169,8 +174,9 @@ struct Server {
     authority: String,
     /// The path and query that requests ask for.
     target: Uri,
-    /// The service principal name NTLM sign-ins name: `HTTP/` and the host
-    /// name, without the port, the form IIS checks with Extended Protection.
+    /// The service principal name sign-ins name: `HTTP/` and the host
+    /// name, without the port, the form IIS checks with Extended Protection
+    /// and Kerberos asks a ticket for.
     spn: String,
     owner: Owner,
 }
@@ -240,6 +246,9 @@ pub struct Client {
     idle: Mutex<Vec<(Connection, Instant)>>,
     /// How the server asks to sign in, once a request found out.
     scheme: Mutex<Option<Scheme>>,
+    /// The way of signing in the server offered besides Kerberos, for when
+    /// Kerberos can't sign in.
+    fallback: Mutex<Option<Scheme>>,
 }
 
 /// An answer, read in full when it succeeded or carries a SOAP fault.
@@ -271,6 +280,9 @@ enum Outcome {
     Answered(Answer),
     /// The connection had closed before a request went out.
     Closed,
+    /// The connection is done with, as after a sign-in the server turned
+    /// down, and the request starts over on a new one.
+    Restart,
 }
 
 impl Client {
@@ -301,6 +313,7 @@ impl Client {
             access: sign_in,
             idle: Mutex::new(Vec::new()),
             scheme: Mutex::new(None),
+            fallback: Mutex::new(None),
         })
     }
 
@@ -423,11 +436,11 @@ impl Client {
                     }
                     return Ok(answer);
                 }
-                Outcome::Closed if opened < MAX_NEW_CONNECTIONS => {
+                Outcome::Closed | Outcome::Restart if opened < MAX_NEW_CONNECTIONS => {
                     opened += 1;
                     connection = Connection::open(&self.server, &self.connector).await?;
                 }
-                Outcome::Closed => {
+                Outcome::Closed | Outcome::Restart => {
                     return Err(CoreError::Network(format!(
                         "{} closed the connection before answering",
                         self.server.authority
@@ -470,8 +483,8 @@ impl Client {
                     return Ok(Outcome::Answered(Answer::unread(response)));
                 }
                 let offered = self.challenges(response).await?;
-                let scheme = auth::choose(&offered).ok_or_else(|| self.unsupported(&offered))?;
-                *lock(&self.scheme) = Some(scheme);
+                self.adopt(&offered)
+                    .ok_or_else(|| self.unsupported(&offered))?;
                 continue;
             };
             return match scheme {
@@ -490,7 +503,7 @@ impl Client {
                         .await
                         .map(Outcome::Answered)
                 }
-                Scheme::Ntlm | Scheme::Negotiate if connection.signed_in => {
+                Scheme::Kerberos | Scheme::Ntlm | Scheme::Negotiate if connection.signed_in => {
                     let request = self.request(Some(envelope), None);
                     let Sent::Answered(response) =
                         self.send_body(connection, request, once).await?
@@ -508,6 +521,20 @@ impl Client {
                     self.answer_once(response, max_bytes, once)
                         .await
                         .map(Outcome::Answered)
+                }
+                Scheme::Kerberos => {
+                    match self
+                        .sign_in_kerberos(connection, credentials, envelope, max_bytes, once)
+                        .await?
+                    {
+                        Kerberos::Done(outcome) => Ok(outcome),
+                        // The next way of signing in goes on this
+                        // connection, which saw nothing of Kerberos.
+                        Kerberos::Fallback { sent: false } => continue,
+                        // Once a ticket went out the server may hold the
+                        // connection to it, so a new one signs in afresh.
+                        Kerberos::Fallback { sent: true } => Ok(Outcome::Restart),
+                    }
                 }
                 Scheme::Ntlm | Scheme::Negotiate => {
                     self.sign_in(connection, scheme, credentials, envelope, max_bytes, once)
@@ -573,8 +600,9 @@ impl Client {
         let offered = self.challenges(response).await?;
         let token = auth::token(&offered, scheme).ok_or_else(|| {
             CoreError::Exchange(format!(
-                "{} turned down NTLM sign-in. Its administrator may have turned NTLM off",
-                self.server.authority
+                "{} turned down NTLM sign-in. Its administrator may have turned NTLM off{}",
+                self.server.authority,
+                kerberos::failure_note(&credentials.user, &self.server)
             ))
         })?;
         let challenge = BASE64
@@ -674,8 +702,10 @@ impl Client {
             *lock(&self.scheme) = None;
             return Err(CoreError::Auth(match &self.access {
                 SignIn::Password(credentials) => format!(
-                    "{} rejected the user name and password for {}",
-                    self.server.authority, credentials.user
+                    "{} rejected the user name and password for {}{}",
+                    self.server.authority,
+                    credentials.user,
+                    kerberos::failure_note(&credentials.user, &self.server)
                 ),
                 SignIn::Token(_) => format!("{} turned down the sign-in", self.server.authority),
             }));
@@ -716,7 +746,7 @@ impl Client {
         }
         let headers = response.headers().clone();
         read_challenge_body(response).await?;
-        *lock(&self.scheme) = auth::choose(&auth::challenges(&headers));
+        self.adopt(&auth::challenges(&headers));
         self.keep(connection);
         Ok(Answer {
             status: StatusCode::UNAUTHORIZED,
@@ -724,6 +754,15 @@ impl Client {
             body: Vec::new(),
             read: true,
         })
+    }
+
+    /// Take up the way of signing in the server offers, with Kerberos first
+    /// when this client can try it, and the way to fall back on.
+    fn adopt(&self, offered: &[auth::Challenge]) -> Option<Scheme> {
+        let scheme = auth::choose(offered, self.kerberos_eligible());
+        *lock(&self.fallback) = auth::choose(offered, false);
+        *lock(&self.scheme) = scheme;
+        scheme
     }
 
     /// The envelope of a successful answer, or what went wrong.
