@@ -364,6 +364,8 @@ HarmonyOS 7.0.0.111 (API 26), 2-in-1 (HUAWEI MateBook Pro):
   system suppresses it for native surfaces with a physical keyboard.
 - The email renderer runs on the CPU (upstream enables the GPU path only on
   desktop).
+- On 2in1, Settings and the composer offer only the fonts in `/system/fonts`,
+  so a font the user installed isn't listed.
 
 ## Tests
 

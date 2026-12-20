@@ -3,9 +3,10 @@
 //! by searching their names, as the sender picker finds an address, and opens on the font in
 //! use.
 //!
-//! Desktops and OpenHarmony's 2in1 form factor list them. Phones don't: Android's and
-//! iOS's fonts aren't files the composer reads, HarmonyOS's are the system's own, and
-//! OpenHarmony phones and tablets don't expose `/system/fonts` as installed fonts.
+//! Desktops and OpenHarmony's 2in1 form factor list them. Phones and tablets don't:
+//! Android's and iOS's fonts aren't files the composer reads, and OpenHarmony lists the
+//! system's fonts to apps only on PCs and 2-in-1 devices, though every device has them in
+//! `/system/fonts`.
 //!
 //! Listing them reads every font file's names, so it happens once. A compose editor loads the
 //! system's fonts anyway, and lists them from its own database when it's made. Without one,
