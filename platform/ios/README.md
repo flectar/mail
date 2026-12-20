@@ -69,6 +69,16 @@ nothing of the look is drawn. Such a start guards the first time the app
 comes to the front instead (`flectar_app_in_background` in
 `BackgroundChecks.m`).
 
+iOS may start the app ahead of its use as well, which Apple calls prewarming
+([About the app launch sequence](https://developer.apple.com/documentation/uikit/about-the-app-launch-sequence)).
+That page says today that none of the app's code runs in a prewarmed process,
+and said for iOS 15 that the start runs up to the call of
+`UIApplicationMain`, where the process waits until the app is opened or iOS
+ends it. Both are covered: the app keeps no guard while it hands its start to
+the event loop (`entering_event_loop` in `src/system_look.rs`), so a process
+that iOS ends there is no start that failed, and the guard is back on the
+loop's first turn.
+
 ## Accounts and sign-in
 
 Account secrets live in the Keychain, readable once the device has been

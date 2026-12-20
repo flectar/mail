@@ -774,7 +774,11 @@ several before their safe mode, since going back takes nothing from the user.
 An app that ends in order takes its guard along, and so does one that the
 user leaves for another app on a phone, which the system may end at any time
 from then on. A start without the window, in the background at sign-in or for
-a check for mail on iOS, guards the first time the window shows instead. A
+a check for mail on iOS, guards the first time the window shows instead. iOS
+may also start the app ahead of its use and keep the process waiting where it
+hands its start to the event loop, or end it there, which Apple calls
+prewarming. No guard is kept across that wait (`entering_event_loop`), and
+the guard is back on the loop's first turn. A
 look that `FLECTAR_LOOK` names for one start isn't guarded, and starts
 whatever became of the last one. `scripts/test-look-start-guard.py` takes the
 packaged app through all of it on Windows and macOS: ended as it starts, the
