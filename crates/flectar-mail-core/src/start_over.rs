@@ -81,6 +81,7 @@ const LEFT: &[&str] = &[
     "app_key_shares",
     "attachment_messages",
     "attachments",
+    "bimi_logos",
     "bodies_to_read_again",
     "device_sync",
     "device_sync_local",
