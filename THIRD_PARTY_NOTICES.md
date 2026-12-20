@@ -9,7 +9,13 @@ authors.
 Slint 1.19 is copyright © SixtyFPS GmbH and Slint contributors. Flectar Mail
 uses Slint under the `GPL-3.0-only` option offered by the Slint crates. The
 license text is in [`LICENSES/GPL-3.0-only.txt`](LICENSES/GPL-3.0-only.txt), and
-the upstream source is <https://github.com/slint-ui/slint>. The locally patched
+the upstream source is <https://github.com/slint-ui/slint>. The iPhone and iPad
+app uses Slint under the `LicenseRef-Slint-Royalty-free-2.0` option instead,
+the Slint Royalty-free Desktop, Mobile, and Web Applications License, because
+the GPL doesn't allow the terms of Apple's App Store. Its text is in
+[`LICENSES/LicenseRef-Slint-Royalty-free-2.0.md`](LICENSES/LicenseRef-Slint-Royalty-free-2.0.md),
+and [`LICENSING.md`](LICENSING.md#additional-permissions) gives the permission
+that combines it with Flectar Mail's code. The locally patched
 `i-slint-backend-winit` 1.19.1 crate retains its upstream license texts in
 [`crates/i-slint-backend-winit/LICENSES`](crates/i-slint-backend-winit/LICENSES).
 Its Wayland file drop patch, source checksum, and removal condition are
