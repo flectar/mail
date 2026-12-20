@@ -145,6 +145,11 @@ pub trait NotificationHost: Send + Sync + 'static {
     fn schedules_reminders(&self) -> bool {
         false
     }
+    /// Whether the system shows the app's event reminders at all. Where it
+    /// doesn't, Settings leaves reminders out and nothing raises them.
+    fn shows_reminders(&self) -> bool {
+        true
+    }
     /// Have the system show these reminders, each at its time in
     /// milliseconds, in place of the ones handed to it before. Answers with
     /// the ones it holds now, by id and time, or `None` when it didn't say
@@ -969,7 +974,9 @@ pub(crate) fn spawn_dispatcher(
     // Android's alarm starts the app for the reminders due while it isn't
     // running, and iOS shows the ones handed to it ahead by itself.
     #[cfg(any(desktop, background_checks))]
-    if let Some(host) = &host {
+    if let Some(host) = &host
+        && host.shows_reminders()
+    {
         reminders::spawn(runtime, Arc::clone(&core), Arc::clone(host), ui::Live);
     }
     dispatch_through(runtime, core, host, ui::Live);
@@ -1029,10 +1036,10 @@ fn dispatch_through(
                     }
                 }
             }
+            let remind_while_closed = cfg!(background_checks)
+                && host.as_deref().is_some_and(|host| host.shows_reminders());
             let wanted = host.is_some()
-                && (enabled
-                    || counting
-                    || reminders_want_checks(&core, cfg!(background_checks)).await);
+                && (enabled || counting || reminders_want_checks(&core, remind_while_closed).await);
             BACKGROUND_CHECKS_WANTED.store(wanted, Ordering::Relaxed);
             if let Some(host) = host.as_deref()
                 && told_wanted != Some(wanted)

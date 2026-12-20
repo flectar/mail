@@ -615,6 +615,12 @@ impl flectar_mail::NotificationHost for PageNotifications {
             tracing::warn!(%error, "notifications: could not schedule background checks");
         }
     }
+
+    /// `bridge::notify` shows new mail only, so Settings leaves event
+    /// reminders out here.
+    fn shows_reminders(&self) -> bool {
+        false
+    }
 }
 
 // ---------------------------------------------------------------------------
