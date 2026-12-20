@@ -1060,7 +1060,9 @@ pub fn message_link_of_remote(
 
 /// Upsert an event pulled from a CalDAV collection, keyed by (calendar_id,
 /// href), then by UID within that same collection (resource renames), with an
-/// unfiled UID fallback that adopts rows which arrived first as mail invites.
+/// unfiled UID fallback that adopts rows which arrived first as mail invites,
+/// or that a switch to a JMAP server handed over (see
+/// [`super::caldav::hand_over_calendar`]).
 /// A same-UID row in a different provider calendar is deliberately distinct.
 /// Rows with local unsynced edits (dirty/deleted) are never clobbered - the
 /// push path resolves them via If-Match.
@@ -1119,7 +1121,7 @@ pub fn upsert_remote(
                     sequence = ?13, rrule = ?14, tzid = ?15, starts_at = ?16,
                     ends_at = ?17, all_day = ?18, status = ?19,
                     url = CASE WHEN ?20 IS NULL AND url LIKE 'mid:%' THEN url ELSE ?20 END,
-                    reminder_minutes = ?21, server_raw = NULL
+                    reminder_minutes = ?21, server_raw = NULL, switched_to = NULL
                  WHERE id = ?1",
                 params![
                     id,
@@ -1808,6 +1810,19 @@ pub fn dirty_rows(conn: &Connection, account_id: i64) -> Result<Vec<SyncRow>> {
     ))?;
     let rows = stmt
         .query_map(params![account_id], sync_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// Edits of a collection's events from its server that never reached it,
+/// those of invitations from mail aside.
+pub fn unsent_edits(conn: &Connection, calendar_id: i64) -> Result<Vec<SyncRow>> {
+    let mut stmt = conn.prepare(sync_event_select!(
+        "WHERE calendar_id = ?1 AND dirty = 1 AND deleted = 0
+           AND caldav_href IS NOT NULL AND message_id IS NULL"
+    ))?;
+    let rows = stmt
+        .query_map(params![calendar_id], sync_row)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
 }

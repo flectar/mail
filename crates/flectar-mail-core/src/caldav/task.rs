@@ -390,6 +390,11 @@ impl CalTasks {
         self.handles.read().await.values().cloned().collect()
     }
 
+    /// The account's calendar task, while one runs.
+    pub async fn handle(&self, account_id: i64) -> Option<CalTaskHandle> {
+        self.handles.read().await.get(&account_id).cloned()
+    }
+
     pub async fn is_running(&self, account_id: i64) -> bool {
         self.handles.read().await.contains_key(&account_id)
     }

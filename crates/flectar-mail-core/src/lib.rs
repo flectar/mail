@@ -2421,9 +2421,10 @@ impl Core {
         .await
     }
 
-    /// Choose whether an IMAP, JMAP or Gmail account's server tells of new
-    /// mail as it arrives (IMAP IDLE, JMAP's event source; #677 for Gmail),
-    /// or the account checks at its interval instead (#251).
+    /// Choose whether an IMAP, JMAP, Gmail or Exchange account's server
+    /// tells of new mail as it arrives (IMAP IDLE, JMAP's event source; #677
+    /// for Gmail, #809 for Exchange), or the account checks at its interval
+    /// instead (#251).
     pub async fn set_account_push(&self, account_id: i64, push: bool) -> Result<()> {
         self.update_sync_settings(account_id, move |settings| settings.push = push)
             .await
@@ -4221,6 +4222,10 @@ impl Core {
                 )?;
                 tx.execute(
                     "DELETE FROM calendar_connections WHERE account_id = ?1",
+                    rusqlite::params![account_id],
+                )?;
+                tx.execute(
+                    "DELETE FROM jmap_calendar_offers WHERE account_id = ?1",
                     rusqlite::params![account_id],
                 )?;
                 tx.commit()?;
@@ -12292,9 +12297,11 @@ impl Core {
     /// empty one keeps the saved password of the connection being changed.
     pub async fn connect_caldav(&self, args: ConnectCaldavArgs) -> Result<CalendarConnection> {
         let account_id = args.account_id;
-        self.db
-            .read(move |conn| repo::accounts::get(conn, account_id))
+        let logins = self
+            .db
+            .read(move |conn| repo::accounts::get_config(conn, account_id))
             .await?
+            .map(|config| jmap::calendars::logins(&config))
             .ok_or_else(|| CoreError::NotFound("account".into()))?;
         let existing = match args.connection_id {
             Some(connection_id) => Some(
@@ -12403,7 +12410,7 @@ impl Core {
                         let tx = conn.transaction()?;
                         repo::caldav::update_connection(&tx, &connection)?;
                         store_discovered_calendars(&tx, &connection, &calendars)?;
-                        jmap::calendars::give_way(&tx, account_id, &connection.base_url)?;
+                        jmap::calendars::give_way(&tx, &connection, &logins)?;
                         tx.commit()?;
                         Ok(())
                     })
@@ -12413,7 +12420,7 @@ impl Core {
             None => {
                 // A new connection waits, paused, until its password is saved.
                 connection.enabled = false;
-                let caldav_url = connection.base_url.clone();
+                let added = connection.clone();
                 let connection_id = self
                     .calendar_db
                     .write(move |conn| {
@@ -12448,7 +12455,7 @@ impl Core {
                     .write(move |conn| {
                         let tx = conn.transaction()?;
                         repo::caldav::set_connection_enabled(&tx, connection_id, true)?;
-                        jmap::calendars::give_way(&tx, account_id, &caldav_url)?;
+                        jmap::calendars::give_way(&tx, &added, &logins)?;
                         tx.commit()?;
                         Ok(())
                     })
@@ -12464,8 +12471,7 @@ impl Core {
     }
 
     async fn calendar_connection(&self, connection_id: i64) -> Result<CalendarConnection> {
-        self.calendar_db
-            .read(|conn| repo::caldav::list_connections(conn))
+        self.list_calendar_connections()
             .await?
             .into_iter()
             .find(|connection| connection.id == connection_id)
@@ -12781,6 +12787,92 @@ impl Core {
         Ok(out)
     }
 
+    /// Syncs a JMAP account's calendars over JMAP rather than over the
+    /// CalDAV servers that sync them now: those on its server's site that
+    /// sign in as the account does (see
+    /// [`jmap::calendars::syncs_the_same`]). A last CalDAV sync uploads the
+    /// changes waiting, and the JMAP calendars take the events over by
+    /// their UIDs, so that their reminders don't come again and their links
+    /// to mail stay. An edit that still didn't upload stays as a conflict
+    /// copy beside the server's event. The account's other calendar servers
+    /// stay as they are.
+    pub async fn use_jmap_calendars(&self, account_id: i64) -> Result<()> {
+        /// How long the last CalDAV sync may take before the switch goes on
+        /// without it.
+        const LAST_CALDAV_SYNC: std::time::Duration = std::time::Duration::from_secs(30);
+        /// What the account's calendars sync over.
+        enum Syncing {
+            /// The CalDAV servers that sync what its JMAP server offers.
+            Caldav(
+                repo::jmap_calendars::JmapOffer,
+                Vec<repo::caldav::ConnectionConfig>,
+            ),
+            /// Its JMAP server, as a switch leaves them, so a second tap
+            /// while the first one's last sync ran has nothing left to do.
+            Jmap,
+        }
+        let not_offered = || CoreError::NotFound("JMAP calendars".into());
+        let logins = self
+            .db
+            .read(move |conn| repo::accounts::get_config(conn, account_id))
+            .await?
+            .filter(|config| config.mail_protocol == MailProtocol::Jmap)
+            .map(|config| jmap::calendars::logins(&config))
+            .ok_or_else(not_offered)?;
+        let syncing = move |conn: &rusqlite::Connection, logins: &[String]| -> Result<Syncing> {
+            let Some(offer) = repo::jmap_calendars::offer_of(conn, account_id)? else {
+                return Err(not_offered());
+            };
+            let connections: Vec<_> = repo::caldav::account_connections(conn, account_id)?
+                .into_iter()
+                .filter(|connection| {
+                    jmap::calendars::syncs_the_same(connection, &offer.base_url, logins)
+                })
+                .collect();
+            if !connections.is_empty() {
+                Ok(Syncing::Caldav(offer, connections))
+            } else if repo::jmap_calendars::of_account(conn, account_id)?.is_some() {
+                Ok(Syncing::Jmap)
+            } else {
+                Err(not_offered())
+            }
+        };
+        let names = logins.clone();
+        if let Syncing::Jmap = self
+            .calendar_db
+            .read(move |conn| syncing(conn, &names))
+            .await?
+        {
+            return Ok(());
+        }
+        if let Some(calendars) = self.cal_tasks.handle(account_id).await {
+            let _ = tokio::time::timeout(LAST_CALDAV_SYNC, calendars.sync_now()).await;
+        }
+        // As found after the last sync, which ran without the user.
+        let Syncing::Caldav(offer, connections) = self
+            .calendar_db
+            .read(move |conn| syncing(conn, &logins))
+            .await?
+        else {
+            return Ok(());
+        };
+        for connection in &connections {
+            self.delete_connection_password(connection).await?;
+        }
+        self.calendar_db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                jmap::calendars::take_over(&tx, &offer, &connections)?;
+                tx.commit()?;
+                Ok(())
+            })
+            .await?;
+        self.refresh_cal_task(account_id).await;
+        self.nudge_cal(Some(account_id)).await;
+        self.bus.emit(CoreEvent::CalendarUpdated { account_id });
+        Ok(())
+    }
+
     /// Stop syncing a calendar connection and forget its calendars here (see
     /// `repo::caldav::forget_calendar` for the events that stay). Nothing
     /// changes on the server. The password goes first: a connection that
@@ -12832,9 +12924,50 @@ impl Core {
     }
 
     pub async fn list_calendar_connections(&self) -> Result<Vec<CalendarConnection>> {
-        self.calendar_db
-            .read(|conn| repo::caldav::list_connections(conn))
-            .await
+        let (mut connections, offers) = self
+            .calendar_db
+            .read(|conn| {
+                Ok((
+                    repo::caldav::list_connections(conn)?,
+                    repo::jmap_calendars::offers(conn)?,
+                ))
+            })
+            .await?;
+        if offers.is_empty() {
+            return Ok(connections);
+        }
+        let accounts: Vec<i64> = offers.iter().map(|offer| offer.account_id).collect();
+        let logins: HashMap<i64, Vec<String>> = self
+            .db
+            .read(move |conn| {
+                let mut logins = HashMap::new();
+                for account_id in accounts {
+                    // Only an account that reads its mail over JMAP syncs
+                    // what its server offers.
+                    if let Some(config) = repo::accounts::get_config(conn, account_id)?
+                        .filter(|config| config.mail_protocol == MailProtocol::Jmap)
+                    {
+                        logins.insert(account_id, jmap::calendars::logins(&config));
+                    }
+                }
+                Ok(logins)
+            })
+            .await?;
+        for connection in &mut connections {
+            let offer = offers
+                .iter()
+                .find(|offer| offer.account_id == connection.account_id);
+            if let (Some(offer), Some(logins)) = (offer, logins.get(&connection.account_id)) {
+                connection.switches_to_jmap = jmap::calendars::same_calendars(
+                    connection.kind,
+                    &connection.base_url,
+                    &connection.username,
+                    &offer.base_url,
+                    logins,
+                );
+            }
+        }
+        Ok(connections)
     }
 
     /// Pause/resume one calendar connection without deleting local events,
@@ -12927,7 +13060,12 @@ impl Core {
         }
         let account_id = cal.account_id;
         self.calendar_db
-            .write(move |conn| repo::caldav::set_default_calendar(conn, account_id, calendar_id))
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                repo::caldav::set_default_calendar(&tx, account_id, calendar_id)?;
+                tx.commit()?;
+                Ok(())
+            })
             .await?;
         self.bus.emit(CoreEvent::CalendarUpdated { account_id });
         Ok(())
@@ -22862,6 +23000,152 @@ fn jmap_contacts_actions_are_send(core: &Core) {
     send(core.use_jmap_contacts(1));
     send(core.jmap_address_books(1));
     send(core.change_jmap_address_books(1, AddressBookChange::MakeDefault { id: "a".into() }));
+}
+
+/// And it switches the calendars of JMAP accounts there.
+#[cfg(test)]
+#[allow(dead_code)]
+fn jmap_calendar_switch_is_send(core: &Core) {
+    fn send<T: Send>(_: T) {}
+    send(core.use_jmap_calendars(1));
+}
+
+#[cfg(test)]
+mod jmap_calendar_switch_tests {
+    use super::*;
+
+    /// A CalDAV connection of account 1 on the site of its JMAP server,
+    /// signing in as `username`, with a calendar of one event, both named
+    /// `name`. Paused, so no task syncs it.
+    fn caldav(conn: &rusqlite::Connection, username: &str, name: &str) -> Result<i64> {
+        let mut connection = repo::caldav::ConnectionConfig {
+            id: 0,
+            account_id: 1,
+            kind: CalendarConnectionKind::Generic,
+            base_url: "https://mail.test.dev/dav/".into(),
+            username: username.into(),
+            principal_url: None,
+            home_set_url: None,
+            enabled: false,
+            last_error: None,
+        };
+        connection.id = repo::caldav::insert_connection(conn, &connection)?;
+        let calendar = repo::caldav::upsert_calendar_with_initial_enabled(
+            conn,
+            &connection,
+            &format!("/dav/{name}/"),
+            Some(name),
+            None,
+            false,
+            true,
+        )?;
+        let ics = format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:{name}\r\n\
+             DTSTAMP:20261201T000000Z\r\nDTSTART:20261221T090000Z\r\n\
+             DTEND:20261221T100000Z\r\nSUMMARY:{name}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        );
+        let event = crate::calendar::parse_ics(&ics).remove(0);
+        let href = format!("/dav/{name}/{name}.ics");
+        repo::calendar::upsert_remote(conn, 1, calendar, &href, "\"1\"", &ics, &event)?;
+        Ok(connection.id)
+    }
+
+    fn switches(connections: Vec<CalendarConnection>) -> Vec<(i64, bool)> {
+        connections
+            .into_iter()
+            .map(|connection| (connection.id, connection.switches_to_jmap))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn the_calendars_a_jmap_server_offers_switch_to_it_from_caldav() {
+        let directory = tempfile::tempdir().unwrap();
+        let credentials: CredentialStoreHandle =
+            Arc::new(credentials::DevelopmentFileCredentialStore::new(
+                directory.path().join("credentials.json"),
+            ));
+        let core =
+            Core::start_mail_ui_with_credentials(Paths::for_tests(directory.path()), credentials)
+                .await
+                .unwrap();
+        core.db
+            .write(|conn| {
+                crate::db::testutil::seed_account(conn);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let (mine, team) = core
+            .calendar_db
+            .write(|conn| {
+                repo::jmap_calendars::stand_by(conn, 1, "https://mail.test.dev/jmap", "u1")?;
+                Ok((
+                    caldav(conn, "Me@Test.dev", "mine")?,
+                    caldav(conn, "team@test.dev", "team")?,
+                ))
+            })
+            .await
+            .unwrap();
+        // An account that reads its mail another way syncs no JMAP calendars.
+        let listed = core.list_calendar_connections().await.unwrap();
+        assert_eq!(switches(listed), [(mine, false), (team, false)]);
+        assert!(core.use_jmap_calendars(1).await.is_err());
+
+        core.db
+            .write(|conn| {
+                conn.execute(
+                    "UPDATE accounts SET mail_protocol = 'jmap' WHERE id = 1",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        // The server that signs in as the account's user switches, and a
+        // team's beside it stays.
+        let listed = core.list_calendar_connections().await.unwrap();
+        assert_eq!(switches(listed), [(mine, true), (team, false)]);
+        core.use_jmap_calendars(1).await.unwrap();
+        let (connections, events) = core
+            .calendar_db
+            .read(|conn| {
+                let connections = repo::caldav::account_connections(conn, 1)?
+                    .into_iter()
+                    .map(|connection| (connection.id, connection.kind))
+                    .collect::<Vec<_>>();
+                let events = conn
+                    .prepare(
+                        "SELECT ical_uid, calendar_id IS NOT NULL, switched_to
+                         FROM calendar_events ORDER BY ical_uid",
+                    )?
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                    .collect::<rusqlite::Result<Vec<(String, bool, Option<i64>)>>>()?;
+                Ok((connections, events))
+            })
+            .await
+            .unwrap();
+        let jmap = connections[0].0;
+        assert_eq!(
+            connections,
+            [
+                (jmap, CalendarConnectionKind::Jmap),
+                (team, CalendarConnectionKind::Generic)
+            ]
+        );
+        // The user's event waits, with its id, for the JMAP server's first
+        // listing to take it over by its UID.
+        assert_eq!(
+            events,
+            [
+                ("mine".to_owned(), false, Some(jmap)),
+                ("team".to_owned(), true, None)
+            ]
+        );
+        // A second tap finds them switched.
+        core.use_jmap_calendars(1).await.unwrap();
+        let listed = core.list_calendar_connections().await.unwrap();
+        assert_eq!(switches(listed), [(jmap, false), (team, false)]);
+    }
 }
 
 #[cfg(test)]

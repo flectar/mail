@@ -4033,6 +4033,13 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    pub async fn use_jmap_calendars(&self, account_id: i64) -> Result<(), String> {
+        self.core
+            .use_jmap_calendars(account_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     pub async fn set_calendar_enabled(
         &self,
         calendar_id: i64,

@@ -878,6 +878,7 @@ export component SettingsDialog inherits Rectangle {
     callback connect_caldav(int, int, string, string, string);
     callback set_calendar_connection_enabled(int, bool);
     callback remove_calendar_connection(int);
+    callback use_jmap_calendars(int);
     callback connect_carddav(int, string, string, string);
     callback connect_google_contacts(int);
     callback set_account_carddav_enabled(int, bool);
@@ -3715,8 +3716,10 @@ export component SettingsDialog inherits Rectangle {
                                 private property <bool> has-server-copies: account.mail_protocol == "pop3";
                                 private property <bool> has-subscriptions: account.mail_protocol == "imap";
                                 // IMAP IDLE and JMAP's event source. A Gmail account waits in
-                                // IMAP IDLE too, then syncs through its API (#677). POP3 servers don't push.
-                                private property <bool> has-push: account.mail_protocol == "imap" || account.mail_protocol == "jmap" || account.mail_protocol == "gmail";
+                                // IMAP IDLE too, then syncs through its API (#677), and an
+                                // Exchange account for its server's streaming notifications
+                                // (#809). POP3 servers don't push.
+                                private property <bool> has-push: account.mail_protocol == "imap" || account.mail_protocol == "jmap" || account.mail_protocol == "gmail" || account.mail_protocol == "exchange";
                                 // IMAP and JMAP accounts download messages ahead of time
                                 // in the background, which this turns down or up (#253).
                                 private property <bool> has-download: account.mail_protocol == "imap" || account.mail_protocol == "jmap" || account.mail_protocol == "gmail" || account.mail_protocol == "exchange" || account.mail_protocol == "graph";
@@ -4497,6 +4500,7 @@ export component SettingsDialog inherits Rectangle {
                                                 edit(connection) => { root.edit-caldav(account, connection); }
                                                 remove(connection) => { root.confirm-calendar-removal(account, connection); }
                                                 set-enabled(connection-id, enabled) => { root.set_calendar_connection_enabled(connection-id, enabled); }
+                                                use-jmap => { root.use_jmap_calendars(account.id); }
                                             }
                                         }
                                     }
