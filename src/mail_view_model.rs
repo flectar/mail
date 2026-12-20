@@ -524,7 +524,31 @@ pub(super) fn select_message(
         state.selected_id = Some(id);
         state.preview_closed = false;
     }
-    render_current(app, state, runtime)
+    let result = render_current(app, state, runtime);
+    prefetch_neighbours(app, state, runtime);
+    result
+}
+
+/// Reads ahead the stored conversations of the rows above and below the
+/// selected one, for `select_message` to open at once.
+pub(super) fn prefetch_neighbours(
+    app: &AppWindow,
+    state: &Rc<RefCell<InboxState>>,
+    runtime: &tokio::runtime::Handle,
+) {
+    let ids = [app.get_next_email_id(), app.get_previous_email_id()];
+    let Ok(state) = state.try_borrow() else {
+        return;
+    };
+    let Some(core) = state.core.as_ref() else {
+        return;
+    };
+    let rows = ids
+        .iter()
+        .filter(|id| **id >= 0)
+        .filter_map(|id| state.messages.iter().find(|row| row.id == *id).cloned())
+        .collect::<Vec<_>>();
+    crate::body_prefetch::load(core, runtime, rows);
 }
 
 /// The next surviving row below `removed_id` in the previous list order, or
@@ -573,8 +597,10 @@ pub(super) fn render_current(
     runtime: &tokio::runtime::Handle,
 ) -> Result<(), String> {
     if app.get_active_view() != "mail" {
+        crate::body_prefetch::clear();
         next_reader_generation();
         NEW_MESSAGE_WAITING.set(false);
+        RELOAD_WAITING.set(false);
         let mut state = state.borrow_mut();
         state.email_renderer.borrow_mut().clear();
         release_unselected_bodies(&mut state.messages, None);
@@ -673,12 +699,32 @@ pub(super) fn render_current(
             state.checked_ids.clone(),
         )
     };
+    let mut opened_from_cache = false;
     if selection_changed {
         let mut state = state.borrow_mut();
         state.conversation_owner_id = None;
         state.conversation_messages.clear();
         state.conversation_selected_index = 0;
         state.kept.clear();
+        // A conversation read ahead opens with its body now
+        // instead of a frame after the snippet. It is loaded again when it
+        // shows, as an uncached row would be, in case it changed.
+        if let Some(id) = selected_id
+            && state.restore_thread_message.is_none()
+            && let Some(row) = state.messages.iter().find(|row| row.id == id).cloned()
+            && let Some(conversation) = crate::body_prefetch::take(&row)
+            && !conversation.messages.is_empty()
+        {
+            let any_body_pending =
+                conversation.messages.iter().any(|message| message.body_pending);
+            state.conversation_selected_index = conversation.messages.len() - 1;
+            state.conversation_messages = conversation.messages;
+            state.conversation_owner_id = Some(id);
+            if let Some(row) = state.messages.iter_mut().find(|row| row.id == id) {
+                row.body_pending = any_body_pending;
+            }
+            opened_from_cache = true;
+        }
     }
 
     let (
@@ -792,6 +838,10 @@ pub(super) fn render_current(
         // until then, and both change in the same frame. A newer render
         // drops the wait, so messages passed on the way are never shown.
         let generation = next_reader_generation();
+        // A conversation opened from what was read ahead is loaded again once
+        // it shows, also when another render comes while it waits.
+        let reload_waiting = RELOAD_WAITING.take();
+        let reload = opened_from_cache || (!selection_changed && reload_waiting);
         // A render that comes while a new message waits still shows a new
         // message.
         let selection_changed = selection_changed || NEW_MESSAGE_WAITING.take();
@@ -803,6 +853,7 @@ pub(super) fn render_current(
                     return Ok(());
                 }
                 NEW_MESSAGE_WAITING.set(false);
+                RELOAD_WAITING.set(false);
                 let Some(app) = app.upgrade() else {
                     return Ok(());
                 };
@@ -811,6 +862,7 @@ pub(super) fn render_current(
                     &state,
                     email,
                     selection_changed,
+                    reload,
                     &favicon_icons,
                     &email_renderer,
                     use_wgpu,
@@ -821,6 +873,7 @@ pub(super) fn render_current(
         };
         if selection_changed && crate::next_frame::is_reported() {
             NEW_MESSAGE_WAITING.set(true);
+            RELOAD_WAITING.set(reload);
             crate::next_frame::after_next_frame(move || {
                 if let Err(error) = show() {
                     eprintln!("message: {error}");
@@ -830,8 +883,10 @@ pub(super) fn render_current(
         }
         show()
     } else {
+        crate::body_prefetch::clear();
         next_reader_generation();
         NEW_MESSAGE_WAITING.set(false);
+        RELOAD_WAITING.set(false);
         clear_selection_modes(app, &state.borrow());
         {
             let state = state.borrow();
@@ -895,6 +950,9 @@ thread_local! {
     static READER_GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// Whether a newly selected message waits for the next frame.
     static NEW_MESSAGE_WAITING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether the message waiting for the next frame opened from what was
+    /// read ahead, so it's loaded again once it shows.
+    static RELOAD_WAITING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn next_reader_generation() -> u64 {
@@ -941,6 +999,7 @@ fn show_selected(
     state: &Rc<RefCell<InboxState>>,
     email: MailMessage,
     selection_changed: bool,
+    reload: bool,
     favicon_icons: &HashMap<String, FaviconImages>,
     email_renderer: &Rc<RefCell<GpuEmailRenderer>>,
     use_wgpu: bool,
@@ -1032,8 +1091,9 @@ fn show_selected(
         } else {
             0
         });
-    if (using_core || display_email.body_pending)
-        && (!conversation_ready || display_email.html.is_none())
+    if reload
+        || (using_core || display_email.body_pending)
+            && (!conversation_ready || display_email.html.is_none())
     {
         app.global::<EmailReader>()
             .invoke_ensure_body(if conversation_ready {

@@ -1639,17 +1639,41 @@ impl CoreMailSource {
         row: &MailMessage,
         selected_message_id: Option<i64>,
     ) -> Result<MailConversation, String> {
+        self.conversation(row, selected_message_id, false)
+            .await?
+            .ok_or_else(|| "message body is unavailable".to_owned())
+    }
+
+    /// The conversation of a row about to be opened, as `load_conversation`
+    /// loads it, but only from what is stored on this device: `None` when the
+    /// body it would show isn't stored yet. Nothing is asked of the server
+    /// (#1066).
+    pub async fn load_stored_conversation(
+        &self,
+        row: &MailMessage,
+    ) -> Result<Option<MailConversation>, String> {
+        self.conversation(row, None, true).await
+    }
+
+    async fn conversation(
+        &self,
+        row: &MailMessage,
+        selected_message_id: Option<i64>,
+        stored_only: bool,
+    ) -> Result<Option<MailConversation>, String> {
         // A row of a list without conversations opens only its message.
         if let Some(message_id) = row.message_id {
-            let message = self.reader_body(message_id).await?;
+            let Some(message) = self.reader_body(message_id, stored_only).await? else {
+                return Ok(None);
+            };
             let reply_to_line = self.reply_to_line(&message).await;
             let mut message = detail_to_conversation_message(row, &message, true)
                 .ok_or_else(|| "message id is out of range".to_owned())?;
             message.invitation = self.invitation_card(message_id).await;
             message.reply_to_line = reply_to_line;
-            return Ok(MailConversation {
+            return Ok(Some(MailConversation {
                 messages: vec![message],
-            });
+            }));
         }
         let thread_id = row
             .thread_id
@@ -1663,7 +1687,9 @@ impl CoreMailSource {
             .filter(|id| thread.messages.iter().any(|message| message.id == *id))
             .or_else(|| thread.messages.last().map(|message| message.id))
             .ok_or_else(|| "thread has no messages".to_owned())?;
-        let selected = self.reader_body(selected_message_id).await?;
+        let Some(selected) = self.reader_body(selected_message_id, stored_only).await? else {
+            return Ok(None);
+        };
         let reply_to_line = self.reply_to_line(&selected).await;
         if let Some(message) = thread
             .messages
@@ -1692,18 +1718,27 @@ impl CoreMailSource {
             message.invitation = card;
             message.reply_to_line = reply_to_line;
         }
-        Ok(MailConversation { messages })
+        Ok(Some(MailConversation { messages }))
     }
 
     /// The message the reader opens, with the Reply-To that Reply answers:
     /// mail stored before Reply-To was kept has it only in the original kept
-    /// on this device, which Reply reads, so the reader reads it too.
-    async fn reader_body(&self, message_id: i64) -> Result<MessageDetail, String> {
-        let mut message = self
-            .core
-            .get_body(message_id)
-            .await
-            .map_err(|error| error.to_string())?;
+    /// on this device, which Reply reads, so the reader reads it too. With
+    /// `stored_only`, only what is stored on this device: `None` when its
+    /// body isn't (#1066).
+    async fn reader_body(
+        &self,
+        message_id: i64,
+        stored_only: bool,
+    ) -> Result<Option<MessageDetail>, String> {
+        let body = if stored_only {
+            self.core.get_stored_body(message_id).await
+        } else {
+            self.core.get_body(message_id).await.map(Some)
+        };
+        let Some(mut message) = body.map_err(|error| error.to_string())? else {
+            return Ok(None);
+        };
         if message.reply_to.is_empty() {
             message.reply_to = self
                 .core
@@ -1711,7 +1746,7 @@ impl CoreMailSource {
                 .await
                 .unwrap_or_default();
         }
-        Ok(message)
+        Ok(Some(message))
     }
 
     /// Where Reply would send an answer to `message`, when the reader says
