@@ -19,6 +19,7 @@ slint::slint! {
     #[edition = "1.19"]
     #[library_path(look) = "ui/looks/flectar"]
     import { CertificatePathEnd, CertificatePathRow, CertificateTrust, CertificateTrustPanel, UntrustedCertificate } from "../ui/certificate-trust.slint";
+    import { Button } from "../ui/components/button.slint";
     export { CertificatePathEnd, CertificatePathRow, CertificateTrust, UntrustedCertificate }
 
     export component TrustLayoutHarness inherits Window {
@@ -29,6 +30,12 @@ slint::slint! {
             padding: 12px;
             if CertificateTrust.pending : CertificateTrustPanel {
                 compact: root.compact;
+            }
+            // Something to Tab on to after the panel, so the order of its
+            // buttons shows: with only those two, Tab cycles between them
+            // whichever comes first.
+            Button {
+                text: "After";
             }
         }
     }
@@ -116,6 +123,7 @@ fn certificate(
 
 const TRUST: &str = "Trust this certificate";
 const DONT_TRUST: &str = "Don't trust";
+const AFTER: &str = "After";
 
 #[test]
 fn the_buttons_stack_on_a_phone_and_the_path_names_only_real_roots() {
@@ -134,8 +142,9 @@ fn the_buttons_stack_on_a_phone_and_the_path_names_only_real_roots() {
         });
     };
     let trust = ui.global::<CertificateTrust>();
-    // The panel opens on Don't trust, Tab goes on to Trust and Shift+Tab
-    // back, in the order they are drawn.
+    // The panel opens on Don't trust, Tab goes on to Trust and then past
+    // the panel, and Shift+Tab comes back the same way, in the order they
+    // are drawn.
     let assert_focus_order = |ui: &TrustLayoutHarness, case: &str| {
         let size = ui.window().size();
         trust.set_pending(false);
@@ -144,6 +153,10 @@ fn the_buttons_stack_on_a_phone_and_the_path_names_only_real_roots() {
         draw(size.width, size.height);
         assert_eq!(focused(ui).as_deref(), Some(DONT_TRUST), "{case}");
         press(ui, Key::Tab);
+        assert_eq!(focused(ui).as_deref(), Some(TRUST), "{case}");
+        press(ui, Key::Tab);
+        assert_eq!(focused(ui).as_deref(), Some(AFTER), "{case}");
+        press(ui, Key::Backtab);
         assert_eq!(focused(ui).as_deref(), Some(TRUST), "{case}");
         press(ui, Key::Backtab);
         assert_eq!(focused(ui).as_deref(), Some(DONT_TRUST), "{case}");
