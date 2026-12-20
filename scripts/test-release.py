@@ -1528,11 +1528,12 @@ for name in ("FlectarMail", "Frameworks/PDFium.framework/PDFium"):
 
             # With the library of the Apple-style look, which is signed like
             # PDFium and then started from in the signed app.
-            (root / "scripts/test-macos-look.py").write_text(
-                "import json, sys\n"
-                f"with open({str(calls)!r}, 'a') as log:\n"
-                "    log.write(json.dumps(['test-macos-look', *sys.argv[1:]]) + '\\n')\n"
-            )
+            for test in ("test-macos-look", "test-look-start-guard"):
+                (root / f"scripts/{test}.py").write_text(
+                    "import json, sys\n"
+                    f"with open({str(calls)!r}, 'a') as log:\n"
+                    f"    log.write(json.dumps([{test!r}, *sys.argv[1:]]) + '\\n')\n"
+                )
             look = root / "libflectar_mail.dylib"
             look.write_bytes(b"look")
             otool = tools / "otool"
@@ -1559,6 +1560,7 @@ for name in ("FlectarMail", "Frameworks/PDFium.framework/PDFium"):
                 ["codesign", "--display", "--verbose=2", app],
                 ["test-pdf-preview", f"{app}/Contents/MacOS/flectar-mail"],
                 ["test-macos-look", app],
+                ["test-look-start-guard", app],
                 ["codesign", "--verify", "--deep", "--strict", app],
             ])
             # A library still named by where it was built is refused.

@@ -808,6 +808,10 @@ jobs:
           # The Windows-style look, from the library beside the program.
           python scripts/test-clean-exit.py target/package/windows/flectar-mail.exe --look
           if ($LASTEXITCODE -ne 0) { throw "The packaged app did not exit cleanly in the Windows-style look" }
+          # A start in that look that doesn't finish, and the way back to
+          # Flectar Mail's own look.
+          python scripts/test-look-start-guard.py target/package/windows/flectar-mail.exe
+          if ($LASTEXITCODE -ne 0) { throw "The start in the Windows-style look is not guarded" }
 
       - name: Install pinned Inno Setup compiler
         shell: pwsh
@@ -1139,6 +1143,7 @@ jobs:
           codesign --display --verbose=2 "$app"
           python3 scripts/test-pdf-preview.py "$app/Contents/MacOS/flectar-mail"
           python3 scripts/test-macos-look.py "$app"
+          python3 scripts/test-look-start-guard.py "$app"
 
   android:
     needs: metadata
