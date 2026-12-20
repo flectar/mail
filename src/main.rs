@@ -33,6 +33,7 @@ mod calendar_editor;
 mod calendar_editor_times;
 mod calendar_form;
 mod calendar_layout;
+mod calendars;
 mod certificate_trust;
 mod compose_controller;
 mod compose_editor;
@@ -7815,6 +7816,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     message_source::install(&app, &state, &runtime, platform.documents.clone());
     folder_visibility::install(&app, &state, &runtime);
     address_books::install(&app, &state, &runtime);
+    calendars::install(&app, &state, &runtime);
     translation::install(&app, &state, &runtime);
     plain_text_view::install(&app, &state, &runtime);
     ai_features::install(&app, &state, &runtime);

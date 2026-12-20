@@ -12,7 +12,7 @@
 use super::client::{self, Answer, CORE_CAPABILITY, ConnectedClient};
 use super::methods::{
     self, Changes, Kind, PAGE, SetAnswer, done, failure, list, objects, page_size, read_changes,
-    set_answer, set_limits, state_after, strings, text,
+    set_answer, set_limits, state_after, strings, text, took,
 };
 use crate::caldav::discovery::Scheduling;
 use crate::caldav::push::{build_put_body, keep_conflict_copy, push_failure};
@@ -32,8 +32,9 @@ use crate::error::{CoreError, Result};
 use crate::events::{CoreEvent, EventBus};
 use crate::jscalendar::alerts;
 use crate::jscalendar::changes::{self, Edit};
-use crate::models::{AccountConfig, CalendarConnectionKind, now_ms};
+use crate::models::{AccountConfig, CalendarChange, CalendarConnectionKind, JmapCalendars, now_ms};
 use crate::sync::engine::SyncCtx;
+use jmap_client::core::session::Capabilities;
 use rusqlite::Connection;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
@@ -545,6 +546,166 @@ fn absorb(synced: &mut Synced, later: Synced) {
     synced.add_new_events(later.new_events);
     if let Some(error) = later.calendar_error {
         synced.calendar_error.get_or_insert(error);
+    }
+}
+
+/// The calendars of the account `account_id` on its server, for the user
+/// to manage, with what this device shows of them (see
+/// [`repo::jmap_calendars::managed`]).
+pub(crate) async fn calendars_to_manage(
+    db: &Db,
+    c: &ConnectedClient,
+    account_id: i64,
+) -> Result<JmapCalendars> {
+    let listed = listed(c).await?;
+    db.read(move |conn| {
+        repo::jmap_calendars::managed(conn, account_id, listed.may_create, &listed.calendars)
+    })
+    .await
+}
+
+/// Makes `change` to the calendars of the account `account_id` on its
+/// server, and lists them as [`calendars_to_manage`] does. A color or a default
+/// chosen for a calendar that syncs here applies here too, once the server
+/// took it (see [`repo::jmap_calendars::chosen_here`]): whether the
+/// calendars here changed so.
+pub(crate) async fn change_calendars(
+    db: &Db,
+    c: &ConnectedClient,
+    account_id: i64,
+    change: CalendarChange,
+) -> Result<(bool, JmapCalendars)> {
+    let listed = set_calendars(c, &change).await?;
+    db.write(move |conn| {
+        let tx = conn.transaction()?;
+        let changed =
+            repo::jmap_calendars::chosen_here(&tx, account_id, &change, &listed.calendars)?;
+        let calendars =
+            repo::jmap_calendars::managed(&tx, account_id, listed.may_create, &listed.calendars)?;
+        tx.commit()?;
+        Ok((changed, calendars))
+    })
+    .await
+}
+
+/// The calendars of the account on its server, as Calendar/get lists them.
+struct Listed {
+    /// Whether the user may create calendars there.
+    may_create: bool,
+    calendars: Vec<Value>,
+}
+
+/// Lists the account's calendars on its server.
+async fn listed(c: &ConnectedClient) -> Result<Listed> {
+    let remote = remote_account(c).ok_or_else(not_offered)?;
+    let get = json!({"accountId": remote, "ids": null});
+    let answer = c
+        .calls(&USING, vec![(CALENDARS.get, get)])
+        .await
+        .map_err(client::map_error)?
+        .remove(0);
+    Ok(Listed {
+        may_create: may_create_calendars(c, &remote),
+        calendars: objects(answer, CALENDARS.get)?,
+    })
+}
+
+/// Makes `change` to the account's calendars on its server, and lists them
+/// as they are then. Their events follow at the connection's next sync,
+/// which sees the change as one made elsewhere: it lists the events of a
+/// calendar the user subscribes to again, and drops those that went with
+/// one. Events removed with a calendar send no scheduling messages (draft
+/// section 4.3).
+async fn set_calendars(c: &ConnectedClient, change: &CalendarChange) -> Result<Listed> {
+    const CALENDAR_SET: &str = "Calendar/set";
+    let remote = remote_account(c).ok_or_else(not_offered)?;
+    let mut set = Map::new();
+    set.insert("accountId".into(), json!(remote));
+    let update = |set: &mut Map<String, Value>, id: &str, patch: Value| {
+        set.insert("update".into(), json!({ id: patch }));
+    };
+    // The key the server answers for the change under, and where.
+    let (key, answered) = match change {
+        CalendarChange::Create { name } => {
+            // Subscribed, as the user's own calendars are.
+            let calendar = json!({"name": name, "isSubscribed": true});
+            set.insert("create".into(), json!({ "calendar": calendar }));
+            ("calendar", "created")
+        }
+        CalendarChange::Rename { id, name } => {
+            update(&mut set, id, json!({"name": name}));
+            (id.as_str(), "updated")
+        }
+        CalendarChange::Recolor { id, color } => {
+            update(&mut set, id, json!({"color": color}));
+            (id.as_str(), "updated")
+        }
+        CalendarChange::Subscribe { id, subscribed } => {
+            update(&mut set, id, json!({"isSubscribed": subscribed}));
+            (id.as_str(), "updated")
+        }
+        // The server sets it after a set that changes nothing, or keeps
+        // its default, which the list then shows.
+        CalendarChange::MakeDefault { id } => {
+            set.insert("onSuccessSetIsDefault".into(), json!(id));
+            ("", "")
+        }
+        // Its events that are in no other calendar go with it.
+        CalendarChange::Delete { id } => {
+            set.insert("destroy".into(), json!([id]));
+            set.insert("onDestroyRemoveEvents".into(), json!(true));
+            (id.as_str(), "destroyed")
+        }
+    };
+    let get = json!({"accountId": remote, "ids": null});
+    let mut answers = c
+        .calls(
+            &USING,
+            vec![(CALENDAR_SET, Value::Object(set)), (CALENDARS.get, get)],
+        )
+        .await
+        .map_err(client::map_error)?
+        .into_iter();
+    let mut answer = || answers.next().expect("calls answers every call");
+    let response = done(answer(), CALENDAR_SET)?;
+    if !answered.is_empty() && !took(&response, answered, key) {
+        let error = ["notCreated", "notUpdated", "notDestroyed"]
+            .iter()
+            .map(|refused| &response[refused][key])
+            .find(|error| !error.is_null())
+            .unwrap_or(&Value::Null);
+        // Cyrus keeps the user subscribed to their own calendars.
+        let kept = matches!(
+            change,
+            CalendarChange::Subscribe {
+                subscribed: false,
+                ..
+            }
+        ) && error["type"] == "invalidProperties"
+            && strings(&error["properties"]) == ["isSubscribed"];
+        if kept {
+            return Err(CoreError::Jmap("the server always keeps it synced".into()));
+        }
+        return Err(CoreError::Jmap(reason(error)));
+    }
+    Ok(Listed {
+        may_create: may_create_calendars(c, &remote),
+        calendars: objects(answer(), CALENDARS.get)?,
+    })
+}
+
+/// Whether the user may create calendars in the server's account `remote`
+/// (draft section 1.4.1).
+fn may_create_calendars(c: &ConnectedClient, remote: &str) -> bool {
+    let session = c.client.session();
+    match session
+        .account(remote)
+        .and_then(|account| account.capability(CAPABILITY))
+    {
+        Some(Capabilities::Other(capability)) => {
+            capability["mayCreateCalendar"].as_bool().unwrap_or(false)
+        }
+        _ => false,
     }
 }
 
