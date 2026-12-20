@@ -18053,7 +18053,7 @@ mod replaced_worker_tests {
             let _ = taken_tx.send(());
         })
         .await;
-        core.request_body(1, message_id).await;
+        let _ = core.request_body(1, message_id).await;
         taken.await.unwrap();
         assert_eq!(body_state(&core, message_id).await, "fetching");
 
@@ -18066,7 +18066,7 @@ mod replaced_worker_tests {
             1,
             AccountHandle::for_test_bodies(1, body_tx, tokio::spawn(async {})),
         );
-        core.request_body(1, message_id).await;
+        let _ = core.request_body(1, message_id).await;
         assert!(matches!(
             body_rx.try_recv(),
             Ok(PriorityFetchCmd::Body(id)) if id == message_id
@@ -18083,7 +18083,7 @@ mod replaced_worker_tests {
         })
         .await;
         let mut events = core.bus.subscribe();
-        core.request_body(1, message_id).await;
+        let _ = core.request_body(1, message_id).await;
         taken.await.unwrap();
 
         core.restart_actor(1).await;
@@ -18115,7 +18115,7 @@ mod replaced_worker_tests {
             let _ = stored_tx.send(());
         })
         .await;
-        core.request_body(1, message_id).await;
+        let _ = core.request_body(1, message_id).await;
         stored.await.unwrap();
 
         assert!(core.stop_actor(1).await.is_empty());
@@ -18125,7 +18125,7 @@ mod replaced_worker_tests {
     #[tokio::test]
     async fn no_claim_without_a_worker() {
         let (_tmp, core, _, message_id) = core_with_message().await;
-        core.request_body(1, message_id).await;
+        assert_eq!(core.request_body(1, message_id).await, Ok(false));
         assert_eq!(body_state(&core, message_id).await, "none");
     }
 }
@@ -18153,7 +18153,7 @@ mod body_failure_tests {
     async fn a_failed_body_is_asked_for_again_only_when_the_user_asks() {
         let (_tmp, core, thread_id, message_id) = core_with_message().await;
         let mut requests = worker(&core).await;
-        core.request_body(1, message_id).await;
+        let _ = core.request_body(1, message_id).await;
         assert!(requests.try_recv().is_ok());
         body_failures::release_all(&core.sync_ctx(), 1, [message_id], BodyFailure::Unreachable)
             .await;
@@ -18192,7 +18192,7 @@ mod body_failure_tests {
     async fn replacing_the_worker_forgets_its_failures() {
         let (_tmp, core, _, message_id) = core_with_message().await;
         let _requests = worker(&core).await;
-        core.request_body(1, message_id).await;
+        let _ = core.request_body(1, message_id).await;
         body_failures::release_all(&core.sync_ctx(), 1, [message_id], BodyFailure::Failed).await;
         core.stop_actor(1).await;
         assert_eq!(core.body_failures.recorded(message_id), None);
@@ -18204,7 +18204,7 @@ mod body_failure_tests {
     async fn removing_the_account_forgets_its_failures() {
         let (_tmp, core, _, message_id) = core_with_message().await;
         let _requests = worker(&core).await;
-        core.request_body(1, message_id).await;
+        let _ = core.request_body(1, message_id).await;
         body_failures::release_all(&core.sync_ctx(), 1, [message_id], BodyFailure::Failed).await;
         assert!(core.body_failures.recorded(message_id).is_some());
         core.remove_account(1).await.unwrap();
@@ -18217,7 +18217,7 @@ mod body_failure_tests {
     async fn a_new_message_with_a_reused_id_downloads_by_itself() {
         let (_tmp, core, thread_id, message_id) = core_with_message().await;
         let mut requests = worker(&core).await;
-        core.request_body(1, message_id).await;
+        let _ = core.request_body(1, message_id).await;
         assert!(requests.try_recv().is_ok());
         body_failures::release_all(&core.sync_ctx(), 1, [message_id], BodyFailure::Failed).await;
         core.db
