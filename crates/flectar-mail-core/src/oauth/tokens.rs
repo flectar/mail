@@ -287,6 +287,22 @@ impl TokenProvider {
             .ok_or_else(|| CoreError::NotFound(format!("account {account_id}")))
     }
 
+    /// The address an interactive Google sign-in for account `account_id`
+    /// names: Google's spelling from a Play services sign-in when it kept
+    /// one, as a refresh names it, otherwise `stored`. Credentials that
+    /// can't be read name `stored` too, since signing in again repairs them.
+    pub(crate) async fn google_login_hint(&self, account_id: i64, stored: &str) -> String {
+        match self
+            .oauth_credentials(account_id, Some(Provider::Gmail))
+            .await
+        {
+            Ok(bundle) => platform_google_grant(&bundle.refresh_token)
+                .and_then(|grant| grant.account)
+                .unwrap_or_else(|| stored.to_owned()),
+            Err(_) => stored.to_owned(),
+        }
+    }
+
     /// Drop a provider-rejected access token. The next request performs a
     /// refresh-token grant behind the account's single-flight lock.
     pub async fn invalidate(&self, account_id: i64) {
@@ -1217,6 +1233,45 @@ mod tests {
         assert_eq!(
             *platform.asked.lock().unwrap(),
             vec![(Some("first@gmail.com".to_owned()), false)]
+        );
+    }
+
+    // Signing in again names the account as a refresh does: Google's
+    // spelling when the sign-in kept it, the stored address otherwise.
+    #[tokio::test]
+    async fn a_google_sign_in_again_names_the_account_as_a_refresh_does() {
+        let directory = tempfile::tempdir().unwrap();
+        let (provider, _platform) = platform_accounts(directory.path(), false).await;
+        let marker = platform_google_marker(
+            &["https://mail.google.com/", "email"],
+            Some("john.doe@gmail.com"),
+        )
+        .unwrap();
+        provider
+            .store_initial(
+                7,
+                "signed-in-access".into(),
+                Some(3600),
+                Some(marker),
+                PLATFORM_GOOGLE_CLIENT.into(),
+                None,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            provider.google_login_hint(7, "John.Doe@gmail.com").await,
+            "john.doe@gmail.com"
+        );
+        // A marker without an account, as older sign-ins wrote.
+        assert_eq!(
+            provider.google_login_hint(8, "Second@gmail.com").await,
+            "Second@gmail.com"
+        );
+        // Nothing stored, as when the credentials were lost.
+        assert_eq!(
+            provider.google_login_hint(9, "third@gmail.com").await,
+            "third@gmail.com"
         );
     }
 

@@ -3848,6 +3848,15 @@ impl Core {
             Provider::Generic => return Err(CoreError::Auth("not an oauth provider".into())),
         };
         credentials::check_available_async(self.credentials.clone()).await?;
+        // A Google account is named as its refreshes name it.
+        let login_hint = match account.provider {
+            Provider::Gmail => {
+                self.tokens
+                    .google_login_hint(account.id, &account.email)
+                    .await
+            }
+            _ => account.email.clone(),
+        };
         let outcome = tokio::select! {
             // Hint the provider at the account being repaired so the browser
             // preselects it instead of silently reusing whatever session is
@@ -3855,7 +3864,7 @@ impl Core {
             r = oauth::flow::authorize_mail(
                 account.provider, cfg,
                 consent_extra,
-                Some(&account.email),
+                Some(&login_hint),
                 self.oauth_redirects.clone(),
                 open_url,
             ) => r?,
@@ -10705,11 +10714,15 @@ impl Core {
         if !scopes.contains(&oauth::providers::GOOGLE_CONTACTS_SCOPE) {
             scopes.push(oauth::providers::GOOGLE_CONTACTS_SCOPE);
         }
+        let login_hint = self
+            .tokens
+            .google_login_hint(account.id, &account.email)
+            .await;
         let outcome = tokio::select! {
             r = oauth::flow::authorize_with_broker(
                 Provider::Gmail,
                 &scopes,
-                Some(&account.email),
+                Some(&login_hint),
                 self.oauth_redirects.clone(),
                 open_url,
             ) => r?,
@@ -12585,11 +12598,15 @@ impl Core {
         if !scopes.contains(&oauth::providers::GOOGLE_CALENDAR_SCOPE) {
             scopes.push(oauth::providers::GOOGLE_CALENDAR_SCOPE);
         }
+        let login_hint = self
+            .tokens
+            .google_login_hint(account.id, &account.email)
+            .await;
         let outcome = tokio::select! {
             r = oauth::flow::authorize_with_broker(
                 Provider::Gmail,
                 &scopes,
-                Some(&account.email),
+                Some(&login_hint),
                 self.oauth_redirects.clone(),
                 open_url,
             ) => r?,
