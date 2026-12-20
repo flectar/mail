@@ -156,19 +156,19 @@ fn went_back(choice: &Path, guard_file: &Path, system: &str) -> bool {
 }
 
 /// The program and its look library run as one app over one set of data, so
-/// they must come from one build. The program hands this to the library,
-/// which refuses another's.
+/// they must be of one version, as the two files of a download are. The
+/// program hands its own to the library, which refuses another's.
 #[cfg(any(look_host, look_library))]
-const BUILD: &std::ffi::CStr = match std::ffi::CStr::from_bytes_with_nul(
+const VERSION: &std::ffi::CStr = match std::ffi::CStr::from_bytes_with_nul(
     concat!(env!("CARGO_PKG_VERSION"), "\0").as_bytes(),
 ) {
-    Ok(build) => build,
+    Ok(version) => version,
     Err(_) => panic!("the version holds a NUL"),
 };
 
-/// What the library's entry answers to a program of another build.
+/// What the library's entry answers to a program of another version.
 #[cfg(any(look_host, look_library))]
-const OTHER_BUILD: i32 = -1;
+const OTHER_VERSION: i32 = -1;
 
 /// Whether the package holds the app in its other look as well. The library
 /// learns it from being started by a program, which has a look of its own,
@@ -297,10 +297,10 @@ mod host {
         // SAFETY: the library declares its entry with this signature.
         let entry =
             unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, Entry>(entry) };
-        // SAFETY: `BUILD` is a NUL-terminated string that lives forever, and
-        // the caller's promise is the entry's.
-        match unsafe { entry(super::BUILD.as_ptr()) } {
-            super::OTHER_BUILD => Err(format!("{} is of another build", library.display())),
+        // SAFETY: `VERSION` is a NUL-terminated string that lives forever,
+        // and the caller's promise is the entry's.
+        match unsafe { entry(super::VERSION.as_ptr()) } {
+            super::OTHER_VERSION => Err(format!("{} is of another version", library.display())),
             code => Ok(code),
         }
     }
@@ -339,10 +339,10 @@ mod host {
         }
         // SAFETY: the library declares its entry with this signature.
         let entry = unsafe { std::mem::transmute::<*mut std::ffi::c_void, Entry>(entry) };
-        // SAFETY: `BUILD` is a NUL-terminated string that lives forever, and
-        // the caller's promise is the entry's.
-        match unsafe { entry(super::BUILD.as_ptr()) } {
-            super::OTHER_BUILD => Err(format!("{} is of another build", library.display())),
+        // SAFETY: `VERSION` is a NUL-terminated string that lives forever,
+        // and the caller's promise is the entry's.
+        match unsafe { entry(super::VERSION.as_ptr()) } {
+            super::OTHER_VERSION => Err(format!("{} is of another version", library.display())),
             code => Ok(code),
         }
     }
@@ -363,19 +363,19 @@ mod host {
 }
 
 /// The library's entry: starts the app for the program, which gives its
-/// build. The program has set its process up as its own start needs
+/// version. The program has set its process up as its own start needs
 /// (src/desktop.rs), so what is left is the app.
 ///
 /// # Safety
-/// `build` is null or a NUL-terminated string. The program calls this in
+/// `version` is null or a NUL-terminated string. The program calls this in
 /// place of starting the app itself: no other thread runs, and nothing of
 /// the app has started.
 #[cfg(look_library)]
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn flectar_mail_look_main(build: *const std::ffi::c_char) -> i32 {
+pub unsafe extern "C" fn flectar_mail_look_main(version: *const std::ffi::c_char) -> i32 {
     // SAFETY: the caller's promise.
-    if build.is_null() || unsafe { std::ffi::CStr::from_ptr(build) } != BUILD {
-        return OTHER_BUILD;
+    if version.is_null() || unsafe { std::ffi::CStr::from_ptr(version) } != VERSION {
+        return OTHER_VERSION;
     }
     OTHER_LOOK_PACKAGED.store(true, std::sync::atomic::Ordering::Relaxed);
     // Nothing may unwind into the program, which is other code.
