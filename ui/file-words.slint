@@ -1,0 +1,50 @@
+// Which day a stored file last changed, as its row words it: today and
+// yesterday by name, and any other day by its date.
+export enum FileDay { dated, yesterday, today }
+
+// What a file list calls its files, in the interface's language.
+export global FileWords {
+    // What a file is. `kind` is "folder", "text" for plain text, or one of
+    // FileTypeIcon's kinds, and `format` is the format's own name, such as
+    // "PNG" or "Word", where it has one (src/file_kinds.rs).
+    public pure function kind(kind: string, format: string) -> string {
+        if kind == "folder" { return @tr("kind of file" => "Folder"); }
+        if kind == "text" { return @tr("kind of file" => "Text document"); }
+        if kind == "pdf" { return @tr("kind of file" => "PDF document"); }
+        if kind == "message" { return @tr("kind of file" => "Email message"); }
+        if kind == "calendar" { return @tr("kind of file" => "Calendar file"); }
+        if format == "" {
+            if kind == "document" { return @tr("kind of file" => "Document"); }
+            if kind == "spreadsheet" { return @tr("kind of file" => "Spreadsheet"); }
+            if kind == "presentation" { return @tr("kind of file" => "Presentation"); }
+            if kind == "image" { return @tr("kind of file" => "Image"); }
+            if kind == "video" { return @tr("kind of file" => "Video"); }
+            if kind == "audio" { return @tr("kind of file" => "Audio"); }
+            if kind == "archive" { return @tr("kind of file" => "Archive"); }
+            return @tr("kind of file" => "File");
+        }
+        if kind == "document" { return @tr("kind of file, after its format's name, such as Word" => "{} document", format); }
+        if kind == "spreadsheet" { return @tr("kind of file, after its format's name, such as Excel" => "{} spreadsheet", format); }
+        if kind == "presentation" { return @tr("kind of file, after its format's name, such as PowerPoint" => "{} presentation", format); }
+        if kind == "image" { return @tr("kind of file, after its format's name, such as PNG" => "{} image", format); }
+        if kind == "video" { return @tr("kind of file, after its format's name, such as MP4" => "{} video", format); }
+        if kind == "audio" { return @tr("kind of file, after its format's name, such as MP3" => "{} audio", format); }
+        if kind == "archive" { return @tr("kind of file, after its format's name, such as ZIP" => "{} archive", format); }
+        return @tr("kind of file, after its format's name, such as JSON" => "{} file", format);
+    }
+
+    // When a file or a folder last changed. `date` is that day written out.
+    public pure function modified(day: FileDay, date: string) -> string {
+        if day == FileDay.today { return @tr("when a file or folder last changed" => "Modified today"); }
+        if day == FileDay.yesterday { return @tr("when a file or folder last changed" => "Modified yesterday"); }
+        return @tr("when a file or folder last changed, on a date such as Sep 7" => "Modified {}", date);
+    }
+
+    // The line under a stored file's name: what it is and when it last
+    // changed, or only what it is when the storage doesn't say when (`date`
+    // is empty then).
+    public pure function summary(kind: string, format: string, day: FileDay, date: string) -> string {
+        if date == "" { return FileWords.kind(kind, format); }
+        return @tr("what a file or folder is, then when it last changed" => "{0} · {1}", FileWords.kind(kind, format), FileWords.modified(day, date));
+    }
+}

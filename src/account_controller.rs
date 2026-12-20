@@ -59,8 +59,14 @@ fn gmail_mail_transport(address: &str, protocol: MailProtocol) -> Option<Account
     {
         return None;
     }
+    Some(gmail_imap_config(address))
+}
+
+/// The same fixed TLS endpoints for address-based suggestions and for
+/// someone who explicitly chose Gmail on the welcome screen.
+pub(super) fn gmail_imap_config(address: &str) -> AccountConfig {
     let servers = &flectar_mail_core::accounts::providers::GMAIL;
-    Some(AccountConfig {
+    AccountConfig {
         id: 0,
         email: address.trim().into(),
         display_name: None,
@@ -78,7 +84,7 @@ fn gmail_mail_transport(address: &str, protocol: MailProtocol) -> Option<Account
         smtp_host: servers.smtp_host.into(),
         smtp_port: servers.smtp_port,
         settings: flectar_mail_core::models::AccountSettings::new(servers.connection()),
-    })
+    }
 }
 
 /// The servers to fill in for a new manual account. The user's other
@@ -581,7 +587,23 @@ pub(super) fn apply_connected_accounts(
             .map(profile_row)
             .unwrap_or_default(),
     );
+    show_profile_menu(app);
     app.set_show_account_markers(presentation.show_markers);
+}
+
+/// Lists the profiles in the profile switcher's menu, with a check on the one
+/// the mail view shows. Slint writes each entry (`ProfileMenu.entry`), so the
+/// words in it are in the app's language, and a change of language lists them
+/// again.
+pub(super) fn show_profile_menu(app: &AppWindow) {
+    let active = app.get_active_mail_profile().id;
+    let menu = app.global::<ProfileMenu>();
+    let entries = app
+        .get_mail_profiles()
+        .iter()
+        .map(|profile| menu.invoke_entry(profile, active.clone()))
+        .collect::<Vec<_>>();
+    menu.set_entries(ModelRc::new(VecModel::from(entries)));
 }
 
 pub(super) fn refresh_connected_accounts(app: &AppWindow, state: &Rc<RefCell<InboxState>>) {

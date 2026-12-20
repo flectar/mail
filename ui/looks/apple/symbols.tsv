@@ -157,8 +157,8 @@ text-color	paintpalette 2020
 text-size	textformat.size 2019
 trash	trash 2019
 trash-filled	trash 2019
-typography	textformat.alt 2019
-typography-filled	textformat.alt 2019
+underline	underline 2019
+underline-filled	underline 2019
 undo	arrow.uturn.backward 2020
 upload	arrow.up.to.line 2019
 x	xmark 2019

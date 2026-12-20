@@ -40,16 +40,20 @@ const JMAP_MEMBERS: [&str; 14] = [
 /// The members an upload leaves to the server: `method`, which no
 /// CalendarEvent has; the product, creation time, last update and
 /// sequence, which the server sets as the event's origin (draft section
-/// 5.9); and the `iCalendar` member of the mapping (its section 5.1), which
-/// Stalwart ignores and Cyrus refuses.
+/// 5.9); and [`ICALENDAR`].
 const SERVER_MEMBERS: [&str; 6] = [
-    "method",
-    "prodId",
-    "created",
-    "updated",
-    "sequence",
-    "iCalendar",
+    "method", "prodId", "created", "updated", "sequence", ICALENDAR,
 ];
+
+/// The member of the mapping (its section 5.1) that keeps what iCalendar
+/// has and JSCalendar doesn't, such as an alarm's DESCRIPTION. Stalwart
+/// ignores it and Cyrus refuses it, in the event and in the objects that
+/// may carry one.
+const ICALENDAR: &str = "iCalendar";
+
+/// The maps of an event whose objects may carry an `iCalendar` member of
+/// their own: alerts, locations and participants (mapping section 5.1).
+const WITH_ICALENDAR: [&str; 3] = ["alerts", "locations", "participants"];
 
 /// The members of an event that are the user's own in a shared calendar
 /// (draft section 5.4), the only ones the user may change in an event whose
@@ -102,19 +106,51 @@ fn event_of(ical: &str, uid: &str) -> Result<Event, Error> {
 }
 
 /// Takes out what an upload leaves to the server or to JMAP, also from the
-/// patches of occurrences.
+/// objects of the event that may carry an `iCalendar` member (see
+/// [`WITH_ICALENDAR`]) and from the patches of occurrences.
 fn strip(event: &mut Map<String, Value>) {
     let left_out =
         |member: &str| JMAP_MEMBERS.contains(&member) || SERVER_MEMBERS.contains(&member);
     event.retain(|member, _| !left_out(member.as_str()));
+    for map in WITH_ICALENDAR {
+        if let Some(objects) = event.get_mut(map) {
+            strip_objects(objects);
+        }
+    }
     if let Some(Value::Object(overrides)) = event.get_mut(OVERRIDES) {
         for patch in overrides.values_mut() {
             if let Value::Object(patch) = patch {
                 patch.retain(|pointer, _| {
-                    patch::tokens(pointer)
-                        .first()
-                        .is_none_or(|first| !left_out(first.as_str()))
+                    let path = patch::tokens(pointer);
+                    let nested = matches!(
+                        path.as_slice(),
+                        [map, _, member, ..]
+                            if WITH_ICALENDAR.contains(&map.as_str()) && member == ICALENDAR
+                    );
+                    !nested && path.first().is_none_or(|first| !left_out(first.as_str()))
                 });
+                for (pointer, value) in patch.iter_mut() {
+                    match patch::tokens(pointer).as_slice() {
+                        [map] if WITH_ICALENDAR.contains(&map.as_str()) => strip_objects(value),
+                        [map, _] if WITH_ICALENDAR.contains(&map.as_str()) => {
+                            if let Value::Object(object) = value {
+                                object.remove(ICALENDAR);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Takes the `iCalendar` member out of each object of a map of them.
+fn strip_objects(objects: &mut Value) {
+    if let Value::Object(objects) = objects {
+        for object in objects.values_mut() {
+            if let Value::Object(object) = object {
+                object.remove(ICALENDAR);
             }
         }
     }
@@ -251,41 +287,129 @@ pub fn edits(
         merged.remove("mainLocationId");
     }
 
-    let merged = Value::Object(merged);
+    Ok(Edit::Patch(upload_patch(&target, &merged)))
+}
+
+/// The PatchObject that turns the server's event `server` into `changed`:
+/// each member that differs, down to where both have it, and each
+/// occurrence that differs whole, so that a member its patch sets to null
+/// does (draft section 5.9.1).
+pub(super) fn upload_patch(
+    server: &Map<String, Value>,
+    changed: &Map<String, Value>,
+) -> Map<String, Value> {
+    let changed = Value::Object(changed.clone());
     let mut out = Map::new();
-    for (path, value) in patch::diff(&merged, &Value::Object(target)) {
+    for (path, value) in patch::diff(&changed, &Value::Object(server.clone())) {
         let (path, value) = match path.first() {
             Some(first) if first == OVERRIDES && path.len() > 2 => {
                 let path = path[..2].to_vec();
-                let value = find_in(&merged, &path).cloned().unwrap_or(Value::Null);
+                let value = find_in(&changed, &path).cloned().unwrap_or(Value::Null);
                 (path, value)
             }
             _ => (path, value),
         };
         out.insert(patch::pointer(&path), value);
     }
-    Ok(Edit::Patch(out))
+    out
 }
 
-/// Whether the PatchObject `patch` changes only the members of an event
-/// that are the user's own (see [`PER_USER`]), also in its occurrences.
-pub fn per_user_only(patch: &Map<String, Value>) -> bool {
-    let own = |pointer: &str| {
-        patch::tokens(pointer)
-            .first()
+/// The alerts of the event `uid` itself in the iCalendar `ical`, as an
+/// upload sets them whole: null when it has none.
+pub fn alerts_of(ical: &str, uid: &str) -> Result<Value, Error> {
+    Ok(event_of(ical, uid)?.remove("alerts").unwrap_or(Value::Null))
+}
+
+/// Whether the PatchObject `patch` of the server's event `server` changes
+/// only the members of an event that are the user's own (see
+/// [`PER_USER`]), also in its occurrences (see [`changes_only`]).
+pub fn per_user_only(patch: &Map<String, Value>, server: &Map<String, Value>) -> bool {
+    changes_only(patch, server, |path| {
+        path.first()
             .is_some_and(|first| PER_USER.contains(&first.as_str()))
+    })
+}
+
+/// Whether the PatchObject `patch` of the server's event `server` changes
+/// only what `allowed` admits, by the path of each member, in the event or
+/// its occurrences. Occurrences may come whole in a patch, as the event's
+/// map of them or one each (see [`edits`]), so they are told by what they
+/// change of the server's.
+fn changes_only(
+    patch: &Map<String, Value>,
+    server: &Map<String, Value>,
+    allowed: impl Fn(&[String]) -> bool,
+) -> bool {
+    let empty = Map::new();
+    let kept = server
+        .get(OVERRIDES)
+        .and_then(Value::as_object)
+        .unwrap_or(&empty);
+    // Whether the occurrence `key` as `new` has it, none when it goes,
+    // differs from the server's only in what is allowed.
+    let changed_only = |key: &str, new: Option<&Value>| {
+        let new = match new {
+            Some(Value::Object(new)) => new,
+            _ => return false,
+        };
+        let old = kept.get(key).and_then(Value::as_object).unwrap_or(&empty);
+        new.keys()
+            .chain(old.keys())
+            .filter(|member| new.get(*member) != old.get(*member))
+            .all(|member| allowed(&patch::tokens(member)))
     };
     patch.iter().all(|(pointer, value)| {
         let path = patch::tokens(pointer);
-        match path.first().map(String::as_str) {
-            Some(OVERRIDES) if path.len() == 2 => match value {
-                Value::Object(occurrence) => occurrence.keys().all(|key| own(key.as_str())),
-                _ => false,
-            },
-            Some(OVERRIDES) => path.get(2).is_some_and(|member| own(member.as_str())),
-            _ => own(pointer.as_str()),
+        match path.as_slice() {
+            [first] if first == OVERRIDES => value.as_object().is_some_and(|overrides| {
+                overrides
+                    .keys()
+                    .chain(kept.keys())
+                    .all(|key| changed_only(key, overrides.get(key)))
+            }),
+            [first, key] if first == OVERRIDES => changed_only(key, Some(value)),
+            [first, key, member, rest @ ..] if first == OVERRIDES => {
+                kept.contains_key(key) && allowed(&[patch::tokens(member), rest.to_vec()].concat())
+            }
+            _ => allowed(&path),
         }
     })
+}
+
+/// Whether the PatchObject `patch` of the server's event `server` changes
+/// only how the participant whose calendar address is the email `address`
+/// answers (see [`ANSWER`]), in the event or its occurrences (see
+/// [`changes_only`]): an answer to an invitation, which a guest may give
+/// in an event whose server isn't its origin (draft section 5.9.2).
+pub fn answer_only(patch: &Map<String, Value>, server: &Map<String, Value>, address: &str) -> bool {
+    let theirs: Vec<&str> = server
+        .get("participants")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter(|(_, participant)| {
+            participant
+                .get("calendarAddress")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .and_then(|uri| {
+                    uri.get(..7)
+                        .filter(|scheme| scheme.eq_ignore_ascii_case("mailto:"))
+                        .map(|_| uri[7..].trim())
+                })
+                .is_some_and(|email| email.eq_ignore_ascii_case(address.trim()))
+        })
+        .map(|(id, _)| id.as_str())
+        .collect();
+    let answers = |path: &[String]| match path {
+        [member, id, field] => {
+            member == "participants"
+                && theirs.contains(&id.as_str())
+                && ANSWER.contains(&field.as_str())
+        }
+        _ => false,
+    };
+    !patch.is_empty() && changes_only(patch, server, answers)
 }
 
 /// The changes that turn `before` into `after`. A map of the event that
@@ -888,22 +1012,152 @@ mod tests {
         assert!(creation(&ical, "other@example.com").is_err());
     }
 
+    /// A reminder as this app writes one (see
+    /// `crate::calendar::edit::with_reminders`), with a DESCRIPTION that
+    /// JSCalendar keeps only in the alert's `iCalendar` member.
+    fn reminder(uid: &str, description: &str) -> String {
+        format!(
+            "BEGIN:VALARM\r\nUID:{uid}\r\nACTION:DISPLAY\r\nDESCRIPTION:{description}\r\n\
+             TRIGGER:-PT15M\r\nEND:VALARM\r\n"
+        )
+    }
+
+    fn has_icalendar(value: &Value) -> bool {
+        match value {
+            Value::Object(object) => object
+                .iter()
+                .any(|(key, value)| key.contains(ICALENDAR) || has_icalendar(value)),
+            Value::Array(values) => values.iter().any(has_icalendar),
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn reminders_go_up_without_what_only_icalendar_keeps() {
+        const ALARM: &str = "1f0e6f4c-5b8e-4d7e-9c3a-2b6d8e9f0a1b";
+        let alarm = reminder(ALARM, "Reminder");
+        let ical = standup(&alarm, &moved("20261214", "110000", &alarm));
+        let event = creation(&ical, UID).unwrap();
+        assert!(!has_icalendar(&Value::Object(event.clone())), "{event:#?}");
+        assert_eq!(event["alerts"][ALARM]["trigger"]["offset"], "-PT15M");
+
+        // Added to the series and to an occurrence moved before.
+        let base = standup("", &moved("20261214", "110000", ""));
+        let patch = patch_of(edits(&base, &ical, &base, &served(&base), UID).unwrap());
+        assert!(!has_icalendar(&Value::Object(patch.clone())), "{patch:#?}");
+        assert!(patch.contains_key("alerts"), "{patch:#?}");
+
+        // An occurrence whose reminder reads otherwise only in iCalendar
+        // has nothing to change.
+        let other = standup(
+            &alarm,
+            &moved("20261214", "110000", &reminder(ALARM, "Leave now")),
+        );
+        let patch = patch_of(edits(&ical, &other, &ical, &served(&ical), UID).unwrap());
+        assert!(patch.is_empty(), "{patch:#?}");
+    }
+
     #[test]
     fn per_user_changes_are_told_apart() {
+        // A series whose occurrence of 14 December was moved, with alerts of
+        // its own.
+        let server = json!({
+            "title": "Standup",
+            "recurrenceOverrides": {"2026-12-14T09:30:00": {
+                "start": "2026-12-14T11:00:00",
+                "alerts": {"a2": {"trigger": {"offset": "-PT5M"}}},
+            }},
+        });
+        let server = server.as_object().unwrap();
         let own = json!({
             "alerts": {"a1": {"trigger": {"offset": "-PT15M"}}},
             "keywords/work": true,
             "recurrenceOverrides/2026-12-14T09:30:00/alerts": null,
         });
-        assert!(per_user_only(own.as_object().unwrap()));
-        let whole = json!({"recurrenceOverrides/2026-12-14T09:30:00": {"alerts": null}});
-        assert!(per_user_only(whole.as_object().unwrap()));
+        assert!(per_user_only(own.as_object().unwrap(), server));
+        // An occurrence that comes whole is told by what it changes.
+        for whole in [
+            json!({"recurrenceOverrides/2026-12-14T09:30:00": {"start": "2026-12-14T11:00:00"}}),
+            json!({"recurrenceOverrides": {"2026-12-14T09:30:00": {
+                "start": "2026-12-14T11:00:00",
+                "alerts": {"a2": {"trigger": {"offset": "-PT10M"}}},
+            }}}),
+        ] {
+            assert!(per_user_only(whole.as_object().unwrap(), server), "{whole}");
+        }
         for others in [
             json!({"title": "Mine now"}),
             json!({"recurrenceOverrides/2026-12-14T09:30:00": {"start": "2026-12-14T10:00:00"}}),
             json!({"recurrenceOverrides": {"2026-12-14T09:30:00": {"excluded": true}}}),
+            json!({"recurrenceOverrides": {}}),
+            json!({"recurrenceOverrides/2026-12-21T09:30:00/alerts": null}),
         ] {
-            assert!(!per_user_only(others.as_object().unwrap()), "{others}");
+            assert!(
+                !per_user_only(others.as_object().unwrap(), server),
+                "{others}"
+            );
+        }
+    }
+
+    #[test]
+    fn answers_are_told_apart() {
+        let server = json!({
+            "participants": {
+                "boss": {"calendarAddress": "mailto:boss@example.com", "roles": {"owner": true}},
+                "me": {"calendarAddress": "MAILTO:Me@Example.com", "participationStatus": "needs-action"}
+            },
+            "recurrenceOverrides": {"2026-12-14T09:30:00": {"title": "Moved"}}
+        });
+        let server = server.as_object().unwrap();
+        let only =
+            |patch: &Value| answer_only(patch.as_object().unwrap(), server, " me@example.com ");
+        for answer in [
+            json!({"participants/me/participationStatus": "accepted"}),
+            json!({
+                "participants/me/participationStatus": "declined",
+                "participants/me/scheduleSequence": 2
+            }),
+            // An occurrence the server changed apart, whole or by its
+            // members, and one it didn't.
+            json!({"recurrenceOverrides/2026-12-14T09:30:00": {
+                "title": "Moved", "participants/me/participationStatus": "tentative"
+            }}),
+            json!({
+                "recurrenceOverrides/2026-12-14T09:30:00/participants~1me~1participationStatus":
+                    "tentative"
+            }),
+            json!({"recurrenceOverrides/2026-12-21T09:30:00": {
+                "participants/me/participationStatus": "declined"
+            }}),
+            // The occurrences whole.
+            json!({"recurrenceOverrides": {
+                "2026-12-14T09:30:00": {"title": "Moved"},
+                "2026-12-21T09:30:00": {"participants/me/participationStatus": "declined"}
+            }}),
+        ] {
+            assert!(only(&answer), "{answer}");
+        }
+        for more in [
+            json!({}),
+            json!({"participants/boss/participationStatus": "declined"}),
+            json!({"participants/me/participationStatus": "accepted", "title": "Mine"}),
+            json!({"participants/me/roles": {"chair": true}}),
+            json!({"participants/me": {"calendarAddress": "mailto:me@example.com"}}),
+            // The server's change of the occurrence undone, the occurrence
+            // gone, or one the server doesn't have changed by its members.
+            json!({"recurrenceOverrides/2026-12-14T09:30:00": {
+                "participants/me/participationStatus": "tentative"
+            }}),
+            json!({"recurrenceOverrides/2026-12-14T09:30:00": null}),
+            json!({
+                "recurrenceOverrides/2026-12-21T09:30:00/participants~1me~1participationStatus":
+                    "declined"
+            }),
+            json!({"recurrenceOverrides": {
+                "2026-12-21T09:30:00": {"participants/me/participationStatus": "declined"}
+            }}),
+        ] {
+            assert!(!only(&more), "{more}");
         }
     }
 }
