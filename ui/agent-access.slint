@@ -50,6 +50,9 @@ export global AgentAccess {
     in property <bool> setup-failed: false;
     // Whether the platform can show an agent's draft in its own review window.
     in property <bool> ask-to-send: true;
+    // Whether agents' apps can open the files Flectar Mail does, so agents
+    // can attach and save files. Apps on OpenHarmony see only their own.
+    in property <bool> shares-files: true;
     // Settings shows the page, or stopped showing it.
     callback page-shown(bool);
     in-out property <bool> enabled;

@@ -63,6 +63,7 @@ pub(crate) fn register(app: &AppWindow, state: &Rc<RefCell<InboxState>>, runtime
     {
         ui.set_local_http(true);
         ui.set_ask_to_send(false);
+        ui.set_shares_files(false);
         page.show_http_setup();
     }
     #[cfg(desktop)]

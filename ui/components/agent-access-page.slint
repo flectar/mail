@@ -185,9 +185,9 @@ export component AgentAccessPage inherits VerticalLayout {
                 description-color: root.faint-text;
                 toggled(checked) => { AgentAccess.set-can-write-drafts(checked); }
             }
-            Rectangle { height: 1px; background: root.card-border-color; }
+            if AgentAccess.shares-files : Rectangle { height: 1px; background: root.card-border-color; }
             // Only drafts take files, thus the switch works with Write drafts.
-            SettingsSwitchRow {
+            if AgentAccess.shares-files : SettingsSwitchRow {
                 compact: root.compact;
                 title: @tr("Attach files");
                 description: @tr("Agents can attach files from your computer to their drafts. Links, hidden files and folders, and the files of Flectar Mail stay closed to them.");
@@ -197,8 +197,8 @@ export component AgentAccessPage inherits VerticalLayout {
                 description-color: root.faint-text;
                 toggled(checked) => { AgentAccess.set-can-attach-files(checked); }
             }
-            Rectangle { height: 1px; background: root.card-border-color; }
-            SettingsSwitchRow {
+            if AgentAccess.shares-files : Rectangle { height: 1px; background: root.card-border-color; }
+            if AgentAccess.shares-files : SettingsSwitchRow {
                 compact: root.compact;
                 title: @tr("Save attachments");
                 description: @tr("Agents can save the files attached to messages as new files on your computer. They never replace a file, and never save in hidden folders or in folders that start programs.");
