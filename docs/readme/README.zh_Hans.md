@@ -26,7 +26,7 @@
     <a href="https://discord.gg/Jk5TUhwdUx"><img src="https://img.shields.io/badge/chat-Discord-5865f2?style=flat&logo=discord&labelColor=white" alt="Discord 聊天"></a>
   </p>
   <p>
-    <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/language-Rust%201.95%2B-dea584?style=flat" alt="开发语言：Rust 1.95+"></a>
+    <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/language-Rust%201.97%2B-dea584?style=flat" alt="开发语言：Rust 1.97+"></a>
     <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20%7C%20iOS-475569?style=flat" alt="支持平台：Windows、macOS、Linux、Android、iOS">
   </p>
 </div>
@@ -428,7 +428,7 @@ Gmail，以及未包含 Flectar Mail 注册的构建版本中的 Outlook，需�
 | 🌍 **翻译** | 在 [Weblate](https://translate.flectar.com/) 上翻译应用、改进现有译文或参与审校，无需编程或 GitHub 使用经验。译文会以拉取请求的形式提交到本仓库，贡献者可在 GitHub 上获得署名。README 译文在本仓库中维护，详见[翻译贡献指南](../../CONTRIBUTING.md#translations)。 |
 | ♿ **无障碍** | 提供键盘导航、浅色和深色主题以及灵活的布局，无障碍支持仍在持续改进。有关现有功能、测试局限以及如何报告使用障碍，请参阅 [ACCESSIBILITY.md](../../ACCESSIBILITY.md)。 |
 | 🔒 **安全** | 如需私下报告安全漏洞，请遵循 [SECURITY.md](../../SECURITY.md)。请勿在公开的问题报告中披露漏洞细节。 |
-| 🌐 **开源** | Flectar Mail 只有一个开源版本，没有单独划分的社区版，采用 [GNU Affero 通用公共许可证 v3](../../LICENSE) 授权。实际细节请阅读[许可说明](../../LICENSING.md)。 |
+| 🌐 **开源** | Flectar Mail 只有一个开源版本，没有单独划分的社区版，采用 [GNU Affero 通用公共许可证 v3](../../LICENSE) 授权，并附有适用于 Apple App Store 和 Slint 的[额外许可](../../LICENSING.md#additional-permissions)。实际细节请阅读[许可说明](../../LICENSING.md)。 |
 | 🛠️ **参与贡献** | 如需参与项目建设，请参阅 [CONTRIBUTING.md](../../CONTRIBUTING.md)。 |
 | 💬 **交流** | 在 [Discord](https://discord.gg/Jk5TUhwdUx) 上提问、分享想法，与开发团队和社区成员互动。 |
 

@@ -69,6 +69,9 @@ export component Tabs inherits TabTrackFace {
     horizontal-stretch: 0;
     vertical-stretch: 0;
     accessible-role: tab-list;
+    // Stacked tabs change with Up and Down, as the WAI-ARIA tabs pattern has
+    // it for a vertical tab list.
+    accessible-orientation: root.stacked ? Orientation.vertical : Orientation.horizontal;
     accessible-item-count: root.labels.length;
     accessible-delegate-focus: root.current;
 

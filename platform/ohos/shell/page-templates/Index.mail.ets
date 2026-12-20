@@ -10,6 +10,7 @@ import { preferences } from '@kit.ArkData';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import { util } from '@kit.ArkTS';
+import { copyFileBounded } from './FileStaging';
 import { scanQr as scanWithKit } from './ScanQr';
 import { publishNotification, setBadge, withdrawNotifications } from '../common/NotificationPublisher';
 
@@ -79,6 +80,7 @@ interface ImeCursor {
 interface StagedFile {
   path: string;
   name: string;
+  size: number;
 }
 
 // The exports of the native XComponent module (`onLoad` hands them over).
@@ -98,6 +100,8 @@ interface FlectarNativeModule {
     imagePath: string) => void;
   setNotificationAvailability?: (state: number) => void;
   notificationResponse?: (payload: string, openOnly: boolean) => void;
+  oauthRedirect?: (uri: string) => void;
+  appSetActive?: (active: boolean) => void;
 }
 
 @Entry
@@ -120,6 +124,13 @@ struct Index {
   private pendingImePassword: boolean | undefined = undefined;
   private pendingImeReason: inputMethod.RequestKeyboardReason | undefined = undefined;
   private observedWindow: window.Window | undefined = undefined;
+  // The app is in front of the user. The ability and window lifecycle both
+  // report it; the native side uses it for permission prompts and checks.
+  private pageActive: boolean = false;
+  private setAppActive(active: boolean): void {
+    this.pageActive = active;
+    this.nativeModule?.appSetActive?.(active);
+  }
   // Moving the window moves the surface on the screen without a layout pass.
   private windowRectHandler = (_options: window.RectChangeOptions): void => {
     this.applyImeCursor();
@@ -128,11 +139,28 @@ struct Index {
     if (type === window.WindowEventType.WINDOW_ACTIVE) {
       this.imeReattachTried = false;
       this.reattachIme();
+      this.setAppActive(true);
       this.refreshNotificationAvailability();
+    } else if (type === window.WindowEventType.WINDOW_INACTIVE
+      || type === window.WindowEventType.WINDOW_HIDDEN) {
+      this.setAppActive(false);
     }
   };
+  private appForegroundHandler: () => void = (): void => {
+    this.setAppActive(true);
+    this.refreshNotificationAvailability();
+  };
   private appBackgroundHandler: () => void = (): void => {
+    this.setAppActive(false);
     this.nativeModule?.suspendPreview?.();
+  };
+  private oauthRedirectHandler = (uri: string): void => {
+    if (this.nativeModule?.oauthRedirect !== undefined) {
+      AppStorage.setOrCreate('flectarOAuthRedirect', '');
+      this.nativeModule.oauthRedirect(uri);
+    } else {
+      AppStorage.setOrCreate('flectarOAuthRedirect', uri);
+    }
   };
   private notificationResponseHandler = (payload: string, openOnly?: boolean): void => {
     // Only the ability's word lets a payload act; anything else only opens,
@@ -176,9 +204,11 @@ struct Index {
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
       AppStorage.setOrCreate('flectarColorMode', context.config.colorMode ?? -1);
+      context.eventHub.on('flectarForeground', this.appForegroundHandler);
       context.eventHub.on('flectarBackground', this.appBackgroundHandler);
       context.eventHub.on('flectarMemoryLevel', this.memoryLevelHandler);
       context.eventHub.on('flectarNotificationPayload', this.notificationResponseHandler);
+      context.eventHub.on('flectarOAuthRedirect', this.oauthRedirectHandler);
     } catch (error) {
       hilog.error(0x0000, LOG_TAG, 'could not read the system color mode: %{public}s',
         (error as BusinessError).message);
@@ -202,10 +232,12 @@ struct Index {
     this.applySystemColorScheme(this.colorMode);
     this.applyReduceMotion();
     this.observeWindow();
+    this.setAppActive(true);
     this.refreshNotificationAvailability();
   }
 
   onPageHide(): void {
+    this.setAppActive(false);
     this.nativeModule?.suspendPreview?.();
   }
 
@@ -229,9 +261,11 @@ struct Index {
     }
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      context.eventHub.off('flectarForeground', this.appForegroundHandler);
       context.eventHub.off('flectarBackground', this.appBackgroundHandler);
       context.eventHub.off('flectarMemoryLevel', this.memoryLevelHandler);
       context.eventHub.off('flectarNotificationPayload', this.notificationResponseHandler);
+      context.eventHub.off('flectarOAuthRedirect', this.oauthRedirectHandler);
     } catch (error) {
       hilog.error(0x0000, LOG_TAG, 'background listener cleanup failed: %{public}s',
         (error as BusinessError).message);
@@ -753,6 +787,8 @@ struct Index {
     this.observeWindow();
     this.refreshNotificationAvailability();
     this.deliverPendingNotification();
+    this.deliverPendingOAuthRedirect();
+    this.nativeModule?.appSetActive?.(this.pageActive);
   }
 
   // A notification that launched the app arrives before the XComponent has
@@ -766,6 +802,16 @@ struct Index {
     AppStorage.setOrCreate('flectarNotificationPayload', '');
     AppStorage.setOrCreate('flectarNotificationOpenOnly', true);
     this.nativeModule?.notificationResponse?.(pending, openOnly);
+  }
+
+  // A browser sign-in that returned while the page was still loading.
+  private deliverPendingOAuthRedirect(): void {
+    const pending = AppStorage.get<string>('flectarOAuthRedirect');
+    if (pending === undefined || pending.length === 0) {
+      return;
+    }
+    AppStorage.setOrCreate('flectarOAuthRedirect', '');
+    this.nativeModule?.oauthRedirect?.(pending);
   }
 
   private reportBridgeResult(
@@ -1033,8 +1079,8 @@ struct Index {
         this.reportBridgeResult(requestId, '', '', '');
         return;
       }
-      await this.checkSpace(context, uris, SINGLE_DOCUMENT_LIMIT);
-      const staged = await this.stageCopy(context, uris[0]);
+      const budget = await this.checkSpace(context, uris, SINGLE_DOCUMENT_LIMIT);
+      const staged = await this.stageCopy(context, uris[0], budget);
       hilog.info(0x0000, LOG_TAG, 'picker imported a document (%{public}d picked)', uris.length);
       if (!this.reportBridgeResult(requestId, staged.path, staged.name, '')) {
         // The native request timed out or was cancelled while the picker was
@@ -1084,9 +1130,11 @@ struct Index {
         this.reportBridgeResult(requestId, '', '', '');
         return;
       }
-      await this.checkSpace(context, uris, Number.MAX_SAFE_INTEGER);
+      let remaining = await this.checkSpace(context, uris, Number.MAX_SAFE_INTEGER);
       for (const uri of uris) {
-        staged.push(await this.stageCopy(context, uri));
+        const file = await this.stageCopy(context, uri, remaining);
+        staged.push(file);
+        remaining -= file.size;
       }
       const result = this.reportBridgeResult(requestId, JSON.stringify(staged), '', '');
       if (!result) {
@@ -1711,11 +1759,12 @@ struct Index {
     return raw;
   }
 
-  // Check the picked documents' sizes before anything is copied: their total
-  // against `maxBytes`, and against the free space, which a copy never takes
-  // below the reserve.
+  // Check the picked documents' reported sizes before anything is copied:
+  // their total against `maxBytes`, and against the free space, which a copy
+  // never takes below the reserve. Returns the most the actual copy may take,
+  // since a provider can report less than it streams.
   private async checkSpace(
-    context: common.UIAbilityContext, uris: string[], maxBytes: number): Promise<void> {
+    context: common.UIAbilityContext, uris: string[], maxBytes: number): Promise<number> {
     let total = 0;
     for (const uri of uris) {
       const file = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY);
@@ -1728,12 +1777,15 @@ struct Index {
     if (total > maxBytes) {
       throw new Error('File exceeds the transfer limit.');
     }
-    if (total + FREE_SPACE_RESERVE > await statfs.getFreeSize(context.cacheDir)) {
+    const free = await statfs.getFreeSize(context.cacheDir);
+    if (total + FREE_SPACE_RESERVE > free) {
       throw new Error('There is not enough free space on this device.');
     }
+    return Math.min(maxBytes, Math.max(0, free - FREE_SPACE_RESERVE));
   }
 
-  private async stageCopy(context: common.UIAbilityContext, uri: string): Promise<StagedFile> {
+  private async stageCopy(
+    context: common.UIAbilityContext, uri: string, maxBytes: number): Promise<StagedFile> {
     const directory = `${context.cacheDir}/imports`;
     try {
       await fileIo.mkdir(directory, true);
@@ -1757,16 +1809,16 @@ struct Index {
         ? raw.substring(dot).replace(/[^A-Za-z0-9.]/g, '').substring(0, 12)
         : '';
       const destination = `${directory}/import-${util.generateRandomUUID(true)}${extension}`;
-      const target = await fileIo.open(
-        destination,
-        fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC,
-      );
       try {
-        await fileIo.copyFile(source.fd, target.fd);
-      } finally {
-        await fileIo.close(target);
+        const size = await copyFileBounded(source.fd, destination, maxBytes);
+        return { path: destination, name: raw, size };
+      } catch (error) {
+        await fileIo.unlink(destination).catch((unlinkError: BusinessError): void => {
+          hilog.info(0x0000, LOG_TAG, 'could not remove partial import: %{public}s',
+            unlinkError.message ?? String(unlinkError));
+        });
+        throw new Error((error as BusinessError).message ?? String(error));
       }
-      return { path: destination, name: raw };
     } finally {
       await fileIo.close(source);
     }

@@ -49,6 +49,8 @@ pub enum AuthKind {
 pub enum MailProtocol {
     /// The Gmail REST API for synchronization, labels, drafts, and sending.
     Gmail,
+    /// Microsoft Graph for an Outlook or Microsoft 365 mailbox.
+    Graph,
     /// IMAP access with SMTP submission.
     Imap,
     /// RFC 8620/8621 JMAP Mail and EmailSubmission.
@@ -74,6 +76,7 @@ impl MailProtocol {
             Self::Pop3 => "pop3",
             Self::Local => "local",
             Self::Exchange => "exchange",
+            Self::Graph => "graph",
         }
     }
 
@@ -85,6 +88,7 @@ impl MailProtocol {
             "pop3" => Some(Self::Pop3),
             "local" => Some(Self::Local),
             "exchange" => Some(Self::Exchange),
+            "graph" => Some(Self::Graph),
             _ => None,
         }
     }
@@ -95,7 +99,7 @@ impl MailProtocol {
     pub const fn has_multi_mailbox_messages(self) -> bool {
         match self {
             Self::Gmail | Self::Jmap => true,
-            Self::Imap | Self::Pop3 | Self::Local | Self::Exchange => false,
+            Self::Imap | Self::Pop3 | Self::Local | Self::Exchange | Self::Graph => false,
         }
     }
 }
@@ -316,6 +320,11 @@ pub struct MailConnectionSettings {
     /// validity checks still apply. Contains public certificates, never keys.
     #[serde(default)]
     pub trusted_certificate_pem: String,
+    /// Server certificates the user accepted for this account although they
+    /// don't name its servers (#891). Each covers one certificate on one
+    /// host and port, and waives only the name check.
+    #[serde(default)]
+    pub certificate_exceptions: Vec<CertificateException>,
     /// The proxy the account's connections go through: the app's, none, or
     /// its own (#250).
     #[serde(default)]
@@ -350,6 +359,7 @@ impl MailConnectionSettings {
             incoming_security,
             smtp_security,
             trusted_certificate_pem: String::new(),
+            certificate_exceptions: Vec::new(),
             proxy: crate::net::proxy::AccountProxy::App,
             incoming_login: LoginMethod::Automatic,
             smtp_login: LoginMethod::Automatic,
@@ -365,6 +375,41 @@ impl MailConnectionSettings {
             .map_or(crate::net::timeouts::STANDARD, |seconds| {
                 std::time::Duration::from_secs(u64::from(seconds))
             })
+    }
+}
+
+/// A server certificate the user accepted for one of an account's servers
+/// although it is issued for other names, as when a hosting provider serves
+/// its own certificate for every domain it hosts (#891). The certificate's
+/// chain and validity period are still checked, and a new certificate,
+/// such as a renewed one, needs to be accepted again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CertificateException {
+    /// The server's host name as the account names it.
+    pub host: String,
+    pub port: u16,
+    /// SHA-256 of the server's certificate (DER), as lowercase hex.
+    pub sha256: String,
+    /// What the certificate says, to show beside a new certificate the
+    /// server presents later: the DNS names it's issued for, the
+    /// organization it's issued to and who issued it.
+    #[serde(default)]
+    pub names: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub organization: Option<String>,
+    #[serde(default)]
+    pub issuer: String,
+    /// When the certificate expires, in seconds since 1970, to show.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_after: Option<i64>,
+}
+
+impl CertificateException {
+    /// Whether this exception is for the server at `host` and `port`. Host
+    /// names compare without regard to case, as DNS names do.
+    pub fn is_for(&self, host: &str, port: u16) -> bool {
+        self.port == port && self.host.eq_ignore_ascii_case(host)
     }
 }
 
@@ -606,8 +651,10 @@ pub struct AccountSettings {
     /// How often the account checks for new mail.
     #[serde(default)]
     pub check_interval: CheckInterval,
-    /// IMAP and JMAP accounts: the server tells of new mail as it arrives
-    /// (IMAP IDLE, JMAP's event source). Off, the account checks at its
+    /// IMAP, JMAP, Gmail and Exchange accounts: the server tells of new
+    /// mail as it arrives (IMAP IDLE, JMAP's event source; for Gmail, IMAP
+    /// IDLE wakes the sync through its API; for Exchange, the streaming
+    /// notifications of its web services). Off, the account checks at its
     /// interval instead. An account that checks only when asked doesn't
     /// listen either.
     #[serde(default = "push_default")]
@@ -1245,7 +1292,7 @@ impl AccountConfig {
         self.opens_jmap_shared_mailboxes()
             || self.provider == Provider::Microsoft
                 && self.auth_kind == AuthKind::Oauth2
-                && self.mail_protocol == MailProtocol::Imap
+                && matches!(self.mail_protocol, MailProtocol::Imap | MailProtocol::Graph)
                 && !self.personal_microsoft_account()
     }
 
@@ -1281,7 +1328,9 @@ impl AccountConfig {
             let same_kind = if shared.mail_protocol == MailProtocol::Jmap {
                 self.opens_jmap_shared_mailboxes()
             } else {
-                self.provider == Provider::Microsoft && self.auth_kind == AuthKind::Oauth2
+                self.provider == Provider::Microsoft
+                    && self.mail_protocol == shared.mail_protocol
+                    && self.auth_kind == AuthKind::Oauth2
             };
             same_kind
                 && !self.is_shared_mailbox()
@@ -1313,7 +1362,10 @@ impl AccountConfig {
     pub fn sends_mail(&self) -> bool {
         match self.mail_protocol {
             MailProtocol::Imap | MailProtocol::Pop3 => !self.smtp_host.is_empty(),
-            MailProtocol::Gmail | MailProtocol::Jmap | MailProtocol::Exchange => true,
+            MailProtocol::Gmail
+            | MailProtocol::Jmap
+            | MailProtocol::Exchange
+            | MailProtocol::Graph => true,
             MailProtocol::Local => false,
         }
     }
@@ -1827,6 +1879,74 @@ pub enum AddressBookChange {
     },
 }
 
+/// The calendars of a JMAP account as its server has them
+/// (draft-ietf-jmap-calendars section 4), for the user to manage.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct JmapCalendars {
+    /// Whether the user may create calendars there.
+    pub may_create: bool,
+    /// Whether the server has a default calendar, which the user can
+    /// choose.
+    pub has_default: bool,
+    /// By their `sortOrder`, then by name.
+    pub calendars: Vec<JmapCalendar>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct JmapCalendar {
+    /// The server's id of it.
+    pub id: String,
+    pub name: String,
+    /// The color it shows in on this device while it syncs here, else the
+    /// server's, as `#rrggbb`. None while it has none.
+    pub color: Option<String>,
+    /// The calendar on this device, while it syncs here.
+    pub calendar_id: Option<i64>,
+    /// Where new events go on this device.
+    pub is_default: bool,
+    /// Its events sync to this device. Those only in calendars the user
+    /// doesn't subscribe to stay on the server.
+    pub is_subscribed: bool,
+    /// The user may add and change its events.
+    pub may_write: bool,
+    /// The user may delete it.
+    pub may_delete: bool,
+    /// Others have access to it.
+    pub shared: bool,
+}
+
+/// A change to a JMAP account's calendars on its server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CalendarChange {
+    Create {
+        name: String,
+    },
+    Rename {
+        id: String,
+        name: String,
+    },
+    /// The color it shows in, as `#rrggbb`.
+    Recolor {
+        id: String,
+        color: String,
+    },
+    /// Its events sync to this device, or stay on the server.
+    Subscribe {
+        id: String,
+        subscribed: bool,
+    },
+    /// New events go to it.
+    MakeDefault {
+        id: String,
+    },
+    /// Deletes it, with its events that are in no other calendar.
+    Delete {
+        id: String,
+    },
+}
+
 /// Why a contacts file can't be imported at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -2077,6 +2197,11 @@ pub struct MessageDetail {
     pub from: Address,
     pub to: Vec<Address>,
     pub cc: Vec<Address>,
+    /// Where the author asks replies to go (RFC 5322 section 3.6.2), in
+    /// place of `from`. Empty when the message names none, and for mail
+    /// stored before Reply-To was kept, unless the original read for a reply
+    /// names it.
+    pub reply_to: Vec<Address>,
     pub subject: String,
     pub date: i64,
     pub is_read: bool,
@@ -3294,6 +3419,10 @@ pub struct MailboxBadgeCounts {
     pub archive: i64,
     pub spam: i64,
     pub trash: i64,
+    /// What to subtract from the other rows when a collapsed account leaves
+    /// out Spam and Trash. The rows themselves keep their regular badges.
+    #[serde(skip)]
+    pub spam_trash_overlap: SpamTrashOverlap,
     /// The inbox's split into Important and Other.
     pub important: i64,
     pub other: i64,
@@ -3304,6 +3433,15 @@ pub struct MailboxBadgeCounts {
     pub labels: Vec<(i64, i64)>,
     /// The built-in mailboxes that hold mail, read or not.
     pub non_empty: NonEmptyMailboxes,
+}
+
+/// Items listed in these mailboxes but unread only in Spam or Trash.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SpamTrashOverlap {
+    pub inbox: i64,
+    pub sent: i64,
+    pub archive: i64,
+    pub folders: std::collections::HashMap<i64, i64>,
 }
 
 /// Which of an account's built-in mailboxes hold mail, read or not, as
@@ -4393,6 +4531,10 @@ pub struct Settings {
     /// Show which account each mail-list row belongs to with a color marker.
     #[serde(default)]
     pub show_account_badges: bool,
+    /// Leave Spam and Trash out of a collapsed account's unread count. Open
+    /// accounts still show each folder's own count.
+    #[serde(default)]
+    pub exclude_spam_trash_from_account_unread: bool,
     /// Flectar Mail Sync carries passwords and sign-ins between the user's
     /// devices too, end-to-end encrypted, so accounts arrive signed in.
     #[serde(default = "default_true")]
@@ -4749,6 +4891,7 @@ impl Default for Settings {
             signature_defaults: std::collections::HashMap::new(),
             account_themes: std::collections::HashMap::new(),
             show_account_badges: false,
+            exclude_spam_trash_from_account_unread: false,
             sync_sign_ins: true,
             account_colors: std::collections::HashMap::new(),
             mail_profiles: Vec::new(),
@@ -4926,6 +5069,10 @@ pub struct CalendarConnection {
     pub last_error: Option<String>,
     /// Display names of the connection's calendars, in sidebar order.
     pub calendars: Vec<String>,
+    /// A CalDAV server syncing the calendars that the account's JMAP server
+    /// offers, which the user can switch to (see
+    /// [`crate::Core::use_jmap_calendars`]).
+    pub switches_to_jmap: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -5250,6 +5397,7 @@ mod tests {
             MailProtocol::Pop3,
             MailProtocol::Local,
             MailProtocol::Exchange,
+            MailProtocol::Graph,
         ] {
             assert_eq!(MailProtocol::parse(protocol.as_str()), Some(protocol));
         }
@@ -5498,6 +5646,18 @@ mod tests {
             MIN_WORKSPACE_LIST_PANE_WIDTH
         );
         assert!(serialized.get("mailLayout").is_none());
+    }
+
+    #[test]
+    fn leaving_spam_and_trash_out_of_account_unread_counts_round_trips() {
+        let mut settings: Settings =
+            serde_json::from_str(r#"{"theme":"system","undoSendSeconds":10}"#).unwrap();
+        assert!(!settings.exclude_spam_trash_from_account_unread);
+        settings.exclude_spam_trash_from_account_unread = true;
+        let serialized = serde_json::to_value(&settings).unwrap();
+        assert_eq!(serialized["excludeSpamTrashFromAccountUnread"], true);
+        let parsed: Settings = serde_json::from_value(serialized).unwrap();
+        assert!(parsed.exclude_spam_trash_from_account_unread);
     }
 
     #[test]

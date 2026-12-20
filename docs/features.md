@@ -253,10 +253,16 @@ Each account can check at its own pace. In its card in Settings → Accounts,
 **Check for new mail** keeps the interval from Settings → General → System, or
 checks every minute, 5, 15 or 30 minutes, or every hour, or only when the app
 starts and when you ask. **Instant updates** lets an IMAP or JMAP server tell
-Flectar Mail of new mail as soon as it arrives. Turned off, the account checks
-at its interval, which saves battery and data, and helps with a server that
-drops waiting connections. An account that checks only when you ask doesn't wait
-for updates either. **Server timeout** sets how long an IMAP, POP3 or JMAP
+Flectar Mail of new mail as soon as it arrives. A Gmail account then keeps one
+IMAP connection to Gmail that only waits for news of its Inbox, and checks
+through Gmail's API within seconds of it; when Gmail's IMAP can't be reached, as
+when a Google Workspace admin has turned IMAP off, the account checks at its
+interval. On Android and iOS, a Gmail account keeps this connection only while
+the app is open in front of you. Mail that Gmail's filters move past the Inbox
+still comes in with the next check at the interval. Turned off, the account
+checks at its interval, which saves battery and data, and helps with a server
+that drops waiting connections. An account that checks only when you ask doesn't
+wait for updates either. **Server timeout** sets how long an IMAP, POP3 or JMAP
 account waits for a slow server, or a slow connection to it, before it gives up.
 Every wait grows alike, from connecting and signing in to downloading
 attachments, and a change takes effect at once.
@@ -340,6 +346,30 @@ to the servers with the new settings before it saves them. The address stays as
 it is, because another address is another account. Other addresses an account
 sends from go on its **Signatures** tab, as
 [Sender addresses](#sender-addresses) describes.
+
+## Certificates issued for other names
+
+Some providers serve their own certificate for every domain they host, so a
+school's or company's mail server presents a certificate for the provider's
+name instead of its own. Flectar Mail refuses such a server by default, as
+someone impersonating it would look the same. When connecting fails only for
+that reason, the account form shows the names the certificate is issued for,
+its organization, issuer, validity, SHA-256 fingerprint and certification
+path, with a warning. The focus starts on **Don't trust**, which leaves it
+untrusted, and **Trust this certificate** accepts it for that server and port
+alone. The other checks still apply, so the certificate has to come from an
+authority the device trusts and be within its validity period.
+
+Each trusted certificate is listed in the account's form, where **Remove**
+takes it back. A trusted certificate covers one server and port. When the
+IMAP and SMTP servers present the same certificate, trusting it once covers
+both. When the server presents another certificate later, such as a renewed
+one, the account stops connecting and says the certificate changed. Providers
+renew certificates every few months, and each renewed certificate has to be
+trusted again the same way. Saving the account's form shows the new
+certificate beside the trusted one, with any difference in names,
+organization or issuer marked, and it's trusted only from there. Flectar Mail
+Sync takes trusted certificates to your other devices.
 
 ## Advanced account settings
 
@@ -427,6 +457,19 @@ days, so they offer no **If not empty**. The Inbox always shows, and so does the
 mailbox you have open, below **More** when it's under it. A mailbox with folders
 in it keeps its row while it's empty.
 
+With more than one account, the **Accounts** heading has a button beside **Add
+account** that collapses every account while any is expanded, and expands them
+all when every account is collapsed. Its tooltip reads **Collapse all accounts**
+or **Expand all accounts**. Expanding brings back each account's previous labels
+and **More** rows; accounts still start expanded.
+
+A collapsed account shows the sum of its folders' unread counts, except for
+Starred and Drafts. To leave out Spam and Trash too, turn off **Include Spam
+and Trash in account unread counts** in Settings → General → Appearance →
+Sidebar. This also leaves out conversations whose only unread mail is in Spam
+or Trash. Each folder keeps its own count when you expand the account. The
+choice syncs across devices and is included in account backups.
+
 Mail dragged from the list to a mailbox, folder or label in the sidebar goes
 there. Held for a second over a closed row, such as **More**, an account, or a
 folder or label with others in it, the mail opens the row, so it can go to one
@@ -453,28 +496,49 @@ every new message from one account, choose it under **Send new messages from**
 in Settings → General → Composing, and each device keeps its own choice. Replies
 and forwards go from the address the message reached either way.
 
+## Microsoft Graph mail
+
+New Outlook accounts [sign in with Microsoft Graph](install.md#signing-in-to-gmail-and-outlook).
+Flectar checks each folder for changes. It searches on this device, so
+results depend on the mail history and bodies you've downloaded. Graph
+downloads each message with all its attachments. With **Messages** selected,
+messages with attachments wait until you open them. Choose **Messages and
+attachments** to download whole messages up to 25 MiB ahead of time. Drafts
+you compose stay on this device until you send. You can move mail between
+folders in the mailbox, but you can't import messages or copy them from
+another account into a Graph mailbox.
+
+For large files, Flectar can [upload attachments to a temporary draft](https://learn.microsoft.com/en-us/graph/outlook-large-attachments)
+before sending. Microsoft documents a limitation with large uploads in
+shared mailboxes. Signed and encrypted messages must fit in a single request
+so their contents stay protected. If the complete signed or encrypted message
+exceeds 3 MiB, reduce the attachments or share a link instead.
+
 ## Shared mailboxes
 
 A work or school Outlook account can open the Microsoft 365 shared mailboxes
 your organization shares with it, such as a team's address. Choose **Add…**
 next to **Shared mailboxes** on the account's card in Settings → Accounts, or
 **Add shared mailbox…** in the account's menu in the sidebar, and type the
-shared mailbox's address. It opens with the Outlook account's sign-in, as in
-Microsoft's own apps, so there's nothing more to sign in to, and it gets a card
-and a place in the sidebar like any other account. Personal Microsoft accounts,
-such as Outlook.com ones, have no shared mailboxes.
+shared mailbox's address. It opens with the Outlook account's sign-in and
+gets a card and a place in the sidebar like any other account. With Graph,
+Microsoft may ask you to allow `Mail.ReadWrite.Shared` and `Mail.Send.Shared`
+when you add a shared mailbox. Personal Microsoft accounts, such as
+Outlook.com ones, have no shared mailboxes.
 
 Opening the mailbox takes Full Access to it, which the Microsoft 365 admin
-center calls Read and manage, and sending from it takes Send As. New
+center calls Read and manage. To send as the mailbox, ask for Send As.
+Graph also supports Send on Behalf, which shows your name to recipients. New
 permissions can take up to an hour to apply. Full Access given to a
 mail-enabled security group you're in works too. Type the mailbox's main
 address, as an alias doesn't open it.
 
-Mail you send from the shared mailbox goes out under its address. Microsoft
-keeps a copy in the Outlook account's Sent Items, and Flectar Mail files one in
-the shared mailbox's Sent folder. When Microsoft refuses to send as the shared
-mailbox, Flectar Mail says why, and the shared mailbox's other mail waits an
-hour, the time new permissions can take, rather than being refused too.
+With Graph, [Microsoft normally files the sent copy](https://learn.microsoft.com/en-us/graph/outlook-send-mail-from-other-user#sent-items-behavior)
+in the shared mailbox's Sent Items. With IMAP and SMTP, Microsoft keeps a
+copy in the Outlook account's Sent Items and Flectar Mail files one in the
+shared mailbox's Sent folder. If SMTP refuses to send as the shared mailbox,
+Flectar Mail holds its other outgoing mail for an hour to give new permissions
+time to apply.
 
 A shared mailbox opens for mail only. Its calendar, Teams meetings, automatic
 replies and OneDrive storage aren't available in Flectar Mail, as Microsoft
@@ -608,25 +672,27 @@ moved, cancelled or deleted, or you decline it.
 When Flectar Mail starts after a reminder was due, it still shows it until the
 event ends.
 
-Events from Google, Microsoft and CalDAV calendars remind you when their
-calendar says, so the reminders you set in their own apps work here too. In
-your own Outlook and CalDAV calendars, a reminder you dismiss or snooze is
-dismissed or snoozed on your other devices and in the calendar's other apps
-too, and one dismissed or snoozed in another app follows here where the
-calendar keeps track of that. In Google calendars, and in calendars someone
-shares with you, each device keeps its own. Events you make in Flectar Mail,
-and invitations from mail that only Flectar Mail keeps, use the **Default
-reminders** in Settings → Notifications: 15 minutes before the event unless you
-change them, and none for all-day events. An event you make in a Google,
-Microsoft or CalDAV calendar takes them along, so the calendar's other apps
-remind you too.
+Events from Google, Microsoft, CalDAV and JMAP calendars remind you when
+their calendar says, so the reminders you set in their own apps work here too.
+In your own Outlook, CalDAV and JMAP calendars, a reminder you dismiss or
+snooze is dismissed or snoozed on your other devices and in the calendar's
+other apps too, and one dismissed or snoozed in another app follows here where
+the calendar keeps track of that. A JMAP calendar someone shares with you does
+this too when they let you change your own reminders there. In Google
+calendars, and in other calendars someone shares with you, each device keeps
+its own. Events you make in Flectar Mail, and invitations from mail that only
+Flectar Mail keeps, use the **Default reminders** in Settings → Notifications:
+15 minutes before the event unless you change them, and none for all-day
+events. An event you make in a Google, Microsoft, CalDAV or JMAP calendar takes
+them along, so the calendar's other apps remind you too.
 
 To change an event's reminders, open it in the calendar and choose them under
 **Reminders**, up to five, or one in an Outlook calendar. They apply to every
 event of a repeating series, and an event on a calendar server keeps them
 there, so your other devices remind you at the same times. Reminders another
 app set for a fixed time or for when the event ends stay as they are, and
-events in a calendar you can only read keep theirs.
+events in a calendar you can only read keep theirs, unless it's a JMAP calendar
+that lets you change your own reminders there.
 
 **Snooze for** sets how long a snoozed reminder waits, 5 minutes by default.
 Reminders play a sound, once when several show together, which **Reminder
@@ -805,16 +871,16 @@ macOS asks you to confirm the change.
 Mail, calendars, and contacts sit side by side, synced over Google, Microsoft,
 CalDAV, CardDAV, and JMAP. Mailbox and calendar data are stored locally, so
 synced data stays useful without a connection. Saving an event on a Google,
-Microsoft or CalDAV calendar changes only what you edited, so its time zone,
-its guests' details, its alarms and what other calendar apps keep in it stay
-as they were.
-Besides the events you make here, you can edit the appointments in CalDAV and
-Google calendars you may write to, and the meetings you organize in your own
-CalDAV calendars. Invitations from others, events in a calendar you can only
-read, meetings in a calendar someone shares with you, and cancelled events open
-without **Edit**. When you change a meeting, your calendar server tells its
-guests if it sends invitations for you, and Flectar Mail mails an updated
-invitation to the guests it doesn't tell.
+Microsoft, CalDAV or JMAP calendar changes only what you edited, so its time
+zone, its guests' details, its alarms and what other calendar apps keep in it
+stay as they were.
+Besides the events you make here, you can edit the appointments in CalDAV,
+JMAP and Google calendars you may write to, and the meetings you organize in
+your own CalDAV and JMAP calendars. Invitations from others, events in a
+calendar you can only read, meetings in a calendar someone shares with you, and
+cancelled events open without **Edit**. When you change a meeting, your
+calendar server tells its guests if it sends invitations for you, and Flectar
+Mail mails an updated invitation to the guests it doesn't tell.
 The event editor includes a title, location, categories, an all-day switch,
 start and end date/time pickers, reminders and a formatted description.
 Separate categories with semicolons, or choose a suggestion from the selected
@@ -860,8 +926,24 @@ this device has no attendees. The event keeps a link to the message, so its
 details have **Open email**, which shows the message in whatever folder it's
 in, or says it's no longer on this device.
 
+A JMAP account whose server offers calendars syncs them with nothing to set
+up. Its row under Calendars on the account's card in Settings → Accounts shows
+the server, and its switch turns the sync off on this device. **Calendars** on
+that row lists the account's calendars on the server. Choose which ones sync,
+which one new events go to and the color each shows in, or create, rename and
+delete them. A calendar's color and the default chosen on another device
+follow here. An account that already syncs its calendars over CalDAV from the
+same server, signed in as the same user, keeps doing so until you choose
+**Switch to JMAP** on that server's row. That moves its events over as the
+same events, so their reminders don't come again, and keeps the colors, hidden
+calendars and default you chose. A CalDAV server signed in as someone else,
+such as a team's account, keeps syncing beside them. [Calendars over
+JMAP](jmap-calendars.md) describes how they sync.
+
 The Files view browses JMAP and WebDAV storage, searches mail attachments, keeps
-files offline, and previews PDFs, images and text.
+files offline, and previews PDFs, images and text. Under the name of each file
+and folder in your storage it says what that is, such as **PDF document** or
+**PNG image**, and the day it last changed.
 
 Outlook sometimes sends a message's files packed in one `winmail.dat`
 attachment. Opening the message unpacks it, up to 16 MB in all, and lists the
@@ -984,7 +1066,9 @@ replies from their provider's webmail.
 
 The composer's toolbar sets the font, size and color of text, a highlight
 behind it, and how each paragraph lines up, next to bold, italic, underline,
-strikethrough, lists, quotes, inline code and links. The font is **Default**,
+strikethrough, lists, quotes, inline code and links. Tools that don't fit are
+under **More tools** at the end of the toolbar, or on phones the toolbar scrolls
+sideways. The font is **Default**,
 which names none so that each reader sees their own, as with plain text, or
 serif or fixed width. On a desktop it can also be any font installed there,
 which **Installed fonts…** finds by its name. A message names an installed font
@@ -1240,7 +1324,8 @@ cancel it.
 
 ## Reply reminders
 
-**Remind me if no reply**, the bell in the composer, picks a time:
+**Remind me if no reply**, the bell beside **Schedule send** in the composer,
+or under **More options** on phones and in narrow windows, picks a time:
 **Tomorrow**, **In 3 days**, **In a week**, or your own. If nobody has replied
 by then, the conversation comes back to the top of the Inbox, marked **No
 reply yet**.
@@ -1425,8 +1510,8 @@ click changes it. **Join** opens an online meeting, and the calendar button
 opens the event in the calendar.
 
 Your answer reaches the organizer once, from wherever the event is kept.
-Microsoft and Google calendars answer through their own service, a CalDAV
-server that schedules for your address tells the organizer itself, and
+Microsoft and Google calendars answer through their own service, a CalDAV or
+JMAP server that schedules for your address tells the organizer itself, and
 otherwise Flectar Mail emails a reply from the address the invitation was sent
 to.
 
@@ -1625,9 +1710,10 @@ new device. Your mail, contacts and calendars keep syncing with your mail
 provider as before.
 
 Turn it on in Settings → Sync. To add a device, choose **Add a device** on one
-that already syncs. It shows a QR code for a phone to scan with **Scan QR
-code**, on the welcome screen or in Settings → Sync, and **Use a code** shows a
-code to type into **Enter code** instead. The other way around, a computer shows
+that already syncs. On the new device, choose **Sync with another device** on
+the welcome screen or go to Settings → Sync. Choose **Scan QR code** on a phone
+to scan the other device's screen. You can also choose **Use a code** on the
+other device and type it into **Enter code**. The other way around, a computer shows
 its own QR code with **Show QR code**, and a phone that syncs scans it from
 **Add a device**. Android phones scan with Google Play services and HarmonyOS
 phones with the system's scanner, neither of which needs the app to have camera

@@ -155,6 +155,55 @@ fn collapse_new_account_sections(
     }
 }
 
+/// The key of the account section in `InboxState::collapsed_sidebar_sections`.
+fn account_section_key(account_id: i64) -> String {
+    format!("account:{account_id}")
+}
+
+/// The profile changes before its mailbox rows arrive. Both the heading and
+/// its action follow the profile, including accounts still loading.
+struct SidebarAccounts {
+    connected: Vec<i64>,
+    local: Option<i64>,
+}
+
+impl SidebarAccounts {
+    fn for_view(state: &InboxState) -> Self {
+        Self {
+            connected: state
+                .connected_accounts
+                .iter()
+                .map(|account| account.id)
+                .filter(|id| state.shows_account(*id))
+                .collect(),
+            local: state.local_mail.map(|local| local.account_id),
+        }
+    }
+
+    fn ids(&self) -> impl Iterator<Item = i64> {
+        self.connected.iter().copied().chain(self.local)
+    }
+
+    fn any_open(&self, collapsed: &HashSet<String>) -> bool {
+        self.ids()
+            .any(|id| !collapsed.contains(&account_section_key(id)))
+    }
+
+    fn toggle_all(&self, collapsed: &mut HashSet<String>) {
+        if self.any_open(collapsed) {
+            collapsed.extend(self.ids().map(account_section_key));
+        } else {
+            for id in self.ids() {
+                collapsed.remove(&account_section_key(id));
+            }
+        }
+    }
+}
+
+pub(super) fn toggle_all_accounts(state: &mut InboxState) {
+    SidebarAccounts::for_view(state).toggle_all(&mut state.collapsed_sidebar_sections);
+}
+
 fn collapse_new_folder_sections(
     folder_ids: impl IntoIterator<Item = i64>,
     initialized: &mut HashSet<i64>,
@@ -292,12 +341,7 @@ pub(super) fn refresh_sidebar(state: &Rc<RefCell<InboxState>>) {
 
 pub(super) fn refresh_sidebar_with_motion(state: &Rc<RefCell<InboxState>>, animate: bool) {
     let mut state = state.borrow_mut();
-    let account_ids = state
-        .mailboxes
-        .iter()
-        .filter(|mailbox| mailbox.is_account)
-        .map(|mailbox| mailbox.account_id)
-        .collect::<Vec<_>>();
+    let accounts = SidebarAccounts::for_view(&state);
     let folder_ids = state
         .mailboxes
         .iter()
@@ -312,7 +356,7 @@ pub(super) fn refresh_sidebar_with_motion(state: &Rc<RefCell<InboxState>>, anima
         ..
     } = &mut *state;
     collapse_new_account_sections(
-        account_ids,
+        accounts.ids(),
         initialized_sidebar_accounts,
         collapsed_sidebar_sections,
     );
@@ -333,6 +377,7 @@ pub(super) fn refresh_sidebar_with_motion(state: &Rc<RefCell<InboxState>>, anima
         } else {
             &state.collapsed_folder_ids
         },
+        state.exclude_spam_trash_from_account_unread,
     );
     let statuses = crate::account_status::statuses(&state);
     for mailbox in mailboxes.iter_mut() {
@@ -375,20 +420,18 @@ pub(super) fn refresh_sidebar_with_motion(state: &Rc<RefCell<InboxState>>, anima
         })
     } else {
         make_sidebar_rows(
-            SidebarLayout::for_account_count(state.mail_accounts().len()),
+            &accounts,
             mailboxes,
             make_mailbox_rows(
                 &state.unified_mailboxes,
                 &state.profile_avatar_images,
                 &state.labels,
                 &no_collapsed_folders,
+                state.exclude_spam_trash_from_account_unread,
             ),
             labels,
             &gmail_account_ids,
             &state.collapsed_sidebar_sections,
-            state
-                .local_mail
-                .and_then(|local| i32::try_from(local.account_id).ok()),
         )
     };
     crate::sidebar_views::annotate(&mut rows, &state.sidebar_views);
@@ -750,53 +793,36 @@ fn label_tree_rows(
     rows
 }
 
-/// Whether the sidebar leads with cross-account shortcuts. With one account
-/// they would only duplicate that account's own mailboxes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum SidebarLayout {
-    Unified,
-    SingleAccount,
-}
-
-impl SidebarLayout {
-    /// Every connected account counts, including ones whose folders have not
-    /// been discovered yet or that are currently offline.
-    pub(super) fn for_account_count(count: usize) -> Self {
-        if count > 1 {
-            Self::Unified
-        } else {
-            Self::SingleAccount
-        }
-    }
-}
-
 /// Unified layout: shortcuts, shared navigation, then accounts. Single-account
 /// layout: the account first, then the shared categories and labels that
 /// remain reachable without the unified section.
 fn make_sidebar_rows(
-    layout: SidebarLayout,
+    profile: &SidebarAccounts,
     mailboxes: Vec<MailboxRow>,
     unified: Vec<MailboxRow>,
     labels: Vec<MailLabelRow>,
     gmail_account_ids: &HashSet<i32>,
     collapsed: &HashSet<String>,
-    local_mail: Option<i32>,
 ) -> Vec<SidebarRow> {
     let shared = shared_navigation_rows(&labels, collapsed);
     let accounts = account_rows(mailboxes, &labels, gmail_account_ids, collapsed);
-    match layout {
-        SidebarLayout::Unified => {
+    // Local mail has its own section but doesn't need unified shortcuts.
+    match profile.connected.len() {
+        2.. => {
             let mut rows = unified_rows(unified);
             rows.extend(shared);
-            rows.push(row(SidebarRowKind::AccountsHeading, "accounts-heading"));
+            rows.push(SidebarRow {
+                open: profile.any_open(collapsed),
+                ..row(SidebarRowKind::AccountsHeading, "accounts-heading")
+            });
             rows.extend(accounts);
             rows
         }
         // Mail kept on this device comes last, after what the account shares.
-        SidebarLayout::SingleAccount => {
+        _ => {
             let (local, mut rows): (Vec<_>, Vec<_>) = accounts
                 .into_iter()
-                .partition(|row| Some(row.mailbox.account_id) == local_mail);
+                .partition(|row| Some(i64::from(row.mailbox.account_id)) == profile.local);
             // Snoozed follows the account's Starred and Scheduled its Sent,
             // as in the unified list.
             let after = |rows: &[SidebarRow], suffix: &str| {
@@ -814,9 +840,7 @@ fn make_sidebar_rows(
             let open = rows
                 .iter()
                 .find(|row| row.mailbox.is_account)
-                .is_none_or(|account| {
-                    !collapsed.contains(&format!("account:{}", account.mailbox.account_id))
-                });
+                .is_none_or(|account| account.open);
             if open {
                 let snoozed = after(&rows, ":Starred").unwrap_or(header);
                 rows.insert(snoozed, row(SidebarRowKind::Snoozed, "snoozed"));
@@ -915,7 +939,7 @@ fn account_rows(
         let account_id = account.account_id;
         let account_name = account.label.clone();
         let can_create_top_level_mailbox = account.can_create_children;
-        let key = format!("account:{account_id}");
+        let key = account_section_key(i64::from(account_id));
         let open = !collapsed.contains(&key);
         // An open account shows each folder's badge instead of their total.
         if open {
@@ -982,6 +1006,14 @@ fn account_rows(
         }
     }
     rows
+}
+
+#[cfg(test)]
+fn profile(count: i32) -> SidebarAccounts {
+    SidebarAccounts {
+        connected: (1..=i64::from(count)).collect(),
+        local: None,
+    }
 }
 
 #[cfg(test)]
@@ -1096,13 +1128,12 @@ mod tests {
         mailboxes[0].count = "5".into();
         let account_count = |collapsed: &HashSet<String>| {
             make_sidebar_rows(
-                SidebarLayout::SingleAccount,
+                &profile(1),
                 mailboxes.clone(),
                 Vec::new(),
                 Vec::new(),
                 &HashSet::new(),
                 collapsed,
-                None,
             )
             .into_iter()
             .find(|row| row.kind == Kind::Account)
@@ -1134,13 +1165,12 @@ mod tests {
             .account_id;
         let shown = |collapsed: HashSet<String>| {
             make_sidebar_rows(
-                SidebarLayout::SingleAccount,
+                &profile(1),
                 accounts(1, 7),
                 vec![],
                 vec![],
                 &HashSet::new(),
                 &collapsed,
-                None,
             )
             .iter()
             .filter(|row| matches!(row.kind, Kind::Snoozed | Kind::Scheduled))
@@ -1174,7 +1204,7 @@ mod tests {
         ];
         for count in 0..=2 {
             let rows = make_sidebar_rows(
-                SidebarLayout::for_account_count(count as usize),
+                &profile(count),
                 accounts(count, 7),
                 vec![MailboxRow {
                     scope: "Unified Starred".into(),
@@ -1183,7 +1213,6 @@ mod tests {
                 labels.clone(),
                 &HashSet::new(),
                 &HashSet::new(),
-                None,
             );
             for kind in [
                 Kind::UnifiedHeading,
@@ -1229,13 +1258,12 @@ mod tests {
         let model = SidebarModel::default();
         for count in [2, 1, 2, 0, 1] {
             let rows = make_sidebar_rows(
-                SidebarLayout::for_account_count(count as usize),
+                &profile(count),
                 accounts(count, 7),
                 vec![],
                 vec![],
                 &HashSet::new(),
                 &collapsed,
-                None,
             );
             model.reconcile(rows.clone());
             assert_rows_equal(&model.iter().collect::<Vec<_>>(), &rows);
@@ -1271,6 +1299,102 @@ mod tests {
     }
 
     #[test]
+    fn all_accounts_toggle_collapses_open_accounts_and_expands_them_again() {
+        let mut collapsed = defaults();
+        collapsed.insert("account:2".into());
+        collapsed.insert("account-labels:1".into());
+        collapsed.insert("account-labels-more:1".into());
+        collapsed.insert("account-more:1".into());
+
+        profile(3).toggle_all(&mut collapsed);
+        for account_id in 1..=3 {
+            assert!(collapsed.contains(&format!("account:{account_id}")));
+        }
+        // Expanding restores what each account showed inside it.
+        assert!(collapsed.contains("account-labels:1"));
+        assert!(collapsed.contains("account-labels-more:1"));
+        assert!(collapsed.contains("account-more:1"));
+        assert!(collapsed.contains("categories"));
+
+        profile(3).toggle_all(&mut collapsed);
+        for account_id in 1..=3 {
+            assert!(!collapsed.contains(&format!("account:{account_id}")));
+        }
+        assert!(collapsed.contains("account-labels:1"));
+        assert!(collapsed.contains("account-labels-more:1"));
+        assert!(collapsed.contains("account-more:1"));
+        assert!(collapsed.contains("categories"));
+    }
+
+    #[test]
+    fn accounts_heading_shows_expand_all_only_when_every_account_is_collapsed() {
+        let heading = |collapsed: &HashSet<String>| {
+            make_sidebar_rows(
+                &profile(2),
+                accounts(2, 1),
+                vec![],
+                vec![],
+                &HashSet::new(),
+                collapsed,
+            )
+            .into_iter()
+            .find(|row| row.kind == Kind::AccountsHeading)
+            .unwrap()
+            .open
+        };
+        assert!(heading(&defaults()));
+        assert!(heading(&HashSet::from(["account:1".into()])));
+        assert!(!heading(&HashSet::from([
+            "account:1".into(),
+            "account:2".into()
+        ])));
+    }
+
+    #[test]
+    fn toggling_during_a_profile_change_includes_accounts_still_loading() {
+        let shown = SidebarAccounts {
+            connected: vec![1, 2],
+            local: Some(3),
+        };
+        let rows = |loaded, collapsed: &HashSet<String>| {
+            make_sidebar_rows(
+                &shown,
+                accounts(loaded, 1),
+                vec![],
+                vec![],
+                &HashSet::new(),
+                collapsed,
+            )
+        };
+        let heading_open = |rows: &[SidebarRow]| {
+            rows.iter()
+                .find(|row| row.kind == Kind::AccountsHeading)
+                .unwrap()
+                .open
+        };
+        // Only the first account carried over. Account 4 belongs to another profile.
+        let mut collapsed = HashSet::from(["account:1".into(), "account:4".into()]);
+        assert!(heading_open(&rows(1, &collapsed)));
+        shown.toggle_all(&mut collapsed);
+        assert!(!heading_open(&rows(1, &collapsed)));
+        let loaded = rows(3, &collapsed);
+        assert!(!heading_open(&loaded));
+        assert_eq!(
+            loaded
+                .iter()
+                .filter(|row| row.kind == Kind::Account)
+                .map(|row| row.open)
+                .collect::<Vec<_>>(),
+            [false, false, false]
+        );
+
+        // With no rows loaded yet the same profile must still offer Expand all.
+        assert!(!heading_open(&rows(0, &collapsed)));
+        shown.toggle_all(&mut collapsed);
+        assert_eq!(collapsed, HashSet::from(["account:4".into()]));
+    }
+
+    #[test]
     fn new_folder_branches_start_collapsed_without_overriding_user_expansion() {
         let mut initialized = HashSet::new();
         let mut collapsed = HashSet::new();
@@ -1286,13 +1410,12 @@ mod tests {
     fn every_folder_occurs_once_and_stays_with_its_account() {
         for (account_count, folder_count) in [(1, 750), (5, 150), (50, 150)] {
             let rows = make_sidebar_rows(
-                SidebarLayout::for_account_count(account_count as usize),
+                &profile(account_count),
                 accounts(account_count, folder_count),
                 vec![],
                 vec![],
                 &HashSet::new(),
                 &defaults(),
-                None,
             );
             assert_eq!(
                 rows.iter().filter(|row| row.kind == Kind::Folder).count(),
@@ -1321,13 +1444,12 @@ mod tests {
         let data = accounts(2, 2);
         let interleaved = [3, 1, 4, 0, 5, 2].map(|i| data[i].clone()).to_vec();
         let rows = make_sidebar_rows(
-            SidebarLayout::Unified,
+            &profile(2),
             interleaved,
             vec![],
             vec![],
             &HashSet::new(),
             &defaults(),
-            None,
         );
         let ids: Vec<_> = rows
             .iter()
@@ -1364,13 +1486,12 @@ mod tests {
             },
         ];
         let rows = make_sidebar_rows(
-            SidebarLayout::Unified,
+            &profile(2),
             accounts(2, 1),
             vec![],
             labels,
             &HashSet::new(),
             &HashSet::new(),
-            None,
         );
         let account_labels = rows
             .iter()
@@ -1390,13 +1511,12 @@ mod tests {
     #[test]
     fn gmail_creates_labels_while_other_accounts_create_folders() {
         let rows = make_sidebar_rows(
-            SidebarLayout::Unified,
+            &profile(2),
             accounts(2, 0),
             vec![],
             vec![],
             &HashSet::from([1]),
             &HashSet::new(),
-            None,
         );
         assert!(
             rows.iter()
@@ -1424,13 +1544,15 @@ mod tests {
     fn local_mail_follows_what_a_single_account_shares() {
         // One account, then local mail with one folder.
         let rows = make_sidebar_rows(
-            SidebarLayout::SingleAccount,
+            &SidebarAccounts {
+                local: Some(2),
+                ..profile(1)
+            },
             accounts(2, 1),
             vec![],
             vec![],
             &HashSet::new(),
             &defaults(),
-            Some(2),
         );
         let categories = rows
             .iter()
@@ -1451,13 +1573,15 @@ mod tests {
         // With several accounts it comes last already: the mailbox list puts
         // it after them.
         let rows = make_sidebar_rows(
-            SidebarLayout::Unified,
+            &SidebarAccounts {
+                local: Some(3),
+                ..profile(2)
+            },
             accounts(3, 1),
             vec![],
             vec![],
             &HashSet::new(),
             &defaults(),
-            Some(3),
         );
         let local = rows
             .iter()
@@ -1476,13 +1600,12 @@ mod tests {
         let mut rows_input = accounts(1, 0);
         rows_input[0].can_create_children = false;
         let rows = make_sidebar_rows(
-            SidebarLayout::SingleAccount,
+            &profile(1),
             rows_input,
             vec![],
             vec![],
             &HashSet::new(),
             &HashSet::new(),
-            None,
         );
         assert!(!rows.iter().any(|row| row.kind == Kind::NewFolder));
     }
@@ -1503,13 +1626,12 @@ mod tests {
             label(4, "Orphan/Child"),
         ];
         let rows = make_sidebar_rows(
-            SidebarLayout::SingleAccount,
+            &profile(1),
             accounts(1, 0),
             vec![],
             labels.clone(),
             &HashSet::from([1]),
             &HashSet::new(),
-            None,
         );
         let visible = rows
             .iter()
@@ -1534,13 +1656,12 @@ mod tests {
         );
 
         let collapsed = make_sidebar_rows(
-            SidebarLayout::SingleAccount,
+            &profile(1),
             accounts(1, 0),
             vec![],
             labels,
             &HashSet::from([1]),
             &HashSet::from(["gmail-label:1:1".into()]),
-            None,
         );
         assert_eq!(
             collapsed
@@ -1581,13 +1702,12 @@ mod tests {
         ];
         let rows = |collapsed: &HashSet<String>| {
             make_sidebar_rows(
-                SidebarLayout::SingleAccount,
+                &profile(1),
                 accounts(1, 0),
                 vec![],
                 labels.clone(),
                 &HashSet::from([1]),
                 collapsed,
-                None,
             )
             .into_iter()
             .filter(|row| matches!(row.kind, Kind::AccountLabel | Kind::AccountLabelsMore))
@@ -1622,13 +1742,12 @@ mod tests {
             ..label(6, "Kept", LabelListing::Hidden, "")
         }];
         let kept = make_sidebar_rows(
-            SidebarLayout::SingleAccount,
+            &profile(1),
             accounts(1, 0),
             vec![],
             other,
             &HashSet::new(),
             &HashSet::new(),
-            None,
         );
         assert!(kept.iter().any(|row| row.label.id == 6));
         assert!(!kept.iter().any(|row| row.kind == Kind::AccountLabelsMore));
@@ -1791,13 +1910,12 @@ mod tests {
         ];
         let mut collapsed = HashSet::from(["account:1".into()]);
         let open = make_sidebar_rows(
-            SidebarLayout::Unified,
+            &profile(2),
             accounts(2, 3),
             vec![],
             labels.clone(),
             &HashSet::new(),
             &collapsed,
-            None,
         );
         assert!(open.iter().any(|row| row.kind == Kind::Category));
         assert!(open.iter().any(|row| row.kind == Kind::GlobalLabel));
@@ -1808,13 +1926,12 @@ mod tests {
         collapsed.insert("categories".into());
         collapsed.insert("global-labels".into());
         let closed = make_sidebar_rows(
-            SidebarLayout::Unified,
+            &profile(2),
             accounts(2, 3),
             vec![],
             labels.clone(),
             &HashSet::new(),
             &collapsed,
-            None,
         );
         assert!(
             !closed
@@ -1826,25 +1943,23 @@ mod tests {
         assert_rows_equal(
             &open,
             &make_sidebar_rows(
-                SidebarLayout::Unified,
+                &profile(2),
                 accounts(2, 3),
                 vec![],
                 labels,
                 &HashSet::new(),
                 &collapsed,
-                None,
             ),
         );
         let mut reordered = accounts(2, 3);
         reordered.rotate_left(4);
         let rows = make_sidebar_rows(
-            SidebarLayout::Unified,
+            &profile(2),
             reordered,
             vec![],
             vec![],
             &HashSet::new(),
             &collapsed,
-            None,
         );
         assert!(!rows.iter().find(|row| row.key == "account:1").unwrap().open);
         assert!(rows.iter().find(|row| row.key == "account:2").unwrap().open);
@@ -2144,9 +2259,8 @@ mod interaction_tests {
         }
     }
 
-    /// The centre of the shown control labelled `label`, so the clicks follow
-    /// the sidebars' layout rather than fixed coordinates.
-    fn control_centre(app: &AppWindow, label: &str) -> (f32, f32) {
+    /// Bounds of the visible control in window coordinates.
+    fn control_bounds(app: &AppWindow, label: &str) -> [f32; 4] {
         use i_slint_core::accessibility::AccessibleStringProperty;
         use i_slint_core::item_tree::ItemRc;
         use i_slint_core::items::AccessibleRole;
@@ -2173,10 +2287,12 @@ mod interaction_tests {
             .unwrap_or_else(|| panic!("no control labelled {label:?}"));
         let geometry = item.geometry();
         let origin = item.map_to_window(geometry.origin);
-        (
-            origin.x + geometry.width() / 2.,
-            origin.y + geometry.height() / 2.,
-        )
+        [origin.x, origin.y, geometry.width(), geometry.height()]
+    }
+
+    fn control_centre(app: &AppWindow, label: &str) -> (f32, f32) {
+        let [x, y, width, height] = control_bounds(app, label);
+        (x + width / 2., y + height / 2.)
     }
 
     #[test]
@@ -2227,13 +2343,12 @@ mod interaction_tests {
         animation.reconcile(
             &model,
             make_sidebar_rows(
-                SidebarLayout::Unified,
+                &profile(2),
                 mailboxes.clone(),
                 vec![],
                 vec![],
                 &HashSet::new(),
                 &collapsed.borrow(),
-                None,
             ),
             false,
         );
@@ -2254,13 +2369,12 @@ mod interaction_tests {
             animation_for_click.reconcile(
                 &model_for_click,
                 make_sidebar_rows(
-                    SidebarLayout::Unified,
+                    &profile(2),
                     mailboxes.clone(),
                     vec![],
                     vec![],
                     &HashSet::new(),
                     &collapsed_for_click.borrow(),
-                    None,
                 ),
                 animate,
             );
@@ -2404,6 +2518,18 @@ mod interaction_tests {
         let categories = control_centre(&app, "Categories");
         click(categories.0, categories.1);
         assert!(collapsed.borrow().contains("categories"));
+        let target = app.global::<LayoutMetrics>().get_touch_target();
+        let [x, y, width, height] = control_bounds(&app, "Collapse all accounts");
+        let [add_x, _, add_width, add_height] = control_bounds(&app, "Add account");
+        assert!(width >= target && height >= target);
+        assert!(add_width >= target && add_height >= target);
+        assert!(x + width <= add_x);
+        // A clipped heading can report the right size but lose the tap.
+        let toggled = Rc::new(Cell::new(false));
+        let clicked = toggled.clone();
+        app.on_toggle_all_accounts(move || clicked.set(true));
+        click(x + 1., y + 1.);
+        assert!(toggled.get());
         click(340., 200.); // Close the drawer through its backdrop.
         click(31., 29.);
         let account = control_centre(&app, "Large account");

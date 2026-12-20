@@ -57,6 +57,10 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check formatting
         run: cargo fmt --all -- --check
+      # Only a self-hosted runner can build the OpenHarmony workspace
+      # (ohos.yml), but its format check needs no SDK, so pull requests run it.
+      - name: Check the OpenHarmony workspace's formatting
+        run: cargo fmt --manifest-path platform/ohos/Cargo.toml --all -- --check
       - name: Validate repository support files
         shell: bash
         run: |
@@ -128,11 +132,28 @@ jobs:
           python3 scripts/test-android-jni.py
           python3 scripts/test-android-oauth.py
           python3 scripts/test-android-signing.py
+          python3 scripts/test-macos-signing-setup.py
+          python3 scripts/test-check-macos-app-zip.py
           python3 scripts/test-store-listing.py
           python3 scripts/test-google-play.py
+          python3 scripts/test-ios-privacy-manifest.py
           python3 scripts/check-store-listing.py
       - name: Validate Android workspace lockfile
         run: cargo metadata --manifest-path platform/android/Cargo.toml --locked --format-version 1 > /dev/null
+      # Without Slint's `accessibility` feature, screen readers find an empty
+      # window, and nothing else fails.
+      - name: Keep screen reader support in the desktop builds
+        shell: bash
+        run: |
+          set -euo pipefail
+          for pair in x86_64-unknown-linux-gnu:accesskit_unix x86_64-pc-windows-msvc:accesskit_windows aarch64-apple-darwin:accesskit_macos; do
+            target=${pair%%:*} adapter=${pair#*:}
+            tree=$(cargo tree --locked -p flectar-mail --target "$target" -e normal -i "$adapter" --depth 0 || true)
+            if [[ "$tree" != "$adapter "* ]]; then
+              echo "::error::The $target build has lost $adapter. Keep the accessibility feature on slint for the desktop targets in Cargo.toml."
+              exit 1
+            fi
+          done
       # The Flatpak builds offline from these sources, so a git dependency
       # pinned elsewhere than they say would only fail there.
       - name: Check the Flatpak cargo sources
@@ -308,6 +329,14 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+      # Gradle's downloads come from main's cache. Only main saves it, and the
+      # signed release build never restores it (native-platforms.yml).
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+        id: gradle
+        if: matrix.name == 'Android'
+        with:
+          cache-disabled: ${{ github.ref_type == 'tag' }}
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
       - name: Configure Android NDK compiler
         if: matrix.name == 'Android'
         run: |
@@ -335,6 +364,34 @@ jobs:
         if: matrix.name == 'Windows' && (success() || failure())
         shell: bash
         run: cargo clippy -p flectar-mail --features look-windows --locked -- -D warnings
+      # Desktop builds leave out the core's code for mobile systems, so only a
+      # mobile target shows a test that can't build there. OpenHarmony isn't
+      # built on pull requests (platform/README.md), and Android compiles the
+      # same mobile code.
+      - name: Lint the core's tests on Android
+        if: matrix.name == 'Android' && (success() || failure())
+        run: >-
+          RUSTFLAGS="-D warnings"
+          cargo clippy -p flectar-mail-core --all-targets --locked
+          --target aarch64-linux-android -- -D warnings
+      # Nothing else compiles the app's Java before a release. These tasks
+      # don't build the Rust library, so they take a few minutes. The step runs
+      # after a failed clippy step, but never with a wrapper that failed
+      # setup-gradle's checksum validation.
+      - name: Compile and lint the Android app's Java
+        if: matrix.name == 'Android' && !cancelled() && steps.gradle.outcome == 'success'
+        run: >-
+          ./platform/android/gradle/gradlew --no-daemon -p platform/android/gradle
+          :app:compileDebugJavaWithJavac
+          :app:compileDebugAndroidTestJavaWithJavac
+          :app:lintDebug
+      - name: Upload the Android lint report
+        if: matrix.name == 'Android' && failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: android-lint-report
+          path: target/android/gradle/app/reports/lint-results-debug.*
+          if-no-files-found: ignore
 
   apple:
     # Main, release tags and dispatched runs lint the Apple targets every time.

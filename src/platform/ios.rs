@@ -48,6 +48,9 @@ extern "C" fn flectar_suspend_pdf_preview() {
 /// app moved to the background.
 #[unsafe(no_mangle)]
 extern "C" fn flectar_memory_pressure(critical: bool) {
+    if !critical {
+        crate::notifications::app_left_the_front();
+    }
     crate::memory::memory_pressure(if critical {
         crate::memory::MemoryPressure::Critical
     } else {
@@ -296,11 +299,19 @@ pub(crate) fn clipboard_image_png() -> Option<Vec<u8>> {
     None
 }
 
-/// Whether this build may send people to the web checkout for Flectar Mail Sync.
-/// Sideloaded builds may; an App Store build would need Apple's in-app
-/// purchases.
+/// Whether this copy may send people to the web checkout for Flectar Mail
+/// Sync. A copy that AltStore, SideStore or Sideloadly signed, or that Xcode
+/// installed, holds the provisioning profile it was signed with and may. One
+/// the App Store or TestFlight installed holds none, because Apple signs it,
+/// and the App Store requires its own in-app purchases. Neither does a
+/// simulator build, so the simulator shows only the state too.
 pub(crate) fn sells_sync() -> bool {
-    true
+    let Ok(executable) = std::env::current_exe() else {
+        return false;
+    };
+    executable
+        .parent()
+        .is_some_and(|app| app.join("embedded.mobileprovision").is_file())
 }
 
 /// How this device appears in Flectar Mail Sync's device list: "iPhone" or

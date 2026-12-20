@@ -1,34 +1,61 @@
-import { AppTheme } from "../../design-system.slint";
+import { AppTheme, LayoutMetrics } from "../../design-system.slint";
 
 // The stronger line of a WinUI control's outline: the darker one under a
 // button in the light theme and the lighter one over it in the dark
 // (ControlElevationBorderBrush), the strong line under a text box and its
-// accent line while it has the focus. It is the control's own outline again
-// in another color, shown only over its last or its first pixels, so it
-// follows the corners. The faces of this look place it; nothing else imports
-// this file.
-export component EdgeLine inherits Rectangle {
+// accent line while it has the focus (TextControlElevationBorderBrush). WinUI
+// paints the whole outline with a brush that has the stronger color over the
+// outline's last rows only and is back at the outline's own color a row or
+// two further in. So the line is straight, and it follows a corner no further
+// than those rows reach. This is the control's own outline again in the
+// stronger color, shown over `solid` rows, and at half that strength over
+// `fade` more, where the brush is on its way back. The faces of this look
+// place it; nothing else imports this file.
+export component EdgeLine {
     in property <length> radius: 4px;
     in property <length> thickness: 1px;
-    in property <length> reach: 2px;
+    in property <length> solid: 1px;
+    in property <length> fade: 1px;
     in property <color> edge;
-    // Over the control's first pixels instead of its last.
+    // Over the control's first rows instead of its last.
     in property <bool> top;
     in property <length> around-width;
     in property <length> around-height;
-    y: root.top ? 0px : root.around-height - root.reach;
+
     width: root.around-width;
-    height: root.reach;
-    clip: true;
-    accessible-role: none;
+    height: root.around-height;
 
     Rectangle {
-        y: root.top ? 0px : root.reach - root.around-height;
+        y: root.top ? 0px : root.around-height - root.solid;
         width: root.around-width;
-        height: root.around-height;
-        border-radius: root.radius;
-        border-width: root.thickness;
-        border-color: root.edge;
+        height: root.solid;
+        clip: true;
+        accessible-role: none;
+
+        Rectangle {
+            y: root.top ? 0px : root.solid - root.around-height;
+            width: root.around-width;
+            height: root.around-height;
+            border-radius: root.radius;
+            border-width: root.thickness;
+            border-color: root.edge;
+        }
+    }
+    Rectangle {
+        y: root.top ? root.solid : root.around-height - root.solid - root.fade;
+        width: root.around-width;
+        height: root.fade;
+        clip: true;
+        accessible-role: none;
+
+        Rectangle {
+            y: root.top ? -root.solid : root.solid + root.fade - root.around-height;
+            width: root.around-width;
+            height: root.around-height;
+            border-radius: root.radius;
+            border-width: root.thickness;
+            border-color: root.edge.transparentize(0.5);
+        }
     }
 }
 
@@ -42,6 +69,10 @@ export global Win {
     // The layer has it under a bar. Without one it begins at the window's own
     // edge, and its stroke runs straight up to it.
     out property <length> layer-radius: AppTheme.top-bar ? root.overlay-radius - 1px : 0px;
+    // Where the line along the layer's top begins in the window, under a tab
+    // strip: after the corner of the layer's stroke, which begins in the
+    // rail's last pixel.
+    out property <length> layer-line-x: LayoutMetrics.product-rail-width - 1px + root.overlay-radius;
     // CardStrokeColorDefault: around a card, the selected tab and the layer
     // an app's content is on. It darkens in both themes, so in the dark one
     // the fills alone tell those from the window.
@@ -77,8 +108,10 @@ export global Win {
     out property <color> subtle-hover: AppTheme.dark ? #ffffff0f : #00000009;
     out property <color> subtle-pressed: AppTheme.dark ? #ffffff0a : #00000006;
     // TextFillColorSecondary: the knob of a switch that is off.
+    // TextFillColorTertiary: a drop-down button's chevron under the pointer.
     // TextFillColorDisabled: text and glyphs, while disabled.
     out property <color> text-secondary: AppTheme.dark ? #ffffffc5 : #0000009e;
+    out property <color> text-tertiary: AppTheme.dark ? #ffffff87 : #00000072;
     out property <color> text-disabled: AppTheme.dark ? #ffffff5d : #0000005c;
 }
 

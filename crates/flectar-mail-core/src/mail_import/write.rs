@@ -239,7 +239,8 @@ impl crate::Core {
             MailProtocol::Gmail
             | MailProtocol::Imap
             | MailProtocol::Jmap
-            | MailProtocol::Exchange => {
+            | MailProtocol::Exchange
+            | MailProtocol::Graph => {
                 return self
                     .upload_mail(
                         super::upload::Upload {
@@ -478,7 +479,7 @@ fn role_for(protocol: MailProtocol, kind: FolderKind) -> Option<&'static str> {
 
 /// A folder name a path level can hold: the separator and control
 /// characters become `_`, and it has a length a folder name may have.
-pub(super) fn folder_name(name: &str) -> String {
+pub(crate) fn folder_name(name: &str) -> String {
     let name = name
         .trim()
         .chars()

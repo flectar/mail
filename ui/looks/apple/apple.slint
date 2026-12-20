@@ -146,6 +146,17 @@ export global Apple {
     out property <color> glass-shadow: dark ? #00000066 : #00000014;
     out property <color> panel-shadow: dark ? #00000040 : #00000014;
 
+    // A window's tabs, as macOS 26 draws the tab bar of a window. The track
+    // the tabs stand in is black at 13 percent, or white at 9, over what the
+    // bar is on. The active tab is a pill in it: nearly white, with a white
+    // rim and a soft shadow. On the dark appearance the pill is the track with
+    // white at 14 percent over it, its rim is the pill with white at 16
+    // percent over that, and it casts no shadow.
+    out property <color> tab-track: over(dark ? #ffffff16 : #00000021, root.content);
+    out property <color> tab-pill: dark ? over(#ffffff24, root.tab-track) : #f9f9f9;
+    out property <color> tab-pill-rim: dark ? over(#ffffff28, root.tab-pill) : #ffffff;
+    out property <color> tab-pill-shadow: dark ? transparent : #00000014;
+
     // Whether the open workspace's sidebar shows its panel, said by the panel
     // (sidebar-surface.slint) for the destinations' slot (switcher.slint),
     // which is told so for every workspace but one.

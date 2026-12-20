@@ -48,6 +48,7 @@ export global LayoutMetrics {
     out property <length> corner-radius: 4px;
     out property <length> container-radius: 4px;
     out property <length> small-radius: 4px;
+    out property <length> check-radius: root.corner-radius;
     // ButtonPadding and TextControlThemePadding.
     out property <length> button-padding: 11px;
     out property <length> field-padding: 10px;
@@ -121,7 +122,13 @@ export global AppTheme {
     // the cards of Settings and in a well: the base again.
     out property <color> surface-raised: root.page-bg;
     out property <color> sidebar-tint: root.page-bg;
-    out property <color> sidebar-bg: root.surface;
+    // A sidebar is on the layer. Under the bar at the window's top that is
+    // the commanding layer, which lies under the workspaces and lets the
+    // window show (TabStripMetrics.layer), so the sidebar itself is clear.
+    // Over Mica Alt's own color that layer comes out at the window's color
+    // above and the content on it at the layer's: in the dark theme
+    // 0.451 x 58 + 0.549 x 10 = 32, and 40 as before.
+    out property <color> sidebar-bg: root.top-bar ? transparent : root.surface;
     // SubtleFillColorTertiary, Secondary and a step stronger: what rows and
     // quiet buttons show at rest, under the pointer and pressed in.
     out property <color> fill-subtle: dark ? #ffffff0a : #00000006;
@@ -346,30 +353,65 @@ export global TabStripMetrics {
     // The fill under the pointer on another tab.
     out property <length> hover-height: 28px;
     out property <length> hover-corner-inset: 4px;
-    // A tab's icon and label. Every tab's icon is a regular drawing, in the
-    // title color on the active tab.
+    // A tab's icon and label, from the tab's start. Every tab's icon is a
+    // regular drawing, in the title color on the active tab.
     out property <length> icon-size: 16px;
     out property <bool> plain-icons: true;
+    out property <length> icon-x: 12px;
     out property <length> label-x: 38px;
     out property <length> label-end: 44px;
+    out property <bool> centered: false;
     // The active tab's label is semibold and the others' regular.
     out property <bool> bold-active-label: true;
-    // The close button shows on every tab, 32 by 24 as TabView's, and the
-    // label ends 4 px before it (TabViewItemHeaderCloseMargin).
+    // The close button shows on every tab, 32 by 24 as TabView's, 8 px from
+    // the tab's end, and the label ends 4 px before it
+    // (TabViewItemHeaderCloseMargin).
     out property <bool> close-always-shown: true;
+    out property <bool> close-at-start: false;
+    out property <length> close-inset: 8px;
     out property <length> close-width: 32px;
     out property <length> close-height: 24px;
     out property <float> close-corner-scale: 0.6;
     // The close and new-tab buttons' icons.
     out property <length> button-icon-size: 12px;
+    out property <length> new-tab-width: 32px;
     out property <length> new-tab-height: 24px;
     out property <length> new-tab-corner-inset: 0px;
     out property <length> new-tab-gap: 3px;
+    // The profile switcher before the tabs is a dense row's control, which
+    // is as tall as a button with a title bar's caption in it.
+    out property <length> profile-height: LayoutMetrics.small-control-height;
     // The strip is the window itself, as the rail is.
     out property <bool> on-page: true;
     out property <color> ground: RailMetrics.ground;
-    // The line under the strip is the top edge of the layer below it, which
-    // the strip's surface draws (TabStripSurface).
+    // The tabs stand on the strip itself, so the fill under the pointer and
+    // the rule between two tabs have the strip's own colors.
+    out property <bool> in-track: false;
+    out property <color> track-hover: transparent;
+    out property <color> track-rule: transparent;
+    // Under the bar at the window's top the window's ground is Mica Alt, and
+    // Microsoft lays an app on it in two steps: a commanding layer for its
+    // bars and its navigation, which the selected tab opens into, and on
+    // that the content (App layering with Mica Alt). The commanding layer is
+    // LayerOnMicaBaseAltFillColorDefault, #3A3A3A at 45 % in the dark theme
+    // and white at 70 % in the light one, so the ground shows through it.
+    // The slot around the workspaces draws it once, under them
+    // (switcher.slint). While the bar shows, a pane's bars, a sidebar and
+    // the canvas a document stands on are clear, the layer shows in them,
+    // and the active tab has its fill. What a pane lists, a list, a grid or
+    // a card, stands on the content layer, LayerFillColorDefault, #3A3A3A at
+    // 30 % and white at 50 %, so the ground shows through that as well and
+    // the window is one material from the tabs down. A pane's ground has it
+    // once, and what stands on that ground has no fill of its own at rest.
+    // A document, a message's paper or a file's preview, a dialog and a menu
+    // keep their solid colors. Over Mica Alt's own color the two layers come
+    // out at the look's solid colors.
+    out property <bool> layered: AppTheme.top-bar;
+    out property <color> layer: AppTheme.dark ? #3a3a3a73 : #ffffffb3;
+    out property <color> content: AppTheme.dark ? #3a3a3a4c : #ffffff80;
+    // The line under the strip is the top edge of the layer below it. The
+    // look draws it: the active tab on each side of it, and the strip's
+    // surface while it has no tabs (ActiveTab, TabStripSurface).
     out property <length> border-width: 0px;
     // With the tabs switched off, a window that draws its own frame keeps
     // the bar for its window buttons. Where the window has no bar, they
@@ -552,24 +594,6 @@ export global SettingsMetrics {
     // it, as in Windows' Settings, so the tab over Settings opens into one
     // color.
     out property <bool> sidebar-on-page: true;
-}
-
-// The pill that names the profile the mail shows, in the title bar and across
-// a sidebar (ui/components/profile-switcher.slint).
-export global ProfilePillMetrics {
-    // "All accounts" is words in the title bar, filled only under the
-    // pointer; a profile has its color.
-    out property <bool> plain-all: true;
-    out property <bool> plain-all-in-sidebar: true;
-    // A control's corners, in both places.
-    out property <length> radius: LayoutMetrics.corner-radius;
-    out property <length> sidebar-corner-inset: 0px;
-    // The title bar's caption.
-    out property <relative-font-size> label-size: TypeScale.caption;
-    out property <int> label-weight: 400;
-    // The chevron, and its room at the pill's end.
-    out property <length> chevron-size: 12px;
-    out property <length> chevron-end: 7px;
 }
 
 // What a control is in every view, where its face alone can't say it

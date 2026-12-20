@@ -7,12 +7,12 @@ use flectar_mail_core::{
     events::CoreEvent,
     models::{
         Account, AccountConfig, ActionKind, ActionParams, ActionTarget, AddPasswordAccountArgs,
-        Address, AddressBookChange, BlockOffer, BlockResult, CalendarConnection, CalendarEvent,
-        CancelledSend, CardDavConnection, ConnectCaldavArgs, ConnectCardDavArgs,
+        Address, AddressBookChange, BlockOffer, BlockResult, CalendarChange, CalendarConnection,
+        CalendarEvent, CancelledSend, CardDavConnection, ConnectCaldavArgs, ConnectCardDavArgs,
         ContactRecordCursor, ContactRecordPage, CreateEventArgs, CustomTheme, DraftAttachmentIn,
-        FolderInfo, ForwardedMessage, Importance, InvitationCard, JmapAddressBooks, JmapContacts,
-        KeptForSending, Label, ListOrder, ListOwner, MailGrouping, MailHistory, MailProfile,
-        MailProtocol, MailRule, MailboxBadgeCounts, MessageCursor, MessageDetail,
+        FolderInfo, ForwardedMessage, Importance, InvitationCard, JmapAddressBooks, JmapCalendars,
+        JmapContacts, KeptForSending, Label, ListOrder, ListOwner, MailGrouping, MailHistory,
+        MailProfile, MailProtocol, MailRule, MailboxBadgeCounts, MessageCursor, MessageDetail,
         MessageSearchCursor, MessageSummary, PerformActionArgs, PortableAccountConfig, Provider,
         QueueSendArgs, QueueSendResult, RsvpEventArgs, SaveDraftArgs, ScheduledSend, SearchCursor,
         SenderIdentity, ServerRules, ServerRulesAnswer, ServerSearchCursor, Settings, Snippet,
@@ -106,6 +106,11 @@ pub struct MailMessage {
     /// reader's details. Mail-list pages know only the To recipients.
     pub to_people: Vec<Address>,
     pub cc_people: Vec<Address>,
+    /// The message's whole Reply-To, which its details list.
+    pub reply_to_people: Vec<Address>,
+    /// Where Reply sends an answer, when the reader shows it under the
+    /// sender (#1111). Loaded with the open message.
+    pub reply_to_line: Option<flectar_mail_core::reply_to_line::ReplyToLine>,
     pub label: String,
     pub unread: bool,
     pub starred: bool,
@@ -183,6 +188,8 @@ impl MailMessage {
             to: email.to.to_owned(),
             to_people: Vec::new(),
             cc_people: Vec::new(),
+            reply_to_people: Vec::new(),
+            reply_to_line: None,
             label: email.label.to_owned(),
             unread: email.unread,
             starred: email.starred,
@@ -234,6 +241,8 @@ pub struct MailboxEntry {
     pub detail: String,
     pub avatar: String,
     pub is_account: bool,
+    /// Part of this folder's badge unread only in Spam or Trash.
+    pub spam_trash_overlap: u32,
     /// The badge: unread conversations or messages of the list the row opens,
     /// or every draft for Drafts. Zero shows none.
     pub count: u32,
@@ -285,6 +294,8 @@ pub struct ComposeSource {
     pub from: Address,
     pub to: Vec<Address>,
     pub cc: Vec<Address>,
+    /// Where the author asks replies to go, in place of `from`.
+    pub reply_to: Vec<Address>,
     pub subject: String,
     pub date: i64,
     pub text_body: String,
@@ -710,6 +721,19 @@ impl CoreMailSource {
             accounts,
             configs,
         })
+    }
+
+    /// Whether the notification an account showed for a message is still
+    /// about the message that has its number.
+    pub(crate) async fn notification_names_its_message(
+        &self,
+        account_id: i64,
+        message_id: i64,
+    ) -> Result<bool, String> {
+        self.core
+            .notification_names_its_message(account_id, message_id)
+            .await
+            .map_err(|error| error.to_string())
     }
 
     pub(crate) fn account_preferences_core(&self) -> Arc<Core> {
@@ -1615,19 +1639,41 @@ impl CoreMailSource {
         row: &MailMessage,
         selected_message_id: Option<i64>,
     ) -> Result<MailConversation, String> {
+        self.conversation(row, selected_message_id, false)
+            .await?
+            .ok_or_else(|| "message body is unavailable".to_owned())
+    }
+
+    /// The conversation of a row about to be opened, as `load_conversation`
+    /// loads it, but only from what is stored on this device: `None` when the
+    /// body it would show isn't stored yet. Nothing is asked of the server
+    /// (#1066).
+    pub async fn load_stored_conversation(
+        &self,
+        row: &MailMessage,
+    ) -> Result<Option<MailConversation>, String> {
+        self.conversation(row, None, true).await
+    }
+
+    async fn conversation(
+        &self,
+        row: &MailMessage,
+        selected_message_id: Option<i64>,
+        stored_only: bool,
+    ) -> Result<Option<MailConversation>, String> {
         // A row of a list without conversations opens only its message.
         if let Some(message_id) = row.message_id {
-            let message = self
-                .core
-                .get_body(message_id)
-                .await
-                .map_err(|error| error.to_string())?;
+            let Some(message) = self.reader_body(message_id, stored_only).await? else {
+                return Ok(None);
+            };
+            let reply_to_line = self.reply_to_line(&message).await;
             let mut message = detail_to_conversation_message(row, &message, true)
                 .ok_or_else(|| "message id is out of range".to_owned())?;
             message.invitation = self.invitation_card(message_id).await;
-            return Ok(MailConversation {
+            message.reply_to_line = reply_to_line;
+            return Ok(Some(MailConversation {
                 messages: vec![message],
-            });
+            }));
         }
         let thread_id = row
             .thread_id
@@ -1641,11 +1687,10 @@ impl CoreMailSource {
             .filter(|id| thread.messages.iter().any(|message| message.id == *id))
             .or_else(|| thread.messages.last().map(|message| message.id))
             .ok_or_else(|| "thread has no messages".to_owned())?;
-        let selected = self
-            .core
-            .get_body(selected_message_id)
-            .await
-            .map_err(|error| error.to_string())?;
+        let Some(selected) = self.reader_body(selected_message_id, stored_only).await? else {
+            return Ok(None);
+        };
+        let reply_to_line = self.reply_to_line(&selected).await;
         if let Some(message) = thread
             .messages
             .iter_mut()
@@ -1671,8 +1716,59 @@ impl CoreMailSource {
             .find(|message| i64::from(message.id) == selected_message_id)
         {
             message.invitation = card;
+            message.reply_to_line = reply_to_line;
         }
-        Ok(MailConversation { messages })
+        Ok(Some(MailConversation { messages }))
+    }
+
+    /// The message the reader opens, with the Reply-To that Reply answers:
+    /// mail stored before Reply-To was kept has it only in the original kept
+    /// on this device, which Reply reads, so the reader reads it too. With
+    /// `stored_only`, only what is stored on this device: `None` when its
+    /// body isn't (#1066).
+    async fn reader_body(
+        &self,
+        message_id: i64,
+        stored_only: bool,
+    ) -> Result<Option<MessageDetail>, String> {
+        let body = if stored_only {
+            self.core.get_stored_body(message_id).await
+        } else {
+            self.core.get_body(message_id).await.map(Some)
+        };
+        let Some(mut message) = body.map_err(|error| error.to_string())? else {
+            return Ok(None);
+        };
+        if message.reply_to.is_empty() {
+            message.reply_to = self
+                .core
+                .kept_reply_to(message_id)
+                .await
+                .unwrap_or_default();
+        }
+        Ok(Some(message))
+    }
+
+    /// Where Reply would send an answer to `message`, when the reader says
+    /// so under its sender (#1111). It tells one's own addresses with the
+    /// identities of the account Reply answers from, as Reply does.
+    async fn reply_to_line(
+        &self,
+        message: &MessageDetail,
+    ) -> Option<flectar_mail_core::reply_to_line::ReplyToLine> {
+        if message.reply_to.is_empty() {
+            return None;
+        }
+        // Without an account that answers, Reply can't send, and no address
+        // is one's own.
+        let identities = self
+            .answering_account(message)
+            .await
+            .map(|(_, identities, _)| identities)
+            .unwrap_or_default();
+        flectar_mail_core::reply_to_line::reply_to_line(message, |email| {
+            flectar_mail_core::sender_identities::is_own_address(&identities, email)
+        })
     }
 
     pub async fn load_compose_source(
@@ -1703,12 +1799,12 @@ impl CoreMailSource {
         // a reply or forward could not carry. Its body is as it was written,
         // without the messages the reader shows below it (#257). Should that
         // take too long, it's what the reader shows.
-        let (text_body, html_body, attachments, shows_messages) = match tokio::time::timeout(
+        let for_compose = tokio::time::timeout(
             COMPOSE_IMAGES_WAIT,
             self.core.get_body_for_compose(message.id),
         )
-        .await
-        {
+        .await;
+        let (text_body, html_body, attachments, shows_messages, reply_to) = match for_compose {
             Ok(Ok(detail))
                 if detail.body_state == "cached"
                     || detail.html_body.is_some()
@@ -1722,6 +1818,8 @@ impl CoreMailSource {
                     detail.html_body,
                     detail.attachments,
                     shows_messages,
+                    // Read from the original for mail stored without it.
+                    detail.reply_to,
                 )
             }
             _ => (
@@ -1729,6 +1827,7 @@ impl CoreMailSource {
                 message.html_body.clone(),
                 message.attachments.clone(),
                 false,
+                message.reply_to.clone(),
             ),
         };
         let html_body = html_body.filter(|html| !html.trim().is_empty());
@@ -1743,6 +1842,7 @@ impl CoreMailSource {
             from: message.from.clone(),
             to: message.to.clone(),
             cc: message.cc.clone(),
+            reply_to,
             subject: message.subject.clone(),
             date: message.date,
             // A message not read yet is answered with its preview, but not
@@ -2861,10 +2961,11 @@ impl CoreMailSource {
         &self,
         owner_id: i64,
         address: &str,
+        open_url: impl FnOnce(String) -> Result<(), String> + Send,
     ) -> Result<Result<Account, flectar_mail_core::shared_mailboxes::SharedMailboxRefusal>, String>
     {
         self.core
-            .add_shared_mailbox(owner_id, address)
+            .add_shared_mailbox_with_consent(owner_id, address, Some(open_url))
             .await
             .map_err(|error| error.to_string())
     }
@@ -3120,6 +3221,24 @@ impl CoreMailSource {
     ) -> Result<JmapAddressBooks, String> {
         self.core
             .change_jmap_address_books(account_id, change)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub async fn jmap_calendars(&self, account_id: i64) -> Result<JmapCalendars, String> {
+        self.core
+            .jmap_calendars(account_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub async fn change_jmap_calendars(
+        &self,
+        account_id: i64,
+        change: CalendarChange,
+    ) -> Result<JmapCalendars, String> {
+        self.core
+            .change_jmap_calendars(account_id, change)
             .await
             .map_err(|error| error.to_string())
     }
@@ -3633,14 +3752,13 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    /// Adds or edits a password account. The error stays whole, so that a
+    /// certificate issued for other names can be shown (#891).
     pub async fn add_password_account(
         &self,
         args: AddPasswordAccountArgs,
-    ) -> Result<Account, String> {
-        self.core
-            .add_account_password(args)
-            .await
-            .map_err(|error| error.to_string())
+    ) -> Result<Account, flectar_mail_core::error::CoreError> {
+        self.core.add_account_password(args).await
     }
 
     pub async fn start_oauth_with_calendar<F>(
@@ -3971,6 +4089,13 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    pub async fn use_jmap_calendars(&self, account_id: i64) -> Result<(), String> {
+        self.core
+            .use_jmap_calendars(account_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     pub async fn set_calendar_enabled(
         &self,
         calendar_id: i64,
@@ -4269,6 +4394,7 @@ fn append_folder_tree<'a>(
             detail: String::new(),
             avatar: String::new(),
             is_account: false,
+            spam_trash_overlap: 0,
             count: 0,
         });
 
@@ -4313,6 +4439,7 @@ fn mailbox_entries(
             detail: account.email.clone(),
             avatar: avatar_initials(&account_label),
             is_account: true,
+            spam_trash_overlap: 0,
             count: 0,
         });
         append_mailboxes(
@@ -4349,6 +4476,7 @@ fn mailbox_entries(
             detail: String::new(),
             avatar: String::new(),
             is_account: true,
+            spam_trash_overlap: 0,
             count: 0,
         });
         append_mailboxes(&mut entries, account_id, "", folders, false, true);
@@ -4491,6 +4619,7 @@ fn append_mailboxes(
                 detail: String::new(),
                 avatar: String::new(),
                 is_account: false,
+                spam_trash_overlap: 0,
                 count: 0,
             });
         }
@@ -4566,6 +4695,17 @@ fn mailbox_entries_with_counts(
         let Some(counts) = counts else {
             continue;
         };
+        let overlap = &counts.spam_trash_overlap;
+        entry.spam_trash_overlap = badge(match entry.scope {
+            Some(Scope::Account { mailbox, .. }) => match mailbox {
+                StandardMailbox::Inbox => overlap.inbox,
+                StandardMailbox::Sent => overlap.sent,
+                StandardMailbox::Archive => overlap.archive,
+                _ => 0,
+            },
+            Some(Scope::Folder(id)) => overlap.folders.get(&id).copied().unwrap_or(0),
+            _ => 0,
+        });
         entry.count = match entry.scope {
             Some(Scope::Account { mailbox, .. }) => mailbox_badge(mailbox, counts),
             Some(Scope::Folder(folder_id)) => counts
@@ -4614,6 +4754,7 @@ fn unified_mailbox_entries(badges: &[MailboxBadgeCounts]) -> Vec<MailboxEntry> {
             detail: String::new(),
             avatar: String::new(),
             is_account: false,
+            spam_trash_overlap: 0,
             count: mailbox_badge(mailbox, &total),
         });
     }
@@ -4946,6 +5087,8 @@ fn summary_to_message(
         to: String::new(),
         to_people: Vec::new(),
         cc_people: Vec::new(),
+        reply_to_people: Vec::new(),
+        reply_to_line: None,
         label: if thread.unread_count > 0 {
             "UNREAD".to_owned()
         } else {
@@ -5076,6 +5219,8 @@ fn message_summary_to_message(
         to: recipients_line(&message.to, &[]),
         to_people: message.to.clone(),
         cc_people: Vec::new(),
+        reply_to_people: Vec::new(),
+        reply_to_line: None,
         label: if message.is_draft {
             "DRAFT".to_owned()
         } else if !message.is_read {
@@ -5195,6 +5340,8 @@ fn detail_to_message(row: &MailMessage, message: &MessageDetail, body_loaded: bo
         to: recipients_line(&message.to, &message.cc),
         to_people: message.to.clone(),
         cc_people: message.cc.clone(),
+        reply_to_people: message.reply_to.clone(),
+        reply_to_line: None,
         label: if message.is_draft {
             "DRAFT".to_owned()
         } else if message.is_outgoing {
@@ -5619,6 +5766,11 @@ mod tests {
                 archive: 3,
                 spam: 5,
                 trash: 6,
+                spam_trash_overlap: flectar_mail_core::models::SpamTrashOverlap {
+                    inbox: 2,
+                    folders: HashMap::from([(3, 1)]),
+                    ..Default::default()
+                },
                 important: 3,
                 other: 1,
                 // The Inbox row counts its view, which leaves out snoozes.
@@ -5661,6 +5813,15 @@ mod tests {
         }
         assert_eq!(count(Scope::Folder(3)), 2);
         assert_eq!(count(Scope::Folder(4)), 0);
+        let overlaps = entries
+            .iter()
+            .filter(|entry| entry.spam_trash_overlap > 0)
+            .map(|entry| (entry.scope.unwrap(), entry.spam_trash_overlap))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            overlaps,
+            [(standard(StandardMailbox::Inbox), 2), (Scope::Folder(3), 1)]
+        );
         assert!(
             entries
                 .iter()
@@ -5727,6 +5888,7 @@ mod tests {
             (Provider::Generic, MailProtocol::Imap),
             (Provider::Gmail, MailProtocol::Gmail),
             (Provider::Microsoft, MailProtocol::Imap),
+            (Provider::Microsoft, MailProtocol::Graph),
         ] {
             let mut account = test_account();
             account.provider = provider;

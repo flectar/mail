@@ -208,6 +208,34 @@ mod tests {
         }
     }
 
+    /// The App Store lists the languages the iOS app declares, and iOS shows
+    /// its own parts of the app in them.
+    #[test]
+    fn ios_declares_every_ui_language() {
+        let project = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("platform/ios/project.yml"),
+        )
+        .unwrap();
+        let declared: Vec<&str> = project
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("CFBundleLocalizations:"))
+            .expect("platform/ios/project.yml declares CFBundleLocalizations")
+            .trim()
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .split(',')
+            .map(str::trim)
+            .collect();
+        let languages: Vec<String> = UI_LANGUAGES
+            .iter()
+            .map(|code| code.replace('_', "-"))
+            .collect();
+        assert_eq!(
+            declared, languages,
+            "CFBundleLocalizations in platform/ios/project.yml and platform/ios/Info.plist should list UI_LANGUAGES"
+        );
+    }
+
     #[test]
     fn every_ui_language_is_bundled_and_named_in_itself() {
         use slint::Model;

@@ -101,7 +101,9 @@ pub(crate) async fn is_local_only_draft(ctx: &SyncCtx, message_id: i64) -> Resul
                 MailProtocol::Pop3 | MailProtocol::Local => Ok(!creating()?),
                 // Nor do those written for an Exchange account, as for IMAP,
                 // but one from the server is there.
-                MailProtocol::Exchange => Ok(ews_id.is_none() && !creating()?),
+                MailProtocol::Exchange | MailProtocol::Graph => {
+                    Ok(ews_id.is_none() && !creating()?)
+                }
             }
         })
         .await
@@ -122,9 +124,12 @@ pub(crate) async fn drop_agent_save(ctx: &SyncCtx, draft_id: i64) -> Result<bool
             )?;
             if agents {
                 repo::agent_drafts::forget(&tx, draft_id)?;
+                // The upload that drops the save is one of them, so storing
+                // the draft as Gmail has it doesn't skip it.
                 tx.execute(
                     "UPDATE pending_actions SET state = 'cancelled', finished_at = ?2
-                     WHERE message_id = ?1 AND kind = 'save_draft' AND state = 'pending'",
+                     WHERE message_id = ?1 AND kind = 'save_draft'
+                       AND state IN ('pending', 'inflight')",
                     params![draft_id, now_ms()],
                 )?;
                 tx.execute(

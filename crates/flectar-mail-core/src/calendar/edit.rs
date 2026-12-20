@@ -115,10 +115,10 @@ pub(crate) fn edited(raw: &str, edit: &EventEdit<'_>) -> Option<String> {
 
 /// The time zone a series that was all day goes on as it gets a time of
 /// day: this device's, as for a series given its rule here (see
-/// [`super::editor::apply`]), so that its occurrences keep their time of
-/// day when clocks change, which in UTC they wouldn't. None for an event
-/// that doesn't repeat, which goes in UTC, and on a device without a known
-/// time zone.
+/// [`super::editor::apply_edited`]), so that its occurrences keep their
+/// time of day when clocks change, which in UTC they wouldn't. None for an
+/// event that doesn't repeat, which goes in UTC, and on a device without a
+/// known time zone.
 fn timed_series_zone(series: &Component) -> Option<String> {
     if !repeats(series) {
         return None;
@@ -1121,14 +1121,21 @@ fn as_stored(parts: &mut CalendarParts) {
 /// each of its VEVENTs the alarms that remind by the start, at it or before
 /// (see [`Alarm::lead_minutes`]), give way to one for each of `minutes`.
 /// Those still chosen stay as they were, with their UID and when they were
-/// dismissed (RFC 9074 §4, §6.1). The other alarms stay too, such as one
-/// that sends mail or goes off at a set time, except one that does nothing
-/// (ACTION:NONE, Apple's "None") once the event has a reminder. None when
-/// the copy holds no VEVENT of `uid` or already reminds so.
+/// dismissed (RFC 9074 §4, §6.1). A new one has the same UID in each, as
+/// an occurrence's copy of an alarm of the series keeps its UID, and so its
+/// id in JSCalendar, where the occurrence then changes nothing of the
+/// series' alerts. The other alarms stay too, such as one that sends mail
+/// or goes off at a set time, except one that does nothing (ACTION:NONE,
+/// Apple's "None") once the event has a reminder. None when the copy holds
+/// no VEVENT of `uid` or already reminds so.
 ///
 /// [`Alarm::lead_minutes`]: super::alarms::Alarm::lead_minutes
 pub(crate) fn with_reminders(raw: &str, uid: &str, minutes: &[i64]) -> Option<String> {
     let mut parts = CalendarParts::parse(raw);
+    let new: Vec<(i64, String)> = minutes
+        .iter()
+        .map(|&lead| (lead, new_alarm_uid()))
+        .collect();
     let mut found = false;
     let mut changed = false;
     for component in parts.components.iter_mut().filter(|component| {
@@ -1140,7 +1147,7 @@ pub(crate) fn with_reminders(raw: &str, uid: &str, minutes: &[i64]) -> Option<St
             })
     }) {
         found = true;
-        changed |= remind_by(component, minutes);
+        changed |= remind_by(component, &new);
     }
     (found && changed).then(|| parts.render())
 }
@@ -1178,11 +1185,12 @@ pub(crate) fn with_first_alarms(local: &str, uploaded: &str, uid: &str) -> Strin
     parts.render()
 }
 
-/// One VEVENT's alarms made to remind `minutes` before it starts (see
+/// One VEVENT's alarms made to remind as many minutes before it starts as
+/// `reminders` give, each with the UID it gives for a new alarm (see
 /// [`with_reminders`]). Whether that changed them.
-fn remind_by(component: &mut Component, minutes: &[i64]) -> bool {
+fn remind_by(component: &mut Component, reminders: &[(i64, String)]) -> bool {
     let lines = std::mem::take(&mut component.lines);
-    let mut out = Vec::with_capacity(lines.len() + 6 * minutes.len());
+    let mut out = Vec::with_capacity(lines.len() + 6 * reminders.len());
     let mut kept: Vec<i64> = Vec::new();
     let mut changed = false;
     let mut depth = 0usize;
@@ -1203,14 +1211,14 @@ fn remind_by(component: &mut Component, minutes: &[i64]) -> bool {
                 let block = alarm.take().unwrap_or_default();
                 let keep = match kind_of(&block) {
                     AlarmKind::Reminds(found) => match found.lead_minutes() {
-                        Some(lead) if minutes.contains(&lead) => {
+                        Some(lead) if reminders.iter().any(|(minutes, _)| *minutes == lead) => {
                             kept.push(lead);
                             true
                         }
                         Some(_) => false,
                         None => true,
                     },
-                    AlarmKind::Nothing => minutes.is_empty(),
+                    AlarmKind::Nothing => reminders.is_empty(),
                     AlarmKind::Other => true,
                 };
                 if keep {
@@ -1230,8 +1238,8 @@ fn remind_by(component: &mut Component, minutes: &[i64]) -> bool {
         } else if ends {
             depth = depth.saturating_sub(1);
             if depth == 0 {
-                for &lead in minutes.iter().filter(|lead| !kept.contains(lead)) {
-                    out.extend(reminder_lines(lead));
+                for (lead, uid) in reminders.iter().filter(|(lead, _)| !kept.contains(lead)) {
+                    out.extend(reminder_lines(*lead, uid));
                     changed = true;
                 }
             }
@@ -1242,12 +1250,12 @@ fn remind_by(component: &mut Component, minutes: &[i64]) -> bool {
     changed
 }
 
-/// A new alarm that shows a reminder `minutes` before the start, with a UID
-/// of its own (RFC 9074 §4).
-fn reminder_lines(minutes: i64) -> [String; 6] {
+/// A new alarm that shows a reminder `minutes` before the start, with the
+/// UID `uid` (RFC 9074 §4).
+fn reminder_lines(minutes: i64, uid: &str) -> [String; 6] {
     [
         "BEGIN:VALARM".into(),
-        format!("UID:{}", new_alarm_uid()),
+        format!("UID:{uid}"),
         "ACTION:DISPLAY".into(),
         "DESCRIPTION:Reminder".into(),
         format!("TRIGGER:{}", lead_trigger(minutes)),

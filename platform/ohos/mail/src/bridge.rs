@@ -1168,14 +1168,7 @@ unsafe extern "C" fn call_show_ime(
         && let Some(reason_value) = reason_value
     {
         // SAFETY: NAPI call on the JS thread with live handles.
-        unsafe {
-            call_with_args(
-                env,
-                js_callback,
-                &[password_value, reason_value],
-                "showIme",
-            )
-        };
+        unsafe { call_with_args(env, js_callback, &[password_value, reason_value], "showIme") };
     }
 }
 
@@ -1284,6 +1277,66 @@ pub(super) unsafe extern "C" fn notification_response_napi(
             && let Some(payload) = read_string(env, argv[0])
         {
             notification_response(&payload, !open_only);
+        }
+        undefined(env)
+    }
+}
+
+/// `oauthRedirect(uri)` from the ArkTS page: the browser sent the sign-in
+/// back to the app's custom scheme.
+pub(super) unsafe extern "C" fn oauth_redirect_napi(
+    env: napi_env,
+    info: ffi::napi_callback_info,
+) -> napi_value {
+    // SAFETY: live `env`/`info`; argv holds the redirect URI.
+    unsafe {
+        let mut argc: usize = 1;
+        let mut argv: [napi_value; 1] = [core::ptr::null_mut()];
+        if ffi::napi_get_cb_info(
+            env,
+            info,
+            &mut argc,
+            argv.as_mut_ptr(),
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+        ) == ffi::NAPI_OK
+            && argc >= 1
+            && let Some(uri) = read_string(env, argv[0])
+        {
+            match crate::oauth::deliver_redirect(&uri) {
+                Ok(()) => slint_ohos_backend::ohos_info!("mail: accepted OAuth callback"),
+                Err(error) => tracing::warn!(%error, "mail: rejected OAuth callback"),
+            }
+        }
+        undefined(env)
+    }
+}
+
+/// `appSetActive(active)` from the ArkTS page's window and ability
+/// lifecycle: whether the app is in front of the user.
+pub(super) unsafe extern "C" fn app_set_active(
+    env: napi_env,
+    info: ffi::napi_callback_info,
+) -> napi_value {
+    // SAFETY: live NAPI env/info; argv holds one boolean.
+    unsafe {
+        let mut argc: usize = 1;
+        let mut argv: [napi_value; 1] = [core::ptr::null_mut()];
+        if ffi::napi_get_cb_info(
+            env,
+            info,
+            &mut argc,
+            argv.as_mut_ptr(),
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+        ) == ffi::NAPI_OK
+            && argc >= 1
+        {
+            let mut active = false;
+            if ffi::napi_get_value_bool(env, argv[0], &mut active) == ffi::NAPI_OK {
+                slint_ohos_backend::ohos_info!("mail: app active = {active}");
+                flectar_mail::platform::set_app_active(active);
+            }
         }
         undefined(env)
     }

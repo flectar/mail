@@ -153,16 +153,46 @@ pub(super) fn prepare_message_compose(
             .chain(std::iter::once(&source.from)),
     )
     .unwrap_or_else(|| source.default_sender_email.clone());
-    let candidates = std::iter::once(&source.from)
-        .filter(|address| !is_own(&address.email))
+    // A reply goes to the addresses the author asks replies to go to, else
+    // to the author (RFC 5322 section 3.6.2), leaving out one's own. One's
+    // own message is followed up with the people it went to, as Thunderbird
+    // does, unless it went to none but oneself.
+    let reply_to = deduplicated_addresses(&source.reply_to, is_own);
+    let answered = if is_own(&source.from.email) {
+        let others_written_to = source
+            .to
+            .iter()
+            .chain(&source.cc)
+            .any(|address| !address.email.trim().is_empty() && !is_own(&address.email));
+        if others_written_to {
+            Vec::new()
+        } else {
+            reply_to
+        }
+    } else if reply_to.is_empty() {
+        deduplicated_addresses(std::iter::once(&source.from), is_own)
+    } else {
+        reply_to
+    };
+    // Those answered go in To. One's own message followed up goes to all it
+    // was addressed to, as Thunderbird, Thunderbird for Android and NeoMutt
+    // do. Reply All copies the rest of those the message went to.
+    let in_to = if answered.is_empty() {
+        deduplicated_addresses(&source.to, is_own).len().max(1)
+    } else {
+        answered.len()
+    };
+    let candidates = answered
+        .into_iter()
         .chain(source.to.iter())
         .chain(source.cc.iter().filter(|_| action == "reply_all"));
     let recipients = deduplicated_addresses(candidates, is_own);
-    let primary = recipients
-        .first()
-        .ok_or_else(|| "the selected message has no reply recipient".to_owned())?;
+    if recipients.is_empty() {
+        return Err("the selected message has no reply recipient".to_owned());
+    }
+    let (to, copied) = recipients.split_at(in_to.min(recipients.len()));
     let cc = if action == "reply_all" {
-        join_addresses(recipients[1..].iter().copied())
+        join_addresses(copied.iter().copied())
     } else {
         String::new()
     };
@@ -180,7 +210,7 @@ pub(super) fn prepare_message_compose(
     Ok(PreparedMessageCompose {
         account_id: source.account_id,
         sender_email,
-        to: format_address(primary),
+        to: join_addresses(to.iter().copied()),
         cc,
         subject: prefixed_subject(&source.subject, "Re"),
         body: String::new(),
@@ -700,6 +730,7 @@ mod tests {
                 address("Jon Duplicate", "JON@example.com"),
                 address("Lena", "lena@example.com"),
             ],
+            reply_to: Vec::new(),
             subject: "Launch plan".to_owned(),
             date: 1_777_000_000_000,
             text_body: "First line\nSecond line".to_owned(),
@@ -769,6 +800,140 @@ mod tests {
         source.to = vec![address("Alex", "alex+launch@example.com")];
         let prepared = prepare_message_compose(&source, "reply", "", english).unwrap();
         assert_eq!(prepared.sender_email, "alex@example.com");
+    }
+
+    #[test]
+    fn reply_goes_to_every_reply_to_address_instead_of_from() {
+        let mut source = source();
+        source.from = address("Support Bot", "noreply@service.example");
+        source.reply_to = vec![
+            address("Support Team", "support@service.example"),
+            address("", "tickets@service.example"),
+        ];
+
+        let prepared = prepare_message_compose(&source, "reply", "", english).unwrap();
+
+        assert_eq!(
+            prepared.to,
+            "Support Team <support@service.example>, tickets@service.example"
+        );
+        assert!(prepared.cc.is_empty());
+        // The quote still names who wrote it.
+        assert!(
+            prepared
+                .quote
+                .unwrap()
+                .plain
+                .contains("Support Bot <noreply@service.example> wrote:")
+        );
+    }
+
+    #[test]
+    fn reply_all_goes_to_reply_to_and_copies_the_others_without_from() {
+        let mut source = source();
+        source.from = address("Support Bot", "noreply@service.example");
+        source.reply_to = vec![
+            address("Support Team", "support@service.example"),
+            address("Jon", "jon@example.com"),
+        ];
+
+        let prepared = prepare_message_compose(&source, "reply_all", "", english).unwrap();
+
+        assert_eq!(
+            prepared.to,
+            "Support Team <support@service.example>, Jon <jon@example.com>"
+        );
+        // Without one's own address, and each address once.
+        assert_eq!(prepared.cc, "Lena <lena@example.com>");
+    }
+
+    #[test]
+    fn reply_to_equal_to_from_answers_the_author_once() {
+        let mut source = source();
+        source.reply_to = vec![address("Maya", "MAYA@example.com")];
+
+        let reply = prepare_message_compose(&source, "reply", "", english).unwrap();
+        let reply_all = prepare_message_compose(&source, "reply_all", "", english).unwrap();
+
+        assert_eq!(reply.to, "Maya <MAYA@example.com>");
+        assert_eq!(reply_all.to, "Maya <MAYA@example.com>");
+        assert_eq!(
+            reply_all.cc,
+            "Jon <jon@example.com>, Lena <lena@example.com>"
+        );
+    }
+
+    #[test]
+    fn a_list_that_sets_reply_to_to_itself_is_answered_on_the_list() {
+        let mut source = source();
+        source.from = address("Maya via Rust", "maya@example.com");
+        source.to = vec![address("Rust users", "users@lists.example")];
+        source.cc = Vec::new();
+        source.reply_to = vec![address("Rust users", "users@lists.example")];
+
+        let reply = prepare_message_compose(&source, "reply", "", english).unwrap();
+        let reply_all = prepare_message_compose(&source, "reply_all", "", english).unwrap();
+
+        assert_eq!(reply.to, "Rust users <users@lists.example>");
+        assert_eq!(reply_all.to, "Rust users <users@lists.example>");
+        assert!(reply_all.cc.is_empty());
+    }
+
+    #[test]
+    fn reply_to_leaves_out_ones_own_addresses_and_falls_back_to_from() {
+        let mut source = source();
+        source.reply_to = vec![
+            address("Alex at work", "WORK@example.net"),
+            address("Desk", "desk@example.com"),
+        ];
+        let prepared = prepare_message_compose(&source, "reply", "", english).unwrap();
+        assert_eq!(prepared.to, "Desk <desk@example.com>");
+
+        // Naming none but oneself, as if there were no Reply-To.
+        source.reply_to = vec![address("Alex", "alex@example.com")];
+        let reply = prepare_message_compose(&source, "reply", "", english).unwrap();
+        let reply_all = prepare_message_compose(&source, "reply_all", "", english).unwrap();
+        assert_eq!(reply.to, "Maya <maya@example.com>");
+        assert_eq!(reply_all.to, "Maya <maya@example.com>");
+        assert_eq!(
+            reply_all.cc,
+            "Jon <jon@example.com>, Lena <lena@example.com>"
+        );
+    }
+
+    #[test]
+    fn a_reply_to_ones_own_message_follows_up_with_its_recipients() {
+        let mut source = source();
+        source.from = address("Alex", "alex@example.com");
+        source.to = vec![address("Client", "client@example.org")];
+        source.cc = vec![address("Lena", "lena@example.com")];
+        source.reply_to = vec![address("Helpdesk", "help@example.com")];
+
+        let reply = prepare_message_compose(&source, "reply", "", english).unwrap();
+        let reply_all = prepare_message_compose(&source, "reply_all", "", english).unwrap();
+
+        assert_eq!(reply.sender_email, "alex@example.com");
+        assert_eq!(reply.to, "Client <client@example.org>");
+        assert_eq!(reply_all.to, "Client <client@example.org>");
+        assert_eq!(reply_all.cc, "Lena <lena@example.com>");
+
+        // Everyone it was addressed to.
+        source.to.push(address("Partner", "partner@example.org"));
+        let reply = prepare_message_compose(&source, "reply", "", english).unwrap();
+        let reply_all = prepare_message_compose(&source, "reply_all", "", english).unwrap();
+        assert_eq!(
+            reply.to,
+            "Client <client@example.org>, Partner <partner@example.org>"
+        );
+        assert_eq!(reply_all.to, reply.to);
+        assert_eq!(reply_all.cc, "Lena <lena@example.com>");
+
+        // Mail one sent only to oneself, such as a form's copy, answers the
+        // address it asks replies to go to.
+        source.to = vec![address("Alex", "alex@example.com")];
+        source.cc = Vec::new();
+        let reply = prepare_message_compose(&source, "reply", "", english).unwrap();
+        assert_eq!(reply.to, "Helpdesk <help@example.com>");
     }
 
     #[test]

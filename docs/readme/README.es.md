@@ -26,7 +26,7 @@
     <a href="https://discord.gg/Jk5TUhwdUx"><img src="https://img.shields.io/badge/chat-Discord-5865f2?style=flat&logo=discord&labelColor=white" alt="Chat en Discord"></a>
   </p>
   <p>
-    <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/language-Rust%201.95%2B-dea584?style=flat" alt="Lenguaje: Rust 1.95+"></a>
+    <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/language-Rust%201.97%2B-dea584?style=flat" alt="Lenguaje: Rust 1.97+"></a>
     <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20%7C%20iOS-475569?style=flat" alt="Plataformas: Windows, macOS, Linux, Android, iOS">
   </p>
 </div>
@@ -474,7 +474,7 @@ compilar desde el código fuente con `cargo run --bin flectar-mail`.
 | 🌍 **Traducir** | Traduce la aplicación, mejora una traducción o revisa textos traducidos en [Weblate](https://translate.flectar.com/), sin necesidad de saber programar ni de tener experiencia con GitHub. Las traducciones llegan a este repositorio como solicitudes de cambios, con reconocimiento en GitHub para quienes contribuyen. Las traducciones del README se mantienen aquí; consulta la [guía para contribuir traducciones](../../CONTRIBUTING.md#translations). |
 | ♿ **Accesibilidad** | Navegación con teclado, temas claros y oscuros y diseños flexibles; seguimos trabajando en la accesibilidad. [ACCESSIBILITY.md](../../ACCESSIBILITY.md) explica las funciones actuales, las limitaciones de las pruebas y cómo informar de una barrera de accesibilidad. |
 | 🔒 **Seguridad** | Informa de las vulnerabilidades de forma privada como se indica en [SECURITY.md](../../SECURITY.md) y no publiques sus detalles en informes de problemas públicos. |
-| 🌐 **Código abierto** | Una única aplicación de código abierto, sin una edición comunitaria separada, distribuida bajo la [Licencia Pública General Affero de GNU v3](../../LICENSE). La [descripción de las licencias](../../LICENSING.md) recoge los detalles prácticos. |
+| 🌐 **Código abierto** | Una única aplicación de código abierto, sin una edición comunitaria separada, distribuida bajo la [Licencia Pública General Affero de GNU v3](../../LICENSE), con [permisos adicionales](../../LICENSING.md#additional-permissions) para la App Store de Apple y Slint. La [descripción de las licencias](../../LICENSING.md) recoge los detalles prácticos. |
 | 🛠️ **Contribuir** | [CONTRIBUTING.md](../../CONTRIBUTING.md) explica cómo ayudar a dar forma al proyecto. |
 | 💬 **Chat** | Haz preguntas, comparte ideas y conversa con el equipo de desarrollo y la comunidad en [Discord](https://discord.gg/Jk5TUhwdUx). |
 
