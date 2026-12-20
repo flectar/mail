@@ -4403,11 +4403,11 @@ msgid ""
 msgstr ""
 
 #: ui/certificate-trust.slint
-msgid "Trust this certificate"
+msgid "Don't trust"
 msgstr ""
 
 #: ui/certificate-trust.slint
-msgid "Don't trust"
+msgid "Trust this certificate"
 msgstr ""
 
 #: ui/certificate-trust.slint

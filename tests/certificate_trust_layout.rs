@@ -1,14 +1,15 @@
 //! The certificate panel's buttons sit side by side on a desktop and stack
 //! on a phone, Don't trust first, each as wide as the panel and at least a
 //! touch target tall, with labels that wrap. Its path names a root only
-//! where the path reaches one, whatever an issuer reads as.
+//! where the path reaches one, whatever an issuer reads as. Tab and screen
+//! readers reach Don't trust before Trust.
 
 use i_slint_core::accessibility::AccessibleStringProperty;
-use i_slint_core::item_tree::ItemRc;
+use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
 use i_slint_core::lengths::{LogicalLength, LogicalRect};
 use i_slint_core::window::WindowInner;
 use slint::platform::{
-    Platform, WindowAdapter,
+    Key, Platform, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
 use slint::{ComponentHandle, ModelRc, Rgb8Pixel, VecModel};
@@ -62,6 +63,30 @@ fn bounds(ui: &TrustLayoutHarness, label: &str) -> LogicalRect {
     let item = labelled(ui, label).unwrap_or_else(|| panic!("{label} is shown"));
     let geometry = item.geometry();
     LogicalRect::new(item.map_to_window(geometry.origin), geometry.size)
+}
+
+/// The accessible label of the element that holds the keyboard focus.
+fn focused(ui: &TrustLayoutHarness) -> Option<String> {
+    let mut current = WindowInner::from_pub(ui.window())
+        .focus_item
+        .borrow()
+        .upgrade();
+    while let Some(item) = current {
+        if let Some(label) = item.accessible_string_property(AccessibleStringProperty::Label) {
+            if !label.is_empty() {
+                return Some(label.to_string());
+            }
+        }
+        current = item.parent_item(ParentItemTraversalMode::StopAtPopups);
+    }
+    None
+}
+
+fn press(ui: &TrustLayoutHarness, key: Key) {
+    ui.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+    ui.window()
+        .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
 }
 
 fn row(subject: &str, issuer: &str, is_root: bool) -> CertificatePathRow {
@@ -148,6 +173,19 @@ fn the_buttons_stack_on_a_phone_and_the_path_names_only_real_roots() {
                 button.size.height >= 44.0,
                 "a touch target at {case}: {button:?}"
             );
+        }
+        // The panel opens on Don't trust, and Tab goes on down to Trust,
+        // in the order they are drawn.
+        if font_size.is_none() {
+            trust.set_pending(false);
+            draw(width, 1400);
+            trust.set_pending(true);
+            draw(width, 1400);
+            assert_eq!(focused(&ui).as_deref(), Some(DONT_TRUST), "{case}");
+            press(&ui, Key::Tab);
+            assert_eq!(focused(&ui).as_deref(), Some(TRUST), "{case}");
+            press(&ui, Key::Backtab);
+            assert_eq!(focused(&ui).as_deref(), Some(DONT_TRUST), "{case}");
         }
         if font_size.is_some() {
             assert!(
