@@ -1,0 +1,26 @@
+name: Merge queue tools trial
+
+# Temporary trial of the merge tools on a scratch branch. A pull request gets
+# this check on its pushes after it opens, not when it opens, so a pull request
+# can stand in for one whose run predates the check.
+on:
+  pull_request:
+    branches: [mq-tools-trial]
+    types: [synchronize]
+  merge_group:
+    types: [checks_requested]
+
+permissions:
+  contents: read
+
+jobs:
+  required:
+    name: Required checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      # A group holding a slow-* file stays busy long enough to be replaced.
+      - run: if compgen -G 'slow-*' > /dev/null; then sleep 420; fi

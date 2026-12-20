@@ -1,0 +1,20 @@
+name: Old-style checks
+
+# Stands in for the checks an older pull request has: quality.yml's job names
+# without "Required checks".
+on:
+  push:
+    branches: ["mq-trial-old-*"]
+
+permissions: {}
+
+jobs:
+  job:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      matrix:
+        name: [Format and lint, Test, Lint Windows, Lint Android, RustSec advisory scan, Optional embedding runtime]
+    steps:
+      - run: "true"
