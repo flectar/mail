@@ -4,7 +4,7 @@
 //! answer local MCP clients.
 
 use super::{
-    format_endpoint_token, mcp_tool, request_matches_path,
+    format_endpoint_token, mcp_tool, protocol, request_matches_path,
     server::{self, RateLimiter},
     server_config, tools,
 };
@@ -141,6 +141,9 @@ impl HttpAgentServer {
             }
         };
         let config = StreamableHttpServerConfig::default()
+            // The desktop bridge's limit, which every request the tools
+            // take fits in.
+            .with_max_request_body_bytes(protocol::MAX_REQUEST as usize)
             .with_sse_keep_alive(None)
             .with_legacy_session_mode(false)
             .enforce_origin_validation()
