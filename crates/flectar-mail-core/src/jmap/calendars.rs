@@ -12,7 +12,7 @@
 use super::client::{self, Answer, CORE_CAPABILITY, ConnectedClient};
 use super::methods::{
     self, Changes, Kind, PAGE, SetAnswer, done, failure, list, objects, page_size, read_changes,
-    set_answer, set_limits, state_after, strings, text,
+    set_answer, set_limits, state_after, strings, text, took,
 };
 use crate::caldav::discovery::Scheduling;
 use crate::caldav::push::{build_put_body, keep_conflict_copy, push_failure};
@@ -32,8 +32,9 @@ use crate::error::{CoreError, Result};
 use crate::events::{CoreEvent, EventBus};
 use crate::jscalendar::alerts;
 use crate::jscalendar::changes::{self, Edit};
-use crate::models::{CalendarConnectionKind, now_ms};
+use crate::models::{AccountConfig, CalendarChange, CalendarConnectionKind, JmapCalendars, now_ms};
 use crate::sync::engine::SyncCtx;
+use jmap_client::core::session::Capabilities;
 use rusqlite::Connection;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
@@ -110,11 +111,11 @@ pub(crate) type Offer = Option<String>;
 
 /// Keeps the account's calendar connection as its server says, after a
 /// pass of its mail: there while the server offers calendars, unless a
-/// CalDAV server on the same site syncs them, as every event would show
-/// twice. `known` holds what the server said in this session, which is
-/// asked once. Mail syncs whatever happens here, and a server that can't
-/// say leaves the connection as it was. Calendars that could not sign in
-/// try again, as mail just did.
+/// CalDAV server on the same site syncs them for the same user, as every
+/// event would show twice (see [`syncs_the_same`]). `known` holds what the
+/// server said in this session, which is asked once. Mail syncs whatever
+/// happens here, and a server that can't say leaves the connection as it
+/// was. Calendars that could not sign in try again, as mail just did.
 pub(crate) async fn offer(
     ctx: &SyncCtx,
     account_id: i64,
@@ -130,7 +131,14 @@ pub(crate) async fn offer(
                 offer
             }
         };
-        keep(&ctx.calendar_db, account_id, &c.base_url, offer).await
+        let logins = ctx
+            .db
+            .read(move |conn| {
+                Ok(repo::accounts::get_config(conn, account_id)?.map(|config| logins(&config)))
+            })
+            .await?
+            .ok_or_else(|| CoreError::NotFound(format!("account {account_id}")))?;
+        keep(&ctx.calendar_db, account_id, &c.base_url, offer, logins).await
     }
     .await;
     match outcome {
@@ -233,11 +241,18 @@ pub(crate) async fn scheduling(c: &ConnectedClient) -> Result<Scheduling> {
     })
 }
 
-/// Keeps the account's calendar connection as `offer` says.
-async fn keep(db: &Db, account_id: i64, base_url: &str, offer: Offer) -> Result<Kept> {
-    let (url, wanted) = (base_url.to_owned(), offer.clone());
+/// Keeps the account's calendar connection as `offer` says, for the
+/// account whose `logins` these are.
+async fn keep(
+    db: &Db,
+    account_id: i64,
+    base_url: &str,
+    offer: Offer,
+    logins: Vec<String>,
+) -> Result<Kept> {
+    let (url, wanted, names) = (base_url.to_owned(), offer.clone(), logins.clone());
     if let Some(kept) = db
-        .read(move |conn| kept(conn, account_id, &url, wanted.as_deref()))
+        .read(move |conn| kept(conn, account_id, &url, wanted.as_deref(), &names))
         .await?
     {
         return Ok(kept);
@@ -245,7 +260,10 @@ async fn keep(db: &Db, account_id: i64, base_url: &str, offer: Offer) -> Result<
     let base_url = base_url.to_owned();
     db.write(move |conn| {
         let tx = conn.transaction()?;
-        let changed = match syncing(&tx, account_id, &base_url, offer.as_deref())? {
+        let changed = match offer.as_deref() {
+            Some(remote) if caldav_syncs(&tx, account_id, &base_url, &logins)? => {
+                repo::jmap_calendars::stand_by(&tx, account_id, &base_url, remote)?
+            }
             Some(remote) => {
                 repo::jmap_calendars::offer(&tx, account_id, &base_url, remote)? != Offered::Kept
             }
@@ -264,10 +282,17 @@ fn kept(
     account_id: i64,
     base_url: &str,
     offer: Option<&str>,
+    logins: &[String],
 ) -> Result<Option<Kept>> {
-    let as_offered = match syncing(conn, account_id, base_url, offer)? {
+    let as_offered = match offer {
+        Some(remote) if caldav_syncs(conn, account_id, base_url, logins)? => {
+            repo::jmap_calendars::standing_by(conn, account_id, base_url, remote)?
+        }
         Some(remote) => repo::jmap_calendars::offered(conn, account_id, base_url, remote)?,
-        None => repo::jmap_calendars::of_account(conn, account_id)?.is_none(),
+        None => {
+            repo::jmap_calendars::of_account(conn, account_id)?.is_none()
+                && repo::jmap_calendars::offer_of(conn, account_id)?.is_none()
+        }
     };
     if !as_offered {
         return Ok(None);
@@ -281,36 +306,156 @@ fn kept(
     ))
 }
 
-/// The account on the server whose calendars sync, as `offer` says, unless
-/// a CalDAV server on the same site syncs them.
-fn syncing<'a>(
+/// The names an account signs in with: its login name and its address,
+/// which the CalDAV form fills in when the account has no login name.
+pub(crate) fn logins(config: &AccountConfig) -> Vec<String> {
+    [&config.username, &config.email]
+        .into_iter()
+        .map(|login| login.trim().to_owned())
+        .filter(|login| !login.is_empty())
+        .collect()
+}
+
+/// Whether the CalDAV `connection` syncs the calendars that the JMAP
+/// server at `base_url` offers the account whose `logins` these are: a
+/// generic one on the server's site that signs in as the account does. One
+/// signing in as someone else, such as a team's account on the same
+/// server, syncs other calendars, and they sync beside it.
+pub(crate) fn syncs_the_same(
+    connection: &repo::caldav::ConnectionConfig,
+    base_url: &str,
+    logins: &[String],
+) -> bool {
+    same_calendars(
+        connection.kind,
+        &connection.base_url,
+        &connection.username,
+        base_url,
+        logins,
+    )
+}
+
+/// [`syncs_the_same`], for a CalDAV connection of `kind` to `caldav_url`
+/// signing in as `username`.
+pub(crate) fn same_calendars(
+    kind: CalendarConnectionKind,
+    caldav_url: &str,
+    username: &str,
+    base_url: &str,
+    logins: &[String],
+) -> bool {
+    let user = username.trim();
+    kind == CalendarConnectionKind::Generic
+        && same_site(caldav_url, base_url)
+        && logins.iter().any(|login| login.eq_ignore_ascii_case(user))
+}
+
+/// Whether a CalDAV server syncs the calendars that the JMAP server at
+/// `base_url` offers the account (see [`syncs_the_same`]).
+fn caldav_syncs(
     conn: &Connection,
     account_id: i64,
     base_url: &str,
-    offer: Option<&'a str>,
-) -> Result<Option<&'a str>> {
-    let Some(remote) = offer else {
-        return Ok(None);
-    };
-    let caldav = repo::caldav::account_connections(conn, account_id)?
+    logins: &[String],
+) -> Result<bool> {
+    Ok(repo::caldav::account_connections(conn, account_id)?
         .iter()
-        .any(|connection| {
-            connection.kind == CalendarConnectionKind::Generic
-                && same_site(&connection.base_url, base_url)
-        });
-    Ok((!caldav).then_some(remote))
+        .any(|connection| syncs_the_same(connection, base_url, logins)))
 }
 
-/// Stops syncing the account's JMAP calendars when the CalDAV server at
-/// `caldav_url` is on their server's site, as it syncs the same calendars,
-/// which the user chose it for. Whether it did.
-pub(crate) fn give_way(conn: &Connection, account_id: i64, caldav_url: &str) -> Result<bool> {
-    match repo::jmap_calendars::of_account(conn, account_id)? {
-        Some(connection) if same_site(&connection.base_url, caldav_url) => {
-            repo::jmap_calendars::withdraw(conn, account_id)
+/// Stops syncing the account's JMAP calendars when the CalDAV `connection`
+/// syncs them (see [`syncs_the_same`]), which the user chose it for, and
+/// Settings offers to switch back. Whether it did.
+pub(crate) fn give_way(
+    conn: &Connection,
+    connection: &repo::caldav::ConnectionConfig,
+    logins: &[String],
+) -> Result<bool> {
+    match repo::jmap_calendars::of_account(conn, connection.account_id)? {
+        Some(jmap) if syncs_the_same(connection, &jmap.base_url, logins) => {
+            repo::jmap_calendars::give_way(conn, connection.account_id)
         }
         _ => Ok(false),
     }
+}
+
+/// Switches the account's calendars from the CalDAV `connections`, which
+/// sync what its JMAP server offers as `offer` says (see
+/// [`syncs_the_same`]), to that server: the connections go, and the
+/// account's JMAP connection, which it returns, takes their events over by
+/// their UIDs in its first listing, so that they keep their reminders and
+/// their links to mail. An edit that never reached the CalDAV server stays
+/// as a conflict copy, as the server's event is the JMAP server's too. What
+/// the user chose for the calendars here goes to those of the same names
+/// (see [`repo::jmap_calendars::carry`]).
+pub(crate) fn take_over(
+    conn: &Connection,
+    offer: &repo::jmap_calendars::JmapOffer,
+    connections: &[repo::caldav::ConnectionConfig],
+) -> Result<i64> {
+    let account_id = offer.account_id;
+    let mut calendars = Vec::new();
+    for connection in connections {
+        calendars.extend(repo::caldav::connection_calendars(conn, connection.id)?);
+    }
+    repo::jmap_calendars::offer(conn, account_id, &offer.base_url, &offer.remote_account_id)?;
+    repo::jmap_calendars::carry(conn, account_id, &calendars)?;
+    let to = repo::jmap_calendars::of_account(conn, account_id)?
+        .ok_or_else(not_offered)?
+        .id;
+    // Only a listing tells which of them the server has.
+    repo::jmap_calendars::set_event_state(conn, to, None)?;
+    for calendar in &calendars {
+        for row in repo::calendar::unsent_edits(conn, calendar.id)? {
+            keep_conflict_copy(conn, &row)?;
+            back_to_server_copy(conn, account_id, calendar.id, &row)?;
+        }
+        repo::caldav::hand_over_calendar(conn, calendar.id, to)?;
+    }
+    for connection in connections {
+        repo::caldav::remove_connection(conn, connection.id)?;
+    }
+    Ok(to)
+}
+
+/// Makes the row of an edit that never reached its CalDAV server the
+/// server's event again, as its copy last read says. Without a copy that
+/// reads, the row goes, and the server's event comes as a new one.
+fn back_to_server_copy(
+    conn: &Connection,
+    account_id: i64,
+    calendar_id: i64,
+    row: &SyncRow,
+) -> Result<()> {
+    let event_id = row.event.id;
+    let copy = row.server_raw.as_deref().or(row.ical_raw.as_deref());
+    let read = copy.and_then(|ics| {
+        let events = crate::calendar::parse_ics(ics);
+        let main = events
+            .iter()
+            .find(|event| event.recurrence_id_ms.is_none())
+            .or_else(|| events.first())
+            .cloned()?;
+        Some((ics, main))
+    });
+    let (Some((ics, main)), Some(href)) = (read, row.caldav_href.as_deref()) else {
+        conn.execute("DELETE FROM calendar_events WHERE id = ?1", [event_id])?;
+        return Ok(());
+    };
+    conn.execute(
+        "UPDATE calendar_events SET dirty = 0, edited_fields = 0 WHERE id = ?1",
+        [event_id],
+    )?;
+    repo::calendar::upsert_remote(
+        conn,
+        account_id,
+        calendar_id,
+        href,
+        row.etag.as_deref().unwrap_or_default(),
+        ics,
+        &main,
+    )?;
+    Ok(())
 }
 
 /// Whether two servers' addresses are on one site (see
@@ -401,6 +546,166 @@ fn absorb(synced: &mut Synced, later: Synced) {
     synced.add_new_events(later.new_events);
     if let Some(error) = later.calendar_error {
         synced.calendar_error.get_or_insert(error);
+    }
+}
+
+/// The calendars of the account `account_id` on its server, for the user
+/// to manage, with what this device shows of them (see
+/// [`repo::jmap_calendars::managed`]).
+pub(crate) async fn calendars_to_manage(
+    db: &Db,
+    c: &ConnectedClient,
+    account_id: i64,
+) -> Result<JmapCalendars> {
+    let listed = listed(c).await?;
+    db.read(move |conn| {
+        repo::jmap_calendars::managed(conn, account_id, listed.may_create, &listed.calendars)
+    })
+    .await
+}
+
+/// Makes `change` to the calendars of the account `account_id` on its
+/// server, and lists them as [`calendars_to_manage`] does. A color or a default
+/// chosen for a calendar that syncs here applies here too, once the server
+/// took it (see [`repo::jmap_calendars::chosen_here`]): whether the
+/// calendars here changed so.
+pub(crate) async fn change_calendars(
+    db: &Db,
+    c: &ConnectedClient,
+    account_id: i64,
+    change: CalendarChange,
+) -> Result<(bool, JmapCalendars)> {
+    let listed = set_calendars(c, &change).await?;
+    db.write(move |conn| {
+        let tx = conn.transaction()?;
+        let changed =
+            repo::jmap_calendars::chosen_here(&tx, account_id, &change, &listed.calendars)?;
+        let calendars =
+            repo::jmap_calendars::managed(&tx, account_id, listed.may_create, &listed.calendars)?;
+        tx.commit()?;
+        Ok((changed, calendars))
+    })
+    .await
+}
+
+/// The calendars of the account on its server, as Calendar/get lists them.
+struct Listed {
+    /// Whether the user may create calendars there.
+    may_create: bool,
+    calendars: Vec<Value>,
+}
+
+/// Lists the account's calendars on its server.
+async fn listed(c: &ConnectedClient) -> Result<Listed> {
+    let remote = remote_account(c).ok_or_else(not_offered)?;
+    let get = json!({"accountId": remote, "ids": null});
+    let answer = c
+        .calls(&USING, vec![(CALENDARS.get, get)])
+        .await
+        .map_err(client::map_error)?
+        .remove(0);
+    Ok(Listed {
+        may_create: may_create_calendars(c, &remote),
+        calendars: objects(answer, CALENDARS.get)?,
+    })
+}
+
+/// Makes `change` to the account's calendars on its server, and lists them
+/// as they are then. Their events follow at the connection's next sync,
+/// which sees the change as one made elsewhere: it lists the events of a
+/// calendar the user subscribes to again, and drops those that went with
+/// one. Events removed with a calendar send no scheduling messages (draft
+/// section 4.3).
+async fn set_calendars(c: &ConnectedClient, change: &CalendarChange) -> Result<Listed> {
+    const CALENDAR_SET: &str = "Calendar/set";
+    let remote = remote_account(c).ok_or_else(not_offered)?;
+    let mut set = Map::new();
+    set.insert("accountId".into(), json!(remote));
+    let update = |set: &mut Map<String, Value>, id: &str, patch: Value| {
+        set.insert("update".into(), json!({ id: patch }));
+    };
+    // The key the server answers for the change under, and where.
+    let (key, answered) = match change {
+        CalendarChange::Create { name } => {
+            // Subscribed, as the user's own calendars are.
+            let calendar = json!({"name": name, "isSubscribed": true});
+            set.insert("create".into(), json!({ "calendar": calendar }));
+            ("calendar", "created")
+        }
+        CalendarChange::Rename { id, name } => {
+            update(&mut set, id, json!({"name": name}));
+            (id.as_str(), "updated")
+        }
+        CalendarChange::Recolor { id, color } => {
+            update(&mut set, id, json!({"color": color}));
+            (id.as_str(), "updated")
+        }
+        CalendarChange::Subscribe { id, subscribed } => {
+            update(&mut set, id, json!({"isSubscribed": subscribed}));
+            (id.as_str(), "updated")
+        }
+        // The server sets it after a set that changes nothing, or keeps
+        // its default, which the list then shows.
+        CalendarChange::MakeDefault { id } => {
+            set.insert("onSuccessSetIsDefault".into(), json!(id));
+            ("", "")
+        }
+        // Its events that are in no other calendar go with it.
+        CalendarChange::Delete { id } => {
+            set.insert("destroy".into(), json!([id]));
+            set.insert("onDestroyRemoveEvents".into(), json!(true));
+            (id.as_str(), "destroyed")
+        }
+    };
+    let get = json!({"accountId": remote, "ids": null});
+    let mut answers = c
+        .calls(
+            &USING,
+            vec![(CALENDAR_SET, Value::Object(set)), (CALENDARS.get, get)],
+        )
+        .await
+        .map_err(client::map_error)?
+        .into_iter();
+    let mut answer = || answers.next().expect("calls answers every call");
+    let response = done(answer(), CALENDAR_SET)?;
+    if !answered.is_empty() && !took(&response, answered, key) {
+        let error = ["notCreated", "notUpdated", "notDestroyed"]
+            .iter()
+            .map(|refused| &response[refused][key])
+            .find(|error| !error.is_null())
+            .unwrap_or(&Value::Null);
+        // Cyrus keeps the user subscribed to their own calendars.
+        let kept = matches!(
+            change,
+            CalendarChange::Subscribe {
+                subscribed: false,
+                ..
+            }
+        ) && error["type"] == "invalidProperties"
+            && strings(&error["properties"]) == ["isSubscribed"];
+        if kept {
+            return Err(CoreError::Jmap("the server always keeps it synced".into()));
+        }
+        return Err(CoreError::Jmap(reason(error)));
+    }
+    Ok(Listed {
+        may_create: may_create_calendars(c, &remote),
+        calendars: objects(answer(), CALENDARS.get)?,
+    })
+}
+
+/// Whether the user may create calendars in the server's account `remote`
+/// (draft section 1.4.1).
+fn may_create_calendars(c: &ConnectedClient, remote: &str) -> bool {
+    let session = c.client.session();
+    match session
+        .account(remote)
+        .and_then(|account| account.capability(CAPABILITY))
+    {
+        Some(Capabilities::Other(capability)) => {
+            capability["mayCreateCalendar"].as_bool().unwrap_or(false)
+        }
+        _ => false,
     }
 }
 
@@ -2002,8 +2307,11 @@ impl Source<'_> {
                         let tx = conn.transaction()?;
                         let settled = repo::jmap_calendars::prune(&tx, &connection, &listed)?;
                         repo::jmap_calendars::set_event_state(&tx, connection.id, Some(&state))?;
+                        // Events a switch from CalDAV handed over that no
+                        // listed event took are gone from the server.
+                        let gone = repo::jmap_calendars::settle_switched(&tx, connection.id)?;
                         tx.commit()?;
-                        Ok(settled.changed)
+                        Ok(settled.changed || gone)
                     })
                     .await?;
                 return Ok(changed || pruned);
@@ -2360,22 +2668,46 @@ mod tests {
     }
 
     #[test]
-    fn a_caldav_server_on_their_site_takes_the_calendars_over() {
+    fn a_caldav_server_on_their_site_takes_the_calendars_over_for_the_same_user() {
         let conn = crate::db::testutil::calendar_conn();
         repo::jmap_calendars::offer(&conn, 1, "https://jmap.example.com", "u1").unwrap();
-        assert!(!give_way(&conn, 1, "https://caldav.example.org/").unwrap());
-        assert!(!give_way(&conn, 2, "https://caldav.example.com/").unwrap());
+        let logins = vec!["alice".to_owned(), "alice@example.com".to_owned()];
+        let caldav =
+            |account_id: i64, base_url: &str, username: &str| repo::caldav::ConnectionConfig {
+                id: 0,
+                account_id,
+                kind: CalendarConnectionKind::Generic,
+                base_url: base_url.to_owned(),
+                username: username.to_owned(),
+                principal_url: None,
+                home_set_url: None,
+                enabled: true,
+                last_error: None,
+            };
+        let elsewhere = caldav(1, "https://caldav.example.org/", "alice");
+        let other_account = caldav(2, "https://caldav.example.com/", "alice");
+        // A team's calendars on the same server sync beside the user's.
+        let someone_else = caldav(1, "https://caldav.example.com/dav/", "team@example.com");
+        for connection in [elsewhere, other_account, someone_else] {
+            assert!(!give_way(&conn, &connection, &logins).unwrap());
+        }
         assert!(
             repo::jmap_calendars::of_account(&conn, 1)
                 .unwrap()
                 .is_some()
         );
-        assert!(give_way(&conn, 1, "https://caldav.example.com/dav/").unwrap());
+        // The user's address, in any case, is the user as much as the name.
+        let same = caldav(1, "https://caldav.example.com/dav/", " Alice@Example.com ");
+        assert!(give_way(&conn, &same, &logins).unwrap());
         assert!(
             repo::jmap_calendars::of_account(&conn, 1)
                 .unwrap()
                 .is_none()
         );
-        assert!(!give_way(&conn, 1, "https://caldav.example.com/dav/").unwrap());
+        assert!(!give_way(&conn, &same, &logins).unwrap());
+        // What the server offers stays noted, for Settings to offer the switch.
+        assert!(
+            repo::jmap_calendars::standing_by(&conn, 1, "https://jmap.example.com", "u1").unwrap()
+        );
     }
 }

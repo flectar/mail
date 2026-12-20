@@ -7,12 +7,12 @@ use flectar_mail_core::{
     events::CoreEvent,
     models::{
         Account, AccountConfig, ActionKind, ActionParams, ActionTarget, AddPasswordAccountArgs,
-        Address, AddressBookChange, BlockOffer, BlockResult, CalendarConnection, CalendarEvent,
-        CancelledSend, CardDavConnection, ConnectCaldavArgs, ConnectCardDavArgs,
+        Address, AddressBookChange, BlockOffer, BlockResult, CalendarChange, CalendarConnection,
+        CalendarEvent, CancelledSend, CardDavConnection, ConnectCaldavArgs, ConnectCardDavArgs,
         ContactRecordCursor, ContactRecordPage, CreateEventArgs, CustomTheme, DraftAttachmentIn,
-        FolderInfo, ForwardedMessage, Importance, InvitationCard, JmapAddressBooks, JmapContacts,
-        KeptForSending, Label, ListOrder, ListOwner, MailGrouping, MailHistory, MailProfile,
-        MailProtocol, MailRule, MailboxBadgeCounts, MessageCursor, MessageDetail,
+        FolderInfo, ForwardedMessage, Importance, InvitationCard, JmapAddressBooks, JmapCalendars,
+        JmapContacts, KeptForSending, Label, ListOrder, ListOwner, MailGrouping, MailHistory,
+        MailProfile, MailProtocol, MailRule, MailboxBadgeCounts, MessageCursor, MessageDetail,
         MessageSearchCursor, MessageSummary, PerformActionArgs, PortableAccountConfig, Provider,
         QueueSendArgs, QueueSendResult, RsvpEventArgs, SaveDraftArgs, ScheduledSend, SearchCursor,
         SenderIdentity, ServerRules, ServerRulesAnswer, ServerSearchCursor, Settings, Snippet,
@@ -245,6 +245,8 @@ pub struct MailboxEntry {
     pub detail: String,
     pub avatar: String,
     pub is_account: bool,
+    /// Part of this folder's badge unread only in Spam or Trash.
+    pub spam_trash_overlap: u32,
     /// The badge: unread conversations or messages of the list the row opens,
     /// or every draft for Drafts. Zero shows none.
     pub count: u32,
@@ -1641,17 +1643,41 @@ impl CoreMailSource {
         row: &MailMessage,
         selected_message_id: Option<i64>,
     ) -> Result<MailConversation, String> {
+        self.conversation(row, selected_message_id, false)
+            .await?
+            .ok_or_else(|| "message body is unavailable".to_owned())
+    }
+
+    /// The conversation of a row about to be opened, as `load_conversation`
+    /// loads it, but only from what is stored on this device: `None` when the
+    /// body it would show isn't stored yet. Nothing is asked of the server
+    /// (#1066).
+    pub async fn load_stored_conversation(
+        &self,
+        row: &MailMessage,
+    ) -> Result<Option<MailConversation>, String> {
+        self.conversation(row, None, true).await
+    }
+
+    async fn conversation(
+        &self,
+        row: &MailMessage,
+        selected_message_id: Option<i64>,
+        stored_only: bool,
+    ) -> Result<Option<MailConversation>, String> {
         // A row of a list without conversations opens only its message.
         if let Some(message_id) = row.message_id {
-            let message = self.reader_body(message_id).await?;
+            let Some(message) = self.reader_body(message_id, stored_only).await? else {
+                return Ok(None);
+            };
             let reply_to_line = self.reply_to_line(&message).await;
             let mut message = detail_to_conversation_message(row, &message, true)
                 .ok_or_else(|| "message id is out of range".to_owned())?;
             message.invitation = self.invitation_card(message_id).await;
             message.reply_to_line = reply_to_line;
-            return Ok(MailConversation {
+            return Ok(Some(MailConversation {
                 messages: vec![message],
-            });
+            }));
         }
         let thread_id = row
             .thread_id
@@ -1665,7 +1691,9 @@ impl CoreMailSource {
             .filter(|id| thread.messages.iter().any(|message| message.id == *id))
             .or_else(|| thread.messages.last().map(|message| message.id))
             .ok_or_else(|| "thread has no messages".to_owned())?;
-        let selected = self.reader_body(selected_message_id).await?;
+        let Some(selected) = self.reader_body(selected_message_id, stored_only).await? else {
+            return Ok(None);
+        };
         let reply_to_line = self.reply_to_line(&selected).await;
         if let Some(message) = thread
             .messages
@@ -1694,18 +1722,27 @@ impl CoreMailSource {
             message.invitation = card;
             message.reply_to_line = reply_to_line;
         }
-        Ok(MailConversation { messages })
+        Ok(Some(MailConversation { messages }))
     }
 
     /// The message the reader opens, with the Reply-To that Reply answers:
     /// mail stored before Reply-To was kept has it only in the original kept
-    /// on this device, which Reply reads, so the reader reads it too.
-    async fn reader_body(&self, message_id: i64) -> Result<MessageDetail, String> {
-        let mut message = self
-            .core
-            .get_body(message_id)
-            .await
-            .map_err(|error| error.to_string())?;
+    /// on this device, which Reply reads, so the reader reads it too. With
+    /// `stored_only`, only what is stored on this device: `None` when its
+    /// body isn't (#1066).
+    async fn reader_body(
+        &self,
+        message_id: i64,
+        stored_only: bool,
+    ) -> Result<Option<MessageDetail>, String> {
+        let body = if stored_only {
+            self.core.get_stored_body(message_id).await
+        } else {
+            self.core.get_body(message_id).await.map(Some)
+        };
+        let Some(mut message) = body.map_err(|error| error.to_string())? else {
+            return Ok(None);
+        };
         if message.reply_to.is_empty() {
             message.reply_to = self
                 .core
@@ -1713,7 +1750,7 @@ impl CoreMailSource {
                 .await
                 .unwrap_or_default();
         }
-        Ok(message)
+        Ok(Some(message))
     }
 
     /// Where Reply would send an answer to `message`, when the reader says
@@ -3191,6 +3228,24 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    pub async fn jmap_calendars(&self, account_id: i64) -> Result<JmapCalendars, String> {
+        self.core
+            .jmap_calendars(account_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub async fn change_jmap_calendars(
+        &self,
+        account_id: i64,
+        change: CalendarChange,
+    ) -> Result<JmapCalendars, String> {
+        self.core
+            .change_jmap_calendars(account_id, change)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     /// Sync the Gmail account's Google Contacts, after Google asks in the
     /// browser that `open_url` opens.
     pub async fn connect_google_contacts<F>(
@@ -4037,6 +4092,13 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    pub async fn use_jmap_calendars(&self, account_id: i64) -> Result<(), String> {
+        self.core
+            .use_jmap_calendars(account_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     pub async fn set_calendar_enabled(
         &self,
         calendar_id: i64,
@@ -4335,6 +4397,7 @@ fn append_folder_tree<'a>(
             detail: String::new(),
             avatar: String::new(),
             is_account: false,
+            spam_trash_overlap: 0,
             count: 0,
         });
 
@@ -4379,6 +4442,7 @@ fn mailbox_entries(
             detail: account.email.clone(),
             avatar: avatar_initials(&account_label),
             is_account: true,
+            spam_trash_overlap: 0,
             count: 0,
         });
         append_mailboxes(
@@ -4415,6 +4479,7 @@ fn mailbox_entries(
             detail: String::new(),
             avatar: String::new(),
             is_account: true,
+            spam_trash_overlap: 0,
             count: 0,
         });
         append_mailboxes(&mut entries, account_id, "", folders, false, true);
@@ -4557,6 +4622,7 @@ fn append_mailboxes(
                 detail: String::new(),
                 avatar: String::new(),
                 is_account: false,
+                spam_trash_overlap: 0,
                 count: 0,
             });
         }
@@ -4632,6 +4698,17 @@ fn mailbox_entries_with_counts(
         let Some(counts) = counts else {
             continue;
         };
+        let overlap = &counts.spam_trash_overlap;
+        entry.spam_trash_overlap = badge(match entry.scope {
+            Some(Scope::Account { mailbox, .. }) => match mailbox {
+                StandardMailbox::Inbox => overlap.inbox,
+                StandardMailbox::Sent => overlap.sent,
+                StandardMailbox::Archive => overlap.archive,
+                _ => 0,
+            },
+            Some(Scope::Folder(id)) => overlap.folders.get(&id).copied().unwrap_or(0),
+            _ => 0,
+        });
         entry.count = match entry.scope {
             Some(Scope::Account { mailbox, .. }) => mailbox_badge(mailbox, counts),
             Some(Scope::Folder(folder_id)) => counts
@@ -4680,6 +4757,7 @@ fn unified_mailbox_entries(badges: &[MailboxBadgeCounts]) -> Vec<MailboxEntry> {
             detail: String::new(),
             avatar: String::new(),
             is_account: false,
+            spam_trash_overlap: 0,
             count: mailbox_badge(mailbox, &total),
         });
     }
@@ -5707,6 +5785,11 @@ mod tests {
                 archive: 3,
                 spam: 5,
                 trash: 6,
+                spam_trash_overlap: flectar_mail_core::models::SpamTrashOverlap {
+                    inbox: 2,
+                    folders: HashMap::from([(3, 1)]),
+                    ..Default::default()
+                },
                 important: 3,
                 other: 1,
                 // The Inbox row counts its view, which leaves out snoozes.
@@ -5749,6 +5832,15 @@ mod tests {
         }
         assert_eq!(count(Scope::Folder(3)), 2);
         assert_eq!(count(Scope::Folder(4)), 0);
+        let overlaps = entries
+            .iter()
+            .filter(|entry| entry.spam_trash_overlap > 0)
+            .map(|entry| (entry.scope.unwrap(), entry.spam_trash_overlap))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            overlaps,
+            [(standard(StandardMailbox::Inbox), 2), (Scope::Folder(3), 1)]
+        );
         assert!(
             entries
                 .iter()

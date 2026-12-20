@@ -464,6 +464,13 @@ all when every account is collapsed. Its tooltip reads **Collapse all accounts**
 or **Expand all accounts**. Expanding brings back each account's previous labels
 and **More** rows; accounts still start expanded.
 
+A collapsed account shows the sum of its folders' unread counts, except for
+Starred and Drafts. To leave out Spam and Trash too, turn off **Include Spam
+and Trash in account unread counts** in Settings → General → Appearance →
+Sidebar. This also leaves out conversations whose only unread mail is in Spam
+or Trash. Each folder keeps its own count when you expand the account. The
+choice syncs across devices and is included in account backups.
+
 Mail dragged from the list to a mailbox, folder or label in the sidebar goes
 there. Held for a second over a closed row, such as **More**, an account, or a
 folder or label with others in it, the mail opens the row, so it can go to one
@@ -638,25 +645,27 @@ moved, cancelled or deleted, or you decline it.
 When Flectar Mail starts after a reminder was due, it still shows it until the
 event ends.
 
-Events from Google, Microsoft and CalDAV calendars remind you when their
-calendar says, so the reminders you set in their own apps work here too. In
-your own Outlook and CalDAV calendars, a reminder you dismiss or snooze is
-dismissed or snoozed on your other devices and in the calendar's other apps
-too, and one dismissed or snoozed in another app follows here where the
-calendar keeps track of that. In Google calendars, and in calendars someone
-shares with you, each device keeps its own. Events you make in Flectar Mail,
-and invitations from mail that only Flectar Mail keeps, use the **Default
-reminders** in Settings → Notifications: 15 minutes before the event unless you
-change them, and none for all-day events. An event you make in a Google,
-Microsoft or CalDAV calendar takes them along, so the calendar's other apps
-remind you too.
+Events from Google, Microsoft, CalDAV and JMAP calendars remind you when
+their calendar says, so the reminders you set in their own apps work here too.
+In your own Outlook, CalDAV and JMAP calendars, a reminder you dismiss or
+snooze is dismissed or snoozed on your other devices and in the calendar's
+other apps too, and one dismissed or snoozed in another app follows here where
+the calendar keeps track of that. A JMAP calendar someone shares with you does
+this too when they let you change your own reminders there. In Google
+calendars, and in other calendars someone shares with you, each device keeps
+its own. Events you make in Flectar Mail, and invitations from mail that only
+Flectar Mail keeps, use the **Default reminders** in Settings → Notifications:
+15 minutes before the event unless you change them, and none for all-day
+events. An event you make in a Google, Microsoft, CalDAV or JMAP calendar takes
+them along, so the calendar's other apps remind you too.
 
 To change an event's reminders, open it in the calendar and choose them under
 **Reminders**, up to five, or one in an Outlook calendar. They apply to every
 event of a repeating series, and an event on a calendar server keeps them
 there, so your other devices remind you at the same times. Reminders another
 app set for a fixed time or for when the event ends stay as they are, and
-events in a calendar you can only read keep theirs.
+events in a calendar you can only read keep theirs, unless it's a JMAP calendar
+that lets you change your own reminders there.
 
 **Snooze for** sets how long a snoozed reminder waits, 5 minutes by default.
 Reminders play a sound, once when several show together, which **Reminder
@@ -835,16 +844,16 @@ macOS asks you to confirm the change.
 Mail, calendars, and contacts sit side by side, synced over Google, Microsoft,
 CalDAV, CardDAV, and JMAP. Mailbox and calendar data are stored locally, so
 synced data stays useful without a connection. Saving an event on a Google,
-Microsoft or CalDAV calendar changes only what you edited, so its time zone,
-its guests' details, its alarms and what other calendar apps keep in it stay
-as they were.
-Besides the events you make here, you can edit the appointments in CalDAV and
-Google calendars you may write to, and the meetings you organize in your own
-CalDAV calendars. Invitations from others, events in a calendar you can only
-read, meetings in a calendar someone shares with you, and cancelled events open
-without **Edit**. When you change a meeting, your calendar server tells its
-guests if it sends invitations for you, and Flectar Mail mails an updated
-invitation to the guests it doesn't tell.
+Microsoft, CalDAV or JMAP calendar changes only what you edited, so its time
+zone, its guests' details, its alarms and what other calendar apps keep in it
+stay as they were.
+Besides the events you make here, you can edit the appointments in CalDAV,
+JMAP and Google calendars you may write to, and the meetings you organize in
+your own CalDAV and JMAP calendars. Invitations from others, events in a
+calendar you can only read, meetings in a calendar someone shares with you, and
+cancelled events open without **Edit**. When you change a meeting, your
+calendar server tells its guests if it sends invitations for you, and Flectar
+Mail mails an updated invitation to the guests it doesn't tell.
 The event editor includes a title, location, categories, an all-day switch,
 start and end date/time pickers, reminders and a formatted description.
 Separate categories with semicolons, or choose a suggestion from the selected
@@ -889,6 +898,20 @@ The attendees field suggests your contacts as you type, and an event only on
 this device has no attendees. The event keeps a link to the message, so its
 details have **Open email**, which shows the message in whatever folder it's
 in, or says it's no longer on this device.
+
+A JMAP account whose server offers calendars syncs them with nothing to set
+up. Its row under Calendars on the account's card in Settings → Accounts shows
+the server, and its switch turns the sync off on this device. **Calendars** on
+that row lists the account's calendars on the server. Choose which ones sync,
+which one new events go to and the color each shows in, or create, rename and
+delete them. A calendar's color and the default chosen on another device
+follow here. An account that already syncs its calendars over CalDAV from the
+same server, signed in as the same user, keeps doing so until you choose
+**Switch to JMAP** on that server's row. That moves its events over as the
+same events, so their reminders don't come again, and keeps the colors, hidden
+calendars and default you chose. A CalDAV server signed in as someone else,
+such as a team's account, keeps syncing beside them. [Calendars over
+JMAP](jmap-calendars.md) describes how they sync.
 
 The Files view browses JMAP and WebDAV storage, searches mail attachments, keeps
 files offline, and previews PDFs, images and text. Under the name of each file
@@ -1493,8 +1516,8 @@ click changes it. **Join** opens an online meeting, and the calendar button
 opens the event in the calendar.
 
 Your answer reaches the organizer once, from wherever the event is kept.
-Microsoft and Google calendars answer through their own service, a CalDAV
-server that schedules for your address tells the organizer itself, and
+Microsoft and Google calendars answer through their own service, a CalDAV or
+JMAP server that schedules for your address tells the organizer itself, and
 otherwise Flectar Mail emails a reply from the address the invitation was sent
 to.
 

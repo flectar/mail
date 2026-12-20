@@ -791,6 +791,7 @@ fn calendar_connection_rows(connections: &[&CalendarConnection]) -> ModelRc<Cale
                 calendar_count: i32::try_from(connection.calendars.len()).unwrap_or(i32::MAX),
                 enabled: connection.enabled,
                 error: connection.last_error.as_deref().unwrap_or_default().into(),
+                switches_to_jmap: connection.switches_to_jmap,
             })
         })
         .collect::<Vec<_>>();
