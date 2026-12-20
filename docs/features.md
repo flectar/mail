@@ -1533,11 +1533,6 @@ out when any folder or label it's in is hidden from agents, even if it's also
 in one they can read, such as Gmail's All Mail. Encrypted messages are
 withheld, and passwords, sign-in tokens and keys never reach an agent.
 
-On OpenHarmony, where apps cannot launch the `flectar-mail mcp` command, the
-running app serves the same tools over MCP's Streamable HTTP transport on a
-loopback address shown in Settings → AI agents while access is on. The address
-and port are specific to that run and change when access is turned off and on.
-
 With Save attachments on, an agent can save an attachment of a message it can
 read as a new file on your computer, for example to file invoices. It gives the
 path, and Flectar Mail never replaces a file there, also when another program
@@ -1592,6 +1587,17 @@ Cursor, Zed, LM Studio and Codex, with links that add it to VS Code and LM
 Studio, and the command any other app needs. Its activity log lists what each
 agent did, without message content, and undoes what an agent changed for a
 week after.
+
+On OpenHarmony, AI agents are offered on 2-in-1 devices, where an agent's app
+can work in a window beside Flectar Mail. Apps there can't start the
+`flectar-mail mcp` command, so Flectar Mail serves the same tools itself, over
+MCP's Streamable HTTP transport, at the address Settings → AI agents shows
+while access is on. Only apps on the device can reach it, web pages can't use
+it, and the address changes each time Flectar Mail starts or access is turned
+on. Keep Flectar Mail open while an agent works, since the system pauses apps
+in the background. And since apps can't open each other's files there, agents
+can't save attachments or attach files, and they can't ask to send a draft
+either.
 
 What a message says comes from its sender. Agents are told to treat mail as
 data, and message text reaches them between markers that say so, but no agent
