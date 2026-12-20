@@ -2363,6 +2363,10 @@ impl RichComposeDocument {
             self.bump_revision();
             return;
         }
+        // Nothing changes, as in a list item, so there's nothing to undo or save.
+        if lines.iter().all(|line| current(self, line) == level) {
+            return;
+        }
         let before = self.begin_style_edit(first..last);
         for line in lines {
             self.edit_styles(line.start, line.end, |style| style.heading = level);
@@ -7970,6 +7974,22 @@ mod tests {
         assert_eq!(document.paragraph_heading(6), 0);
         assert_eq!(document.paragraph_heading(7), 0);
         assert_style_coverage(&document);
+    }
+
+    /// A heading in a list item, which stays body text, or body text for body text, changes
+    /// nothing, so it leaves nothing to undo and the draft as it was.
+    #[test]
+    fn a_heading_that_changes_nothing_leaves_nothing_to_undo() {
+        let mut document = RichComposeDocument::default();
+        let text = "Body\n• item";
+        document.load(text, 0, 0);
+        document.mark_saved();
+        document.format("heading:1", text, to_i32(text.len()), to_i32(text.len()));
+        assert_eq!(document.paragraph_heading(5), 0);
+        document.format("heading:0", text, 1, 1);
+        assert_eq!(document.paragraph_heading(0), 0);
+        assert!(!document.changed_since_saved());
+        assert!(document.history("undo").is_none());
     }
 
     #[test]
