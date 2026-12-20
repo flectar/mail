@@ -462,6 +462,7 @@ fn close(id: u64) {
     let _ = reader.window.hide();
     crate::invitation::forget(key);
     crate::read_receipts::forget(key);
+    crate::sender_contact::forget(key);
     crate::translation::forget(key);
     crate::ai_features::forget(key);
     crate::unsubscribe::forget(key);
@@ -824,6 +825,7 @@ fn connect(windows: &Rc<Windows>, app: &AppWindow, reader: &Rc<WindowReader>) {
     crate::ai_features::attach(&host);
     crate::unsubscribe::attach(&host);
     crate::block_sender::attach(&host);
+    crate::sender_contact::attach(&host);
     crate::message_source::attach(&host);
     crate::mail_rules::attach(&host);
     crate::event_from_message::attach(&host);

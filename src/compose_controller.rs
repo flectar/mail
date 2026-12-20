@@ -650,19 +650,12 @@ pub(super) fn complete_compose_recipient(
     }
     let token_start = recipients.rfind([',', ';', '\n']).map_or(0, |index| index + 1);
     let prefix = recipients[..token_start].trim_end();
-    let clean_name = contact
-        .name
-        .as_deref()
-        .unwrap_or_default()
-        .chars()
-        .filter(|character| !matches!(character, ',' | ';' | '<' | '>'))
-        .collect::<String>();
-    let recipient =
-        if clean_name.trim().is_empty() || clean_name.trim().eq_ignore_ascii_case(&contact.email) {
-            contact.email.clone()
-        } else {
-            format!("{} <{}>", clean_name.trim(), contact.email)
-        };
+    // Use the same quoting and control handling as replies. A name
+    // resembling a mailbox must not hide the selected address in a chip.
+    let recipient = match contact.name.as_deref() {
+        Some(name) if name.contains(['@', '＠', '﹫']) => contact.email.clone(),
+        _ => format_address(contact),
+    };
     if prefix.is_empty() {
         format!("{recipient}, ")
     } else if prefix.ends_with([',', ';']) {
@@ -1102,6 +1095,26 @@ mod tests {
         assert_eq!(compose_recipient_query("ada@example.com, gr"), "gr");
         assert_eq!(compose_recipient_query("ada@example.com; gr"), "gr");
         assert_eq!(compose_recipient_query("ada@example.com\ngr"), "gr");
+    }
+
+    #[test]
+    fn completing_a_contact_keeps_the_selected_mailbox_and_the_next_recipient() {
+        for name in [
+            "Doe, Jane",
+            "Jane\\\" Doe",
+            "Jane\r\nDoe",
+            "other@sender.example",
+        ] {
+            let selected = address(name, "jane@sender.example");
+            let completed = complete_compose_recipient("ja", &selected);
+            assert!(!completed.contains(['\r', '\n']));
+            assert!(!completed.contains("other@sender.example"));
+            let field = format!("{completed}next@sender.example");
+            let emails = crate::recipient_field::recipient_entries(&field)
+                .map(|entry| crate::recipient_field::parse_address(entry).unwrap().email)
+                .collect::<Vec<_>>();
+            assert_eq!(emails, ["jane@sender.example", "next@sender.example"]);
+        }
     }
 
     #[test]

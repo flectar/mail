@@ -1,0 +1,559 @@
+//! The sender of the open message can be saved to contacts from the More
+//! menu and from the menu of their name, which a click on the name or the
+//! picture opens. Once saved, both menus open their contact instead. A click
+//! on the line under the name still shows the message's details, where
+//! anyone the message is from or to has the same menu.
+use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
+use i_slint_core::item_tree::ItemRc;
+use i_slint_core::window::WindowInner;
+use slint::platform::{
+    Clipboard, Platform, PointerEventButton, WindowAdapter, WindowEvent,
+    software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+};
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
+use std::{
+    cell::{Cell, RefCell},
+    ops::ControlFlow,
+    rc::Rc,
+};
+
+slint::slint! {
+    #[edition = "1.19"]
+    #[library_path(look) = "ui/looks/flectar"]
+    import { PopupMenuSpace } from "../ui/components/popup-menu.slint";
+    import { Palette } from "std-widgets.slint";
+    import { AppTheme } from "../ui/design-system.slint";
+    export { MotionSettings } from "../ui/design-system.slint";
+    import { BoundReadingPane } from "../ui/reader-ui.slint";
+    export { ReaderUi } from "../ui/reader-ui.slint";
+    export { SenderContact } from "../ui/sender-contact.slint";
+    export { EmailReader, MessageDetails, MessagePerson } from "../ui/models.slint";
+
+    export component SenderContactHarness inherits Window {
+        // The phone layout.
+        in property <bool> compact;
+        // Tall enough for the whole More menu.
+        preferred-width: 900px;
+        preferred-height: 1400px;
+        background: AppTheme.surface;
+        changed width => { PopupMenuSpace.window-width = self.width; }
+        changed height => { PopupMenuSpace.window-height = self.height; }
+        public function theme(dark: bool) {
+            Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light;
+        }
+        BoundReadingPane {
+            width: parent.width;
+            height: parent.height;
+            compact: root.compact;
+            full-width: true;
+            window-width: root.width;
+            list-navigation: false;
+            show-avatars: true;
+            accent: AppTheme.accent;
+            accent-soft: AppTheme.accent-soft;
+            border: AppTheme.border;
+            border-subtle: AppTheme.border-subtle;
+            control-bg: AppTheme.control-bg;
+            heading: AppTheme.heading;
+            muted-control-bg: AppTheme.muted-control-bg;
+            muted-text: AppTheme.muted;
+            secondary-text: AppTheme.secondary;
+            surface: AppTheme.surface;
+            surface-raised: AppTheme.surface-raised;
+            title-color: AppTheme.title;
+        }
+    }
+}
+
+struct Headless;
+
+thread_local! {
+    /// What the app last copied.
+    static COPIED: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
+impl Platform for Headless {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+        Ok(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer))
+    }
+
+    fn set_clipboard_text(&self, text: &str, clipboard: Clipboard) {
+        if clipboard == Clipboard::DefaultClipboard {
+            COPIED.with(|copied| *copied.borrow_mut() = text.to_owned());
+        }
+    }
+}
+
+fn copied() -> String {
+    COPIED.with(|copied| copied.borrow().clone())
+}
+
+/// The shown element labelled `label` in the window, or in its open popup.
+fn find(window: &slint::Window, label: &str) -> Option<ItemRc> {
+    let inner = WindowInner::from_pub(window);
+    let mut roots = vec![ItemRc::new_root(inner.component())];
+    roots.extend(
+        inner
+            .active_popups()
+            .iter()
+            .map(|popup| ItemRc::new_root(popup.component.clone())),
+    );
+    roots.into_iter().find_map(|root| {
+        root.visit_descendants(|item| {
+            if item.is_visible()
+                && item
+                    .accessible_string_property(AccessibleStringProperty::Label)
+                    .as_deref()
+                    == Some(label)
+            {
+                ControlFlow::Break(item.clone())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+    })
+}
+
+/// Click `item` with the left button, `dx` points from its start.
+fn click_at(window: &slint::Window, item: &ItemRc, dx: f32) {
+    let geometry = item.geometry();
+    let start = item.map_to_native_window(geometry.origin);
+    let position = slint::LogicalPosition::new(start.x + dx, start.y + geometry.height() / 2.0);
+    window.dispatch_event(WindowEvent::PointerMoved { position });
+    window.dispatch_event(WindowEvent::PointerPressed {
+        position,
+        button: PointerEventButton::Left,
+    });
+    window.dispatch_event(WindowEvent::PointerReleased {
+        position,
+        button: PointerEventButton::Left,
+    });
+    slint::platform::update_timers_and_animations();
+}
+
+/// Click the middle of `item`. Menu items in Slint 1.19 take clicks; they
+/// have no default accessibility action.
+fn click(window: &slint::Window, item: &ItemRc) {
+    click_at(window, item, item.geometry().width() / 2.0);
+}
+
+fn close_popups(window: &slint::Window) {
+    WindowInner::from_pub(window).close_all_popups();
+    slint::platform::update_timers_and_animations();
+}
+
+fn open_more_menu(window: &slint::Window) {
+    close_popups(window);
+    let more = find(window, "More message actions").expect("the reader's More button");
+    click(window, &more);
+}
+
+#[test]
+fn the_sender_is_saved_and_then_opened_from_either_menu() {
+    slint::platform::set_platform(Box::new(Headless)).unwrap();
+    let ui = SenderContactHarness::new().unwrap();
+    ui.global::<MotionSettings>().set_enabled(false);
+    let reader = ui.global::<ReaderUi>();
+    reader.set_selected_sender("Ada Lovelace".into());
+    reader.set_selected_address("ada@lovelace.example".into());
+    reader.set_selected_subject("Notes on the engine".into());
+    reader.set_selected_to("me@home.example".into());
+    let sender = ui.global::<SenderContact>();
+    sender.set_available(true);
+    let added = Rc::new(Cell::new(0));
+    let opened = Rc::new(Cell::new(0));
+    let count = Rc::clone(&added);
+    sender.on_add(move |name, address| {
+        assert_eq!(
+            (name.as_str(), address.as_str()),
+            ("Ada Lovelace", "ada@lovelace.example")
+        );
+        count.set(count.get() + 1);
+    });
+    let count = Rc::clone(&opened);
+    sender.on_open(move |address| {
+        assert_eq!(address, "ada@lovelace.example");
+        count.set(count.get() + 1);
+    });
+    ui.show().unwrap();
+    ui.window().set_size(slint::PhysicalSize::new(900, 1400));
+    slint::platform::update_timers_and_animations();
+    let window = ui.window();
+
+    // The More menu offers it beside blocking the sender.
+    open_more_menu(window);
+    let entry = find(window, "Add sender to contacts").expect("the More menu offers it");
+    assert!(find(window, "Block sender…").is_some());
+    click(window, &entry);
+    assert_eq!(added.get(), 1);
+
+    // A click on the sender's name opens their menu, with it first.
+    close_popups(window);
+    let name = find(window, "Actions for Ada Lovelace").expect("the sender's name");
+    click_at(window, &name, 4.0);
+    assert!(find(window, "Copy email address").is_some());
+    assert!(find(window, "From").is_none(), "not the message's details");
+    let entry = find(window, "Add to contacts").expect("the sender menu offers it");
+    click(window, &entry);
+    assert_eq!(added.get(), 2);
+
+    // Once they are saved, both menus open their contact instead.
+    sender.set_saved(true);
+    open_more_menu(window);
+    assert!(find(window, "Add sender to contacts").is_none());
+    let entry = find(window, "Open sender in contacts").expect("the More menu opens it");
+    click(window, &entry);
+    close_popups(window);
+    let name = find(window, "Actions for Ada Lovelace").unwrap();
+    click_at(window, &name, 4.0);
+    assert!(find(window, "Add to contacts").is_none());
+    let entry = find(window, "Open in contacts").expect("the sender menu opens it");
+    click(window, &entry);
+    assert_eq!((added.get(), opened.get()), (2, 2));
+
+    // The line under the name still shows who the message went to.
+    close_popups(window);
+    let details = find(window, "ada@lovelace.example · to me@home.example")
+        .expect("the line under the sender's name");
+    click_at(window, &details, 4.0);
+    assert!(find(window, "From").is_some(), "the message's details");
+    assert!(find(window, "Copy email address").is_none());
+}
+
+#[test]
+fn a_draft_or_a_sender_who_cant_be_saved_offers_nothing() {
+    slint::platform::set_platform(Box::new(Headless)).unwrap();
+    let ui = SenderContactHarness::new().unwrap();
+    ui.global::<MotionSettings>().set_enabled(false);
+    let reader = ui.global::<ReaderUi>();
+    reader.set_selected_sender("Ada Lovelace".into());
+    reader.set_selected_address("ada@lovelace.example".into());
+    reader.set_selected_subject("Notes on the engine".into());
+    ui.global::<SenderContact>().set_available(true);
+    reader.set_selected_is_draft(true);
+    ui.show().unwrap();
+    ui.window().set_size(slint::PhysicalSize::new(900, 1400));
+    slint::platform::update_timers_and_animations();
+    let window = ui.window();
+
+    open_more_menu(window);
+    assert!(find(window, "Continue editing").is_some());
+    assert!(find(window, "Add sender to contacts").is_none());
+
+    // One's own message, or a sender with no address to keep.
+    reader.set_selected_is_draft(false);
+    ui.global::<SenderContact>().set_available(false);
+    open_more_menu(window);
+    assert!(find(window, "Block sender…").is_some());
+    assert!(find(window, "Add sender to contacts").is_none());
+    close_popups(window);
+    let name = find(window, "Actions for Ada Lovelace").unwrap();
+    click_at(window, &name, 4.0);
+    assert!(find(window, "Copy email address").is_some());
+    assert!(find(window, "Add to contacts").is_none());
+}
+
+/// The details, from Ada to the user, with Grace and Alan in copy. Everyone
+/// but the user can be saved.
+fn details() -> MessageDetails {
+    let person = |name: &str, address: &str, offered: bool| MessagePerson {
+        name: name.into(),
+        address: address.into(),
+        text: if name.is_empty() {
+            address.into()
+        } else {
+            format!("{name} <{address}>").into()
+        },
+        offered,
+        saved: false,
+    };
+    MessageDetails {
+        from: person("Ada Lovelace", "ada@lovelace.example", true),
+        to: ModelRc::new(VecModel::from(vec![person("Me", "me@home.example", false)])),
+        cc: ModelRc::new(VecModel::from(vec![
+            person("Grace Hopper", "grace@hopper.example", true),
+            person("", "alan@turing.example", true),
+        ])),
+        date: "Friday, 18 December 2026, 09:30".into(),
+        ..Default::default()
+    }
+}
+
+fn open_details(window: &slint::Window) {
+    close_popups(window);
+    let line = find(window, "ada@lovelace.example · to me@home.example")
+        .expect("the line under the sender's name");
+    click_at(window, &line, 4.0);
+}
+
+/// Right-click `item`, `dx` points from its start.
+fn right_click_at(window: &slint::Window, item: &ItemRc, dx: f32) {
+    let geometry = item.geometry();
+    let start = item.map_to_native_window(geometry.origin);
+    let position = slint::LogicalPosition::new(start.x + dx, start.y + geometry.height() / 2.0);
+    window.dispatch_event(WindowEvent::PointerMoved { position });
+    window.dispatch_event(WindowEvent::PointerPressed {
+        position,
+        button: PointerEventButton::Right,
+    });
+    window.dispatch_event(WindowEvent::PointerReleased {
+        position,
+        button: PointerEventButton::Right,
+    });
+    slint::platform::update_timers_and_animations();
+}
+
+#[test]
+fn anyone_in_the_details_is_saved_and_then_opened_from_their_menu() {
+    slint::platform::set_platform(Box::new(Headless)).unwrap();
+    let ui = SenderContactHarness::new().unwrap();
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.global::<EmailReader>()
+        .on_mailbox_text(|name, address| format!("{name} <{address}>").into());
+    let reader = ui.global::<ReaderUi>();
+    reader.set_selected_sender("Ada Lovelace".into());
+    reader.set_selected_address("ada@lovelace.example".into());
+    reader.set_selected_subject("Notes on the engine".into());
+    reader.set_selected_to("me@home.example".into());
+    let details = details();
+    reader.set_selected_details(details.clone());
+    let sender = ui.global::<SenderContact>();
+    sender.set_available(true);
+    let added = Rc::new(RefCell::new(Vec::new()));
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    let list = Rc::clone(&added);
+    sender.on_add(move |name, address| {
+        list.borrow_mut()
+            .push((name.to_string(), address.to_string()));
+    });
+    let list = Rc::clone(&opened);
+    sender.on_open(move |address| list.borrow_mut().push(address.to_string()));
+    ui.show().unwrap();
+    ui.window().set_size(slint::PhysicalSize::new(900, 1400));
+    slint::platform::update_timers_and_animations();
+    let window = ui.window();
+
+    // A click on someone in copy opens their menu over the details.
+    open_details(window);
+    let grace = find(window, "Actions for Grace Hopper <grace@hopper.example>")
+        .expect("Grace in the details");
+    click_at(window, &grace, 4.0);
+    assert!(find(window, "Copy email address").is_some());
+    assert!(find(window, "Open in contacts").is_none());
+    let entry = find(window, "Add to contacts").expect("their menu offers it");
+    click(window, &entry);
+    assert_eq!(
+        *added.borrow(),
+        [("Grace Hopper".to_owned(), "grace@hopper.example".to_owned())]
+    );
+    assert!(find(window, "Cc").is_some(), "the details stay open");
+
+    // Once she is saved, her menu opens her contact, which closes the
+    // details.
+    details.cc.set_row_data(
+        0,
+        MessagePerson {
+            saved: true,
+            ..details.cc.row_data(0).unwrap()
+        },
+    );
+    let grace = find(window, "Actions for Grace Hopper <grace@hopper.example>").unwrap();
+    click_at(window, &grace, 4.0);
+    assert!(find(window, "Add to contacts").is_none());
+    let entry = find(window, "Open in contacts").expect("her menu opens her contact");
+    click(window, &entry);
+    assert_eq!(*opened.borrow(), ["grace@hopper.example"]);
+    assert!(find(window, "Cc").is_none(), "the details closed");
+
+    // The user's own address can only be copied, from a right-click too.
+    open_details(window);
+    let me = find(window, "Actions for Me <me@home.example>").expect("the user in the details");
+    right_click_at(window, &me, 4.0);
+    assert!(find(window, "Add to contacts").is_none());
+    assert!(find(window, "Open in contacts").is_none());
+    let entry = find(window, "Copy name and email address").expect("their menu copies");
+    click(window, &entry);
+    assert_eq!(copied(), "Me <me@home.example>");
+
+    // Someone known by address alone, from a screen reader, as the
+    // keyboard opens it too.
+    let alan = find(window, "Actions for alan@turing.example").expect("Alan in the details");
+    alan.accessible_action(&AccessibilityAction::Default);
+    slint::platform::update_timers_and_animations();
+    let entry = find(window, "Copy email address").expect("his menu copies");
+    click(window, &entry);
+    assert_eq!(copied(), "alan@turing.example");
+    assert_eq!(added.borrow().len(), 1);
+
+    // A menu open while its person is saved opens their contact from then
+    // on.
+    open_details(window);
+    let alan = find(window, "Actions for alan@turing.example").unwrap();
+    click_at(window, &alan, 4.0);
+    assert!(find(window, "Add to contacts").is_some());
+    details.cc.set_row_data(
+        1,
+        MessagePerson {
+            saved: true,
+            ..details.cc.row_data(1).unwrap()
+        },
+    );
+    slint::platform::update_timers_and_animations();
+    assert!(find(window, "Add to contacts").is_none());
+    let entry = find(window, "Open in contacts").expect("his menu opens his contact");
+    click(window, &entry);
+    assert_eq!(
+        *opened.borrow(),
+        ["grace@hopper.example", "alan@turing.example"]
+    );
+    assert_eq!(added.borrow().len(), 1);
+}
+
+#[test]
+fn on_a_phone_everyone_in_the_details_takes_a_fingers_height() {
+    slint::platform::set_platform(Box::new(Headless)).unwrap();
+    let ui = SenderContactHarness::new().unwrap();
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.set_compact(true);
+    let reader = ui.global::<ReaderUi>();
+    reader.set_selected_sender("Ada Lovelace".into());
+    reader.set_selected_address("ada@lovelace.example".into());
+    reader.set_selected_subject("Notes on the engine".into());
+    reader.set_selected_to("me@home.example".into());
+    reader.set_selected_details(details());
+    ui.global::<SenderContact>().set_available(true);
+    ui.show().unwrap();
+    ui.window().set_size(slint::PhysicalSize::new(900, 1400));
+    slint::platform::update_timers_and_animations();
+    let window = ui.window();
+
+    open_details(window);
+    for label in [
+        "Actions for Ada Lovelace <ada@lovelace.example>",
+        "Actions for Grace Hopper <grace@hopper.example>",
+        "Actions for alan@turing.example",
+    ] {
+        let person = find(window, label).expect(label);
+        assert!(person.geometry().height() >= 44.0, "{label}");
+    }
+    // So do the entries of their menu.
+    let grace = find(window, "Actions for Grace Hopper <grace@hopper.example>").unwrap();
+    click_at(window, &grace, 4.0);
+    let entry = find(window, "Add to contacts").expect("her menu");
+    assert!(entry.geometry().height() >= 44.0);
+}
+
+fn press(window: &slint::Window, key: slint::platform::Key) {
+    let text = slint::SharedString::from(key);
+    window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    window.dispatch_event(WindowEvent::KeyReleased { text });
+    slint::platform::update_timers_and_animations();
+}
+
+fn tab_to(window: &slint::Window, label: &str) {
+    let item = find(window, label).unwrap_or_else(|| panic!("missing {label}"));
+    for _ in 0..40 {
+        if WindowInner::from_pub(window)
+            .focus_item
+            .borrow()
+            .upgrade()
+            .as_ref()
+            == Some(&item)
+        {
+            return;
+        }
+        press(window, slint::platform::Key::Tab);
+    }
+    panic!("Tab did not reach {label}");
+}
+
+#[test]
+fn keyboard_reaches_sender_and_recipient_menus() {
+    use slint::platform::Key;
+    slint::platform::set_platform(Box::new(Headless)).unwrap();
+    let ui = SenderContactHarness::new().unwrap();
+    ui.global::<MotionSettings>().set_enabled(false);
+    let reader = ui.global::<ReaderUi>();
+    reader.set_selected_sender("Ada Lovelace".into());
+    reader.set_selected_address("ada@lovelace.example".into());
+    reader.set_selected_subject("Notes on the engine".into());
+    reader.set_selected_to("me@home.example".into());
+    reader.set_selected_details(details());
+    ui.global::<SenderContact>().set_available(true);
+    ui.show().unwrap();
+    ui.window().set_size(slint::PhysicalSize::new(900, 1400));
+    slint::platform::update_timers_and_animations();
+    let window = ui.window();
+    tab_to(window, "Actions for Ada Lovelace");
+    press(window, Key::Space);
+    assert!(find(window, "Add to contacts").is_some());
+    press(window, Key::Escape);
+    assert!(find(window, "Add to contacts").is_none());
+    tab_to(window, "Show who it was sent to");
+    press(window, Key::Return);
+    tab_to(window, "Actions for Grace Hopper <grace@hopper.example>");
+    press(window, Key::Space);
+    assert!(find(window, "Add to contacts").is_some());
+    press(window, Key::Escape);
+    assert!(find(window, "Add to contacts").is_none());
+    press(window, Key::Escape);
+    assert!(find(window, "Cc").is_none());
+}
+
+#[test]
+fn recipient_menus_fit_reader_sizes_in_both_themes() {
+    struct Preview(Rc<MinimalSoftwareWindow>);
+    impl Platform for Preview {
+        fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+            Ok(self.0.clone())
+        }
+    }
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Preview(window.clone()))).unwrap();
+    let ui = SenderContactHarness::new().unwrap();
+    ui.global::<MotionSettings>().set_enabled(false);
+    let reader = ui.global::<ReaderUi>();
+    reader.set_selected_sender("Ada Lovelace".into());
+    reader.set_selected_address("ada@lovelace.example".into());
+    reader.set_selected_subject("Notes on the engine".into());
+    reader.set_selected_to("me@home.example".into());
+    reader.set_selected_details(details());
+    ui.global::<SenderContact>().set_available(true);
+    ui.show().unwrap();
+    for (width, height) in [(390, 844), (768, 1024), (1100, 800)] {
+        for dark in [false, true] {
+            close_popups(ui.window());
+            ui.set_compact(width < 600);
+            ui.invoke_theme(dark);
+            window.set_size(slint::PhysicalSize::new(width, height));
+            slint::platform::update_timers_and_animations();
+            open_details(ui.window());
+            let grace = find(
+                ui.window(),
+                "Actions for Grace Hopper <grace@hopper.example>",
+            )
+            .unwrap();
+            click_at(ui.window(), &grace, 4.0);
+            let mut pixels = vec![slint::Rgb8Pixel::default(); (width * height) as usize];
+            for _ in 0..3 {
+                slint::platform::update_timers_and_animations();
+                window.request_redraw();
+                window.draw_if_needed(|renderer| {
+                    renderer.render(&mut pixels, width as usize);
+                });
+            }
+            let entry = find(ui.window(), "Add to contacts").unwrap();
+            let pos = entry.map_to_native_window(entry.geometry().origin);
+            assert!(pos.x >= 0.0 && pos.y >= 0.0);
+            assert!(pos.x + entry.geometry().width() <= width as f32);
+            assert!(pos.y + entry.geometry().height() <= height as f32);
+            if let Some(dir) = std::env::var_os("FLECTAR_CONTACT_SNAPSHOTS") {
+                let bytes = pixels.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
+                image::RgbImage::from_raw(width, height, bytes)
+                    .unwrap()
+                    .save(std::path::Path::new(&dir).join(format!("contacts-{width}-{dark}.png")))
+                    .unwrap();
+            }
+        }
+    }
+}

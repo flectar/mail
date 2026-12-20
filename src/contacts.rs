@@ -33,6 +33,9 @@ pub(crate) struct ContactDirectoryState {
     pub(crate) account_counts: HashMap<i64, usize>,
     pub(crate) editing_new: bool,
     pub(crate) using_core: bool,
+    /// A contact opened from elsewhere, as a message's menu opens it, which
+    /// the next first page lists and selects even when it isn't on it.
+    pub(crate) opened: Option<ContactRecord>,
 }
 
 impl ContactDirectoryState {
@@ -54,6 +57,7 @@ impl ContactDirectoryState {
             account_counts: HashMap::new(),
             editing_new: false,
             using_core,
+            opened: None,
         }
     }
 
@@ -64,6 +68,7 @@ impl ContactDirectoryState {
         self.next_cursor = None;
         self.editing_new = false;
         self.using_core = true;
+        self.opened = None;
     }
 
     pub(crate) fn apply_core_page(
@@ -76,6 +81,13 @@ impl ContactDirectoryState {
         }
         if cursor.is_none() {
             self.contacts = page.records;
+            // Its search can find more than a page before it.
+            if let Some(opened) = self.opened.take() {
+                self.selected_id = Some(opened.id);
+                if !self.contacts.iter().any(|contact| contact.id == opened.id) {
+                    self.contacts.insert(0, opened);
+                }
+            }
         } else {
             let mut known = self
                 .contacts
@@ -745,5 +757,38 @@ mod tests {
         assert_eq!(directory.next_cursor, Some(cursor(50)));
         assert!(!directory.apply_core_page(Some(&first_cursor), page(26, 25, Some(cursor(50)))));
         assert_eq!(directory.contacts.len(), 50);
+    }
+
+    #[test]
+    fn a_contact_opened_from_a_message_is_listed_and_selected() {
+        let mut opened = contact("ada@lovelace.example");
+        opened.id = 90;
+        // The first page of its search doesn't reach it.
+        let mut directory = ContactDirectoryState::new(Vec::new(), true);
+        directory.begin_core_query();
+        directory.opened = Some(opened.clone());
+        assert!(directory.apply_core_page(None, page(1, 25, Some(cursor(25)))));
+        assert_eq!(directory.selected_id, Some(90));
+        assert_eq!(directory.contacts.len(), 26);
+        assert_eq!(directory.contacts[0].id, 90);
+        // A later page that has it doesn't list it twice.
+        let next = directory.next_cursor.clone().unwrap();
+        assert!(directory.apply_core_page(Some(&next), page(80, 20, None)));
+        assert_eq!(directory.contacts.len(), 45);
+        assert_eq!(directory.selected_id, Some(90));
+
+        // On the page, it stays where the page lists it.
+        directory.begin_core_query();
+        opened.id = 3;
+        directory.opened = Some(opened);
+        assert!(directory.apply_core_page(None, page(1, 25, None)));
+        assert_eq!(directory.selected_id, Some(3));
+        assert_eq!(directory.contacts.len(), 25);
+        assert_eq!(directory.contacts[2].id, 3);
+
+        // Another search forgets it.
+        directory.opened = Some(contact("grace@hopper.example"));
+        directory.begin_core_query();
+        assert!(directory.opened.is_none());
     }
 }
