@@ -1136,14 +1136,22 @@ export component ComposerFooter inherits Rectangle {
     in-out property <int> importance: 0;
     callback request-close();
 
-    // "Remind me if no reply" stays beside Schedule send while the bar has
-    // room for it with Attach and Share by link, and More options has it
-    // otherwise, as on phones. The buttons are 32 px, with 2 px between
-    // those that go together and 8 px between groups.
-    private property <length> reminder-room-needed: schedule-button.x + schedule-button.width + 2px + 32px
-        + (root.attachment-picker-supported ? 8px + 32px : 0px)
-        + (root.link-sharing && root.attachment-picker-supported ? 2px + 32px : 0px) + 8px;
-    private property <bool> reminder-in-bar: !root.compact && root.reminder-room-needed <= save-draft.x;
+    // Where Send, Schedule send, Attach and Share by link end, before the
+    // reminder.
+    private property <length> start-group-end: schedule-button.x + schedule-button.width
+        + (attach-button.visible ? (root.compact ? 4px : 8px) + attach-button.width : 0px)
+        + (link-button.visible ? 2px + link-button.width : 0px);
+    // When the bar is too narrow for them all, More options takes "Remind me
+    // if no reply" first and then Save draft. Phones always have the reminder
+    // there. The reminder is 32 px, 2 px after Schedule send, and 8 px keep
+    // the groups apart.
+    private property <bool> save-draft-in-bar: root.start-group-end + 8px <= save-draft.x;
+    private property <bool> reminder-in-bar: !root.compact && root.save-draft-in-bar
+        && root.start-group-end + 2px + 32px + 8px <= save-draft.x;
+    private property <bool> can-save-draft: root.has-content && !root.shrinking-photos && !root.attaching-files;
+    // "Attach files", or what's attached, shows whole beside Attach or not at
+    // all, as the paperclip says it too, 12 px before what follows it.
+    private property <length> attach-label-room: (root.save-draft-in-bar ? save-draft.x : more-area.x) - attach-label.x - 12px;
 
             height: 54px;
             background: root.raised-color;
@@ -1251,10 +1259,11 @@ export component ComposerFooter inherits Rectangle {
                 clicked => { root.share-by-link(); }
             }
 
-            Text {
-                visible: !root.compact && root.attachment-picker-supported && !root.signature;
+            attach-label := Text {
+                visible: !root.compact && root.attachment-picker-supported && !root.signature
+                    && self.preferred-width <= root.attach-label-room;
                 x: (link-button.visible ? link-button.x + link-button.width : attach-button.x + attach-button.width) + 8px;
-                width: max(0px, save-draft.x - self.x - 42px);
+                width: max(0px, root.attach-label-room);
                 height: parent.height;
                 text: root.attachment-summary == "" ? @tr("Attach files") : root.attachment-summary;
                 color: root.muted-color;
@@ -1264,13 +1273,13 @@ export component ComposerFooter inherits Rectangle {
             }
 
             save-draft := Button {
-                visible: !root.signature;
+                visible: !root.signature && root.save-draft-in-bar;
                 x: more-area.x - (root.compact ? 6px : 12px) - self.width;
                 y: 11px;
                 width: max(root.compact ? 0px : 112px, self.content-width);
                 height: LayoutMetrics.small-control-height;
                 text: @tr("Save draft");
-                enabled: root.has-content && !root.shrinking-photos && !root.attaching-files;
+                enabled: root.can-save-draft;
                 clicked => { root.submit(false); }
             }
 
@@ -1295,9 +1304,12 @@ export component ComposerFooter inherits Rectangle {
 
                 more-menu := PopupMenu {
                     align-end: true;
+                    // Titles without a check or an icon line up with the others.
+                    inset: true;
                     compact: root.compact;
                     label: @tr("More options");
                     entries: [
+                        { id: "save-draft", title: @tr("Save draft"), hidden: root.save-draft-in-bar, disabled: !root.can-save-draft },
                         {
                             id: "remind",
                             title: root.remind-time != "" ? @tr("Change reminder…") : @tr("Remind me if no reply…"),
@@ -1311,7 +1323,9 @@ export component ComposerFooter inherits Rectangle {
                         { id: "discard", title: @tr("Discard"), group: 2, hidden: !root.compact },
                     ];
                     activated(id, index) => {
-                        if id == "remind" {
+                        if id == "save-draft" {
+                            root.submit(false);
+                        } else if id == "remind" {
                             root.remind();
                         } else if id == "receipt" {
                             root.request-receipt = !root.request-receipt;
