@@ -328,13 +328,12 @@ export component CertificateTrustPanel inherits VerticalLayout {
                 font-size: TypeScale.caption;
                 wrap: word-wrap;
             }
-            // On a phone the buttons stack, the safe choice first, each as
-            // wide as the panel and at least a touch target tall, and their
-            // labels wrap rather than get cut. Tab and screen readers follow
-            // declaration order, so Don't trust is declared first, as Cancel
-            // is in ConfirmationDialog, and comes first there too. The trade:
-            // on a desktop it is drawn last, at the row's end, so Tab moves
-            // right to left, from Don't trust to Trust.
+            // Don't trust comes first, drawn left of Trust on a desktop and
+            // above it on a phone, as Cancel is in ConfirmationDialog: Tab
+            // and screen readers follow declaration order, so it is
+            // declared first too. On a phone the buttons stack, each as wide
+            // as the panel and at least a touch target tall, and their labels
+            // wrap rather than get cut.
             HorizontalLayout {
                 alignment: root.compact ? LayoutAlignment.stretch : LayoutAlignment.end;
                 GridLayout {
@@ -343,7 +342,7 @@ export component CertificateTrustPanel inherits VerticalLayout {
                     // which would then move on to the next field.
                     cancel := Button {
                         row: 0;
-                        col: root.compact ? 0 : 1;
+                        col: 0;
                         min-width: root.compact ? 0px : max(64px, self.content-width);
                         preferred-width: root.compact ? 0px : max(64px, self.content-width);
                         height: root.compact ? max(LayoutMetrics.touch-target, self.label-height) : LayoutMetrics.medium-control-height;
@@ -354,7 +353,7 @@ export component CertificateTrustPanel inherits VerticalLayout {
                     }
                     Button {
                         row: root.compact ? 1 : 0;
-                        col: 0;
+                        col: root.compact ? 0 : 1;
                         min-width: root.compact ? 0px : max(64px, self.content-width);
                         preferred-width: root.compact ? 0px : max(64px, self.content-width);
                         height: root.compact ? max(LayoutMetrics.touch-target, self.label-height) : LayoutMetrics.medium-control-height;

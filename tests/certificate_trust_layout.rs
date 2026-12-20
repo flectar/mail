@@ -134,18 +134,33 @@ fn the_buttons_stack_on_a_phone_and_the_path_names_only_real_roots() {
         });
     };
     let trust = ui.global::<CertificateTrust>();
+    // The panel opens on Don't trust, Tab goes on to Trust and Shift+Tab
+    // back, in the order they are drawn.
+    let assert_focus_order = |ui: &TrustLayoutHarness, case: &str| {
+        let size = ui.window().size();
+        trust.set_pending(false);
+        draw(size.width, size.height);
+        trust.set_pending(true);
+        draw(size.width, size.height);
+        assert_eq!(focused(ui).as_deref(), Some(DONT_TRUST), "{case}");
+        press(ui, Key::Tab);
+        assert_eq!(focused(ui).as_deref(), Some(TRUST), "{case}");
+        press(ui, Key::Backtab);
+        assert_eq!(focused(ui).as_deref(), Some(DONT_TRUST), "{case}");
+    };
     trust.set_certificate(certificate(
         vec![row("server", "Example TLS CA", false)],
         CertificatePathEnd::NotFound,
     ));
     trust.set_pending(true);
 
-    // A desktop: one row at the panel's end, Don't trust last.
+    // A desktop: one row at the panel's end, Don't trust on the left.
     ui.set_compact(false);
     draw(640, 700);
     let (yes, no) = (bounds(&ui, TRUST), bounds(&ui, DONT_TRUST));
     assert_eq!(yes.origin.y, no.origin.y, "side by side on a desktop");
-    assert!(yes.max_x() <= no.origin.x, "Don't trust comes last");
+    assert!(no.max_x() <= yes.origin.x, "Don't trust comes first");
+    assert_focus_order(&ui, "640 px wide");
 
     // Phones, the smallest included, and one with large text whose labels
     // need more than a line.
@@ -174,18 +189,8 @@ fn the_buttons_stack_on_a_phone_and_the_path_names_only_real_roots() {
                 "a touch target at {case}: {button:?}"
             );
         }
-        // The panel opens on Don't trust, and Tab goes on down to Trust,
-        // in the order they are drawn.
         if font_size.is_none() {
-            trust.set_pending(false);
-            draw(width, 1400);
-            trust.set_pending(true);
-            draw(width, 1400);
-            assert_eq!(focused(&ui).as_deref(), Some(DONT_TRUST), "{case}");
-            press(&ui, Key::Tab);
-            assert_eq!(focused(&ui).as_deref(), Some(TRUST), "{case}");
-            press(&ui, Key::Backtab);
-            assert_eq!(focused(&ui).as_deref(), Some(DONT_TRUST), "{case}");
+            assert_focus_order(&ui, &case);
         }
         if font_size.is_some() {
             assert!(
