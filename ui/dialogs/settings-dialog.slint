@@ -55,7 +55,7 @@ import { SenderPicker } from "../components/search-picker.slint";
 import { RuntimeColorPicker, ThemeEditor } from "../components/theme-editor.slint";
 import { InterfaceText, TypeScale } from "../typography.slint";
 import { FontPicker, InstalledFonts } from "../components/font-picker.slint";
-import { AppTheme, LayoutMetrics, LookSettings, MotionSettings, SettingsIconPalette, SettingsMetrics, ServiceIconPalette, SidebarMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, LookSettings, MotionSettings, SettingsIconPalette, SettingsMetrics, ServiceIconPalette, SidebarMetrics, TabStripMetrics } from "../design-system.slint";
 import { CompactPageHeader, WorkspaceSidebarSurface } from "../components/workspace-layout.slint";
 import { TabSwitcherButton } from "../components/tab-overview.slint";
 import { LocalMailUi } from "../local-mail.slint";
@@ -145,7 +145,7 @@ component WorkspaceLayoutChoice inherits FocusVisibleScope {
         border-radius: LayoutMetrics.corner-radius;
         border-width: root.selected || root.focus-visible ? 2px : 1px;
         border-color: root.selected || root.focus-visible ? AppTheme.accent : AppTheme.border;
-        background: layout-hit.has-hover ? AppTheme.control-bg : AppTheme.surface-raised;
+        background: layout-hit.has-hover ? AppTheme.control-bg : TabStripMetrics.layered ? transparent : AppTheme.surface-raised;
         Rectangle {
             x: 10px; y: 9px; width: parent.width - 20px; height: 34px;
             border-radius: LayoutMetrics.corner-base * 0.4; border-width: 1px; border-color: AppTheme.border;
@@ -1881,7 +1881,10 @@ export component SettingsDialog inherits Rectangle {
             y: 0px;
             width: parent.width;
             height: parent.height;
-            background: root.page-bg;
+            // A look's own layer shows under the strip (TabStripMetrics.layered),
+            // around the cards of a page, which are on its content layer
+            // (TabStripMetrics.content).
+            background: TabStripMetrics.layered ? transparent : root.page-bg;
 
             HorizontalBox {
                 x: 0px;
@@ -1934,7 +1937,7 @@ export component SettingsDialog inherits Rectangle {
                 Rectangle {
                     horizontal-stretch: 1;
                     height: parent.height;
-                    background: root.surface-raised;
+                    background: TabStripMetrics.layered ? transparent : root.surface-raised;
 
                     if root.settings_tab == "General" : general-scroll := ScrollView {
                         // Another tab, or a search's results, start at the top.
@@ -2586,7 +2589,7 @@ export component SettingsDialog inherits Rectangle {
                                     retry-oauth-browser => { root.retry_oauth_browser(); }
                                     copy-oauth-link => { root.copy_oauth_link(); }
                                     submit-oauth-redirect(address) => { root.submit_oauth_redirect(address); }
-                                    surface: root.surface;
+                                    surface: TabStripMetrics.layered ? TabStripMetrics.content : root.surface;
                                     border-subtle: root.border-subtle;
                                     heading: root.heading;
                                     body-text: root.body-text;
@@ -3546,7 +3549,7 @@ export component SettingsDialog inherits Rectangle {
                             }
                             if root.mail_profiles.length == 0 : Rectangle {
                                 height: max(58px, no-profiles-text.preferred-height + 20px);
-                                background: root.surface-raised;
+                                background: TabStripMetrics.layered ? AppTheme.control-bg : root.surface-raised;
                                 border-radius: LayoutMetrics.container-radius;
                                 border-width: 1px;
                                 border-color: root.border-subtle;
@@ -3803,7 +3806,8 @@ export component SettingsDialog inherits Rectangle {
                                     return DragAction.move;
                                 }
                                 Rectangle {
-                                    background: drop-target.has-drag ? root.accent-soft : root.surface;
+                                    background: drop-target.has-drag ? root.accent-soft
+                                        : TabStripMetrics.layered ? TabStripMetrics.content : root.surface;
                                     border-radius: LayoutMetrics.container-radius;
                                     border-width: drop-target.has-drag ? 2px : 1px;
                                     border-color: drop-target.has-drag ? root.accent : root.border-subtle;
@@ -4572,7 +4576,7 @@ export component SettingsDialog inherits Rectangle {
                                 total: root.storage_total;
                                 error: root.storage_error;
                                 rows: root.storage_usage;
-                                surface: root.surface;
+                                surface: TabStripMetrics.layered ? TabStripMetrics.content : root.surface;
                                 card-border-color: root.border-subtle;
                                 heading: root.heading;
                                 body-text: root.body-text;
@@ -4800,7 +4804,7 @@ export component SettingsDialog inherits Rectangle {
                             }
                             if EventReminders.supported : EventReminderSettings {
                                 compact: root.compact;
-                                surface: root.surface;
+                                surface: TabStripMetrics.layered ? TabStripMetrics.content : root.surface;
                                 border-subtle: root.border-subtle;
                                 heading: root.heading;
                                 body-text: root.body-text;
@@ -4843,7 +4847,7 @@ export component SettingsDialog inherits Rectangle {
                             }
                             // Each action's row opens the editor for its keys. The
                             // order is the one `src/shortcuts.rs` lists them in.
-                            ShortcutSection { vertical-stretch: 0; title: @tr("Mail"); surface: root.surface; card-border-color: root.border-subtle; heading: root.heading;
+                            ShortcutSection { vertical-stretch: 0; title: @tr("Mail"); surface: TabStripMetrics.layered ? TabStripMetrics.content : root.surface; card-border-color: root.border-subtle; heading: root.heading;
                                 for action in ["compose", "reply", "reply-all", "forward", "edit-as-new", "message-source", "undo",
                                     "check-mail", "check-all-mail", "search", "toggle-read", "mark-read", "mark-unread", "toggle-star",
                                     "archive", "move-to", "copy-to", "spam", "trash"] : ShortcutRow {
@@ -4858,7 +4862,7 @@ export component SettingsDialog inherits Rectangle {
                                     clicked(pointer) => { root.open-shortcut-editor(action, pointer); }
                                 }
                             }
-                            ShortcutSection { vertical-stretch: 0; title: @tr("Navigation"); surface: root.surface; card-border-color: root.border-subtle; heading: root.heading;
+                            ShortcutSection { vertical-stretch: 0; title: @tr("Navigation"); surface: TabStripMetrics.layered ? TabStripMetrics.content : root.surface; card-border-color: root.border-subtle; heading: root.heading;
                                 for action in ReaderWindows.available
                                     ? ["previous-message", "next-message", "open-message", "open-message-in-window", "select-message", "switch-pane"]
                                     : ["previous-message", "next-message", "open-message", "select-message", "switch-pane"] : ShortcutRow {
@@ -4873,7 +4877,7 @@ export component SettingsDialog inherits Rectangle {
                                     clicked(pointer) => { root.open-shortcut-editor(action, pointer); }
                                 }
                             }
-                            ShortcutSection { vertical-stretch: 0; title: @tr("Reading"); surface: root.surface; card-border-color: root.border-subtle; heading: root.heading;
+                            ShortcutSection { vertical-stretch: 0; title: @tr("Reading"); surface: TabStripMetrics.layered ? TabStripMetrics.content : root.surface; card-border-color: root.border-subtle; heading: root.heading;
                                 for action in ["find", "zoom-in", "zoom-out", "zoom-reset", "caret-browsing"] : ShortcutRow {
                                     action: action;
                                     compact: root.compact;
@@ -4886,7 +4890,7 @@ export component SettingsDialog inherits Rectangle {
                                     clicked(pointer) => { root.open-shortcut-editor(action, pointer); }
                                 }
                             }
-                            if TabsUi.enabled : ShortcutSection { vertical-stretch: 0; title: @tr("Tabs"); surface: root.surface; card-border-color: root.border-subtle; heading: root.heading;
+                            if TabsUi.enabled : ShortcutSection { vertical-stretch: 0; title: @tr("Tabs"); surface: TabStripMetrics.layered ? TabStripMetrics.content : root.surface; card-border-color: root.border-subtle; heading: root.heading;
                                 for action in ["new-tab", "close-tab", "reopen-tab", "next-tab", "previous-tab"] : ShortcutRow {
                                     action: action;
                                     compact: root.compact;
@@ -4902,7 +4906,7 @@ export component SettingsDialog inherits Rectangle {
                                 FixedShortcutRow { title: @tr("Go to tab 1–8"); compact: root.compact; keys: [Shortcuts.first-tab, Shortcuts.eighth-tab]; separator: "–"; title-color: root.body-text; separator-color: root.faint-text; }
                                 FixedShortcutRow { title: @tr("Go to last tab"); compact: root.compact; keys: [Shortcuts.last-tab]; title-color: root.body-text; separator-color: root.faint-text; }
                             }
-                            if WindowChrome.platform == "linux" : ShortcutSection { vertical-stretch: 0; title: @tr("General"); surface: root.surface; card-border-color: root.border-subtle; heading: root.heading;
+                            if WindowChrome.platform == "linux" : ShortcutSection { vertical-stretch: 0; title: @tr("General"); surface: TabStripMetrics.layered ? TabStripMetrics.content : root.surface; card-border-color: root.border-subtle; heading: root.heading;
                                 for action in ["quit"] : ShortcutRow {
                                     action: action;
                                     compact: root.compact;
@@ -4974,9 +4978,9 @@ export component SettingsDialog inherits Rectangle {
                             SettingsPageTitle { label: @tr("AI agents"); title-color: root.title-color; }
                             AgentAccessPage {
                                 compact: root.compact;
-                                surface: root.surface;
+                                surface: TabStripMetrics.layered ? TabStripMetrics.content : root.surface;
                                 card-border-color: root.border-subtle;
-                                code-background: root.surface-raised;
+                                code-background: TabStripMetrics.layered ? AppTheme.control-bg : root.surface-raised;
                                 heading: root.heading;
                                 body-text: root.body-text;
                                 secondary-text: root.secondary-text;
@@ -5005,7 +5009,7 @@ export component SettingsDialog inherits Rectangle {
 
                             SyncServiceCard {
                                 compact: root.compact;
-                                surface: root.surface;
+                                surface: TabStripMetrics.layered ? TabStripMetrics.content : root.surface;
                                 card-border-color: root.border-subtle;
                                 heading: root.heading;
                                 body-text: root.body-text;
