@@ -156,17 +156,15 @@ upstream source is <https://github.com/helix-editor/spellbook>. Its word index
 patch, source checksum, and verification are documented in
 [`patches/spellbook/README.md`](patches/spellbook/README.md).
 
-OpenHarmony has no system spell checker for apps, so it bundles two Hunspell
-dictionaries from these sources, whose license texts are packaged in
-`LICENSES`:
+OpenHarmony has no system spell checker for apps, so packages for it bundle the
+American English Hunspell dictionary in `crates/spellbook/vendor/en_US`, and
+every package includes its terms. Tests and benchmarks read the dictionaries in
+`crates/spellbook/vendor`, whose provenance notes are kept with them:
 
 | Files | Source | Licenses |
 | --- | --- | --- |
-| `crates/spellbook/vendor/en_US` | [JetBrains/hunspell-dictionaries](https://github.com/JetBrains/hunspell-dictionaries) | GPL 2.0 ([`LICENSES/en_US-dictionary-GPL-2.0.txt`](LICENSES/en_US-dictionary-GPL-2.0.txt)) and WordNet 2.1 ([`LICENSES/en_US-dictionary-WordNet.txt`](LICENSES/en_US-dictionary-WordNet.txt)) |
-| `crates/spellbook/vendor/fr_FR` | Dictionnaires orthographiques français 7.0, Olivier R., [Grammalecte](https://grammalecte.net/) | MPL-2.0 ([`LICENSES/fr_FR-dictionary-MPL-2.0.txt`](LICENSES/fr_FR-dictionary-MPL-2.0.txt)) |
-
-Their provenance notes remain with the files under `crates/spellbook/vendor`,
-which tests and benchmarks also read.
+| `crates/spellbook/vendor/en_US` | en_US Hunspell dictionary 2017.08.24 from SCOWL, copyright © 2000-2016 Kevin Atkinson, with parts by Geoff Kuenning (the Ispell affix file) and Princeton University (WordNet 1.6), from [LibreOffice dictionaries `6feecdc45bb14d46b4273f2cf6c0e3491cbee276`](https://github.com/LibreOffice/dictionaries/tree/6feecdc45bb14d46b4273f2cf6c0e3491cbee276/en) | The terms in its upstream `README_en_US.txt`, packaged as [`LICENSES/en_US-dictionary-SCOWL.txt`](LICENSES/en_US-dictionary-SCOWL.txt). The `license.txt` (GPL 2.0) and `WordNet_license.txt` beside the files cover other parts of LibreOffice's English extension. |
+| `crates/spellbook/vendor/fr_FR` | Dictionnaires orthographiques français 7.0, Olivier R., [Grammalecte](https://grammalecte.net/) | MPL-2.0 ([`license.txt`](crates/spellbook/vendor/fr_FR/license.txt)), in no package |
 
 ## PDF preview
 

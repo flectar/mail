@@ -9,3 +9,5 @@ crates/vello/** linguist-vendored -whitespace
 crates/jmap-client/** linguist-vendored -whitespace
 crates/web_atoms/** linguist-vendored -whitespace
 crates/winit/** linguist-vendored -whitespace
+# The bundled spelling dictionary's terms, byte for byte as upstream ships them.
+LICENSES/en_US-dictionary-SCOWL.txt -text -whitespace

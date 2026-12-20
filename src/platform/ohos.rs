@@ -91,11 +91,6 @@ const BUNDLED_DICTIONARIES: &[BundledDictionary] = &[
         aff: include_bytes!("../../crates/spellbook/vendor/en_US/en_US.aff"),
         dic: include_bytes!("../../crates/spellbook/vendor/en_US/en_US.dic"),
     },
-    BundledDictionary {
-        id: "fr_FR",
-        aff: include_bytes!("../../crates/spellbook/vendor/fr_FR/fr.aff"),
-        dic: include_bytes!("../../crates/spellbook/vendor/fr_FR/fr.dic"),
-    },
 ];
 
 struct OhosSpelling {
@@ -521,7 +516,7 @@ mod tests {
             .into_iter()
             .map(|language| language.id)
             .collect();
-        assert_eq!(ids, ["en_US", "fr_FR"]);
+        assert_eq!(ids, ["en_US"]);
 
         let english = vec!["en_US".to_owned()];
         let text = "Teh cat sat on teh mat";
@@ -541,12 +536,6 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
-
-        let french = vec!["fr_FR".to_owned()];
-        let text = "Bonjour le mndo";
-        let found = checker.check(text, &french, &[], &[]).unwrap();
-        let words: Vec<&str> = found.iter().map(|range| &text[range.clone()]).collect();
-        assert_eq!(words, ["mndo"]);
     }
 
     #[test]
