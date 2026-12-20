@@ -2,6 +2,15 @@
 
 #[cfg(app_executable)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Answered before anything starts, so they print and exit without
+    // opening a window or touching the app's data.
+    if let Some(text) = command_line_answer(std::env::args_os().nth(1).as_deref()) {
+        use std::io::Write as _;
+        // A closed or missing stdout, as for a Windows GUI program started
+        // without a console, is no reason to fail.
+        let _ = std::io::stdout().write_all(text.as_bytes());
+        return Ok(());
+    }
     #[cfg(all(glibc, target_arch = "aarch64"))]
     flectar_mail::allocator_restart::restart_with_small_heap_steps();
     #[cfg(glibc)]
@@ -37,6 +46,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     flectar_mail::run_desktop(flectar_mail::platform::launch_context()?)
 }
 
+/// What `--help` or `--version` prints, when the launch asks for it. Only
+/// the first argument counts. A `--mailto` launch's link comes second, so a
+/// link that broke out of its quotes can't turn the launch into this.
+#[cfg(any(app_executable, test))]
+fn command_line_answer(first: Option<&std::ffi::OsStr>) -> Option<String> {
+    let version = env!("CARGO_PKG_VERSION");
+    match first?.to_str()? {
+        "-h" | "--help" => Some(format!(
+            "Flectar Mail {version}
+Email, calendars and contacts.
+
+Usage: flectar-mail [OPTIONS] [MAILTO-LINK]...
+
+Options:
+      --background     Start with the window closed
+      --mailto <LINK>  Open a new message from a mailto: link
+  -h, --help           Print this help
+  -V, --version        Print the version
+"
+        )),
+        "-V" | "--version" => Some(format!("Flectar Mail {version}\n")),
+        _ => None,
+    }
+}
+
 /// The platform starts the app from a host of its own and never runs this
 /// binary. Cargo still builds it there for the tests.
 #[cfg(not(app_executable))]
@@ -63,6 +97,46 @@ fn tune_allocator() {
         }
         if !user_set("MALLOC_TRIM_THRESHOLD_", "glibc.malloc.trim_threshold") {
             libc::mallopt(libc::M_TRIM_THRESHOLD, 64 * 1024);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::command_line_answer;
+    use std::ffi::OsStr;
+
+    fn answer(first: &str) -> Option<String> {
+        command_line_answer(Some(OsStr::new(first)))
+    }
+
+    #[test]
+    fn help_and_version_print_instead_of_starting() {
+        let version = format!("Flectar Mail {}\n", env!("CARGO_PKG_VERSION"));
+        assert_eq!(answer("--version").as_deref(), Some(version.as_str()));
+        assert_eq!(answer("-V").as_deref(), Some(version.as_str()));
+        for help in ["--help", "-h"] {
+            let text = answer(help).unwrap();
+            assert!(text.starts_with(&version), "{text}");
+            assert!(
+                text.contains("--background") && text.contains("--mailto <LINK>"),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn other_launches_start_the_app() {
+        assert_eq!(command_line_answer(None), None);
+        for first in [
+            "--background",
+            "--mailto",
+            "mailto:a@example.com",
+            "--render-pdf-page",
+            "",
+            "-help",
+        ] {
+            assert_eq!(answer(first), None, "{first}");
         }
     }
 }
