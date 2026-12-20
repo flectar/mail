@@ -8474,6 +8474,36 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         });
     });
 
+    let state_for_jmap_calendars = Rc::clone(&state);
+    let runtime_for_jmap_calendars = runtime.clone();
+    let updates_for_jmap_calendars = ui_task_tx.clone();
+    app.on_use_jmap_calendars(move |account_id| {
+        let Some(core) = state_for_jmap_calendars.borrow().core.clone() else {
+            return;
+        };
+        let updates = updates_for_jmap_calendars.clone();
+        runtime_for_jmap_calendars.spawn(async move {
+            let message = match core.use_jmap_calendars(i64::from(account_id)).await {
+                Ok(()) => UiMessage::plain("Calendars now sync over JMAP."),
+                Err(error) => UiMessage::detail("Could not switch calendars to JMAP: {}", error),
+            };
+            let connections = core.load_calendar_connections().await.ok();
+            let _ = updates
+                .send(UiTaskUpdate {
+                    message,
+                    accounts: None,
+                    calendar_connections: connections,
+                    carddav_connections: None,
+                    calendar_error: None,
+                    account_removal: None,
+                    clear_account_form: false,
+                    finishes_account_setup: false,
+                    finishes_oauth: false,
+                })
+                .await;
+        });
+    });
+
     let state_for_caldav = Rc::clone(&state);
     let runtime_for_caldav = runtime.clone();
     let updates_for_caldav = ui_task_tx.clone();

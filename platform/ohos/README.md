@@ -34,7 +34,7 @@ must use the aliases.
 | Path | What it is |
 |------|------------|
 | `backend/` | `slint-ohos-backend`: Slint `Platform`/`WindowAdapter` for a single XComponent window. femtovg/wgpu renderer (EGL/GLES) with the software renderer as fallback, input translation, IME hooks, clipboard, system fonts. |
-| `mail/` | `flectar-mail-ohos` cdylib: NAPI module that builds the `PlatformContext` (app-private paths, `DocumentProvider` over the ArkTS pickers, Asset Store credential store, loopback OAuth broker), starts the application, and exposes the ArkTS bridge (file pickers, clipboard, IME text, external links). |
+| `mail/` | `flectar-mail-ohos` cdylib: NAPI module that builds the `PlatformContext` (app-private paths, `DocumentProvider` over the ArkTS pickers, Asset Store credential store, browser OAuth broker), starts the application, and exposes the ArkTS bridge (file pickers, clipboard, IME text, external links). |
 | `demo/` | `slint-ohos-demo`: minimal cdylib used as a smoke target for backend changes. |
 | `shell/` | DevEco shell project (ArkTS). `page-templates/Index.mail.ets` is the real app page and `page-templates/Index.demo.ets` the demo page; `page-templates/ScanQr.harmony.ets` and `ScanQr.openharmony.ets` are the scanner implementations. `build-hap.sh` copies the selected templates to `shell/entry/src/main/ets/pages/`. |
 | `scripts/env.sh` | Environment: SDK paths, `hdc`, `hap-sign-tool`, `LD_LIBRARY_PATH` for lld. Source it before any `cargo` command in this workspace. |
@@ -279,6 +279,26 @@ handled (and asserted) in the script, do not "simplify" them away:
   the composer takes the HTML from the same read. The signing profile must
   list the permission in `acls.allowed-acls`, and a hap built without such a
   profile fails to install with "grant request permissions failed".
+- **Browser sign-in**: Gmail uses Google's desktop OAuth client and the
+  loopback listener, because Google does not allow loopback or custom-scheme
+  redirects for Android clients. Outlook uses the bundled Android client
+  registration with its iOS redirect `msauth.com.flectar.mail://auth`, which
+  the module claims and `EntryAbility` hands to the native broker; the broker
+  checks the state before accepting the code. An Outlook registration entered
+  in Settings uses the desktop loopback redirect instead, since it may not
+  carry that custom scheme. Builds may bundle
+  `FLECTAR_GOOGLE_DESKTOP_CLIENT_ID` and
+  `FLECTAR_GOOGLE_DESKTOP_CLIENT_SECRET` plus
+  `FLECTAR_MICROSOFT_ANDROID_CLIENT_ID`, or people can enter their own keys in
+  Sign-in settings. A copy that signed in to Gmail with the old Android client
+  ID signs in again after this change, since the refresh token belongs to the
+  client that issued it.
+- **Server certificates**: from API 26 the host verifies every TLS chain with
+  NetStack's `OH_NetStack_CreateAndVerifySortedCertChain`, which follows the
+  system and user-installed CA stores. Older releases keep the WebPKI checks
+  the desktop builds use, with the system bundle when readable and Mozilla's
+  bundled roots otherwise. Per-account imported certificates still work as
+  before.
 - **Data**: the application keeps its data under the standard bundle data
   path. Import/export goes through the system document picker via the host
   `DocumentProvider`, and credentials live in the system Asset Store, never
@@ -306,8 +326,8 @@ oxk lint entry/src/main/ets --config .oxlintrc.jsonc --threads 1
 
 HarmonyOS 7.0.0.111 (API 26), 2-in-1 (HUAWEI MateBook Pro):
 
-- IMAP IDLE sync, SMTP sending, OAuth sign-in through the system browser and
-  the loopback broker.
+- IMAP IDLE sync, SMTP sending, OAuth sign-in through the system browser
+  (Gmail's loopback listener and Outlook's custom-scheme callback).
 - CJK glyphs in mail bodies (Blitz/Parley) and the compose editor.
 - Compose attachments, account-backup export, database-snapshot export and
   certificate import through the system pickers.
@@ -316,6 +336,9 @@ HarmonyOS 7.0.0.111 (API 26), 2-in-1 (HUAWEI MateBook Pro):
   attachment preview through the bundled PDFium.
 - Fresh install signed with the AGC release and debug profiles under the AGC
   bundle.
+- NetStack's system certificate checks on API 26 (`backend=system`), the
+  foreground state flipping on Home and return, and a custom-scheme callback
+  reaching the broker (a callback with no waiting sign-in is rejected).
 
 ## Known limitations
 
