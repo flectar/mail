@@ -94,6 +94,7 @@ mod message_source;
 mod motion;
 mod move_picker;
 mod network;
+mod next_frame;
 #[cfg(any(target_os = "macos", test))]
 mod notification_claim;
 mod notifications;
