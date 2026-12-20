@@ -64,10 +64,11 @@ defines a class from outside this folder.
 A start in the look that doesn't finish goes back to Flectar Mail's own look
 at the next launch
 ([docs/design-system.md](../../docs/design-system.md#the-systems-look-in-the-downloads)).
-iOS also starts the app in the background, for a check for mail, where
-nothing of the look is drawn. Such a start guards the first time the app
-comes to the front instead (`flectar_app_in_background` in
-`BackgroundChecks.m`).
+iOS also starts the app in the background, for a check for mail. Such a
+start builds the look's window as any start does, and is guarded while it
+does. Nothing of the look is drawn after that, so the guard goes as the app
+hands its start to the event loop, and is back the first time the app comes
+to the front (`flectar_app_in_background` in `BackgroundChecks.m`).
 
 iOS may start the app ahead of its use as well, which Apple calls prewarming
 ([About the app launch sequence](https://developer.apple.com/documentation/uikit/about-the-app-launch-sequence)).
