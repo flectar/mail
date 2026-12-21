@@ -780,6 +780,21 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     assert!(renderer_settings.get_gpu_failed());
     assert_eq!(renderer_settings.get_preferred(), "gpu");
     assert_eq!(renderer_settings.get_active(), "cpu");
+    // A GPU start that never finished put the choice back to CPU. Choosing
+    // GPU again answers that, and waits for a restart.
+    crate::renderer_preferences::register(
+        &app,
+        preference_path.clone(),
+        crate::renderer_preferences::RendererMode::Cpu,
+        false,
+        true,
+        true,
+    );
+    assert!(renderer_settings.get_gpu_failed());
+    assert_eq!(renderer_settings.get_preferred(), "cpu");
+    renderer_settings.invoke_choose("gpu".into());
+    assert!(!renderer_settings.get_gpu_failed());
+    assert!(renderer_settings.get_restart_required());
     // Escape leaves Settings for the screen it was opened from.
     key(slint::platform::Key::Escape.into(), true);
     key(slint::platform::Key::Escape.into(), false);

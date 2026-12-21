@@ -1771,10 +1771,12 @@ you to sign in again.
 POP3 accounts download mail to this device and leave it on the server unless
 you choose otherwise: each account can remove mail from the server after 7, 14,
 or 30 days, once you delete it here, or as soon as it's downloaded, but never
-before it's stored on this device. Their folders exist only on this device, so
-snapshots include that mail, and removing a POP3 account or deleting all data
-offers to export it first as mbox files, one per folder, which other mail apps
-can import.
+before it's stored on this device. A server that doesn't allow leaving mail
+there gets all of it downloaded, whatever the account's mail history, as mail
+left there could keep newer mail from arriving. Their folders exist only on
+this device, so snapshots include that mail, and removing a POP3 account or
+deleting all data offers to export it first as mbox files, one per folder,
+which other mail apps can import.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../resources/screenshots/desktop-storage-dark.png">
@@ -1869,6 +1871,14 @@ Desktop builds offer two renderers in Settings → General → System:
 | **GPU — WGPU** | Slint and Vello on a shared WGPU 30 device. A failed GPU startup falls back to CPU automatically. |
 
 Changing the renderer takes effect after restarting the app.
+
+When the graphics stack reports that it can't start, the app uses CPU for that
+run and tries the GPU again at the next launch. It does the same when the
+graphics device is lost while the window is open, as a driver update can cause.
+A graphics driver can also end the app or never show its window. The app then
+goes back to **CPU — Low Memory** at the next launch, or by itself after 30
+seconds without an answer from the driver, and Settings says that GPU mode
+could not start. Choose GPU again to retry, for example after a driver update.
 
 ## Smaller screens
 

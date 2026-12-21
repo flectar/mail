@@ -133,7 +133,8 @@ const MIGRATIONS: &[Migration] = &[
         "migrations/107_notification_preview_waited.sql"
     )),
     Migration::Plain(include_str!("migrations/108_graph_contacts.sql")),
-    Migration::Plain(include_str!("migrations/109_gmail_history_threads.sql")),
+    Migration::Plain(include_str!("migrations/109_pop3_retrieved_in.sql")),
+    Migration::Plain(include_str!("migrations/110_gmail_history_threads.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -3359,7 +3360,7 @@ mod tests {
 
     #[test]
     fn gmail_history_upgrade_keeps_notification_preview_deadlines() {
-        let mut conn = staged(108);
+        let mut conn = staged(109);
         seed_mail_graph(&conn);
         conn.execute(
             "INSERT INTO notification_outbox (
@@ -3368,7 +3369,7 @@ mod tests {
             [],
         )
         .unwrap();
-        upgrade_to(&mut conn, 109).unwrap();
+        upgrade_to(&mut conn, 110).unwrap();
         let deadline: i64 = conn
             .query_row(
                 "SELECT preview_deadline FROM notification_outbox WHERE message_id = 1",
