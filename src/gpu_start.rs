@@ -182,11 +182,6 @@ pub(crate) fn failed() -> bool {
     STARTS.state().failed
 }
 
-/// A start is under way: no frame of the window it shows was presented yet.
-pub(crate) fn unfinished() -> bool {
-    STARTS.state().unfinished
-}
-
 impl Starts {
     const fn new() -> Self {
         Self {

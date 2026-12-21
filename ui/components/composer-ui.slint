@@ -41,7 +41,9 @@ export global ComposerUi {
     in-out property <string> from-label: @tr("No connected account");
     in property <[ComposeContact]> contact-suggestions: [];
     in property <[ComposeAttachment]> attachments: [];
-    in property <string> attachment-summary: "";
+    // How many files are attached, and their size in all, which the footer words.
+    in property <int> attachment-count: 0;
+    in property <string> attachment-size: "";
     // Files the message sends by link, and whether a storage service is there to send them.
     in property <[ComposeLink]> links: [];
     in property <bool> link-sharing: false;
@@ -249,7 +251,8 @@ export component BoundComposer inherits EmailComposer {
     links: ComposerUi.links;
     link-sharing: ComposerUi.link-sharing;
     templates: ComposerUi.templates;
-    attachment-summary: ComposerUi.attachment-summary;
+    attachment-count: ComposerUi.attachment-count;
+    attachment-size: ComposerUi.attachment-size;
     photo-count: ComposerUi.photo-count;
     photo-size: ComposerUi.photo-size;
     photo-full-size: ComposerUi.photo-full-size;
