@@ -1033,9 +1033,10 @@ export component SettingsDialog inherits Rectangle {
         && root.compose_font != "monospace";
     private property <bool> choosing-installed-font: false;
     private property <bool> font-picker-open: false;
-    private property <int> compose-font-index: root.compose_font == "serif" ? 1
+    private property <int> compose-font-index: root.choosing-installed-font ? 3
+        : root.compose_font == "serif" ? 1
         : root.compose_font == "monospace" ? 2
-        : root.compose-font-named || root.choosing-installed-font ? 3 : 0;
+        : root.compose-font-named ? 3 : 0;
     private property <[string]> compose-size-options: [
         @tr("text size" => "Small"),
         @tr("text size" => "Normal"),
