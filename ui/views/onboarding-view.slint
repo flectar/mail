@@ -14,6 +14,7 @@ import { TypeScale } from "../typography.slint";
 import { SyncUi } from "../device-sync.slint";
 import { Icons } from "../look.slint";
 import { ExchangeSetup } from "../exchange-setup.slint";
+import { WindowChrome } from "../window-chrome.slint";
 import { CertificateExceptionList, CertificateTrust, CertificateTrustPanel } from "../certificate-trust.slint";
 
 // Secondary setup actions share the provider rows' label alignment. Their
@@ -167,9 +168,14 @@ export component OnboardingView inherits Rectangle {
 
     background: root.page-bg;
 
+    // The page scrolls below integrated window controls, so nothing on it
+    // ever shares their place, whichever corner they are in.
+    private property <length> controls-inset: WindowChrome.controls-visible ? WindowChrome.band-height : 0px;
+
     setup-scroll := ScrollView {
+        y: root.controls-inset;
         width: parent.width;
-        height: parent.height;
+        height: parent.height - root.controls-inset;
         content-width: self.visible-width;
         content-height: max(self.visible-height, setup-content.y + setup-content.height + 24px);
 
