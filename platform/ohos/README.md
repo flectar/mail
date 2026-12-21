@@ -326,6 +326,13 @@ handled (and asserted) in the script, do not "simplify" them away:
   composer pre-filled for review, with the same limits and notices as a link
   on desktop. Selecting the default email app remains a system setting
   (`defaultAppManager` only offers a query API).
+- **Installed fonts**: on the 2in1 form factor, Settings → General → Writing →
+  Font and the composer's Font menu list the system font families read from
+  `/system/fonts` with cosmic-text's fontdb. Choosing one names it in
+  `FontFamily::Named`, writes it into the message CSS with a generic fallback
+  (`'Family', sans-serif|serif|monospace`), and renders it in the composer.
+  Other form factors keep the default/serif/fixed-width choices and preserve a
+  named font chosen on another device.
 
 ## Lint
 
@@ -359,6 +366,10 @@ HarmonyOS 7.0.0.111 (API 26), 2-in-1 (HUAWEI MateBook Pro):
   across a cold start and restoring the default icon.
 - Cold and warm `mailto:` Want launches opening the composer with recipient,
   subject and body filled in.
+- Installed font selection in Settings and the composer: the system font list
+  populates from `/system/fonts`, the chosen font is saved as the new-message
+  default, and the composer Font menu applies a system family to selected
+  text (verified with FT GreisSans and FT KliphSerif).
 - NetStack's system certificate checks on API 26 (`backend=system`), the
   foreground state flipping on Home and return, and a custom-scheme callback
   reaching the broker (a callback with no waiting sign-in is rejected).
@@ -386,6 +397,8 @@ HarmonyOS 7.0.0.111 (API 26), 2-in-1 (HUAWEI MateBook Pro):
   AppGallery reviews, and reading the panel's fields from the Want.
 - The email renderer runs on the CPU (upstream enables the GPU path only on
   desktop).
+- On 2in1, Settings and the composer offer only the fonts in `/system/fonts`,
+  so a font the user installed isn't listed.
 
 ## Tests
 

@@ -128,6 +128,11 @@ pub(crate) fn email_fonts() -> Option<&'static super::EmailFonts> {
     None
 }
 
+/// Android's fonts are not files the composer reads by family name.
+pub(crate) fn lists_installed_fonts() -> bool {
+    false
+}
+
 /// The host does not read the clipboard's HTML yet, so pastes are plain text.
 pub(crate) fn clipboard_html() -> Option<String> {
     None
