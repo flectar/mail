@@ -35,6 +35,11 @@ and the sign-in scopes `openid`, `profile`, `email` and `offline_access`.
 [`Contacts.ReadWrite`](https://learn.microsoft.com/en-us/graph/permissions-reference#contactsreadwrite)
 separately. If your organization manages consent centrally, include it in the
 app registration's delegated API permissions for users who need contact sync.
+For [company directory search](carddav-contacts.md#microsoft-365-company-directory),
+add the delegated Microsoft Graph permission
+[`User.ReadBasic.All`](https://learn.microsoft.com/en-us/graph/permissions-reference#userreadbasicall).
+Flectar Mail asks for that permission only when someone enables directory search.
+Organization policies may require administrator approval.
 Connecting a calendar or [a shared mailbox](features.md#shared-mailboxes)
 can also ask for additional permissions.
 

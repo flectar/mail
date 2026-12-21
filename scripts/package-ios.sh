@@ -107,3 +107,8 @@ python3 "$project_dir/scripts/check-ios-privacy-manifest.py" "$app"
 python3 "$project_dir/scripts/ios-release.py" ipa "$app" "$output_dir/flectar-mail-ios-arm64.ipa" \
   --short-version "$short_version" --build-version "$build_version"
 printf 'Built %s (%s, build %s)\n' "$output_dir/flectar-mail-ios-arm64.ipa" "$version" "$build_version"
+
+# The same archive, unsigned, for the App Store job to sign and upload
+# (scripts/upload-ios-app-store.sh), so the app is built only once.
+ditto -c -k --sequesterRsrc --keepParent "$archive" "$output_dir/flectar-mail-ios-archive.zip"
+printf 'Kept %s for the App Store\n' "$output_dir/flectar-mail-ios-archive.zip"

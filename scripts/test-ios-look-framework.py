@@ -78,6 +78,15 @@ for last; do :; done
 if [ -d "$last" ]; then last="$last/Contents/Resources/DWARF/libflectar_mail.dylib"; fi
 printf 'UUID: %s (arm64) %s\\n' "$(tr ' ' '-' < "$last")" "$last"
 """
+# macOS's ditto as package-ios.sh calls it, which zips a folder with its name.
+FAKE_DITTO = """#!/usr/bin/env python3
+import shutil
+import sys
+from pathlib import Path
+assert sys.argv[1:5] == ["-c", "-k", "--sequesterRsrc", "--keepParent"], sys.argv
+source = Path(sys.argv[5])
+shutil.make_archive(sys.argv[6].removesuffix(".zip"), "zip", source.parent, source.name)
+"""
 SYSTEM_LIBRARY = "/System/Library/Frameworks/UIKit.framework/UIKit"
 
 
@@ -257,7 +266,7 @@ class LookInTheApp(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
         self.fakes, self.environment = stand_ins(
-            self.root, otool=FAKE_OTOOL, nm=FAKE_NM, cargo=FAKE_CARGO, dwarfdump=FAKE_DWARFDUMP,
+            self.root, otool=FAKE_OTOOL, nm=FAKE_NM, cargo=FAKE_CARGO, dwarfdump=FAKE_DWARFDUMP, ditto=FAKE_DITTO,
             # `codesign --display` fails for unsigned code.
             codesign="#!/bin/sh\nexit 1\n")
         for name in ("build-ios-look.sh", "package-ios.sh", "ios-look-framework.py", "ios-release.py",
@@ -366,6 +375,12 @@ class LookInTheApp(unittest.TestCase):
             self.assertIn(f"{inside}/Info.plist", ipa.namelist())
             self.assertIn(f"{inside}/{look.PRIVACY_MANIFEST}", ipa.namelist())
             self.assertFalse([name for name in ipa.namelist() if "dSYM" in name])
+        # The archive the App Store job signs carries the look and its dSYM too.
+        with zipfile.ZipFile(self.root / "out/flectar-mail-ios-archive.zip") as kept:
+            self.assertEqual(kept.read(f"FlectarMail.xcarchive/Products/Applications/FlectarMail.app/Frameworks/"
+                                       f"{look.NAME}.framework/{look.NAME}"), b"build one")
+            self.assertTrue([name for name in kept.namelist()
+                             if name.startswith(f"FlectarMail.xcarchive/dSYMs/{look.NAME}.framework.dSYM/")])
 
     def test_a_look_of_another_version_is_not_packaged(self):
         self.assertEqual(self.build_look().returncode, 0)

@@ -231,6 +231,10 @@ unsafe fn register_module_functions(env: napi_env, exports: napi_value) {
                 bridge::notification_response_napi as ffi::napi_callback,
             ),
             (
+                &b"mailtoLink\0"[..],
+                bridge::mailto_link_napi as ffi::napi_callback,
+            ),
+            (
                 &b"oauthRedirect\0"[..],
                 bridge::oauth_redirect_napi as ffi::napi_callback,
             ),

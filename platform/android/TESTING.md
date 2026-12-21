@@ -60,8 +60,13 @@ or Android user profile without an existing Flectar installation signed by a
 different key. The Rust library is still the stripped release library staged
 by the build script. An emulator needs a matching native ABI staged under
 `target/android/gradle-jni`, or a Google APIs image with ARM64 translation.
-Both Android build workflows run these tests on the API 30 Google APIs x86_64
+Both Android release workflows run these tests on the API 30 Google APIs x86_64
 image, which supports ARM64 translation, and retain the instrumentation reports.
+Pull requests that change the Android host or the Android-specific Rust code
+those tests reach, and main every night, run them on the API 36 default x86_64
+image with debug builds of the app's libraries for x86_64, made by the release
+builds' own script (`.github/workflows/android-tests.yml`). API 36 is the app's target, so its
+code for the newest systems runs there.
 
 `NativeCallbacksTest` invokes all five native callbacks through the real
 `FlectarActivity` class and packaged Rust library. It intentionally does not
@@ -94,7 +99,8 @@ end, corrections, and a session started again. It needs a spell checker that
 knows English, as Android's own keyboard does on the emulator's default images
 (`target: default`). Gboard on the Google APIs images answers late and passes
 every word, so the tests are skipped there, as on the release workflows'
-emulator.
+emulator. They run on the pull request and nightly emulator, which uses the
+default image.
 
 ## Keyboard input
 

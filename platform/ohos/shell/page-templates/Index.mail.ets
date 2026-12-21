@@ -12,6 +12,7 @@ import { window } from '@kit.ArkUI';
 import { util } from '@kit.ArkTS';
 import { copyFileBounded } from './FileStaging';
 import { scanQr as scanWithKit } from './ScanQr';
+import { keepMailtoLink, MAILTO_LINKS } from '../common/MailtoLinks';
 import { publishNotification, setBadge, withdrawNotifications } from '../common/NotificationPublisher';
 
 const LOG_TAG = 'FlectarOhos';
@@ -101,6 +102,7 @@ interface FlectarNativeModule {
     imagePath: string) => void;
   setNotificationAvailability?: (state: number) => void;
   notificationResponse?: (payload: string, openOnly: boolean) => void;
+  mailtoLink?: (uri: string) => void;
   oauthRedirect?: (uri: string) => void;
   appSetActive?: (active: boolean) => void;
 }
@@ -180,6 +182,25 @@ struct Index {
       AppStorage.setOrCreate('flectarNotificationOpenOnly', only);
     }
   };
+  private mailtoHandler: (uri: string) => void = (uri: string): void => {
+    // A mailto: link from the system, already while the app was running.
+    // Take the matching queued copy so a later page load doesn't replay it.
+    const queued = AppStorage.get<string[]>(MAILTO_LINKS) ?? [];
+    const index = queued.indexOf(uri);
+    if (index >= 0) {
+      const next = queued.slice();
+      next.splice(index, 1);
+      AppStorage.setOrCreate(MAILTO_LINKS, next);
+    }
+    if (this.nativeModule?.mailtoLink !== undefined) {
+      hilog.info(0x0000, LOG_TAG, 'mailto link handed to native');
+      this.nativeModule.mailtoLink(uri);
+    } else {
+      // The page is still waiting for the XComponent module; keep the link
+      // until the native module is ready.
+      keepMailtoLink(uri);
+    }
+  };
   private memoryLevelHandler: (level: number) => void = (level: number): void => {
     this.nativeModule?.memoryLevel?.(level);
   };
@@ -213,6 +234,7 @@ struct Index {
       context.eventHub.on('flectarBackground', this.appBackgroundHandler);
       context.eventHub.on('flectarMemoryLevel', this.memoryLevelHandler);
       context.eventHub.on('flectarNotificationPayload', this.notificationResponseHandler);
+      context.eventHub.on('flectarMailtoLink', this.mailtoHandler);
       context.eventHub.on('flectarOAuthRedirect', this.oauthRedirectHandler);
     } catch (error) {
       hilog.error(0x0000, LOG_TAG, 'could not read the system color mode: %{public}s',
@@ -270,6 +292,7 @@ struct Index {
       context.eventHub.off('flectarBackground', this.appBackgroundHandler);
       context.eventHub.off('flectarMemoryLevel', this.memoryLevelHandler);
       context.eventHub.off('flectarNotificationPayload', this.notificationResponseHandler);
+      context.eventHub.off('flectarMailtoLink', this.mailtoHandler);
       context.eventHub.off('flectarOAuthRedirect', this.oauthRedirectHandler);
     } catch (error) {
       hilog.error(0x0000, LOG_TAG, 'background listener cleanup failed: %{public}s',
@@ -795,8 +818,26 @@ struct Index {
     this.observeWindow();
     this.refreshNotificationAvailability();
     this.deliverPendingNotification();
+    this.deliverPendingMailto();
     this.deliverPendingOAuthRedirect();
     this.nativeModule?.appSetActive?.(this.pageActive);
+  }
+
+  // Mailto links that arrived before the XComponent installed the bridge
+  // wait in order; hand them all over now that the native module is ready.
+  private deliverPendingMailto(): void {
+    const pending = AppStorage.get<string[]>(MAILTO_LINKS);
+    if (pending === undefined || pending.length === 0) {
+      return;
+    }
+    if (this.nativeModule?.mailtoLink === undefined) {
+      return;
+    }
+    AppStorage.setOrCreate(MAILTO_LINKS, []);
+    for (const uri of pending) {
+      hilog.info(0x0000, LOG_TAG, 'pending mailto link handed to native');
+      this.nativeModule.mailtoLink(uri);
+    }
   }
 
   // The icon picker in Settings sends the icon's stable name; the system
