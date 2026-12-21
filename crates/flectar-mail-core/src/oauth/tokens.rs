@@ -27,6 +27,7 @@ struct CachedToken {
 enum MailGrant {
     Primary,
     GraphShared,
+    GraphContacts,
     GraphSubmission(crate::SendPermission),
 }
 
@@ -395,6 +396,13 @@ impl TokenProvider {
             .is_some_and(|token| token.expires_at_ms - crate::models::now_ms() > 5 * 60 * 1000)
     }
 
+    pub(crate) async fn forget_graph_contacts(&self, account_id: i64) {
+        self.cache
+            .lock()
+            .await
+            .remove(&(account_id, MailGrant::GraphContacts));
+    }
+
     pub(crate) async fn shared_graph_token(&self, owner: i64) -> Result<String> {
         self.cached_mail_token(
             owner,
@@ -445,6 +453,10 @@ impl TokenProvider {
             }
         }
         let refreshed = match grant {
+            MailGrant::GraphContacts => {
+                self.refresh_scoped(account_id, provider, providers::MS_CONTACTS_SCOPE)
+                    .await?
+            }
             MailGrant::GraphSubmission(permission) => {
                 self.refresh_scoped(account_id, provider, &permission.scopes().join(" "))
                     .await?
@@ -471,6 +483,13 @@ impl TokenProvider {
         provider: Provider,
         scope: &str,
     ) -> Result<String> {
+        // Contacts poll and also sync after each local edit. Reuse this
+        // narrow grant independently of the primary mailbox access token.
+        if provider == Provider::Microsoft && scope == providers::MS_CONTACTS_SCOPE {
+            return self
+                .cached_mail_token(account_id, MailGrant::GraphContacts, provider, None)
+                .await;
+        }
         let refresh_lock = self.refresh_lock(account_id).await;
         let _refresh_guard = refresh_lock.lock().await;
         Ok(self

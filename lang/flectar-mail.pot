@@ -2181,6 +2181,15 @@ msgid "Authorize contacts access in your browser."
 msgstr ""
 
 #: ui/app.slint
+msgid "Outlook Contacts connected and initial sync started."
+msgstr ""
+
+#: ui/app.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "Could not connect Outlook Contacts: {}"
+msgstr ""
+
+#: ui/app.slint
 msgid "Google Contacts connected and initial sync started."
 msgstr ""
 
@@ -2190,23 +2199,23 @@ msgid "Could not connect Google Contacts: {}"
 msgstr ""
 
 #: ui/app.slint
-msgid "CardDAV sync enabled."
+msgid "Contacts sync enabled."
 msgstr ""
 
 #: ui/app.slint
-msgid "CardDAV sync paused."
+msgid "Contacts sync paused."
 msgstr ""
 
 #: ui/app.slint
-msgid "Could not update CardDAV sync: {}"
+msgid "Could not update contacts sync: {}"
 msgstr ""
 
 #: ui/app.slint
-msgid "CardDAV disconnected."
+msgid "Contacts disconnected."
 msgstr ""
 
 #: ui/app.slint
-msgid "Could not disconnect CardDAV: {}"
+msgid "Could not disconnect contacts: {}"
 msgstr ""
 
 #: ui/app.slint
@@ -11388,6 +11397,14 @@ msgid "signature separator line dashes --"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Connect Google Contacts"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Connect Outlook Contacts"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid ""
 "sync devices phone computer pair qr code recovery code encrypted backup "
 "setup server subscription billing trial plan price redeem passwords sign-ins"
@@ -12497,6 +12514,10 @@ msgid "Add a shared mailbox"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Sync personal contacts with Outlook and Microsoft 365."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Sync contacts with your Google account."
 msgstr ""
 
@@ -12509,11 +12530,11 @@ msgid "Sync contacts with a standards-compliant CardDAV server."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Google Contacts"
+msgid "Outlook Contacts"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Connect Google Contacts"
+msgid "Google Contacts"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint

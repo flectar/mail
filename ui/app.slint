@@ -670,13 +670,15 @@ export global I18n {
         if (key == "CardDAV connected and initial sync started.") { return @tr("CardDAV connected and initial sync started."); }
         if (key == "Could not connect CardDAV: {}") { return @tr("Could not connect CardDAV: {}", argument); }
         if (key == "Authorize contacts access in your browser.") { return @tr("Authorize contacts access in your browser."); }
+        if (key == "Outlook Contacts connected and initial sync started.") { return @tr("Outlook Contacts connected and initial sync started."); }
+        if (key == "Could not connect Outlook Contacts: {}") { return @tr("Could not connect Outlook Contacts: {}", argument); }
         if (key == "Google Contacts connected and initial sync started.") { return @tr("Google Contacts connected and initial sync started."); }
         if (key == "Could not connect Google Contacts: {}") { return @tr("Could not connect Google Contacts: {}", argument); }
-        if (key == "CardDAV sync enabled.") { return @tr("CardDAV sync enabled."); }
-        if (key == "CardDAV sync paused.") { return @tr("CardDAV sync paused."); }
-        if (key == "Could not update CardDAV sync: {}") { return @tr("Could not update CardDAV sync: {}", argument); }
-        if (key == "CardDAV disconnected.") { return @tr("CardDAV disconnected."); }
-        if (key == "Could not disconnect CardDAV: {}") { return @tr("Could not disconnect CardDAV: {}", argument); }
+        if (key == "Contacts sync enabled.") { return @tr("Contacts sync enabled."); }
+        if (key == "Contacts sync paused.") { return @tr("Contacts sync paused."); }
+        if (key == "Could not update contacts sync: {}") { return @tr("Could not update contacts sync: {}", argument); }
+        if (key == "Contacts disconnected.") { return @tr("Contacts disconnected."); }
+        if (key == "Could not disconnect contacts: {}") { return @tr("Could not disconnect contacts: {}", argument); }
         if (key == "JMAP contacts sync enabled.") { return @tr("JMAP contacts sync enabled."); }
         if (key == "JMAP contacts sync paused.") { return @tr("JMAP contacts sync paused."); }
         if (key == "Could not update JMAP contacts sync: {}") { return @tr("Could not update JMAP contacts sync: {}", argument); }
@@ -1414,7 +1416,7 @@ export component AppWindow inherits Window {
     callback remove_calendar_connection(int);
     callback use_jmap_calendars(int);
     callback connect_carddav(int, string, string, string);
-    callback connect_google_contacts(int);
+    callback connect_provider_contacts(int, bool);
     callback set_account_carddav_enabled(int, bool);
     callback disconnect_carddav(int);
     callback set_account_jmap_contacts_enabled(int, bool);
@@ -1902,7 +1904,7 @@ export component AppWindow inherits Window {
     in-out property <string> carddav_password: "";
     in-out property <bool> carddav_manage_existing: false;
     in property <bool> carddav_connecting: false;
-    // The account whose Google Contacts last failed to connect, and why.
+    // The account whose contacts last failed to connect, and why.
     in property <int> contacts_connect_error_account: -1;
     in property <string> contacts_connect_error: "";
     in-out property <string> incoming_security: "tls";
@@ -3233,7 +3235,7 @@ export component AppWindow inherits Window {
             remove_calendar_connection(connection-id) => { root.remove_calendar_connection(connection-id); }
             use_jmap_calendars(account-id) => { root.use_jmap_calendars(account-id); }
             connect_carddav(account-id, url, username, password) => { root.connect_carddav(account-id, url, username, password); }
-            connect_google_contacts(account-id) => { root.connect_google_contacts(account-id); }
+            connect_provider_contacts(account-id, outlook) => { root.connect_provider_contacts(account-id, outlook); }
             set_account_carddav_enabled(account-id, enabled) => { root.set_account_carddav_enabled(account-id, enabled); }
             disconnect_carddav(account-id) => { root.disconnect_carddav(account-id); }
             set_account_jmap_contacts_enabled(account-id, enabled) => { root.set_account_jmap_contacts_enabled(account-id, enabled); }
