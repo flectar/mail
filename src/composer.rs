@@ -2533,11 +2533,13 @@ impl ComposeSession {
             }
         });
         let weak = self.reference();
-        ui.on_editor_pointer_event(move |x, y, kind, _control, shift, _alt, _meta| {
-            if let Some(session) = weak.upgrade() {
-                session.pointer(x, y, &kind, shift);
-            }
-        });
+        ui.on_editor_pointer_event(
+            move |x, y, kind, _control, shift, _alt, _meta, window_x, window_y| {
+                if let Some(session) = weak.upgrade() {
+                    session.pointer(x, y, &kind, shift, window_x, window_y);
+                }
+            },
+        );
         let weak = self.reference();
         ui.on_editor_key_event(move |key, control, shift, alt, meta| {
             weak.upgrade()
@@ -3555,27 +3557,48 @@ impl ComposeSession {
         true
     }
 
-    fn pointer(&self, x: f32, y: f32, kind: &str, shift: bool) {
+    fn pointer(
+        &self,
+        x: f32,
+        y: f32,
+        kind: &str,
+        shift: bool,
+        window_x: f32,
+        window_y: f32,
+    ) {
         if kind == "down" {
             self.editor_pressed();
         }
         let Some(host) = self.host() else {
             return;
         };
-        self.select_from_surface(&host, |editor, document, width, scale, style, preedit| {
-            editor.handle_pointer(
-                document,
-                document.selection(),
-                width,
-                scale,
-                style,
-                preedit,
-                x,
-                y,
-                kind,
-                shift,
-            )
-        });
+        let window_scale = host.window().scale_factor();
+        let moved = self.select_from_surface(
+            &host,
+            |editor, document, width, scale, style, preedit| {
+                editor.handle_pointer(
+                    document,
+                    document.selection(),
+                    width,
+                    scale,
+                    style,
+                    preedit,
+                    x,
+                    y,
+                    kind,
+                    shift,
+                )
+            },
+        );
+        match kind {
+            "move" if moved => {
+                crate::platform::show_magnifier(window_x * window_scale, window_y * window_scale);
+            }
+            "up" | "cancel" | "down" => {
+                crate::platform::dismiss_magnifier();
+            }
+            _ => {}
+        }
     }
 
     fn navigate(&self, key: &str, control: bool, shift: bool, alt: bool, meta: bool) -> bool {

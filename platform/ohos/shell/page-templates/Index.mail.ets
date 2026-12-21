@@ -70,6 +70,7 @@ interface FlectarBridge {
   openNotificationSettings: () => void;
   setAppPreferredLanguage: (language: string) => void;
   setAppIcon: (icon: string) => void;
+  showMagnifier: (visible: boolean, x: number, y: number) => void;
 }
 
 interface ImeCursor {
@@ -208,6 +209,7 @@ struct Index {
   // whether a switch is under way.
   private wantedAppIcon: string = '';
   private switchingAppIcon: boolean = false;
+  private magnifierBound: boolean = false;
   // Animation reduction in the accessibility settings, which apps can read
   // from API 23.
   private reduceMotionHandler: (reduced: boolean) => void = (reduced: boolean): void => {
@@ -314,6 +316,7 @@ struct Index {
     this.pendingImePassword = undefined;
     this.pendingImeReason = undefined;
     this.lastImeCursor = '';
+    this.applyMagnifier(false, 0, 0);
   }
 
   build(): void {
@@ -812,6 +815,9 @@ struct Index {
       setAppIcon: (icon: string): void => {
         this.applyAppIcon(icon);
       },
+      showMagnifier: (visible: boolean, x: number, y: number): void => {
+        this.applyMagnifier(visible, x, y);
+      },
     });
     this.applySystemColorScheme(this.colorMode);
     this.applyReduceMotion();
@@ -837,6 +843,34 @@ struct Index {
     for (const uri of pending) {
       hilog.info(0x0000, LOG_TAG, 'pending mailto link handed to native');
       this.nativeModule.mailtoLink(uri);
+    }
+  }
+
+  // The native selection magnifier magnifies the XComponent under the
+  // pointer while the text editor drags a selection. Native passes physical
+  // window pixels; the magnifier takes vp relative to the bound component.
+  private applyMagnifier(visible: boolean, xPx: number, yPx: number): void {
+    if (deviceInfo.sdkApiVersion < 22) {
+      return;
+    }
+    try {
+      const ui = this.getUIContext();
+      const magnifier = ui.getMagnifier();
+      if (!visible) {
+        if (this.magnifierBound) {
+          magnifier.unbind();
+          this.magnifierBound = false;
+        }
+        return;
+      }
+      if (!this.magnifierBound) {
+        magnifier.bind(SURFACE_ID);
+        this.magnifierBound = true;
+      }
+      magnifier.show(ui.px2vp(xPx), ui.px2vp(yPx));
+    } catch (error) {
+      hilog.error(0x0000, LOG_TAG, 'magnifier failed: %{public}s',
+        (error as BusinessError).message);
     }
   }
 
