@@ -1057,7 +1057,8 @@ output.write_text(json.dumps({
             root = Path(directory)
             layout = root / "package/windows"
             (layout / "LICENSES").mkdir(parents=True)
-            for name in ("flectar-mail.exe", "pdfium.dll", "dxcompiler.dll", "LICENSE", "LICENSES/MIT.txt"):
+            names = ("flectar-mail.exe", "flectar-mail-look.dll", "pdfium.dll", "dxcompiler.dll", "LICENSE", "LICENSES/MIT.txt")
+            for name in names:
                 (layout / name).write_text(name)
             # Stand-ins for the Windows SDK tools record their arguments and
             # keep what they would have packaged.
@@ -1112,6 +1113,7 @@ else:
                 self.assertIn("placeholder identity", result.stdout)
                 packaged = keep / f"flectar-mail-{arch}.msix"
                 self.assertEqual((packaged / "flectar-mail.exe").read_text(), "flectar-mail.exe")
+                self.assertEqual((packaged / "flectar-mail-look.dll").read_text(), "flectar-mail-look.dll")
                 self.assertEqual((packaged / "dxcompiler.dll").read_text(), "dxcompiler.dll")
                 self.assertTrue((packaged / "LICENSES/MIT.txt").is_file())
                 manifest = ET.parse(packaged / "AppxManifest.xml").getroot()
@@ -1416,6 +1418,32 @@ for name in {ios_release.LICENSE_FILES!r}:
             self.assertIn("CODE_SIGNING_ALLOWED=NO", log)
             self.assertIn(f"-archivePath {root}/out/FlectarMail.xcarchive", log)
 
+            # A release builds the app and its Apple-style look in two jobs
+            # at once. One stops at the archive, and a third job packages it,
+            # without building again, into the same IPA.
+            result = subprocess.run(
+                ["bash", "scripts/package-ios.sh", "built", "--archive-only"], cwd=root, env=environment,
+                capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue((root / "built/FlectarMail.xcarchive/Products/Applications/FlectarMail.app").is_dir())
+            self.assertFalse((root / "built/flectar-mail-ios-arm64.ipa").exists())
+            builds = calls.read_text().count("xcodebuild ")
+            result = subprocess.run(
+                ["bash", "scripts/package-ios.sh", "packaged", "--archive", "built/FlectarMail.xcarchive"],
+                cwd=root, env=environment, capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(calls.read_text().count("xcodebuild "), builds)
+            self.assertEqual((root / "packaged/flectar-mail-ios-arm64.ipa").read_bytes(),
+                             (root / "out/flectar-mail-ios-arm64.ipa").read_bytes())
+            result = subprocess.run(
+                ["bash", "scripts/package-ios.sh", "missing", "--archive", "nowhere.xcarchive"],
+                cwd=root, env=environment, capture_output=True, text=True,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("holds no FlectarMail.app", result.stderr)
+
             result = subprocess.run(
                 ["bash", "scripts/package-ios.sh", "signed"], cwd=root,
                 env={**environment, "FAKE_SIGNED": "1"}, capture_output=True, text=True,
@@ -1527,6 +1555,50 @@ for name in {ios_release.LICENSE_FILES!r}:
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("not signed with the hardened runtime", result.stderr)
             self.assertNotIn("test-pdf-preview", calls.read_text())
+
+            # With the library of the Apple-style look, which is signed like
+            # PDFium and then started from in the signed app.
+            (root / "scripts/test-macos-look.py").write_text(
+                "import json, sys\n"
+                f"with open({str(calls)!r}, 'a') as log:\n"
+                "    log.write(json.dumps(['test-macos-look', *sys.argv[1:]]) + '\\n')\n"
+            )
+            look = root / "libflectar_mail.dylib"
+            look.write_bytes(b"look")
+            otool = tools / "otool"
+            otool.write_text(
+                "#!/usr/bin/env python3\n"
+                "import os, sys\n"
+                "print(sys.argv[-1] + ':')\n"
+                "print(os.environ['FAKE_LIBRARY_NAME'])\n"
+            )
+            otool.chmod(0o755)
+            packaged = f"{app}/Contents/Frameworks/libflectar-mail-look.dylib"
+            name = "@executable_path/../Frameworks/libflectar-mail-look.dylib"
+            calls.unlink()
+            result = subprocess.run(
+                [*command, str(look)], cwd=root, env={**environment, "FAKE_LIBRARY_NAME": name},
+                capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(Path(packaged).read_bytes(), b"look")
+            self.assertEqual([json.loads(line) for line in calls.read_text().splitlines()], [
+                ["codesign", "--force", "--sign", "-", f"{app}/Contents/Frameworks/libpdfium.dylib"],
+                ["codesign", "--force", "--sign", "-", packaged],
+                ["codesign", "--force", "--options", "runtime", "--entitlements", entitlements, "--sign", "-", app],
+                ["codesign", "--display", "--verbose=2", app],
+                ["test-pdf-preview", f"{app}/Contents/MacOS/flectar-mail"],
+                ["test-macos-look", app],
+                ["codesign", "--verify", "--deep", "--strict", app],
+            ])
+            # A library still named by where it was built is refused.
+            result = subprocess.run(
+                [*command, str(look)], cwd=root,
+                env={**environment, "FAKE_LIBRARY_NAME": "/build/target/release/deps/libflectar_mail.dylib"},
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("is not named", result.stderr)
 
     def test_macos_app_quarantines_the_files_it_creates(self):
         # Gatekeeper only checks files that carry the quarantine attribute, so

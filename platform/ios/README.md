@@ -32,6 +32,35 @@ prereleases share it, and `CFBundleVersion` follows the Android version
 sequence (`0.1.0-beta.1` is build `1001001`), which AltStore and SideStore
 compare to offer updates.
 
+## The Apple-style look
+
+The app carries its Apple-style look as `FlectarMailLook.framework`: the app
+built again with the `look-apple` feature, which the program loads when
+**Look** in Settings chose it
+([docs/design-system.md](../../docs/design-system.md#the-systems-look-in-the-downloads)).
+`scripts/build-ios-look.sh target/ios-look` builds the framework with its
+dSYM, and `scripts/package-ios.sh target/ios --look target/ios-look` puts it
+into the app and checks it against the app. Each of the two builds takes
+hours on GitHub's Macs, so a release runs them as two jobs at once and
+packages in a third: `package-ios.sh --archive-only` stops at the archive,
+and `--archive` packages one that is built already.
+
+To try the look in a simulator, run the app there from Xcode once, then build
+the look for the simulator and copy it into that app:
+
+```sh
+scripts/build-ios-look.sh target/ios-look --simulator
+cp -R target/ios-look/FlectarMailLook.framework path/to/FlectarMail.app/Frameworks/
+```
+
+The program and the framework are one process, and the Objective-C runtime
+keeps one class under a name. `build.rs` therefore gives every class that a
+bridge in this folder defines a name of its own in the look's build, so a new
+class here needs nothing more. A category has no name to change, and neither
+has a class that a dependency compiles in, so
+`scripts/ios-look-framework.py` fails the packaging when either binary
+defines a class from outside this folder.
+
 ## Accounts and sign-in
 
 Account secrets live in the Keychain, readable once the device has been
@@ -51,7 +80,7 @@ the provider's page in a system sheet and hands its redirect back to the app
 - **Microsoft** registrations serve several platforms, so iOS reuses the one
   Android uses. Add the **iOS / macOS** platform for the bundle ID
   `com.flectar.mail` to it, which registers the redirect
-  `msauth.com.flectar.mail://auth`. The iOS job builds with
+  `msauth.com.flectar.mail://auth`. The iOS jobs build with
   `FLECTAR_MICROSOFT_ANDROID_CLIENT_ID`.
 
 Local builds read `FLECTAR_GOOGLE_IOS_CLIENT_ID` and
@@ -62,7 +91,7 @@ depends on.
 
 ## Releases and the AltStore source
 
-Tag pushes run the iOS job in `native-platforms.yml`, and the release
+Tag pushes run the iOS jobs in `native-platforms.yml`, and the release
 publishes `flectar-mail-<version>-ios-arm64.ipa` with its checksum and build
 provenance like every other download.
 

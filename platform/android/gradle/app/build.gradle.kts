@@ -89,11 +89,16 @@ val generatePdfiumLicenseAssets by tasks.registering(Copy::class) {
         include("*/pdfium-licenses/**")
     }
 }
-val verifyPdfiumRuntime by tasks.registering {
+val verifyNativeLibraries by tasks.registering {
     doLast {
         fileTree(repositoryAndroidTarget.dir("gradle-jni")).matching {
             include("*/libflectar_mail_android.so")
         }.forEach { appLibrary ->
+            // Every launcher entry in the manifest names this library, which
+            // starts the app's (entry.c).
+            check(appLibrary.resolveSibling("libflectar_mail_entry.so").isFile) {
+                "Missing the library NativeActivity starts for ${appLibrary.parentFile.name}; run scripts/build-android-libraries.sh."
+            }
             check(appLibrary.resolveSibling("libpdfium.so").isFile) {
                 "Missing bundled PDFium for ${appLibrary.parentFile.name}; run scripts/stage-pdfium.py for this ABI."
             }
@@ -104,7 +109,7 @@ val verifyPdfiumRuntime by tasks.registering {
     }
 }
 tasks.named("preBuild").configure {
-    dependsOn(generateFlectarLicenseAssets, generatePdfiumLicenseAssets, verifyPdfiumRuntime)
+    dependsOn(generateFlectarLicenseAssets, generatePdfiumLicenseAssets, verifyNativeLibraries)
 }
 
 dependencies {

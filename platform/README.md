@@ -32,6 +32,10 @@ these aliases with [`cfg_aliases`](https://crates.io/crates/cfg_aliases):
 | `system_symbols` | The build's look shows the system's own symbols as its icons: the Apple-style look, `look-apple`, on macOS and iOS. |
 | `system_material` | The build's look stands on a material the system draws behind the window: the Windows-style look, `look-windows`, on Windows. |
 | `look_flectar` | The build's look is Flectar Mail's own, `ui/looks/flectar`: no `look-*` feature names another. |
+| `system_look_windows`, `system_look_apple`, `system_look_material` | The system the build is for has a look of its own, which its package holds beside Flectar Mail's, `src/system_look.rs`: the Windows-style look on Windows, the Apple-style look on macOS and iOS, the Material-style look on Android. |
+| `look_host` | The program can start in the look of its system, which ships beside it as a library (Windows, macOS, iOS). |
+| `look_library` | The build is in the look of its system and can be that library: `look-windows` on Windows, `look-apple` on macOS and iOS. |
+| `look_package` | The system starts the app from a library, and the package holds one for each look. Its host loads the one to start in and tells the app what it found (Android). |
 | `rename_noreplace` | Core only: kernels with an atomic no-replace directory rename. |
 | `secret_service` | Core only: desktops where `keyring` stores secrets through the freedesktop Secret Service (Linux, FreeBSD and OpenBSD, not OpenHarmony). |
 
@@ -102,7 +106,11 @@ provides these crate-internal items, which shared code calls without a `cfg`:
 | `clipboard_html()` | The HTML on the clipboard, which a formatted paste in the composer uses. It is called only when the user pastes, and returns `None` where the host has no reader, so the paste is plain text. The OpenHarmony host supplies its reader with `configure_clipboard_html`, which leaves out HTML longer than `platform::MAX_CLIPBOARD_HTML_BYTES`, since a paste doesn't use it. |
 
 Hosts that launch through `src/desktop.rs` (`app_executable`: desktop and
-iOS) also provide `platform::launch_context()`.
+iOS) also provide `platform::launch_context()`. A mobile one whose program
+can start in its system's look (`look_host`: iOS) provides
+`platform::sandbox_paths()` as well, the folders of that context with
+nothing created or started, since the program reads the look to start in
+before the app starts.
 
 `DocumentProvider::export()` receives files from two app-private places:
 generated files below the cache directory, and database snapshots, which are

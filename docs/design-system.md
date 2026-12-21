@@ -695,6 +695,102 @@ both. The files view keeps the line about its list above the capsule and its
 button over that line, so the capsule stands on the content's color there. A
 phone's layout keeps its toolbars and the raised ground under a message.
 
+### The system's look in the downloads
+
+A download carries the look of its system beside Flectar Mail's own, and
+**Look** in Settings chooses between the two. A build has one look, so the
+second is the same app built again with that look's Cargo feature, as a
+library beside the program:
+
+| System | Look | The library |
+| --- | --- | --- |
+| Windows | Windows-style, `look-windows` | `flectar-mail-look.dll`, beside `flectar-mail.exe` |
+| macOS | Apple-style, `look-apple` | `libflectar-mail-look.dylib`, in the app's `Contents/Frameworks` |
+| iOS | Apple-style, `look-apple` | `FlectarMailLook.framework`, in the app's `Frameworks` |
+| Android | Material-style, `look-material` | `libflectar_mail_android_look.so`, with the package's other libraries |
+
+`src/system_look.rs` keeps the choice in `look.json` in the data folder. It is
+this device's and must be known before the window and the databases exist, as
+the renderer's is. The program reads it once its own start is set up. When it
+names the system's look, the program loads the library and calls its entry,
+`flectar_mail_look_main`, which starts the app in the program's place.
+Otherwise the library is never opened. The program hands the entry its
+version, and a library of another version answers that it won't start. The
+program then starts in its own look, and **Look** says that the other
+couldn't start. A choice takes effect at the next start. For one start,
+`FLECTAR_LOOK` stands in for the saved choice, as `flectar` or the system's
+look, which the tests use.
+
+The program keeps what the system reads from a program, such as the icons and
+the manifest on Windows. The processes the app starts itself as, the PDF
+worker and the agents' bridge, run from the program and never load the
+library. On a Mac the library is signed with the rest of the app, and the
+hardened runtime loads it as it loads PDFium (`scripts/package-macos.sh`).
+`scripts/test-macos-look.py` starts the signed app in each look and checks
+which code ran.
+
+An iOS app carries code beside its program only as a framework, so there the
+library is `FlectarMailLook.framework`. `scripts/build-ios-look.sh` builds it
+with its dSYM, and `scripts/package-ios.sh` puts it into the app and checks
+it against the app (`scripts/ios-look-framework.py`). Sideloading tools and
+the App Store sign it with the app, as they sign PDFium. One process holds
+the program and the library, and the Objective-C runtime keeps one class
+under a name. The classes the app registers as it runs are registered by the
+one copy that runs. Those compiled from `platform/ios` exist as soon as
+their code is loaded, so `build.rs` gives each of them a name of its own in
+the look's build, and the check fails when either binary defines a class
+from anywhere else. iOS gives an app no way to end itself, so a choice takes
+effect once the app was closed from the app switcher and opened again.
+
+Android has no program. It starts an app from a library of its package, so
+the package holds the app as two libraries, `libflectar_mail_android.so` and
+`libflectar_mail_android_look.so`, and its Java host stands in for the
+program. `FlectarApplication` reads `look.json` as a process starts and loads
+the one to start in, before any activity, job or receiver exists. A process
+so holds the app once, and a check for new mail in the background runs from
+the same library as the window. `NativeActivity` takes the name of the
+library it starts from the manifest, where every launcher entry names
+`libflectar_mail_entry.so`. That one passes the start on to whichever of the
+two is loaded (`platform/android/entry.c`). When the window closes and the
+saved look is not the one the process runs, the process ends, since only a
+new one loads the other library. The two come from one package, so no
+version is handed over. When the Material library doesn't load, the app
+starts in its own look and **Look** says that the other couldn't start.
+
+Only the release jobs build the library, with `cargo rustc --lib
+--crate-type cdylib` and the look's feature. A crate of its own for it would
+have the workspace's checks and tests build the app in that look. On Android
+it is the Android crate built again with its `look-material` feature
+(`scripts/build-android-libraries.sh`). The iOS app takes hours to build
+once, so its two builds are two jobs that run at once, and a third packages
+what they made.
+
+It was measured on Windows on x64 on 2026-12-20, with 12 starts of each side
+by turns, each on a fresh profile. Flectar Mail's own look with the check
+showed its window 0.0 ms apart from the same commit without it (8.8 ms sooner
+to 7.4 ms later) and took 6 KiB more private memory (188 KiB less to 236 KiB
+more). It never loaded the library, and its first screen was the same pixel
+for pixel. The Windows-style look from the library showed its window 2.7 ms
+later than the same look built as a program (4.2 ms sooner to 66.4 ms later)
+and took 712 KiB more private memory (580 to 1,032 KiB).
+
+What the second build costs is size. Most of the code of the two files is the
+same byte for byte, 70% of it in the Linux builds that were compared, and
+only an archive that packs its files as one stream stores that once:
+
+| Windows, x64 | One look | Both |
+| --- | --- | --- |
+| Installer | 54,982,355 bytes | 70,748,589 bytes |
+| Portable ZIP | 82,076,585 bytes | 150,042,164 bytes |
+| Store package | 81,447,395 bytes | 148,665,140 bytes |
+| Installed | 218.7 MB | 406.7 MB |
+
+The installer stores the shared code once because its dictionary is larger
+than either file (`LZMADictionarySize` in `platform/windows/installer.iss`,
+which the Windows job checks). With the default dictionary it is 98,763,702
+bytes. Setup then takes 9.0 s and 289 MiB of memory to install, where it took
+5.8 s and 41 MiB.
+
 ### A look's pictures
 
 The README shows each look on the system it is made for, since a look's font,
