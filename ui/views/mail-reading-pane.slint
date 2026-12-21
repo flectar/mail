@@ -3341,13 +3341,27 @@ export component MailReadingPane inherits FocusScope {
                                         vertical-scrollbar-policy: always-off;
                                     }
                                 }
-                            }
-                            HorizontalLayout {
-                                padding-left: root.page-padding;
-                                padding-right: root.page-padding;
-                                Text {
-                                    height: EmailReader.destination == "" ? 0px : 20px;
-                                    text: EmailReader.shown-address(EmailReader.destination); overflow: elide; color: root.secondary-text; font-size: TypeScale.caption;
+
+                                // The address of the link under the pointer, over the
+                                // bottom of the message. A line below it would take its
+                                // height from the message and move the link away from
+                                // the pointer, which would hide the line again.
+                                if EmailReader.destination != "": Rectangle {
+                                    x: root.page-padding;
+                                    y: parent.height - self.height - 4px;
+                                    width: min(address.preferred-width + 16px, parent.width - 2 * root.page-padding);
+                                    height: 20px;
+                                    background: root.surface-raised;
+                                    border-color: root.border;
+                                    border-width: 1px;
+                                    border-radius: 4px;
+                                    address := Text {
+                                        x: 8px;
+                                        width: parent.width - 16px;
+                                        height: parent.height;
+                                        vertical-alignment: center;
+                                        text: EmailReader.shown-address(EmailReader.destination); overflow: elide; color: root.secondary-text; font-size: TypeScale.caption;
+                                    }
                                 }
                             }
                         }
