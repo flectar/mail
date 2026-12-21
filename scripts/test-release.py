@@ -1388,6 +1388,32 @@ for name in ("FlectarMail", "Frameworks/PDFium.framework/PDFium"):
             self.assertIn("CODE_SIGNING_ALLOWED=NO", log)
             self.assertIn(f"-archivePath {root}/out/FlectarMail.xcarchive", log)
 
+            # A release builds the app and its Apple-style look in two jobs
+            # at once. One stops at the archive, and a third job packages it,
+            # without building again, into the same IPA.
+            result = subprocess.run(
+                ["bash", "scripts/package-ios.sh", "built", "--archive-only"], cwd=root, env=environment,
+                capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue((root / "built/FlectarMail.xcarchive/Products/Applications/FlectarMail.app").is_dir())
+            self.assertFalse((root / "built/flectar-mail-ios-arm64.ipa").exists())
+            builds = calls.read_text().count("xcodebuild ")
+            result = subprocess.run(
+                ["bash", "scripts/package-ios.sh", "packaged", "--archive", "built/FlectarMail.xcarchive"],
+                cwd=root, env=environment, capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(calls.read_text().count("xcodebuild "), builds)
+            self.assertEqual((root / "packaged/flectar-mail-ios-arm64.ipa").read_bytes(),
+                             (root / "out/flectar-mail-ios-arm64.ipa").read_bytes())
+            result = subprocess.run(
+                ["bash", "scripts/package-ios.sh", "missing", "--archive", "nowhere.xcarchive"],
+                cwd=root, env=environment, capture_output=True, text=True,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("holds no FlectarMail.app", result.stderr)
+
             result = subprocess.run(
                 ["bash", "scripts/package-ios.sh", "signed"], cwd=root,
                 env={**environment, "FAKE_SIGNED": "1"}, capture_output=True, text=True,

@@ -143,19 +143,35 @@ pub fn packaged(system_look: bool, system_look_failed: bool) {
 }
 
 /// The system's look as a library, where the package puts it: beside the
-/// program on Windows, and with the app's other libraries on a Mac, in the
-/// folder beside the program's.
+/// program on Windows, and with the app's other libraries on Apple's
+/// systems. A Mac app keeps those in the folder beside the program's, and
+/// an iOS app as frameworks in a folder beside the program.
 #[cfg(look_host)]
 fn library() -> Option<PathBuf> {
     let program = std::env::current_exe().ok()?;
-    #[cfg(target_os = "windows")]
+    #[cfg(system_look_windows)]
     let library = program.with_file_name("flectar-mail-look.dll");
-    #[cfg(target_os = "macos")]
+    #[cfg(all(system_look_apple, desktop))]
     let library = program
         .parent()?
         .parent()?
         .join("Frameworks/libflectar-mail-look.dylib");
+    #[cfg(all(system_look_apple, mobile))]
+    let library = program
+        .parent()?
+        .join("Frameworks/FlectarMailLook.framework/FlectarMailLook");
     library.is_file().then_some(library)
+}
+
+/// The folder that holds the choice, which the program must find before it
+/// starts the app.
+#[cfg(look_host)]
+fn data_dir() -> Option<PathBuf> {
+    #[cfg(desktop)]
+    let paths = flectar_mail_core::config::Paths::default_dirs();
+    #[cfg(mobile)]
+    let paths = crate::platform::sandbox_paths();
+    Some(paths.ok()?.data_dir)
 }
 
 /// Start the app in the system's look when this start asks for it. The
@@ -167,8 +183,7 @@ fn library() -> Option<PathBuf> {
 /// and nothing of the app has started.
 #[cfg(look_host)]
 pub unsafe fn run_if_chosen() -> Option<i32> {
-    let paths = flectar_mail_core::config::Paths::default_dirs().ok()?;
-    if requested(&choice_file(&paths.data_dir)) == "flectar" {
+    if requested(&choice_file(&data_dir()?)) == "flectar" {
         return None;
     }
     let library = library()?;

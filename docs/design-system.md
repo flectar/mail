@@ -706,6 +706,7 @@ library beside the program:
 | --- | --- | --- |
 | Windows | Windows-style, `look-windows` | `flectar-mail-look.dll`, beside `flectar-mail.exe` |
 | macOS | Apple-style, `look-apple` | `libflectar-mail-look.dylib`, in the app's `Contents/Frameworks` |
+| iOS | Apple-style, `look-apple` | `FlectarMailLook.framework`, in the app's `Frameworks` |
 | Android | Material-style, `look-material` | `libflectar_mail_android_look.so`, with the package's other libraries |
 
 `src/system_look.rs` keeps the choice in `look.json` in the data folder. It is
@@ -728,6 +729,19 @@ hardened runtime loads it as it loads PDFium (`scripts/package-macos.sh`).
 `scripts/test-macos-look.py` starts the signed app in each look and checks
 which code ran.
 
+An iOS app carries code beside its program only as a framework, so there the
+library is `FlectarMailLook.framework`. `scripts/build-ios-look.sh` builds it
+with its dSYM, and `scripts/package-ios.sh` puts it into the app and checks
+it against the app (`scripts/ios-look-framework.py`). Sideloading tools and
+the App Store sign it with the app, as they sign PDFium. One process holds
+the program and the library, and the Objective-C runtime keeps one class
+under a name. The classes the app registers as it runs are registered by the
+one copy that runs. Those compiled from `platform/ios` exist as soon as
+their code is loaded, so `build.rs` gives each of them a name of its own in
+the look's build, and the check fails when either binary defines a class
+from anywhere else. iOS gives an app no way to end itself, so a choice takes
+effect once the app was closed from the app switcher and opened again.
+
 Android has no program. It starts an app from a library of its package, so
 the package holds the app as two libraries, `libflectar_mail_android.so` and
 `libflectar_mail_android_look.so`, and its Java host stands in for the
@@ -747,7 +761,9 @@ Only the release jobs build the library, with `cargo rustc --lib
 --crate-type cdylib` and the look's feature. A crate of its own for it would
 have the workspace's checks and tests build the app in that look. On Android
 it is the Android crate built again with its `look-material` feature
-(`scripts/build-android-libraries.sh`).
+(`scripts/build-android-libraries.sh`). The iOS app takes hours to build
+once, so its two builds are two jobs that run at once, and a third packages
+what they made.
 
 It was measured on Windows on x64 on 2026-12-20, with 12 starts of each side
 by turns, each on a fresh profile. Flectar Mail's own look with the check
