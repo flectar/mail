@@ -1393,6 +1393,9 @@ for name in {ios_release.LICENSE_FILES!r}:
 """)
             # `codesign --display` fails for unsigned code.
             (tools / "codesign").write_text('#!/bin/sh\n[ "${FAKE_SIGNED:-}" = 1 ]\n')
+            # macOS's ditto, which zips the archive for the App Store job.
+            (tools / "ditto").write_text(
+                f'#!/bin/sh\necho "ditto $*" >> "{calls}"\nfor last; do :; done\n: > "$last"\n')
             # The stand-in binaries import nothing.
             (tools / "nm").write_text("#!/bin/sh\n")
             for tool in tools.iterdir():
@@ -1417,6 +1420,10 @@ for name in {ios_release.LICENSE_FILES!r}:
             self.assertIn(f"xcodegen generate --spec {root}/platform/ios/project.yml", log)
             self.assertIn("CODE_SIGNING_ALLOWED=NO", log)
             self.assertIn(f"-archivePath {root}/out/FlectarMail.xcarchive", log)
+            # The App Store job signs this same archive rather than building again.
+            self.assertIn(f"ditto -c -k --sequesterRsrc --keepParent {root}/out/FlectarMail.xcarchive "
+                          f"{root}/out/flectar-mail-ios-archive.zip", log)
+            self.assertTrue((root / "out/flectar-mail-ios-archive.zip").exists())
 
             # A release builds the app and its Apple-style look in two jobs
             # at once. One stops at the archive, and a third job packages it,
