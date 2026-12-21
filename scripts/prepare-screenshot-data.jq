@@ -74,6 +74,8 @@ def event_defaults:
     | .has_account_color = false
     | .jmap_url = (.jmap_url // "")
     | .ews_url = (.ews_url // "")
+    | .device_account = (.device_account // false)
+    | .device_sign_in = (.device_sign_in // false)
     | .incoming_security = (.incoming_security // "tls")
     | .smtp_security = (.smtp_security // "tls")
     | .trusted_certificate_pem = (.trusted_certificate_pem // "")

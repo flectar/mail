@@ -819,6 +819,8 @@ export component SettingsDialog inherits Rectangle {
     // Adds the Exchange account at the form's address, which signs in
     // through its organization's sign-in page (#809).
     callback add_exchange_oauth_account();
+    // Or as the account this computer holds a Kerberos sign-in for.
+    callback add_exchange_device_account();
     callback suggest_account_settings(string);
     callback start_oauth(string);
     callback reauth_account(int);
@@ -1499,7 +1501,10 @@ export component SettingsDialog inherits Rectangle {
     // A new Exchange account can sign in through its organization's sign-in
     // page instead of with a password, which takes the address alone.
     private property <bool> account_offers_organization_sign_in: !root.account_editing && root.account_protocol == "exchange";
-    private property <bool> organization_sign_in_ready: root.account_email != "" && AccountDiscovery.ready;
+    // Or as the account this computer holds a Kerberos sign-in for, when it
+    // holds one. Both take the address alone.
+    private property <bool> account_offers_device_sign_in: root.account_offers_organization_sign_in && ExchangeSetup.device-account != "";
+    private property <bool> ready_without_password: root.account_email != "" && AccountDiscovery.ready;
     private property <bool> account_form_valid: root.account_email != ""
         && (root.account_password != "" || root.keeps_account_password)
         && AccountDiscovery.ready
@@ -1509,9 +1514,10 @@ export component SettingsDialog inherits Rectangle {
             && (!root.account_sends_mail || (root.smtp_host != "" && root.smtp_port != ""))));
 
     // Accounts that sign in with a password edit it with their servers. The
-    // others sign in again in the browser.
+    // others sign in again in the browser, or with the Kerberos sign-in this
+    // computer holds.
     pure function edits-password(account: AccountRow) -> bool {
-        return account.provider == "generic" && !account.organization_sign_in;
+        return account.provider == "generic" && !account.organization_sign_in && !account.device_sign_in;
     }
 
     function edit-account(account: AccountRow) {
@@ -1550,7 +1556,9 @@ export component SettingsDialog inherits Rectangle {
                 || account.smtp_login != "automatic"
                 || account.smtp_username != "";
             root.account_password = "";
-            root.keeps_account_password = account.status != "needs_reauth";
+            // One that signed in as this computer's account has no password
+            // to keep: the one entered becomes its sign-in.
+            root.keeps_account_password = account.status != "needs_reauth" && !account.device_account;
             root.account_editing = true;
             root.show_account_status = false;
             root.account_form_open = true;
@@ -1590,6 +1598,9 @@ export component SettingsDialog inherits Rectangle {
         root.account_protocol = protocol;
         // Settings found for the address may list this protocol's server.
         root.suggest-servers(root.account_email);
+        if protocol == "exchange" {
+            ExchangeSetup.look-for-device-account();
+        }
     }
 
     function open_new_mail_account() {
@@ -5989,17 +6000,32 @@ export component SettingsDialog inherits Rectangle {
                         // Signing in through the organization's sign-in page
                         // takes a row of its own above them there. On a desktop
                         // it starts the row and wraps its label before Cancel
-                        // and Connect account would lose theirs.
+                        // and Connect account would lose theirs. Signing in as
+                        // this computer's account takes the first row whole.
                         account-buttons := GridLayout {
                             property <bool> stacked: root.compact && max(cancel-account.content-width, save-account.content-width) * 2 + self.spacing
                                 > account-panel.width - account-content.padding-left - account-content.padding-right;
                             property <bool> leading: !root.compact && root.account_offers_organization_sign_in;
-                            property <int> first-row: root.compact && root.account_offers_organization_sign_in ? 1 : 0;
+                            property <int> organization-row: root.account_offers_device_sign_in ? 1 : 0;
+                            property <int> first-row: self.organization-row + (root.compact && root.account_offers_organization_sign_in ? 1 : 0);
                             property <int> first-col: self.leading ? 1 : 0;
                             spacing: 8px;
+                            if root.account_offers_device_sign_in : Button {
+                                row: 0;
+                                col: 0;
+                                colspan: root.compact ? 2 : 4;
+                                height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+                                label-overflow: elide;
+                                text: @tr("Sign in as {}", ExchangeSetup.device-account);
+                                enabled: root.ready_without_password && !root.account_setup_in_progress;
+                                clicked => {
+                                    root.show_account_status = true;
+                                    root.add_exchange_device_account();
+                                }
+                            }
                             // It cancels the sign-in once the browser has the page.
                             if root.account_offers_organization_sign_in : Button {
-                                row: 0;
+                                row: account-buttons.organization-row;
                                 col: 0;
                                 colspan: root.compact ? 2 : 1;
                                 horizontal-stretch: root.compact ? 1 : 0;
@@ -6007,7 +6033,7 @@ export component SettingsDialog inherits Rectangle {
                                 height: root.compact ? max(LayoutMetrics.touch-target, self.label-height + 8px) : max(LayoutMetrics.medium-control-height, self.label-height);
                                 wrap-label: true;
                                 text: root.oauth_in_progress ? @tr("Cancel sign-in") : @tr("Sign in through your organization");
-                                enabled: root.oauth_in_progress || (root.organization_sign_in_ready && !root.account_setup_in_progress);
+                                enabled: root.oauth_in_progress || (root.ready_without_password && !root.account_setup_in_progress);
                                 clicked => {
                                     if root.oauth_in_progress {
                                         root.cancel_oauth();
@@ -6017,7 +6043,7 @@ export component SettingsDialog inherits Rectangle {
                                     root.add_exchange_oauth_account();
                                 }
                             }
-                            if !root.compact : Rectangle { row: 0; col: account-buttons.first-col; horizontal-stretch: 1; }
+                            if !root.compact : Rectangle { row: account-buttons.first-row; col: account-buttons.first-col; horizontal-stretch: 1; }
                             cancel-account := Button {
                                 row: account-buttons.first-row;
                                 col: root.compact ? 0 : account-buttons.first-col + 1;
