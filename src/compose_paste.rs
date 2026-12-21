@@ -10,7 +10,7 @@
 
 use crate::rich_compose::{
     Alignment, BOLD, CODE, CharacterStyle, ComposeStyleRun, Embed, FontFamily, ITALIC, InlineImage,
-    OBJECT_PLACEHOLDER, QUOTE_MARKER, Rgb, STRIKE, TextSize, UNDERLINE,
+    OBJECT_PLACEHOLDER, QUOTE_MARKER, Rgb, STRIKE, TextSize, UNDERLINE, is_forced_line_break,
 };
 use html5ever::tokenizer::{
     BufferQueue, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer, states::RawKind,
@@ -762,15 +762,18 @@ impl Reader {
     }
 
     /// Writes text as HTML shows it: runs of white space as one space, none at the start or end
-    /// of a line, except in preformatted text, which keeps its spaces and line breaks.
+    /// of a line, except in preformatted text, which keeps its spaces and line breaks. As CSS
+    /// has it, a CR is a space, and a forced line break ends the line in either.
     fn text_in(&mut self, text: &str, look: &Look) {
         if look.preformatted {
-            for line in text.split_inclusive('\n') {
-                let content = line.trim_end_matches(['\n', '\r']);
-                if !content.is_empty() {
-                    self.write(content, look);
+            let mut lines = text
+                .split(|character| character == '\n' || is_forced_line_break(character))
+                .peekable();
+            while let Some(line) = lines.next() {
+                if !line.is_empty() {
+                    self.write(&line.replace('\r', " "), look);
                 }
-                if line.ends_with('\n') {
+                if lines.peek().is_some() {
                     self.line_break(look);
                 }
             }
@@ -778,12 +781,15 @@ impl Reader {
         }
         let mut word = String::new();
         for character in text.chars() {
-            if matches!(character, ' ' | '\t' | '\n' | '\r' | '\u{c}') {
+            let forced_break = is_forced_line_break(character);
+            if forced_break || matches!(character, ' ' | '\t' | '\n' | '\r') {
                 if !word.is_empty() {
                     self.write(&word, look);
                     word.clear();
                 }
-                if self.line_has_text {
+                if forced_break {
+                    self.line_break(look);
+                } else if self.line_has_text {
                     self.pending_space = true;
                 }
             } else {
