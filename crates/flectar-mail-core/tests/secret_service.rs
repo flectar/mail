@@ -2,8 +2,9 @@
 //! D-Bus. A session without a default collection gets one through the
 //! provider's prompt, as libsecret creates it, and a missing provider or a
 //! dismissed prompt is named in the error. Profiles that share the keyring
-//! keep their secrets apart. The bus needs `dbus-daemon`; CI fails instead
-//! of skipping without it.
+//! keep their secrets apart. Asking whether the default keyring is locked
+//! shows no prompt. The bus needs `dbus-daemon`; CI fails instead of skipping
+//! without it.
 #![cfg(secret_service)]
 
 use dbus::arg::{PropMap, RefArg, Variant};
@@ -107,6 +108,7 @@ struct Keyring {
 struct Collection {
     path: String,
     label: String,
+    locked: bool,
     items: Vec<Item>,
 }
 
@@ -123,6 +125,7 @@ impl Keyring {
             default: Some(Collection {
                 path: "/org/freedesktop/secrets/collection/login".into(),
                 label: "Login".into(),
+                locked: false,
                 items: Vec::new(),
             }),
             ..Self::default()
@@ -201,6 +204,7 @@ impl Keyring {
                     self.default = Some(Collection {
                         path: collection.clone(),
                         label,
+                        locked: false,
                         items: Vec::new(),
                     });
                     completed.append2(false, Variant(Path::from(collection)))
@@ -210,7 +214,11 @@ impl Keyring {
             ("org.freedesktop.DBus.Properties", "Get") => {
                 let (_, property): (&str, &str) = call.read2().unwrap();
                 assert_eq!(property, "Locked");
-                vec![reply.append1(Variant(false))]
+                let locked = self
+                    .default
+                    .as_ref()
+                    .is_some_and(|collection| collection.locked);
+                vec![reply.append1(Variant(locked))]
             }
             ("org.freedesktop.Secret.Collection", "SearchItems") => {
                 let query: HashMap<String, String> = call.read1().unwrap();
@@ -386,6 +394,7 @@ fn desktop_credentials_on_the_secret_service() {
             // A new profile, with no provider on the bus at first.
             set_up_accounts(&address);
             keep_profiles_apart(&address);
+            tell_a_locked_keyring(&address);
             let _ = finished.send(());
         }
     });
@@ -564,4 +573,23 @@ fn keep_profiles_apart(address: &str) {
         "only, changed"
     );
     assert!(matches!(claim.get_password(), Err(keyring::Error::NoEntry)));
+}
+
+fn tell_a_locked_keyring(address: &str) {
+    let locked = SystemCredentialStore::default_keyring_locked;
+    let error = locked().unwrap_err().to_string();
+    assert!(
+        error.starts_with(
+            "secure credential storage is unavailable: no keyring service is running;"
+        ),
+        "{error}"
+    );
+
+    let provider = Provider::start(address, Keyring::default());
+    assert!(!locked().unwrap(), "there is no default keyring");
+    provider.keyring().default = Keyring::with_default_collection().default;
+    assert!(!locked().unwrap(), "the default keyring is open");
+    provider.keyring().default.as_mut().unwrap().locked = true;
+    assert!(locked().unwrap(), "the default keyring is locked");
+    assert!(provider.keyring().created.is_empty());
 }
