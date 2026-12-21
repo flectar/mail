@@ -60,6 +60,7 @@ const UNREACHABLE: &str =
 const FAILED: &str = "This message couldn't be downloaded.";
 const TRY_AGAIN: &str = "Try again";
 const ZOOM_IN: &str = "Zoom in";
+const FIT: &str = "Fit to width";
 const FIND: &str = "Find in message";
 
 struct Headless {
@@ -111,9 +112,9 @@ fn find_all(window: &slint::Window, label: &str) -> Vec<ItemRc> {
     found
 }
 
-/// Whether Zoom in and Find in message show.
-fn body_controls(window: &slint::Window) -> [bool; 2] {
-    [ZOOM_IN, FIND].map(|label| {
+/// Whether Zoom in, Fit to width and Find in message show.
+fn body_controls(window: &slint::Window) -> [bool; 3] {
+    [ZOOM_IN, FIT, FIND].map(|label| {
         find(window, label)
             .unwrap_or_else(|| panic!("{label} is in the toolbar"))
             .is_visible()
@@ -135,6 +136,22 @@ fn focused_in(window: &slint::Window, label: &str) -> bool {
         item = current.parent_item(ParentItemTraversalMode::StopAtPopups);
     }
     false
+}
+
+/// Whether keyboard focus is on an element that shows, if anywhere.
+fn focus_shows(window: &slint::Window) -> bool {
+    let inner = WindowInner::from_pub(window);
+    let focused = inner.focus_item.borrow().upgrade();
+    focused.is_none_or(|item| item.is_visible())
+}
+
+/// Whether anything has keyboard focus.
+fn inner_focus_exists(window: &slint::Window) -> bool {
+    WindowInner::from_pub(window)
+        .focus_item
+        .borrow()
+        .upgrade()
+        .is_some()
 }
 
 fn press(window: &slint::Window, key: slint::platform::Key) {
@@ -175,12 +192,27 @@ fn a_body_that_failed_to_download_says_so_and_asks_again() {
 
     // While it loads, it offers no retry.
     assert!(find(ui.window(), TRY_AGAIN).is_none());
-    assert_eq!(body_controls(ui.window()), [true, true]);
+    assert_eq!(body_controls(ui.window()), [true, true, true]);
+
+    // Find can be opened while it loads, and takes the focus.
+    find(ui.window(), FIND)
+        .expect("Find in message")
+        .accessible_action(&AccessibilityAction::Default);
+    settle();
+    assert!(email.get_find_open());
+    assert!(inner_focus_exists(ui.window()));
 
     // Offline, it asks for a connection.
     email.set_body_failure("unreachable".into());
     settle();
     assert!(find(ui.window(), UNREACHABLE).is_some());
+    // The failure closes find, as its button hides, and the focus leaves
+    // its field.
+    assert!(!email.get_find_open(), "find closes when the failure shows");
+    assert!(
+        focus_shows(ui.window()),
+        "focus isn't left on the hidden field"
+    );
 
     // Any other failure only says the message couldn't be downloaded.
     email.set_body_failure("failed".into());
@@ -191,7 +223,7 @@ fn a_body_that_failed_to_download_says_so_and_asks_again() {
     // keep their place.
     let zoom_in = find(ui.window(), ZOOM_IN).expect("Zoom in");
     let place = zoom_in.geometry();
-    assert_eq!(body_controls(ui.window()), [false, false]);
+    assert_eq!(body_controls(ui.window()), [false, false, false]);
 
     // The button asks again for the open message, for a screen reader too.
     // The bar also holds a hidden copy of it that measures its width.
@@ -224,6 +256,6 @@ fn a_body_that_failed_to_download_says_so_and_asks_again() {
     assert!(find(ui.window(), TRY_AGAIN).is_none());
     assert!(find(ui.window(), FAILED).is_none());
     // And zoom, fit and find come back where they were.
-    assert_eq!(body_controls(ui.window()), [true, true]);
+    assert_eq!(body_controls(ui.window()), [true, true, true]);
     assert_eq!(find(ui.window(), ZOOM_IN).unwrap().geometry(), place);
 }

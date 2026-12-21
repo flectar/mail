@@ -1110,9 +1110,17 @@ export component MailReadingPane inherits FocusScope {
     }
 
     // The body couldn't be downloaded: zoom, fit and find have only the
-    // preview to act on, so they're hidden until it comes, keeping their
-    // place so the toolbar doesn't move (#1116).
+    // preview to act on, so they're hidden while the failure shows, keeping
+    // their place so the toolbar doesn't move (#1116).
     private property <bool> body-missing: EmailReader.body-pending && EmailReader.body-failure != "";
+    // Find opened while the body loaded closes with its button, and its
+    // field hands focus back to the message.
+    changed body-missing => {
+        if self.body-missing && EmailReader.find-open {
+            EmailReader.find-open = false;
+            if find-input.has-focus { root.focus-content(); }
+        }
+    }
 
     // The renderer toolbar and the More menu share these.
     function open-find() {
