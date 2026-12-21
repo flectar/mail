@@ -292,6 +292,9 @@ component SourceBar {
     in property <[SourceBarButton]> buttons;
     // On a phone, where the buttons take a finger's size.
     in property <bool> compact;
+    // Whether the last button pressed had the keyboard's focus, read while
+    // `activated` runs.
+    out property <bool> activated-by-keyboard;
     callback activated(id: string);
 
     private property <length> button-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
@@ -348,7 +351,10 @@ component SourceBar {
             label-overflow: elide;
             text: button.title;
             enabled: !button.disabled;
-            clicked => { root.activated(button.id); }
+            clicked => {
+                root.activated-by-keyboard = self.focus-visible;
+                root.activated(button.id);
+            }
         }
     }
 }
@@ -2392,7 +2398,13 @@ export component MailReadingPane inherits FocusScope {
                                                             : @tr("This message couldn't be downloaded.");
                                                         text-color: root.secondary-text;
                                                         buttons: [{ id: "retry", title: @tr("Try again") }];
-                                                        activated(id) => { EmailReader.retry-body(EmailReader.message-id); }
+                                                        // Asking again takes the bar away at once.
+                                                        // Its button's keyboard focus goes to the
+                                                        // message, not nowhere.
+                                                        activated(id) => {
+                                                            if self.activated-by-keyboard { root.focus-content(); }
+                                                            EmailReader.retry-body(EmailReader.message-id);
+                                                        }
                                                     }
                                                 }
                                                 if EmailReader.notice != "" : HorizontalLayout {

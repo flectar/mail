@@ -217,7 +217,15 @@ fn a_body_that_failed_to_download_says_so_and_asks_again() {
     email.set_body_pending(true);
     let asked = Rc::new(RefCell::new(Vec::new()));
     let record = Rc::clone(&asked);
-    email.on_retry_body(move |id| record.borrow_mut().push(id));
+    // As the app does, asking again clears the failure at once, and the
+    // message shows loading until the body comes.
+    let weak = ui.as_weak();
+    email.on_retry_body(move |id| {
+        record.borrow_mut().push(id);
+        if let Some(ui) = weak.upgrade() {
+            ui.global::<EmailReader>().set_body_failure("".into());
+        }
+    });
     ui.show().unwrap();
     let settle = || {
         clock.set(clock.get() + Duration::from_secs(1));
@@ -274,23 +282,40 @@ fn a_body_that_failed_to_download_says_so_and_asks_again() {
         }
     }
     assert_eq!(*asked.borrow(), [7]);
+    settle();
+    assert!(find(ui.window(), TRY_AGAIN).is_none());
 
     // The keyboard reaches it with Tab and presses it with Enter or Space.
-    let mut reached = false;
-    for _ in 0..400 {
-        press(ui.window(), slint::platform::Key::Tab);
-        if focused_in(ui.window(), TRY_AGAIN) {
-            reached = true;
-            break;
+    // The button goes away as it asks, and its focus goes to the message.
+    for (key, times) in [
+        (slint::platform::Key::Return, [7, 7].as_slice()),
+        (slint::platform::Key::Space, [7, 7, 7].as_slice()),
+    ] {
+        email.set_body_failure("failed".into());
+        settle();
+        let mut reached = false;
+        for _ in 0..400 {
+            press(ui.window(), slint::platform::Key::Tab);
+            if focused_in(ui.window(), TRY_AGAIN) {
+                reached = true;
+                break;
+            }
         }
+        assert!(reached, "Tab reaches the button");
+        press(ui.window(), key);
+        assert_eq!(*asked.borrow(), times);
+        settle();
+        assert!(find(ui.window(), TRY_AGAIN).is_none());
+        assert!(
+            focused_in(ui.window(), MESSAGE),
+            "the button's focus goes to the message"
+        );
     }
-    assert!(reached, "Tab reaches the button");
-    press(ui.window(), slint::platform::Key::Return);
-    assert_eq!(*asked.borrow(), [7, 7]);
-    press(ui.window(), slint::platform::Key::Space);
-    assert_eq!(*asked.borrow(), [7, 7, 7]);
 
-    // Once the body is stored, neither shows.
+    // It failed once more, and then a sync stored the body: neither shows.
+    email.set_body_failure("failed".into());
+    settle();
+    assert!(find(ui.window(), TRY_AGAIN).is_some());
     email.set_body_pending(false);
     settle();
     assert!(find(ui.window(), TRY_AGAIN).is_none());
@@ -303,4 +328,6 @@ fn a_body_that_failed_to_download_says_so_and_asks_again() {
         body_controls_on_screen(ui.window())
     );
     assert_eq!(find(ui.window(), ZOOM_IN).unwrap().geometry(), place);
+    // The focus stays on the message the body now fills.
+    assert!(focused_in(ui.window(), MESSAGE));
 }
