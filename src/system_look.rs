@@ -453,9 +453,11 @@ pub(crate) fn starting(data_dir: &Path) -> Start {
     Start(())
 }
 
-/// The start failed for something other than the look, and the app starts
-/// again in the same look: a GPU that didn't start, after which the app
-/// runs once more without it. That start keeps a guard of its own.
+/// Something other than the look ends the start, and the app starts again
+/// in the same look: a GPU that didn't start, after which the app runs once
+/// more without it. That start keeps a guard of its own. Any thread may say
+/// so, as the one that ends a process stuck in the graphics driver does
+/// (`gpu_start`).
 #[cfg(desktop)]
 pub(crate) fn starting_again() {
     guard::starting_again();
