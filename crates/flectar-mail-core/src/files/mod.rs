@@ -18,7 +18,6 @@ pub(crate) mod transport;
 
 use crate::{
     Core,
-    accounts::credentials::{self, Slot},
     error::{CoreError, Result},
     models::AuthKind,
     net::proxy::Owner,
@@ -299,8 +298,9 @@ impl Core {
                 "Connect storage using a Stalwart password or application-password account.",
             ));
         }
-        let secret =
-            credentials::load_async(self.credentials.clone(), account, Slot::Password).await?;
+        // A shared mailbox signs in as the account it was added from.
+        let (config, secret) =
+            crate::jmap::client::sign_in(&self.db, &self.credentials, &config).await?;
         let user = if config.username.is_empty() {
             &config.email
         } else {
