@@ -378,9 +378,10 @@ mod tests {
     async fn local_apps_call_the_tools_and_nothing_else_reaches_them() {
         let profile = tempfile::tempdir().unwrap();
         let core = Arc::new(
-            Core::start(flectar_mail_core::config::Paths::for_tests(profile.path()))
-                .await
-                .unwrap(),
+            crate::test_support::start_core(flectar_mail_core::config::Paths::for_tests(
+                profile.path(),
+            ))
+            .await,
         );
         core.update_agent_access(|access| access.enabled = true)
             .await
