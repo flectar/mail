@@ -11,14 +11,15 @@ in `docs/app-store.md`.
 
 ## How a release uploads
 
-The `ios` job in `.github/workflows/native-platforms.yml` builds the app once,
-unsigned, and packages both the sideloading IPA and the Xcode archive it came
-from (`flectar-mail-ios-archive.zip`). It sees no secret.
+The `ios-app` and `ios-look` jobs in `.github/workflows/native-platforms.yml`
+build the app and its Apple-style look, unsigned. The `ios` job puts the look
+into the app and packages both the sideloading IPA and the Xcode archive it
+came from (`flectar-mail-ios-archive.zip`). None of them sees a secret.
 
 The `ios-app-store` job runs for release tags and for runs dispatched on
 `main` with iOS included. It uses the `app-store-release` environment, which
 holds the credentials. It compiles nothing and never runs the app. It signs
-the archive the `ios` job built, so the App Store build is the very code of
+the archive the `ios` job packaged, so the App Store build is the very code of
 the sideloading IPA. `scripts/upload-ios-app-store.sh`:
 
 1. imports the Apple Distribution certificate into a temporary keychain, with
@@ -212,8 +213,9 @@ outside the checkout.
    Internal testers need a role in the team.
 
 7. **Run it once before the next release.** Dispatch **Native platform
-   artifacts** on `main` with only **Build iOS app** on and every other box
-   off. The iOS build takes about four hours. Approve the `app-store-release`
+   artifacts** on `main` with only **Build the unsigned iOS app (on main,
+   also upload it to TestFlight for internal testers)** on and every other
+   box off. The iOS build takes about four hours. Approve the `app-store-release`
    job when it waits. It must finish green, and its summary names the build.
    Within an hour, the build shows under **TestFlight** with "Internal Only";
    install it from the TestFlight app on an iPhone.
@@ -328,10 +330,6 @@ certificate. The first run in step 7 of the setup is what shows:
   it uploads, still from the same archive;
 - that App Store Connect accepts the build as it is, its privacy manifest
   and Info.plist included.
-
-Uploads also need the iOS build on Xcode 26 with the App Store's build
-settings (privacy manifest, encryption answer, orientations). Until that is
-on `main`, `prepare-archive` stops the job with an Xcode error.
 
 The archive is unsigned and declares no entitlements; the signed app gets
 them from the profile. Adding a capability (push notifications, App Groups,
