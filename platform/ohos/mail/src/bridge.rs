@@ -585,6 +585,36 @@ pub(super) fn set_app_language(mode: &str, selected: &str) -> Result<(), String>
     call_closure(&SET_APP_LANGUAGE, "setAppPreferredLanguage", language)
 }
 
+/// `mailtoLink(uri)` from the ArkTS page: a mailto: link that launched the
+/// app or arrived while it was running, queued for the shared composer.
+pub(super) unsafe extern "C" fn mailto_link_napi(
+    env: napi_env,
+    info: ffi::napi_callback_info,
+) -> napi_value {
+    // SAFETY: live `env`/`info` from the NAPI runtime; `argv` holds the one
+    // expected argument.
+    unsafe {
+        let mut argc: usize = 1;
+        let mut argv: [napi_value; 1] = [core::ptr::null_mut()];
+        let rc = ffi::napi_get_cb_info(
+            env,
+            info,
+            &mut argc,
+            argv.as_mut_ptr(),
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+        );
+        if rc == ffi::NAPI_OK
+            && argc >= 1
+            && let Some(link) = read_string(env, argv[0])
+            && !link.is_empty()
+        {
+            flectar_mail::open_external_links(std::iter::once(link));
+        }
+        undefined(env)
+    }
+}
+
 /// Apply the icon chosen in Settings through the page's `setAppIcon` closure.
 pub(super) fn set_app_icon(icon: &str) -> Result<(), String> {
     *APP_ICON.lock().unwrap_or_else(|e| e.into_inner()) = Some(icon.to_owned());

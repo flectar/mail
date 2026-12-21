@@ -2,12 +2,14 @@ import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want 
 import { window } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { BusinessError } from '@kit.BasicServicesKit';
+import { keepMailtoLink } from '../common/MailtoLinks';
 import { storedActionToken } from '../common/NotificationPublisher';
 
 const TAG = 'FlectarOhos';
 
 export default class EntryAbility extends UIAbility {
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    this.deliverMailto(want);
     this.deliverNotification(want).catch((error: BusinessError): void => {
       hilog.error(0x0000, TAG, 'notification payload failed: %{public}s', error.message);
     });
@@ -15,6 +17,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    this.deliverMailto(want);
     this.deliverNotification(want).catch((error: BusinessError): void => {
       hilog.error(0x0000, TAG, 'notification payload failed: %{public}s', error.message);
     });
@@ -32,6 +35,20 @@ export default class EntryAbility extends UIAbility {
     }
     AppStorage.setOrCreate('flectarOAuthRedirect', uri);
     this.context.eventHub.emit('flectarOAuthRedirect', uri);
+  }
+
+  // A mailto: link from another app or the system browser reaches the
+  // ability as its Want URI. Keep it for a page that is still loading and
+  // emit it to one already listening; the native side validates and parses
+  // it before opening the composer.
+  private deliverMailto(want: Want): void {
+    const uri = want.uri;
+    if (typeof uri !== 'string' || !uri.toLowerCase().startsWith('mailto:')) {
+      return;
+    }
+    hilog.info(0x0000, TAG, 'mailto link received');
+    keepMailtoLink(uri);
+    this.context.eventHub.emit('flectarMailtoLink', uri);
   }
 
   // A notification's tap or button carries the shared app's payload in the

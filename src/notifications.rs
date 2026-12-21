@@ -464,6 +464,9 @@ pub(crate) enum Request {
     /// Join button joins, as the window opens links.
     #[cfg_attr(not(any(desktop, background_checks)), allow(dead_code))]
     OpenLink(String),
+    /// Open mailto links the system handed the app, as the desktop's link
+    /// handler opens them.
+    OpenMailLinks(Vec<String>),
 }
 
 type RequestHandler = Arc<dyn Fn(Request) + Send + Sync>;
@@ -849,6 +852,12 @@ pub(crate) fn raise(activation_token: Option<String>) {
 #[cfg_attr(not(all(linux_desktop, feature = "flatpak")), allow(dead_code))]
 pub(crate) fn quit() {
     request(Request::Quit);
+}
+
+/// Open mailto links in the composer, from any thread. They wait for the
+/// window, like the click that launched the app.
+pub(crate) fn open_mail_links(links: Vec<String>) {
+    request(Request::OpenMailLinks(links));
 }
 
 /// Take the requests from now on, starting with the ones that waited.

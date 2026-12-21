@@ -118,6 +118,10 @@ engine apart from the window's (`background_checks` without
 app runs with nobody to see its window. The guard of a start in the system's
 look asks it as the event loop starts (`src/system_look.rs`).
 
+Hosts that receive mail links on another thread can pass them to
+`flectar_mail::open_external_links`; links wait until the app and its
+composers are ready.
+
 `DocumentProvider::export()` receives files from two app-private places:
 generated files below the cache directory, and database snapshots, which are
 staged as one zip in `snapshot-staging` beside the data directory because Core
