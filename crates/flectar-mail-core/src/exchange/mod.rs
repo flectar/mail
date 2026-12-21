@@ -1055,6 +1055,16 @@ impl Client {
                 "{authority} refused the request without saying how to sign in"
             ));
         }
+        // A server that takes only sign-ins at AD FS takes the account
+        // through the organization's sign-in page.
+        if auth::offered(offered, "Bearer")
+            .and_then(|bearer| bearer.param("authorization_uri"))
+            .is_some_and(oauth::is_adfs_page)
+        {
+            return CoreError::Exchange(format!(
+                "{authority} only takes sign-ins through the organization's sign-in page, so sign in through your organization instead of with a password"
+            ));
+        }
         CoreError::Exchange(format!(
             "{authority} asks for a way of signing in Flectar Mail doesn't support ({})",
             auth::names(offered)

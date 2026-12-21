@@ -26,6 +26,7 @@ mod avatar_tone;
 ))]
 mod badge_pixels;
 mod block_sender;
+mod body_prefetch;
 mod browser;
 pub use browser::ExternalUrlOpener;
 mod calendar;
@@ -885,6 +886,8 @@ struct InboxState {
     profile_avatar_tx: UiSender<ProfileAvatarUpdate>,
     remote_images_enabled: bool,
     remote_images_override_id: Option<i32>,
+    /// Leave Spam and Trash out of a collapsed account's unread count.
+    exclude_spam_trash_from_account_unread: bool,
     /// When an opened unread message counts as read.
     mark_read: flectar_mail_core::models::MarkRead,
     /// Whether the mail list shows conversations or each message on its own.
@@ -1535,6 +1538,7 @@ impl InboxState {
             profile_avatar_tx,
             remote_images_enabled,
             remote_images_override_id: None,
+            exclude_spam_trash_from_account_unread: false,
             mark_read: flectar_mail_core::models::MarkRead::Immediately,
             grouping: MailGrouping::Conversations,
             changing_send: false,
@@ -2341,6 +2345,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // The first sidebar, and the cached one, show the mailboxes where they
     // were chosen.
     initial_state.sidebar_views = startup_presentation.sidebar_views.clone();
+    initial_state.exclude_spam_trash_from_account_unread =
+        !app.global::<SidebarViewsUi>().get_include_spam_trash();
     let kept_resource_wake = resource_wake.clone();
     initial_state
         .kept
@@ -5078,6 +5084,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             std::mem::take(&mut *pending)
         };
+        body_prefetch::invalidate(&pending.changed_threads, pending.all_mail_changed);
         if pending.all_mail_changed || !pending.changed_threads.is_empty() {
             mail_list_refresh_requested_for_core.set(true);
             mail_metadata_refresh_requested_for_core.set(true);
@@ -5197,6 +5204,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             app.set_render_status(message.clone());
             app.set_sync_status(message);
         }
+        if let Some(requests) = pending.send_permissions
+            && let Some(app) = mail_update_app.upgrade()
+        {
+            undo::set_permissions(&app, requests);
+        }
         // Moves and copies to another account can't be undone, so the
         // notice tells how they went, and a failure stays until it's read.
         if let Some(report) = pending.transfers
@@ -5215,7 +5227,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         {
             store_damage.tell(&app, pending.damaged_stores);
         }
-        if pending.calendar_changed
+        if (pending.calendar_changed || pending.contacts_changed)
             && let Some(app) = mail_update_app.upgrade()
             && app.get_active_view() == "settings"
         {
@@ -5398,6 +5410,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                             "Message refresh failed: {}",
                             error,
                         ));
+                    }
+                    if is_selected {
+                        mail_view_model::prefetch_neighbours(
+                            &app,
+                            &message_load_state,
+                            &message_load_runtime,
+                        );
                     }
                 }
                 Err(error) => {
@@ -7812,7 +7831,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             }
         });
     }
-    undo::install(&app, &state, &runtime);
+    undo::install(&app, &state, &runtime, platform.external_urls.clone());
     unsubscribe::install(&app, &state, &runtime, platform.external_urls.clone());
     link_services::install(&app, &state, &runtime, platform.external_urls.clone());
     read_receipts::install(&app, &state, &runtime);
@@ -7840,7 +7859,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     invitation::install(&app, &state, &calendar_state, &runtime);
     event_from_message::install(&app, &state, &calendar_state, &runtime);
     event_reminder_choice::install(&app, &state, &runtime);
-    exchange_setup::install(&app);
+    exchange_setup::install(
+        &app,
+        &state,
+        &runtime,
+        &ui_task_tx,
+        platform.external_urls.clone(),
+    );
     #[cfg(target_os = "macos")]
     mailto_links::receive_from_macos(&app);
     notifications::ui::attach(
@@ -8632,9 +8657,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 .set_account_carddav_enabled(i64::from(account_id), enabled)
                 .await
             {
-                Ok(()) if enabled => UiMessage::plain("CardDAV sync enabled."),
-                Ok(()) => UiMessage::plain("CardDAV sync paused."),
-                Err(error) => UiMessage::detail("Could not update CardDAV sync: {}", error),
+                Ok(()) if enabled => UiMessage::plain("Contacts sync enabled."),
+                Ok(()) => UiMessage::plain("Contacts sync paused."),
+                Err(error) => UiMessage::detail("Could not update contacts sync: {}", error),
             };
             let connections = core.load_carddav_connections().await.ok();
             let _ = updates
@@ -8663,8 +8688,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let updates = updates_for_carddav_disconnect.clone();
         runtime_for_carddav_disconnect.spawn(async move {
             let message = match core.disconnect_carddav(i64::from(account_id)).await {
-                Ok(()) => UiMessage::plain("CardDAV disconnected."),
-                Err(error) => UiMessage::detail("Could not disconnect CardDAV: {}", error),
+                Ok(()) => UiMessage::plain("Contacts disconnected."),
+                Err(error) => UiMessage::detail("Could not disconnect contacts: {}", error),
             };
             let connections = core.load_carddav_connections().await.ok();
             let _ = updates
@@ -8751,13 +8776,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         });
     });
 
-    let app_for_google_contacts = app.as_weak();
-    let state_for_google_contacts = Rc::clone(&state);
-    let runtime_for_google_contacts = runtime.clone();
-    let updates_for_google_contacts = ui_task_tx.clone();
-    let opener_for_google_contacts = platform.external_urls.clone();
-    app.on_connect_google_contacts(move |account_id| {
-        let Some(app) = app_for_google_contacts.upgrade() else {
+    let app_for_provider_contacts = app.as_weak();
+    let state_for_provider_contacts = Rc::clone(&state);
+    let runtime_for_provider_contacts = runtime.clone();
+    let updates_for_provider_contacts = ui_task_tx.clone();
+    let opener_for_provider_contacts = platform.external_urls.clone();
+    app.on_connect_provider_contacts(move |account_id, outlook| {
+        let Some(app) = app_for_provider_contacts.upgrade() else {
             return;
         };
         if app.get_oauth_settings_saving() {
@@ -8769,7 +8794,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             ));
             return;
         }
-        let Some(core) = state_for_google_contacts.borrow().core.clone() else {
+        let Some(core) = state_for_provider_contacts.borrow().core.clone() else {
             return;
         };
         app.set_contacts_connect_error_account(-1);
@@ -8780,17 +8805,23 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         app.set_sync_status(UiMessage::plain(
             "Authorize contacts access in your browser.",
         ));
-        let updates = updates_for_google_contacts.clone();
+        let updates = updates_for_provider_contacts.clone();
         let browser_app = app.as_weak();
         let error_app = app.as_weak();
-        let opener = opener_for_google_contacts.clone();
-        runtime_for_google_contacts.spawn(async move {
+        let opener = opener_for_provider_contacts.clone();
+        runtime_for_provider_contacts.spawn(async move {
             let result = core
-                .connect_google_contacts(i64::from(account_id), move |url| {
+                .connect_provider_contacts(i64::from(account_id), outlook, move |url| {
                     oauth_browser::begin(browser_app.clone(), url, opener.clone())
                 })
                 .await;
             let message = match &result {
+                Ok(()) if outlook => {
+                    UiMessage::plain("Outlook Contacts connected and initial sync started.")
+                }
+                Err(error) if outlook => {
+                    UiMessage::detail("Could not connect Outlook Contacts: {}", error)
+                }
                 Ok(()) => UiMessage::plain("Google Contacts connected and initial sync started."),
                 Err(error) => UiMessage::detail("Could not connect Google Contacts: {}", error),
             };
@@ -9454,7 +9485,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         }
         composer::main_window_suspended(suspended);
         if suspended {
-            app.global::<ReaderUi>().set_email_tiles(ModelRc::default());
+            release_email_tiles(&ReaderRef::main(&app));
         } else {
             if !use_wgpu {
                 let (width, height) = email_viewport_size(&ReaderRef::main(&app));
@@ -9706,7 +9737,7 @@ mod calendar_tests {
             false,
             WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
         )));
-        undo::install(&app, &state, runtime.handle());
+        undo::install(&app, &state, runtime.handle(), ExternalUrlOpener::default());
         let core = runtime.block_on(crate::test_support::start_core(
             flectar_mail_core::config::Paths::for_tests(dir.path()),
         ));
