@@ -1,0 +1,66 @@
+diff --git a/crates/i-slint-backend-winit/clipboard.rs b/crates/i-slint-backend-winit/clipboard.rs
+index 1ff6b3e9..e873807d 100644
+--- a/crates/i-slint-backend-winit/clipboard.rs
++++ b/crates/i-slint-backend-winit/clipboard.rs
+@@ -50,13 +50,18 @@ impl ClipboardProvider for SystemClipboard {
+     fn get_contents(
+         &mut self,
+     ) -> Result<String, Box<dyn std::error::Error + Send + Sync + 'static>> {
+-        self.0.get_text().map_err(Into::into)
++        let text = self.0.get_text()?;
++        #[cfg(target_os = "windows")]
++        let text = crate::windows_clipboard::pasted_text(text);
++        Ok(text)
+     }
+ 
+     fn set_contents(
+         &mut self,
+         contents: String,
+     ) -> Result<(), Box<dyn std::error::Error + Send + Sync + 'static>> {
++        #[cfg(target_os = "windows")]
++        let contents = crate::windows_clipboard::copied_text(contents);
+         self.0.set_text(contents).map_err(Into::into)
+     }
+ }
+diff --git a/crates/i-slint-backend-winit/lib.rs b/crates/i-slint-backend-winit/lib.rs
+index 142ba7a2..42b6db9d 100644
+--- a/crates/i-slint-backend-winit/lib.rs
++++ b/crates/i-slint-backend-winit/lib.rs
+@@ -44,6 +44,8 @@ mod macos;
+ mod macos_ime;
+ mod touch_finger_id;
+ #[cfg(target_os = "windows")]
++mod windows_clipboard;
++#[cfg(target_os = "windows")]
+ mod windows_settings;
+ 
+ /// Re-export of the winit crate.
+diff --git a/crates/i-slint-backend-winit/windows_clipboard.rs b/crates/i-slint-backend-winit/windows_clipboard.rs
+new file mode 100644
+index 00000000..e616a091
+--- /dev/null
++++ b/crates/i-slint-backend-winit/windows_clipboard.rs
+@@ -0,0 +1,23 @@
++//! Text on the Windows clipboard ends its lines with CRLF, as the system's
++//! standard clipboard formats have it, and Slint's text ends them with LF.
++//! Pasted text otherwise kept a CR at the end of each line, and copied text
++//! came without the CRs that Windows apps expect.
++
++/// `text` from the clipboard with LF line ends: one for each CRLF, and one for
++/// each CR on its own.
++pub(crate) fn pasted_text(text: String) -> String {
++    if text.contains('\r') {
++        text.replace("\r\n", "\n").replace('\r', "\n")
++    } else {
++        text
++    }
++}
++
++/// `text` for the clipboard with CRLF line ends.
++pub(crate) fn copied_text(text: String) -> String {
++    if text.contains(['\r', '\n']) {
++        pasted_text(text).replace('\n', "\r\n")
++    } else {
++        text
++    }
++}
