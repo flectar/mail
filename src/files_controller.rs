@@ -443,7 +443,8 @@ pub(crate) fn register(
                             rows.into_iter()
                                 .map(|r| OperationRow {
                                     id: r.id.to_string().into(),
-                                    action: format!("#{} · {} · {}",r.id,r.action,r.description).into(),
+                                    action: r.action.into(),
+                                    description: r.description.into(),
                                     state: r.state.into(),
                                     error: r.error.into(),
                                     bytes: if r.bytes>0 {crate::number_format::bytes(r.bytes).into()}else{slint::SharedString::default()},
@@ -1091,6 +1092,43 @@ mod tests {
         );
         assert_eq!(said(Status::FolderCreated), "Folder created.");
         assert_eq!(said(Status::Quiet), "");
+    }
+
+    /// Each change's line in Transfers, in the words of ui/file-words.slint.
+    #[test]
+    fn transfers_say_what_each_change_is_and_where_it_stands() {
+        let app = headless_app();
+        slint::select_bundled_translation("en").unwrap();
+        let words = app.global::<crate::FileWords>();
+        let line = |id: &str, action: &str, description: &str, state: &str, bytes: &str| {
+            words.invoke_operation_line(
+                id.into(),
+                action.into(),
+                description.into(),
+                state.into(),
+                bytes.into(),
+            )
+        };
+        assert_eq!(
+            line(
+                "7",
+                "upload",
+                "/Documents · Report.pdf",
+                "uncertain",
+                "1.5\u{a0}kB"
+            ),
+            "#7 · Upload · /Documents · Report.pdf · Needs review · 1.5\u{a0}kB"
+        );
+        // Nothing was sent yet.
+        assert_eq!(
+            line("8", "unshare", "/ · Photos", "queued", ""),
+            "#8 · Stop sharing · / · Photos · Queued"
+        );
+        // A code this version doesn't know stays as it is.
+        assert_eq!(
+            line("9", "archive", "/ · Photos", "paused", ""),
+            "#9 · archive · / · Photos · paused"
+        );
     }
 
     /// The line under a stored file's name, in the words of
