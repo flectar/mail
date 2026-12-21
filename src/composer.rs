@@ -21,6 +21,7 @@ mod message_spelling;
 mod photos;
 mod placeholders;
 mod plain_text;
+mod suggestions;
 pub(crate) use message_spelling::spelling_changed;
 use message_spelling::{MessageSpelling, apply_spelling_state};
 use photos::MessagePhotos;
@@ -89,6 +90,7 @@ pub(super) struct ComposeSession {
     pub(super) document: RefCell<RichComposeDocument>,
     pub(super) editor: RefCell<LazyComposeEditor>,
     contacts: RefCell<Vec<Address>>,
+    contact_lookup: company_directory::Lookup,
     pub(super) intent: RefCell<ComposeIntent>,
     /// Keeps the saved draft this composer edits open, so that the files it
     /// opened stay for its own save when an agent replaces them (#1023).
@@ -488,6 +490,13 @@ pub(super) fn accounts_changed(app: &AppWindow) {
             let kept = (0..accounts.row_count())
                 .filter_map(|index| accounts.row_data(index))
                 .any(|account| account.id == ui.get_account_id());
+            let id = ui.get_account_id();
+            if !kept
+                || (suggestions::enabled(&ui.get_accounts(), id)
+                    && !suggestions::enabled(&accounts, id))
+            {
+                session.clear_contacts(&ui);
+            }
             ui.set_accounts(accounts);
             if kept || session.disposed.get() {
                 continue;
@@ -937,6 +946,7 @@ impl Composers {
             document: RefCell::default(),
             editor: RefCell::default(),
             contacts: RefCell::default(),
+            contact_lookup: company_directory::Lookup::default(),
             intent: RefCell::default(),
             draft_hold: RefCell::default(),
             quote: RefCell::default(),
@@ -1020,6 +1030,43 @@ impl Composers {
         if let Some(session) = session {
             session.start_signature(account_id, signature, !self.pop_out);
         }
+    }
+
+    /// Directory recipients belong to the selected organization. Never
+    /// replace an existing draft or silently use a different From address.
+    pub(super) fn open_directory_message(
+        self: &Rc<Self>,
+        app: &AppWindow,
+        id: i32,
+        email: &str,
+    ) -> bool {
+        if !self.writes_in_windows(app) && self.in_app().is_some() {
+            return false;
+        }
+        let Some(account) = account_controller::sending_accounts(app)
+            .iter()
+            .find(|a| a.id == id && a.directory_enabled)
+        else {
+            return false;
+        };
+        let Some(session) = self.start(app) else {
+            return false;
+        };
+        let Some(host) = session.host() else {
+            return false;
+        };
+        let ui = host.ui();
+        ui.set_account_id(id);
+        ui.set_from_label(if account.name == account.email {
+            account.email
+        } else {
+            format!("{}  <{}>", account.name, account.email).into()
+        });
+        ui.set_to(email.into());
+        session.show("new", None);
+        #[cfg(desktop)]
+        session.show_window();
+        true
     }
 
     /// A new message to `to`, which may be empty. A message the main window
@@ -1881,7 +1928,7 @@ impl ComposeSession {
         ui.set_improve_shown(crate::ai_features::ready());
         ui.set_ai_prompts(crate::ai_features::prompt_names());
         ui.set_improving(false);
-        apply_compose_contacts(&ui, &[]);
+        self.clear_contacts(&ui);
         ui.set_sending(false);
         ui.set_mode("new".into());
         ui.set_importance(0);
@@ -2178,6 +2225,7 @@ impl ComposeSession {
         self.clear_spelling();
         self.document.borrow_mut().reset();
         self.editor.borrow_mut().release();
+        self.contact_lookup.cancel();
         self.contacts.borrow_mut().clear();
         *self.intent.borrow_mut() = ComposeIntent::default();
         *self.draft_hold.borrow_mut() = None;
@@ -2502,9 +2550,9 @@ impl ComposeSession {
             }
         });
         let weak = self.reference();
-        ui.on_search_contacts(move |recipients, account_id| {
+        ui.on_search_contacts(move |recipients, account_id, typed| {
             if let Some(session) = weak.upgrade() {
-                session.search_contacts(&recipients, account_id);
+                session.search_contacts(&recipients, account_id, typed);
             }
         });
         let weak = self.reference();
@@ -4117,40 +4165,6 @@ impl ComposeSession {
         }
     }
 
-    fn search_contacts(&self, recipients: &str, account_id: i32) {
-        let (Some(composers), Some(host)) = (self.composers(), self.host()) else {
-            return;
-        };
-        let ui = host.ui();
-        let query = compose_recipient_query(recipients);
-        let core = composers.core();
-        let (false, Some(core)) = (query.is_empty(), core) else {
-            self.contacts.borrow_mut().clear();
-            apply_compose_contacts(&ui, &[]);
-            return;
-        };
-        let account_id = (account_id > 0).then_some(i64::from(account_id));
-        match composers
-            .runtime
-            .block_on(core.list_contacts(query, account_id, 6))
-        {
-            Ok(mut contacts) => {
-                let existing = recipients.to_lowercase();
-                contacts.retain(|contact| !existing.contains(&contact.email.to_lowercase()));
-                *self.contacts.borrow_mut() = contacts;
-                apply_compose_contacts(&ui, &self.contacts.borrow());
-            }
-            Err(error) => {
-                self.contacts.borrow_mut().clear();
-                apply_compose_contacts(&ui, &[]);
-                ui.set_notice(
-                    UiMessage::detail("Could not load contacts: {}", error),
-                    true,
-                );
-            }
-        }
-    }
-
     fn select_contact(&self, index: i32, current_recipients: SharedString) -> SharedString {
         let Some(host) = self.host() else {
             return current_recipients;
@@ -4162,8 +4176,7 @@ impl ComposeSession {
             return current_recipients;
         };
         let recipients = complete_compose_recipient(current_recipients.as_str(), &contact);
-        self.contacts.borrow_mut().clear();
-        apply_compose_contacts(&host.ui(), &[]);
+        self.clear_contacts(&host.ui());
         recipients.into()
     }
 

@@ -23,6 +23,8 @@ pub const MS_ONLINE_MEETINGS_SCOPE: &str = "https://graph.microsoft.com/OnlineMe
 pub const MS_CALENDARS_SCOPE: &str = "https://graph.microsoft.com/Calendars.ReadWrite";
 /// Delegated personal contacts. Only requested when connecting Outlook contacts.
 pub const MS_CONTACTS_SCOPE: &str = "https://graph.microsoft.com/Contacts.ReadWrite";
+/// Read-only directory lookup, independent of mail and personal contacts.
+pub const MS_DIRECTORY_SCOPE: &str = "https://graph.microsoft.com/User.ReadBasic.All";
 /// Reading and changing a Microsoft mailbox's settings, such as its automatic
 /// replies (#239). It needs no admin consent and works for personal accounts.
 pub const MS_MAILBOX_SETTINGS_SCOPE: &str = "https://graph.microsoft.com/MailboxSettings.ReadWrite";

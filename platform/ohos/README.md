@@ -308,6 +308,24 @@ handled (and asserted) in the script, do not "simplify" them away:
   (`OH_GetMarketName`, or `OH_GetProductModel` when there is none), so Flectar
   Mail Sync lists this device by a name people know instead of "Unnamed
   device".
+- **App icon**: API 26 exposes alternate app icons
+  (`bundleManager.setAlternateIcon`), so the host offers the Settings picker
+  from API 26 only. `AppScope/app.json5` declares the five alternate icons;
+  the host resolves their `iconId`s while packaging, and the Settings picker
+  switches the launcher/taskbar icon, cancelling the alternate icon for
+  Orange (API 26 reports error 17700309 when Orange is already the active
+  icon). The page asks the system which icon it shows
+  (`bundleManager.getAlternateIcons`) and switches only to a different one,
+  one call at a time, since the system sets and announces an icon again even
+  when it already shows it. `resources/app-icon/generate.py` renders the
+  alternate PNGs full bleed, like `app_icon.png`. The saved choice is stored
+  by the shared app and replayed at startup.
+- **Mail links**: `EntryAbility` declares `mailto` URI skills for
+  `ohos.want.action.viewData` and `ohos.want.action.sendToData`. A cold or
+  warm `mailto:` Want is passed through the ArkTS page to Rust and opens the
+  composer pre-filled for review, with the same limits and notices as a link
+  on desktop. Selecting the default email app remains a system setting
+  (`defaultAppManager` only offers a query API).
 
 ## Lint
 
@@ -337,6 +355,10 @@ HarmonyOS 7.0.0.111 (API 26), 2-in-1 (HUAWEI MateBook Pro):
   attachment preview through the bundled PDFium.
 - Fresh install signed with the AGC release and debug profiles under the AGC
   bundle.
+- Alternate app icon switching in Settings General, including persistence
+  across a cold start and restoring the default icon.
+- Cold and warm `mailto:` Want launches opening the composer with recipient,
+  subject and body filled in.
 - NetStack's system certificate checks on API 26 (`backend=system`), the
   foreground state flipping on Home and return, and a custom-scheme callback
   reaching the broker (a callback with no waiting sign-in is rejected).
@@ -352,6 +374,16 @@ HarmonyOS 7.0.0.111 (API 26), 2-in-1 (HUAWEI MateBook Pro):
   nothing can be dragged in.
 - The soft keyboard is summoned explicitly (Alt+Shift on 2-in-1) because the
   system suppresses it for native surfaces with a physical keyboard.
+- Alternate app icons need API 26, so Settings offers them only from there,
+  and the window title bar keeps the primary icon while the launcher/taskbar
+  uses the alternate one. The system refuses a switch while a theme from its
+  theme store styles the app's icon, and in an app clone, and Settings still
+  shows the chosen icon then.
+- Choosing Flectar Mail as the default email app is left to system Settings;
+  `defaultAppManager` provides only `isDefaultApplication`.
+- Apps that open the system's email panel (`startAbilityByType('mail')`)
+  don't list Flectar Mail. That needs the `ComposeMail` link feature, which
+  AppGallery reviews, and reading the panel's fields from the Want.
 - The email renderer runs on the CPU (upstream enables the GPU path only on
   desktop).
 

@@ -125,6 +125,7 @@ msgstr ""
 #: ui/device-sync.slint
 #: ui/dialogs/attachment-preview-dialog.slint
 #: ui/dialogs/calendar-details-dialog.slint
+#: ui/dialogs/company-directory-dialog.slint
 #: ui/dialogs/compose-dialog.slint
 #: ui/dialogs/import-dialog.slint
 #: ui/dialogs/move-dialog.slint
@@ -2178,6 +2179,14 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Authorize contacts access in your browser."
+msgstr ""
+
+#: ui/app.slint
+msgid "Company directory search enabled."
+msgstr ""
+
+#: ui/app.slint
+msgid "Company directory search turned off."
 msgstr ""
 
 #: ui/app.slint
@@ -4423,6 +4432,7 @@ msgstr ""
 
 #: ui/auto-replies.slint
 #: ui/device-sync.slint
+#: ui/dialogs/company-directory-dialog.slint
 msgid "Turn off"
 msgstr ""
 
@@ -4485,6 +4495,7 @@ msgstr ""
 #: ui/dialogs/block-sender-dialog.slint
 #: ui/dialogs/calendar-details-dialog.slint
 #: ui/dialogs/calendar-event-dialog.slint
+#: ui/dialogs/company-directory-dialog.slint
 #: ui/dialogs/contact-import-dialog.slint
 #: ui/dialogs/folder-dialog.slint
 #: ui/dialogs/import-dialog.slint
@@ -6657,6 +6668,14 @@ msgstr ""
 msgid "Keep"
 msgstr ""
 
+#: ui/components/composer-contact-menu.slint
+msgid "Directory"
+msgstr ""
+
+#: ui/components/composer-contact-menu.slint
+msgid "Select {} from the company directory"
+msgstr ""
+
 #: ui/components/composer-controls.slint
 msgid "Edit address"
 msgstr ""
@@ -6984,6 +7003,7 @@ msgid "Open link"
 msgstr ""
 
 #: ui/components/email-link-context-area.slint
+#: ui/dialogs/company-directory-dialog.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Copy link"
 msgstr ""
@@ -9692,6 +9712,105 @@ msgstr ""
 msgid "Keep editing"
 msgstr ""
 
+#: ui/dialogs/company-directory-dialog.slint
+msgid "Copy the sign-in link and open it in your browser."
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid "Finish signing in with Microsoft in your browser."
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid "Updating directory access…"
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid ""
+"Microsoft denied directory access. Your organization may require "
+"administrator approval."
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid "Sign in again to search this directory."
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid "Connect to the internet to search the directory."
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid "Microsoft is limiting requests. Try again later."
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid "Could not reach the company directory. Try again."
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid "Save your current contact before adding another one."
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid "Finish your current message before starting another one."
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "Company directory"
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid ""
+"Search your organization in Contacts and when addressing mail. Flectar Mail "
+"sends the name or address you type to Microsoft after two characters. "
+"Results stay separate from saved contacts."
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid "Search by name or email"
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid "Search company directory"
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid "Searching the directory…"
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid "No email addresses on this page."
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid "No matches in this directory."
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid "Enter at least two characters to find a colleague."
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid "More matches are available. Refine your search."
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "Reconnect"
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid "Enable directory search"
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid "Add to contacts"
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid "Write email"
+msgstr ""
+
 #: ui/dialogs/compose-dialog.slint
 msgid "Show the message"
 msgstr ""
@@ -11594,6 +11713,32 @@ msgid ""
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "This look couldn't start. Install Flectar Mail again to repair it."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"Flectar Mail didn't finish starting in the {} look last time. Choose it "
+"again to retry."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Changes take effect after restarting Flectar Mail."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Windows shows the app in the style of Windows 11."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Material shows the app in the style of Android."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Apple shows the app in the style of macOS and iOS."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Choose the background and text colors used to read messages."
 msgstr ""
 
@@ -11944,10 +12089,6 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Provider synchronization is ready."
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Changes take effect after restarting Flectar Mail."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -12347,10 +12488,6 @@ msgid "Opened with {}"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Reconnect"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Hide account settings"
 msgstr ""
 
@@ -12386,6 +12523,11 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Mail history"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"This server doesn't allow leaving mail there, so all of it is downloaded."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -12586,6 +12728,26 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Contacts sync error: {}"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Search Microsoft 365 in Contacts and when addressing mail."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Find people in your Microsoft 365 organization."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Manage…"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Set up…"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Manage company directory"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -14922,6 +15084,10 @@ msgstr ""
 
 #: ui/views/contacts-view.slint
 msgid "More contact actions"
+msgstr ""
+
+#: ui/views/contacts-view.slint
+msgid "Company directory…"
 msgstr ""
 
 #: ui/views/contacts-view.slint

@@ -16,6 +16,24 @@ export global LookSettings {
     in property <bool> omarchy-available: false;
     out property <bool> follows-system-theme: root.name == "omarchy";
     callback choose(string);
+    // The look of the system the app runs on, which this copy carries
+    // beside its own as a second build (src/system_look.rs): "windows",
+    // "material" or "apple". "" when it carries none.
+    in property <string> system-look: "";
+    // Its name, which is the system's and stays untranslated.
+    out property <string> system-look-name: root.system-look == "windows" ? "Windows"
+        : root.system-look == "material" ? "Material"
+        : root.system-look == "apple" ? "Apple" : "";
+    // The look the app starts in: "flectar" or the system's.
+    in property <string> start-look: "flectar";
+    // The look this start is drawn in.
+    in property <string> shown-look: "flectar";
+    // This start asked for the system's look, which couldn't start.
+    in property <bool> system-look-failed: false;
+    // The last start in the system's look didn't finish, so the app went
+    // back to its own (src/system_look/guard.rs).
+    in property <bool> system-look-stopped: false;
+    callback choose-start(string);
 }
 
 // Runtime motion stays enabled by default. Deterministic renderers such as the
