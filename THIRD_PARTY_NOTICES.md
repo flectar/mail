@@ -35,6 +35,12 @@ The locally patched `i-slint-core` 1.19.1 crate retains its upstream license
 texts in [`crates/i-slint-core/LICENSES`](crates/i-slint-core/LICENSES), and its
 local patches are documented in
 [`patches/slint-core/README.md`](patches/slint-core/README.md).
+The locally patched `i-slint-compiler` and `slint` 1.19.1 crates retain their
+upstream license texts in
+[`crates/i-slint-compiler/LICENSES`](crates/i-slint-compiler/LICENSES) and
+[`crates/slint/LICENSES`](crates/slint/LICENSES), and their patches are
+documented in
+[`patches/slint-compiler/README.md`](patches/slint-compiler/README.md).
 
 ## Vello
 

@@ -1,0 +1,14 @@
+{
+  "i-slint-compiler": {
+    "version": "1.19.1",
+    "revision": "5d235f5fbf237c74d18c1c6af4dd1821fe46acd0",
+    "sha256": "1667da24d1930e9f28e41a987e74611c6c923598d7c67a338ed585ad8b43a900",
+    "excluded": ["Cargo.lock", "benches/", "tests/"]
+  },
+  "slint": {
+    "version": "1.19.1",
+    "revision": "5d235f5fbf237c74d18c1c6af4dd1821fe46acd0",
+    "sha256": "1c513481458768be8e3521948c1d00d3b90b6a56df93790a77773c69cbda1a60",
+    "excluded": ["Cargo.lock", "skills/", "tests/"]
+  }
+}

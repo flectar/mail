@@ -4482,19 +4482,6 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/i-slint-compiler/i-slint-compiler-1.19.1.crate",
-        "sha256": "1667da24d1930e9f28e41a987e74611c6c923598d7c67a338ed585ad8b43a900",
-        "dest": "cargo/vendor/i-slint-compiler-1.19.1"
-    },
-    {
-        "type": "inline",
-        "contents": "{\"package\": \"1667da24d1930e9f28e41a987e74611c6c923598d7c67a338ed585ad8b43a900\", \"files\": {}}",
-        "dest": "cargo/vendor/i-slint-compiler-1.19.1",
-        "dest-filename": ".cargo-checksum.json"
-    },
-    {
-        "type": "archive",
-        "archive-type": "tar-gzip",
         "url": "https://static.crates.io/crates/i-slint-core-macros/i-slint-core-macros-1.19.1.crate",
         "sha256": "c3321045008b1322dec5101fb5de8ebd32b28862ebefe4ef65ab30b6096e09ac",
         "dest": "cargo/vendor/i-slint-core-macros-1.19.1"
@@ -9027,19 +9014,6 @@
         "type": "inline",
         "contents": "{\"package\": \"0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5\", \"files\": {}}",
         "dest": "cargo/vendor/slab-0.4.12",
-        "dest-filename": ".cargo-checksum.json"
-    },
-    {
-        "type": "archive",
-        "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/slint/slint-1.19.1.crate",
-        "sha256": "1c513481458768be8e3521948c1d00d3b90b6a56df93790a77773c69cbda1a60",
-        "dest": "cargo/vendor/slint-1.19.1"
-    },
-    {
-        "type": "inline",
-        "contents": "{\"package\": \"1c513481458768be8e3521948c1d00d3b90b6a56df93790a77773c69cbda1a60\", \"files\": {}}",
-        "dest": "cargo/vendor/slint-1.19.1",
         "dest-filename": ".cargo-checksum.json"
     },
     {

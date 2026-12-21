@@ -52,8 +52,8 @@ again.
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus ten patches. The ninth is
-Slint's own change, the others are ours.
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus eleven patches. The ninth and
+the eleventh are Slint's own changes, the others are ours.
 
 `0001-keep-flings-with-reduced-motion.patch` lets a release fling as
 usual while motion is reduced. What stays reduced is the decoration around it.
@@ -125,6 +125,11 @@ all invisible gets an empty bounding rectangle. It isn't drawn, and the software
 renderer repaints nothing when it changes. The other renderers still draw a
 frame when its text does. The colors and the cursor width are still tracked, so
 it shows as soon as one of them does.
+
+`0011-translations-as-ranges.patch` reads bundled translations from one string
+with a table of ranges. It is the core's part of
+[Slint #15133](https://github.com/slint-ui/slint/pull/15133), which the code
+from the patched compiler needs; see `patches/slint-compiler/README.md`.
 
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
