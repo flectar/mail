@@ -2053,6 +2053,8 @@ pub unsafe fn take_launch_activation_token() {
 
 /// Slint installs one backend per process. Retry failed GPU startup in a fresh
 /// CPU process, releasing the failed device and keeping the saved choice intact.
+/// A graphics device lost later, while the window is shown, gets the same
+/// answer: Slint cannot draw with it again, and ends the event loop.
 /// A panic that ends the app before the GPU window's first frame is a failed
 /// startup too, as the graphics stack reports some driver faults that way.
 /// Its guard file stays (`gpu_start`), so GPU mode is off from then on.
@@ -2444,6 +2446,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     }
     let email_renderer = Rc::clone(&initial_state.email_renderer);
 
+    #[cfg(any(desktop, feature = "gpu-renderer"))]
     let gpu_startup_completed = Rc::new(Cell::new(false));
     #[cfg(feature = "gpu-renderer")]
     if use_wgpu {
@@ -9628,18 +9631,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     notifications::withdraw_before_exit(&runtime, core, platform.notifications.clone());
     // The runtime ends with this function.
     notifications::core_closed();
-    // The event loop ends with the error of a window it could not create,
-    // at the start and on a return from the background alike.
-    #[cfg(desktop)]
-    let gpu_window_starting = gpu_start::unfinished();
-    #[cfg(mobile)]
-    let gpu_window_starting = false;
-    event_loop_result.map_err(|error| {
-        renderer_preferences::startup_error(
-            error,
-            use_wgpu && (!gpu_startup_completed.get() || gpu_window_starting),
-        )
-    })?;
+    // In GPU mode the event loop ends with the error of a window it could
+    // not create or draw: at the start, on a return from the background, and
+    // when the graphics device is lost while the window is shown (#1280).
+    // A CPU process takes over for this run each time.
+    event_loop_result.map_err(|error| renderer_preferences::startup_error(error, use_wgpu))?;
     #[cfg(desktop)]
     if let Some(error) = gpu_start::take_error() {
         return Err(Box::new(renderer_preferences::GpuStartupError(error)));
