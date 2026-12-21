@@ -795,6 +795,12 @@ impl Source<'_> {
                 repo::jmap_contacts::relink_cards(&tx, account_id)?;
                 let hidden = repo::jmap_contacts::remove_unsubscribed(&tx, account_id)?;
                 repo::jmap_contacts::set_book_state(&tx, account_id, &state)?;
+                // A listing finds the cards of an address book the user
+                // subscribed to again, and until one finishes, the syncs
+                // after list them again.
+                if put.widened {
+                    repo::jmap_contacts::set_card_state(&tx, account_id, None)?;
+                }
                 tx.commit()?;
                 Ok((put.changed || removed || hidden, put.widened))
             })

@@ -2,8 +2,7 @@ use crate::message_appearance::EmailAppearance;
 use crate::renderer::LayoutPicture;
 use crate::rich_compose::{
     Alignment, BOLD, CODE, CharacterStyle, ComposeSelection, Embed, Followed, FontFamily, ITALIC,
-    InlineImage, LayoutBlock, OBJECT_PLACEHOLDER, Rgb, RichComposeDocument, STRIKE, TextSize,
-    UNDERLINE,
+    InlineImage, LayoutBlock, OBJECT_PLACEHOLDER, Rgb, RichComposeDocument, STRIKE, UNDERLINE,
 };
 use cosmic_text::{
     Action, Align, Attrs, AttrsList, BidiParagraphs, Buffer, BufferLine, Color as CosmicColor,
@@ -1594,8 +1593,14 @@ fn character_attrs<'a>(
     if style.marks & CODE != 0 || look.fixed_width {
         attrs = attrs.family(Family::Monospace);
     }
-    if style.size != TextSize::Normal {
-        let scale = style.size.scale();
+    // A heading shows bold at its own size, whatever size its text has, as it goes out.
+    let scale = if style.heading > 0 {
+        attrs = attrs.weight(Weight::BOLD);
+        crate::rich_compose::heading_scale(style.heading)
+    } else {
+        style.size.scale()
+    };
+    if scale != 1.0 {
         attrs = attrs.metrics(Metrics::new(
             look.metrics.font_size * scale,
             look.metrics.line_height * scale,

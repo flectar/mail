@@ -73,6 +73,8 @@ pub enum CoreEvent {
         state: String,
         error: Option<String>,
     },
+    /// Reload the durable list, including any requests missed during startup.
+    SendPermissionsChanged,
     /// Mail transfers to other accounts ended, done or failed.
     TransfersFinished(TransferReport),
     /// A sync found another number of an account's older unread messages

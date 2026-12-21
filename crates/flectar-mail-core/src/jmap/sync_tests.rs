@@ -22,18 +22,22 @@ fn email(id: &str, thread: &str) -> Value {
     })
 }
 
+fn open_context(dir: &std::path::Path) -> SyncCtx {
+    let db = Db::open(&dir.join("mail.db")).unwrap();
+    let credentials: CredentialStoreHandle = Arc::new(DevelopmentFileCredentialStore::new(
+        dir.join("credentials.json"),
+    ));
+    SyncCtx::for_tests(
+        db,
+        Db::deferred_calendar(dir.join("calendar.db")),
+        Arc::new(Paths::for_tests(dir)),
+        credentials,
+    )
+}
+
 async fn fixture() -> (tempfile::TempDir, SyncCtx, AccountConfig) {
     let dir = tempfile::tempdir().unwrap();
-    let db = Db::open(&dir.path().join("mail.db")).unwrap();
-    let credentials: CredentialStoreHandle = Arc::new(DevelopmentFileCredentialStore::new(
-        dir.path().join("credentials.json"),
-    ));
-    let ctx = SyncCtx::for_tests(
-        db,
-        Db::deferred_calendar(dir.path().join("calendar.db")),
-        Arc::new(Paths::for_tests(dir.path())),
-        credentials,
-    );
+    let ctx = open_context(dir.path());
     let mut config = ctx
         .db
         .write(|conn| {
@@ -982,6 +986,8 @@ struct MockContacts {
     refuse_conversion: bool,
     /// How many more ContactCard/set calls find the cards in another state.
     mismatches: usize,
+    /// Fail the next ContactCard/query at this position.
+    fail_query_at: Option<usize>,
     /// How many cards ContactCard/set created.
     created: usize,
     /// How many address books AddressBook/set created.
@@ -1284,6 +1290,11 @@ impl MockContacts {
             "get" => logged_get(objects, log, args),
             "changes" => logged_changes(log, forgotten, args)?,
             "query" => {
+                let position = args["position"].as_u64().unwrap_or(0) as usize;
+                if method == "ContactCard/query" && self.fail_query_at == Some(position) {
+                    self.fail_query_at = None;
+                    return Err(json!({"type": "serverFail"}));
+                }
                 // No filter, a uid, or an OR of uids.
                 let uids = match &args["filter"] {
                     Value::Null => None,
@@ -1306,7 +1317,6 @@ impl MockContacts {
                     .map(|known| known["id"].as_str().unwrap())
                     .collect::<Vec<_>>();
                 ids.sort_unstable();
-                let position = args["position"].as_u64().unwrap_or(0) as usize;
                 let limit = args["limit"]
                     .as_u64()
                     .map_or(usize::MAX, |limit| limit as usize);
@@ -5926,6 +5936,117 @@ async fn contacts_are_listed_then_follow_their_changes() {
         .count();
     assert_eq!(listings, 1);
     assert_eq!(mock.calls("AddressBook/changes").len(), 5);
+}
+
+async fn contact_account(ctx: &SyncCtx) -> repo::jmap_contacts::ContactAccount {
+    ctx.db
+        .read(|conn| repo::jmap_contacts::account(conn, 1))
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn contacts_list_again_after_failing_to_list_resubscribed_book() {
+    let (_dir, ctx, _config) = fixture().await;
+    let (mock, server) = contacts_server(
+        vec![
+            address_book("personal", "Personal", true),
+            address_book("team", "Team", false),
+        ],
+        vec![
+            contact_card("ada", "Ada Lovelace", "ada@example.test", &["personal"]),
+            contact_card("bob", "Bob", "bob@example.test", &["team"]),
+        ],
+    );
+    let mock = mock.start().await;
+    assert!(super::super::contacts::sync(&ctx, 1, &mock.connected).await);
+    assert_eq!(
+        saved_contacts(&ctx).await,
+        [saved("Ada Lovelace", "ada@example.test", "Personal")]
+    );
+    let initial = contact_account(&ctx).await;
+    assert!(initial.card_state.is_some());
+
+    // The subscription and the need to list cards again survive a failed query.
+    {
+        let mut server = server.lock().unwrap();
+        server.put_book(address_book("team", "Team", true));
+        server.fail_query_at = Some(0);
+    }
+    assert!(!super::super::contacts::sync(&ctx, 1, &mock.connected).await);
+    let after_failure = contact_account(&ctx).await;
+    assert!(after_failure.book_state.is_some());
+    assert_ne!(after_failure.book_state, initial.book_state);
+    assert_eq!(after_failure.card_state, None);
+
+    // The next sync lists every card again and finds Bob even without any
+    // card change on the server.
+    assert!(super::super::contacts::sync(&ctx, 1, &mock.connected).await);
+    assert_eq!(contact_account(&ctx).await.card_state, initial.card_state);
+    assert_eq!(mock.calls("ContactCard/query").len(), 3);
+    assert_eq!(
+        saved_contacts(&ctx).await,
+        [
+            saved("Ada Lovelace", "ada@example.test", "Personal"),
+            saved("Bob", "bob@example.test", "Team"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn contacts_retry_a_partial_listing_of_a_resubscribed_book_after_restart() {
+    let (dir, ctx, _) = fixture().await;
+    let (mut mock, server) = contacts_server(
+        vec![address_book("team", "Team", false)],
+        vec![
+            contact_card("ada", "Ada", "ada@example.test", &["team"]),
+            contact_card("bob", "Bob", "bob@example.test", &["team"]),
+        ],
+    );
+    mock.max_objects_in_get = 1;
+    let mock = mock.start().await;
+    assert!(super::super::contacts::sync(&ctx, 1, &mock.connected).await);
+    assert!(saved_contacts(&ctx).await.is_empty());
+    assert!(contact_account(&ctx).await.card_state.is_some());
+
+    // The first page saves Ada before the second fails to fetch Bob.
+    {
+        let mut server = server.lock().unwrap();
+        server.put_book(address_book("team", "Team", true));
+        server.fail_query_at = Some(1);
+    }
+    assert!(!super::super::contacts::sync(&ctx, 1, &mock.connected).await);
+    assert_eq!(
+        saved_contacts(&ctx).await,
+        [saved("Ada", "ada@example.test", "Team")]
+    );
+    drop(ctx);
+
+    // Reopening the store must start the listing over without duplicating Ada.
+    let ctx = open_context(dir.path());
+    assert_eq!(contact_account(&ctx).await.card_state, None);
+    let before = mock.calls("ContactCard/query").len();
+    assert!(super::super::contacts::sync(&ctx, 1, &mock.connected).await);
+    let queries = mock.calls("ContactCard/query");
+    let positions = queries[before..]
+        .iter()
+        .map(|query| query["position"].as_u64().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(positions, [0, 1]);
+    assert_eq!(
+        saved_contacts(&ctx).await,
+        [
+            saved("Ada", "ada@example.test", "Team"),
+            saved("Bob", "bob@example.test", "Team"),
+        ]
+    );
+
+    // The completed listing lets the next sync follow changes again.
+    let changes = mock.calls("ContactCard/changes").len();
+    assert!(super::super::contacts::sync(&ctx, 1, &mock.connected).await);
+    assert_eq!(mock.calls("ContactCard/changes").len(), changes + 1);
+    assert_eq!(mock.calls("ContactCard/query").len(), queries.len());
 }
 
 #[tokio::test]
