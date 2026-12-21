@@ -100,19 +100,19 @@ index f49d50b2..01a75ef1 100644
      /// Used to decide whether a press that no descendant claimed is worth grabbing,
      /// mirroring the direction check wheel events already get in `handle_mouse_filter`.
 diff --git a/crates/i-slint-core/items/input_items.rs b/crates/i-slint-core/items/input_items.rs
-index 159e0a1a..5a431ee4 100644
+index 159e0a1a..d2c0ea5f 100644
 --- a/crates/i-slint-core/items/input_items.rs
 +++ b/crates/i-slint-core/items/input_items.rs
-@@ -886,6 +886,9 @@ impl Item for SwipeGestureHandler {
-                     InputEventFilterResult::ForwardEvent
-                 } else if self.is_over_threshold(position) {
+@@ -884,6 +884,9 @@ impl Item for SwipeGestureHandler {
                      InputEventFilterResult::Intercept
+                 } else if !self.pressed.get() {
+                     InputEventFilterResult::ForwardEvent
 +                } else if self.is_unhandled_direction(position) {
 +                    self.pressed.set(false);
 +                    InputEventFilterResult::ForwardAndIgnore
+                 } else if self.is_over_threshold(position) {
+                     InputEventFilterResult::Intercept
                  } else {
-                     InputEventFilterResult::ForwardAndInterceptGrab
-                 }
 @@ -1030,6 +1033,17 @@ impl SwipeGestureHandler {
              || (self.handle_swipe_left() && dx < -threshold && dx < -dy.abs() / 2 as Coord)
              || (self.handle_swipe_right() && dx > threshold && dx > dy.abs() / 2 as Coord)

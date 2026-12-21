@@ -181,6 +181,18 @@ fn swipe_left_and_right_fire_expected_actions() {
         "fast diagonal horizontal swipe right in scrollable list should trigger swipe, not scroll"
     );
 
+    // Fast diagonal horizontal swipe RIGHT with steeper downward arc (~32 deg,
+    // dx=160, dy=100) at the top of the list must still trigger row swipe
+    // instead of being hijacked by PullToRefresh's downward handler.
+    fired.borrow_mut().clear();
+    drag_arc(&window, 80.0, 240.0, 120.0, 100.0, 5);
+    slint::platform::update_timers_and_animations();
+    assert_eq!(
+        *fired.borrow(),
+        vec![(10, "toggle_read".to_string())],
+        "diagonal right-and-down swipe at top of list should trigger swipe, not pull-to-refresh"
+    );
+
     // Fast diagonal horizontal swipe LEFT (-25px vertical drift in <100ms) must trigger archive.
     fired.borrow_mut().clear();
     drag_arc(&window, 280.0, 100.0, 210.0, -25.0, 5);

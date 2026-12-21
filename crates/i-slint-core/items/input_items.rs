@@ -884,11 +884,11 @@ impl Item for SwipeGestureHandler {
                     InputEventFilterResult::Intercept
                 } else if !self.pressed.get() {
                     InputEventFilterResult::ForwardEvent
-                } else if self.is_over_threshold(position) {
-                    InputEventFilterResult::Intercept
                 } else if self.is_unhandled_direction(position) {
                     self.pressed.set(false);
                     InputEventFilterResult::ForwardAndIgnore
+                } else if self.is_over_threshold(position) {
+                    InputEventFilterResult::Intercept
                 } else {
                     InputEventFilterResult::ForwardAndInterceptGrab
                 }
